@@ -387,6 +387,8 @@ pub trait Lib {
         labels: &str,
         body: &str,
     ) -> Result<String, NotFiled>;
+    /// Records on bead `id`, not yet claimable, the item `origin` it was filed from.
+    fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled>;
     /// The fix bead of a test that flipped (`gate::flip::file_bead`) → its id.
     fn file_flip_fix(
         &self,
@@ -564,6 +566,7 @@ pub trait Scripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut;
     fn pass_alive(&self, pid: u32) -> bool;
     /// `rebase-stale <id> <repo>` for every id, bounded-parallel: (id, result) in input order.

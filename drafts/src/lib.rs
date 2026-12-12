@@ -246,6 +246,9 @@ pub fn draft_dispositions(
 /// The item-metadata key naming the Skuld request an item was drafted from.
 pub const DRAFTED_BY_KEY: &str = "drafted_by";
 
+/// The item-metadata key naming the item a fix, remainder or mender item was filed from.
+pub const CAME_FROM_KEY: &str = "came_from";
+
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
 

@@ -64,6 +64,81 @@ impl<B: Backend> Store<B> {
         Ok(t)
     }
 
+    /// Brings the bead's closeout row in line with the reference it carries now: a pending row is
+    /// re-pointed or, with no GitHub reference left, removed; a bead already in an outcome state
+    /// with none gets the row its transition would have added. Idempotent.
+    pub fn relink_closeout(&self, id: &str, at: i64, req: &Request) -> Result<()> {
+        let Some(refs) = &self.refs else {
+            return Ok(());
+        };
+        let reference = refs(id)
+            .map_err(|e| Error::Backend(format!("{id}: external reference unreadable: {e}")))?
+            .filter(|r| r.starts_with(GITHUB_REF));
+        let key = keys::gh_closeout(id);
+        for attempt in 0..MERGE_ATTEMPTS {
+            let pending = self.contract().get(&key)?;
+            let record = match self.contract().get(&keys::lifecycle(id))? {
+                Some(item) => Some(decode::<LifecycleRecord>(
+                    &keys::lifecycle(id),
+                    &item.value,
+                )?),
+                None => None,
+            };
+            let txn = match (pending, reference.as_deref()) {
+                (None, None) => return Ok(()),
+                (Some(item), None) => Txn::new()
+                    .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
+                    .delete(&key),
+                (Some(item), Some(r)) if item.value.data["external_ref"] == r => return Ok(()),
+                (Some(item), Some(r)) => {
+                    let mut row = item.value.data.clone();
+                    row["external_ref"] = Value::String(r.to_string());
+                    row["ask_id"] = Value::Null;
+                    row["attempts"] = json!(0);
+                    Txn::new()
+                        .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
+                        .put(
+                            &key,
+                            Object {
+                                metadata: item.value.metadata.clone(),
+                                data: row,
+                            },
+                        )
+                }
+                (None, Some(r)) => {
+                    let Some(rec) = record.filter(|c| OUTCOMES.contains(&c.row.state.as_str()))
+                    else {
+                        return Ok(());
+                    };
+                    let row = json!({
+                        "external_ref": r,
+                        "outcome_state": rec.row.state.as_str(),
+                        "sha": rec.row.tip.unwrap_or_default(),
+                        "ask_id": null,
+                        "enqueued_at": at,
+                        "attempts": 0,
+                    });
+                    Txn::new()
+                        .when(Compare::ModRev(key.clone(), None))
+                        .put(&key, Object::new(row))
+                }
+            };
+            if self
+                .contract()
+                .txn(
+                    &txn,
+                    &sub_request(req, &format!("gh-closeout-relink/{attempt}"), Value::Null),
+                )?
+                .succeeded
+            {
+                return Ok(());
+            }
+        }
+        Err(Error::Backend(format!(
+            "{key}: relink lost {MERGE_ATTEMPTS} races in a row"
+        )))
+    }
+
     /// Every pending closeout, `(bead id, row)`, in bead order.
     pub fn gh_closeouts(&self) -> Result<Vec<(String, Value)>> {
         let (items, _) = self

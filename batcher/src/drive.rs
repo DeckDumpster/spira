@@ -220,6 +220,11 @@ pub trait RoundOps {
     fn mender_returns(&self) -> Vec<crate::mender::Failure> {
         vec![]
     }
+    /// The fault the queue recorded when it ended the pass this attribution follows without a
+    /// verdict (`PassIncomplete`); `None` when that pass has its verdict or cannot be read.
+    fn prior_pass_without_verdict(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// The reds of the batch's current pass whose mender row is still WAITING or MENDING.
     fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
         Ok(vec![])
@@ -312,6 +317,8 @@ pub const ATTRIBUTION_STALLED: &str = "attribution-stalled";
 pub const BASE_MOVED: &str = "round-vm: base moved from ";
 
 pub const RUNNER_ABORT: &str = "runner-abort";
+
+pub const REPO_TESTENV: &str = "testenv";
 
 pub const CONFIG_FAULT: &str = "config-fault";
 
@@ -1310,10 +1317,19 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         runner.set_members(&members);
     }
     let mut reds: Vec<Red> = vec![];
+    let no_verdict = ops.prior_pass_without_verdict()?;
     if runner.prior_build_output().is_some() {
         reds.push(Red::of(WORKSPACE_BUILD));
     } else {
-        reds.extend(runner.prior_reds().iter().map(Red::filter));
+        let silent =
+            |r: &&FilterRed| no_verdict.is_some() && r.name == REPO_TESTENV && r.failed.is_empty();
+        reds.extend(
+            runner
+                .prior_reds()
+                .iter()
+                .filter(|r| !silent(r))
+                .map(Red::filter),
+        );
         let suites = runner.prior_red_suites();
         let named = suites.iter().filter(|s| {
             (corpus.is_empty() || corpus.contains(s)) && !reds.iter().any(|r| r.name == **s)
@@ -1329,6 +1345,12 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             } else {
                 Red::of(&live)
             });
+        }
+    }
+    if reds.is_empty() {
+        if let Some(fault) = no_verdict {
+            let why = format!("the pass ended without a verdict: {fault}");
+            return Ok(held(ops, &members, &why, None));
         }
     }
     if !reds.is_empty() {
@@ -1742,6 +1764,8 @@ mod tests {
         refuse_carry: Option<String>,
         /// The reds whose mender row is still WAITING or MENDING.
         live_rows: Vec<String>,
+        /// The fault the queue recorded for the followed pass, which it ended without a verdict.
+        no_verdict: Option<String>,
         /// Where each member's branch stands now.
         heads: BTreeMap<Id, String>,
         /// The same-tree reruns the round kept, the fix items it filed, and the answer of the
@@ -1852,6 +1876,9 @@ mod tests {
         }
         fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
             Ok(self.live_rows.clone())
+        }
+        fn prior_pass_without_verdict(&mut self) -> Result<Option<String>, String> {
+            Ok(self.no_verdict.clone())
         }
         fn await_red_mender(
             &mut self,
@@ -2678,6 +2705,60 @@ mod tests {
             ops.incidents
         );
         nobody_leaves(&ops);
+    }
+
+    fn silent_testenv() -> FilterRed {
+        FilterRed {
+            name: REPO_TESTENV.into(),
+            failed: vec![],
+        }
+    }
+
+    #[test_id(tei09gl)]
+    #[test]
+    fn a_pass_the_queue_ended_without_a_verdict_asks_no_mender_and_ends_naming_its_fault() {
+        let fault = "FAULT phase=fence-metrics-ready rc=75: round-vm: FENCE NO VERDICT: grafana-load metrics-ready: the round is not judged";
+        let mut f = Fake {
+            prior_filter: Some(silent_testenv()),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            no_verdict: Some(fault.into()),
+            ..Ops::default()
+        };
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(why.contains(fault), "{why}");
+        assert!(!why.contains("its mender gave no answer"), "{why}");
+        assert!(ops.asked.is_empty(), "{:?}", ops.asked);
+        assert!(ops.incidents[0].1[0].contains(fault), "{:?}", ops.incidents);
+        nobody_leaves(&ops);
+    }
+
+    #[test_id(tnun40u)]
+    #[test]
+    fn a_pass_with_a_verdict_whose_ci_entry_was_red_still_asks_the_testenv_mender() {
+        let mut f = Fake {
+            prior_filter: Some(silent_testenv()),
+            ..Fake::default()
+        };
+        let mut ops = Ops::saying("testenv", said(Outcome::Returned, &["m2"], "ci red"));
+        run(&mut f, &mut ops, three());
+        assert_eq!(ops.asked, ["testenv"]);
+    }
+
+    #[test_id(tk8gz4h)]
+    #[test]
+    fn a_pass_without_a_verdict_that_recorded_a_real_red_still_asks_that_reds_mender() {
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            no_verdict: Some("FAULT phase=x rc=75".into()),
+            ..Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"))
+        };
+        run(&mut f, &mut ops, three());
+        assert_eq!(ops.asked, ["unit-tests"]);
     }
 
     #[test_id(t6okj3e)]

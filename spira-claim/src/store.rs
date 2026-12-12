@@ -96,6 +96,8 @@ pub struct Config {
     pub runes: String,
     /// `SPIRA_INCIDENT_LABEL` — an incident never stacks on a fix that has not landed.
     pub incident_label: String,
+    /// The labels that mark an item a repair; read only under a bias.
+    pub repair_labels: RepairLabels,
     /// `SPIRA_PILGRIM_LABEL` — a pilgrimage never stacks on a fix that has not landed.
     pub pilgrim_label: String,
     /// `SPIRA_SKULD_LABEL` — a Skuld session runs the release and never stacks on a blocker that has not landed.
@@ -114,6 +116,48 @@ pub struct Config {
     pub control_store: bool,
 }
 
+/// The labels that mark an item a repair, read from the configuration when asked for: a claim
+/// with no bias never asks.
+#[derive(Clone)]
+pub struct RepairLabels(std::sync::Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>);
+
+impl std::fmt::Debug for RepairLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("RepairLabels")
+    }
+}
+
+impl Default for RepairLabels {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(|| {
+            Self::KEYS
+                .iter()
+                .map(|key| spira_config::process::cfg(key))
+                .collect()
+        }))
+    }
+}
+
+impl RepairLabels {
+    pub const KEYS: [&'static str; 3] = [
+        "SPIRA_INCIDENT_LABEL",
+        "SPIRA_RED_TRACKER_LABEL",
+        "SPIRA_MENDER_LABEL",
+    ];
+
+    /// The labels as `read` answers, in place of the configuration.
+    pub fn answering(
+        read: impl Fn() -> Result<Vec<String>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(read))
+    }
+
+    /// The labels, or the first key that does not resolve, named.
+    pub fn get(&self) -> Result<Vec<String>, String> {
+        (self.0)()
+    }
+}
+
 /// Every field of [`Config`], each its own `cfg`/`cfg_parse` call — `Err` names the first
 /// key that would not resolve and refuses; the caller (`dispatch`) turns that into
 /// `Outcome::cannot_tell` rather than guessing a value for any of the rest.
@@ -130,6 +174,7 @@ pub fn load_config() -> Result<Config, String> {
         open_children_label: spira_config::process::cfg("SPIRA_OPEN_CHILDREN_LABEL")?,
         runes: spira_config::process::cfg("SPIRA_RUNES")?,
         incident_label: spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?,
+        repair_labels: RepairLabels::default(),
         pilgrim_label: spira_config::process::cfg("SPIRA_PILGRIM_LABEL")?,
         skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
         steward_label: spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,

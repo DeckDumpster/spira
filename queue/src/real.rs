@@ -1367,6 +1367,11 @@ impl Lib for RealLib {
             body,
         )
     }
+    fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
+        let field = format!("{}={origin}", bead::CAME_FROM_KEY);
+        self.file(actor, &["update", id, "--set-metadata", &field], "")
+            .map(|_| ())
+    }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         if !self.bead_live(id) {
             return Ok(false);
@@ -2043,6 +2048,7 @@ impl Scripts for RealScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         let spec = results.with_extension("policy-run.json");
         let written = serde_json::to_string(run)
@@ -2066,7 +2072,7 @@ impl Scripts for RealScripts {
             Some(deny_list),
             false,
             None,
-            None,
+            pass,
         )
     }
     fn pass_alive(&self, pid: u32) -> bool {

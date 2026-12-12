@@ -116,7 +116,12 @@ impl crate::composed::Content for Content {
 
 /// One request through the server's own reader, answer and writer, with `w` as its store and
 /// bd; the client half is spira-lc's own socket client.
-fn over(w: &World, content: &Content, argv: &[&str], stdin: Option<&str>) -> (i32, String, String) {
+fn over(
+    w: &World,
+    content: &impl crate::composed::Content,
+    argv: &[&str],
+    stdin: Option<&str>,
+) -> (i32, String, String) {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let body = stdin.map(str::to_string);
     let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();

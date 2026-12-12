@@ -25,8 +25,8 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark, DECLINE_NOTE_PREFIX,
-    HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
+    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark, CAME_FROM_KEY,
+    DECLINE_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
     headed, heading, heading_lines, information_note_start, is_bead_token, is_harness_note,
@@ -1139,6 +1139,22 @@ pub fn priority_note(actor: &str, old: Option<i64>, new: i64, reason: Option<&st
         note.push_str(&format!(" Reason: {r}"));
     }
     note
+}
+
+/// The note recorded on a bead whose GitHub reference was set, changed or cleared.
+pub fn external_ref_note(actor: &str, old: &str, new: &str, why: &str) -> String {
+    let shown = |r: &str| {
+        if r.is_empty() {
+            "none".to_string()
+        } else {
+            r.to_string()
+        }
+    };
+    format!(
+        "GitHub reference changed {} (was {}) by {actor}. Why: {why}",
+        shown(new),
+        shown(old)
+    )
 }
 
 /// Parses one `bd dep list <id> --type blocks --json` payload into the list of

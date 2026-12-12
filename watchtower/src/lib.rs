@@ -1,6 +1,10 @@
 //! watchtower as a library: the readings the sweep takes and the sentinel's detectors, which the
 //! sentinel's pass calls in-process.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
 pub mod branch_guard;
 pub mod conditions;
 pub mod cpu_throttle;

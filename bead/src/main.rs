@@ -45,6 +45,7 @@ fn main() {
         "pilgrimage" => cmd_pilgrimage(&home, &rest),
         "amend" => cmd_amend(&home, &rest),
         "label" => cmd_label(&home, &rest),
+        "external-ref" => cmd_external_ref(&rest),
         "drop" => cmd_drop(&rest),
         "decline-draft" => cmd_decline_draft(&rest),
         "backfill-drafted-by" => cmd_backfill_drafted_by(&rest),
@@ -76,7 +77,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -123,6 +124,8 @@ thread_local! {
     static TEST_SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Stands in for the brief at a repository's landing ref; unset, the real lookup runs.
     static TEST_BRIEF: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The declared roster a test's source-check look reads; `source-check` is not on it unless a test puts it there.
+    static TEST_RUNES: std::cell::Cell<&'static str> = const { std::cell::Cell::new("builder skuld") };
 }
 
 /// The git a submitted filing runs: exit, with stdout on success and stderr otherwise.
@@ -535,6 +538,23 @@ fn set_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Records the item a filing came from on the item just filed, whose id is in `printed`.
+fn record_origin(printed: &str, origin: &str) -> i32 {
+    let Some(item) = parse_created_id(printed) else {
+        complain(&format!(
+            "bead: file: filed, but its id could not be read to record that it came from {origin}"
+        ));
+        return 1;
+    };
+    match set_metadata(&item, drafts::CAME_FROM_KEY, origin) {
+        Ok(()) => 0,
+        Err(why) => {
+            complain(&format!("bead: {item} filed, but its origin {origin} was not recorded on it: {why}; record it with: spira-lc content update {item} --set-metadata {}={origin}", drafts::CAME_FROM_KEY));
+            1
+        }
+    }
+}
+
 fn say_unrecorded(item: &str, title: &str, request: &str, why: &str) {
     complain(&format!("bead: {item} filed, but draft \"{title}\" was not recorded on {request}: {why}; record it with: bead.sh amend {item} --replace --drafted-by {request} --body-file <the same body>"));
 }
@@ -655,6 +675,8 @@ struct Drafted {
     request: bead::ShowRow,
     body: String,
     sectioned: bool,
+    /// The fingerprint of this draft's title and digest when it was admitted unchecked because a stop is not held.
+    unchecked: Option<String>,
 }
 
 /// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one for a repository
@@ -666,6 +688,7 @@ fn skuld_gate(
     drafted_by: Option<&str>,
     repo: Option<&str>,
     express: bool,
+    stop: bool,
 ) -> Result<Drafted, i32> {
     let refuse = |why: String| {
         spira_otel::metrics::process::count("spira_skuld_refusals", 1, &[("op", op)]);
@@ -702,6 +725,43 @@ fn skuld_gate(
     ) {
         return refuse(why);
     }
+    let mut unchecked = None;
+    match source_check_rostered() {
+        Err(e) => {
+            return refuse(format!(
+                "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
+            ))
+        }
+        Ok(false) => {}
+        Ok(true) => {
+            let Some(text) = bead::source_check::body_of(&row.notes, title) else {
+                return refuse(format!(
+                    "cannot tell what {id} holds for \"{title}\", so the filing waits; retry"
+                ));
+            };
+            let judged = bead::source_check::Judged {
+                title: title.to_string(),
+                digest: drafts::digest(&text),
+            };
+            match bead::source_check::call_over(&row.metadata, &judged.title, &judged.digest) {
+                Some(bead::source_check::Call::Match) => {}
+                _ if bead::source_check::overruled(
+                    &row.metadata,
+                    &judged.title,
+                    &judged.digest,
+                ) => {}
+                _ if stop => unchecked = Some(bead::source_check::fingerprint(&[judged])),
+                found => {
+                    let seen = match found {
+                        Some(call) => format!("{} over this draft", call.text()),
+                        None if bead::source_check::records(&row.metadata).is_empty() => "no source-check verdict".to_string(),
+                        None => "a source-check verdict over other text, none over this draft as it stands".to_string(),
+                    };
+                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>), or the operator overrules: steward overrule {id} \"<why>\""));
+                }
+            }
+        }
+    }
     let briefed = match repo.map(has_brief).transpose() {
         Ok(b) => b == Some(true),
         Err(e) => return refuse(format!("cannot tell whether the repository has a product brief, so the filing waits: {e}; retry")),
@@ -720,68 +780,135 @@ fn skuld_gate(
         request: row,
         body,
         sectioned,
+        unchecked,
     })
+}
+
+/// Whether `source-check` is in the roster the config declares; a declared empty roster holds every shipped rune.
+fn source_check_rostered() -> Result<bool, String> {
+    let home = spira_config::resolve::locate_home_for_process()?;
+    #[cfg(test)]
+    let roster = TEST_RUNES.with(|r| r.get()).to_string();
+    #[cfg(not(test))]
+    let roster = spira_config::process::cfg("SPIRA_RUNES")?;
+    Ok(
+        spira_config::runes::spira_runes(&home, Some(roster.as_str()))
+            .split_whitespace()
+            .any(|r| r == bead::source_check::RUNE),
+    )
 }
 
 /// Dispatches the steward to read an express item once it lands: its pass waits on the item.
 fn file_express_pass(home: &str, item: &str, repo: &str) {
-    let filed = (|| {
-        let labels = rune_predicate(home, bead::steward::RUNE)
-            .map_err(|e| e.to_string())?
-            .labels;
-        let ready = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs() as i64;
-        let pass = bead::steward::Pass {
-            target: bead::steward::Target::Item(item.to_string()),
-            repo: repo.to_string(),
-            ready,
-            change: None,
-        };
-        let title = format!("Steward pass: {item}");
-        let args = s(&[
-            "create",
-            &title,
-            "-l",
-            &bead::work_labels(&labels, repo),
-            "--body-file",
-            "-",
-            "--silent",
-        ]);
-        match door_create(
-            &mut std::io::sink(),
-            &args,
-            Some(&pass.body()),
-            None,
-            &[item.to_string()],
-            Some(&title),
-            Some(&title),
-            false,
-            None,
-            Some(repo),
-            None,
-         false,
-) {
-            0 => lc()?
-                .answer(&[
-                    "fact",
-                    "add",
-                    item,
-                    "--kind",
-                    spira_config::fact_kind::STEWARD_PASS.as_str(),
-                    "--actor",
-                    "bead",
-                    "--cause",
-                    spira_config::change_pass::FILED_WITH_ITEM,
-                ])
-                .map(|_| ())
-                .map_err(|e| format!("it is filed, but {item} was not marked, so a second one follows its landing: {e}")),
-            rc => Err(format!("the filing exited {rc}")),
-        }
-    })();
-    if let Err(e) = filed {
+    let pass = bead::steward::Pass {
+        target: bead::steward::Target::Item(item.to_string()),
+        repo: repo.to_string(),
+        ready: now_secs().unwrap_or_default(),
+        change: None,
+    };
+    let marked = |lc: &spira_store::lc_call::LcClient| {
+        lc.answer(&[
+            "fact",
+            "add",
+            item,
+            "--kind",
+            spira_config::fact_kind::STEWARD_PASS.as_str(),
+            "--actor",
+            "bead",
+            "--cause",
+            spira_config::change_pass::FILED_WITH_ITEM,
+        ])
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "it is filed, but {item} was not marked, so a second one follows its landing: {e}"
+            )
+        })
+    };
+    if let Err(e) = file_pass(
+        home,
+        bead::steward::RUNE,
+        item,
+        repo,
+        &format!("Steward pass: {item}"),
+        &pass.body(),
+        Some(&marked),
+    ) {
         complain(&format!("bead: {item} is filed express, but the steward pass that reads it once it lands was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo} --depends-on {item} --body-file <Item/Repo/Ready lines>"));
+    }
+}
+
+/// Dispatches the source check to read a draft filed unheld once it lands: its pass waits on the item.
+fn file_source_check_pass(home: &str, item: &str, request: &str, repo: &str, drafts: &str) {
+    let pass = bead::source_check::Pass {
+        request: request.to_string(),
+        repo: repo.to_string(),
+        ready: now_secs().unwrap_or_default(),
+        catchup: false,
+        drafts: drafts.to_string(),
+    };
+    let body = format!("{}Item: {item}\n", pass.body());
+    let title = format!("{} ({item})", bead::source_check::pass_title(request));
+    if let Err(e) = file_pass(
+        home,
+        bead::source_check::RUNE,
+        item,
+        repo,
+        &title,
+        &body,
+        None,
+    ) {
+        complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Catch-up/Drafts lines>", bead::source_check::RUNE));
+    }
+}
+
+fn now_secs() -> Result<i64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|e| e.to_string())
+}
+
+type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 'a;
+
+/// Files `rune`'s pass bead, waiting on `item`; `mark` then records it on the item.
+fn file_pass(
+    home: &str,
+    rune: &str,
+    item: &str,
+    repo: &str,
+    title: &str,
+    body: &str,
+    mark: Option<&Mark<'_>>,
+) -> Result<(), String> {
+    let labels = rune_predicate(home, rune)
+        .map_err(|e| e.to_string())?
+        .labels;
+    let args = s(&[
+        "create",
+        title,
+        "-l",
+        &bead::work_labels(&labels, repo),
+        "--body-file",
+        "-",
+        "--silent",
+    ]);
+    match door_create(
+        &mut std::io::sink(),
+        &args,
+        Some(body),
+        None,
+        &[item.to_string()],
+        Some(title),
+        Some(title),
+        false,
+        None,
+        Some(repo),
+        None,
+        false,
+    ) {
+        0 => mark.map_or(Ok(()), |m| m(&lc()?)),
+        rc => Err(format!("the filing exited {rc}")),
     }
 }
 
@@ -1080,6 +1207,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut stack_after: Option<String> = None;
     let mut part: Option<String> = None;
     let mut drafted_by: Option<String> = None;
+    let mut came_from: Option<String> = None;
     let mut redraft_of: Option<String> = None;
     let mut issue: Option<String> = None;
     let mut no_issue = false;
@@ -1088,6 +1216,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--came-from" => {
+                i += 1;
+                came_from = args.get(i).cloned();
+                if came_from.as_deref().is_none_or(str::is_empty) {
+                    eprintln!("bead: --came-from needs a bead id");
+                    return 2;
+                }
+            }
             "--redraft-of" => {
                 i += 1;
                 redraft_of = args.get(i).cloned();
@@ -1245,6 +1381,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     }
 
     let mut request_id: Option<String> = None;
+    let mut unchecked: Option<(String, String)> = None;
     let mut github_ref: Option<String> = issue.clone();
     if let (Some(text), Some(resolved)) = (&issue, &resolved_redraft) {
         if text != resolved {
@@ -1292,7 +1429,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             .as_deref()
             .map(|f| std::fs::read_to_string(f).unwrap_or_default());
         let Drafted {
-            id, request, body, ..
+            id,
+            request,
+            body,
+            unchecked: unchecked_fp,
+            ..
         } = match skuld_gate(
             "file",
             &title,
@@ -1300,10 +1441,12 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             drafted_by.as_deref(),
             repo.as_deref(),
             express,
+            express || (submitted && tip.is_some()),
         ) {
             Ok(drafted) => drafted,
             Err(rc) => return rc,
         };
+        unchecked = unchecked_fp.map(|fp| (id.clone(), fp));
         request_id = Some(id.clone());
         let origin = bead::steward::redraft_of(&request.description).and_then(shown_row);
         let resolved = github_ref_of(&request)
@@ -1453,6 +1596,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
 
     if submitted && kind != "work" {
         eprintln!("bead: --submitted applies only to work beads");
+        return 2;
+    }
+
+    if came_from.is_some() && kind != "work" {
+        eprintln!("bead: --came-from applies only to work beads");
         return 2;
     }
 
@@ -1655,6 +1803,10 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         );
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
+        let rc = match (rc, came_from.as_deref()) {
+            (0, Some(origin)) => record_origin(&printed, origin),
+            _ => rc,
+        };
         // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
         if express && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
@@ -1662,6 +1814,10 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass follows this express item: {e}")),
                 _ => {}
             }
+        }
+        if let (Some((request, fingerprint)), Some(item)) = (&unchecked, parse_created_id(&printed))
+        {
+            file_source_check_pass(home, &item, request, &repo, fingerprint);
         }
         if rc == 0 {
             spira_otel::metrics::process::count(
@@ -2056,6 +2212,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 drafted_by.as_deref(),
                 repo.as_deref(),
                 false,
+                false,
             ) {
                 Ok(d) => {
                     drafted = Some((d.id, title));
@@ -2063,6 +2220,11 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 }
                 Err(rc) => return rc,
             }
+        } else if drafted_by.is_some() {
+            complain(&format!(
+                "bead: amend: --drafted-by applies only to a builder item a Skuld-bound persona claims; {id} is not one"
+            ));
+            return 2;
         }
     } else if drafted_by.is_some() {
         eprintln!(
@@ -2878,6 +3040,82 @@ fn cmd_dep_convert(args: &[String]) -> i32 {
 // =========================================================================================
 // dep remove
 // =========================================================================================
+
+/// `external-ref <id> (--set <ref> | --clear) --why <why>`: gives, corrects or clears a bead's
+/// GitHub reference and records who did it and why as a note.
+fn cmd_external_ref(args: &[String]) -> i32 {
+    let refuse = |why: &str| {
+        complain(&format!("bead: external-ref: refusing: {why}"));
+        2
+    };
+    let Some((id, flags)) = args.split_first().filter(|(i, _)| !i.starts_with('-')) else {
+        return refuse("usage: bead.sh external-ref <id> (--set github:<owner>/<repo>#<n> | --clear) --why \"<why>\"");
+    };
+    let (mut set, mut clear, mut why) = (None, false, None);
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        match f.as_str() {
+            "--clear" => clear = true,
+            "--set" | "--why" => {
+                let Some(v) = it.next() else {
+                    return refuse(&format!("{f} takes a value"));
+                };
+                if f == "--set" {
+                    set = Some(v.clone());
+                } else {
+                    why = Some(v.clone());
+                }
+            }
+            other => return refuse(&format!("unknown option: {other}")),
+        }
+    }
+    let new = match (&set, clear) {
+        (Some(_), true) => return refuse("--set and --clear are exclusive; give one"),
+        (None, false) => return refuse("--set <ref> or --clear is required"),
+        (Some(r), false) => match bead::issue_ref(r) {
+            Ok(r) => r.to_string(),
+            Err(_) => {
+                return refuse(&format!(
+                    "--set {r}: not a GitHub reference; give github:<owner>/<repo>#<n>"
+                ))
+            }
+        },
+        (None, true) => String::new(),
+    };
+    let Some(why) = why.filter(|w| !w.trim().is_empty()) else {
+        return refuse("--why \"<why>\" is required: say why the reference changes");
+    };
+    let Some(actor) = ["BEADS_ACTOR", "USER"]
+        .iter()
+        .find_map(|k| env::var(k).ok().filter(|a| !a.is_empty()))
+    else {
+        return refuse(
+            "no caller: set BEADS_ACTOR (or USER) so the note can name who changed the reference",
+        );
+    };
+    let Some(row) = shown_row(id) else {
+        return refuse(&format!("{id}: no such bead"));
+    };
+    if row.external_ref == new {
+        let held = if new.is_empty() { "none" } else { new.as_str() };
+        println!("bead: external-ref: {id} already carries {held}; nothing changed");
+        return 0;
+    }
+    let upd = put(&["update", id, "--external-ref", &new], None);
+    let took = upd == 0 || shown_row(id).is_some_and(|after| after.external_ref == new);
+    if !took {
+        return upd;
+    }
+    let noted = put_note(
+        id,
+        &bead::external_ref_note(&actor, &row.external_ref, &new, why.trim()),
+    );
+    if upd != 0 {
+        upd
+    } else {
+        noted
+    }
+}
 
 fn cmd_label(home: &str, args: &[String]) -> i32 {
     let (verb, id, label) = match args {
@@ -4530,6 +4768,214 @@ mod tests {
         );
     }
 
+    fn external_ref_as(actor: Option<&str>, args: &[&str]) -> i32 {
+        let _env = testkit::env(&[("BEADS_ACTOR", actor), ("USER", None)]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        cmd_external_ref(&argv(args))
+    }
+
+    fn updates_and_notes(d: &Door) -> Vec<Vec<String>> {
+        sent(d)
+            .into_iter()
+            .filter(|a| a[1] == "update" || a[1] == "note")
+            .collect()
+    }
+
+    const BARE: &str = r#"[{"id":"sp-a","labels":["spira"]}]"#;
+    const SEVEN: &str = r#"[{"id":"sp-a","labels":["spira"],"external_ref":"github:o/r#7"}]"#;
+
+    #[test_id(t5xr1fz)]
+    #[test]
+    fn external_ref_refuses_what_it_cannot_record_naming_each_cause_and_writes_nothing() {
+        for (args, actor, named) in [
+            (
+                &["sp-a", "--set", "o/r#7", "--why", "w"][..],
+                Some("op"),
+                "not a GitHub reference",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#x", "--why", "w"],
+                Some("op"),
+                "not a GitHub reference",
+            ),
+            (&["sp-a", "--set", "github:o/r#7"], Some("op"), "--why"),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--why", "  "],
+                Some("op"),
+                "--why",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--clear", "--why", "w"],
+                Some("op"),
+                "exclusive",
+            ),
+            (
+                &["sp-a", "--why", "w"],
+                Some("op"),
+                "--set <ref> or --clear",
+            ),
+            (
+                &["sp-none", "--set", "github:o/r#7", "--why", "w"],
+                Some("op"),
+                "no such bead",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--why", "w"],
+                None,
+                "no caller",
+            ),
+        ] {
+            let d = install(vec![
+                ("content show sp-a", 0, BARE),
+                ("content show sp-none", 1, ""),
+            ]);
+            assert_eq!(external_ref_as(actor, args), 2, "{args:?}");
+            assert!(said().contains(named), "{args:?}: {}", said());
+            assert!(updates_and_notes(&d).is_empty(), "{args:?}: {:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tq8m3dn)]
+    #[test]
+    fn external_ref_sets_then_records_one_note_naming_old_new_actor_and_why() {
+        let d = install(vec![("content show sp-a", 0, BARE)]);
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "built for #7"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        let sent_writes = writes(&d);
+        assert_eq!(sent_writes.len(), 2, "{sent_writes:?}");
+        assert_eq!(
+            sent_writes[0].0,
+            argv(&[
+                "content",
+                "update",
+                "sp-a",
+                "--external-ref",
+                "github:o/r#7"
+            ])
+        );
+        assert_eq!(
+            sent_writes[1].0,
+            argv(&["content", "note", "sp-a", "--stdin"])
+        );
+        let text = sent_writes[1].1.clone().unwrap();
+        for part in ["none", "github:o/r#7", "operator", "built for #7"] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+        drop(d);
+
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        let args = ["sp-a", "--set", "github:o/r#8", "--why", "wrong issue"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        let text = writes(&d)[1].1.clone().unwrap();
+        assert!(
+            text.contains("github:o/r#7") && text.contains("github:o/r#8"),
+            "{text}"
+        );
+        drop(d);
+
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        assert_eq!(
+            external_ref_as(Some("operator"), &["sp-a", "--clear", "--why", "not it"]),
+            0
+        );
+        let sent_writes = writes(&d);
+        assert_eq!(
+            sent_writes[0].0,
+            argv(&["content", "update", "sp-a", "--external-ref", ""])
+        );
+        assert!(sent_writes[1].1.clone().unwrap().contains("none"));
+    }
+
+    #[test_id(tb6n0ys)]
+    #[test]
+    fn external_ref_whose_update_fails_exits_nonzero_and_records_no_note() {
+        let d = install(vec![
+            ("content show sp-a", 0, BARE),
+            ("content update", 3, ""),
+        ]);
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert!(sent(&d).iter().all(|a| a[1] != "note"), "{:?}", sent(&d));
+    }
+
+    #[test_id(t0a4shh)]
+    #[test]
+    fn external_ref_that_took_but_left_its_closeout_behind_exits_nonzero_and_still_notes() {
+        let d = install(vec![
+            ("content show sp-a", 0, SEVEN),
+            ("content update", 3, ""),
+        ]);
+        *d.first.lock().unwrap() = vec![("content show sp-a", 0, BARE)];
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert_eq!(updates_and_notes(&d).len(), 2, "{:?}", sent(&d));
+    }
+
+    #[test_id(t2ke7hv)]
+    #[test]
+    fn external_ref_with_nothing_to_change_sends_neither_update_nor_note() {
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        let same = ["sp-a", "--set", "github:o/r#7", "--why", "again"];
+        assert_eq!(external_ref_as(Some("operator"), &same), 0, "{}", said());
+        assert!(updates_and_notes(&d).is_empty(), "{:?}", sent(&d));
+        drop(d);
+        let d = install(vec![("content show sp-a", 0, BARE)]);
+        assert_eq!(
+            external_ref_as(
+                Some("operator"),
+                &["sp-a", "--clear", "--why", "none to clear"]
+            ),
+            0
+        );
+        assert!(updates_and_notes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(tx4b9wc)]
+    #[test]
+    fn a_linked_request_gives_its_reference_to_items_filed_from_it_and_leaves_issue_filings_open() {
+        let dir = testkit::TempDir::new("bead-linked-request");
+        let bare = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![("content show sp-req", 0, bare)]);
+        let args = ["sp-req", "--set", "github:o/r#7", "--why", "request for #7"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        assert_eq!(updates_and_notes(&d).len(), 2);
+        drop(d);
+
+        let carriers = r#"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"]},{"id":"sp-intake","external_ref":"github:o/r#7","labels":["spira","draft"]}]"#;
+        let d = install(vec![
+            ("content ref github:o/r#7", 0, carriers),
+            ("content create", 0, "sp-req2\n"),
+        ]);
+        let given = body_with(dir.path(), FENCED);
+        let extra = [
+            "--for",
+            "skuld",
+            "--issue",
+            "github:o/r#7",
+            "--body-file",
+            &given,
+        ];
+        assert_eq!(file_as(dir.path(), None, &extra), 0, "{}", said());
+        assert!(create_of(&d).is_some(), "{:?}", sent(&d));
+        drop(d);
+
+        let linked = r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![
+            ("content show sp-req", 0, linked),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
+            0,
+            "{}",
+            said()
+        );
+        assert_eq!(
+            ref_on(&create_of(&d).expect("created")),
+            Some("github:o/r#7")
+        );
+    }
+
     #[test_id(t43e7w2)]
     #[test]
     fn a_malformed_issue_and_an_issue_with_no_issue_are_refused_by_name() {
@@ -4810,7 +5256,13 @@ mod tests {
         }
     }
 
-    const DRAFT_REQUEST: &str = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+    fn draft_request() -> &'static str {
+        request_noting("### Draft: T\n\n## Build\nthe thing", None)
+    }
+
+    fn rostered() {
+        TEST_RUNES.with(|r| r.set("builder skuld source-check"));
+    }
 
     fn filed_key() -> String {
         bead::draft_key(bead::DraftMark::Filed, "T")
@@ -4819,9 +5271,10 @@ mod tests {
     #[test_id(tjliy7i)]
     #[test]
     fn a_drafted_filing_records_the_item_on_its_request() {
+        rostered();
         let dir = testkit::TempDir::new("bead-file-drafted-record");
         let d = install(vec![
-            ("content show sp-req", 0, DRAFT_REQUEST),
+            ("content show sp-req", 0, draft_request()),
             ("content create", 0, "sp-new\n"),
         ]);
         assert_eq!(
@@ -4846,7 +5299,7 @@ mod tests {
     fn a_drafted_filing_records_its_request_on_the_item_as_a_field() {
         let dir = testkit::TempDir::new("bead-file-drafted-field");
         let d = install(vec![
-            ("content show sp-req", 0, DRAFT_REQUEST),
+            ("content show sp-req", 0, draft_request()),
             ("content create", 0, "sp-new\n"),
         ]);
         assert_eq!(
@@ -4860,6 +5313,30 @@ mod tests {
                 "sp-new",
                 "--set-metadata",
                 "drafted_by=sp-req"
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+    }
+
+    #[test_id(tqx1c4m)]
+    #[test]
+    fn a_filing_that_came_from_an_item_records_it_on_the_item_as_a_field() {
+        let dir = testkit::TempDir::new("bead-file-came-from");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        assert_eq!(
+            file_as(dir.path(), None, &["--came-from", "sp-x"]),
+            0,
+            "{}",
+            said()
+        );
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-new",
+                "--set-metadata",
+                "came_from=sp-x"
             ])),
             "{:?}",
             sent(&d)
@@ -4939,7 +5416,7 @@ mod tests {
     fn a_drafted_filing_whose_record_fails_still_files_and_says_how_to_record_it() {
         let dir = testkit::TempDir::new("bead-file-drafted-record-fails");
         let d = install(vec![
-            ("content show sp-req", 0, DRAFT_REQUEST),
+            ("content show sp-req", 0, draft_request()),
             ("content create", 0, "sp-new\n"),
             ("content update sp-req", 5, "busy\n"),
         ]);
@@ -4971,7 +5448,7 @@ mod tests {
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         let item = r#"[{"id":"sp-f","title":"T","issue_type":"task","description":"old","labels":["spira","plan","repo:r"]}]"#;
         let d = install(vec![
-            ("content show sp-req", 0, DRAFT_REQUEST),
+            ("content show sp-req", 0, draft_request()),
             ("content show sp-f", 0, item),
         ]);
         let rc = spira_config::process::with_fresh(|| {
@@ -5325,6 +5802,15 @@ mod tests {
         notes: &str,
         verdict: Option<(bead::steward::Call, &str, &str)>,
     ) -> &'static str {
+        request_checked(notes, verdict, Some(bead::source_check::Call::Match))
+    }
+
+    /// The request with its steward `verdict` and a source-check verdict `checked` over each draft's text.
+    fn request_checked(
+        notes: &str,
+        verdict: Option<(bead::steward::Call, &str, &str)>,
+        checked: Option<bead::source_check::Call>,
+    ) -> &'static str {
         let mut metadata = serde_json::Map::new();
         if let Some((call, judged, text)) = verdict {
             let v = bead::steward::Verdict {
@@ -5336,6 +5822,24 @@ mod tests {
                 bead::draft_key(bead::DraftMark::Verdict, "T"),
                 v.encode().into(),
             );
+        }
+        if let Some(call) = checked {
+            let judged = notes
+                .lines()
+                .filter_map(|l| l.strip_prefix("### Draft: "))
+                .map(|title| bead::source_check::Judged {
+                    title: title.to_string(),
+                    digest: drafts::digest(
+                        &bead::source_check::body_of(notes, title).unwrap_or_default(),
+                    ),
+                })
+                .collect();
+            let record = bead::source_check::Record {
+                call,
+                judged,
+                ledger: serde_json::json!({}),
+            };
+            metadata.insert(record.key(), record.encode().into());
         }
         let row = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": notes, "metadata": metadata}]);
         Box::leak(row.to_string().into_boxed_str())
@@ -5356,6 +5860,7 @@ mod tests {
     #[test_id(t50a4qt)]
     #[test]
     fn a_draft_for_a_repository_with_a_brief_is_refused_without_a_verdict_and_names_the_exit() {
+        rostered();
         let dir = testkit::TempDir::new("bead-steward-none");
         briefed();
         let d = install(vec![
@@ -5379,6 +5884,7 @@ mod tests {
     #[test_id(tn6l9pl)]
     #[test]
     fn a_fitting_draft_files_unchanged_and_one_that_fits_with_files_with_its_section() {
+        rostered();
         use bead::steward::Call;
         let draft = "## Build\nthe thing";
         for (call, text, want) in [
@@ -5413,6 +5919,234 @@ mod tests {
                 said()
             );
             assert_eq!(created_body(&d), want);
+        }
+    }
+
+    fn with_metadata(row: &str, key: &str, value: &str) -> &'static str {
+        let mut v: serde_json::Value = serde_json::from_str(row).unwrap();
+        v[0]["metadata"][key] = value.into();
+        Box::leak(v.to_string().into_boxed_str())
+    }
+
+    const TWO_DRAFTS: &str = "### Draft: A\n\n## Build\nfirst\n### Draft: B\n\n## Build\nsecond";
+
+    fn file_titled_from(row: &'static str, title: &str, extra: &[&str]) -> (i32, Arc<Door>) {
+        let dir = testkit::TempDir::new("bead-source-check");
+        let d = install(vec![
+            ("content show sp-req", 0, row),
+            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        script_git(vec![(
+            "rev-parse",
+            0,
+            "1111111111111111111111111111111111111111\n",
+        )]);
+        let mut args = vec!["--drafted-by", "sp-req", "--no-body"];
+        args.extend_from_slice(extra);
+        (file_titled(dir.path(), title, "", Some("1"), &args), d)
+    }
+
+    fn unchecked(call: Option<bead::source_check::Call>) -> &'static str {
+        request_checked("### Draft: T\n\n## Build\nthe thing", None, call)
+    }
+
+    fn passes(d: &Door) -> usize {
+        sent(d)
+            .iter()
+            .filter(|a| a[1] == "create" && a.iter().any(|x| x.starts_with("Source-check pass:")))
+            .count()
+    }
+
+    #[test_id(ti5c6uv)]
+    #[test]
+    fn a_rostered_source_check_refuses_a_draft_with_no_verdict_and_names_both_exits() {
+        rostered();
+        let (rc, d) = file_titled_from(unchecked(None), "T", &[]);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        let said = said();
+        assert!(
+            said.contains("sp-req")
+                && said.contains("no source-check verdict")
+                && said.contains("--redraft-of sp-req")
+                && said.contains("steward overrule sp-req"),
+            "{said}"
+        );
+    }
+
+    #[test_id(thxplz7)]
+    #[test]
+    fn a_draft_files_without_a_verdict_while_source_check_is_not_rostered() {
+        let (rc, d) = file_titled_from(unchecked(None), "T", &[]);
+        assert_eq!(rc, 0, "{}", said());
+        assert!(created(&d));
+        assert_eq!(passes(&d), 0);
+    }
+
+    #[test_id(tgf6hq2)]
+    #[test]
+    fn an_empty_declared_roster_holds_the_shipped_source_check_and_refuses() {
+        TEST_RUNES.with(|r| r.set(""));
+        let (rc, d) = file_titled_from(unchecked(None), "T", &[]);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+    }
+
+    #[test_id(t7bzac1)]
+    #[test]
+    fn a_gaps_verdict_refuses_and_says_how_many() {
+        rostered();
+        let (rc, d) =
+            file_titled_from(unchecked(Some(bead::source_check::Call::Gaps(3))), "T", &[]);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(said().contains("gaps 3"), "{}", said());
+    }
+
+    #[test_id(tkck51v)]
+    #[test]
+    fn a_match_over_other_text_refuses() {
+        rostered();
+        let other = request_checked(
+            "### Draft: T\n\n## Build\nthe thing",
+            None,
+            Some(bead::source_check::Call::Match),
+        );
+        let row = other.replace("the thing\"", "the thing, changed\"");
+        let moved = row.replacen("\\nthe thing\"", "\\nthe thing, changed\"", 1);
+        assert_ne!(moved, other);
+        let (rc, d) = file_titled_from(Box::leak(moved.into_boxed_str()), "T", &[]);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(said().contains("other text"), "{}", said());
+    }
+
+    #[test_id(tbwt4en)]
+    #[test]
+    fn filing_or_declining_one_draft_leaves_another_under_the_same_match_fileable() {
+        rostered();
+        let row = request_checked(TWO_DRAFTS, None, Some(bead::source_check::Call::Match));
+        let (rc, _) = file_titled_from(row, "A", &[]);
+        assert_eq!(rc, 0, "{}", said());
+        for (mark, value) in [
+            (bead::DraftMark::Filed, "sp-a"),
+            (bead::DraftMark::Declined, "no"),
+        ] {
+            let after = with_metadata(row, &bead::draft_key(mark, "A"), value);
+            let (rc, d) = file_titled_from(after, "B", &[]);
+            assert_eq!(rc, 0, "{}", said());
+            assert!(created(&d));
+        }
+    }
+
+    #[test_id(t4juarb)]
+    #[test]
+    fn a_replace_from_a_draft_without_a_match_is_refused() {
+        rostered();
+        let dir = testkit::TempDir::new("bead-source-check-replace");
+        let (rc, d) = amend_replace(
+            dir.path(),
+            unchecked(None),
+            "sp-f",
+            &["spira", "plan", "repo:r"],
+        );
+        assert_eq!(rc, 2, "{}", said());
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+        assert!(said().contains("steward overrule"), "{}", said());
+    }
+
+    /// `--replace --drafted-by sp-req` of `sp-f`, labelled `labels`, as the Concierge.
+    fn amend_replace(
+        dir: &std::path::Path,
+        request: &'static str,
+        item: &str,
+        labels: &[&str],
+    ) -> (i32, Arc<Door>) {
+        let spira_home = testkit::manifest_dir()
+            .join("../spira")
+            .to_string_lossy()
+            .into_owned();
+        let toml = spira_config::process::fixture_toml(dir, &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_HOME", Some(&spira_home)),
+            ("SPIRA_CONCIERGE", Some("1")),
+            ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes"))),
+        ]);
+        let body = dir.join("body.md");
+        std::fs::write(&body, "## Build\nthe thing").unwrap();
+        let row = serde_json::json!([{"id": item, "title": "T", "issue_type": "task", "description": "old", "labels": labels}]).to_string();
+        let d = install(vec![
+            ("content show sp-req", 0, request),
+            (
+                Box::leak(format!("content show {item}").into_boxed_str()),
+                0,
+                Box::leak(row.into_boxed_str()),
+            ),
+        ]);
+        let rc = spira_config::process::with_fresh(|| {
+            cmd_amend(
+                &spira_home,
+                &argv(&[
+                    item,
+                    "--replace",
+                    "--drafted-by",
+                    "sp-req",
+                    "--body-file",
+                    &body.to_string_lossy(),
+                ]),
+            )
+        })
+        .expect("the fixture resolves");
+        (rc, d)
+    }
+
+    #[test_id(tcr3dox)]
+    #[test]
+    fn a_replace_from_a_draft_of_an_item_no_skuld_bound_persona_claims_is_refused_and_leaves_its_body(
+    ) {
+        for roster in [true, false] {
+            TEST_RUNES.with(|r| {
+                r.set(if roster {
+                    "builder skuld source-check"
+                } else {
+                    "builder skuld"
+                })
+            });
+            let dir = testkit::TempDir::new("bead-amend-unbound");
+            let (rc, d) = amend_replace(
+                dir.path(),
+                unchecked(Some(bead::source_check::Call::Match)),
+                "sp-f",
+                &["spira", "repo:r"],
+            );
+            assert_eq!(rc, 2, "{roster}: {}", said());
+            assert!(writes(&d).is_empty(), "{roster}: {:?}", sent(&d));
+            assert!(
+                said().contains("applies only to a builder item"),
+                "{}",
+                said()
+            );
+        }
+    }
+
+    #[test_id(tor6djf)]
+    #[test]
+    fn an_express_or_submitted_draft_files_with_no_match_and_a_source_check_pass_only_where_rostered(
+    ) {
+        for (roster, want) in [(true, 1), (false, 0)] {
+            for extra in [&["--express"][..], &["--submitted", "--tip", TIP][..]] {
+                if roster {
+                    rostered();
+                } else {
+                    TEST_RUNES.with(|r| r.set("builder skuld"));
+                }
+                let (rc, d) = file_titled_from(unchecked(None), "T", extra);
+                assert_eq!(rc, 0, "{roster} {extra:?}: {}", said());
+                assert!(created(&d));
+                assert_eq!(passes(&d), want, "{roster} {extra:?}: {:?}", sent(&d));
+            }
         }
     }
 
@@ -5620,6 +6354,7 @@ mod tests {
     #[test_id(tj40nlg)]
     #[test]
     fn an_express_filing_is_admitted_with_no_verdict_and_gets_a_pass_that_waits_on_it() {
+        rostered();
         let dir = testkit::TempDir::new("bead-steward-express");
         briefed();
         let d = install(vec![
@@ -5708,7 +6443,7 @@ mod tests {
             "content update sp-req --set-metadata {}=dup of sp-x",
             bead::draft_key(bead::DraftMark::Declined, "T")
         );
-        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST)]);
+        let d = install(vec![("content show sp-req", 0, draft_request())]);
         assert_eq!(
             cmd_decline_draft(&argv(&[
                 "--request",
@@ -5732,7 +6467,7 @@ mod tests {
         );
         assert!(note.1.unwrap().starts_with(bead::DECLINE_NOTE_PREFIX));
 
-        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST)]);
+        let d = install(vec![("content show sp-req", 0, draft_request())]);
         assert_eq!(
             cmd_decline_draft(&argv(&[
                 "--request",

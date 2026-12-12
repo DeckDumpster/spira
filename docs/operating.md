@@ -127,7 +127,9 @@ body; such a bead can only be submitted with a verdict on the target (`work subm
 one nobody is working, and `--body-file F --replace` replaces its body; `bead.sh amend <id> --live --note
 ...` sends the change to the dwarf working it, which must answer before it can continue.
 `bead.sh label add|remove <id> <label>` edits labels and `bead.sh dep add|remove <id> <depends-on-id>`
-edits dependency edges. `bead.sh drop <id> --reason <text>` retires one. `bead.sh lint --all` checks beads
+edits dependency edges. `bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why "<why>"` gives,
+corrects or (`--clear`) removes the GitHub issue a bead is built for, recording who changed it and why as a
+note; the issue's closeout follows the new reference, including for a bead that has already settled. `bead.sh drop <id> --reason <text>` retires one. `bead.sh lint --all` checks beads
 against the contract and `bead.sh contract` prints it, with the personas, repositories and kinds it admits.
 
 ## Answering asks

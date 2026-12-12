@@ -143,14 +143,98 @@ pub fn call_over(
     title: &str,
     digest: &str,
 ) -> Option<Call> {
-    records(metadata)
+    let over: Vec<Call> = records(metadata)
         .into_iter()
-        .find(|r| {
+        .filter(|r| {
             r.judged
                 .iter()
                 .any(|j| j.title == title && j.digest == digest)
         })
         .map(|r| r.call)
+        .collect();
+    over.iter()
+        .find(|c| **c == Call::Match)
+        .or(over.first())
+        .copied()
+}
+
+/// The request-metadata prefix of the operator's overrule of drafts the check did not match.
+pub const OVERRULE_PREFIX: &str = "source_check_overrule.";
+
+/// The operator's overrule of the drafts and amendments `judged` lists, as they stood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overruled {
+    pub judged: Vec<Judged>,
+    pub why: String,
+    pub by: String,
+    pub authority: String,
+}
+
+impl Overruled {
+    pub fn key(&self) -> String {
+        format!("{OVERRULE_PREFIX}{}", fingerprint(&self.judged))
+    }
+
+    pub fn encode(&self) -> String {
+        let judged: Vec<_> = self
+            .judged
+            .iter()
+            .map(|j| serde_json::json!({ "title": j.title, "digest": j.digest }))
+            .collect();
+        serde_json::json!({ "judged": judged, "why": self.why, "by": self.by, "authority": self.authority })
+            .to_string()
+    }
+
+    pub fn decode(s: &str) -> Option<Overruled> {
+        let v: serde_json::Value = serde_json::from_str(s).ok()?;
+        let judged = v["judged"]
+            .as_array()?
+            .iter()
+            .map(|j| {
+                Some(Judged {
+                    title: j["title"].as_str()?.to_string(),
+                    digest: j["digest"].as_str()?.to_string(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Overruled {
+            judged,
+            why: v["why"].as_str()?.to_string(),
+            by: v["by"].as_str()?.to_string(),
+            authority: v["authority"].as_str()?.to_string(),
+        })
+    }
+}
+
+/// Whether the operator overruled the draft `title` as it stands at `digest`.
+pub fn overruled(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    title: &str,
+    digest: &str,
+) -> bool {
+    metadata
+        .iter()
+        .filter(|(k, _)| k.starts_with(OVERRULE_PREFIX))
+        .filter_map(|(_, v)| Overruled::decode(v.as_str()?))
+        .any(|o| {
+            o.judged
+                .iter()
+                .any(|j| j.title == title && j.digest == digest)
+        })
+}
+
+/// The drafts and amendments with no match over them and no overrule: what the operator can admit.
+pub fn lacking_a_match(
+    notes: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<Judged> {
+    judgeable(notes, metadata)
+        .into_iter()
+        .filter(|j| {
+            call_over(metadata, &j.title, &j.digest) != Some(Call::Match)
+                && !overruled(metadata, &j.title, &j.digest)
+        })
+        .collect()
 }
 
 /// The items no recorded verdict lists, each by its own title and digest.
@@ -319,6 +403,31 @@ mod tests {
         let a = all.iter().find(|j| j.title == "A").unwrap();
         assert_eq!(call_over(&md, &a.title, &a.digest), Some(Call::Match));
         assert!(uncovered(judgeable(NOTES, &md), &md).is_empty());
+    }
+
+    #[test_id(tbvxmyz)]
+    #[test]
+    fn an_overrule_covers_only_the_drafts_it_listed_as_they_stood() {
+        let all = judgeable(NOTES, &serde_json::Map::new());
+        let a = all.iter().find(|j| j.title == "A").unwrap().clone();
+        let o = Overruled {
+            judged: vec![a.clone()],
+            why: "w".into(),
+            by: "op".into(),
+            authority: "own-act".into(),
+        };
+        assert_eq!(Overruled::decode(&o.encode()), Some(o.clone()));
+        let md = meta(&[(o.key(), o.encode())]);
+        assert!(overruled(&md, &a.title, &a.digest));
+        assert!(!overruled(&md, &a.title, "other"));
+        let left: Vec<String> = lacking_a_match(NOTES, &md)
+            .into_iter()
+            .map(|j| j.title)
+            .collect();
+        assert!(
+            !left.contains(&"A".to_string()) && left.contains(&"B".to_string()),
+            "{left:?}"
+        );
     }
 
     #[test_id(tpp1pwi)]

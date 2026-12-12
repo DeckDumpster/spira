@@ -3784,9 +3784,11 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
+ "spira-test-id",
  "strand",
  "system-paths",
  "testenv",
+ "testkit",
  "tower-readings",
  "watchtower-dues",
 ]

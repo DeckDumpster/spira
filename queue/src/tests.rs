@@ -757,6 +757,10 @@ impl Lib for FLib {
         }
         Ok("sp-flip".into())
     }
+    fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
+        self.log(format!("record_origin {actor} {id} {origin}"));
+        Ok(())
+    }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         self.log(format!("amend_bug {actor} {id} {note}"));
         match self.note_not_filed.borrow().clone() {
@@ -886,6 +890,7 @@ struct FScripts {
     round_vm_records: RefCell<Option<(SharedView, BatchView)>>,
     /// Runs while a round VM runs: what another process does in the meantime.
     during_vm: RefCell<Option<Box<dyn Fn()>>>,
+    during_ack: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl Scripts for FScripts {
@@ -1009,6 +1014,9 @@ impl Scripts for FScripts {
         self.executor.borrow().clone()
     }
     fn end_executor_pass(&self, _: &str, pass: &str, ack: bool) -> Result<(), String> {
+        if let Some(f) = self.during_ack.borrow().as_ref().filter(|_| ack) {
+            f();
+        }
         self.ended_passes
             .borrow_mut()
             .push(format!("{pass} {}", if ack { "ack" } else { "stop" }));
@@ -1231,9 +1239,10 @@ impl Scripts for FScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
+            "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}{}",
             tree.display(),
             run.checks
                 .iter()
@@ -1247,7 +1256,8 @@ impl Scripts for FScripts {
                 .join(","),
             round.0,
             round.1,
-            deny_list.display()
+            deny_list.display(),
+            pass.map(|p| format!(" pass={p}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {
@@ -1262,6 +1272,13 @@ impl Scripts for FScripts {
                 rc: 3,
                 out: String::new(),
                 err: String::new(),
+            };
+        }
+        if pass.is_some() && self.executor_down.get() {
+            fs::write(results.join("runner.unavailable"), "").unwrap();
+            return RunOut {
+                rc: 2,
+                ..Default::default()
             };
         }
         let mut red = false;

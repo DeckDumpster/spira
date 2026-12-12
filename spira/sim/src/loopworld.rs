@@ -789,6 +789,7 @@ impl Lc {
         let grouping = self.bias.as_ref().map(|rules| Grouping {
             rules,
             parents: &no_parents,
+            repair_labels: &[],
         });
         let id = rank::rank(
             &rows,

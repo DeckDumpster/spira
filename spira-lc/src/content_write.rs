@@ -70,6 +70,7 @@ enum Op {
     Comment(String),
     Metadata(String, String),
     Priority(u8),
+    ExternalRef(String),
     Status(String),
     Assignee(String),
     Description(String),
@@ -146,6 +147,7 @@ impl Op {
                 | Op::DraftNote { .. }
                 | Op::Metadata(..)
                 | Op::Priority(_)
+                | Op::ExternalRef(_)
                 | Op::Supersede { .. }
                 | Op::Duplicate { .. }
         )
@@ -431,6 +433,19 @@ impl Mutation {
                         "UPDATE {db}.issues SET priority = {p} WHERE id = '{id}'"
                     ));
                     s.push(settled("priority"));
+                }
+                Op::ExternalRef(r) => {
+                    s.push(format!("SET @event{n} = UUID()"));
+                    s.push(filed(&before));
+                    s.push(format!(
+                        "UPDATE {db}.issues SET external_ref = {} WHERE id = '{id}'",
+                        if r.is_empty() {
+                            "NULL".to_string()
+                        } else {
+                            lit(r)
+                        }
+                    ));
+                    s.push(settled("external_ref"));
                 }
                 op if op.is_column() => {
                     if !std::mem::replace(&mut columns_done, true) {
@@ -838,6 +853,7 @@ fn update_ops(flags: &[&str], body: Option<&str>) -> Option<Vec<Op>> {
                 Op::Metadata(k.into(), val.into())
             }
             "--priority" | "-p" => Op::Priority(v.parse().ok().filter(|p| *p <= 4)?),
+            "--external-ref" => Op::ExternalRef((*v).into()),
             "--status" | "-s" => Op::Status((*v).into()),
             "--assignee" | "-a" => Op::Assignee((*v).into()),
             "--body-file" if *v == "-" => Op::Description(body?.into()),
@@ -2820,6 +2836,26 @@ mod tests {
             )
             .join("\n");
         assert!(q.contains("CASE WHEN COALESCE(notes, '') = 'r\\'1' THEN 'm' WHEN notes IS NULL OR notes = '' THEN 't' ELSE CONCAT(notes, CHAR(10), 't') END"), "{q}");
+    }
+
+    #[test_id(tr3f0ex)]
+    #[test]
+    fn an_external_ref_update_sets_or_nulls_the_column_and_files_one_event() {
+        let set = script(&["update", "sp-a", "--external-ref", "github:o/r#7"], None).join("\n");
+        assert!(
+            set.contains("SET external_ref = 'github:o/r#7' WHERE id = 'sp-a'"),
+            "{set}"
+        );
+        assert!(
+            set.contains("JSON_OBJECT('external_ref', external_ref)"),
+            "{set}"
+        );
+        assert_eq!(set.matches(".events (id, issue_id").count(), 1, "{set}");
+        let cleared = script(&["update", "sp-a", "--external-ref", ""], None).join("\n");
+        assert!(
+            cleared.contains("SET external_ref = NULL WHERE id = 'sp-a'"),
+            "{cleared}"
+        );
     }
 
     #[test_id(toqnqfz)]
