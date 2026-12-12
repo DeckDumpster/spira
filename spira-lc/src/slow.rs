@@ -923,6 +923,12 @@ thread_local! {
     static THRESHOLD_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(1000) };
 }
 
+/// The calling thread's threshold, for a test whose verdict must not turn on how long its work took.
+#[cfg(test)]
+pub(crate) fn set_threshold_ms(ms: u64) {
+    THRESHOLD_MS.with(|t| t.set(ms));
+}
+
 fn threshold() -> Result<Duration, String> {
     #[cfg(test)]
     return Ok(Duration::from_millis(THRESHOLD_MS.with(|t| t.get())));
