@@ -161,12 +161,17 @@ fn branch(
     let content_on_base = handed
         && git(path, &["cherry", base_fq, &br], 10)
             .is_some_and(|o| !o.lines().any(|l| l.starts_with('+')));
+    let pr = if handed {
+        pr_read(path, &br, pr_state)
+    } else {
+        None
+    };
+    let red = pr
+        .filter(|p| p.status == PrStatus::Red && !behind)
+        .and_then(|_| red_read(path, &br));
     Branch {
-        pr: if handed {
-            pr_read(path, &br, pr_state)
-        } else {
-            None
-        },
+        pr,
+        red,
         holder_alive: handed && hel::reap::holder_alive(&e.run_dir, id),
         br: br.clone(),
         tip,
@@ -217,6 +222,50 @@ fn pr_read(path: &str, br: &str, pr_state: PrState) -> Option<PrRead> {
         number,
         status,
         since: 0,
+    })
+}
+
+/// Why `br`'s open pull request reads red: `forge pr-red`'s answer as a [`RedRead`]; none when the
+/// forge shows no red check or cannot be read.
+fn red_read(path: &str, br: &str) -> Option<RedRead> {
+    red_from(br, &forge("pr-red", path, &[br], None).stdout()?)
+}
+
+/// The reopen's note from `forge pr-red`'s lines: the head, then each failing job with its failed
+/// step and the output lines that show the failure.
+pub fn red_from(br: &str, lines: &str) -> Option<RedRead> {
+    let mut head = String::new();
+    let mut note = String::new();
+    let mut shown = false;
+    let close = |note: &mut String, shown: &mut bool, open: bool| {
+        if open && !*shown {
+            note.push_str("(no failing output could be read from its log)\n");
+        }
+        *shown = false;
+    };
+    let mut open = false;
+    for l in lines.lines() {
+        if let Some(h) = l.strip_prefix("head ") {
+            head = h.trim().to_string();
+        } else if let Some(j) = l.strip_prefix("job ") {
+            close(&mut note, &mut shown, open);
+            open = true;
+            note.push_str(&format!("Failing job: {}\n", j.trim()));
+        } else if let Some(st) = l.strip_prefix("step ") {
+            note.push_str(&format!("Failing step: {}\n", st.trim()));
+        } else if let Some(t) = l
+            .strip_prefix("step-line: ")
+            .or_else(|| l.strip_prefix("fail-line: "))
+        {
+            shown = true;
+            note.push_str(t);
+            note.push('\n');
+        }
+    }
+    close(&mut note, &mut shown, open);
+    (!head.is_empty() && open).then(|| RedRead {
+        note: format!("the pull request for {br} has a red required check at {head}.\n{note}"),
+        head,
     })
 }
 
@@ -513,4 +562,37 @@ pub fn pr_automerge(input: &str) -> Result<String, String> {
     let r = forge("pr-automerge", &leg.path, &[&leg.br, ""], None);
     r.stdout()
         .ok_or_else(|| format!("{PR_AUTOMERGE}: {}", r.err.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t5agu4o)]
+    #[test]
+    fn the_red_note_names_the_job_the_step_and_its_output_when_no_line_says_fail() {
+        let red = red_from(
+            "spira/sp-a",
+            "head 440596f\njob infra\nstep terraform fmt\nstep-line: Run terraform fmt\nstep-line: tests/spill.tftest.hcl\nstep-line: Process completed with exit code 3.\n",
+        )
+        .expect("a red read");
+        assert_eq!(red.head, "440596f");
+        for want in [
+            "Failing job: infra",
+            "Failing step: terraform fmt",
+            "tests/spill.tftest.hcl",
+            "exit code 3",
+        ] {
+            assert!(red.note.contains(want), "{want} missing from {}", red.note);
+        }
+        assert!(!red.note.contains("no failing output"));
+    }
+
+    #[test_id(tnpk8rz)]
+    #[test]
+    fn a_silent_forge_is_no_red_and_a_job_with_no_output_says_so() {
+        assert_eq!(red_from("spira/sp-a", ""), None);
+        let red = red_from("spira/sp-a", "head h\njob infra\n").expect("red");
+        assert!(red.note.contains("no failing output could be read"));
+    }
 }

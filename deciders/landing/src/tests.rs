@@ -386,6 +386,47 @@ fn an_open_pr_behind_the_base_is_rebased_and_counts_a_refresh() {
         .is_empty());
 }
 
+fn red_at(head: &str) -> Option<RedRead> {
+    Some(RedRead {
+        head: head.into(),
+        note: "Failing job: infra\nFailing step: terraform fmt\n".into(),
+    })
+}
+
+#[test_id(tgutnf5)]
+#[test]
+fn an_open_pr_red_at_the_branch_tip_is_sent_back_with_its_note_and_not_rebased() {
+    let mut b = branch("a");
+    b.pr_state = PrState::Open;
+    b.red = red_at("tip-a");
+    let (c, acts) = decide(&Carry::default(), vec![b], vec![bead("a")]);
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0].name, REOPEN);
+    let leg = leg_of(&acts[0]);
+    assert!(leg.cause.starts_with("pr-checks-red: "), "{}", leg.cause);
+    assert!(leg.cause.contains("Failing step: terraform fmt"));
+    assert_eq!(c.branches["spira/a"].state, State::Done);
+}
+
+#[test_id(tmkofk1)]
+#[test]
+fn an_open_pr_red_at_another_head_is_not_sent_back_and_a_red_one_behind_is_rebased() {
+    let mut b = branch("a");
+    b.pr_state = PrState::Open;
+    b.red = red_at("an-older-head");
+    assert!(decide(&Carry::default(), vec![b.clone()], vec![bead("a")])
+        .1
+        .iter()
+        .all(|r| r.name != REOPEN));
+    b.red = red_at("tip-a");
+    b.behind = true;
+    let (_, acts) = decide(&Carry::default(), vec![b], vec![bead("a")]);
+    assert_eq!(
+        acts.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        [REBASE]
+    );
+}
+
 #[test_id(t4uh6y3)]
 #[test]
 fn an_open_pr_that_has_been_refreshed_to_the_cap_asks_a_hand_instead() {
@@ -984,7 +1025,10 @@ fn the_carry_a_predecessor_journaled_reads_back_and_its_new_marks_stay_out_of_it
 fn the_decider_declares_the_causes_that_woke_the_task_and_the_rows_it_keeps_its_carry_in() {
     assert_eq!(<Decide as Decider>::TOPICS, ["ref/#"]);
     assert_eq!(<Decide as Decider>::HEARS, [LAND_WANTED]);
-    assert_eq!(<Decide as Decider>::FORGE, [ForgeKind::PullRequest]);
+    assert_eq!(
+        <Decide as Decider>::FORGE,
+        [ForgeKind::PullRequest, ForgeKind::Check]
+    );
     assert_eq!(<Decide as Decider>::WATCHES, [Watch::RepoMap]);
     assert_eq!(Decide::min_gap_ms(&config()), 90_000);
     let asks = Decide::default();
