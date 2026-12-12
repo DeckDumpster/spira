@@ -2424,6 +2424,52 @@ mod tests {
         assert_eq!(c.adopt_session("y"), Out::default());
     }
 
+    #[test_id(tr8k3vd)]
+    #[test]
+    fn a_start_of_another_session_leaves_the_record_so_a_reattach_is_replayed_nothing() {
+        use crate::session_start::{decide, Start, Verdict};
+        use crate::transcript::Record;
+        let a = Record {
+            id: "a".into(),
+            cwd: "/brain".into(),
+        };
+        let start = |id: &str, source: &str, cwd: &str| Start {
+            session_id: id.into(),
+            source: source.into(),
+            cwd: cwd.into(),
+        };
+        let starts = [
+            ("b", "startup", "/brain"),
+            ("b", "startup", "/scratch"),
+            ("b", "resume", "/brain"),
+            ("b", "compact", "/brain"),
+            ("b", "fork", "/brain"),
+            ("b", "clear", "/brain"),
+            ("a", "startup", "/brain"),
+            ("a", "resume", "/brain"),
+            ("a", "compact", "/brain"),
+        ];
+        for (id, source, cwd) in starts {
+            let verdict = decide(Some(&a), &start(id, source, cwd));
+            assert_eq!(
+                matches!(verdict, Verdict::Refused { .. }),
+                id == "b",
+                "{id} {source} {cwd}"
+            );
+            let (mut c, lines) = given_to(Some(&a.id));
+            assert_eq!(
+                lines.len(),
+                2,
+                "positive control: values were acked under a"
+            );
+            assert_eq!(c.reader_session(Some(a.id.clone())), Out::default());
+            assert!(
+                c.attach(Mode::Acking).lines.is_empty(),
+                "{id} {source} {cwd}"
+            );
+        }
+    }
+
     #[test_id(t5bwg2y)]
     #[test]
     fn the_set_file_keeps_the_session_and_one_without_it_loads_as_none() {

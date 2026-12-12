@@ -99,73 +99,76 @@ except Exception: print("")' 2>/dev/null)"
 # concierge block below too — a departing session is told of no subscription either.
 [ "$event" = SessionEnd ] && exit 0
 
-# THE CONCIERGE'S STANDING SUBSCRIPTIONS, ON EVERY SessionStart SOURCE — startup, resume,
-# clear, compact and fork. Deliveries arrive through the channel plugin, so nothing here asks
-# for a reader. It does not wait on WATCHD or a manifest. SPIRA_CONCIERGE is exported only by
-# concierge.sh's own launcher, so every other session on the box gets none of this.
-if [ -n "${SPIRA_CONCIERGE:-}" ]; then
-    _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/# review/#'
-    _batched='pr/# issue/#'
-    _batch=10m
-    _sub="$(command -v spira-sub || printf spira-sub)"
-    printf 'Deliveries reach you on their own, as channel events. Change what is delivered with spira-sub add|drop|list (with SPIRA_TOML=%s; `%s add -h`). Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`; for each of %s it does not show, `spira-sub add <filter> --batch %s`, and if it shows one of those delivered at once, `spira-sub set <id> --batch %s`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
-        "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }" "${_batched// /, }" "$_batch" "$_batch"
-    # Open duties are read from the store, not the channel: a restart gives a DUE one again, but
-    # a WAITING one is never published.
-    if _duties="$(timeout 5 duty list --owner concierge </dev/null 2>&1)"; then
-        if [ -n "$_duties" ]; then
-            printf 'Your open duties (id owner state overdue condition deadline item text):\n%s\n' "$_duties"
-        else
-            printf 'Your open duties: no open duties.\n'
-        fi
-    else
-        printf 'duty list failed (exit %s): %s\n' "$?" "$(printf '%s' "$_duties" | head -1)"
-    fi
-fi
-
+# THE CONCIERGE'S SESSION IS NAMED ONLY BY THE LAUNCHER, OR BY THE OPERATOR WITH
+# `concierge.sh designate`; this hook never writes the record. SPIRA_CONCIERGE is inherited by
+# every process the Concierge starts, so it says nothing about which session this is: the
+# payload's session id is compared with the record, and any other id is refused and reported
+# (law-a-designation-is-never-derived). The decision is spira-sub's.
 WATCHD=watchd
 MAIL=mail
 
-source="$(printf '%s' "$payload" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("source",""))
-except Exception: print("")' 2>/dev/null)"
-
-# RECORD THE CONCIERGE'S OWN SESSION ID. The launcher sets SPIRA_CONCIERGE=1 so that no other
-# brain session's context reset overwrites the file. Every clear, compact or fork mints a new
-# session id; this hook is the only place the client names it reliably.
-if [ -n "${SPIRA_CONCIERGE:-}" ]; then
-    _hook_record="$(printf '%s' "$payload" | python3 -c '
-import json,sys
-try:
-    d = json.load(sys.stdin)
-    print(d.get("session_id",""))
-    print(d.get("cwd",""))
-except Exception: pass
-' 2>/dev/null)"
-    _csid="$(printf '%s\n' "$_hook_record" | sed -n '1p')"
-    _ccwd="$(printf '%s\n' "$_hook_record" | sed -n '2p')"
-    if [ -n "$_csid" ] && [ -n "$_ccwd" ]; then
-        mkdir -p "$SPIRA_RUN" 2>/dev/null
-        _cf="$SPIRA_RUN/concierge-session"
-        # A THIRD LINE, NEVER OVERWRITTEN BLINDLY. concierge.sh's own fallback-fresh path
-        # (sp-aaew9) never deletes this file before a client can record a new id over it, so
-        # whatever id was here before this write is about to be replaced — carry it forward as
-        # `previous:` rather than let it vanish, so recovering a session this hook just
-        # replaced is one `claude --resume` away instead of a grep through old transcripts.
-        _cprev="$(sed -n '1p' "$_cf" 2>/dev/null)"
-        {
-            printf '%s\n%s\n' "$_csid" "$_ccwd"
-            [ -n "$_cprev" ] && [ "$_cprev" != "$_csid" ] && printf 'previous:%s\n' "$_cprev"
-        } > "$_cf" 2>/dev/null || true
+_refuse() {
+    local id="$1" src="$2" cwd="$3" rec="$4" rc err body
+    body="A SessionStart of a session the Concierge record does not name was refused.
+session: $id
+source: $src
+cwd: $cwd
+recorded Concierge session: $rec
+The record is unchanged, so this session got no subscription or duty text and no hello.
+To make it the Concierge's session, run from your own terminal: concierge.sh designate $id"
+    [ "$src" = clear ] && body="$body
+An in-client clear of the Concierge's session is not recorded; \`ensure-cockpit rotate\` is the way to a fresh session."
+    err="$(printf '%s\n' "$body" | timeout 5 "$MAIL" send operator --from "Concierge session hook <session-hook@spira>" \
+        --subject "a session that is not the Concierge's started with SPIRA_CONCIERGE" --kind alert 2>&1 >/dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf 'This session is not recorded as the Concierge session (the record names %s); the operator has been told.\n' "$rec"
+    else
+        printf 'This session is not recorded as the Concierge session (the record names %s); the report to the operator could not be sent: %s\n' \
+            "$rec" "$(printf '%s' "$err" | head -1)"
     fi
-    # The client drops an unregistered channel's events silently: an unacked hello is what shows
-    # a compaction broke it. After the record, which names the transcript the ack is read from.
-    case "$source" in
-        compact|clear)
-            _herr="$(timeout 5 spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
-                _hrc=$?
-                printf 'spira-sub hello failed (exit %s): %s\n' "$_hrc" "${_herr//$'\n'/ }"
-            }
+}
+
+if [ -n "${SPIRA_CONCIERGE:-}" ]; then
+    _vfile="$(mktemp 2>/dev/null || echo /dev/null)"
+    _verdict="$(printf '%s' "$payload" | timeout 5 spira-sub session-start --run "$SPIRA_RUN" 2>"$_vfile")"; _vrc=$?
+    _verr="$(head -1 "$_vfile" 2>/dev/null)"; [ "$_vfile" != /dev/null ] && rm -f "$_vfile"
+    if [ "$_vrc" -ne 0 ]; then
+        printf 'Which session this is could not be decided (spira-sub session-start exit %s: %s); nothing was recorded or reported.\n' "$_vrc" "$_verr"
+        _verdict=nothing
+    fi
+    _kind="$(printf '%s\n' "$_verdict" | sed -n 1p)"
+    case "$_kind" in
+        refused)
+            _refuse "$(printf '%s\n' "$_verdict" | sed -n 2p)" "$(printf '%s\n' "$_verdict" | sed -n 3p)" \
+                "$(printf '%s\n' "$_verdict" | sed -n 4p)" "$(printf '%s\n' "$_verdict" | sed -n 5p)"
+            ;;
+        own|own-hello)
+            _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/# review/#'
+            _batched='pr/# issue/#'
+            _batch=10m
+            _sub="$(command -v spira-sub || printf spira-sub)"
+            printf 'Deliveries reach you on their own, as channel events. Change what is delivered with spira-sub add|drop|list (with SPIRA_TOML=%s; `%s add -h`). Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`; for each of %s it does not show, `spira-sub add <filter> --batch %s`, and if it shows one of those delivered at once, `spira-sub set <id> --batch %s`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
+                "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }" "${_batched// /, }" "$_batch" "$_batch"
+            # Open duties are read from the store, not the channel: a restart gives a DUE one again,
+            # but a WAITING one is never published.
+            if _duties="$(timeout 5 duty list --owner concierge </dev/null 2>&1)"; then
+                if [ -n "$_duties" ]; then
+                    printf 'Your open duties (id owner state overdue condition deadline item text):\n%s\n' "$_duties"
+                else
+                    printf 'Your open duties: no open duties.\n'
+                fi
+            else
+                printf 'duty list failed (exit %s): %s\n' "$?" "$(printf '%s' "$_duties" | head -1)"
+            fi
+            # The client drops an unregistered channel's events silently: an unacked hello is
+            # what shows a compaction broke it.
+            if [ "$_kind" = own-hello ]; then
+                _herr="$(timeout 5 spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
+                    _hrc=$?
+                    printf 'spira-sub hello failed (exit %s): %s\n' "$_hrc" "${_herr//$'\n'/ }"
+                }
+            fi
             ;;
     esac
 fi

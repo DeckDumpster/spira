@@ -55,6 +55,14 @@ impl Fx {
         testkit::write_exe(d.join("bin/release"), "#!/bin/sh\nexit 0\n");
         testkit::write_exe(d.join("bin/systemctl"), "#!/bin/sh\necho inactive\n");
         testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\necho STUB_CLAUDE_RAN\n");
+        let log = d.join("mail.log").display().to_string();
+        let fail = d.join("mail.fail").display().to_string();
+        testkit::write_exe(
+            d.join("bin/mail"),
+            &format!(
+                "#!/bin/sh\nprintf 'CALL %s\\n' \"$*\" >> '{log}'\ncat >> '{log}'\n[ -f '{fail}' ] && {{ cat '{fail}' >&2; exit 1; }}\nexit 0\n"
+            ),
+        );
         fx
     }
 
@@ -508,7 +516,7 @@ fn start_exits_3_headless_when_a_live_holder_has_no_tmux_session_or_tty() {
 // covers: UC-operator-channel-40
 #[test_id(twowbda)]
 #[test]
-fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_harness() {
+fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_not_name() {
     let fx = Fx::new();
     let d = fx.path();
     std::fs::create_dir_all(d.join("hooks")).unwrap();
@@ -521,6 +529,13 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     testkit::write_exe(
         d.join("bin/watchd"),
         "#!/bin/sh\necho 'manifest unreadable' >&2\nexit 1\n",
+    );
+    testkit::write_exe(
+        d.join("bin/spira-sub"),
+        &format!(
+            "#!/bin/sh\nexec '{}' \"$@\"\n",
+            testkit::bin_exe("spira-sub").display()
+        ),
     );
     let run = |concierge: Option<&str>, prod: &Path, payload: &str| {
         let mut cmd = Command::new("bash");
@@ -546,14 +561,15 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     };
     let record = d.join("run/concierge-session");
     let read = || std::fs::read_to_string(&record).unwrap_or_default();
+    let mails = || std::fs::read_to_string(d.join("mail.log")).unwrap_or_default();
 
     run(None, d, r#"{"session_id":"s1","cwd":"/brain"}"#);
     assert_eq!(read(), "", "recorded outside the Concierge");
 
-    run(Some("1"), d, r#"{"session_id":"s1","cwd":"/brain"}"#);
-    assert_eq!(read(), "s1\n/brain\n");
+    std::fs::write(&record, "s1\n/brain\n").unwrap();
     run(Some("1"), d, r#"{"session_id":"s2","cwd":"/brain"}"#);
-    assert_eq!(read(), "s2\n/brain\nprevious:s1\n");
+    assert_eq!(read(), "s1\n/brain\n", "another session was recorded");
+    assert_eq!(mails().matches("CALL send operator").count(), 1);
 
     let elsewhere = d.join("other-harness");
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -562,8 +578,13 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     run(Some("1"), &link, r#"{"session_id":"s3","cwd":"/brain"}"#);
     assert_eq!(
         read(),
-        "s2\n/brain\nprevious:s1\n",
+        "s1\n/brain\n",
         "a harness that is not in force recorded"
+    );
+    assert_eq!(
+        mails().matches("CALL send operator").count(),
+        1,
+        "a harness that is not in force reported"
     );
 }
 
@@ -581,6 +602,22 @@ impl Launched {
 }
 
 impl Fx {
+    /// The UUID after `--session-id`, which must be one.
+    fn fresh_id(&self, argv: &[String]) -> String {
+        let at = argv
+            .iter()
+            .position(|a| a == "--session-id")
+            .unwrap_or_else(|| panic!("no --session-id in {argv:?}"));
+        let id = argv[at + 1].clone();
+        let groups: Vec<usize> = id.split('-').map(str::len).collect();
+        assert_eq!(groups, [8, 4, 4, 4, 12], "not a UUID: {id}");
+        id
+    }
+
+    fn record_at_launch(&self) -> String {
+        std::fs::read_to_string(self.path().join("run/record-at-launch")).unwrap_or_default()
+    }
+
     /// `start` as far as the launcher it writes, then that launcher with a `claude` that keeps
     /// its argv. `resume` is the recorded session id and its transcript's contents.
     fn launched(
@@ -591,7 +628,10 @@ impl Fx {
     ) -> Launched {
         let d = self.path();
         // The pane never comes up: what is under test is written before it is asked for.
-        testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(
+            d.join("bin/systemd-run"),
+            "#!/bin/sh\ncp \"$SPIRA_RUN/concierge-session\" \"$SPIRA_RUN/record-at-launch\" 2>/dev/null\nexit 0\n",
+        );
         testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
         if let Some((id, transcript)) = resume {
             std::fs::write(
@@ -605,7 +645,9 @@ impl Fx {
         std::fs::write(&prompt, "the opening prompt").unwrap();
         let mut start = vec!["start", "--opening-prompt-file", prompt.to_str().unwrap()];
         start.extend_from_slice(args);
-        let mut vars = vec![("SPIRA_TOML", "fixture.toml")];
+        let base = start_env(self);
+        let mut vars: Vec<(&str, &str)> =
+            base.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         vars.extend_from_slice(env);
         let started = self.concierge(&start, &vars);
         let launcher = d.join("run/concierge-launch.sh");
@@ -651,8 +693,15 @@ fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
             "{resume:?}"
         );
         match resume {
-            None => assert_eq!(argv.last().unwrap(), "the opening prompt"),
+            None => {
+                assert_eq!(argv.last().unwrap(), "the opening prompt");
+                let minted = fx.fresh_id(&argv);
+                let record =
+                    std::fs::read_to_string(fx.path().join("run/concierge-session")).unwrap();
+                assert_eq!(record.lines().next(), Some(minted.as_str()));
+            }
             Some(id) => {
+                assert!(!argv.iter().any(|a| a == "--session-id"), "{argv:?}");
                 assert!(argv.windows(2).any(|w| w == ["--resume", id]), "{argv:?}");
                 assert_eq!(
                     argv[argv.len() - 2],
@@ -1143,4 +1192,157 @@ fn an_overlapping_start_clears_a_dead_pane_the_first_left_and_starts_again() {
     assert!(o.err.contains("pane is dead") || o.out.contains("pane is dead"));
     let launches = std::fs::read_to_string(d.join("run/launches")).unwrap();
     assert_eq!(launches.lines().count(), 1, "{launches}");
+}
+
+#[test_id(t6c1vgn)]
+#[test]
+fn a_fresh_start_names_its_session_in_the_record_before_the_client_starts() {
+    let fx = Fx::new();
+    // A is a session whose SessionEnd never ran, recorded in another directory.
+    std::fs::write(fx.path().join("run/concierge-session"), "A\n/elsewhere\n").unwrap();
+    let launched = fx.launched(None, &[], &[]);
+    let minted = fx.fresh_id(&launched.argv);
+    assert_ne!(minted, "A");
+    assert_eq!(
+        fx.record_at_launch(),
+        format!("{minted}\n{}\nprevious:A\n", fx.brain()),
+        "{}",
+        launched.started.err
+    );
+}
+
+#[test_id(t0d8fhz)]
+#[test]
+fn a_resume_keeps_the_recorded_id_and_the_fresh_retry_names_a_new_one() {
+    let fx = Fx::new();
+    let launched = fx.launched(Some(("sess-1", "")), &[], &[]);
+    assert!(!launched.argv.iter().any(|a| a == "--session-id"));
+    assert_eq!(fx.record_at_launch(), format!("sess-1\n{}\n", fx.brain()));
+
+    let fx = Fx::new();
+    // Recorded, but its transcript is gone: the resume cannot be, so the start goes fresh.
+    std::fs::write(
+        fx.path().join("run/concierge-session"),
+        format!("gone-1\n{}\n", fx.brain()),
+    )
+    .unwrap();
+    let launched = fx.launched(None, &[], &[]);
+    let minted = fx.fresh_id(&launched.argv);
+    assert!(
+        !launched.argv.iter().any(|a| a == "--resume"),
+        "{:?}",
+        launched.argv
+    );
+    assert_eq!(
+        fx.record_at_launch(),
+        format!("{minted}\n{}\nprevious:gone-1\n", fx.brain())
+    );
+}
+
+/// A `/proc` of this test's ancestors: `chain` is each ancestor's pid and argv0, parent first,
+/// the last one a child of pid 1.
+fn proc_of(fx: &Fx, chain: &[(u32, &str)]) -> PathBuf {
+    let root = fx.path().join("proc");
+    let mut child = std::process::id();
+    let write = |pid: u32, argv0: &str, parent: u32| {
+        let dir = root.join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("stat"),
+            format!("{pid} ({argv0} x) S {parent} 0 0\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("cmdline"), format!("{argv0}\0--flag\0")).unwrap();
+    };
+    for (i, (pid, argv0)) in chain.iter().enumerate() {
+        let parent = chain.get(i + 1).map_or(1, |(p, _)| *p);
+        if i == 0 {
+            write(child, "cargo-test", *pid);
+        }
+        write(*pid, argv0, parent);
+        child = *pid;
+    }
+    root
+}
+
+fn designate(fx: &Fx, id: &str, chain: &[(u32, &str)]) -> Out {
+    let proc_root = proc_of(fx, chain);
+    fx.concierge(
+        &["designate", id],
+        &[("CONCIERGE_PROC", proc_root.to_str().unwrap())],
+    )
+}
+
+fn seed_record_a(fx: &Fx) {
+    std::fs::write(fx.path().join("run/concierge-session"), "A\n/old\n").unwrap();
+}
+
+fn record(fx: &Fx) -> String {
+    std::fs::read_to_string(fx.path().join("run/concierge-session")).unwrap_or_default()
+}
+
+#[test_id(tg4k2ye)]
+#[test]
+fn designate_records_an_id_that_has_a_transcript_once_and_refuses_one_that_has_none() {
+    let fx = Fx::new();
+    seed_record_a(&fx);
+    let chain = [(4001, "bash"), (4002, "tmux")];
+    std::fs::write(fx.path().join("projects/proj/C.jsonl"), "").unwrap();
+
+    let first = designate(&fx, "C", &chain);
+    assert_eq!(first.code, Some(0), "{}", first.err);
+    assert_eq!(record(&fx), format!("C\n{}\nprevious:A\n", fx.brain()));
+    assert!(first.out.contains('C'), "{}", first.out);
+
+    let again = designate(&fx, "C", &chain);
+    assert_eq!(again.code, Some(0), "{}", again.err);
+    assert!(again.out.contains("already recorded"), "{}", again.out);
+    assert_eq!(record(&fx), format!("C\n{}\nprevious:A\n", fx.brain()));
+
+    let none = designate(&fx, "D", &chain);
+    assert_ne!(none.code, Some(0));
+    assert_eq!(record(&fx), format!("C\n{}\nprevious:A\n", fx.brain()));
+    assert!(
+        none.err.contains('D') && none.err.contains("exit:"),
+        "{}",
+        none.err
+    );
+}
+
+#[test_id(tz2p9ws)]
+#[test]
+fn designate_is_refused_under_a_claude_ancestor_and_the_operator_is_told() {
+    for chain in [
+        vec![(4001, "/usr/local/bin/claude"), (4002, "tmux")],
+        vec![(4001, "bash"), (4002, "claude"), (4003, "tmux")],
+    ] {
+        let fx = Fx::new();
+        seed_record_a(&fx);
+        std::fs::write(fx.path().join("projects/proj/C.jsonl"), "").unwrap();
+        let out = designate(&fx, "C", &chain);
+        assert_ne!(out.code, Some(0), "{chain:?}");
+        assert_eq!(record(&fx), "A\n/old\n", "{chain:?}");
+        let claude = chain.iter().find(|(_, a)| a.ends_with("claude")).unwrap();
+        assert!(out.err.contains(&claude.0.to_string()), "{}", out.err);
+        assert!(out.err.contains(claude.1), "{}", out.err);
+        assert!(out.err.contains("exit:"), "{}", out.err);
+        let mail = std::fs::read_to_string(fx.path().join("mail.log")).unwrap();
+        assert_eq!(mail.matches("CALL send operator").count(), 1, "{mail}");
+        assert!(
+            mail.contains("--kind alert") && mail.contains('C'),
+            "{mail}"
+        );
+        assert!(
+            mail.contains(&claude.0.to_string()) && mail.contains(claude.1),
+            "{mail}"
+        );
+    }
+
+    let fx = Fx::new();
+    seed_record_a(&fx);
+    std::fs::write(fx.path().join("mail.fail"), "mail: broker down\nsecond\n").unwrap();
+    let out = designate(&fx, "C", &[(4001, "claude")]);
+    assert_ne!(out.code, Some(0));
+    assert!(out.err.contains("could not be sent"), "{}", out.err);
+    assert!(out.err.contains("mail: broker down"), "{}", out.err);
 }
