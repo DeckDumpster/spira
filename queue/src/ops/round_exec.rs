@@ -20,13 +20,11 @@ const ACKED: &str = "acked";
 /// of the round, which the recorded pass has already joined.
 const FROM_RECORD: &str = "only";
 
-const DENY_HEADER: &str = "# test-registry deny-list at=";
-
-/// A snapshot's rows without its header: the header carries the query time, which is not an input.
+/// A snapshot's rows without its `#` header lines: the header carries the query time, which is not an input.
 fn effective_rows(snapshot: &str) -> String {
     snapshot
         .split_inclusive('\n')
-        .filter(|l| !l.starts_with(DENY_HEADER))
+        .filter(|l| !l.starts_with('#'))
         .collect()
 }
 
