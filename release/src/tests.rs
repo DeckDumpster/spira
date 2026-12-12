@@ -9706,7 +9706,7 @@ fn an_activation_reads_every_units_state_over_one_connection_and_spawns_none() {
 #[test]
 fn a_rollback_reads_every_units_state_over_its_one_connection_and_spawns_none() {
     let w = world_rolling_back_to_a();
-    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.slow_starts
         .borrow_mut()
         .insert("spira-tool-prod.service".into(), 1);
