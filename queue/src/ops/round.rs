@@ -4416,6 +4416,7 @@ pub(super) struct Ran {
 
 /// Runs every registered round check on `wt` on a round VM and reads each one's own result from
 /// `results`; the one run both a round's pass and a staged round's pass make.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_round_checks(
     w: &World,
     c: &Ctx,
