@@ -9,6 +9,7 @@ struct Fake {
     clock: Cell<u64>,
     log: RefCell<Vec<Cmd>>,
     claude: bool,
+    podman: bool,
     install_rc: i32,
     install_secs: u64,
     reaches: &'static str,
@@ -25,6 +26,7 @@ impl Fake {
             clock: Cell::new(1_000),
             log: RefCell::new(vec![]),
             claude: true,
+            podman: true,
             install_rc: 0,
             install_secs: 0,
             reaches: "LANDED",
@@ -99,7 +101,7 @@ impl Host for Fake {
         self.run(c).rc
     }
     fn on_path(&self, prog: &str) -> bool {
-        prog != "claude" || self.claude
+        (prog != "claude" || self.claude) && (prog != "podman" || self.podman)
     }
     fn now(&self) -> u64 {
         self.clock.get()
@@ -272,6 +274,19 @@ fn a_missing_prerequisite_exits_2_and_names_its_fix() {
         f.log.borrow().iter().all(|c| c.prog != "git"),
         "nothing ran before the prerequisites passed"
     );
+}
+
+#[test_id(t7juy8c)]
+#[test]
+fn a_host_without_podman_is_refused_by_name_before_the_install_starts_the_metrics_units() {
+    let root = TempDir::new("smoke-prereq-podman");
+    let f = Fake {
+        podman: false,
+        ..Fake::new()
+    };
+    let missing = run(&f, &opts(&root)).unwrap_err();
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains("podman is not on PATH"), "{missing:?}");
 }
 
 #[test_id(t7zq62p)]

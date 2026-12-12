@@ -483,6 +483,10 @@ impl<'h> Smoke<'h> {
             ("dolt", "install dolt and put it on PATH"),
             ("git", "install git and put it on PATH"),
             ("claude", "install the claude client (or its stub) on PATH"),
+            (
+                "podman",
+                "install podman: the installed metrics units run their containers on it",
+            ),
         ] {
             if !self.h.on_path(tool) {
                 missing.push(format!("{tool} is not on PATH: {fix}"));

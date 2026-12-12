@@ -157,7 +157,8 @@ The commands you will use:
 - `cr_open_hour`: the local hour (0 to 23) the next scheduled review opens.
 - `gate_target_cap_mib`: the MiB the gate's build directories and warm pool may hold together.
 - `metrics_flush_minutes`: minutes between flushes of the metrics and logs stores to disk.
-- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack runs on `podman`.
+- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack needs `podman` on the
+  machine, whatever `container_backend` says.
 - `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
   wildcard is refused.
 - `container_backend`: `podman` or `docker` (see the container backend above).

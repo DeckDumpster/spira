@@ -302,6 +302,15 @@ fn draft(
     })
 }
 
+/// What `metrics-stack.sh` will publish Grafana on; it refuses the rest at unit start.
+fn listenable(addr: &str) -> bool {
+    addr.rsplit_once(':').is_some_and(|(host, port)| {
+        !["", "0.0.0.0", "::", "[::]", "*"].contains(&host)
+            && !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// The installed release's own tree, where every release-relative default points.
 fn home_of(a: &BTreeMap<String, String>) -> PathBuf {
     PathBuf::from(a.get("releases").map_or("", String::as_str)).join("current/spira")
@@ -349,6 +358,13 @@ pub fn render(
         return Err(format!(
             "answer {} = {data:?}: must be an absolute directory",
             METRICS_STACK[0]
+        ));
+    }
+    let addr = &a[METRICS_STACK[1]];
+    if !listenable(addr) {
+        return Err(format!(
+            "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
+            METRICS_STACK[1]
         ));
     }
     let home = home_of(&a);
@@ -1015,6 +1031,26 @@ mod tests {
         a.insert("metrics_data".into(), "b/metrics".into());
         let e = refusal(a);
         assert!(e.contains("metrics_data") && e.contains("absolute"), "{e}");
+    }
+
+    #[test_id(te28wth)]
+    #[test]
+    fn a_grafana_address_the_metrics_stack_would_refuse_is_refused_at_install() {
+        for addr in [
+            "0.0.0.0:3000",
+            "[::]:3000",
+            ":::3000",
+            "*:3000",
+            ":3000",
+            "127.0.0.1",
+            "127.0.0.1:",
+            "127.0.0.1:http",
+        ] {
+            let mut a = full();
+            a.insert("metrics_grafana_addr".into(), addr.into());
+            let e = refusal(a);
+            assert!(e.contains("metrics_grafana_addr"), "{addr}: {e}");
+        }
     }
 
     #[test_id(t8lsizc)]
