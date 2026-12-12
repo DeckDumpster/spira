@@ -125,7 +125,7 @@ fn the_directory_alone_declares_the_two_requests_the_causes_the_nine_keys_and_no
     assert_eq!(declared.name, bs::NAME);
     assert_eq!(declared.effects, [bs::OBSERVE, bs::REPAIR]);
     assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/"]);
-    assert_eq!(declared.reads, ["locks/lifecycle/"]);
+    assert_eq!(declared.reads, ["locks/lifecycle/", "bias/"]);
     assert_eq!(declared.keys.len(), 9);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert_eq!(declared.pools.len(), 2, "each request runs in the store pool");
