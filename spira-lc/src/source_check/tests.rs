@@ -368,29 +368,30 @@ fn a_verdict_is_recorded_with_or_without_a_trailing_dash() {
         "requirement: \"a\" | missing",
         "requirement: \"b\" | weakened | \"second draft line\"",
     ]);
-    let mut fake = designed();
-    wire_say(
-        &mut fake,
-        &[
-            "gaps",
-            "2",
-            "-",
-            "--stdin",
-            &rows,
-            "--actor",
-            "source-check",
-        ],
-    )
-    .unwrap();
-    assert_eq!(recorded(&fake).len(), 1);
     let ok = ledger(&["requirement: \"a\" | delivered | \"first draft line\""]);
-    let mut fake = designed();
-    wire_say(
-        &mut fake,
-        &["match", "-", "--stdin", &ok, "--actor", "source-check"],
-    )
-    .unwrap();
-    assert_eq!(recorded(&fake).len(), 1);
+    let actor = ["--actor", "source-check"];
+    for (head, body) in [
+        (&["gaps", "2"][..], &rows),
+        (&["gaps", "2", "-"][..], &rows),
+        (&["match"][..], &ok),
+        (&["match", "-"][..], &ok),
+    ] {
+        let mut fake = designed();
+        let mut wire: Vec<&str> = head.to_vec();
+        wire.extend(["--stdin", body]);
+        wire.extend(actor);
+        wire_say(&mut fake, &wire).unwrap();
+        assert_eq!(recorded(&fake).len(), 1, "{head:?}");
+    }
+    for stray in [&["gaps", "2", "x"][..], &["match", "x"][..]] {
+        let mut fake = designed();
+        let mut wire: Vec<&str> = stray.to_vec();
+        wire.extend(["--stdin", &rows]);
+        wire.extend(actor);
+        let (_, why) = wire_say(&mut fake, &wire).unwrap_err();
+        assert!(why.contains("usage:"), "{why}");
+        assert!(recorded(&fake).is_empty());
+    }
 }
 
 #[test_id(t0ledg5)]
