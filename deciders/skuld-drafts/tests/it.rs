@@ -463,11 +463,13 @@ fn head_of(printed: &str) -> u64 {
     seen["seq"].as_u64().expect("event-seq names a seq")
 }
 
-/// The row over the filing world. While `lose` is set, a filing is made and its answer lost.
+/// The row over the filing world. While `lose` is set, a filing is made and its answer lost; while
+/// `down` is set, none is made.
 struct Filing {
     w: World,
     called: Arc<Mutex<Vec<Vec<String>>>>,
     lose: Arc<AtomicBool>,
+    down: Arc<AtomicBool>,
 }
 
 fn filing_world(filer: &Filer, carried: u64) -> Filing {
@@ -475,7 +477,8 @@ fn filing_world(filer: &Filer, carried: u64) -> Filing {
     let socket = filer.socket().to_path_buf();
     let called = Arc::new(Mutex::new(vec![]));
     let lose = Arc::new(AtomicBool::new(false));
-    let (calls, lost) = (called.clone(), lose.clone());
+    let down = Arc::new(AtomicBool::new(false));
+    let (calls, lost, unreachable) = (called.clone(), lose.clone(), down.clone());
     let rig = TaskRig::new(1, registration_of())
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
@@ -487,6 +490,9 @@ fn filing_world(filer: &Filer, carried: u64) -> Filing {
             let filing = argv.first().is_some_and(|a| a == "work");
             if filing {
                 calls.lock().unwrap().push(argv);
+                if unreachable.load(Ordering::SeqCst) {
+                    return Err("the store is unreachable".into());
+                }
             }
             let answer = runtime::ports::task_scope::as_task(sd::NAME, || {
                 store_call(&socket, FETCH_BOUND, input)
@@ -504,7 +510,7 @@ fn filing_world(filer: &Filer, carried: u64) -> Filing {
         since: Arc::default(),
     };
     w.resumed_from(carried, "{}");
-    Filing { w, called, lose }
+    Filing { w, called, lose, down }
 }
 
 impl Filing {
@@ -685,4 +691,50 @@ fn a_draft_already_filed_is_not_filed_again_after_a_lost_answer_or_a_filing_by_h
     f.w.woken();
     assert_eq!(filer.items().len(), 3);
     assert_eq!(f.filings(), 0);
+}
+
+#[test_id(twoqpvy)]
+#[test]
+fn a_filing_that_failed_without_a_refusal_is_made_again_after_a_cadence() {
+    let filer = Filer::new("skuld-drafts-retry");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.down.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let line = f.line(&request).expect("held");
+    assert!(!line.contains("refused") && filer.items().is_empty(), "{line}");
+    f.down.store(false, Ordering::SeqCst);
+    f.w.rig.advance(sd::CADENCE_MS).expect("the retry wake");
+    assert_eq!(filer.items().len(), 1);
+    assert_eq!(f.filings(), 2);
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(turde5l)]
+#[test]
+fn a_filing_whose_answer_was_lost_is_announced_by_the_next_look() {
+    let filer = Filer::new("skuld-drafts-late");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.lose.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let id = filer.filed_as(&request, "One");
+    assert!(f.said().is_empty());
+    f.lose.store(false, Ordering::SeqCst);
+    f.w.rig.advance(sd::CADENCE_MS).expect("the retry wake");
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
+    assert_eq!(filer.items().len(), 1);
+}
+
+#[test_id(turdeqz)]
+#[test]
+fn a_draft_recorded_filed_before_its_express_mark_was_written_is_marked_by_the_next_call() {
+    let filer = Filer::new("skuld-drafts-half");
+    let (request, _) = filer.request(&[ONE], true);
+    let half = filer.create("One", "plan,repo:demo", "1");
+    let mark = format!("{}={half}", drafts::draft_key(drafts::DraftMark::Filed, "One"));
+    filer.ok(&["content", "update", &request, "--set-metadata", &mark]);
+    filer.ok(&["work", "-", "skuld-file", &request, "One", "--actor", drafts::FILER]);
+    assert!(filer.express(&half));
 }

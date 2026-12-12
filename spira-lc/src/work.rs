@@ -2618,7 +2618,11 @@ fn filed_mark(request: &str, title: &str) -> Result<Option<String>, String> {
 }
 
 /// `bead.sh <args>` as the Concierge's own filing runs it, so every guard of a hand filing holds.
+/// A `bead.sh` that cannot be found is no refusal of the draft.
 fn as_the_concierge(args: &[String]) -> (i32, String) {
+    if let Err(e) = spira_config::release_env::tool("bead.sh") {
+        return (CANNOT_TELL, format!("running bead.sh: {e}"));
+    }
     crate::bd::tool_env(
         "bead.sh",
         args,
@@ -2646,6 +2650,33 @@ fn mark_filed(request: &str, title: &str, item: &str) -> Result<(), String> {
     crate::bd::write(&["update", request, "--set-metadata", &mark]).map(drop)
 }
 
+/// The answer for a draft standing filed as `item`, once it has the lifecycle row and the express
+/// mark of its request: `bead.sh` records the draft before it writes either.
+fn stands_filed(request: &str, item: &str) -> (i32, String) {
+    let row = |id: &str| crate::plane::bead(id).map_err(|e| format!("{e:?}"));
+    let complete = || -> Result<(), String> {
+        if row(item)?.is_none() {
+            let repo = crate::bd::repo_label(item)?.ok_or("it names no repository")?;
+            let create = [s("create-bead"), s(item), s("--ready"), s("--repo"), repo];
+            let (code, why) = crate::plane::call(&create);
+            if code != 0 {
+                return Err(format!("it has no lifecycle row: {why}"));
+            }
+        }
+        if row(request)?.is_some_and(|r| r.express) && !row(item)?.is_some_and(|r| r.express) {
+            let (code, why) = as_the_concierge(&[s("amend"), s(item), s("--express")]);
+            if code != 0 {
+                return Err(format!("it is not marked express: {}", why.trim()));
+            }
+        }
+        Ok(())
+    };
+    match complete() {
+        Ok(()) => answer(drafts::Filing::Done(item.to_string())),
+        Err(e) => cannot_tell(item, &e),
+    }
+}
+
 /// What a `bead.sh` run over the draft `title` came to. `item` is the one it must be for an
 /// amend, else read from what it printed.
 fn filing_outcome(
@@ -2655,7 +2686,8 @@ fn filing_outcome(
     (code, out): (i32, String),
 ) -> (i32, String) {
     match filed_mark(request, title) {
-        Ok(Some(id)) => return answer(drafts::Filing::Done(id)),
+        Ok(Some(id)) if item.is_some() => return answer(drafts::Filing::Done(id)),
+        Ok(Some(id)) => return stands_filed(request, &id),
         Ok(None) => {}
         Err(e) => return cannot_tell(request, &e),
     }
@@ -2666,7 +2698,8 @@ fn filing_outcome(
                 return cannot_tell(request, "bead.sh printed no id");
             };
             match mark_filed(request, title, id) {
-                Ok(()) => answer(drafts::Filing::Done(id.to_string())),
+                Ok(()) if item.is_some() => answer(drafts::Filing::Done(id.to_string())),
+                Ok(()) => stands_filed(request, id),
                 Err(e) => cannot_tell(request, &e),
             }
         }
@@ -2686,7 +2719,7 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
         );
     };
     match filed_mark(request, title) {
-        Ok(Some(id)) => return answer(drafts::Filing::Done(id)),
+        Ok(Some(id)) => return stands_filed(request, &id),
         Ok(None) => {}
         Err(e) => return cannot_tell(request, &e),
     }

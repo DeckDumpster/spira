@@ -428,7 +428,10 @@ fn door_create_writes(
                 eprintln!("bead: file: bd create exited {code} after creating {id}; repair: spira-lc create-bead {id} --ready{}", unrecovered(Some(&id), express, incident.map(|(i, _)| i)));
             }
         }
-        return code;
+        return match drafted_by {
+            Some(_) if parse_created_id(&stdout).is_none() => drafted_exit(code),
+            _ => code,
+        };
     }
     let Some(new_id) = parse_created_id(&stdout) else {
         if submitted_tip.is_some() {
@@ -697,13 +700,38 @@ fn skuld_refusal(op: &str, why: &str) -> i32 {
     2
 }
 
-/// The exit a gate answers when it cannot read what it judges by: a retry may pass, where a
-/// refusal (2) holds until the text or the records change.
-const GATE_CANNOT_TELL: i32 = 75;
+/// The exit a Skuld filing answers when it cannot read or write what it needs: a retry may pass,
+/// where a refusal (2) holds until the text or the records change.
+const RETRY_LATER: i32 = 75;
 
 fn cannot_tell(why: &str) -> i32 {
     complain(&format!("bead: refusing: {why}"));
-    GATE_CANNOT_TELL
+    RETRY_LATER
+}
+
+/// Whether the door failed to answer, which is not the same as answering that nothing is there.
+fn door_silent(code: i32) -> bool {
+    [CANNOT_TELL, DOOR_UNREACHABLE, 127].contains(&code)
+}
+
+/// The exit of a `--drafted-by` write the door did not accept.
+fn drafted_exit(code: i32) -> i32 {
+    match code {
+        c if door_silent(c) => RETRY_LATER,
+        bead::guard::REFUSED | spira_store::lc_call::REFUSED => 2,
+        other => other,
+    }
+}
+
+/// [`shown_row`], telling a store that did not answer apart from a bead it does not hold.
+fn row_or_retry(id: &str) -> Result<Option<bead::ShowRow>, i32> {
+    let (code, out) = door(&s(&["show", id, "--json"]));
+    if door_silent(code) {
+        return Err(cannot_tell(&format!(
+            "cannot tell whether {id} exists; retry"
+        )));
+    }
+    Ok(parse_show_row(&out))
 }
 
 /// The ids the shown item is blocked by.
@@ -724,23 +752,23 @@ fn row_of_item(item: &str) -> Result<Option<spira_store::lc_state::Row>, String>
     spira_store::lc_state::row_on(&lc()?, item)
 }
 
-/// Why `item` cannot take a replacement from `request` now, or `None` while it waits. Read from
+/// The exit refusing a replacement of `item` from `request` now, or `Ok` while it waits. Read from
 /// its lifecycle row: a builder never holds an item whose body changed under it.
-fn not_waiting(item: &str, title: &str, request: &str) -> Option<String> {
+fn waits(item: &str, title: &str, request: &str) -> Result<(), i32> {
     let row = match row_of_item(item) {
-        Ok(Some(r)) if r.claimable() => return None,
+        Ok(Some(r)) if r.claimable() => return Ok(()),
         Ok(row) => row,
         Err(e) => {
-            return Some(format!(
+            return Err(cannot_tell(&format!(
                 "cannot tell what state {item} is in, so the replacement waits: {e}; retry"
-            ))
+            )))
         }
     };
     let (state, holder) = row.map_or(("unknown".to_string(), None), |r| (r.state, r.holder));
     let holder = holder
         .filter(|h| !h.is_empty())
         .unwrap_or("no one".to_string());
-    Some(format!("{item} is {state}, held by {holder}; a replacement is applied only while the item waits: apply it once {item} is READY or REWORK again (bead.sh amend {item} --replace --drafted-by {request}), or, if {item} lands as it is, decline it: bead.sh decline-draft --request {request} --title \"{title}\" --reason \"<why>\""))
+    Err(skuld_refusal("amend", &format!("{item} is {state}, held by {holder}; a replacement is applied only while the item waits: apply it once {item} is READY or REWORK again (bead.sh amend {item} --replace --drafted-by {request}), or, if {item} lands as it is, decline it: bead.sh decline-draft --request {request} --title \"{title}\" --reason \"<why>\"")))
 }
 
 /// What `request` holds to replace `item`, titled `title`: `Ok(true)` when it holds a
@@ -791,8 +819,7 @@ fn skuld_gate(
     let Some(id) = drafted_by else {
         return refuse(bead::SKULD_NEEDS_DRAFT.to_string());
     };
-    let (_, shown) = door(&s(&["show", id, "--json"]));
-    let Some(row) = parse_show_row(&shown) else {
+    let Some(row) = row_or_retry(id)? else {
         return refuse(format!("--drafted-by {id}: no such bead; get a draft or review: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <intent or draft> (--issue github:<owner>/<repo>#<n> | --no-issue)"));
     };
     let session = match bead::Session::read(&row.notes, &row.metadata) {
@@ -1856,9 +1883,13 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         }
 
         for dep in &depends_on {
-            if shown_row(dep).is_none() {
-                eprintln!("bead: --depends-on {dep}: no such bead");
-                return 2;
+            match row_or_retry(dep) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    eprintln!("bead: --depends-on {dep}: no such bead");
+                    return 2;
+                }
+                Err(rc) => return rc,
             }
         }
 
@@ -2349,8 +2380,8 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                     Err(rc) => return rc,
                 };
                 if replacing {
-                    if let Some(why) = not_waiting(&id, &title, request) {
-                        return skuld_refusal("amend", &why);
+                    if let Err(rc) = waits(&id, &title, request) {
+                        return rc;
                     }
                 }
             }
@@ -2558,16 +2589,17 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         // The door refuses only a live claim; any other state the item has left for is read here.
         if replacing {
             let (request, title) = drafted.as_ref().expect("a replacement has a request");
-            if let Some(why) = not_waiting(&id, title, request) {
-                return skuld_refusal("amend", &why);
+            if let Err(rc) = waits(&id, title, request) {
+                return rc;
             }
         }
-        let replaced = put(&write, Some(&new_body));
+        let mut replaced = put(&write, Some(&new_body));
         if replacing && replaced != 0 {
             let (request, title) = drafted.as_ref().expect("a replacement has a request");
-            if let Some(why) = not_waiting(&id, title, request) {
-                return skuld_refusal("amend", &why);
+            if let Err(rc) = waits(&id, title, request) {
+                return rc;
             }
+            replaced = drafted_exit(replaced);
         }
         rc |= replaced;
         if let (0, Some((request, title))) = (replaced, &drafted) {
@@ -5867,6 +5899,46 @@ mod tests {
                 "content", "dep", "add", "sp-two", "sp-one", "--type", "blocks"
             ])]
         );
+    }
+
+    #[test_id(th0iot9)]
+    #[test]
+    fn a_drafted_filing_the_store_cannot_answer_is_no_refusal_of_the_draft() {
+        let request = Box::leak(
+            serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": by(&[("session", "### Draft: T\n\n## Build\nthe thing\nDepends: sp-one")]).notes, "metadata": by(&[("session", "### Draft: T\n\n## Build\nthe thing\nDepends: sp-one")]).metadata}])
+                .to_string()
+                .into_boxed_str(),
+        );
+        let exit = |one: (i32, &'static str), create: (i32, &'static str)| {
+            let dir = testkit::TempDir::new("bead-drafted-unanswered");
+            let _d = install(vec![
+                ("content show sp-req", 0, request),
+                ("content show sp-one", one.0, one.1),
+                ("content create", create.0, create.1),
+            ]);
+            let args = [
+                "--for",
+                "builder",
+                "--priority",
+                "2",
+                "--drafted-by",
+                "sp-req",
+                "--no-body",
+                "--depends-on",
+                "sp-one",
+            ];
+            file_titled(dir.path(), "T", "", Some("1"), &args)
+        };
+        let held = (0, r#"[{"id":"sp-one","labels":["spira"]}]"#);
+        assert_eq!(
+            exit((CANNOT_TELL, ""), (0, "sp-new\n")),
+            RETRY_LATER,
+            "{}",
+            said()
+        );
+        assert_eq!(drafted_exit(CANNOT_TELL), RETRY_LATER);
+        assert_eq!(exit((1, ""), (0, "sp-new\n")), 2, "{}", said());
+        assert_eq!(exit(held, (bead::guard::REFUSED, "")), 2, "{}", said());
     }
 
     #[test_id(t5n29mq)]
