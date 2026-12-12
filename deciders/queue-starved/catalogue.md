@@ -1,6 +1,6 @@
 ### `queue-starved` (CORE)
 
-**Trigger:** A change under `lifecycle/` or `planning/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; arms the instant a young row ages in or an unpark falls due
 
 **Reads:** The live lifecycle rows, the open content rows, and the `stack-conflicts.read` fact of `source-disk`: each prerequisite's marker tip and age
 

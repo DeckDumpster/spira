@@ -1,6 +1,6 @@
 #### `session-leftover-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/` or a unit's end
 
 **Reads:** The `leftovers.read` fact of `source-disk`: the containers and volumes of the selected backend (podman or rootless Docker) and user units that name a bead, each named bead's latest session, live holder and live gate run or round, and the held alarms, with the backend's name and the observations it cannot provide
 

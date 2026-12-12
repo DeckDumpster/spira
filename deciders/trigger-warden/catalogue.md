@@ -1,6 +1,6 @@
 ### `trigger.warden` (f)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS`
+**Trigger:** No period. A change under `planning/` or `lifecycle/` and `world/state`; arms a settle after the sweep window turns
 
 **Reads:** The store: open warden sweeps; the world halt
 

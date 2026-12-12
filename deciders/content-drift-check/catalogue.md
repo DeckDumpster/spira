@@ -1,6 +1,6 @@
 #### `content-drift-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/` or `planning/`
 
 **Reads:** The `content-drift.read` fact of `source-disk`: a `reconcile-content` dry run since the last seq read, and the beads it would close
 

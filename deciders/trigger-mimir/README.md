@@ -8,4 +8,4 @@ answer it files one bead (`trigger.mimir.file`, guarded by a re-count of the ope
 the gap since the last pass has passed, the landings since the watermark reach the interval, or an
 invalid-closed row stands, unless the world is halted, a trigger is open, the lane is not admitted
 or a filing was made inside the gap, which the decider carries. It asks to be woken when the time
-condition next holds. A wake asks again a cadence on. `src/lib.rs` is the decision.
+condition next holds. `src/lib.rs` is the decision.

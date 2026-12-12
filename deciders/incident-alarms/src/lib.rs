@@ -98,7 +98,7 @@ pub use ap::Send;
 /// What the decider is built with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// How long a failed observe or publish waits to be asked again.
+    /// The least time between two woken runs.
     pub cadence_ms: u64,
 }
 

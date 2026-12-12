@@ -1,6 +1,6 @@
 #### `inbox-mail` (CORE)
 
-**Trigger:** Cadence of 300 s, or the moment a mailbox's oldest unread message reaches `SPIRA_MAIL_UNREAD_AGE`
+**Trigger:** No period. A change under `SPIRA_MAIL`, or the moment a mailbox's oldest unread message reaches `SPIRA_MAIL_UNREAD_AGE`
 
 **Reads:** The reader mailboxes' fingerprint and due times, from the `mail` fact of `source-watchers`
 

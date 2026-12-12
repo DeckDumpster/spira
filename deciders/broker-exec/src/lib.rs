@@ -3,7 +3,7 @@
 //! recorded (the scheduler restarted while its runner was alive, or the runner was lost) is asked
 //! finished as stale. The next wake is the time the earliest running request not yet stale
 //! becomes so; a request's arrival wakes it, and nothing polls. Requests the store could not list
-//! are asked for again a cadence later.
+//! are read again at the next wake.
 
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
 use serde::{Deserialize, Serialize};

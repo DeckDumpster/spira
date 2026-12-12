@@ -1,6 +1,6 @@
 //! MAIL CHECK: the reader mailboxes are checked when what the source saw of them moved since the
 //! last successful check, or a mailbox's unread age came due after it. The check mails the
-//! operator itself; a check that failed is asked again at the next look.
+//! operator itself; a check that failed is asked again at the next wake.
 
 use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values, Watch};
 use serde::{Deserialize, Serialize};

@@ -63,8 +63,7 @@ pub struct Carry {
     pub snapshot: Option<u64>,
 }
 
-/// The cadence in milliseconds: the least time between two wakes
-/// before it is asked again.
+/// `cadence_ms` is the least time between two wakes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub cadence_ms: u64,

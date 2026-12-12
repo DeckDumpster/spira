@@ -1,6 +1,6 @@
 #### `asks.verify` (b)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_ASKS_VERIFY_SECS`; early wake on `planning/`, `lifecycle/`
+**Trigger:** No period. Wakes on `planning/` and `lifecycle/`
 
 **Reads:** Open asks carrying a verify command, as a declared fact; epics wrongly carrying the ask label; the lifecycle state of the work beads a closed ask names
 

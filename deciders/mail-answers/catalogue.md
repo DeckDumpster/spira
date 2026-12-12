@@ -1,6 +1,6 @@
 ### `mail.answers` (b)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_MAIL_ANSWERS_SECS`; `mail.arrived`
+**Trigger:** No period. `mail.arrived` and a change under `SPIRA_MAIL`
 
 **Reads:** Replies in the reply window that are not yet marked complete, and unread mail
 

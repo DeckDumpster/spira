@@ -1,6 +1,6 @@
 ### `takeover-end` (CORE)
 
-**Trigger:** A change under `lifecycle/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/` or a unit's end
 
 **Reads:** The live lifecycle rows and the `liveness.read` fact of `source-disk`: whether each takeover owner's session is gone
 

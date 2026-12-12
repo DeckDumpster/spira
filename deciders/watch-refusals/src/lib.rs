@@ -29,7 +29,7 @@ pub const WINDOW_SECS: u64 = 86_400;
 pub const BASELINE: u64 = 5;
 pub const REPEAT_SECS: u64 = 86_400;
 pub const MAX_FILES: usize = 10;
-/// How long after an unreadable answer the store is asked again.
+/// The least time between two turns.
 pub const CADENCE_MS: u64 = 3_600_000;
 pub const FILE_DEADLINE_MS: u64 = 120_000;
 

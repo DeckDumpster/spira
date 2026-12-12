@@ -8,4 +8,4 @@
 
 **Library:** `deciders::batcher_forge` (the decision); `batcher-cut`, `batcher` (the reads and writes it asks for); every write runs in the `worker-git` program
 
-**On failure:** An open is not asked for while the store holds the round's batch: it is adopted once it has a PR. The open answers the members that moved since the round was built and opens nothing; the decider writes the red verdict for that, for foreign commits and for any other refusal. Screenshots are best effort. A disabled repository or an open batch being settled leaves only the probe. A failed request or observe is looked at again a cadence later.
+**On failure:** An open is not asked for while the store holds the round's batch: it is adopted once it has a PR. The open answers the members that moved since the round was built and opens nothing; the decider writes the red verdict for that, for foreign commits and for any other refusal. Screenshots are best effort. A disabled repository or an open batch being settled leaves only the probe. A failed request or observe is looked at again at the next wake.

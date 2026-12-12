@@ -151,7 +151,7 @@ pub struct Config {
     pub label: String,
     /// `SPIRA_INCIDENT_LOG`, where the log lines go.
     pub log: String,
-    /// The least gap between two looks, and how long a failed or lost write waits to be asked again.
+    /// The least gap between two looks, and the wait for the next pass while work is left over.
     pub cadence_ms: u64,
 }
 

@@ -508,7 +508,7 @@ fn step(carry: &Carry, config: &Config, sig: &Sig, now: u64) -> Option<(Carry, V
     }
 }
 
-/// When the pass that just ended wants another: the pause's end after a refusal for it, a cadence
+/// When the pass that just ended wants another: the pause's end after a refusal for it, a turn's gap
 /// after a failed attempt, and at once after a session ended, whose count of live sessions moved.
 fn due(
     before: Phase,

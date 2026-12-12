@@ -388,7 +388,7 @@ pub struct RepoCarry {
     /// The last read has been acted on: only a new one may be acted on again.
     #[serde(default)]
     pub spent: bool,
-    /// The engine time (ms) the read is due again after a failed effect or a read the forge did not answer.
+    /// The engine time (ms) the read is due again after a busy queue lock.
     #[serde(default)]
     pub retry_at_ms: u64,
     /// The `pr/<repo>/<n>` states this task has published for the repo's publish PRs.

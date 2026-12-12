@@ -1,6 +1,6 @@
 #### `disk-room-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes
 
 **Reads:** The `disk.read` fact of `source-disk`: each watched path's device and room
 

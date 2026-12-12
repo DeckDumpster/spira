@@ -1,6 +1,6 @@
 #### `rowless-beads-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/` or `planning/`
 
 **Reads:** The `rowless.read` fact of `source-disk`: the open beads, among those the decider's plan names, with no lifecycle row
 

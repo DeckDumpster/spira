@@ -1,6 +1,6 @@
 ### `stale-ask-holds` (CORE)
 
-**Trigger:** A change under `lifecycle/` or `planning/`, the age at which a hold goes stale, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/` or `planning/` or to the repository map, and the age at which a hold goes stale
 
 **Reads:** The live lifecycle rows, the open content rows and the `liveness.read` fact of `source-disk`: whether each repository an unmapped-repo hold waits on now resolves
 

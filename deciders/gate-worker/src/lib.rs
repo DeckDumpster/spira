@@ -16,7 +16,7 @@ pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const UNIT_START: &str = "unit.start";
 
-/// The least time between two passes, and how long after a failed request it looks again.
+/// The least time between two passes.
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const UNIT_START_DEADLINE_MS: u64 = 10_000;

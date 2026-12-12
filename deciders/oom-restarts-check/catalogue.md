@@ -1,6 +1,6 @@
 #### `oom-restarts-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A unit's end
 
 **Reads:** The `oom.read` fact of `source-disk`: each restarting unit's restart count and latest result, and the hold window
 
