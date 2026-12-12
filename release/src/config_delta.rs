@@ -9,7 +9,6 @@
 use crate::config::Config;
 use crate::fsutil;
 use spira_config::bounded::Counted as _;
-use spira_config::registry::literal_default;
 use spira_config::writers::{self, Records};
 use std::collections::BTreeMap;
 use std::fs;
@@ -826,6 +825,10 @@ pub fn complete_for(
         ),
         _ => Ok(delta),
     }
+}
+
+fn literal_default(k: &spira_config::registry::RegistryKey) -> Result<Value, String> {
+    spira_config::registry::literal_default(k)
 }
 
 fn key_path(registry_name: &str) -> String {
