@@ -855,6 +855,8 @@ struct FScripts {
     repo_testenv: RefCell<RunOut>,
     /// The exit each registered round check ends with (absent = 0), and how often each ran.
     policy_rc: RefCell<BTreeMap<String, i32>>,
+    /// Files a `policy_round_vm` pass leaves with no check result, which ends it without a verdict.
+    policy_unjudged: RefCell<Option<Vec<(String, String)>>>,
     policy_runs: RefCell<BTreeMap<String, usize>>,
     /// The status `ci.result` carries when it is not the one the exit code implies.
     repo_ci_status: RefCell<Option<String>>,
@@ -1252,6 +1254,16 @@ impl Scripts for FScripts {
             f();
         }
         fs::create_dir_all(results).unwrap();
+        if let Some(files) = self.policy_unjudged.borrow().as_ref() {
+            for (name, body) in files {
+                fs::write(results.join(name), body).unwrap();
+            }
+            return RunOut {
+                rc: 3,
+                out: String::new(),
+                err: String::new(),
+            };
+        }
         let mut red = false;
         for c in &run.checks {
             *self

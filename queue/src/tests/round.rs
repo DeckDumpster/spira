@@ -12087,6 +12087,189 @@ fn faulted_passes_with_the_same_members_aboard_blame_none_of_them() {
     assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
 }
 
+pub(super) const METRICS_READY_INPUTS: &str = "{\"step\":\"metrics-ready\",\"inputs\":[\"spira/metrics/stack.env\",\"spira/metrics-stack.sh\",\"spira/container-client.sh\",\"spira/metrics-ready.sh\"]}\n";
+
+pub(super) fn member_changes(t: &T, batch_kv: &str, tip: &str, paths: &[&str]) {
+    let base = kv_of(t, batch_kv)["base"].clone();
+    t.git.stats.borrow_mut().insert(
+        (base, tip.to_string()),
+        paths.iter().map(|p| (p.to_string(), 1, 0)).collect(),
+    );
+}
+
+pub(super) fn seed_faulted_pass(t: &T, members: &str) {
+    let dir = t.s().run.join("rounds");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("pass-ledger-spira"), format!("fault {members}\n")).unwrap();
+}
+
+fn metrics_ready_fault_next_pass(t: &T) {
+    fault_next_pass(t);
+    t.scripts
+        .round_vm_files
+        .borrow_mut()
+        .push(("step-inputs.jsonl".into(), METRICS_READY_INPUTS.into()));
+}
+
+fn comment_on(t: &T, id: &str) -> String {
+    t.lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with(&format!("comment {id}")))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn four_members_after_a_faulted_pass_of_two(t: &T) -> String {
+    t.lc_row("sp-d", "CERTIFIED", "td", 100);
+    t.git.ancestor("td", "merged-tc");
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c,sp-d"]),
+        0,
+        "{}",
+        t.err()
+    );
+    seed_faulted_pass(t, "sp-a,sp-b");
+    batch_of(t)
+}
+
+#[test_id(t3ilt3t)]
+#[test]
+fn a_fault_reporting_inputs_ejects_only_the_suspect_whose_diff_reaches_them() {
+    let t = round_world();
+    let batch = four_members_after_a_faulted_pass_of_two(&t);
+    member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+    member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+    metrics_ready_fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(
+        t.lib.has("bead_reopen sp-b eject-red"),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    let b = comment_on(&t, "sp-b");
+    assert!(
+        b.contains("metrics-ready")
+            && b.contains("spira/container-client.sh")
+            && b.contains("units-install: no such unit"),
+        "{b}"
+    );
+    for kept in ["sp-a", "sp-c", "sp-d"] {
+        assert!(!t.lib.has(&format!("bead_reopen {kept}")), "{kept}");
+    }
+    let a = comment_on(&t, "sp-a");
+    assert!(
+        a.contains("reaches none")
+            && a.contains("metrics-ready")
+            && a.contains("units-install: no such unit"),
+        "{a}"
+    );
+}
+
+#[test_id(t2h46ah)]
+#[test]
+fn a_suspect_whose_diff_changes_only_the_faulting_steps_own_program_is_ejected_naming_it() {
+    let t = round_world();
+    let batch = four_members_after_a_faulted_pass_of_two(&t);
+    member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+    member_changes(&t, "round", "tb", &["spira/metrics-ready.sh"]);
+    metrics_ready_fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(
+        t.lib.has("bead_reopen sp-b eject-red"),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    assert!(comment_on(&t, "sp-b").contains("spira/metrics-ready.sh"));
+    assert!(!t.lib.has("bead_reopen sp-a"));
+}
+
+#[test_id(tptzgij)]
+#[test]
+fn two_members_aboard_both_faulted_passes_eject_only_the_one_whose_diff_reaches_the_inputs() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+    member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+    metrics_ready_fault_next_pass(&t);
+
+    for _ in 0..2 {
+        assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    }
+
+    assert!(
+        t.lib.has("bead_reopen sp-b eject-red"),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
+}
+
+#[test_id(trf28xq)]
+#[test]
+fn every_member_reaching_the_reported_inputs_still_ejects_nobody() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    member_changes(&t, "round", "ta", &["spira/metrics-stack.sh"]);
+    member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+    metrics_ready_fault_next_pass(&t);
+
+    for _ in 0..2 {
+        assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    }
+
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+}
+
+#[test_id(t4ca8yb)]
+#[test]
+fn a_lone_member_whose_diff_reaches_none_of_the_reported_inputs_is_kept_and_the_host_is_paged() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+    metrics_ready_fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    assert!(
+        !t.lib.calls.borrow().iter().any(|c| c.starts_with("notify")),
+        "one such pass is not paged"
+    );
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
+    assert!(
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("notify")
+            && c.contains("metrics-ready")
+            && c.contains("install rc=7")),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+}
+
 #[test_id(t4rraz8)]
 #[test]
 fn a_round_vm_lost_mid_pass_exits_75_incomplete_and_never_counts_against_a_member() {

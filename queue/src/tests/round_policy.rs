@@ -458,3 +458,32 @@ fn a_policy_with_no_round_checks_leaves_the_rounds_of_the_repository_as_they_wer
         .any(|c| c.starts_with("round-vm ")));
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
 }
+
+#[test_id(t78si6u)]
+#[test]
+fn a_round_check_that_left_no_verdict_charges_only_the_suspect_whose_diff_reaches_its_reported_inputs(
+) {
+    let (t, _doc) = policy_world();
+    t.lc_row("sp-d", "CERTIFIED", "td", 100);
+    t.git.ancestor("td", "merged-tc");
+    let batch = open(&t, "sp-a:ta,sp-b:tb,sp-c:tc,sp-d:td");
+    super::round::seed_faulted_pass(&t, "sp-a,sp-b");
+    super::round::member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+    super::round::member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+    *t.scripts.policy_unjudged.borrow_mut() = Some(vec![(
+        "step-inputs.jsonl".into(),
+        super::round::METRICS_READY_INPUTS.into(),
+    )]);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(
+        t.lib.has("bead_reopen sp-b eject-red"),
+        "{:?} {}",
+        t.lib.calls.borrow(),
+        t.err()
+    );
+    for kept in ["sp-a", "sp-c", "sp-d"] {
+        assert!(!t.lib.has(&format!("bead_reopen {kept}")), "{kept}");
+    }
+}
