@@ -697,6 +697,15 @@ fn skuld_refusal(op: &str, why: &str) -> i32 {
     2
 }
 
+/// The exit a gate answers when it cannot read what it judges by: a retry may pass, where a
+/// refusal (2) holds until the text or the records change.
+const GATE_CANNOT_TELL: i32 = 75;
+
+fn cannot_tell(why: &str) -> i32 {
+    complain(&format!("bead: refusing: {why}"));
+    GATE_CANNOT_TELL
+}
+
 /// The ids the shown item is blocked by.
 fn blocks_of(shown: &str) -> Vec<String> {
     let v: serde_json::Value = serde_json::from_str(shown).unwrap_or_default();
@@ -825,16 +834,16 @@ fn skuld_gate(
     let mut unchecked = None;
     match source_check_rostered() {
         Err(e) => {
-            return refuse(format!(
+            return Err(cannot_tell(&format!(
                 "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
-            ))
+            )))
         }
         Ok(false) => {}
         Ok(true) => {
             let Some(text) = bead::source_check::body_of(&session, title) else {
-                return refuse(format!(
+                return Err(cannot_tell(&format!(
                     "cannot tell what {id} holds for \"{title}\", so the filing waits; retry"
-                ));
+                )));
             };
             let judged = bead::source_check::Judged {
                 title: title.to_string(),
@@ -861,7 +870,7 @@ fn skuld_gate(
     }
     let briefed = match repo.map(has_brief).transpose() {
         Ok(b) => b == Some(true),
-        Err(e) => return refuse(format!("cannot tell whether the repository has a product brief, so the filing waits: {e}; retry")),
+        Err(e) => return Err(cannot_tell(&format!("cannot tell whether the repository has a product brief, so the filing waits: {e}; retry"))),
     };
     let section = match bead::steward::admit(title, &plain, id, &row.metadata) {
         Ok(section) => section,

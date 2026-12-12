@@ -300,6 +300,32 @@ pub fn listing(session: &Session) -> Vec<Listed> {
         .collect()
 }
 
+/// The text after `Depends:` on a body's first such line.
+pub fn depends_raw(body: &str) -> Option<&str> {
+    body.lines().find_map(|l| l.strip_prefix("Depends:"))
+}
+
+/// The tokens of a body's `Depends:` line, `none` naming no one; `None` without a line.
+pub fn depends_line(body: &str) -> Option<Vec<String>> {
+    let line = depends_raw(body)?;
+    Some(
+        line.split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none"))
+            .collect(),
+    )
+}
+
+/// The title of each `### Draft:` block of the notes, in order: `draft K` is the K-th, from 1.
+pub fn draft_blocks(session: &Session) -> Vec<String> {
+    session
+        .notes()
+        .flat_map(heading_lines)
+        .filter_map(|(_, _, h)| h.filter(|h| h.kind == Kind::Draft))
+        .map(|h| h.title)
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DraftMark {
     Filed,
@@ -430,6 +456,46 @@ pub const DRAFTED_BY_KEY: &str = "drafted_by";
 
 /// The item-metadata key naming the item a fix, remainder or mender item was filed from.
 pub const CAME_FROM_KEY: &str = "came_from";
+
+/// The persona the `skuld-drafts` decider runs `work skuld-file` and `work skuld-amend` as.
+pub const FILER: &str = "skuld-drafts";
+
+/// What `work skuld-file` and `work skuld-amend` answer on exit 0. Any other exit is a failure to
+/// ask, which a later look retries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Filing {
+    /// The draft stands filed, or the replacement applied, as this item.
+    Done(String),
+    /// What the filing guards said; it holds until the request's text or records change.
+    Refused(String),
+    /// The item to be replaced is held by a builder.
+    Waiting,
+}
+
+impl Filing {
+    pub fn encode(&self) -> String {
+        match self {
+            Filing::Done(id) => serde_json::json!({ "done": id }),
+            Filing::Refused(why) => serde_json::json!({ "refused": why }),
+            Filing::Waiting => serde_json::json!({ "waiting": true }),
+        }
+        .to_string()
+    }
+
+    pub fn decode(printed: &str) -> Option<Filing> {
+        let v: serde_json::Value = serde_json::from_str(printed.trim()).ok()?;
+        if let Some(id) = v["done"].as_str() {
+            return Some(Filing::Done(id.to_string()));
+        }
+        if let Some(why) = v["refused"].as_str() {
+            return Some(Filing::Refused(why.to_string()));
+        }
+        v["waiting"]
+            .as_bool()
+            .filter(|w| *w)
+            .map(|_| Filing::Waiting)
+    }
+}
 
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
