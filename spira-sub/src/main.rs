@@ -50,7 +50,24 @@ fn control_dir() -> Result<PathBuf, String> {
     spira_config::sub::control_dir(&cfg("SPIRA_RUN")?, &cfg).map(PathBuf::from)
 }
 
+fn session_start(run: &std::path::Path) -> u8 {
+    let mut payload = String::new();
+    if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload) {
+        return fail(FAILED, &format!("cannot read the payload: {e}"));
+    }
+    let record = spira_sub::transcript::read_record(run);
+    let verdict = spira_sub::session_start::decide(
+        record.as_ref(),
+        &spira_sub::session_start::parse(&payload),
+    );
+    print!("{}", spira_sub::session_start::render(&verdict));
+    0
+}
+
 fn dispatch(name: String, command: Command) -> u8 {
+    if let Command::SessionStart { run } = &command {
+        return session_start(std::path::Path::new(run));
+    }
     let control_dir = match control_dir() {
         Ok(dir) => dir,
         Err(why) => return fail(REFUSED, &why),
@@ -66,6 +83,7 @@ fn dispatch(name: String, command: Command) -> u8 {
             };
         }
         Command::Channel { resumed } => return channel(name, socket, resumed),
+        Command::SessionStart { .. } => unreachable!("answered before the control directory"),
         Command::Hello => Request::Hello,
         Command::Adopt { session } => Request::Adopt { session },
         // Judged before the client is looked for, so a bad filter is refused with it down.

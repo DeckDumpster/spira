@@ -12,6 +12,8 @@ usage: spira-sub run --as <name>
        spira-sub channel [--as <name>] [--resumed <version>]
        spira-sub hello [--as <name>]
        spira-sub adopt --as <name> <session-id>
+        },
+       spira-sub session-start --run <dir>
 
 verbs
   run      holds the broker connection and serves the control socket, until killed. The unit
@@ -48,6 +50,11 @@ verbs
            is said so and nothing is written.
   hello    sends the attached channel a channel-attached delivery, to be acked like any
            other; fails when no acking reader is attached.
+  session-start
+           reads a SessionStart hook payload on stdin and says whether it is the session
+           recorded in <dir>/concierge-session: a first line of nothing, own, own-hello
+           or refused (then the refused id, source, directory and the recorded id, or -). It
+           writes nothing.
 
 arguments
   <filter>, --filter <filter>
@@ -119,6 +126,9 @@ pub enum Command {
     Adopt {
         session: String,
     },
+    SessionStart {
+        run: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,8 +137,17 @@ pub enum Parsed {
     Command { name: String, command: Command },
 }
 
-const VERBS: [&str; 9] = [
-    "run", "add", "set", "drop", "list", "follow", "channel", "hello", "adopt",
+const VERBS: [&str; 10] = [
+    "run",
+    "add",
+    "set",
+    "drop",
+    "list",
+    "follow",
+    "channel",
+    "hello",
+    "adopt",
+    "session-start",
 ];
 
 fn interval(text: &str) -> Result<u64, String> {
@@ -165,7 +184,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         _ => None,
     };
     let (mut name, mut note, mut at, mut operand, mut once) = (None, None, None, None, false);
-    let (mut batch, mut now, mut resumed) = (None, false, None);
+    let (mut batch, mut now, mut resumed, mut run) = (None, false, None, None);
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         let slot = match word.as_str() {
@@ -178,6 +197,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
                 continue;
             }
             "--as" => &mut name,
+            "--run" if verb == "session-start" => &mut run,
             RESUMED if verb == "channel" => &mut resumed,
             "--batch" if verb == "add" || verb == "set" => &mut batch,
             "--note" if verb == "add" => &mut note,
@@ -241,6 +261,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         "adopt" if name.is_none() => return Err("adopt requires --as <name>".to_string()),
         "adopt" => Command::Adopt {
             session: operand.ok_or("adopt needs a <session-id>")?,
+        },
+        "session-start" => Command::SessionStart {
+            run: run.ok_or("session-start needs --run <dir>")?,
         },
         _ => Command::Follow,
     };

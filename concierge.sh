@@ -8,6 +8,7 @@
 #                          replaces the resumed session's own model, or the persona's
 #   concierge.sh here      attach to the running session (start first if needed)
 #   concierge.sh attach    attach locally
+#   concierge.sh designate <id>  record that session as the Concierge's (operator's terminal only)
 #   concierge.sh brief     render the system prompt and print its path; change nothing
 #     overlay without cd:  claude ... --append-system-prompt-file "$(concierge.sh brief)"
 #   concierge.sh status    is it up
@@ -230,6 +231,41 @@ concierge_resume_id() {
         return 0
     fi
     printf '%s' "$stored_id"
+}
+
+# concierge_record <session-id> -> rewrite the record to name that id in BRAIN, the id it
+# replaces kept as `previous:`. The launcher and `designate` are the only writers.
+concierge_record() {
+    local sf="$SPIRA_RUN/concierge-session" prev tmp
+    prev="$(sed -n '1p' "$sf" 2>/dev/null)"
+    mkdir -p "$SPIRA_RUN" || return 1
+    tmp="$sf.$$"
+    {
+        printf '%s\n%s\n' "$1" "$BRAIN"
+        [ -n "$prev" ] && [ "$prev" != "$1" ] && printf 'previous:%s\n' "$prev"
+        true
+    } > "$tmp" && mv -f "$tmp" "$sf" || { rm -f "$tmp"; return 1; }
+}
+
+# concierge_claude_ancestor -> "<pid> <argv0>" of the nearest ancestor whose argv[0] is claude.
+# Climbs by pid from this process's parent to pid 1: a tool's shell sits between the client and
+# the command. CONCIERGE_PROC is the /proc to read (a fixture's, in tests). Non-zero 2 when
+# the chain cannot be read.
+concierge_claude_ancestor() {
+    local root="${CONCIERGE_PROC:-/proc}" pid="$PPID" argv0 stat
+    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+        argv0=""
+        IFS= read -r -d '' argv0 < "$root/$pid/cmdline" 2>/dev/null || true
+        if [ "${argv0##*/}" = claude ]; then
+            printf '%s %s' "$pid" "$argv0"
+            return 0
+        fi
+        stat="$(cat "$root/$pid/stat" 2>/dev/null)" || { printf '%s' "$pid"; return 2; }
+        stat="${stat##*) }"
+        set -- $stat
+        pid="${2:-}"
+    done
+    return 1
 }
 
 # concierge_transcript_path <session-id> -> path to that session's transcript, or empty.
@@ -585,7 +621,7 @@ start)
     # recorded session id. The hook reads the id from the hook payload rather than guessing
     # from the transcript directory, so a clear or compact inside the session updates the file.
     LAUNCHER="$SPIRA_RUN/concierge-launch.sh"
-    # write_launcher [resume-id] — the one place the launcher is composed, so the fresh retry
+    # write_launcher [resume-id] [fresh-id] — the one place the launcher is composed, so the fresh retry
     # below cannot drift from the first launch in what it exports.
     write_launcher() {
         local tmp="$LAUNCHER.$$"
@@ -600,6 +636,7 @@ start)
             printf ' --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
             [ -n "$MODEL" ] && printf -- '--model %q ' "$MODEL"
             [ -n "${1:-}" ] && printf -- '--resume %q ' "$1"
+            [ -n "${2:-}" ] && printf -- '--session-id %q ' "$2"
             # --channels takes a list: another flag must follow it, or it takes the prompt too.
             printf -- '--channels plugin:spira-sub@spira '
             printf -- '--append-system-prompt %q' "$(cat "$BRIEF")"
@@ -611,7 +648,13 @@ start)
     }
     [ -n "$RESUME_ID" ] && [ -n "$OPENING_PROMPT" ] &&
         printf 'concierge: resuming %s — --opening-prompt-file ignored (used only if the session must start fresh)\n' "$RESUME_ID" >&2
-    write_launcher "$RESUME_ID"
+    # THE SESSION THE CLIENT STARTS IS NAMED HERE, BEFORE IT STARTS: a fresh start is handed an
+    # id of this launcher's choosing, a resume keeps the one already recorded. The hook never
+    # writes the record, so a crashed client's SessionEnd not running changes nothing.
+    FRESH_ID=""
+    [ -n "$RESUME_ID" ] || FRESH_ID="$(cat /proc/sys/kernel/random/uuid)"
+    write_launcher "$RESUME_ID" "$FRESH_ID"
+    [ -z "$FRESH_ID" ] || concierge_record "$FRESH_ID" || { echo "concierge: cannot write the session record" >&2; exit 1; }
     # concierge.service is Type=oneshot/KillMode=control-group: when start exits, systemd
     # kills the whole cgroup — the tmux server with it. A transient unit gives the server
     # its own cgroup that outlives the oneshot. Same trap and fix as lib.sh (dwarf call).
@@ -666,11 +709,12 @@ start)
         echo "  on the phone:    Claude app -> Remote Control -> $SESSION"
     elif [ -n "$RESUME_ID" ] && [ -z "$(concierge_transcript_path "$RESUME_ID")" ]; then
         # THE ONLY CASE A FRESH SESSION IS THE RIGHT ANSWER: the transcript itself is gone, so
-        # there is nothing left to resume. Recorded before it is overwritten — session.sh's
-        # hook keeps it as a `previous:` line the moment the fresh session records its own id.
+        # there is nothing left to resume. The id it replaces is kept as the record's `previous:`.
         printf 'concierge: --resume %s has no transcript any more — starting fresh\n' "$RESUME_ID" >&2
         # Regenerate rather than filter: the launcher is one line, so grep -v would delete it.
-        write_launcher
+        FRESH_ID="$(cat /proc/sys/kernel/random/uuid)"
+        write_launcher "" "$FRESH_ID"
+        concierge_record "$FRESH_ID" || { echo "concierge: cannot write the session record" >&2; exit 1; }
         $TM kill-session -t "$SESSION" 2>/dev/null
         for _i in $(seq 50); do $TM list-sessions >/dev/null 2>&1 || break; sleep 0.1; done # waits-on: the tmux server exiting; cap 5s
         launch_tmux_unit "$LAUNCHER"
@@ -823,6 +867,38 @@ _stray-holders)  concierge_stray_holders ;;  # internal: used by test suite and 
 _write-tmux-shim) write_tmux_shim ;;         # internal: used by test suite
 
 free-scope) free_session_scope ;;  # internal: the launcher runs it before it starts claude
+
+# THE OPERATOR NAMES THE CONCIERGE'S SESSION BY HAND. Refused from inside any Claude client: the
+# ancestry is read by pid, never listed.
+designate)
+    id="${2:-}"
+    [ -n "$id" ] && [ $# -eq 2 ] || { echo "usage: concierge.sh designate <session-id>" >&2; exit 2; }
+    ancestor="$(concierge_claude_ancestor)"; arc=$?
+    if [ "$arc" -ne 1 ]; then
+        if [ "$arc" -eq 0 ]; then
+            what="refusing to designate $id: ancestor pid ${ancestor%% *} runs ${ancestor#* }"
+        else
+            what="refusing to designate $id: the ancestry of this process cannot be read (stopped at pid $ancestor)"
+        fi
+        _derr="$(printf '%s\nA designation of %s was attempted from inside a Claude session.\n' "$what" "$id" | \
+            timeout 5 mail send operator --from "Concierge designate <concierge@spira>" \
+            --subject "concierge.sh designate $id refused" --kind alert 2>&1 >/dev/null)" || \
+            what="$what; the alert to the operator could not be sent: $(printf '%s' "$_derr" | head -1)"
+        printf 'concierge: %s\n  exit: run it from your own terminal, outside any Claude session\n' "$what" >&2
+        exit 1
+    fi
+    if [ "$(sed -n '1p' "$SPIRA_RUN/concierge-session" 2>/dev/null)" = "$id" ]; then
+        echo "concierge: $id is already recorded as the Concierge's session; nothing written"
+        exit 0
+    fi
+    if [ -z "$(concierge_transcript_path "$id")" ]; then
+        printf 'concierge: refusing to designate %s: it has no transcript under %s\n  exit: designate an id that exists, as `claude --resume` would find it\n' "$id" "$SPIRA_TOKEN_PROJECTS" >&2
+        exit 1
+    fi
+    concierge_record "$id" || { echo "concierge: cannot write the session record" >&2; exit 1; }
+    printf 'concierge: recorded %s\n' "$id"
+    sed 's/^/  /' "$SPIRA_RUN/concierge-session"
+    ;;
 
 *)       sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

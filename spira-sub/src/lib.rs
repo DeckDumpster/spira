@@ -13,4 +13,5 @@ pub mod mcp;
 pub mod protocol;
 mod render;
 pub mod run;
+pub mod session_start;
 pub mod transcript;
