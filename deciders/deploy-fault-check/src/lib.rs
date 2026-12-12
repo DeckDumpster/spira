@@ -45,8 +45,24 @@ pub enum Marker {
     Fault(Box<Fault>),
 }
 
+/// Why the release machine rolled the head's activation back, when a redrive can clear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// A read through the new release could not reach the store.
+    StoreCannotTell,
+}
+
+impl Cause {
+    pub fn parse(s: &str) -> Option<Cause> {
+        (s == "store_cannot_tell").then_some(Cause::StoreCannotTell)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fault {
+    /// The cause the release state records for the head's rollback.
+    pub cause: Option<Cause>,
     pub head: String,
     pub why: String,
     /// The marker's path.
@@ -112,6 +128,7 @@ pub struct Retry {
     pub state: String,
     pub repo: String,
     pub host_fault: bool,
+    pub cause: Option<Cause>,
     /// What the answer's alarm says.
     pub why: String,
     pub path: String,
@@ -119,6 +136,13 @@ pub struct Retry {
     pub spec: String,
     pub runs: String,
     pub held: bool,
+}
+
+impl Retry {
+    /// Whether the rolled-back head is activated again in a unit of its own.
+    pub fn redrive(&self) -> bool {
+        self.host_fault || self.cause.is_some()
+    }
 }
 
 /// How a retry ended, as the runner answers it.
@@ -328,6 +352,7 @@ fn fault(
     } else {
         Vec::new()
     };
+    let cause = f.cause.filter(|_| fault_state == "rolled_back");
     let waiting = f.waiting.as_ref().filter(|_| !host_units.is_empty());
     let last = last_attempt(&f.stamp, head);
     let retried = if let Some(failure) = failed_under(&f.stamp, head, &f.identity) {
@@ -336,7 +361,7 @@ fn fault(
         format!("`release activate {head}` is still running in {unit}")
     } else if let Some((unit, unit_state)) = waiting {
         format!("not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's")
-    } else if !host_units.is_empty() || retry_due(last, now, seen.retry_secs) {
+    } else if !host_units.is_empty() || cause.is_some() || retry_due(last, now, seen.retry_secs) {
         let retry = Retry {
             name: name.clone(),
             dir: repo.dir.clone(),
@@ -350,6 +375,7 @@ fn fault(
             state: fault_state.clone(),
             repo: checkout.clone(),
             host_fault: !host_units.is_empty(),
+            cause,
             why: f.why.clone(),
             path: f.path.clone(),
             checkout: f.checkout.clone(),
@@ -533,6 +559,7 @@ mod tests {
             standing,
             waiting: None,
             live: None,
+            cause: None,
         }
     }
 
@@ -858,6 +885,33 @@ mod tests {
             &State::default(),
         );
         assert!(the_retry(&now).0.host_fault);
+    }
+
+    #[test_id(t1iqk5z)]
+    #[test]
+    fn a_rolled_back_release_whose_store_could_not_be_reached_retries_at_once_in_its_own_unit() {
+        let retried = |stamp: &str, cause: Option<Cause>, state: &str| {
+            let mut f = fault(behind(state), stamp);
+            f.cause = cause;
+            turn(
+                &reading(&seen(Marker::Fault(Box::new(f)), &[])),
+                &State::default(),
+            )
+        };
+        let cause = Some(Cause::StoreCannotTell);
+        for stamp in [String::new(), format!("{HEAD} {}", NOW_S - 1)] {
+            let (retry, _, _) = the_retry(&retried(&stamp, cause, "rolled_back"));
+            assert_eq!((retry.cause, retry.host_fault), (cause, false), "{stamp}");
+            assert!(retry.redrive());
+        }
+        let failed = format!("{HEAD} {}\nid-1\nretry failed", NOW_S - 1);
+        let d = retried(&failed, cause, "rolled_back");
+        assert!(deploys(&d).is_empty());
+        assert!(body(&alarms(&d)[0]).contains("The retry is refused until an input changes"));
+        let other = retried(&format!("{HEAD} {}", NOW_S - 1), None, "rolled_back");
+        assert!(deploys(&other).is_empty());
+        assert!(body(&alarms(&other)[0]).contains("retry not yet due"));
+        assert!(deploys(&retried(&format!("{HEAD} {}", NOW_S - 1), cause, "accepted")).is_empty());
     }
 
     #[test_id(tx4he3i)]
