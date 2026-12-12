@@ -24,7 +24,6 @@ const PUBLISH_DEADLINE_MS: u64 = 10_000;
 pub struct FunnelState {
     pub forwarding: bool,
     /// Nothing was observed: the read did not finish. Leaves the judgement as it was.
-    #[serde(default)]
     pub unknown: bool,
     pub why: String,
 }

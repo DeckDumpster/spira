@@ -545,12 +545,14 @@ mod tests {
 
     #[test_id(tq9vn3e)]
     #[tokio::test(start_paused = true)]
-    async fn could_not_tell_is_said_once_and_between_two_forwardings_is_said_too() {
+    async fn a_could_not_tell_is_said_once_as_its_own_value_between_two_judgements() {
         let tell = || FunnelState::could_not_tell("slow");
         let said = submitted(vec![state(true, ""), tell(), tell(), state(true, "")]).await;
         let ids: Vec<&str> = said.iter().map(|(i, _)| i.as_str()).collect();
         assert_eq!(ids, ["funnel.state/1", "funnel.state/2", "funnel.state/3"]);
         assert!(said[1].1.unknown && !said[1].1.forwarding);
+        let off = submitted(vec![state(false, "gone"), tell(), state(false, "gone")]).await;
+        assert_eq!(off.len(), 3);
     }
 
     fn cfg(

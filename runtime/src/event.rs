@@ -319,7 +319,6 @@ pub const FUNNEL_STATE: EventKindTag = "funnel.state";
 pub struct FunnelState {
     pub forwarding: bool,
     /// The read of `tailscaled` did not finish, so nothing about Funnel was observed; `forwarding` is false and `why` says why.
-    #[serde(default)]
     pub unknown: bool,
     /// Why Funnel is not forwarding, or why it could not be told; empty while it is.
     pub why: String,

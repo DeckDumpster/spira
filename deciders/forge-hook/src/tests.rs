@@ -192,3 +192,12 @@ fn forwarding_then_could_not_tell_then_forwarding_says_nothing() {
     let again = turn(state(true, ""), &unsure.carry, 3_000);
     assert!(unsure.effects.is_empty() && again.effects.is_empty());
 }
+
+#[test_id(tg3w9nf)]
+#[test]
+fn not_forwarding_then_could_not_tell_then_not_forwarding_does_not_publish_again() {
+    let down = turn(state(false, "down"), &Carry::default(), 1_000);
+    let unsure = turn(could_not_tell(), &down.carry, 2_000);
+    let down_again = turn(state(false, "down"), &unsure.carry, 3_000);
+    assert!(changes(&down_again).is_empty() && causes(&down_again).is_empty());
+}
