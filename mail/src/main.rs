@@ -61,8 +61,12 @@ const COMMANDS: &[(&str, Verb)] = &[
     ("ensure", run_ensure),
 ];
 
+fn route(cmd: &str) -> Option<Verb> {
+    spira_config::verbs::find(COMMANDS, cmd).copied()
+}
+
 fn dispatch(cmd: &str, rest: &[String]) -> ExitCode {
-    match spira_config::verbs::find(COMMANDS, cmd) {
+    match route(cmd) {
         Some(serve) => serve(rest),
         None => {
             eprintln!("mail: unknown command: {cmd}");
@@ -373,7 +377,7 @@ mod tests {
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
         for v in spira_config::verbs::names(COMMANDS) {
-            assert!(spira_config::verbs::find(COMMANDS, v).is_some(), "{v}");
+            assert!(route(v).is_some(), "{v}");
         }
         assert_eq!(
             format!("{:?}", dispatch("no-such-verb", &[])),

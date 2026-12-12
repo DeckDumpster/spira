@@ -1859,11 +1859,12 @@ const VERBS: &[(&str, Verb)] = &[
     ("local-pass", |args| cmd_local_pass(&args[1..])),
 ];
 
+fn route(verb: &str) -> Option<fn(&[String]) -> ExitCode> {
+    spira_config::verbs::find(VERBS, verb).copied()
+}
+
 fn dispatch(args: &[String]) -> ExitCode {
-    let serve = args
-        .first()
-        .and_then(|v| spira_config::verbs::find(VERBS, v));
-    match serve {
+    match args.first().and_then(|v| route(v)) {
         Some(serve) => serve(args),
         None => {
             eprintln!(
@@ -1912,7 +1913,7 @@ mod tests {
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
         for v in spira_config::verbs::names(crate::VERBS) {
-            assert!(spira_config::verbs::find(crate::VERBS, v).is_some(), "{v}");
+            assert!(crate::route(v).is_some(), "{v}");
         }
         assert_eq!(
             format!("{:?}", crate::dispatch(&["no-such-verb".to_string()])),
