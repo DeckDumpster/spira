@@ -14,6 +14,8 @@
 #   bead.sh file ... --for <persona> --repo <name> --contract-fix
 #                                     file the repair of a repo that breaks its landing contract
 #                                     (`repo-contract check`); without it that filing is refused
+#   bead.sh file ... --flip-test <test>
+#                                     record the flipped test the item fixes on it, in the create
 #   bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"
 #   bead.sh withdraw-decline --request <id> --title "<title>" --reason "<why>"
 #                                     record that a Skuld draft is not filed (no filing files it),

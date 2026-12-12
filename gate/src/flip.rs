@@ -1,5 +1,6 @@
 //! The registry write and fix-bead filing for a flipped test, shared by the round and the gate.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,6 @@ use std::time::Duration;
 use lifecycle::bead::BeadState;
 use spira_config::bounded::Bounded;
 use spira_store::lc_call::LcClient;
-
-use crate::ports::flip_test_id;
 
 /// How a built command is run, for a caller that starts its children through a port of its own.
 pub type Runner<'a> = &'a dyn Fn(&mut Bounded) -> io::Result<Output>;
@@ -211,57 +210,79 @@ pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, St
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The metadata key a fix item records the test it fixes under.
-pub const FLIP_TEST_KEY: &str = "flip_test";
+pub use spira_store::FLIP_TEST_KEY;
 
 /// The typed records that say which item is a flipped test's open fix item.
 pub trait FixRecords {
-    /// `test-registry history` of `test`: one JSON row a line, oldest first.
-    fn history(&self, test: &str) -> Result<String, String>;
+    /// The bead each registry row of `test` named, oldest first.
+    fn row_beads(&self, test: &str) -> Result<Vec<String>, String>;
     /// The unclosed items of `repo` that record `test` as the test they fix.
     fn filed_for(&self, repo: &str, test: &str) -> Result<Vec<String>, String>;
     /// `(id, lifecycle state)` of each of `ids` the machine has a row for.
     fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String>;
-    /// Records on item `id` that it fixes `test`.
-    fn record(&self, id: &str, test: &str) -> Result<(), String>;
 }
 
-/// Records holding nothing: every flip files.
-pub struct NoRecords;
-
-impl FixRecords for NoRecords {
-    fn history(&self, _: &str) -> Result<String, String> {
-        Ok(String::new())
+impl<T: FixRecords + ?Sized> FixRecords for &T {
+    fn row_beads(&self, test: &str) -> Result<Vec<String>, String> {
+        (**self).row_beads(test)
     }
-    fn filed_for(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
-        Ok(vec![])
+    fn filed_for(&self, repo: &str, test: &str) -> Result<Vec<String>, String> {
+        (**self).filed_for(repo, test)
     }
-    fn states(&self, _: &[String]) -> Result<Vec<(String, String)>, String> {
-        Ok(vec![])
-    }
-    fn record(&self, _: &str, _: &str) -> Result<(), String> {
-        Ok(())
+    fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
+        (**self).states(ids)
     }
 }
 
-/// The bead named by the latest registry row that names one.
-fn latest_row_bead(history: &str) -> Result<Option<String>, String> {
-    let mut latest = None;
-    for line in history.lines().filter(|l| !l.trim().is_empty()) {
-        let row: serde_json::Value = serde_json::from_str(line)
-            .map_err(|e| format!("unparsed registry history row {line:?}: {e}"))?;
-        if let Some(bead) = row["bead"].as_str().filter(|b| !b.is_empty()) {
-            latest = Some(bead.to_string());
+/// [`FixRecords`] held in memory, for a simulator and for fakes; empty, every flip files.
+#[derive(Default)]
+pub struct MemoryRecords {
+    /// `(test, bead)` of each registry row.
+    pub rows: RefCell<Vec<(String, String)>>,
+    /// `(id, test, lifecycle state)` of each item.
+    pub items: RefCell<Vec<(String, String, String)>>,
+    /// Every read is refused.
+    pub unreadable: Cell<bool>,
+}
+
+impl MemoryRecords {
+    pub fn item(&self, id: &str, test: &str, state: &str) {
+        let row = (id.into(), test.into(), state.into());
+        self.items.borrow_mut().push(row);
+    }
+
+    fn readable(&self) -> Result<(), String> {
+        match self.unreadable.get() {
+            true => Err("the records cannot be read".into()),
+            false => Ok(()),
         }
     }
-    Ok(latest)
+}
+
+impl FixRecords for MemoryRecords {
+    fn row_beads(&self, test: &str) -> Result<Vec<String>, String> {
+        self.readable()?;
+        let rows = self.rows.borrow();
+        let of = rows.iter().filter(|r| r.0 == test);
+        Ok(of.map(|r| r.1.clone()).collect())
+    }
+    fn filed_for(&self, _: &str, test: &str) -> Result<Vec<String>, String> {
+        self.readable()?;
+        let items = self.items.borrow();
+        let of = items.iter().filter(|i| i.1 == test);
+        Ok(of.map(|i| i.0.clone()).collect())
+    }
+    fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
+        self.readable()?;
+        let items = self.items.borrow();
+        let of = items.iter().filter(|i| ids.contains(&i.0));
+        Ok(of.map(|i| (i.0.clone(), i.2.clone())).collect())
+    }
 }
 
 /// The open item among the latest registry row's bead and those filed for `test`.
 fn open_item(records: &dyn FixRecords, repo: &str, test: &str) -> Result<Option<String>, String> {
-    let mut ids: Vec<String> = latest_row_bead(&records.history(test)?)?
-        .into_iter()
-        .collect();
+    let mut ids: Vec<String> = records.row_beads(test)?.pop().into_iter().collect();
     ids.extend(records.filed_for(repo, test)?);
     if ids.is_empty() {
         return Ok(None);
@@ -280,25 +301,75 @@ fn open_item(records: &dyn FixRecords, repo: &str, test: &str) -> Result<Option<
     Ok(None)
 }
 
-/// The fix item of the flipped `test`: its open one, else the one `file` files now, which then
-/// records the test. An unreadable record files nothing.
+/// The fix item of the flipped test known as `test`: its open one, else the one `file` files now
+/// (which records `test`: [`file_flip`]). An unreadable record files nothing.
 pub fn fix_item(
     records: &dyn FixRecords,
     repo: &str,
     test: &str,
     file: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<String, String> {
-    let key = flip_test_id(test).unwrap_or_else(|| test.to_string());
-    let open = open_item(records, repo, &key)
-        .map_err(|e| format!("whether {test} has an open fix item cannot be told: {e}"))?;
-    if let Some(id) = open {
-        return Ok(id);
+    match open_item(records, repo, test)
+        .map_err(|e| format!("whether {test} has an open fix item cannot be told: {e}"))?
+    {
+        Some(id) => Ok(id),
+        None => file(),
     }
-    let id = file()?;
-    records.record(&id, &key).map_err(|e| {
-        format!("fix item {id} was filed, but the test it fixes was not recorded on it: {e}")
-    })?;
-    Ok(id)
+}
+
+/// Files the fix item of a flipped `test`, recording the test on it; `came_from` is the item
+/// whose gate it flipped in.
+pub fn file_flip(
+    run: Runner,
+    tmp_dir: &Path,
+    repo: &str,
+    title: &str,
+    body: &str,
+    came_from: Option<&str>,
+    test: &str,
+) -> Result<String, String> {
+    let recording = |c: &mut Bounded| {
+        c.args(["--flip-test", test]);
+        run(c)
+    };
+    match came_from {
+        Some(bead) => file_fix_from_via(&recording, tmp_dir, repo, title, body, bead),
+        None => file_fix_via(&recording, tmp_dir, repo, title, body),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct History {
+    history: Vec<HistoryRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryRow {
+    bead: Option<String>,
+}
+
+/// The beads `test-registry history --json` of `test` names, oldest first.
+fn history_beads(run: Runner, bin: &str, home: &Path, test: &str) -> Result<Vec<String>, String> {
+    let out = run(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+        .args(["history", "--json", "--test", test])
+        .env(crate::real::HOME_ENV, home)
+        .stdin(Stdio::null()))
+    .map_err(|e| format!("{bin} history: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{bin} history --test {test} exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let said: History = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("{bin} history: unparsed answer: {e}"))?;
+    Ok(said
+        .history
+        .into_iter()
+        .filter_map(|r| r.bead)
+        .filter(|b| !b.is_empty())
+        .collect())
 }
 
 /// [`FixRecords`] over the test registry and `spira-lc`.
@@ -349,9 +420,9 @@ struct Listed {
 }
 
 impl FixRecords for StoreRecords {
-    fn history(&self, test: &str) -> Result<String, String> {
+    fn row_beads(&self, test: &str) -> Result<Vec<String>, String> {
         let bin = spira_config::release_env::tool("test-registry")?;
-        registry_history(&bin, &self.home, test)
+        history_beads(&Bounded::output, &bin, &self.home, test)
     }
 
     fn filed_for(&self, repo: &str, test: &str) -> Result<Vec<String>, String> {
@@ -378,12 +449,6 @@ impl FixRecords for StoreRecords {
         let rows = spira_store::lc_state::list_bare_ids_on(&self.client()?, ids)?;
         Ok(rows.into_iter().map(|r| (r.bead_id, r.state)).collect())
     }
-
-    fn record(&self, id: &str, test: &str) -> Result<(), String> {
-        let field = format!("{FLIP_TEST_KEY}={test}");
-        self.call(&["content", "update", id, "--set-metadata", &field])
-            .map(|_| ())
-    }
 }
 
 /// The row in `test-registry disable --json`'s stdout.
@@ -408,76 +473,13 @@ pub fn parse_disabled_row(said: &str) -> Result<DisabledRow, String> {
 }
 
 #[cfg(test)]
-pub(crate) mod fake {
-    use super::FixRecords;
-    use std::cell::{Cell, RefCell};
-
-    /// Records in memory: `rows` is the registry history, `items` is `(id, test, state)`.
-    #[derive(Default)]
-    pub(crate) struct Records {
-        pub rows: RefCell<Vec<(String, String)>>,
-        pub items: RefCell<Vec<(String, String, String)>>,
-        pub history_down: Cell<bool>,
-        pub states_down: Cell<bool>,
-    }
-
-    impl Records {
-        pub(crate) fn item(&self, id: &str, test: &str, state: &str) {
-            let row = (id.into(), test.into(), state.into());
-            self.items.borrow_mut().push(row);
-        }
-    }
-
-    impl FixRecords for &Records {
-        fn history(&self, test: &str) -> Result<String, String> {
-            if self.history_down.get() {
-                return Err("registry busy".into());
-            }
-            Ok(self
-                .rows
-                .borrow()
-                .iter()
-                .filter(|(t, _)| t == test)
-                .map(|(t, b)| format!("{{\"test\":\"{t}\",\"bead\":\"{b}\"}}\n"))
-                .collect())
-        }
-        fn filed_for(&self, _: &str, test: &str) -> Result<Vec<String>, String> {
-            Ok(self
-                .items
-                .borrow()
-                .iter()
-                .filter(|i| i.1 == test)
-                .map(|i| i.0.clone())
-                .collect())
-        }
-        fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
-            if self.states_down.get() {
-                return Err("store down".into());
-            }
-            Ok(self
-                .items
-                .borrow()
-                .iter()
-                .filter(|i| ids.contains(&i.0))
-                .map(|i| (i.0.clone(), i.2.clone()))
-                .collect())
-        }
-        fn record(&self, id: &str, test: &str) -> Result<(), String> {
-            self.item(id, test, "READY");
-            Ok(())
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::fake::Records;
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    fn flip(r: &Records, test: &str) -> (Result<String, String>, usize) {
+    fn flip(r: &MemoryRecords, test: &str) -> (Result<String, String>, usize) {
         let mut filed = 0;
-        let id = fix_item(&r, "spira", test, &mut || {
+        let id = fix_item(r, "spira", test, &mut || {
             filed += 1;
             Ok("sp-new".into())
         });
@@ -487,42 +489,104 @@ mod tests {
     #[test_id(tk3mxlv)]
     #[test]
     fn the_latest_registry_rows_open_bead_is_the_fix_item_and_nothing_is_filed() {
-        let r = Records::default();
+        let r = MemoryRecords::default();
         for (bead, state) in [("sp-old", "READY"), ("sp-hand", "WORKING")] {
             r.rows
                 .borrow_mut()
                 .push(("test:t0aaaaa".into(), bead.into()));
             r.item(bead, "", state);
         }
-        assert_eq!(flip(&r, "a::t0aaaaa"), (Ok("sp-hand".into()), 0));
+        assert_eq!(flip(&r, "test:t0aaaaa"), (Ok("sp-hand".into()), 0));
     }
 
     #[test_id(txzbrx2)]
     #[test]
     fn a_landed_or_unknown_fix_item_is_replaced_and_later_flips_share_the_new_one() {
-        let r = Records::default();
+        let r = MemoryRecords::default();
         r.rows
             .borrow_mut()
             .push(("test:t0aaaaa".into(), "sp-gone".into()));
         r.item("sp-done", "test:t0aaaaa", "LANDED");
         assert_eq!(flip(&r, "test:t0aaaaa"), (Ok("sp-new".into()), 1));
+        r.item("sp-new", "test:t0aaaaa", "READY");
         assert_eq!(flip(&r, "test:t0aaaaa"), (Ok("sp-new".into()), 0));
     }
 
     #[test_id(txxz4sr)]
     #[test]
     fn an_unreadable_record_files_nothing_and_names_the_test() {
-        let history = Records::default();
-        history.history_down.set(true);
-        let states = Records::default();
-        states.states_down.set(true);
-        states.item("sp-a", "t::x", "READY");
-        let strange = Records::default();
+        let down = MemoryRecords::default();
+        down.unreadable.set(true);
+        let strange = MemoryRecords::default();
         strange.item("sp-a", "t::x", "PUZZLED");
-        for r in [history, states, strange] {
+        for r in [down, strange] {
             let (id, filed) = flip(&r, "t::x");
             assert!(id.unwrap_err().contains("t::x"));
             assert_eq!(filed, 0);
+        }
+    }
+
+    #[test_id(tfifil6)]
+    #[test]
+    fn the_registry_is_asked_for_typed_history_and_each_rows_bead_is_read() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let beads = history_beads(
+            &|c| {
+                *asked.borrow_mut() = c
+                    .get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<String>>();
+                Ok(Output {
+                    status: std::os::unix::process::ExitStatusExt::from_raw(0),
+                    stdout: br#"{"ok":true,"history":[{"seq":1,"bead":"sp-a"},{"seq":2,"bead":null},{"seq":3,"bead":"sp-b"}]}"#.to_vec(),
+                    stderr: vec![],
+                })
+            },
+            "test-registry",
+            Path::new("h"),
+            "test:t0aaaaa",
+        );
+        assert_eq!(beads.unwrap(), ["sp-a", "sp-b"]);
+        assert_eq!(
+            asked.into_inner(),
+            ["history", "--json", "--test", "test:t0aaaaa"]
+        );
+    }
+
+    #[test_id(tif8hdh)]
+    #[test]
+    fn a_filed_flip_records_its_test_through_the_filing_itself() {
+        let dir = testkit::TempDir::new("gate-flip-records-test");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_RELEASE", Some(&dir.path().to_string_lossy())),
+            (
+                "SPIRA_HOME",
+                Some(&testkit::manifest_dir().join("../spira").to_string_lossy()),
+            ),
+        ]);
+        for came_from in [None, Some("sp-g1")] {
+            let seen = std::cell::RefCell::new(Vec::new());
+            let run = |c: &mut Bounded| {
+                *seen.borrow_mut() = c
+                    .get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<String>>();
+                Ok(Output {
+                    status: std::os::unix::process::ExitStatusExt::from_raw(0),
+                    stdout: br#"{"id":"sp-fix"}"#.to_vec(),
+                    stderr: vec![],
+                })
+            };
+            spira_config::process::with_fresh(|| {
+                file_flip(&run, dir.path(), "r", "t", "b", came_from, "a::x")
+            })
+            .unwrap()
+            .unwrap();
+            let args = seen.into_inner();
+            let at = args.iter().position(|a| a == "--flip-test").expect("named");
+            assert_eq!(args[at + 1], "a::x");
         }
     }
 
@@ -551,16 +615,14 @@ mod tests {
 
     #[test_id(t7imky4)]
     #[test]
-    fn the_stores_are_asked_for_items_by_typed_field_and_told_the_test() {
+    fn the_store_is_asked_for_items_by_a_typed_field() {
         let seen = Arc::new(Lc(Mutex::new(vec![])));
         let r = StoreRecords::over(PathBuf::new(), LcClient::over(seen.clone(), false));
         assert_eq!(r.filed_for("spira", "test:t0aaaaa").unwrap(), ["sp-a"]);
-        r.record("sp-a", "test:t0aaaaa").unwrap();
         assert_eq!(
             *seen.0.lock().unwrap(),
             [
                 "content list --label repo:spira --metadata-field flip_test=test:t0aaaaa --limit 0 --brief --json",
-                "content update sp-a --set-metadata flip_test=test:t0aaaaa",
             ]
         );
     }

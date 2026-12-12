@@ -5753,12 +5753,14 @@ pub fn file_flip_bead(
         repo.name
     );
     let body = flip_body(test, round_branch, red_output);
-    gate::flip::file_fix_via(
+    gate::flip::file_flip(
         &|c| crate::gitport::output(c),
         &env.run.join("tmp"),
         &repo.name,
         &title,
         &body,
+        None,
+        test,
     )
 }
 
@@ -5800,16 +5802,18 @@ pub fn file_unreached_flip_bead(
     let body = format!(
         "{test} was red on the round tree ({round_branch}); no round member's change reaches it (reading below), and the round reran it once on the same tree, where it passed. The round went on as if the red had been green, and nothing was disabled.\n\n## The reach reading\n\n{reading}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.{failing}\n"
     );
-    gate::flip::file_fix_via(
+    gate::flip::file_flip(
         &|c| crate::gitport::output(c),
         &env.run.join("tmp"),
         &repo.name,
         &title,
         &body,
+        None,
+        test,
     )
 }
 
-pub use gate::flip::{parse_disabled_row, DisabledRow, FixRecords, NoRecords, StoreRecords};
+pub use gate::flip::{parse_disabled_row, DisabledRow, FixRecords, MemoryRecords, StoreRecords};
 
 /// `test-registry disable` of `test` for the registry's own hold, as the batcher.
 pub fn registry_disable(
@@ -6406,6 +6410,25 @@ mod flip_filing_tests {
         assert!(after.lines().any(|l| !l.trim().is_empty()), "{body}");
     }
 
+    #[test_id(t62ds9l)]
+    #[test]
+    fn a_batcher_flips_filing_records_the_test_on_the_disable_and_unreached_paths() {
+        let dir = testkit::TempDir::new("flip-filing-test");
+        for unreached in [false, true] {
+            let (args, _) = captured(dir.path(), |env, repo| {
+                let t = "test:t0aaaaa";
+                match unreached {
+                    true => file_unreached_flip_bead(env, repo, t, "round-1", "r", None),
+                    false => file_flip_bead(env, repo, t, "round-1", None),
+                }
+                .map(drop)
+                .unwrap();
+            });
+            let at = args.iter().position(|a| a == "--flip-test").expect("named");
+            assert_eq!(args[at + 1], "test:t0aaaaa", "{args:?}");
+        }
+    }
+
     #[test_id(ts6d8f5)]
     #[test]
     fn a_double_reds_judgement_is_still_filed_for_the_batcher() {
@@ -6425,51 +6448,12 @@ mod flip_filing_tests {
 mod one_fix_item_tests {
     use super::*;
     use spira_test_id::test_id;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     const T: &str = "test:t0aaaaa";
 
-    /// `rows` is the registry history, `items` is `(id, test, state)`.
-    #[derive(Default)]
-    struct Records {
-        rows: RefCell<Vec<(String, String)>>,
-        items: RefCell<Vec<(String, String, String)>>,
-        history_down: Cell<bool>,
-    }
-
-    impl FixRecords for Records {
-        fn history(&self, test: &str) -> Result<String, String> {
-            if self.history_down.get() {
-                return Err("registry busy".into());
-            }
-            let rows = self.rows.borrow();
-            let of = rows.iter().filter(|r| r.0 == test);
-            Ok(of.map(|r| format!("{{\"bead\":\"{}\"}}\n", r.1)).collect())
-        }
-        fn filed_for(&self, _: &str, test: &str) -> Result<Vec<String>, String> {
-            let items = self.items.borrow();
-            let of = items.iter().filter(|i| i.1 == test);
-            Ok(of.map(|i| i.0.clone()).collect())
-        }
-        fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
-            let items = self.items.borrow();
-            let of = items.iter().filter(|i| ids.contains(&i.0));
-            Ok(of.map(|i| (i.0.clone(), i.2.clone())).collect())
-        }
-        fn record(&self, id: &str, test: &str) -> Result<(), String> {
-            let row = (id.into(), test.into(), "READY".into());
-            self.items.borrow_mut().push(row);
-            Ok(())
-        }
-    }
-
-    fn item(r: &Records, id: &str, state: &str) {
-        let row = (id.into(), T.into(), state.into());
-        r.items.borrow_mut().push(row);
-    }
-
     /// A flaky disable of `T` `times` over `r`: the beads its rows name, and how many it filed.
-    fn disable(r: &Records, times: usize) -> (Result<Vec<String>, String>, usize) {
+    fn disable(r: &MemoryRecords, times: usize) -> (Result<Vec<String>, String>, usize) {
         let dir = testkit::TempDir::new("one-fix-item");
         let list = dir.path().join(crate::vm::DenySnapshot::FILE);
         fs::write(list, "# test-registry deny-list at=1 rows=0\n").unwrap();
@@ -6477,9 +6461,11 @@ mod one_fix_item_tests {
         let rows = disable_flips_with(
             r,
             "spira",
-            &mut |_| {
+            &mut |test| {
                 filed.set(filed.get() + 1);
-                Ok(format!("sp-new{}", filed.get()))
+                let id = format!("sp-new{}", filed.get());
+                r.item(&id, test, "READY");
+                Ok(id)
             },
             &mut |test, bead, _| {
                 Ok(DisabledRow {
@@ -6498,15 +6484,17 @@ mod one_fix_item_tests {
     }
 
     /// The unreached path over `r`: what it said, and how many it filed.
-    fn unreached(r: &Records, times: usize) -> (Result<Vec<String>, String>, usize) {
+    fn unreached(r: &MemoryRecords, times: usize) -> (Result<Vec<String>, String>, usize) {
         let mut said = vec![];
         let mut filed = 0;
         let end = file_unreached_flips_with(
             r,
             "spira",
-            &mut |_, _| {
+            &mut |test, _| {
                 filed += 1;
-                Ok(format!("sp-new{filed}"))
+                let id = format!("sp-new{filed}");
+                r.item(&id, test, "READY");
+                Ok(id)
             },
             &vec![(T.to_string(), "reading".to_string()); times],
             &mut |_, bead| said.push(bead.to_string()),
@@ -6517,16 +6505,16 @@ mod one_fix_item_tests {
     #[test_id(tlrfper)]
     #[test]
     fn a_flaky_disable_writes_its_row_on_the_open_item_the_latest_row_names() {
-        let r = Records::default();
+        let r = MemoryRecords::default();
         r.rows.borrow_mut().push((T.into(), "sp-hand".into()));
-        item(&r, "sp-hand", "READY");
+        r.item("sp-hand", "", "READY");
         assert_eq!(disable(&r, 1), (Ok(vec!["sp-hand".into()]), 0));
     }
 
     #[test_id(tc78iuu)]
     #[test]
     fn an_unreached_flip_reuses_the_item_an_earlier_one_filed_and_says_its_id() {
-        let r = Records::default();
+        let r = MemoryRecords::default();
         assert_eq!(unreached(&r, 1), (Ok(vec!["sp-new1".into()]), 1));
         assert_eq!(unreached(&r, 1), (Ok(vec!["sp-new1".into()]), 0));
     }
@@ -6534,7 +6522,7 @@ mod one_fix_item_tests {
     #[test_id(txd2c2s)]
     #[test]
     fn a_flaky_disable_reuses_the_item_the_unreached_path_filed_with_no_row() {
-        let r = Records::default();
+        let r = MemoryRecords::default();
         assert_eq!(unreached(&r, 1).1, 1);
         assert!(r.rows.borrow().is_empty());
         assert_eq!(disable(&r, 1), (Ok(vec!["sp-new1".into()]), 0));
@@ -6543,20 +6531,20 @@ mod one_fix_item_tests {
     #[test_id(tqczsih)]
     #[test]
     fn a_landed_fix_item_is_replaced_by_one_new_item_for_every_flip_on_either_path() {
-        let by_disable = Records::default();
-        item(&by_disable, "sp-done", "LANDED");
+        let by_disable = MemoryRecords::default();
+        by_disable.item("sp-done", T, "LANDED");
         let both = vec!["sp-new1".to_string(); 2];
         assert_eq!(disable(&by_disable, 2), (Ok(both.clone()), 1));
-        let by_unreached = Records::default();
-        item(&by_unreached, "sp-done", "LANDED");
+        let by_unreached = MemoryRecords::default();
+        by_unreached.item("sp-done", T, "LANDED");
         assert_eq!(unreached(&by_unreached, 2), (Ok(both), 1));
     }
 
     #[test_id(t89ulzd)]
     #[test]
     fn an_unreadable_record_files_nothing_on_either_path_and_names_the_test() {
-        let r = Records::default();
-        r.history_down.set(true);
+        let r = MemoryRecords::default();
+        r.unreadable.set(true);
         for (end, filed) in [disable(&r, 1), unreached(&r, 1)] {
             assert!(end.unwrap_err().contains(T));
             assert_eq!(filed, 0);

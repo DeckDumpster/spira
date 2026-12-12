@@ -50,6 +50,8 @@ struct Create {
     deps: Vec<(String, String)>,
     description: String,
     external_ref: String,
+    /// `(key, value)` rows the new bead's metadata holds from the start.
+    metadata: Vec<(String, String)>,
     assignee: String,
     id: Option<String>,
     inherit_labels: bool,
@@ -937,6 +939,7 @@ fn create_spec(args: &[&str], body: Option<&str>) -> Option<Create> {
         deps: Vec::new(),
         description: String::new(),
         external_ref: String::new(),
+        metadata: Vec::new(),
         assignee: String::new(),
         id: None,
         inherit_labels: true,
@@ -981,6 +984,10 @@ fn create_spec(args: &[&str], body: Option<&str>) -> Option<Create> {
                         c.labels.extend(v.split(',').map(str::to_string))
                     }
                     "--external-ref" => c.external_ref = v.into(),
+                    "--metadata-field" => {
+                        let (k, v) = v.split_once('=')?;
+                        c.metadata.push((k.into(), v.into()));
+                    }
                     "--parent" => c.parent = Some(v.into()),
                     "--deps" => {
                         for entry in v.split(',').map(str::trim).filter(|e| !e.is_empty()) {
@@ -1720,6 +1727,9 @@ fn create_script(
         optional(&c.external_ref),
         closed_at
     ));
+    for (k, v) in &c.metadata {
+        s.push(format!("UPDATE {db}.issues SET metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.\"{}\"', {}) WHERE id = '{q}'", escape(k), lit(v)));
+    }
     s.push(event_row(db, &q, "created", "''", "''", "NULL", ""));
     for l in labels {
         s.push(format!(
@@ -2553,6 +2563,30 @@ mod tests {
                 ("blocks".to_string(), "sp-b".to_string()),
                 ("relates-to".to_string(), "sp-c".to_string())
             ]
+        );
+    }
+
+    #[test_id(t76bxyj)]
+    #[test]
+    fn a_create_with_a_metadata_field_writes_it_inside_the_creating_transaction() {
+        let args = ["T", "--metadata-field", "flip_test=a'b"];
+        let Some(Op::Create(c)) = create_spec(&args, None).map(|c| Op::Create(Box::new(c))) else {
+            panic!("no create");
+        };
+        let s = create_script("`beads`", &Env::default(), &c, "sp-a", &[], None, &[]);
+        let at = s
+            .iter()
+            .position(|q| q.contains("flip_test"))
+            .expect("written");
+        assert!(
+            s[at].contains("JSON_SET(") && s[at].contains(r#"'a\'b'"#) && s[at].contains("'sp-a'"),
+            "{}",
+            s[at]
+        );
+        assert_eq!(s[0], "BEGIN");
+        assert!(
+            at < s.iter().position(|q| q == "COMMIT").expect("committed"),
+            "{s:?}"
         );
     }
 

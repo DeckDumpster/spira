@@ -549,8 +549,7 @@ struct FLib {
     bug_not_filed: RefCell<Option<NotFiled>>,
     amend_ok: Cell<bool>,
     flip_filing_down: Cell<bool>,
-    fixes: RefCell<Vec<(String, String, String)>>,
-    fix_history_down: Cell<bool>,
+    fixes: gate::flip::MemoryRecords,
     /// When set, what `amend_bug` fails with.
     note_not_filed: RefCell<Option<NotFiled>>,
     dead_beads: RefCell<Vec<String>>,
@@ -573,33 +572,6 @@ impl FLib {
     }
     fn has(&self, prefix: &str) -> bool {
         self.calls.borrow().iter().any(|c| c.starts_with(prefix))
-    }
-}
-
-/// The fix records of [`FLib`]: `fixes` is `(id, test, state)`.
-struct FakeFixes<'a>(&'a FLib);
-
-impl gate::flip::FixRecords for FakeFixes<'_> {
-    fn history(&self, _: &str) -> Result<String, String> {
-        match self.0.fix_history_down.get() {
-            true => Err("registry busy".into()),
-            false => Ok(String::new()),
-        }
-    }
-    fn filed_for(&self, _: &str, test: &str) -> Result<Vec<String>, String> {
-        let fixes = self.0.fixes.borrow();
-        let of = fixes.iter().filter(|f| f.1 == test);
-        Ok(of.map(|f| f.0.clone()).collect())
-    }
-    fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
-        let fixes = self.0.fixes.borrow();
-        let of = fixes.iter().filter(|f| ids.contains(&f.0));
-        Ok(of.map(|f| (f.0.clone(), f.2.clone())).collect())
-    }
-    fn record(&self, id: &str, test: &str) -> Result<(), String> {
-        let row = (id.into(), test.into(), "READY".into());
-        self.0.fixes.borrow_mut().push(row);
-        Ok(())
     }
 }
 
@@ -788,15 +760,21 @@ impl Lib for FLib {
         repo: &str,
         title: &str,
         body: &str,
+        test: &str,
     ) -> Result<String, String> {
         self.log(format!("file_flip_fix {repo} {title}\n{body}"));
         if self.flip_filing_down.get() {
             return Err("bead.sh file exited 1: store down".into());
         }
-        Ok("sp-flip".into())
+        let id = match self.fixes.items.borrow().len() {
+            0 => "sp-flip".to_string(),
+            n => format!("sp-flip{n}"),
+        };
+        self.fixes.item(&id, test, "READY");
+        Ok(id)
     }
     fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_> {
-        Box::new(FakeFixes(self))
+        Box::new(&self.fixes)
     }
     fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
         self.log(format!("record_origin {actor} {id} {origin}"));
@@ -2920,8 +2898,7 @@ impl T {
             bug_not_filed: RefCell::default(),
             amend_ok: Cell::new(true),
             flip_filing_down: Cell::new(false),
-            fixes: RefCell::new(Vec::new()),
-            fix_history_down: Cell::new(false),
+            fixes: Default::default(),
             note_not_filed: RefCell::default(),
             dead_beads: RefCell::new(Vec::new()),
             pf_rc: Cell::new(0),

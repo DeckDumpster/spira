@@ -396,6 +396,7 @@ pub trait Lib {
         repo: &str,
         title: &str,
         body: &str,
+        test: &str,
     ) -> Result<String, String>;
     /// The records that say whether a flipped test already has an open fix item.
     fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_>;

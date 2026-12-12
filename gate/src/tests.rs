@@ -118,7 +118,7 @@ struct Fake {
     registry_rows: RefCell<Vec<(String, String, String)>>,
     /// Why filing a fix bead, or writing its row, is refused.
     fix_refused: RefCell<Option<String>>,
-    records: crate::flip::fake::Records,
+    records: crate::flip::MemoryRecords,
     row_refused: RefCell<Option<String>>,
     prior_since: RefCell<Vec<i64>>,
     gate_starts: RefCell<Vec<String>>,
@@ -1000,7 +1000,10 @@ impl World for Fake {
         self.fix_origins.borrow_mut().push(bead.into());
         let mut all = self.fix_beads.borrow_mut();
         all.push((repo.into(), test.into(), title.into(), body.into()));
-        Ok(format!("sp-fix{}", all.len()))
+        let id = format!("sp-fix{}", all.len());
+        let key = crate::ports::flip_test_id(test).unwrap_or_else(|| test.into());
+        self.records.item(&id, &key, "READY");
+        Ok(id)
     }
     fn fix_records(&self) -> Box<dyn crate::flip::FixRecords + '_> {
         Box::new(&self.records)
@@ -12224,7 +12227,7 @@ fn a_fence_that_could_not_run_for_a_cause_outside_the_tree_is_a_no_verdict_namin
 }
 
 /// A judged flip of `t::t0aaaaa` over `seed`ed fix records.
-fn flip_over(seed: impl Fn(&crate::flip::fake::Records)) -> (Fake, i32) {
+fn flip_over(seed: impl Fn(&crate::flip::MemoryRecords)) -> (Fake, i32) {
     let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
     *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
     seed(&f.records);
@@ -12273,7 +12276,7 @@ fn a_gate_flip_of_a_test_whose_fix_item_landed_files_one_that_the_next_flip_reus
 #[test_id(ta0trgb)]
 #[test]
 fn a_gate_flip_whose_records_cannot_be_read_is_flip_unrecorded_and_files_nothing() {
-    let (f, rc) = flip_over(|r| r.history_down.set(true));
+    let (f, rc) = flip_over(|r| r.unreadable.set(true));
     assert_eq!(rc, NOVERDICT);
     assert!(meter(&f).contains("flip-unrecorded"), "{}", meter(&f));
     assert!(f.stderr().contains("t::t0aaaaa"), "{}", f.stderr());

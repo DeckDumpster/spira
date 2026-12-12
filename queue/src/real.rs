@@ -1358,13 +1358,16 @@ impl Lib for RealLib {
         repo: &str,
         title: &str,
         body: &str,
+        test: &str,
     ) -> Result<String, String> {
-        gate::flip::file_fix_via(
+        gate::flip::file_flip(
             &spira_config::bounded::Bounded::output,
             &run.join("tmp"),
             repo,
             title,
             body,
+            None,
+            test,
         )
     }
     fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_> {

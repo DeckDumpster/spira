@@ -896,8 +896,7 @@ fn a_flip_whose_fix_bead_cannot_be_filed_is_not_landed_and_is_filed_on_a_later_p
 fn green_flip_over(seed: &[(&str, &str)]) -> T {
     let t = flip_world();
     for (id, state) in seed {
-        let row = (id.to_string(), "demo::it a_test".into(), state.to_string());
-        t.lib.fixes.borrow_mut().push(row);
+        t.lib.fixes.item(id, "demo::it a_test", state);
     }
     assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
@@ -918,8 +917,7 @@ fn a_green_flip_rerun_of_a_test_with_an_open_fix_item_files_nothing_and_lands() 
 fn a_queue_flip_of_a_test_whose_fix_item_landed_files_one_new_item() {
     let t = green_flip_over(&[("sp-done", "LANDED")]);
     assert_eq!(count(&t.lib.calls, "file_flip_fix"), 1);
-    assert!(t.out().contains("fix bead sp-flip"), "{}", t.out());
-    assert_eq!(t.lib.fixes.borrow()[1].0, "sp-flip");
+    assert!(t.out().contains("fix bead sp-flip1"), "{}", t.out());
 }
 
 #[test_id(t6s0moc)]
@@ -927,7 +925,7 @@ fn a_queue_flip_of_a_test_whose_fix_item_landed_files_one_new_item() {
 fn a_queue_flip_whose_records_cannot_be_read_files_nothing_and_does_not_land() {
     let t = flip_world();
     assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
-    t.lib.fix_history_down.set(true);
+    t.lib.fixes.unreadable.set(true);
     assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 1);
     assert!(!has_call(&t.lib.calls, "file_flip_fix"));
     assert!(!t.lib.has("push origin h1:main"));
@@ -937,6 +935,26 @@ fn a_queue_flip_whose_records_cannot_be_read_files_nothing_and_does_not_land() {
         "{}",
         record(&t)
     );
+}
+
+/// How many fix items a green rerun of `a::testing` and `b::testing` files, in a repository
+/// that is the home one or not.
+fn filed_for_two_names(home: bool) -> usize {
+    let mut t = flip_world();
+    if home {
+        t.lib.s.home_repo = "spira".into();
+    }
+    let red = "red\nrun-url: http://r/77\nstep-log: FAILED a::testing - x\nstep-log: FAILED b::testing - y\nstep-log: == 2 failed, 9 passed in 2s ==\n";
+    assert_eq!(pass_on(&t, red), 0, "{}", t.err());
+    assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
+    count(&t.lib.calls, "file_flip_fix")
+}
+
+#[test_id(tkmd4sy)]
+#[test]
+fn another_repositorys_test_names_are_never_read_as_test_ids() {
+    assert_eq!(filed_for_two_names(false), 2);
+    assert_eq!(filed_for_two_names(true), 1);
 }
 
 #[test_id(tmlja8y)]

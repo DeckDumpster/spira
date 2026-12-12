@@ -1306,6 +1306,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut part: Option<String> = None;
     let mut drafted_by: Option<String> = None;
     let mut came_from: Option<String> = None;
+    let mut flip_test: Option<String> = None;
     let mut redraft_of: Option<String> = None;
     let mut issue: Option<String> = None;
     let mut no_issue = false;
@@ -1319,6 +1320,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 came_from = args.get(i).cloned();
                 if came_from.as_deref().is_none_or(str::is_empty) {
                     eprintln!("bead: --came-from needs a bead id");
+                    return 2;
+                }
+            }
+            "--flip-test" => {
+                i += 1;
+                flip_test = args.get(i).cloned();
+                if flip_test.as_deref().is_none_or(str::is_empty) {
+                    eprintln!("bead: --flip-test needs a test");
                     return 2;
                 }
             }
@@ -1702,6 +1711,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         return 2;
     }
 
+    if flip_test.is_some() && kind != "work" {
+        eprintln!("bead: --flip-test applies only to work beads");
+        return 2;
+    }
+
     if contract_fix && (kind != "work" || for_rune.is_none()) {
         eprintln!("bead: --contract-fix applies only with --for <persona>");
         return 2;
@@ -1858,6 +1872,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         if let Some(p) = &priority {
             bd_args.push("-p".into());
             bd_args.push(p.clone());
+        }
+        if let Some(t) = &flip_test {
+            // In the create itself: an item filed for a test is never left without it.
+            bd_args.push("--metadata-field".into());
+            bd_args.push(format!("{}={t}", spira_store::FLIP_TEST_KEY));
         }
         let create_body = match body_file
             .as_deref()
@@ -5553,6 +5572,28 @@ mod tests {
             "{:?}",
             sent(&d)
         );
+    }
+
+    #[test_id(tppi42o)]
+    #[test]
+    fn a_filing_for_a_flipped_test_names_the_test_in_the_create_itself() {
+        let dir = testkit::TempDir::new("bead-file-flip-test");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        assert_eq!(
+            file_as(dir.path(), None, &["--flip-test", "test:t0aaaaa"]),
+            0,
+            "{}",
+            said()
+        );
+        let create = sent(&d)
+            .into_iter()
+            .find(|c| c.starts_with(&argv(&["content", "create"])))
+            .expect("a create");
+        let at = create
+            .iter()
+            .position(|a| a == "--metadata-field")
+            .expect("named");
+        assert_eq!(create[at + 1], "flip_test=test:t0aaaaa", "{create:?}");
     }
 
     #[test_id(tqx1c4m)]

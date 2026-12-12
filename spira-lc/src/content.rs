@@ -132,6 +132,13 @@ fn create_flags(args: &[&str]) -> Result<Kind, String> {
                 Some((_, v)) if !v.is_empty() => titled |= *f == "--title",
                 _ => return Err(format!("create: `{f}` needs a value")),
             },
+            "--metadata-field" => match it.next() {
+                Some((_, kv))
+                    if kv.split_once('=').is_some_and(|(k, v)| {
+                        word(k) && k != drafts::notes::RECORD_KEY && !v.is_empty()
+                    }) => {}
+                _ => return Err("create: `--metadata-field` needs <key>=<value>".into()),
+            },
             _ => {
                 return Err(format!(
                     "create takes only a title and the filing flags, not `{f}`"
