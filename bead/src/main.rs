@@ -2291,9 +2291,6 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     if let Some(line) = &statute_note {
         rc |= put_note(&id, line);
     }
-    if let Some(line) = &statute_note {
-        rc |= put_note(&id, line);
-    }
     if let Some(new) = priority {
         let (_, out) = door(&s(&["show", &id, "--json"]));
         let Some(old) = bead::parse_priority(&out) else {
