@@ -40,3 +40,8 @@ testkit = { path = "../testkit" }
 [lib]
 name = "watchtower"
 path = "src/lib.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

@@ -539,6 +539,7 @@ pub fn deploy(site: &Site, input: &str) -> Result<String, String> {
         build_timeout_secs: r.build_timeout_secs,
         releases: r.releases.as_ref().map(PathBuf::from),
         units: units::host(watchtower::process::getenv("SPIRA_SYSTEMCTL").as_deref()),
+        exec: df::exec,
     };
     let tried = df::retry(
         &cfg,

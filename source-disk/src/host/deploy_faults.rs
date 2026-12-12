@@ -147,6 +147,36 @@ fn not_active(units: &dyn Units, names: &[String]) -> Option<(String, String)> {
     )
 }
 
+/// The release `release activating` names. An unreadable record is not one: the activation
+/// takes the exclusion itself and refuses.
+fn running_activation(run: &Path) -> Option<String> {
+    release::waiting::activating(&release::deploy::state_dir(run))
+        .ok()
+        .flatten()
+        .map(|w| w.sha)
+}
+
+/// For a head behind the release in force: the host unit its rollback waits on, the live unit
+/// carrying its activation, and the release any activation is running for now.
+fn running(
+    units: &dyn Units,
+    run: &Path,
+    standing: &Standing,
+    why: &str,
+    head: &str,
+) -> (Option<(String, String)>, Option<String>, Option<String>) {
+    let Standing::Behind { state, .. } = standing else {
+        return (None, None, None);
+    };
+    (
+        (state == "rolled_back")
+            .then(|| not_active(units, &host_failed_units(why)))
+            .flatten(),
+        activation_live(units, head),
+        running_activation(run),
+    )
+}
+
 fn activation_live(units: &dyn Units, head: &str) -> Option<String> {
     let name = runtime::units::unit_name(ACTIVATION_TASK, head).ok()?;
     let state = units.facts(&UnitHandle::named(&name)).ok()?.state;
@@ -167,15 +197,7 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
     let checkout = ctx.env.repos.checkout(name);
     let (standing, cause) = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
         .unwrap_or_else(|e| (Standing::Cannot(e), None));
-    let (waiting, live) = match &standing {
-        Standing::Behind { state, .. } => (
-            (state == "rolled_back")
-                .then(|| not_active(ctx.units.as_ref(), &host_failed_units(&why)))
-                .flatten(),
-            activation_live(ctx.units.as_ref(), &head),
-        ),
-        _ => (None, None),
-    };
+    let (waiting, live, activating) = running(ctx.units.as_ref(), &ctx.run, &standing, &why, &head);
     Fault {
         path: path.display().to_string(),
         stamp,
@@ -187,6 +209,7 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
         standing,
         waiting,
         live,
+        activating,
         cause,
         head,
         why,
@@ -270,6 +293,27 @@ mod tests {
             Cause::parse(release::machine::Cause::StoreCannotTell.as_str()),
             Some(Cause::StoreCannotTell)
         );
+    }
+
+    #[test_id(tp5eq8m)]
+    #[test]
+    fn a_fault_behind_the_release_in_force_names_the_activation_that_is_running() {
+        let dir = testkit::TempDir::new("source-deploy-activating");
+        let units = runtime::units::ScriptedUnits::new(std::sync::Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        ));
+        let standing = Standing::Behind {
+            current: String::new(),
+            state: "rolled_back".into(),
+            repo: "checkout".into(),
+        };
+        let activating = || running(&units, dir.path(), &standing, "why", "h1").2;
+        assert_eq!(activating(), None);
+        let held =
+            release::waiting::begin_run(&release::deploy::state_dir(dir.path()), "beef").unwrap();
+        assert_eq!(activating(), Some("beef".into()));
+        drop(held);
+        assert_eq!(activating(), None);
     }
 
     #[test_id(tp344o5)]
