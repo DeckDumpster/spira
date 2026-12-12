@@ -4627,15 +4627,25 @@ mod tests {
         parent_cmdline: &[u8],
         extra: &[&str],
     ) -> i32 {
+        file_pinned(dir, title, rune, concierge, parent_cmdline, &[], extra)
+    }
+
+    /// [`file_under`], with `pins` declared in the config the filing reads.
+    fn file_pinned(
+        dir: &std::path::Path,
+        title: &str,
+        rune: &str,
+        concierge: Option<&str>,
+        parent_cmdline: &[u8],
+        pins: &[(&str, &str)],
+        extra: &[&str],
+    ) -> i32 {
         let map = dir.join("fixture.repos");
         std::fs::write(&map, format!("home|{}|push\n", dir.join("home").display())).unwrap();
-        let toml = spira_config::process::fixture_toml(
-            dir,
-            &[
-                ("SPIRA_REPO_MAP", &map.to_string_lossy()),
-                ("SPIRA_HOME_REPO", "home"),
-            ],
-        );
+        let map_path = map.to_string_lossy();
+        let mut declared = vec![("SPIRA_REPO_MAP", &*map_path), ("SPIRA_HOME_REPO", "home")];
+        declared.extend_from_slice(pins);
+        let toml = spira_config::process::fixture_toml(dir, &declared);
         let spira_home = testkit::manifest_dir()
             .join("../spira")
             .to_string_lossy()
@@ -5560,6 +5570,54 @@ mod tests {
             assert!(said().contains("--redraft-of"), "{}", said());
             assert!(sent(&d).iter().all(|a| a[1] != "create"), "{extra:?}");
         }
+    }
+
+    #[test_id(t1gesce)]
+    #[test]
+    fn a_filing_for_root_cause_carries_the_configured_label_and_no_other_personas() {
+        let dir = testkit::TempDir::new("bead-file-root-cause");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        let rc = file_pinned(
+            dir.path(),
+            "T",
+            "",
+            Some("1"),
+            b"",
+            &[("SPIRA_ROOT_CAUSE_LABEL", "rc-probe")],
+            &["--for", "root-cause"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let create = sent(&d)
+            .into_iter()
+            .find(|c| c.starts_with(&argv(&["content", "create"])))
+            .expect("a create");
+        let at = create.iter().position(|a| a == "-l").expect("labels");
+        let filed: Vec<&str> = create[at + 1].split(',').collect();
+        assert!(filed.contains(&"rc-probe"), "{filed:?}");
+
+        let home = testkit::manifest_dir().join("../spira");
+        let toml = dir.join(spira_config::FILE_NAME);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            (
+                "SPIRA_RUNES_DIR",
+                Some(&home.join("runes").to_string_lossy()),
+            ),
+        ]);
+        let mut others = 0;
+        for name in spira_config::runes::rune_names(&home) {
+            let labels = spira_config::runes::rune_get(&home, &name, "RUNE_LABELS", "");
+            let wanted: Vec<&str> = labels.split(',').filter(|l| !l.is_empty()).collect();
+            if wanted.is_empty() || name == "root-cause" {
+                continue;
+            }
+            others += 1;
+            assert!(
+                !wanted.iter().all(|l| filed.contains(l)),
+                "{name} could claim it: {filed:?}"
+            );
+        }
+        assert!(others > 5, "the matcher read {others} personas");
     }
 
     fn draft_request() -> &'static str {

@@ -98,6 +98,7 @@ maximum; **replace** means the rune's text replaces the agent's system prompt in
 | `mender` | `SPIRA_MENDER_LABEL` | reactive | 10 min, deadline plus 120 s | append | Judges one failing suite of a round pass. |
 | `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace; read-only tools | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
+| `root-cause` | `SPIRA_ROOT_CAUSE_LABEL` | reactive | 35 min, 3600 s cap | replace; enforced read-only tool list; `spira-lc`, `queue`, `batcher` and `release` on its PATH | Finds one production fault's cause and leaves it as a note. |
 | `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; restricted shell patterns | Drafts work items; never files them. |
 | `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; restricted shell patterns | Judges each draft for a repository with a product brief; never files or edits. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |

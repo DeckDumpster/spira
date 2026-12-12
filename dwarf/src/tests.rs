@@ -491,6 +491,48 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(store, status);
     }
 
+    #[test_id(tq4m9ke)]
+    #[test]
+    fn a_rune_that_enforces_its_tools_is_refused_what_they_do_not_name_and_no_other_rune_is() {
+        let argv = |vars: &[(&str, &str)]| {
+            let declared = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
+                r.rune = Rune::from_vars("builder", &declared);
+                r.s.model_override = Some("m".into());
+                r.claude_argv(Path::new("sys.md")).unwrap()
+            })
+        };
+        let after = |a: &[String], flag: &str| {
+            a.iter()
+                .position(|x| x == flag)
+                .and_then(|i| a.get(i + 1))
+                .cloned()
+        };
+        let skip = "--dangerously-skip-permissions".to_string();
+
+        let enforced = argv(&[
+            ("RUNE_PERMISSIONS", "enforced"),
+            ("RUNE_TOOLS", "Read,Write(./**)"),
+            ("RUNE_DENIED_TOOLS", "Bash(cargo*)"),
+        ]);
+        for (flag, value) in [
+            ("--permission-mode", "dontAsk"),
+            ("--add-dir", "/"),
+            ("--allowedTools", "Read,Write(./**)"),
+            ("--disallowedTools", "Bash(cargo*)"),
+        ] {
+            assert_eq!(after(&enforced, flag).as_deref(), Some(value), "{flag}");
+        }
+        assert!(!enforced.contains(&skip), "{enforced:?}");
+
+        let plain = argv(&[("RUNE_TOOLS", "Read")]);
+        assert!(plain.contains(&skip), "{plain:?}");
+        assert!(!plain.iter().any(|a| a == "--permission-mode"), "{plain:?}");
+    }
+
     #[test_id(tc0ar5p)]
     #[test]
     fn the_dwarf_session_argv_pins_the_release_whose_hooks_it_names() {
@@ -1591,7 +1633,24 @@ pub(crate) mod verdict_run {
     struct Capture(Mutex<Vec<BTreeMap<String, String>>>);
     impl Launcher for Capture {
         fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
-            self.0.lock().unwrap().push(spec.env.clone());
+            let mut env = spec.env.clone();
+            let path = env.get("PATH").cloned().unwrap_or_default();
+            if let Some(dir) = path.split(':').find(|d| d.ends_with(".bin")) {
+                let linked: Vec<String> = std::fs::read_dir(dir)
+                    .unwrap()
+                    .map(|e| {
+                        let link = e.unwrap().path();
+                        let target = std::fs::canonicalize(&link).unwrap();
+                        format!(
+                            "{}={}",
+                            link.file_name().unwrap().to_string_lossy(),
+                            target.display()
+                        )
+                    })
+                    .collect();
+                env.insert("LINKED_AT_LAUNCH".into(), linked.join(","));
+            }
+            self.0.lock().unwrap().push(env);
             0
         }
     }
@@ -2426,6 +2485,15 @@ pub(crate) mod verdict_run {
         over: &str,
         exported: Option<&str>,
     ) -> BTreeMap<String, String> {
+        session_env_declaring(root, rune, over, exported, &Default::default())
+    }
+    fn session_env_declaring(
+        root: &Path,
+        rune: &str,
+        over: &str,
+        exported: Option<&str>,
+        declared: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let cap = Capture(Default::default());
         let mut vars = super::complete_vars();
@@ -2444,7 +2512,7 @@ pub(crate) mod verdict_run {
             "",
             |r| {
                 r.s.logf = Some(root.join("log"));
-                r.rune = Rune::from_vars(rune, &Default::default());
+                r.rune = Rune::from_vars(rune, declared);
                 if let Some(e) = exported {
                     r.d.env.set("CLAUDE_CONFIG_DIR", e);
                 }
@@ -3621,6 +3689,62 @@ pub(crate) mod verdict_run {
             !root.join("run/sp-x.door.sock").exists(),
             "the door closes with the session"
         );
+    }
+
+    #[test_id(tb5xk0n)]
+    #[test]
+    fn a_declared_binary_the_release_does_not_ship_or_named_by_a_path_refuses_the_start() {
+        let root = testkit::TempDir::new("dwarf-rune-bins-refused");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        testkit::write_exe(root.join("bin/queue"), "#!/bin/sh\n");
+        let model_bin = root.join("model-bin").display().to_string();
+        for name in ["absent", "../bin/queue"] {
+            let got = crate::restrict::link_rune_bins(
+                "builder",
+                &[name.to_string()],
+                &model_bin,
+                &root.join("sp-x.bin"),
+                |p| p.exists(),
+            );
+            let why = got.expect_err(name);
+            assert!(why.contains("refusing to start"), "{why}");
+        }
+    }
+
+    #[test_id(tx8027e)]
+    #[test]
+    fn a_rune_that_declares_binaries_finds_them_on_its_path_and_no_other_rune_does() {
+        let root = testkit::TempDir::new("dwarf-rune-bins");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        testkit::write_exe(root.join("bin/spira-lc"), "#!/bin/sh\n");
+        testkit::write_exe(root.join("bin/queue"), "#!/bin/sh\n");
+        let declared: BTreeMap<String, String> =
+            [("RUNE_BINS".to_string(), "spira-lc".to_string())].into();
+        let env = session_env_declaring(
+            root.path(),
+            "builder",
+            &builder_names(None),
+            None,
+            &declared,
+        );
+        let extra = root.join("run/sp-x.bin");
+        assert!(
+            env["PATH"]
+                .split(':')
+                .any(|d| d == extra.display().to_string()),
+            "{}",
+            env["PATH"]
+        );
+        let shipped = std::fs::canonicalize(root.join("bin/spira-lc")).unwrap();
+        assert_eq!(
+            env["LINKED_AT_LAUNCH"],
+            format!("spira-lc={}", shipped.display()),
+            "only what the rune declares"
+        );
+        assert!(!extra.exists(), "the links go with the session");
+
+        let plain = session_env_signed(root.path(), "builder", &builder_names(None), None);
+        assert!(!plain["PATH"].contains("sp-x.bin"), "{}", plain["PATH"]);
     }
 
     #[test_id(t9kj8q5)]

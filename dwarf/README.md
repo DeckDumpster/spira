@@ -47,6 +47,9 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 | `RUNE_STATIC_PROMPT` | Use the fixed-substitution brief (three tokens, named facts). | off |
 | `RUNE_BUILDS` | Lease an owned build directory for the session. With `RUNE_REACTIVE`, the per-repository folder ceiling does not refuse it. | off |
 | `RUNE_ENV` | Comma-separated variables the model's environment carries, from the dwarf's resolved config. Only `SPIRA_RUN` is declarable; an unresolved one refuses the start. | none |
+| `RUNE_PERMISSIONS` | `enforced` runs the agent with `--permission-mode dontAsk`: a call `RUNE_TOOLS` does not allow is refused, and files outside the worktree can be read. Otherwise `--dangerously-skip-permissions`, under which `RUNE_TOOLS` refuses nothing. | unenforced |
+| `RUNE_DENIED_TOOLS` | Comma-separated rules refused whatever allows them, when enforced. | none |
+| `RUNE_BINS` | Comma-separated release binaries this rune's model has on PATH beside `model-bin/`, linked into `<run>/<bead>.bin/`. One the release does not ship refuses the start. | none |
 | `RUNE_REQUIRES_BUILD_SPEC` | Refuse a claimed bead whose text has no `## Build` section. | off |
 | `RUNE_HABITS` | Register the `habits` hooks. | off |
 | `RUNE_GROOM_ESCALATION_CHECK` | Verify escalations claimed in `<run>/groom.log` after the session. | off |
@@ -175,7 +178,7 @@ the trace. Its environment is built from an allow-list (`restrict.rs`), not inhe
 socket, the bead binding `SPIRA_WORK_BEAD_ID`, git identity, the build cache and target variables, and
 fences that only refuse (`GH_CONFIG_DIR` pointing at an empty directory, a `GIT_SSH_COMMAND` that fails,
 no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which holds only `spira_config::release_env::MODEL_BINS`, plus
-the toolchain; a release without `model-bin/work` refuses the start. The `--settings` JSON registers the
+the toolchain and the rune's `RUNE_BINS`; a release without `model-bin/work` refuses the start. The `--settings` JSON registers the
 hooks: PostToolUse mail delivery and, for a habits rune, `habits`; PreToolUse `dwarf-fence.sh`,
 `dwarf-amend-block.sh`, `statute-check-hook.sh`, `script-running-guard.sh`, `dwarf search-fence` and, for
 shell calls, `dwarf bash-stdin`. A rune that builds leases one build directory for the bead and points
