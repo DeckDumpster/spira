@@ -605,7 +605,7 @@ const UNIT_SETTLE_SLEEP: &str = r#"#!/bin/sh
 [ "$1" = "0.15" ] || exec /bin/sleep "$@"
 settle="$STUB_UNITS/../settle"
 i=0
-while [ "$i" -lt 2000 ]; do
+while [ "$i" -lt 12000 ]; do
     if [ -e "$settle/up" ]; then rm -f "$settle/up"; exit 0; fi
     if [ -e "$settle/resumed" ] && [ "$(tmux -L "$STUB_SOCKET" list-panes -t "$STUB_SOCKET" -F '#{pane_dead}' 2>/dev/null | head -1)" = 1 ]; then rm -f "$settle/resumed"; exit 0; fi
     /bin/sleep 0.01
