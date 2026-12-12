@@ -1698,7 +1698,7 @@ mod claim_view_read {
         };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
-        let mut env = Env {
+        let env = Env {
             stdin: &mut stdin,
             config: Config {
                 control_store: true,
@@ -1711,7 +1711,7 @@ mod claim_view_read {
             },
             lookup: &none,
         };
-        let refused = viewed(&Args::parse(&[]).unwrap(), &mut env, &st)
+        let refused = viewed(&Args::parse(&[]).unwrap(), &env, &st)
             .map(|_| ())
             .unwrap_err();
         assert!(refused.contains("SPIRA_MENDER_LABEL"), "{refused}");
