@@ -318,11 +318,21 @@ pub const FUNNEL_STATE: EventKindTag = "funnel.state";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunnelState {
     pub forwarding: bool,
-    /// Why Funnel is not forwarding; empty while it is.
+    /// The read of `tailscaled` did not finish, so nothing about Funnel was observed; `forwarding` is false and `why` says why.
+    pub unknown: bool,
+    /// Why Funnel is not forwarding, or why it could not be told; empty while it is.
     pub why: String,
 }
 
 impl FunnelState {
+    pub fn could_not_tell(why: impl Into<String>) -> Self {
+        FunnelState {
+            forwarding: false,
+            unknown: true,
+            why: why.into(),
+        }
+    }
+
     pub fn kind(&self) -> EventKind {
         EventKind::new(
             FUNNEL_STATE,
