@@ -3236,12 +3236,9 @@ fn settle_boundary(
     progress.update(results_dir);
     record_boundary(env, args, progress, refused);
     match refused {
-        Some(e) if code == 0 || code == 1 => {
-            eprintln!(
-                "round-vm run: the pass could not be recorded on its batch ({e}); it is not judged"
-            );
-            2
-        }
+        Some(e) if code == 0 || code == 1 => refuse(format_args!(
+            "the pass could not be recorded on its batch ({e}); it is not judged"
+        )),
         _ => code,
     }
 }
@@ -3767,11 +3764,11 @@ pub fn run(env: &RunEnv, args: &RunArgs) -> i32 {
         }
         Err(e) => {
             let why = format!("the pass's record could not be written ({e}); its verdict is lost");
-            eprintln!("round-vm run: {why}");
             record_incomplete(env, args, &why);
             if code == 0 || code == 1 {
-                2
+                refuse(format_args!("{why}"))
             } else {
+                eprintln!("round-vm run: {why}");
                 code
             }
         }
@@ -3794,11 +3791,8 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         return run_pass_in(env, args, facts, None);
     };
     if args.pin_host {
-        eprintln!(
-            "round-vm run: --place host is refused: this repository names a round executor ({}) in repo.<name>.round_executor, and a pass for it never runs on this host",
-            program.display()
-        );
-        return 2;
+        return refuse(format_args!("--place host is refused: this repository names a round executor ({}) in repo.<name>.round_executor, and a pass for it never runs on this host",
+            program.display()));
     }
     crate::executor::settle_owed(&env.cfg.state_dir, &program);
     let results = args
@@ -3841,49 +3835,45 @@ fn run_pass_in(
 ) -> i32 {
     let cfg = env.cfg;
     if !env.host.is_checkout(&args.tree_dir) {
-        eprintln!(
-            "round-vm run: not a git checkout: {}",
+        return refuse(format_args!(
+            "not a git checkout: {}",
             args.tree_dir.display()
-        );
-        return 2;
+        ));
     }
     let Some(host_addr) = cfg
         .host_addr
         .clone()
         .or_else(|| executor.map(|_| String::new()))
     else {
-        eprintln!("round-vm run: this host's address is unresolved (SPIRA_ROUND_VM_HOST_ADDR, auto by default)");
-        return 2;
+        return refuse(format_args!(
+            "this host's address is unresolved (SPIRA_ROUND_VM_HOST_ADDR, auto by default)"
+        ));
     };
     if executor.is_none() && fs::File::open(&cfg.host_key).is_err() {
-        eprintln!(
-            "round-vm run: SPIRA_ROUND_VM_HOST_KEY not readable: {}",
+        return refuse(format_args!(
+            "SPIRA_ROUND_VM_HOST_KEY not readable: {}",
             cfg.host_key.display()
-        );
-        return 2;
+        ));
     }
     if executor.is_none() && cfg.cache_home.is_none() {
-        eprintln!(
-            "round-vm run: SPIRA_ROUND_VM_CACHE_HOME is not set, by environment or in the \
+        return refuse(format_args!(
+            "SPIRA_ROUND_VM_CACHE_HOME is not set, by environment or in the \
              operator's own config file — cannot resolve the VM-side CARGO_HOME; the \
              template's own sccache lives wherever `round-vm template` was told to put it, \
              and this binary refuses to guess (law-a-binary-resolves-the-config-it-reads). \
              Set it to match."
-        );
-        return 2;
+        ));
     }
     let (commit_sha, tree_sha) = match env.host.head(&args.tree_dir) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("round-vm run: {e}");
-            return 2;
+            return refuse(format_args!("{e}"));
         }
     };
     let driver = match executor.map(|ex| ex.driver()).transpose() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("round-vm run: {e}");
-            return 2;
+            return refuse(format_args!("{e}"));
         }
     };
     let held = match executor
@@ -3891,8 +3881,7 @@ fn run_pass_in(
         .map(|ex| ex.holds_pass())
     {
         Some(Err(e)) => {
-            eprintln!("round-vm run: {e}");
-            return 2;
+            return refuse(format_args!("{e}"));
         }
         held => held == Some(Ok(true)),
     };
@@ -3914,8 +3903,7 @@ fn run_pass_in(
                 &fenced
             }
             Err(e) => {
-                eprintln!("round-vm run: cannot list the tree's fences, so the round would judge nothing they guard: {e}");
-                return 2;
+                return refuse(format_args!("cannot list the tree's fences, so the round would judge nothing they guard: {e}"));
             }
         }
     } else {
@@ -3927,16 +3915,14 @@ fn run_pass_in(
         name: &round_ref,
     };
     if let Err(e) = env.host.prepare_mirror(&args.tree_dir, &round_ref) {
-        eprintln!(
-            "round-vm run: cannot prepare the mirror from {}: {e}",
+        return refuse(format_args!(
+            "cannot prepare the mirror from {}: {e}",
             args.tree_dir.display()
-        );
-        return 2;
+        ));
     }
     if let Some(base) = &args.base {
         if let Err(e) = env.host.mirror_ref(&args.tree_dir, base, "base") {
-            eprintln!("round-vm run: cannot mirror the base {base}: {e}");
-            return 2;
+            return refuse(format_args!("cannot mirror the base {base}: {e}"));
         }
     }
     let results_dir = args
@@ -3977,8 +3963,7 @@ fn run_pass_in(
     }
     if let Some(batch) = args.round_batch.as_deref() {
         if let Err(e) = env.record.pass_started(batch, args.round_repo.as_deref()) {
-            eprintln!("round-vm run: {e}; the pass is not run unrecorded");
-            return 2;
+            return refuse(format_args!("{e}; the pass is not run unrecorded"));
         }
     }
     let leased_from = Instant::now();
@@ -4007,7 +3992,9 @@ fn run_pass_in(
         HostPlacement::Host(slot, d) => (Some(slot), Some(d)),
         HostPlacement::NotOffered(d) => (None, d),
         HostPlacement::Refused { why, held_by } => {
-            eprintln!("round-vm run: {why}");
+            if held_by.is_some() {
+                eprintln!("round-vm run: {why}");
+            }
             let history = pool_recent(&env.pool.state_file(), crate::progress::now_secs());
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
             p.placement(
@@ -4028,7 +4015,7 @@ fn run_pass_in(
                     }
                     HOST_SLOT_HELD_EXIT
                 }
-                None => 2,
+                None => refuse(format_args!("{why}")),
             };
             p.finish(&results_dir, code);
             return code;
@@ -4076,7 +4063,7 @@ fn run_pass_in(
     let (vm, mode) = match acquired {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("round-vm run: acquire failed: {e}");
+            let code = refuse(format_args!("acquire failed: {e}"));
             let history = pool_recent(&env.pool.state_file(), leased_at);
             progress.placement(
                 &results_dir,
@@ -4088,8 +4075,8 @@ fn run_pass_in(
                     None,
                 ),
             );
-            progress.finish(&results_dir, 2);
-            return 2;
+            progress.finish(&results_dir, code);
+            return code;
         }
     };
     let on_host = host_slot.is_some();
@@ -4159,7 +4146,7 @@ fn run_pass_in(
         let _cache = match hold_foreign_cache(env, args, &mut progress, &results_dir) {
             Ok(held) => held,
             Err(why) => {
-                eprintln!("round-vm run: {why}");
+                refuse(format_args!("{why}"));
                 record_incomplete(env, args, &why);
                 progress.finish(&results_dir, 2);
                 return 2;
@@ -4238,10 +4225,7 @@ fn executor_image_refusal(
             eprintln!("round-vm run: IMAGE-ABSENT: executor {} does not hold localhost/spira-testenv:{tag}, and a round never builds an image", ex.label());
             Some(3)
         }
-        Err(e) => {
-            eprintln!("round-vm run: {e}");
-            Some(2)
-        }
+        Err(e) => Some(refuse(format_args!("{e}"))),
     }
 }
 
@@ -4837,10 +4821,10 @@ fn on_vm_run(
         env.remote.reachable(&vm.addr)
     });
     if !reachable {
-        eprintln!(
-            "round-vm run: VM {} at {} never became reachable over ssh",
+        refuse(format_args!(
+            "VM {} at {} never became reachable over ssh",
             vm.handle, vm.addr
-        );
+        ));
         progress.marks().lose("never reachable over ssh");
         progress.finish(&results_dir, 2);
         return 2;
@@ -4848,7 +4832,7 @@ fn on_vm_run(
     let held = match env.remote.pass_held() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("round-vm run: {e}");
+            refuse(format_args!("{e}"));
             progress
                 .marks()
                 .lose("the executor could not say whether it holds the pass");
@@ -4867,10 +4851,10 @@ fn on_vm_run(
         });
         let _ = fs::remove_dir_all(&staged);
         if let Err(e) = pushed {
-            eprintln!(
-                "round-vm run: the round checks' fixtures did not reach VM {}: {e}",
+            refuse(format_args!(
+                "the round checks' fixtures did not reach VM {}: {e}",
                 vm.handle
-            );
+            ));
             progress.marks().lose("a fixture did not reach the VM");
             progress.finish(&results_dir, 2);
             return 2;
@@ -4982,7 +4966,7 @@ fn on_vm_run(
             }
             Ok(rc) => rc,
             Err(e) => {
-                eprintln!("round-vm run: {e}");
+                refuse(format_args!("{e}"));
                 progress.finish(&results_dir, 2);
                 return 2;
             }
@@ -5082,14 +5066,8 @@ fn on_vm_run(
                 recover_dropped_ssh(env, args, vm, &job, &mut progress, &results_dir, keep).ok_or(2)
             }
             Ok(Ok(rc)) => Ok(rc),
-            Ok(Err(e)) => {
-                eprintln!("round-vm run: {e}");
-                Err(2)
-            }
-            Err(_) => {
-                eprintln!("round-vm run: the batch thread panicked");
-                Err(2)
-            }
+            Ok(Err(e)) => Err(refuse(format_args!("{e}"))),
+            Err(_) => Err(refuse(format_args!("the batch thread panicked"))),
         };
         let (code, usable) = match judged {
             Ok(rc) => {
@@ -5151,8 +5129,19 @@ fn recover_dropped_ssh(
             eprintln!("round-vm run: ssh to {} dropped ({cause}); reconnected and the runner had finished with exit {rc}", vm.addr);
             return Some(rc);
         }
-        Ok(None) => eprintln!("round-vm run: ssh to {} failed (exit 255): {cause}; the runner recorded no exit within {}s", vm.addr, within.as_secs()),
-        Err(e) => eprintln!("round-vm run: ssh to {} failed (exit 255): {cause}; {e}", vm.addr),
+        Ok(None) => {
+            refuse(format_args!(
+                "ssh to {} failed (exit 255): {cause}; the runner recorded no exit within {}s",
+                vm.addr,
+                within.as_secs()
+            ));
+        }
+        Err(e) => {
+            refuse(format_args!(
+                "ssh to {} failed (exit 255): {cause}; {e}",
+                vm.addr
+            ));
+        }
     }
     progress.marks().lose(&format!("ssh dropped: {cause}"));
     keep_after_lost_ssh(env, vm, results_dir, progress.total(), keep);
@@ -5315,6 +5304,15 @@ fn dir_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
+/// The word the queue reads a `run` exit 2's cause from. Every such exit says one.
+pub const REFUSED_PREFIX: &str = "round-vm: REFUSED: ";
+
+/// Ends a `run` with exit 2, naming why.
+pub fn refuse(why: std::fmt::Arguments) -> i32 {
+    eprintln!("{REFUSED_PREFIX}{why}");
+    2
+}
+
 /// `run`'s exit code for a non-zero remote exit (DESIGN.md §2.2): testenv's own contract
 /// (1 red, 2/3 its harness faults, 4 workspace build) passes through; anything else — cargo's
 /// 101, git's 128, a signal — never reached a testenv verdict and is round-vm's own fault, 2,
@@ -5323,8 +5321,7 @@ pub fn exit_for_remote(rc: i32) -> i32 {
     match rc {
         1..=4 | 124 => rc,
         _ => {
-            eprintln!("round-vm run: the remote runner exited {rc}, outside testenv's contract (0-4) — no verdict; see its output above");
-            2
+            refuse(format_args!("the remote runner exited {rc}, outside testenv's contract (0-4) — no verdict; see its output above"))
         }
     }
 }
@@ -5749,7 +5746,7 @@ fn after_batch(
         .results_dir
         .clone()
         .unwrap_or_else(|| cfg.run_dir.join("batch-results"));
-    let mut own_fault = false;
+    let mut own_fault: Option<String> = None;
 
     let pulled = scratch("results");
     let tsd = scratch("tsd");
@@ -5800,7 +5797,7 @@ fn after_batch(
     if let Some(leaf) = &leaf {
         if let Err(e) = copy_tree(leaf, &results_dir) {
             eprintln!("round-vm run: {e}");
-            own_fault = true;
+            own_fault = Some(e.to_string());
             keep_vm(env, vm, keep);
         }
     } else if !pulled_ok || remote_rc == 0 {
@@ -5808,21 +5805,22 @@ fn after_batch(
             "round-vm run: no suite results came back from {}",
             vm.handle
         );
-        own_fault = true;
+        own_fault = Some(format!("no suite results came back from {}", vm.handle));
         keep_vm(env, vm, keep);
     }
     if let Ok(why) = fs::read_to_string(results_dir.join(crate::policy_run::REFUSED_FILE)) {
-        eprintln!(
-            "round-vm run: the round checks' fixtures were refused where the checks run, so no check ran and there is no verdict: {}",
+        return refuse(format_args!(
+            "the round checks' fixtures were refused where the checks run, so no check ran and there is no verdict: {}",
             why.trim()
-        );
-        return 2;
+        ));
     }
     if !pulled_ok {
-        eprintln!("round-vm run: INCOMPLETE: the results pull from {} failed after retries; this is not a verdict", vm.handle);
         keep_vm(env, vm, keep);
         record_incomplete(env, args, "the results pull failed after retries");
-        return 2;
+        return refuse(format_args!(
+            "INCOMPLETE: the results pull from {} failed after retries; this is not a verdict",
+            vm.handle
+        ));
     }
     let _ = fs::remove_dir_all(&pulled);
     let suite_sum = suite_wall_sum(&results_dir);
@@ -5865,7 +5863,7 @@ fn after_batch(
         });
     if let Err(e) = written {
         eprintln!("round-vm run: manifest: {e}");
-        own_fault = true;
+        own_fault = Some(format!("manifest: {e}"));
     }
     record_coverage(args, &cfg.state_dir, &results_dir, tree_sha, remote_rc == 0);
     let target = args.tree_dir.join("target").join("release");
@@ -5902,7 +5900,7 @@ fn after_batch(
         &target,
     ) {
         eprintln!("{e}");
-        own_fault = true;
+        own_fault = Some(e.to_string());
     }
     let _ = fs::remove_dir_all(&bins);
 
@@ -5927,12 +5925,16 @@ fn after_batch(
         return 124;
     }
     if remote_rc != 0 {
-        return exit_for_remote(remote_rc);
+        let code = exit_for_remote(remote_rc);
+        if remote_rc == 2 {
+            let cause = cause.map_or_else(String::new, |c| format!(": {c}"));
+            refuse(format_args!("the VM's runner exited 2{cause}"));
+        }
+        return code;
     }
-    if own_fault {
-        2
-    } else {
-        0
+    match own_fault {
+        Some(why) => refuse(format_args!("{why}")),
+        None => 0,
     }
 }
 

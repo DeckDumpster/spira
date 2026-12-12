@@ -54,6 +54,8 @@ run)
     n=0; while [ ! -e "$EX/fetched-during-run" ] && [ ! -e "$EX/stopped" ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.05; done
   fi
   rm -f "$EX/running"
+  [ -e "$EX/no-results" ] && { rm -rf "$d"; exit 0; }
+  [ -e "$EX/run-exits-2" ] && exit 2
   exit $((entry_rc != 0)) ;;
 fixtures)
   [ -e "$EX/no-fixtures-verb" ] && { echo "unknown verb fixtures" >&2; exit 64; }
@@ -528,6 +530,49 @@ fn pinning_a_repository_with_an_executor_to_the_host_is_refused_naming_both() {
         "{said}"
     );
     assert!(!f.executor().join("calls").exists());
+}
+
+#[test_id(thk55n0)]
+#[test]
+fn a_preflight_refusal_says_the_refusal_line_the_queue_reads() {
+    let f = Fixture::new("exec-refusal");
+    let gone = f.dir.path().join("not-a-tree");
+    let out = f.round_vm(&["run", gone.to_str().unwrap(), "--round-repo", REPO]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("round-vm: REFUSED: not a git checkout: ")),
+        "{err}"
+    );
+}
+
+fn refusal_of_a_run(tag: &str, marker: &str) -> String {
+    let f = Fixture::new(tag);
+    let tag = f.tag();
+    put(&f.executor().join("images"), &tag);
+    put(&f.executor(), marker);
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .find(|l| l.starts_with("round-vm: REFUSED: "))
+        .unwrap_or_else(|| panic!("no refusal line: {}", said(&out)))
+        .to_string()
+}
+
+#[test_id(ten0s7r)]
+#[test]
+fn a_runner_exit_2_says_the_refusal_line() {
+    let line = refusal_of_a_run("exec-rc2", "run-exits-2");
+    assert!(line.contains("the VM's runner exited 2"), "{line}");
+}
+
+#[test_id(t44sxa8)]
+#[test]
+fn a_pass_whose_results_cannot_be_pulled_says_so_in_its_refusal_line() {
+    let line = refusal_of_a_run("exec-noresults", "no-results");
+    assert!(line.contains("the results pull from"), "{line}");
 }
 
 #[test_id(ttpgcj0)]

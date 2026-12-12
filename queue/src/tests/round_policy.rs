@@ -99,6 +99,17 @@ pub(super) fn runs(t: &T, check: &str) -> usize {
         .unwrap_or(0)
 }
 
+#[test_id(t0xq5x9)]
+#[test]
+fn a_check_pass_refused_by_round_vm_names_the_refusal_and_keeps_the_stderr() {
+    let (t, _doc) = policy_world();
+    let batch = open(&t, "sp-a");
+    *t.scripts.policy_unjudged.borrow_mut() = Some(vec![]);
+    *t.scripts.policy_unjudged_out.borrow_mut() = Some(super::round::refusing_vm());
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    super::round::assert_refusal_recorded(&t, &batch, &t.err());
+}
+
 #[test_id(tw1dxk7)]
 #[test]
 fn a_failing_round_check_is_red_whatever_the_member_declares_and_nothing_lands() {

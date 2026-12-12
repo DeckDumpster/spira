@@ -3781,12 +3781,42 @@ fn names_key(text: &str, key: &str) -> bool {
     })
 }
 
+/// The VM script's own reason outranks round-vm's refusal, which only reports the script's exit.
 fn vm_fault_cause(err: &str) -> Option<String> {
-    let line = err.lines().rev().find(|l| {
-        let l = l.trim_start();
-        l.starts_with("round-vm: IMAGE-BUILD-FAILED") || l.starts_with("round-vm: cannot")
-    })?;
-    Some(line.trim().to_string())
+    let last = |wanted: &[&str]| {
+        err.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| wanted.iter().any(|p| l.starts_with(p)))
+    };
+    last(&["round-vm: IMAGE-BUILD-FAILED", "round-vm: cannot"])
+        .or_else(|| last(&[VM_REFUSED_PREFIX]))
+        .map(str::to_string)
+}
+
+/// round-vm's `REFUSED_PREFIX`: the line naming why it exited 2.
+const VM_REFUSED_PREFIX: &str = "round-vm: REFUSED: ";
+
+/// `round-vm exited <rc>`, with the cause round-vm's stderr names.
+pub(super) fn vm_exit_cause(rc: i32, err: &str) -> String {
+    match vm_fault_cause(err) {
+        Some(c) => format!("round-vm exited {rc}: {c}"),
+        None => format!("round-vm exited {rc}"),
+    }
+}
+
+const VM_STDERR_FILE: &str = "round-vm.stderr";
+
+/// The round's results keep what round-vm said, whatever the pass came to.
+pub(super) fn keep_vm_stderr(results: &Path, err: &str) {
+    if let Err(e) =
+        fs::create_dir_all(results).and_then(|()| fs::write(results.join(VM_STDERR_FILE), err))
+    {
+        eprintln!(
+            "queue: {VM_STDERR_FILE} not kept in {}: {e}",
+            results.display()
+        );
+    }
 }
 
 /// Consecutive passes ending without a verdict, with a member in common, that make the member the
@@ -4687,6 +4717,7 @@ pub(super) fn run_round_checks(
         pass,
     );
     let _ = fs::remove_file(handle_of(c, batch));
+    keep_vm_stderr(results, &out.err);
     let wall = w.clock.now().saturating_sub(began);
     let (reds, unjudged) = check_verdicts(results, p);
     Ran {
@@ -4868,10 +4899,12 @@ fn native_round_pass(
     }
     if !unjudged.is_empty() {
         let why = format!(
-            "round check {} left no verdict (round-vm exited {}){}",
+            "round check {} left no verdict ({})",
             unjudged.join(","),
-            out.rc,
-            round_fault(&results).map_or_else(String::new, |f| format!(": {}", f.cause))
+            round_fault(&results).map_or_else(
+                || vm_exit_cause(out.rc, &out.err),
+                |f| format!("round-vm exited {}: {}", out.rc, f.cause)
+            )
         );
         warn_unrecorded(
             w,
@@ -5398,6 +5431,7 @@ fn certify_pass_run(
             exec_pass.as_deref(),
         );
         let _ = fs::remove_file(handle_of(c, batch));
+        keep_vm_stderr(&results, &out.err);
         if let Some(pass) = exec_pass
             .as_deref()
             .filter(|_| executor_unavailable(&results))
@@ -5447,7 +5481,13 @@ fn certify_pass_run(
             return setup_fault_pass(w, label, batch, &line, &out.err);
         } else if out.rc != 0 {
             let why = round_fault(&results).map_or_else(
-                || format!("the repository's CI entry exited {}", out.rc),
+                || {
+                    let exited = format!("the repository's CI entry exited {}", out.rc);
+                    match vm_fault_cause(&out.err) {
+                        Some(c) => format!("{exited}: {c}"),
+                        None => exited,
+                    }
+                },
                 |f| f.cause,
             );
             warn_unrecorded(
@@ -5519,6 +5559,7 @@ fn certify_pass_run(
             exec_pass.as_deref(),
         );
         let ran_in = if rerun.is_some() { &only_dir } else { &results };
+        keep_vm_stderr(&results, &out.err);
         if let Some(pass) = exec_pass
             .as_deref()
             .filter(|_| executor_unavailable(ran_in))
@@ -5638,11 +5679,10 @@ fn certify_pass_run(
                 w.clock.now().saturating_sub(began),
                 c.s.round_wall_secs
             )),
-            rc => Some(match (fixture_fault_cause(&results), &vm_named, vm_fault_cause(&out.err)) {
-                (Some(c), ..) => format!("round-vm exited {rc}: {c}"),
-                (None, Some(f), _) => f.cause.clone(),
-                (None, None, Some(c)) => format!("round-vm exited {rc}: {c}"),
-                (None, None, None) => format!("round-vm exited {rc}"),
+            rc => Some(match (fixture_fault_cause(&results), &vm_named) {
+                (Some(c), _) => format!("round-vm exited {rc}: {c}"),
+                (None, Some(f)) => f.cause.clone(),
+                (None, None) => vm_exit_cause(rc, &out.err),
             }),
         };
         if let Some(why) = fault {
