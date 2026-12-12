@@ -4,6 +4,7 @@
 //! older than its slot's current attempt is refused (exit 3) and audited under its own attempt.
 
 use lifecycle::attempt::{AttemptEvent, AttemptRefusal, AttemptState, FenceToken};
+use lifecycle::bead::BeadState;
 use serde_json::{json, Value};
 use state_store::{Backend, Request};
 
@@ -15,6 +16,7 @@ pub const VERBS: &[&str] = &[
     "reserve-attempt",
     "show-attempt",
     "list-attempts",
+    "claim-attempts",
     "start-attempt",
     "run-attempt",
     "bind-attempt",
@@ -35,6 +37,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("reserve-attempt") => reserve(store, rest, call),
         Some("show-attempt") => with_id(rest, "show-attempt", |id| show(store, id)),
         Some("list-attempts") => list(store),
+        Some("claim-attempts") => claim_attempts(store, rest),
         Some("start-attempt") => with_id(rest, "start-attempt", |id| {
             moved(store, id, AttemptEvent::Started, None, call)
         }),
@@ -163,6 +166,35 @@ fn list<B: Backend>(store: &Store<B>) -> (i32, String) {
             0,
             json!({ "attempts": found.iter().map(view).collect::<Vec<_>>() }).to_string(),
         ),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// `claim-attempts <bead-id>`: the non-terminal attempts bound to the claim now holding the bead;
+/// none for a bead nobody holds. An attempt of an earlier claim is not one of them.
+fn claim_attempts<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
+    let Some(bead) = args.first().filter(|a| !a.starts_with("--")) else {
+        return usage("claim-attempts", "missing <bead-id>");
+    };
+    let read = || -> Result<Vec<Value>, String> {
+        let e = |e: state_store::Error| e.to_string();
+        let mut bound = store.open_attempts().map_err(e)?;
+        bound.retain(|a| a.row.bead.as_deref() == Some(bead));
+        let working = store
+            .record(bead)
+            .map_err(e)?
+            .is_some_and(|r| r.value.row.state == BeadState::Working);
+        if bound.is_empty() || !working {
+            return Ok(Vec::new());
+        }
+        let claim = store.claim_rev(bead).map_err(e)?.ok_or_else(|| {
+            format!("no claim lock or claim history names the fence {bead} is held under")
+        })?;
+        bound.retain(|a| a.row.fence.is_some_and(|f| f.main == claim));
+        Ok(bound.iter().map(view).collect())
+    };
+    match read() {
+        Ok(found) => (0, json!({ "attempts": found }).to_string()),
         Err(e) => cannot_tell(e),
     }
 }

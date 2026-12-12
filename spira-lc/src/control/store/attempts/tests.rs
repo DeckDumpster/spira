@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use runtime::ports::VirtualClock;
 use serde_json::Value;
-use state_store::{Config, Contract, MemBackend, Ports};
+use state_store::{Config, Contract, MemBackend, Ports, Request};
 
 use super::{Allocation, AttemptAudit, AttemptOutput};
 use crate::control::state::{self, Call};
@@ -423,4 +423,47 @@ fn the_first_claims_launch_assignment_is_shown_on_the_row_and_a_later_claims_is_
     let shown = r.json(&["show", "sp-x"]);
     assert_eq!(shown["bead"]["launch"]["agent"], "agent-A");
     assert_eq!(shown["bead"]["state"], "WORKING");
+}
+
+#[test_id(t1flviz)]
+#[test]
+fn claim_attempts_still_names_the_claims_attempt_once_its_lapsed_lock_is_collected() {
+    let r = Rig::new();
+    assert_eq!(
+        r.lc(&["create-bead", "sp-x", "--repo", "spira", "--ready"])
+            .0,
+        0
+    );
+    let a = r.reserve("unit-a", None);
+    let kind = r#"{"Claim":{"holder":"dwarf-x@1.2","lease_until":9999999999,"stack":{},"stack_depth":0,"stack_max_depth":4,"persona":null,"directed":null,"account":null}}"#;
+    let (rc, out) = r.lc(&[
+        "event",
+        "bead",
+        "sp-x",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "dwarf-x",
+        "--kind",
+        kind,
+        "--attempt",
+        &a,
+    ]);
+    assert_eq!(rc, 0, "{out}");
+    let named = |r: &Rig| {
+        r.json(&["claim-attempts", "sp-x"])["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["attempt_id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named(&r), [a.as_str()]);
+    let fence = r.s.holder_fence("sp-x").unwrap().unwrap();
+    let req = Request::new("release-lock", "test", "lc.attempt");
+    r.s.contract().release(&fence, &req).unwrap();
+    assert!(r.s.holder_fence("sp-x").unwrap().is_none());
+    assert_eq!(named(&r), [a.as_str()]);
 }

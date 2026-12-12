@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
+integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration", "spira-world/integration"]
 
 [dependencies]
 mail = { path = "../mail" }
@@ -65,5 +65,6 @@ tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
 decider = { path = "../decider" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
+spira-world = { path = "../spira-world" }
 testkit = { path = "../testkit" }
 toml = "0.8"

@@ -639,6 +639,20 @@ impl<B: Backend> Store<B> {
             }))
     }
 
+    /// The revision of the claim `id` is held under: its lock's, or, once a lapsed lock has been
+    /// collected, that of the last applied claim in its history.
+    pub fn claim_rev(&self, id: &str) -> Result<Option<u64>> {
+        if let Some(lock) = self.contract.get(&keys::claim_lock(id))? {
+            return Ok(Some(lock.create_rev.main));
+        }
+        Ok(self
+            .history(id, Some("bead"))?
+            .into_iter()
+            .filter(|c| c.audit.applied && c.audit.event == "Claim")
+            .map(|c| c.rev)
+            .max())
+    }
+
     pub fn readiness(&self, id: &str) -> Result<Option<Read<Readiness>>> {
         Ok(self.read(&keys::readiness(id), None)?.map(|(r, _)| r))
     }

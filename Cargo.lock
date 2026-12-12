@@ -4093,6 +4093,7 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "spira-world",
  "state-store-sqlite",
  "store-view",
  "task-kernel",
