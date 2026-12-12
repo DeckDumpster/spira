@@ -1078,10 +1078,13 @@ mod tests {
         let broker = std::thread::spawn({
             let socket = socket.clone();
             move || {
-                Wire::accept(&listener).take_until("first/value");
+                let mut first = Wire::accept(&listener);
+                first.take_until("first/value");
                 // A file nothing listens on refuses as a bound, not yet listening, socket does.
                 std::fs::remove_file(&socket).unwrap();
                 std::fs::write(&socket, "").unwrap();
+                // Closed only now, so the rejoin cannot find the old listener.
+                drop(first);
             }
         });
         publisher
