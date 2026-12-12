@@ -149,7 +149,7 @@ pub struct Snapshot {
     pub unselected: Vec<String>,
     /// Candidates whose read failed.
     pub unreadable: Vec<String>,
-    /// The in-flight ones among them: the landing paths hold them, so their deadline still runs.
+    /// The in-flight ones among them, whose deadline still runs: a verdict may be owed.
     pub blind: Vec<Blind>,
 }
 
@@ -159,6 +159,8 @@ pub struct Blind {
     pub id: String,
     pub tip: String,
     pub due_ms: u64,
+    /// Why the read failed.
+    pub error: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,7 +169,7 @@ pub enum Action {
     Landed(Item),
 }
 
-/// The title as the line shows it: a bare priority word in it would be read as the line's level.
+/// A title or error as the line shows it: a bare priority word in it would be read as the line's level.
 fn plain(title: &str) -> String {
     title
         .split_whitespace()
@@ -192,8 +194,10 @@ fn overdue(i: &Item) -> String {
 
 fn unread(b: &Blind) -> String {
     format!(
-        "Item {} — OVERDUE: tip {} cannot be read to ask for a steward verdict, and the pass's deadline has passed; it stays out of landing",
-        b.id, b.tip
+        "Item {} — whether it owes a steward verdict is not known: tip {} could not be read: {}",
+        b.id,
+        b.tip,
+        plain(&b.error)
     )
 }
 
