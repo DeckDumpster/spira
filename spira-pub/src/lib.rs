@@ -33,7 +33,7 @@ pub use publisher::{
 };
 pub use retained::{Retained, Values};
 pub use socket_watch::SocketWatch;
-pub use topics::Class;
+pub use topics::{Class, Ended};
 
 /// The MQTT 5 user property naming the publisher of a message.
 pub const PUBLISHER_PROPERTY: &str = "spira-publisher";

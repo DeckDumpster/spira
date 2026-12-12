@@ -9,6 +9,7 @@ extern crate spira_test_id;
 pub mod cli;
 pub mod client;
 pub mod core;
+mod ended;
 pub mod mcp;
 pub mod protocol;
 mod render;

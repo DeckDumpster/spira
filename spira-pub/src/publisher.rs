@@ -1,5 +1,6 @@
 //! One publisher, one connection, one thread that owns it.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -20,7 +21,7 @@ use spira_otel::metrics::MetricsSink;
 use crate::link::{gone, sleep_until_readable, Dial};
 use crate::socket_watch::SocketWatch;
 use crate::telemetry::{Sample, Telemetry};
-use crate::topics::Class;
+use crate::topics::{Class, Ended};
 use crate::{PubError, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
 
 /// The most a publish waits for a connection, unless [`Options::connect_deadline`] replaces it.
@@ -160,6 +161,7 @@ struct Inner {
     log: Log,
     shared: Mutex<Shared>,
     families: Mutex<Vec<String>>,
+    ended: Mutex<BTreeMap<String, Ended>>,
     changed: Condvar,
     hook: Mutex<Option<Hook>>,
     telemetry: Telemetry,
@@ -266,6 +268,7 @@ impl Publisher {
                 lost: 0,
             }),
             families: Mutex::new(Vec::new()),
+            ended: Mutex::new(BTreeMap::new()),
             changed: Condvar::new(),
             hook: Mutex::new(None),
             telemetry,
@@ -305,6 +308,13 @@ impl Publisher {
     pub fn resident_for(&self, families: &[&str]) {
         *lock(&self.inner.families) = families.iter().map(|f| f.to_string()).collect();
         self.resident();
+    }
+
+    /// Declares, in the `up` record it says at every connect, what becomes of a retained value of
+    /// each of `families` (filters) when the thing it describes ends. Call it before the first
+    /// publish; a family declared again takes the later kind.
+    pub fn ended_values(&self, kind: Ended, families: &[&str]) {
+        lock(&self.inner.ended).extend(families.iter().map(|f| (f.to_string(), kind)));
     }
 
     /// Runs `hook` on every connect, so this publisher's current state survives a broker that
@@ -631,6 +641,10 @@ impl Inner {
         let families = lock(&self.families).clone();
         if !families.is_empty() {
             up["families"] = json!(families);
+        }
+        let ended = lock(&self.ended).clone();
+        if !ended.is_empty() {
+            up["ended"] = json!(ended);
         }
         if let Err(e) = out.publish(Class::State, &format!("publisher/{}", self.name), &up) {
             self.failed(&e, "on connect");

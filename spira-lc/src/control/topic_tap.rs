@@ -52,6 +52,10 @@ struct TopicRecord {
     publishers: BTreeSet<String>,
     /// The names that said they live as long as what they publish.
     resident: BTreeSet<String>,
+    /// What each publisher that declared it says becomes of this family's retained values when
+    /// the thing they describe ends.
+    #[serde(default)]
+    ended: BTreeMap<String, topics::Ended>,
 }
 
 fn keep<'a>(names: &mut BTreeSet<String>, more: impl IntoIterator<Item = &'a str>) {
@@ -74,6 +78,7 @@ impl TopicRecord {
             self.publishers.iter().map(String::as_str),
         );
         keep(&mut all.resident, self.resident.iter().map(String::as_str));
+        all.ended.extend(self.ended);
         all
     }
 
@@ -96,6 +101,8 @@ struct Presence {
     gone_since: Option<Instant>,
     /// The families an up record announced, as filters.
     families: Vec<String>,
+    /// The filters an up record declared the kind of.
+    ended: BTreeMap<String, topics::Ended>,
 }
 
 struct Registry {
@@ -153,6 +160,7 @@ impl Registry {
                 last_seen: now_ms,
                 publishers: BTreeSet::new(),
                 resident: BTreeSet::new(),
+                ended: BTreeMap::new(),
             });
         row.mixed |= row.retained != retained;
         row.retained = retained;
@@ -180,15 +188,32 @@ impl Registry {
             .collect()
     }
 
+    /// What each up publisher that declared a filter meeting `family` declared of it.
+    fn declared(&self, family: &str) -> BTreeMap<String, topics::Ended> {
+        let mut kinds = BTreeMap::new();
+        for (name, presence) in self.presence.iter().filter(|(_, p)| p.up) {
+            let own = presence
+                .ended
+                .iter()
+                .filter(|(f, _)| topics::filter_meets_family(f, family))
+                .map(|(_, kind)| *kind)
+                .min();
+            kinds.extend(own.map(|kind| (name.clone(), kind)));
+        }
+        kinds
+    }
+
     /// A family with an announcing publisher is resident to the announcers alone: a name an
     /// earlier release left is superseded.
     fn settle(&mut self, family: &str, announced: &BTreeSet<String>) {
+        let declared = self.declared(family);
         let Some(row) = self.rows.get_mut(family) else {
             return;
         };
         if !announced.is_empty() {
             row.resident = announced.iter().take(NAMES).cloned().collect();
         }
+        row.ended.extend(declared);
         if self
             .written
             .get(family)
@@ -212,6 +237,16 @@ impl Registry {
                         .collect()
                 })
                 .unwrap_or_default();
+            let ended = value["ended"]
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|(f, k)| {
+                            Some((f.clone(), serde_json::from_value(k.clone()).ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let up = value["state"] == "up";
             let gone_since = if up {
                 None
@@ -227,6 +262,7 @@ impl Registry {
                     up,
                     gone_since,
                     families,
+                    ended,
                 },
             );
         }
@@ -256,6 +292,7 @@ impl Registry {
                     last_seen: now_ms,
                     publishers: BTreeSet::new(),
                     resident: BTreeSet::new(),
+                    ended: BTreeMap::new(),
                 });
         }
         for family in self.rows.keys().cloned().collect::<Vec<_>>() {
@@ -986,6 +1023,7 @@ mod tests {
                     up: false,
                     gone_since: Some(long_gone),
                     families: Vec::new(),
+                    ended: BTreeMap::new(),
                 },
             );
         }
