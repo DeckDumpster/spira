@@ -31,7 +31,7 @@ fn finding(l: &str) -> Option<SendBack> {
         .trim()
         .parse()
         .ok()
-        .filter(|q| (1..=3).contains(q))?;
+        .filter(|q| (1..=5).contains(q))?;
     let line: u32 = line.parse().ok()?;
     (!file.is_empty() && !evidence.is_empty()).then(|| SendBack {
         file: file.to_string(),
@@ -141,7 +141,7 @@ mod tests {
             "Looks good to me",
             "VERDICT: send-back",
             "VERDICT: send-back\n- a.rs:x — question 3 — e",
-            "VERDICT: send-back\n- a.rs:1 — question 4 — e",
+            "VERDICT: send-back\n- a.rs:1 — question 6 — e",
             "VERDICT: send-back\nprose between",
             "preface\nVERDICT: clean",
         ] {

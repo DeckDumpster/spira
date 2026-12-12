@@ -3,6 +3,7 @@
 use super::git::{Changed, Git};
 use super::knob::{self, Use};
 use super::rust_src::{self, Item, Kind};
+use super::{marker, silent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -138,6 +139,80 @@ fn join_norm(dir: &str, rel: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+/// The new-side line numbers each file's zero-context diff adds.
+fn added_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut file = None;
+    for l in diff.lines() {
+        if let Some(p) = l.strip_prefix("+++ b/") {
+            file = Some(p.to_string());
+        } else if let (Some(f), Some(h)) = (&file, l.strip_prefix("@@ ")) {
+            if let Some((start, count)) = new_range(h) {
+                out.entry(f.clone())
+                    .or_default()
+                    .extend(start..start + count);
+            }
+        }
+    }
+    out
+}
+
+fn markers_section(git: &Git, base: &str, rev: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for (path, added) in added_lines(&git.diff(base, rev, 0)?) {
+        let Some(src) = git.show(rev, &path) else {
+            continue;
+        };
+        let lines: Vec<&str> = src.lines().collect();
+        for m in marker::added_in(&path, &src, &added) {
+            let (from, to) = m.code;
+            let _ = writeln!(
+                out,
+                "### {path}:{} — `{}` — spira-lint rule: {}\nmarker: {}\ncode ({path}:{from}-{to}):\n```\n{}\n```\n",
+                m.line,
+                m.name,
+                m.rules,
+                m.text,
+                lines.get(from - 1..to).unwrap_or_default().join("\n")
+            );
+        }
+    }
+    if out.is_empty() {
+        out.push_str("none: the reviewed diff adds no exemption marker.\n\n");
+    }
+    Ok(out)
+}
+
+fn silent_section(tests: &[Test], helpers: &[Helper]) -> String {
+    let asserting: BTreeSet<String> = helpers
+        .iter()
+        .filter(|h| silent::checks(&h.item))
+        .map(|h| h.item.name.clone())
+        .collect();
+    let mut out = String::new();
+    let mut list = |file: &str, who: String, item: &Item, is_test: bool| {
+        for m in silent::marks(item, is_test, &asserting) {
+            let _ = writeln!(
+                out,
+                "- {file}:{} — {who} — {} — `{}`",
+                m.line,
+                m.way.says(),
+                m.text
+            );
+        }
+    };
+    for t in tests {
+        list(&t.file, format!("test {}", t.id), &t.item, true);
+    }
+    for h in helpers {
+        list(&h.path, format!("helper {}", h.item.name), &h.item, false);
+    }
+    if out.is_empty() {
+        out.push_str("none: no changed test or shown helper returns before its assertions or asserts only on an error path.\n");
+    }
+    out
 }
 
 /// New-side line ranges of each file's changes in a zero-context diff.
@@ -519,6 +594,13 @@ pub fn build(input: &Input) -> Result<String, String> {
         overlaps(spans, s, e)
     });
     let _ = writeln!(out, "## Test diff\n\n```diff\n{}```\n", test_text);
+    let markers = markers_section(input.git, input.base, input.rev)?;
+    let _ = write!(out, "## Escape markers\n\n{markers}");
+    let _ = writeln!(
+        out,
+        "## Passing without asserting\n\n{}",
+        silent_section(&tests, &helpers)
+    );
     let _ = writeln!(out, "## Landing-ref times\n");
     match input.landing {
         Ok(t) => {
