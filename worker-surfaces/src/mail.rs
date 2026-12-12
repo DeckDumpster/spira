@@ -199,15 +199,25 @@ pub fn archive_notes(env: &Env, input: &str) -> Result<String, String> {
         .mail_root;
     let mailbox = (env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?;
     let line = episode_line(episode);
-    let notes: Vec<_> = mail::tidy::scan(root, &mailbox)?
-        .into_iter()
-        .map(|seen| seen.path)
-        .filter(|path| {
-            std::fs::read_to_string(path)
-                .unwrap_or_default()
-                .lines()
-                .any(|l| l == line)
-        })
-        .collect();
-    mail::tidy::archive(root, &notes).map(|moved| format!("archived {moved}"))
+    let mut notes = vec![];
+    let mut unread = vec![];
+    for seen in mail::tidy::scan(root, &mailbox)? {
+        match std::fs::read(&seen.path) {
+            Ok(b) if String::from_utf8_lossy(&b).lines().any(|l| l == line) => {
+                notes.push(seen.path)
+            }
+            Ok(_) => {}
+            Err(e) => unread.push(format!("{}: {e}", seen.path.display())),
+        }
+    }
+    let moved = mail::tidy::archive(root, &notes)?;
+    // A note read since the scan has a new name: fail, so the next request finds it.
+    if moved < notes.len() || !unread.is_empty() {
+        return Err(format!(
+            "archived {moved} of {}; cannot read: {}",
+            notes.len(),
+            unread.join("; ")
+        ));
+    }
+    Ok(format!("archived {moved}"))
 }

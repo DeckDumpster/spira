@@ -673,6 +673,39 @@ fn the_archive_the_publish_decider_asks_moves_that_episodes_notes_read_or_not_to
     assert!(notes(SESSION_MAILBOX, "cur").is_empty());
 }
 
+#[test_id(tnerjxk)]
+#[test]
+fn an_archive_that_cannot_read_a_note_fails_so_that_it_is_asked_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world_with(&[("SPIRA_MAIL_MUTE", "false")]);
+    let up = effects_over(&w, true);
+    let note = serde_json::json!({
+        "repo": "spira", "subject": "publish fetch failed for spira",
+        "body": "the failure", "episode": "spira/fetch/1000",
+    });
+    ask(&up, deciders::publish::NOTIFY, &note.to_string()).expect("the note is sent");
+    let new = w.mail.join(SESSION_MAILBOX).join("new");
+    let path = std::fs::read_dir(&new)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+
+    let input = r#"{"repo":"spira","episode":"spira/fetch/1000"}"#;
+    mode(0o000);
+    let refused = ask(&up, deciders::publish::ARCHIVE_NOTES, input);
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("cannot read")),
+        "{refused:?}"
+    );
+    assert!(path.exists());
+    mode(0o600);
+    ask(&up, deciders::publish::ARCHIVE_NOTES, input).expect("the archive is answered");
+    assert!(!path.exists());
+}
+
 #[test_id(tu3wxxv)]
 #[test]
 fn the_refusals_filing_is_answered_by_the_running_program_and_fails_naming_it_when_it_is_not() {
