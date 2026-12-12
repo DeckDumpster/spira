@@ -707,7 +707,7 @@ fn not_waiting(item: &str, title: &str, request: &str) -> Option<String> {
     let (state, holder) = row.map_or(("unknown".to_string(), None), |r| (r.state, r.holder));
     let holder = holder
         .filter(|h| !h.is_empty())
-        .map_or("no one".to_string(), |h| h);
+        .unwrap_or("no one".to_string());
     Some(format!("{item} is {state}, held by {holder}; a replacement is applied only while the item waits: apply it once {item} is READY or REWORK again (bead.sh amend {item} --replace --drafted-by {request}), or, if {item} lands as it is, decline it: bead.sh decline-draft --request {request} --title \"{title}\" --reason \"<why>\""))
 }
 
