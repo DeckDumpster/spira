@@ -85,9 +85,11 @@ pub fn compose(raw: &str, from: Option<&str>, in_reply_to: Option<&str>) -> Resu
         match carried(&name.to_ascii_lowercase()) {
             None => added.push_str(&message::header(name, value)?),
             Some(own) if strip_angle_brackets(own.trim()) == strip_angle_brackets(value) => {}
-            Some(own) => return Err(format!(
+            Some(own) => {
+                return Err(format!(
                 "{flag} says {value:?} but stdin's {name} header says {own:?}; drop one of the two"
-            )),
+            ))
+            }
         }
     }
     if carried("message-id").is_none_or(|id| id.trim().is_empty()) {
