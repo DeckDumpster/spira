@@ -621,13 +621,14 @@ fn the_notes_the_queue_step_and_publish_ask_are_mailed_by_the_running_program_an
 
 #[test_id(t48df37)]
 #[test]
-fn the_archive_the_publish_decider_asks_moves_that_episodes_unread_notes_to_the_archive_and_keeps_anothers(
+fn the_archive_the_publish_decider_asks_moves_that_episodes_notes_read_or_not_to_the_archive_and_keeps_anothers(
 ) {
     let w = world_with(&[("SPIRA_MAIL_MUTE", "false")]);
     let up = effects_over(&w, true);
     for (episode, body) in [
         ("spira/fetch/1000", "the first failure"),
         ("spira/fetch/2000", "the later failure"),
+        ("spira/fetch/1000", "the failure read"),
     ] {
         let input = serde_json::json!({
             "repo": "spira", "subject": "publish fetch failed for spira",
@@ -642,7 +643,18 @@ fn the_archive_the_publish_decider_asks_moves_that_episodes_unread_notes_to_the_
             .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
             .collect()
     };
-    assert_eq!(notes(SESSION_MAILBOX, "new").len(), 2, "both are unread");
+    let session = w.mail.join(SESSION_MAILBOX);
+    let read = std::fs::read_dir(session.join("new"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .contains("the failure read")
+        })
+        .expect("the note is unread");
+    mail::maildir::mark_seen(&session, &read).unwrap();
+    assert_eq!(notes(SESSION_MAILBOX, "new").len(), 2, "two are unread");
 
     let input = r#"{"repo":"spira","episode":"spira/fetch/1000"}"#;
     for _ in 0..2 {
@@ -653,8 +665,12 @@ fn the_archive_the_publish_decider_asks_moves_that_episodes_unread_notes_to_the_
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].contains("the later failure"), "{left:?}");
     let archived = notes("archive", "cur");
-    assert_eq!(archived.len(), 1, "{archived:?}");
-    assert!(archived[0].contains("the first failure"), "{archived:?}");
+    assert_eq!(archived.len(), 2, "{archived:?}");
+    assert!(
+        archived.iter().all(|m| !m.contains("the later failure")),
+        "{archived:?}"
+    );
+    assert!(notes(SESSION_MAILBOX, "cur").is_empty());
 }
 
 #[test_id(tu3wxxv)]

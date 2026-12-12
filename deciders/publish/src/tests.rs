@@ -916,8 +916,9 @@ fn a_later_episodes_end_asks_for_its_own_notice_alone() {
             recovered(3_000),
         ],
     );
+    let done = turn(archive_answer(&first, Answer::Succeeded("archived 1".into())), &first.carry, &quiet());
     let (second, second_noted) = reads(
-        &first.carry,
+        &done.carry,
         &[
             failed_fetch(4_000, 4),
             failed_fetch(5_000, 4),
@@ -932,6 +933,51 @@ fn a_later_episodes_end_asks_for_its_own_notice_alone() {
     assert_eq!((a.len(), b.len()), (1, 1), "{:?}", names(&second));
     assert_eq!(a[0]["episode"], first_noted[0]);
     assert_eq!(b[0]["episode"], second_noted[0]);
+}
+
+/// The answer to the archive request `d` made.
+fn archive_answer(d: &Decision<Kept>, outcome: Answer) -> Event {
+    answered(ARCHIVE_NOTES, &request(d, ARCHIVE_NOTES).input, outcome)
+}
+
+#[test_id(t9d762t)]
+#[test]
+fn an_archive_that_failed_or_was_lost_is_asked_again_until_it_succeeds() {
+    let (d, _) = reads(
+        &Kept::default(),
+        &[failed_fetch(1_000, 4), failed_fetch(2_000, 4), recovered(3_000)],
+    );
+    let wanted = inputs(&d, ARCHIVE_NOTES);
+    let mut carry = d.carry.clone();
+    for outcome in [
+        Answer::Failed("no room".into()),
+        Answer::TimedOut {
+            lost_at_restart: true,
+        },
+    ] {
+        carry = turn(archive_answer(&d, outcome), &carry, &quiet()).carry;
+        let again = turn(observed(recovered(4_000)), &carry, &quiet());
+        assert_eq!(inputs(&again, ARCHIVE_NOTES), wanted, "{:?}", names(&again));
+    }
+    let done = archive_answer(&d, Answer::Succeeded("archived 1".into()));
+    let carry = turn(done, &carry, &quiet()).carry;
+    let after = turn(observed(recovered(5_000)), &carry, &quiet());
+    assert!(inputs(&after, ARCHIVE_NOTES).is_empty(), "{:?}", names(&after));
+}
+
+#[test_id(t7vsoq6)]
+#[test]
+fn a_recovery_that_asks_only_for_the_archive_leaves_the_read_unspent() {
+    let idle = Repo {
+        forge_sha: Some("h2".into()),
+        ..recovered(3_000)
+    };
+    let (d, _) = reads(
+        &Kept::default(),
+        &[failed_fetch(1_000, 4), failed_fetch(2_000, 4), idle],
+    );
+    assert_eq!(names(&d), [ARCHIVE_NOTES]);
+    assert!(!d.carry.repos[R].spent);
 }
 
 #[test_id(t9qdwt0)]

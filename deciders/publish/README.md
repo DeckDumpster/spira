@@ -11,7 +11,7 @@ gone one, page, or settle a green one. A settle is two requests under one name: 
 the record, the pull request's state and its checks under the queue lock, and the decider's
 verdict on what it saw asks for the merge. A deferral behind a round on the hypervisor, a failed
 fetch and a CI run that never came are armed as dues in the carry. The fetch that ends a failure
-episode asks for the notes it mailed to the session mailbox to be archived. `src/lib.rs` is the decision.
+episode asks for the notes it mailed to the session mailbox to be archived, and each later read asks again until that succeeds. `src/lib.rs` is the decision.
 
 ## Direct publication
 

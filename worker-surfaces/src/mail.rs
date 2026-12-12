@@ -197,16 +197,17 @@ pub fn archive_notes(env: &Env, input: &str) -> Result<String, String> {
         .as_ref()
         .ok_or("no mail environment configured")?
         .mail_root;
-    let session = root.join((env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?);
+    let mailbox = (env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?;
     let line = episode_line(episode);
-    let mut notes = vec![];
-    for sub in ["new", "cur"] {
-        for path in mail::maildir::sorted_entries(&session.join(sub)) {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if text.lines().any(|l| l == line) {
-                notes.push(path);
-            }
-        }
-    }
+    let notes: Vec<_> = mail::tidy::scan(root, &mailbox)?
+        .into_iter()
+        .map(|seen| seen.path)
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l == line)
+        })
+        .collect();
     mail::tidy::archive(root, &notes).map(|moved| format!("archived {moved}"))
 }

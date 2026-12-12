@@ -390,6 +390,9 @@ pub struct RepoCarry {
     pub refused_head: Option<String>,
     #[serde(default)]
     pub fetch_failing: Option<FetchFailing>,
+    /// Ended episodes whose notes are not yet known to be archived.
+    #[serde(default)]
+    pub unarchived: Vec<String>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -840,24 +843,30 @@ impl Machine<'_> {
         );
     }
 
-    /// Ends the fetch episode, and asks for whatever it mailed to be archived.
+    /// Ends the fetch episode; one that mailed has notes to archive.
     fn end_fetch_episode(&mut self) {
-        let Some(ended) = self.rc.fetch_failing.take().filter(|e| e.noted.is_some()) else {
-            return;
-        };
-        let episode = ended.episode(self.repo);
-        self.acts.push(
-            Pub {
-                key: format!("{episode}/ended"),
-                episode,
-                ..Pub::on(self.repo)
-            }
-            .act(ARCHIVE_NOTES),
-        );
+        if let Some(ended) = self.rc.fetch_failing.take().filter(|e| e.noted.is_some()) {
+            self.rc.unarchived.push(ended.episode(self.repo));
+        }
+    }
+
+    /// Asked on every read until one succeeds: a failed or lost request leaves a stale note.
+    fn archive_ended_episodes(&mut self) {
+        for episode in &self.rc.unarchived {
+            self.acts.push(
+                Pub {
+                    key: format!("{episode}/ended"),
+                    episode: episode.clone(),
+                    ..Pub::on(self.repo)
+                }
+                .act(ARCHIVE_NOTES),
+            );
+        }
     }
 
     fn observe(&mut self, policy: &Policy, r: &Repo) {
         self.fetch_episode(r);
+        self.archive_ended_episodes();
         self.say_open(r);
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
@@ -1167,6 +1176,9 @@ impl Machine<'_> {
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, p: &Pub) {
         if ok && effect == PR_CLOSE && !p.title.is_empty() {
             self.say(p.pr, pr_topics::CLOSED, "");
+        }
+        if ok && effect == ARCHIVE_NOTES {
+            self.rc.unarchived.retain(|e| *e != p.episode);
         }
         match (self.rc.state, effect, ok) {
             // Not a failed act: the next observe finds it gone from flight and drives it again.
