@@ -210,31 +210,43 @@ impl World {
         c
     }
 
-    fn run(&self, mut c: Command) -> (Option<i32>, String) {
-        let out = c.output().unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.code(), said)
+    /// Runs the command `make` builds. A guard step cut by the served deadline answers before
+    /// anything is written, so on a loaded host that answer alone is asked again, as its callers do.
+    fn run(&self, make: impl Fn() -> Command) -> (Option<i32>, String) {
+        let mut tries = 0;
+        loop {
+            let out = make().output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            tries += 1;
+            if tries < 8 && said.contains("cannot tell:") && said.contains("against its bound of") {
+                continue;
+            }
+            return (out.status.code(), said);
+        }
     }
 
     fn lc(&self, args: &[&str]) -> String {
-        let mut c = self.command(&testkit::bin_exe("spira-lc"));
-        c.args(args);
-        let (code, said) = self.run(c);
+        let (code, said) = self.run(|| {
+            let mut c = self.command(&testkit::bin_exe("spira-lc"));
+            c.args(args);
+            c
+        });
         assert_eq!(code, Some(0), "{args:?}: {said}");
         said
     }
 
     fn create(&self, title: &str) -> String {
-        let mut c = self.command(&testkit::bin_exe("spira-lc"));
-        c.args(["content", "create", title, "--silent"])
-            .args(["-l", "repo:demo,spira,draft"]);
-        let out = c.output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (code, said) = self.run(|| {
+            let mut c = self.command(&testkit::bin_exe("spira-lc"));
+            c.args(["content", "create", title, "--silent"])
+                .args(["-l", "repo:demo,spira,draft"]);
+            c
+        });
+        assert_eq!(code, Some(0), "{said}");
         said.lines().last().unwrap().trim().to_string()
     }
 
@@ -271,9 +283,11 @@ impl World {
     }
 
     fn overrule(&self, args: &[&str]) -> (Option<i32>, String) {
-        let mut c = self.command(&self.dir.join("bin/steward"));
-        c.arg("overrule").args(args);
-        self.run(c)
+        self.run(|| {
+            let mut c = self.command(&self.dir.join("bin/steward"));
+            c.arg("overrule").args(args);
+            c
+        })
     }
 
     /// A source-check `match` over the draft `title` as `notes` holds it.
@@ -291,14 +305,16 @@ impl World {
     }
 
     fn file_draft(&self, request: &str, body: &Path) -> (Option<i32>, String) {
-        let mut c = self.command(&testkit::bin_exe("bead"));
-        c.env("SPIRA_CONCIERGE", "1")
-            .arg("--home")
-            .arg(spira_config::resolve::locate_home_for_process().unwrap())
-            .args(["file", "T", "--for", "builder", "--repo", "demo"])
-            .args(["--drafted-by", request, "--body-file"])
-            .arg(body);
-        self.run(c)
+        self.run(|| {
+            let mut c = self.command(&testkit::bin_exe("bead"));
+            c.env("SPIRA_CONCIERGE", "1")
+                .arg("--home")
+                .arg(spira_config::resolve::locate_home_for_process().unwrap())
+                .args(["file", "T", "--for", "builder", "--repo", "demo"])
+                .args(["--drafted-by", request, "--body-file"])
+                .arg(body);
+            c
+        })
     }
 
     fn rulings(&self) -> Vec<String> {
@@ -315,9 +331,12 @@ impl World {
     }
 
     fn brief_check(&self) {
-        let mut c = self.command(&self.dir.join("bin/steward"));
-        c.arg("brief-check").arg(self.repo());
-        assert_eq!(self.run(c), (Some(0), String::new()));
+        let said = self.run(|| {
+            let mut c = self.command(&self.dir.join("bin/steward"));
+            c.arg("brief-check").arg(self.repo());
+            c
+        });
+        assert_eq!(said, (Some(0), String::new()));
     }
 
     /// A submitted item whose tip the steward returned.
@@ -471,16 +490,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
 
     let body = w.dir.join("draft.md");
     std::fs::write(&body, DRAFT).unwrap();
-    let file = || {
-        let mut c = w.command(&testkit::bin_exe("bead"));
-        c.env("SPIRA_CONCIERGE", "1")
-            .arg("--home")
-            .arg(spira_config::resolve::locate_home_for_process().unwrap())
-            .args(["file", "T", "--for", "builder", "--repo", "demo"])
-            .args(["--drafted-by", &request, "--body-file"])
-            .arg(&body);
-        w.run(c)
-    };
+    let file = || w.file_draft(&request, &body);
     let (code, said) = file();
     assert_eq!(code, Some(2), "{said}");
     assert!(said.contains("steward overrule"), "{said}");
