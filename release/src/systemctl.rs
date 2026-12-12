@@ -15,90 +15,221 @@ pub struct UnitState {
 /// Hard ceiling on one unit's wait when systemd reports no finite start budget.
 pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
 
-/// Poll `units` until each reports `active` or `failed`. Each unit is waited for up to its
-/// own start budget (`RestartSec` + `TimeoutStartSec`, sp-1fzo3z), never less than `cap`
-/// and never more than [`MAX_UNIT_WAIT`]; a unit still `activating` at that bound is
-/// returned as it stood.
-pub fn await_settled(
-    sc: &dyn Systemctl,
-    units: &[String],
-    cap: std::time::Duration,
-) -> Vec<(String, Result<UnitState, String>)> {
-    await_settled_at(sc, units, cap, &std::time::Instant::now)
-        .into_iter()
-        .map(|s| (s.unit, s.state))
-        .collect()
+pub use runtime::units::UnitChange;
+
+type Now<'a> = &'a dyn Fn() -> std::time::Instant;
+
+/// The user manager's property changes, and the typed reads that go with them.
+pub trait Events {
+    /// The unit's invocation and `ActiveState` now.
+    fn read(&mut self, unit: &str) -> Result<UnitChange, String>;
+    /// `TimeoutStopSec`; `None` for infinity.
+    fn stop_bound(&mut self, unit: &str) -> Result<Option<std::time::Duration>, String>;
+    /// The next change to a unit's invocation or state, waiting up to `wait`.
+    fn next(&mut self, wait: std::time::Duration) -> Result<Option<UnitChange>, String>;
 }
 
-/// One unit's end of [`await_settled_at`].
+impl Events for runtime::units::UnitWatch {
+    fn read(&mut self, unit: &str) -> Result<UnitChange, String> {
+        runtime::units::UnitWatch::read(self, unit)
+    }
+    fn stop_bound(&mut self, unit: &str) -> Result<Option<std::time::Duration>, String> {
+        runtime::units::UnitWatch::stop_bound(self, unit)
+    }
+    fn next(&mut self, wait: std::time::Duration) -> Result<Option<UnitChange>, String> {
+        runtime::units::UnitWatch::next(self, wait)
+    }
+}
+
+/// How one cycle of a unit stands: the invocation running before it, whether that has ended,
+/// and how the new one came out.
+struct Cycle {
+    before: String,
+    marked: std::time::Instant,
+    stop_bound: std::time::Duration,
+    ended: Option<std::time::Instant>,
+    out: Option<(bool, std::time::Instant)>,
+}
+
+impl Cycle {
+    fn feed(&mut self, c: &UnitChange, at: std::time::Instant) {
+        if self.out.is_some() {
+            return;
+        }
+        let left_active = c
+            .active
+            .as_deref()
+            .is_some_and(|a| matches!(a, "deactivating" | "inactive" | "failed" | "activating"));
+        let new_invocation = c.invocation.as_deref().is_some_and(|i| i != self.before);
+        if self.ended.is_none() && (new_invocation || left_active) {
+            self.ended = Some(at);
+        }
+        if self.ended.is_some() {
+            match c.active.as_deref() {
+                Some("active") => self.out = Some((true, at)),
+                Some("failed") => self.out = Some((false, at)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One unit's end of [`Watch::settle`].
 pub struct Settled {
     pub unit: String,
     pub state: Result<UnitState, String>,
     /// When it was seen settled, or given up on.
     pub at: std::time::Instant,
-    /// Whether the first look found it `active`: a restart that blocked until the unit was up.
+    /// Whether the cycle was already over when the wait began: a restart that blocked until the
+    /// unit was up.
     pub up_at_first_look: bool,
+    /// Set when the invocation running before the cycle had not ended by the unit's stop bound.
+    pub stuck: Option<String>,
 }
 
-/// [`await_settled`], each unit with the instant it was seen settled. Units are polled in
-/// turns, so one slow unit never delays another's instant.
-pub fn await_settled_at(
-    sc: &dyn Systemctl,
-    units: &[String],
-    cap: std::time::Duration,
-    now: &dyn Fn() -> std::time::Instant,
-) -> Vec<Settled> {
-    let start = now();
-    let budgets: Vec<std::time::Duration> = units
-        .iter()
-        .map(|u| {
-            sc.start_budget(u)
-                .unwrap_or(cap)
-                .max(cap)
-                .min(MAX_UNIT_WAIT)
+/// The wait on restarted units: systemd's own events, each unit's stop and start bounds as the
+/// deadlines. A unit is [`mark`](Watch::mark)ed before it is cycled, so what it was running is
+/// known when its end is waited for.
+pub struct Watch<'a> {
+    events: Box<dyn Events + 'a>,
+    now: Now<'a>,
+    cycles: std::collections::BTreeMap<String, Cycle>,
+}
+
+impl<'a> Watch<'a> {
+    /// Subscribes to the manager's events; refused when it cannot.
+    pub fn open(sc: &'a dyn Systemctl, now: Now<'a>) -> Result<Watch<'a>, String> {
+        Ok(Watch {
+            events: sc.open_events()?,
+            now,
+            cycles: Default::default(),
         })
-        .collect();
-    let mut out: Vec<Option<Settled>> = units.iter().map(|_| None).collect();
-    let mut first_look = true;
-    while out.iter().any(Option::is_none) {
+    }
+
+    /// Takes the unit's current invocation, before it is cycled.
+    pub fn mark(&mut self, unit: &str) -> Result<(), String> {
+        self.drain()?;
+        let seen = self.events.read(unit)?;
+        let bound = self.events.stop_bound(unit)?;
+        let running = seen.active.as_deref() == Some("active");
+        let before = seen.invocation.filter(|_| running).unwrap_or_default();
+        let marked = (self.now)();
+        self.cycles.insert(
+            unit.into(),
+            Cycle {
+                ended: before.is_empty().then_some(marked),
+                before,
+                marked,
+                stop_bound: bound.unwrap_or(MAX_UNIT_WAIT).min(MAX_UNIT_WAIT),
+                out: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn take(&mut self, c: &UnitChange) {
+        let at = (self.now)();
+        if let Some(cycle) = self.cycles.get_mut(&c.unit) {
+            cycle.feed(c, at);
+        }
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        while let Some(c) = self.events.next(std::time::Duration::ZERO)? {
+            self.take(&c);
+        }
+        Ok(())
+    }
+
+    /// Waits until each of `units` has had its marked invocation end and a new one come out
+    /// `active` or `failed`. A unit is waited for up to its stop bound for the old invocation to
+    /// end, then up to its own start budget (`RestartSec` + `TimeoutStartSec`), never less than
+    /// `cap` and never more than [`MAX_UNIT_WAIT`]; one still `activating` at that bound is
+    /// returned as it stood.
+    pub fn settle(
+        &mut self,
+        sc: &dyn Systemctl,
+        units: &[String],
+        cap: std::time::Duration,
+    ) -> Vec<Settled> {
+        let budgets: Vec<std::time::Duration> = units
+            .iter()
+            .map(|u| {
+                sc.start_budget(u)
+                    .unwrap_or(cap)
+                    .max(cap)
+                    .min(MAX_UNIT_WAIT)
+            })
+            .collect();
+        let mut gave_up: Vec<Option<(std::time::Instant, Option<String>)>> =
+            units.iter().map(|_| None).collect();
+        let mut up_at_first_look: Vec<bool> = units.iter().map(|_| false).collect();
+        let mut broken: Option<String> = self.drain().err();
         for (i, u) in units.iter().enumerate() {
-            if out[i].is_some() {
-                continue;
+            up_at_first_look[i] = self
+                .cycles
+                .get(u)
+                .and_then(|c| c.out)
+                .is_some_and(|(up, _)| up);
+        }
+        while broken.is_none() {
+            let now = (self.now)();
+            let mut nearest: Option<std::time::Instant> = None;
+            for (i, u) in units.iter().enumerate() {
+                let Some(c) = self.cycles.get(u) else {
+                    continue;
+                };
+                if c.out.is_some() || gave_up[i].is_some() {
+                    continue;
+                }
+                let deadline = match c.ended {
+                    None => c.marked + c.stop_bound,
+                    Some(at) => at + budgets[i],
+                };
+                if now >= deadline {
+                    let why = c.ended.is_none().then(|| {
+                        format!(
+                            "its killed invocation had not ended after {} s (its stop bound, TimeoutStopSec)",
+                            c.stop_bound.as_secs()
+                        )
+                    });
+                    gave_up[i] = Some((now, why));
+                } else {
+                    nearest = Some(nearest.map_or(deadline, |n| n.min(deadline)));
+                }
             }
-            let state = sc.state(u);
-            let done = match &state {
-                Ok(s) => matches!(s.active.as_str(), "active" | "failed"),
-                Err(_) => true,
-            };
-            let at = now();
-            if done || at >= start + budgets[i] {
-                let up_at_first_look =
-                    first_look && matches!(&state, Ok(s) if s.active == "active");
-                out[i] = Some(Settled {
+            let Some(nearest) = nearest else { break };
+            match self.events.next(nearest.saturating_duration_since(now)) {
+                Ok(Some(c)) => self.take(&c),
+                Ok(None) => {}
+                Err(e) => broken = Some(e),
+            }
+        }
+        units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let cycle = self.cycles.get(u);
+                let (at, stuck) = match (&gave_up[i], cycle.and_then(|c| c.out)) {
+                    (_, Some((_, at))) => (at, None),
+                    (Some((at, why)), None) => (*at, why.clone()),
+                    (None, None) => ((self.now)(), None),
+                };
+                let state = match (&broken, cycle) {
+                    (Some(e), _) => Err(format!("the manager's events broke: {e}")),
+                    (None, None) => Err("was never marked before its cycle".to_string()),
+                    (None, Some(_)) => sc.state(u),
+                };
+                Settled {
                     unit: u.clone(),
                     state,
                     at,
-                    up_at_first_look,
-                });
-            }
-        }
-        first_look = false;
-        if out.iter().any(Option::is_none) {
-            let pause = budgets
-                .iter()
-                .zip(&out)
-                .filter(|(_, o)| o.is_none())
-                .map(|(b, _)| *b)
-                .min()
-                .unwrap_or_default()
-                / 50;
-            std::thread::sleep(pause.clamp(
-                std::time::Duration::from_millis(10),
-                std::time::Duration::from_millis(250),
-            ));
-        }
+                    up_at_first_look: up_at_first_look[i],
+                    stuck,
+                }
+            })
+            .collect()
     }
-    out.into_iter().flatten().collect()
 }
 
 /// Where each of `pids` is executing from, as `/proc/<pid>/exe` resolves; a pid that is gone
@@ -112,6 +243,8 @@ pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
 pub trait Systemctl {
     fn daemon_reload(&self) -> Result<(), String>;
     fn state(&self, unit: &str) -> Result<UnitState, String>;
+    /// Subscribes to the user manager's property changes: what a restarted unit is waited on by.
+    fn open_events(&self) -> Result<Box<dyn Events + '_>, String>;
     /// How long the unit may legitimately take to come up after a restart: its own
     /// `RestartSec` + `TimeoutStartSec` (sp-1fzo3z). None when systemd reports no finite
     /// budget, or the fake does not model one.
@@ -295,6 +428,11 @@ impl Systemctl for RealSystemctl {
             "Type",
         ])
         .map(|t| parse_show(&t))
+    }
+    fn open_events(&self) -> Result<Box<dyn Events + '_>, String> {
+        runtime::units::UnitWatch::open()
+            .map(|w| Box::new(w) as Box<dyn Events>)
+            .map_err(|e| format!("cannot subscribe to the user manager's events: {e}"))
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
         self.run(&["show", unit, "-p", "RestartUSec", "-p", "TimeoutStartUSec"])

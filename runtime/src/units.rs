@@ -1839,7 +1839,7 @@ impl UnitCompletions for ScriptedUnits {
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, SystemdUnits, START_BUS_BUDGET,
+    Arg, Bus, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2580,6 +2580,95 @@ mod systemd {
                 .filter_map(|i| i.as_str().map(String::from))
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
+    /// when it says nothing of it) and `ActiveState`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct UnitChange {
+        pub unit: String,
+        pub invocation: Option<String>,
+        pub active: Option<String>,
+    }
+
+    fn change_of(unit: &str, d: &[(String, Val)]) -> UnitChange {
+        UnitChange {
+            unit: unit.into(),
+            invocation: find(d, "InvocationID").and_then(Val::as_bytes).map(|b| {
+                match b.iter().any(|x| *x != 0) {
+                    true => b.iter().map(|x| format!("{x:02x}")).collect(),
+                    false => String::new(),
+                }
+            }),
+            active: find(d, "ActiveState")
+                .and_then(Val::as_str)
+                .map(String::from),
+        }
+    }
+
+    /// The user manager's property changes, for a caller that waits on one unit's invocation:
+    /// opened once, so every change after it is read in order.
+    pub struct UnitWatch {
+        bus: Conn,
+    }
+
+    impl UnitWatch {
+        pub fn open() -> std::result::Result<Self, String> {
+            let mut bus = Conn::connect(&unit_run::dbus::bus_path()?)?;
+            bus.call(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "AddMatch",
+                Some(MATCH_RULES[0]),
+            )?;
+            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", None)?;
+            Ok(UnitWatch { bus })
+        }
+
+        /// The unit's invocation and `ActiveState` now.
+        pub fn read(&mut self, unit: &str) -> std::result::Result<UnitChange, String> {
+            let path =
+                SystemdUnits::<Conn>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
+            let d = get_all(&mut self.bus, &path, UNIT_IFACE);
+            let seen = change_of(unit, &d);
+            match seen.active {
+                Some(_) => Ok(seen),
+                None => Err(format!("{unit}: the manager states no ActiveState")),
+            }
+        }
+
+        /// `TimeoutStopUSec`; `None` for infinity.
+        pub fn stop_bound(&mut self, unit: &str) -> std::result::Result<Option<Duration>, String> {
+            let path =
+                SystemdUnits::<Conn>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
+            let d = get_all(&mut self.bus, &path, SERVICE_IFACE);
+            find(&d, "TimeoutStopUSec")
+                .and_then(Val::as_u64)
+                .map(|us| (us != u64::MAX).then(|| Duration::from_micros(us)))
+                .ok_or_else(|| format!("{unit}: the manager states no TimeoutStopUSec"))
+        }
+
+        /// The next change to a service's state or invocation, waiting up to `wait`.
+        pub fn next(&mut self, wait: Duration) -> std::result::Result<Option<UnitChange>, String> {
+            let deadline = std::time::Instant::now() + wait;
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let Some(m) = self.bus.next_signal(left)? else {
+                    return Ok(None);
+                };
+                let Some((path, _, props)) = changed(&m) else {
+                    continue;
+                };
+                let Some(unit) = unit_run::watch::unit_name(&path) else {
+                    continue;
+                };
+                let change = change_of(&unit, &props);
+                if change.invocation.is_some() || change.active.is_some() {
+                    return Ok(Some(change));
+                }
+            }
         }
     }
 
