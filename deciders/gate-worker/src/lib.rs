@@ -14,6 +14,7 @@ pub const COMPLETE: &str = "gate.worker.complete";
 pub const RECOVER: &str = "gate.worker.recover";
 pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
+pub const CANCEL: &str = "gate.worker.cancel";
 pub const UNIT_START: &str = "unit.start";
 
 /// The least time between two passes.
@@ -465,6 +466,24 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
     now_ms.saturating_sub(since) > STUCK_MS
 }
 
+/// A non-express gate gives the host to a round: an unasked leg's claim goes back to the queue, a
+/// running or starting one is asked to cancel, again on each pass until it ends.
+fn yield_to_round(slot: &mut Slot, i: usize, job: &Job, snap: &Snapshot) -> Option<Effect> {
+    if !snap.host_round_open || job.express {
+        return None;
+    }
+    let running_or_starting = !slot.leg_started || snap.legs.get(&i).is_some_and(|l| l.running);
+    let key = format!("{i}/{}", job.key());
+    match slot.state {
+        State::Claimed => {
+            *slot = Slot::default();
+            Some(act(RETURN, key, slot_input(i, job)))
+        }
+        State::Gating if running_or_starting => Some(act(CANCEL, key, slot_input(i, job))),
+        _ => None,
+    }
+}
+
 /// What the observe's snapshot moves each slot to. A claimed file the slot's carry does not hold
 /// goes back to the inbox. An idle slot claims the next job while host
 /// admission has room and, while a host round is open, only an express one; a slot whose leg
@@ -503,6 +522,14 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
         if watchdog(slot, now_ms) {
             acts.push(act(RECOVER, i.to_string(), i.to_string()));
             *slot = Slot::default();
+        }
+        if let Some(effect) = slot
+            .job
+            .clone()
+            .and_then(|job| yield_to_round(slot, i, &job, snap))
+        {
+            acts.push(effect);
+            continue;
         }
         match (slot.state, slot.job.clone()) {
             (State::Idle, _)
@@ -775,6 +802,12 @@ impl Decider for Decide {
                             let (n, acts) = pass(config, &carry, &snap, now);
                             next = n;
                             effects = acts;
+                            if effects
+                                .iter()
+                                .any(|e| matches!(e, Effect::Request(r) if r.name == CANCEL))
+                            {
+                                wakes.push(now + CADENCE_MS);
+                            }
                             wakes.extend(
                                 next.slots
                                     .iter()

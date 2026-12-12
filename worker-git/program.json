@@ -8,6 +8,7 @@
     "gate.worker.recover",
     "gate.worker.return",
     "gate.worker.withdraw",
+    "gate.worker.cancel",
     "gate.worker.retain_output",
     "gate.worker.complete",
     "roundvm.section.observe",

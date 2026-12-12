@@ -491,6 +491,7 @@ never sees an unexplained failure. The common reasons:
 | `cgroup-unavailable` | NO_VERDICT, exit 1 | The CPU-quota scope could not be created. |
 | `died` | NO_VERDICT | The gate was signalled while waiting or during a phase. |
 | `cancelled` | NO_VERDICT | `gate cancel` was honoured. |
+| `host-round` | NO_VERDICT | The gate-worker cancelled the run because a round took the host. Nothing is recorded in the lifecycle and the job is queued again. |
 | `exit-101` | NO_VERDICT | The gate panicked. |
 
 A replayed red says how it clears: the tree is judged again when the landing ref moves, since the key
