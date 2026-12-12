@@ -815,7 +815,7 @@ fn real_channel_host() -> ChannelHost<'static> {
         home: std::env::var("HOME").ok(),
         releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
         managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
-        toml: nonempty_env("SPIRA_TOML").unwrap_or_default(),
+        toml: spira_config::process::spec().unwrap_or_default(),
         put_local_bin_on_path: &|home| {
             put_local_bin_on_path(home);
         },
