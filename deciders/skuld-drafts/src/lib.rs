@@ -16,7 +16,7 @@ use decider::{
     Row, Values, PUBLISH, STORE_CALL,
 };
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_of, uncovered, Pass};
-use drafts::{draft_dispositions, unjudged, Called, Disposition, Session, Unreadable};
+use drafts::{draft_dispositions, unjudged, Called, Disposition, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -518,11 +518,7 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
     }
     let notes = row["notes"].as_str().unwrap_or("");
     let metadata = row["metadata"].as_object().cloned().unwrap_or_default();
-    let session = match Session::read(notes, &metadata) {
-        Ok(s) => s,
-        Err(Unreadable::Imported) => return Ok(None),
-        Err(e) => return Err(e.why(id)),
-    };
+    let session = Session::read(notes, &metadata).map_err(|e| e.why(id))?;
     let all = draft_dispositions(&session, &metadata);
     let unfiled = all
         .iter()

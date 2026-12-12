@@ -406,6 +406,17 @@ fn a_request_whose_drafts_predate_writer_records_is_overruled_and_filed() {
         .unwrap()
         .to_string();
     w.set_record(&request, writers.split_once(';').unwrap().1);
+    let fits = bead::steward::Verdict {
+        call: bead::steward::Call::Fits,
+        draft: bead::steward::digest(ALONE_BODY),
+        text: String::new(),
+    };
+    let pair = format!(
+        "{}={}",
+        bead::draft_key(bead::DraftMark::Verdict, "Alone"),
+        fits.encode()
+    );
+    w.lc(&["content", "update", &request, "--set-metadata", &pair]);
     w.answered("sp-ask1", "file it as written");
 
     let (code, said) = w.overrule(&[&request, "file it as written", "--ask", "sp-ask1"]);

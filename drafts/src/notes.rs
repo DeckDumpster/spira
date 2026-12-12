@@ -34,7 +34,6 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unreadable {
     NoRecord(Flaw),
-    Imported,
 }
 
 /// The first thing that keeps a record from describing its notes.
@@ -48,10 +47,10 @@ pub enum Flaw {
 
 impl Unreadable {
     pub fn why(&self, id: &str) -> String {
-        let flaw = match self {
-            Unreadable::Imported => return format!("cannot tell: the notes of {id} predate writer records and were imported as stored, so no draft is read from them; file a new Skuld request that names {id}"),
-            Unreadable::NoRecord(Flaw::Uncovered { start, bytes }) => format!("no entry of its writer record covers bytes {start} to {} of its notes (start {start}, length {bytes})", start + bytes),
-            Unreadable::NoRecord(Flaw::NoWholeNote(entry)) => format!("its writer record entry {entry:?} names no whole note"),
+        let Unreadable::NoRecord(flaw) = self;
+        let flaw = match flaw {
+            Flaw::Uncovered { start, bytes } => format!("no entry of its writer record covers bytes {start} to {} of its notes (start {start}, length {bytes})", start + bytes),
+            Flaw::NoWholeNote(entry) => format!("its writer record entry {entry:?} names no whole note"),
         };
         format!("cannot tell: {id} holds notes its writer record does not describe: {flaw}, so no note on it is read as anyone's; file a new Skuld request that names {id}")
     }
@@ -83,6 +82,15 @@ fn parsed(entry: &str) -> Option<(usize, usize, &str)> {
 /// `notes` cut into its notes. The record must name whole notes, in order and none overlapping,
 /// with no byte left over.
 pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
+    cut_from(notes, record, None)
+}
+
+/// [`cut`], the run before the first entry being `unrecorded`'s note when that is named.
+fn cut_from(notes: &str, record: &str, unrecorded: Option<&str>) -> Result<Vec<Note>, Flaw> {
+    let note = |writer: &str, text: &str| Note {
+        writer: writer.to_string(),
+        text: text.to_string(),
+    };
     let newline = |at: usize| notes.as_bytes().get(at) == Some(&b'\n');
     let (mut out, mut next) = (Vec::new(), 0);
     for entry in record.split_terminator(';') {
@@ -95,18 +103,24 @@ pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
             return Err(bad());
         }
         if start > next {
-            return Err(Flaw::Uncovered {
-                start: next,
-                bytes: (start - 1 - next).max(1),
-            });
+            match unrecorded.filter(|_| next == 0) {
+                Some(older) => out.push(note(older, &notes[..start - 1])),
+                None => {
+                    return Err(Flaw::Uncovered {
+                        start: next,
+                        bytes: (start - 1 - next).max(1),
+                    })
+                }
+            }
         }
-        out.push(Note {
-            writer: writer.to_string(),
-            text: text.to_string(),
-        });
+        out.push(note(writer, text));
         next = end + 1;
     }
     if !notes.is_empty() && next <= notes.len() {
+        if let Some(older) = unrecorded.filter(|_| next == 0) {
+            out.push(note(older, notes));
+            return Ok(out);
+        }
         let start = next.min(notes.len() - 1);
         return Err(Flaw::Uncovered {
             start,
@@ -375,19 +389,18 @@ fn resent(held: Vec<Note>, text: &str) -> Option<Vec<Note>> {
     Some(out)
 }
 
-/// The notes the bead's own session wrote, in order: the only text a draft is read from.
+/// The notes the bead's own session wrote, in order: the only text a draft is read from. Notes
+/// older than the record (the run before its first entry, and any [`IMPORTED`]) count as its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session(Vec<String>);
 
 impl Session {
     pub fn read(notes: &str, metadata: &Map<String, Value>) -> Result<Session, Unreadable> {
-        let cut = cut(notes, record_of(metadata)).map_err(Unreadable::NoRecord)?;
-        if cut.iter().any(|n| n.writer == IMPORTED) {
-            return Err(Unreadable::Imported);
-        }
+        let cut =
+            cut_from(notes, record_of(metadata), Some(SESSION)).map_err(Unreadable::NoRecord)?;
         Ok(Session(
             cut.into_iter()
-                .filter(|n| n.writer == SESSION)
+                .filter(|n| n.writer == SESSION || n.writer == IMPORTED)
                 .map(|n| n.text.replace("\r\n", "\n"))
                 .collect(),
         ))
