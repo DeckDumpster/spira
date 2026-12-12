@@ -209,6 +209,7 @@ impl Real {
         env: &[(String, String)],
         timeout: &str,
         stall: Option<StallWatch>,
+        deadline: Option<u64>,
         cmd: &str,
     ) -> (i32, String) {
         let stall_ms = stall.as_ref().map(|w| w.bound_ms);
@@ -226,7 +227,7 @@ impl Real {
         };
         let mut stall_note = String::new();
         let mut c = Command::new("timeout");
-        if stall_ms.is_some() {
+        if stall_ms.is_some() || deadline.is_some() {
             c.process_group(0);
         }
         c.arg(timeout)
@@ -260,6 +261,9 @@ impl Real {
         let (tx, rx) = std::sync::mpsc::channel();
         let seen = std::sync::Arc::new(std::sync::Mutex::new((Instant::now(), String::new())));
         let reader_seen = seen.clone();
+        let compiles =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::stall::Compiles::default()));
+        let reader_compiles = compiles.clone();
         let mut r = r;
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -269,6 +273,10 @@ impl Real {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
+                reader_compiles
+                    .lock()
+                    .unwrap()
+                    .feed(&String::from_utf8_lossy(&chunk[..n]));
                 if let Some(line) = String::from_utf8_lossy(&chunk[..n])
                     .lines()
                     .rev()
@@ -282,6 +290,7 @@ impl Real {
         let began = Instant::now();
         let mut watch = stall_ms.map(|b| crate::stall::Watch::new(b, 0));
         let mut stalled = false;
+        let mut cut = false;
         let mut termed = false;
         let mut last_sample = Duration::ZERO;
         let status = loop {
@@ -296,12 +305,27 @@ impl Real {
                 }
                 termed = true;
             }
+            let (compiling, compiled_secs) = {
+                let c = compiles.lock().unwrap();
+                (c.compiling, c.finished_secs)
+            };
+            if let Some(limit) = deadline.filter(|_| !cut && !compiling) {
+                let ran = began.elapsed().as_secs_f64() - compiled_secs;
+                if ran >= limit as f64 {
+                    cut = true;
+                    end_group(child.id() as i32);
+                }
+            }
             if let Some(wt) = watch.as_mut().filter(|_| !stalled) {
                 let at = began.elapsed();
                 if at - last_sample
                     >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms))
                 {
                     last_sample = at;
+                    if deadline.is_some() && !compiling {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
                     let (heard, line) = seen.lock().unwrap().clone();
                     if !line.is_empty() {
                         wt.line(
@@ -328,6 +352,9 @@ impl Real {
         let mut out = trim_nl(String::from_utf8_lossy(&buf).into_owned());
         if cpu_unreadable {
             out = format!("gate: CPU progress cannot be read (no cgroup v2); only compiler output counts as progress\n{out}");
+        }
+        if cut && !stalled {
+            return (124, out);
         }
         if stalled {
             return (crate::stall::RC, format!("{out}\n{stall_note}"));
@@ -1755,7 +1782,7 @@ impl World for Real {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, None, cmd)
+        self.run_watched(tree, env, timeout, None, None, cmd)
     }
 
     fn run_build(
@@ -1775,6 +1802,30 @@ impl World for Real {
                 sample_ms: SAMPLE_MS,
                 cpu: &own_cgroup_cpu_usec,
             }),
+            None,
+            cmd,
+        )
+    }
+
+    fn run_tests(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: u64,
+        stall: u64,
+        cmd: &str,
+    ) -> (i32, String) {
+        self.run_watched(
+            tree,
+            env,
+            timeout,
+            Some(StallWatch {
+                bound_ms: stall * 1000,
+                sample_ms: SAMPLE_MS,
+                cpu: &own_cgroup_cpu_usec,
+            }),
+            Some(deadline),
             cmd,
         )
     }
@@ -2771,6 +2822,49 @@ mod tests {
         )
     }
 
+    fn tested_for(deadline: u64, cmd: &str) -> (i32, String) {
+        let t = testkit::TempDir::new("gate-test-deadline");
+        let tmp = t.path().to_path_buf();
+        super::Real::new(tmp.clone()).run_watched(
+            &tmp,
+            &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
+            "60",
+            Some(super::StallWatch {
+                bound_ms: 30_000,
+                sample_ms: 20,
+                cpu: &|| Some(1),
+            }),
+            Some(deadline),
+            cmd,
+        )
+    }
+
+    const FINISHED_IN_2S: &str =
+        "echo '   Compiling a v0.1'; echo '    Finished `test` profile [unoptimized] target(s) in 2.00s'";
+
+    #[test_id(tqa7c02)]
+    #[test]
+    fn a_test_phase_is_cut_at_its_deadline_by_the_time_after_its_compile() {
+        let (rc, out) = tested_for(1, &format!("{FINISHED_IN_2S}; exec sleep 30"));
+        assert_eq!(rc, 124, "{out}");
+        assert!(out.contains("Finished"), "{out}");
+    }
+
+    #[test_id(tqa7c03)]
+    #[test]
+    fn a_test_phase_whose_compile_ran_past_its_deadline_is_not_cut_for_it() {
+        let (rc, out) = tested_for(1, &format!("{FINISHED_IN_2S}; sleep 2; echo tests-done"));
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("tests-done"), "{out}");
+    }
+
+    #[test_id(tqa7c04)]
+    #[test]
+    fn a_compile_in_progress_is_not_cut_at_the_deadline() {
+        let (rc, out) = tested_for(1, "echo '   Compiling a v0.1'; sleep 2; echo built");
+        assert_eq!(rc, 0, "{out}");
+    }
+
     fn watched(stall: Option<super::StallWatch>, cmd: &str) -> (i32, String) {
         let t = testkit::TempDir::new("gate-watch-cpu");
         let tmp = t.path().to_path_buf();
@@ -2779,6 +2873,7 @@ mod tests {
             &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())],
             "60",
             stall,
+            None,
             cmd,
         )
     }

@@ -354,7 +354,7 @@ cannot be shipped from it. The verdict is unchanged either way.
 ### Clocks
 
 `SPIRA_GATE_DEADLINE` is the tests' clock. The `tools`, `fences`, `build` and `publish` phases, and the same
-phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
+phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests, except the seconds cargo spends compiling inside the unit `test` phase (its `Finished ... in` lines): the deadline's clock does not run while it compiles, and those seconds are left out of `test_clock=` and `unit_run_secs=`. The compile stays in `phases=` as `test-build:<s>` and in `test_recompiled=1`, and is bounded by `SPIRA_GATE_BUILD_STALL` and `SPIRA_GATE_TIMEOUT` alone. GATE SLOW does not count it; the alert in `spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml` reports it from `test_recompiled`. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
 the deadline, and the phase that runs the whole gate command is also capped at `SPIRA_GATE_BUDGET`. A phase
 killed at either limit is `NO_VERDICT` with `reason=deadline` or `reason=phase-cap`, naming the phase, except
 the test phase of a unit composition cut at the deadline: it answers on the tests that finished, red if any failed,

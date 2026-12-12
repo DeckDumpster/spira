@@ -3510,6 +3510,40 @@ fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_m
     }
 }
 
+#[test_id(tqa7c10)]
+#[test]
+fn a_test_phase_that_compiles_past_the_deadline_is_judged_on_its_tests_and_charged_for_them_only() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(421);
+    let out = format!("{SPLIT_FIN} 6m 40s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=410\n");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (0, out));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let m = meter(&f);
+    assert!(m.contains(",test-build:400,"), "{m}");
+    assert!(m.contains(" test_recompiled=1"), "{m}");
+    assert!(m.contains(" test_clock=21s"), "{m}");
+    assert!(m.contains(" unit_run_secs=21 "), "{m}");
+}
+
+#[test_id(tqa7c11)]
+#[test]
+fn a_test_phase_whose_tests_run_past_the_deadline_is_still_cut_and_answers_on_the_tests_that_finished(
+) {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(700);
+    let out = format!("{SPLIT_FIN} 6m 40s\n{CUT_AFTER_QUEUE_PASSED}");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, out));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let m = meter(&f);
+    assert!(m.contains(" test_clock=300s"), "{m}");
+    assert!(m.contains(",test-build:400,test:300"), "{m}");
+    assert!(m.contains("left_to_round="), "{m}");
+}
+
 #[test_id(tlj8iz9)]
 #[test]
 fn a_gate_whose_test_phase_did_not_run_records_no_unit_timings() {

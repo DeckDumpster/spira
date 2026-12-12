@@ -540,6 +540,22 @@ pub trait World {
         self.run_gate(tree, env, timeout, cmd)
     }
 
+    /// The unit test phase: `timeout` bounds it as a whole, `deadline` seconds bound its tests. The
+    /// seconds cargo reports compiling inside it (its `Finished ... in` lines) do not run the
+    /// deadline's clock; a compile is bounded by `stall` and `timeout` alone.
+    fn run_tests(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: u64,
+        _stall: u64,
+        cmd: &str,
+    ) -> (i32, String) {
+        let to = crate::key::digits(timeout).map_or(deadline, |t| t.min(deadline));
+        self.run_gate(tree, env, &to.to_string(), cmd)
+    }
+
     /// Hold `repo`'s prebuild lock until this world ends, then read the commit to build with
     /// `landref`. None when the pool's landed entry is already built from it.
     fn prebuild_claim(
