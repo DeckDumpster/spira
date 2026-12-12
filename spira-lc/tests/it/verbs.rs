@@ -6,7 +6,7 @@ const DISPATCHED: &str = "\
     backfill-claim-inputs backfill-history-audits backfill-repo batch-progress batches-of \
     bd-note bd-supersede bias bind-attempt cancel-attempt certify change-duty check-config \
     cite-check claim-attempts claimable close close-ask close-duty close-epic close-on-land \
-    condition content content-landed content-on-base convert-note-writers create-ask \
+    condition content content-landed content-on-base create-ask \
     create-bead create-duty cut deadline deadline-check delete-bead-row deliver dep-add \
     dep-remove disposition drop drop-bead drop-orphans drop-row duty-deadlines dwell \
     eject-member event event-seq executor-attempt express fact gh-closeout git-fact held \
