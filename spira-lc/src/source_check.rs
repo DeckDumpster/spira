@@ -4,6 +4,7 @@
 
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
+use sha2::{Digest, Sha256};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -174,13 +175,10 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 
 /// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
 fn owed(row: &Row) -> Vec<(Judged, String)> {
-    sc::uncovered(sc::judgeable(&row.notes, &row.metadata), &row.metadata)
-        .into_iter()
-        .map(|j| {
-            let text = sc::body_of(&row.notes, &j.title).unwrap_or_default();
-            (j, text)
-        })
-        .collect()
+    let mut all = sc::judgeable_texts(&row.notes, &row.metadata);
+    let lacking = sc::uncovered(all.iter().map(|(j, _)| j.clone()).collect(), &row.metadata);
+    all.retain(|(j, _)| lacking.contains(j));
+    all
 }
 
 /// A pass ends only once every draft and amendment it reads has a verdict over it.
@@ -203,8 +201,13 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
     }
 }
 
-/// `work source-verdict show`.
-pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
+/// The most one answer holds: under what the pass's own shell tool returns of one call.
+const PART_BYTES: usize = 24 * 1024;
+const PART_LINES_BYTES: usize = 160;
+const END_OF_PACKET: &str = "# End of packet";
+
+/// Everything a pass judges, closed by [`END_OF_PACKET`].
+fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     let pass = pass_of(bound, world)?;
     let row = cannot(
         &format!("reading {}", pass.request),
@@ -228,7 +231,75 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
             text.trim()
         ));
     }
+    out.push_str(&format!("\n{END_OF_PACKET}\n"));
     Ok(out)
+}
+
+/// `packet` cut into runs of whole lines of at most `most` bytes; only a longer line is split.
+fn cut(packet: &str, most: usize) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut rest = packet;
+    while rest.len() > most {
+        let mut end = most;
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let at = rest[..end].rfind('\n').map_or(end, |n| n + 1);
+        parts.push(&rest[..at]);
+        rest = &rest[at..];
+    }
+    parts.push(rest);
+    parts
+}
+
+/// Names the packet a later part belongs to, so parts of two different packets are never joined.
+fn packet_name(packet: &str) -> String {
+    Sha256::digest(packet.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `work source-verdict show`, whole when it fits one answer; `asked` is a later part and the
+/// packet it was named in.
+fn show(
+    bound: &str,
+    asked: Option<(usize, &str)>,
+    world: &dyn World,
+) -> Result<String, (i32, String)> {
+    let packet = packet(bound, world)?;
+    if asked.is_none() && packet.len() <= PART_BYTES {
+        return Ok(packet);
+    }
+    let parts = cut(&packet, PART_BYTES - PART_LINES_BYTES);
+    let name = packet_name(&packet);
+    let k = match asked {
+        None => 1,
+        Some((_, of)) if of != name => {
+            return Err((
+                CANNOT_TELL,
+                "cannot tell: the packet changed since its first part; start again with `work source-verdict show`".into(),
+            ))
+        }
+        Some((k, _)) => k,
+    };
+    let n = parts.len();
+    let Some(part) = k.checked_sub(1).and_then(|i| parts.get(i)) else {
+        return Err((
+            CANNOT_TELL,
+            format!("cannot tell: part {k} of the packet: it has {n} part(s)"),
+        ));
+    };
+    let next = if k < n {
+        format!(
+            "next: work source-verdict show --part {} --packet {name}\n",
+            k + 1
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!("part {k} of {n}\n{next}{part}"))
 }
 
 /// `work source-verdict show <request>`: every verdict recorded on it. Reads only.
@@ -273,7 +344,7 @@ pub fn recorded_on(request: &str, world: &dyn World) -> Result<String, (i32, Str
 }
 
 fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
-    const USAGE: &str = "work source-verdict show [<request>] | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
+    const USAGE: &str = "work source-verdict show [<request> | --part <k> --packet <name>] | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
     match args {
         [m] | [m, _] if m == "match" && args.get(1).is_none_or(|d| d == "-") => Ok(Call::Match),
         [g, n] | [g, n, _] if g == "gaps" && args.get(2).is_none_or(|d| d == "-") => n
@@ -284,15 +355,22 @@ fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
     }
 }
 
-/// `work source-verdict`: `show [<request>]`, or one verdict with its ledger on stdin.
+/// `work source-verdict`: a `show`, or one verdict with its ledger on stdin.
 pub fn verdict(
     bound: &str,
     args: &[String],
     stdin: Option<&str>,
     world: &mut dyn World,
 ) -> Result<String, (i32, String)> {
-    if args == ["show"] {
-        return show(bound, world);
+    match args {
+        [s] if s == "show" => return show(bound, None, world),
+        [s, part, k, packet, name] if s == "show" && part == "--part" && packet == "--packet" => {
+            let k = k
+                .parse()
+                .map_err(|_| refused(format!("--part takes a number, got {k:?}")))?;
+            return show(bound, Some((k, name)), world);
+        }
+        _ => {}
     }
     if let Some(request) = sc::ledger_read(args) {
         return recorded_on(request, world);
@@ -413,9 +491,7 @@ impl World for Live {
     }
 
     fn landing_ref(&self, repo: &str) -> Result<String, String> {
-        ::bead::steward::checkout_of(repo)?
-            .map(|(_, land_ref)| land_ref)
-            .ok_or_else(|| format!("{repo} has no checkout"))
+        crate::work::declared_landing_ref(repo)
     }
 
     fn path_exists(&self, repo: &str, path: &str) -> bool {
