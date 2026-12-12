@@ -35,6 +35,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+struct Decided {
+    asked: Vec<Request>,
+    carried: qs::Carry,
+}
+
 struct World {
     dir: TempDir,
     store: LcStore,
@@ -206,46 +211,60 @@ impl World {
         }
     }
 
-    /// One pass to the judgement leg it asks for, the leg then run as the built `queue`.
-    fn pass(&self) -> std::process::Output {
-        let release = self.dir.join("release");
-        let _env = testkit::env(&[
+    fn worker(&self, release: &str) -> (testkit::EnvGuard, worker_git::Env) {
+        let guard = testkit::env(&[
             ("SPIRA_TOML", self.store.toml().to_str()),
-            ("SPIRA_RELEASE", release.to_str()),
+            ("SPIRA_RELEASE", self.dir.join(release).to_str()),
         ]);
         let env = worker_git::Env::pinned(Arc::new(VirtualClock::new(NOW_MS)), None)
             .expect("the worker's environment");
+        (guard, env)
+    }
+
+    fn decide(&self, event: &Event, now_ms: u64, carried: &qs::Carry) -> Decided {
         let decide = qs::Decide::default();
-        let config = qs::Config::default();
-        let mut carried = qs::Carry::default();
-        let mut event = Event::Woke;
-        let leg = loop {
-            let facts = self.facts(&decide);
-            let d = decide.decide(&Input {
-                event: &event,
-                now_ms: NOW_MS,
-                facts: Ok(&facts),
-                delivered: &[],
-                carried: &carried,
-                config: &config,
-            });
-            carried = d.carry;
-            let asked: Vec<Request> = d
+        let facts = self.facts(&decide);
+        let d = decide.decide(&Input {
+            event,
+            now_ms,
+            facts: Ok(&facts),
+            delivered: &[],
+            carried,
+            config: &qs::Config::default(),
+        });
+        Decided {
+            asked: d
                 .effects
                 .into_iter()
                 .filter_map(|e| match e {
                     Effect::Request(r) | Effect::Probe(r) => Some(r),
                     _ => None,
                 })
-                .collect();
-            if let Some(leg) = asked.iter().find(|r| r.name == qs::JUDGEMENT) {
-                break leg.clone();
+                .collect(),
+            carried: d.carry,
+        }
+    }
+
+    /// One pass, its reads answered by the program, to the judgement leg it asks for if any.
+    fn turn(
+        &self,
+        env: &worker_git::Env,
+        now_ms: u64,
+        carried: &qs::Carry,
+    ) -> (Option<Request>, qs::Carry) {
+        let mut d = self.decide(&Event::Woke, now_ms, carried);
+        loop {
+            if let Some(leg) = d.asked.iter().find(|r| r.name == qs::JUDGEMENT) {
+                return (Some(leg.clone()), d.carried);
             }
-            let read = asked
+            let Some(read) = d
+                .asked
                 .into_iter()
                 .find(|r| r.name == qs::OBSERVE || r.name == qs::FORGE_READ)
-                .unwrap_or_else(|| panic!("the pass asked for no judgement leg: {carried:?}"));
-            let said = worker_git::run::run(&env, &read.name, &read.input)
+            else {
+                return (None, d.carried);
+            };
+            let said = worker_git::run::run(env, &read.name, &read.input)
                 .unwrap_or_else(|why| panic!("{}: {why}", read.name));
             if read.name == qs::OBSERVE {
                 let snap: qs::Snapshot = serde_json::from_str(&said).unwrap();
@@ -257,14 +276,25 @@ impl World {
                     "{said}"
                 );
             }
-            event = Event::Answered {
+            let answered = Event::Answered {
                 asked: Asked {
                     name: read.name,
                     input: read.input,
                 },
                 outcome: Outcome::Succeeded(said),
             };
-        };
+            d = self.decide(&answered, now_ms, &d.carried);
+        }
+    }
+
+    /// One pass to the judgement leg it asks for, the leg then run as the built `queue`.
+    fn pass(&self) -> std::process::Output {
+        let (_guard, env) = self.worker("release");
+        let release = self.dir.join("release");
+        let leg = self
+            .turn(&env, NOW_MS, &qs::Carry::default())
+            .0
+            .expect("the pass asks for the judgement leg");
         let step: qs::Step = serde_json::from_str(&leg.input).unwrap();
         let argv =
             qs::verdict_leg_argv(release.join("bin/queue").display().to_string(), &step.repo);
@@ -320,4 +350,51 @@ fn a_member_the_ended_judgement_left_unmoved_goes_to_rework_naming_it() {
         said.contains("sp-a REWORK") && said.contains("sp-j1"),
         "{said}"
     );
+}
+
+#[test_id(t548fqh)]
+#[test]
+fn a_judgement_leg_that_failed_is_published_and_driven_again_once_a_row_or_the_release_moves() {
+    let w = World::new();
+    // a second release: what `observe` resolves is its `queue`
+    std::fs::create_dir_all(w.dir.join("release2/bin")).unwrap();
+    testkit::write_exe(&w.dir.join("release2/bin/queue"), "#!/bin/sh\n");
+    let later = NOW_MS + 1_000_000;
+
+    let (leg, failed) = {
+        let (_guard, env) = w.worker("release");
+        let (leg, carried) = w.turn(&env, NOW_MS, &qs::Carry::default());
+        let leg = leg.expect("the judgement leg");
+        let answered = Event::Answered {
+            asked: Asked {
+                name: leg.name.clone(),
+                input: leg.input.clone(),
+            },
+            outcome: Outcome::Failed("spira-lc refused sp-a".into()),
+        };
+        let failed = w.decide(&answered, NOW_MS, &carried);
+        assert!(
+            failed.asked.iter().any(|r| r.name == qs::NOTIFY),
+            "{:?}",
+            failed.asked
+        );
+        assert_eq!(w.turn(&env, later, &failed.carried).0, None, "rerun blind");
+        (leg, failed.carried)
+    };
+
+    {
+        let (_guard, env) = w.worker("release2");
+        let again = w.turn(&env, later, &failed).0.expect("a new release");
+        assert_ne!(again.key, leg.key);
+    }
+
+    let row = w.row();
+    let version = row["version"]
+        .as_str()
+        .map_or_else(|| row["version"].to_string(), str::to_string);
+    let requeued = format!(r#"{{"Requeued":{{"tip":"{}"}}}}"#, w.tip);
+    w.event("bead", "sp-a", "IN_DELIVERY", &version, &requeued);
+    let (_guard, env) = w.worker("release");
+    let again = w.turn(&env, later, &failed).0.expect("a moved row");
+    assert_ne!(again.key, leg.key);
 }

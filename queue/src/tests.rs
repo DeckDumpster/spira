@@ -2177,11 +2177,11 @@ impl Lc for FLc {
         self.calls
             .borrow_mut()
             .push(format!("abandon-batch {id} {s} {v} {r}"));
-        if let Some(real) = &*self.rules.borrow() {
-            return real.abandon_batch(id, s, v, a, r);
-        }
         if let Some(why) = self.abandon_refused.get() {
             return Err((3, why.into()));
+        }
+        if let Some(real) = &*self.rules.borrow() {
+            return real.abandon_batch(id, s, v, a, r);
         }
         self.store_step(id, "ABANDONED");
         self.moved_rows

@@ -2725,17 +2725,6 @@ pub fn judged_inputs(
     s
 }
 
-/// Takes `id` out of delivery, then resubmits it at `head`.
-fn requeue_at(w: &World, id: &str, head: &str, actor: &str) -> Result<(), (i32, String)> {
-    if let Some((state, version)) = w.lc.bead_state(id) {
-        if state == "IN_DELIVERY" {
-            let requeued = serde_json::json!({ "Requeued": { "tip": head } }).to_string();
-            w.lc.bead_event(id, &state, &version, actor, &requeued)?;
-        }
-    }
-    w.lc.submit_only(id, head, actor)
-}
-
 /// The red batch's judgement has ended: close the PR and free the lane. A member whose branch
 /// the judgement moved is requeued at the head; an unmoved member of a one-member batch goes to
 /// REWORK with the judgement and the red's lines; any other is requeued at its tip, still barred.
@@ -2754,7 +2743,12 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     w.git.prune_superseded(b.path, &status);
     for m in &b.members {
         if let Some(head) = moved_head(w, b.path, m) {
-            if let Err((rc, e)) = requeue_at(w, &m.id, &head, &actor) {
+            // Submit is illegal from delivery.
+            if super::round::requeue_stranded(w, name, &m.id, &head).is_none() {
+                failed = true;
+                continue;
+            }
+            if let Err((rc, e)) = w.lc.submit_only(&m.id, &head, &actor) {
                 w.err(format!(
                     "verdict {name}: spira-lc refused {} at {head} (rc={rc}): {e}",
                     m.id
@@ -2809,11 +2803,12 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     if failed {
         return FAIL;
     }
-    w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
-    w.forge.pr_close(&c.s.forge, b.path, pr);
+    // Abandon first: a closed PR over an open batch is reconciled, never judged again.
     if !lc_requeue(w, c, b, &format!("judgement {judgement} ended")) {
         return FAIL;
     }
+    w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
+    w.forge.pr_close(&c.s.forge, b.path, pr);
     w.out(format!(
         "verdict {name}: PR {pr} red — {bo}judgement {judgement} ended; batch closed"
     ));

@@ -4263,6 +4263,26 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         assert_eq!(rc, 0, "{}", t.err());
     }
 
+    #[test_id(tkx29fr)]
+    #[test]
+    fn a_store_held_batch_whose_abandon_is_refused_keeps_its_pr_and_is_settled_by_the_next_verdict()
+    {
+        let t = judged_store_world(FIXED);
+        t.lc.abandon_refused.set(Some("refused: IllegalTransition"));
+        assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
+        assert!(!has_call(&t.forge.calls, "pr-close"), "{}", t.err());
+        t.lc.abandon_refused.set(None);
+        let rc = t.run(&["verdict", "spira"]);
+        settled_batch(&t);
+        assert_eq!(
+            the_row(&t, "sp-a").tip.as_deref(),
+            Some(FIXED),
+            "{}",
+            t.err()
+        );
+        assert_eq!(rc, 0, "{}", t.err());
+    }
+
     #[test_id(trige8o)]
     #[test]
     fn a_store_held_batch_of_two_retips_the_moved_member_and_requeues_the_other_at_its_tip() {
