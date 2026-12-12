@@ -40,7 +40,7 @@ pub enum Unreadable {
 impl Unreadable {
     pub fn why(&self, id: &str) -> String {
         match self {
-            Unreadable::NoRecord => format!("cannot tell: {id} holds a note with no writer record, so no note on it is read as anyone's; run spira-lc convert-note-writers"),
+            Unreadable::NoRecord => format!("cannot tell: {id} holds a note with no writer record, so no note on it is read as anyone's; run spira-lc convert-note-writers, and if it reports {id} not recorded, file a new Skuld request that names {id}"),
             Unreadable::Imported => format!("cannot tell: the notes of {id} predate writer records and were imported as stored, so no draft is read from them; file a new Skuld request that names {id}"),
         }
     }
@@ -72,6 +72,23 @@ fn entries(record: &str) -> Option<Vec<(usize, usize, &str)>> {
             ))
         })
         .collect()
+}
+
+/// The entries of `record`, when each names a whole note of `notes`, in order and none
+/// overlapping. Text between, before or after them has no record. `None` when any names no note.
+pub fn spans<'a>(notes: &str, record: &'a str) -> Option<Vec<(usize, usize, &'a str)>> {
+    let entries = entries(record)?;
+    let newline = |at: usize| notes.as_bytes().get(at) == Some(&b'\n');
+    let mut next = 0;
+    for &(start, bytes, _) in &entries {
+        let end = start.checked_add(bytes)?;
+        let whole = (start == 0 || newline(start - 1)) && (end == notes.len() || newline(end));
+        if start < next || notes.get(start..end).is_none() || !whole {
+            return None;
+        }
+        next = end + 1;
+    }
+    Some(entries)
 }
 
 /// Where the recorded notes start in `notes`: what precedes it has no record. `None` when the

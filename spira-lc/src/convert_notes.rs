@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use drafts::notes::{cut, join, record_of, recorded_from, Note, IMPORTED, RECORD_KEY, SESSION};
+use drafts::notes::{
+    cut, join, record_of, recorded_from, spans, Note, IMPORTED, RECORD_KEY, SESSION,
+};
 use drafts::{Disposition, Session};
 use lifecycle::bead::BeadState;
 use serde_json::{Map, Value};
@@ -24,7 +26,8 @@ const LED_BY: &[(&str, &str)] = &[
     ("Reclaimed by CHECK 2:", "dead-holder-reclaim"),
     ("Takeover ended by CHECK 2:", "takeover-end"),
     (drafts::HARNESS_OVERRULE_NOTE, "steward-overrule"),
-    ("Draft declined:", "bead.sh"),
+    (drafts::DECLINE_NOTE_PREFIX, "bead.sh"),
+    (drafts::DECLINE_WITHDRAWN_NOTE_PREFIX, "bead.sh"),
 ];
 
 /// A bead with notes, as the store holds it.
@@ -97,29 +100,43 @@ fn pieces(notes: &str) -> Vec<Note> {
         .collect()
 }
 
-/// The notes and record of `bead` with its unrecorded notes recorded as `writers` cuts them.
-/// `None` when every note is recorded already; `Err` when the record describes something else.
+/// The record of `bead` with every note it lacks one for recorded, and how many those are: the
+/// text older than the record as `writers` cuts it; text later than a recorded note, which some
+/// writer appended without the record, as imported. `None` when every note is recorded already;
+/// `Err` when the record describes something else.
 fn recorded(
     bead: &Bead,
     writers: impl Fn(&str) -> Vec<Note>,
 ) -> Result<Option<(String, usize)>, String> {
-    let read = record_of(&bead.metadata);
-    let from = recorded_from(&bead.notes, read)
-        .ok_or_else(|| format!("{}: its writer record does not describe its notes", bead.id))?;
-    if from == 0 {
+    let wrong = || format!("{}: its writer record does not describe its notes", bead.id);
+    let spans = spans(&bead.notes, record_of(&bead.metadata)).ok_or_else(wrong)?;
+    let (mut all, mut added, mut next) = (Vec::new(), 0, 0);
+    for span in spans.into_iter().map(Some).chain([None]) {
+        let upto = span.map_or(bead.notes.len() + 1, |(start, ..)| start);
+        if upto > next {
+            let text = &bead.notes[next..upto - 1];
+            let cut = if next == 0 {
+                writers(text)
+            } else {
+                imported(text)
+            };
+            added += cut.len();
+            all.extend(cut);
+        }
+        if let Some((start, bytes, writer)) = span {
+            next = start + bytes + 1;
+            all.push(Note {
+                writer: writer.to_string(),
+                text: bead.notes[start..start + bytes].to_string(),
+            });
+        }
+    }
+    if added == 0 {
         return Ok(None);
     }
-    // Notes written since the record began sit after a newline; what precedes it is converted.
-    let unrecorded = if read.is_empty() {
-        &bead.notes[..]
-    } else {
-        &bead.notes[..from - 1]
-    };
-    let notes = writers(unrecorded);
-    let (text, mut record) = join(&notes);
-    debug_assert_eq!(text, unrecorded);
-    record.push_str(read);
-    Ok(Some((record, notes.len())))
+    let (text, record) = join(&all);
+    debug_assert_eq!(text, bead.notes);
+    Ok(Some((record, added)))
 }
 
 fn imported(text: &str) -> Vec<Note> {
@@ -373,6 +390,29 @@ mod tests {
         assert_eq!(plan.requests, 1);
         assert_eq!(writers(&plan.writes[0].record), [SESSION, "dwarf"]);
         assert_eq!(plan.imported_requests, ["sp-applied", "sp-declined"]);
+    }
+
+    #[test_id(tokrcqe)]
+    #[test]
+    fn a_withdrawn_decline_note_ends_the_draft_before_it() {
+        let notes = "### Draft: T\n\nbody\nDraft decline withdrawn: T: mistaken";
+        let plan = plan(&[bead("sp-r", notes, &[])], &BTreeMap::new());
+        assert_eq!(writers(&plan.writes[0].record), [SESSION, "bead.sh"]);
+    }
+
+    #[test_id(tud2wvr)]
+    #[test]
+    fn a_note_appended_without_the_record_is_recorded_as_imported() {
+        let first = "Released by dwarf: asked";
+        let notes = format!("{first}\n### Draft: T\n\nappended behind the record");
+        let mut behind = bead("sp-behind", &notes, &[]);
+        behind
+            .metadata
+            .insert(RECORD_KEY.into(), entry(0, first.len(), "dwarf").into());
+        let plan = plan(&[behind], &BTreeMap::new());
+        assert!(plan.unreadable.is_empty(), "{:?}", plan.unreadable);
+        assert_eq!(writers(&plan.writes[0].record), ["dwarf", IMPORTED]);
+        assert_eq!(recorded_from(&notes, &plan.writes[0].record), Some(0));
     }
 
     #[test_id(tju4258)]

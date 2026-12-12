@@ -511,14 +511,19 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
     let held_by = p.holder(item).map_err(tell)?;
     let item = held_by.as_deref().unwrap_or(item);
     let content = p.content(item).map_err(tell)?;
-    let session = session_of(item, &content)?;
-    let held = bead::held(&session, &content.metadata);
     let facts = p.facts(item).map_err(Failure::CannotTell)?;
+    let tip = returned_tip(p, item, &facts)?;
+    // A returned tip is the item's own verdict: no draft is read, so no note's writer is needed.
+    let session = match tip {
+        Some(_) => bead::Session::default(),
+        None => session_of(item, &content)?,
+    };
+    let held = bead::held(&session, &content.metadata);
     let lacking: Vec<_> = bead::source_check::lacking_a_match(&session, &content.metadata)
         .into_iter()
         .filter(|j| request.draft.is_none_or(|t| t.trim() == j.title))
         .collect();
-    let steward = match returned_tip(p, item, &facts)? {
+    let steward = match tip {
         Some(returned) => Ok(returned),
         None => returned_draft(item, &content, request.draft),
     };
@@ -874,6 +879,32 @@ mod tests {
         assert!(matches!(r, Refused::Already { .. }), "{r}");
         assert!(r.to_string().contains("queue submit spira/sp-r demo"));
         assert!(again.log.borrow().is_empty());
+    }
+
+    #[test_id(tsumq2y)]
+    #[test]
+    fn a_returned_tip_is_overruled_though_the_items_notes_name_no_session() {
+        let notes = "Verdict recorded before writers were".to_string();
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            bead::notes::RECORD_KEY.into(),
+            bead::notes::entry(0, notes.len(), bead::notes::IMPORTED).into(),
+        );
+        metadata.insert(draft_key(DraftMark::Verdict, "A"), "return".into());
+        let f = Fake {
+            content: Content {
+                notes,
+                metadata,
+                priority: 1,
+            },
+            ..Fake::returned()
+        };
+        let request = Request {
+            item: "sp-i",
+            why: "yes",
+            ..Request::default()
+        };
+        assert!(run(&f, "demo", request).is_ok(), "{:?}", f.log.borrow());
     }
 
     #[test_id(tkalgy2)]

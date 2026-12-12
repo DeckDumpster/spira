@@ -516,6 +516,20 @@ mod tests {
         );
     }
 
+    #[test_id(t82i70i)]
+    #[test]
+    fn a_session_note_names_no_writer_but_the_session() {
+        let rig = rig(answered("", ""));
+        let said = refused(&send(
+            &rig.path,
+            &argv_line(&["work", "sp-a", "note", "hi", "--writer", "dwarf"]),
+        ));
+        assert!(said.contains("--writer"), "{said}");
+        let own = argv_line(&["work", "sp-a", "note", "hi", "--writer", "session"]);
+        send(&rig.path, &own);
+        assert_eq!(rig.seen.recv().unwrap(), own);
+    }
+
     #[test_id(tuallqk)]
     #[test]
     fn another_persona_and_a_verb_that_is_not_work_are_refused() {

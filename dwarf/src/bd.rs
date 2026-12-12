@@ -332,6 +332,19 @@ mod tests {
         );
     }
 
+    #[test_id(t01jxkg)]
+    #[test]
+    fn a_note_dwarf_writes_is_recorded_as_dwarfs() {
+        let (bd, fake) = door(vec![]);
+        note(&bd, "sp-a", "Released by dwarf: x");
+        assert_eq!(
+            fake.requests(),
+            vec![args(&[
+                "content", "note", "sp-a", "--stdin", "--writer", "dwarf"
+            ])]
+        );
+    }
+
     #[test_id(tfmhx7z)]
     #[test]
     fn recording_a_branch_adds_its_label_and_drops_the_one_it_replaces() {

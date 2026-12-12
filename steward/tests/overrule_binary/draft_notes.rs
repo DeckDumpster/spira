@@ -345,6 +345,47 @@ fn a_note_write_that_names_no_writer_is_refused_and_writes_nothing() {
     assert_eq!(w.notes_of(&request), before);
 }
 
+#[test_id(tfr6v6r)]
+#[test]
+fn the_overrule_note_after_the_last_draft_stays_out_of_the_filed_body() {
+    let Some(w) = World::new() else { return };
+    let request = w.create("Ask");
+    w.row(&request, &["--ready"]);
+    w.session_note(&request, ALONE);
+    let verdict = bead::steward::Verdict {
+        call: bead::steward::Call::Return,
+        draft: bead::steward::digest(ALONE_BODY),
+        text: "no".into(),
+    };
+    for (mark, value) in [
+        (bead::DraftMark::Verdict, verdict.encode()),
+        (bead::DraftMark::Declined, "returned by the steward".into()),
+    ] {
+        let pair = format!("{}={value}", bead::draft_key(mark, "Alone"));
+        w.lc(&["content", "update", &request, "--set-metadata", &pair]);
+    }
+    w.matched(&request, ALONE, "Alone");
+    let ruling = w.create("ruling");
+    w.row(&ruling, &["--ready"]);
+    w.answered("sp-ask1", "file it as written");
+    let (code, said) = w.overrule(&[
+        &request,
+        "file it as written",
+        "--ask",
+        "sp-ask1",
+        "--ruling-item",
+        &ruling,
+    ]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(w.notes_of(&request).contains("Steward return overruled by"));
+
+    let (code, said) = w.file(&request, "Alone", None, None);
+    assert_eq!(code, Some(0), "{said}");
+    let (_, body) = w.filed(&request, "Alone");
+    assert!(!body.contains("overruled"), "{body}");
+    assert!(body.contains(ALONE_BODY), "{body}");
+}
+
 #[test_id(t6tlt00)]
 #[test]
 fn the_conversion_cuts_a_living_request_and_imports_every_other_bead_as_stored() {
