@@ -2385,8 +2385,6 @@ impl Review {
 }
 
 /// How the reason of the hold a held review places begins, so that only that hold is lifted.
-const HOLD_WHY: &str = "its Skuld review";
-
 struct LiveHeld;
 
 impl Applying for LiveHeld {
@@ -2413,7 +2411,7 @@ impl Applying for LiveHeld {
         if row.is_none_or(|r| r.state.is_terminal() || r.holds.contains(&HoldKind::Manual)) {
             return Ok(());
         }
-        let why = format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`");
+        let why = format!("{} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`", ::bead::source_check::HOLD_WHY);
         match crate::plane::apply(
             dep,
             SKULD_PERSONA,
@@ -2434,7 +2432,7 @@ impl Applying for LiveHeld {
                 && r.manual_hold
                     .as_ref()
                     .and_then(|h| h.detail.as_deref())
-                    .is_some_and(|d| d.starts_with(HOLD_WHY))
+                    .is_some_and(|d| d.starts_with(::bead::source_check::HOLD_WHY))
         };
         if row.is_none_or(|r| r.state.is_terminal() || !ours(&r)) {
             return Ok(());

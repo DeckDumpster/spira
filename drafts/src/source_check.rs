@@ -7,6 +7,9 @@ use sha2::{Digest, Sha256};
 use crate::{digest, draft_dispositions, last_headed, last_note, Disposition};
 
 pub const RUNE: &str = "source-check";
+
+/// Opens the reason of the hold a held review places; only a hold so reasoned is lifted on apply.
+pub const HOLD_WHY: &str = "its Skuld review";
 /// The actor the decider files a pass as.
 pub const DISPATCHER: &str = "source-check-dispatch";
 /// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.

@@ -605,12 +605,13 @@ fn held_review(w: &World, title: &str) -> (String, String) {
             &format!("{key}={value}"),
         ]);
     }
+    let held_why = format!("{} {request} waits", bead::source_check::HOLD_WHY);
     w.lc(&[
         "hold",
         &follow,
         "manual",
         "--reason",
-        "its review waits for the source check",
+        &held_why,
         "--purpose",
         "sequence",
     ]);
