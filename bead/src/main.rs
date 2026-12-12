@@ -3570,6 +3570,7 @@ fn cmd_dep_remove(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drafts::notes::Notebook;
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::{Arc, Mutex};
 
@@ -3721,7 +3722,7 @@ mod tests {
         assert_eq!(
             writes(&d),
             vec![(
-                argv(&["content", "note", "sp-a", "--stdin"]),
+                argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]),
                 Some("n".into())
             )]
         );
@@ -3733,7 +3734,10 @@ mod tests {
             w[0].0,
             argv(&["content", "update", "sp-a", "--priority", "1"])
         );
-        assert_eq!(w[1].0, argv(&["content", "note", "sp-a", "--stdin"]));
+        assert_eq!(
+            w[1].0,
+            argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"])
+        );
         assert!(w[1].1.as_deref().unwrap().contains("P2"), "{w:?}");
 
         let d = install(vec![show]);
@@ -4698,7 +4702,9 @@ mod tests {
             (r#""external_ref":"github-untrusted:o/r#7","#, None),
         ] {
             let dir = testkit::TempDir::new("bead-file-drafted-ref");
-            let request: &'static str = Box::leak(format!(r####"[{{"id":"sp-req",{held}"labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}}]"####).into_boxed_str());
+            let request: &'static str = by_session(&format!(
+                r####"[{{"id":"sp-req",{held}"labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}}]"####
+            ));
             let d = install(vec![
                 ("content show sp-req", 0, request),
                 ("content create", 0, "sp-new\n"),
@@ -4740,7 +4746,9 @@ mod tests {
         assert!(body.contains("Redraft of: sp-orig\n"), "{body}");
         drop(d);
 
-        let redraft = r####"[{"id":"sp-re","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let redraft = by_session(
+            r####"[{"id":"sp-re","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let d = install(vec![
             ("content show sp-re", 0, redraft),
             ("content show sp-orig", 0, orig),
@@ -4847,7 +4855,9 @@ mod tests {
         );
         drop(d);
 
-        let request = r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let request = by_session(
+            r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let d = install(vec![
             ("content show sp-req", 0, request),
             ("content create", 0, "sp-new\n"),
@@ -4951,7 +4961,7 @@ mod tests {
         );
         assert_eq!(
             sent_writes[1].0,
-            argv(&["content", "note", "sp-a", "--stdin"])
+            argv(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"])
         );
         let text = sent_writes[1].1.clone().unwrap();
         for part in ["none", "github:o/r#7", "operator", "built for #7"] {
@@ -5030,7 +5040,9 @@ mod tests {
     #[test]
     fn a_linked_request_gives_its_reference_to_items_filed_from_it_and_leaves_issue_filings_open() {
         let dir = testkit::TempDir::new("bead-linked-request");
-        let bare = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let bare = by_session(
+            r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let d = install(vec![("content show sp-req", 0, bare)]);
         let args = ["sp-req", "--set", "github:o/r#7", "--why", "request for #7"];
         assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
@@ -5055,7 +5067,9 @@ mod tests {
         assert!(create_of(&d).is_some(), "{:?}", sent(&d));
         drop(d);
 
-        let linked = r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let linked = by_session(
+            r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let d = install(vec![
             ("content show sp-req", 0, linked),
             ("content create", 0, "sp-new\n"),
@@ -5232,7 +5246,9 @@ mod tests {
             assert_eq!(ref_on(&create), Some("github:o/r#7"), "{create:?}");
             assert!(d.sent.lock().unwrap().iter().all(|(a, _)| a[1] != "show"));
         }
-        let request = r####"[{"id":"sp-req","external_ref":"github:o/r#8","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let request = by_session(
+            r####"[{"id":"sp-req","external_ref":"github:o/r#8","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let d = install(vec![("content show sp-req", 0, request)]);
         TEST_SAID.with(|s| s.borrow_mut().clear());
         let extra = [
@@ -5608,10 +5624,9 @@ mod tests {
         assert!(!paragraph.contains("dep add"), "{paragraph}");
 
         let notes = "### Draft: First\n\n## Build\nthe first\nDepends: none\n### Draft: Second\n\n## Build\nthe second\nDepends: draft 1\nOpen: nothing\nSubmitted: work committed on branch x";
-        let request = format!(
-            r#"[{{"id":"sp-req","labels":["spira","draft"],"notes":{}}}]"#,
-            serde_json::to_string(notes).unwrap()
-        );
+        let (drafts, submitted) = notes.rsplit_once('\n').unwrap();
+        let book = by(&[("session", drafts), ("dwarf", submitted)]);
+        let request = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": book.notes, "metadata": book.metadata}]).to_string();
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
         let file_args = |more: &[&str]| {
             let mut a = vec![
@@ -5675,16 +5690,18 @@ mod tests {
     fn a_last_draft_after_a_decline_is_filed_without_the_decline_line() {
         let drafts = "### Draft: A\n\n## Build\nbody a\nDepends: none\n### Draft: B\n\n## Build\nbody b\nDepends: none";
         let labels = r#""labels":["spira","draft"]"#;
-        let show = |notes: &str| -> &'static str {
+        let show = |book: &Notebook| -> &'static str {
             Box::leak(
                 format!(
-                    r#"[{{"id":"sp-req",{labels},"notes":{}}}]"#,
-                    serde_json::to_string(notes).unwrap()
+                    r#"[{{"id":"sp-req",{labels},"notes":{},"metadata":{}}}]"#,
+                    serde_json::to_string(&book.notes).unwrap(),
+                    serde_json::to_string(&book.metadata).unwrap()
                 )
                 .into_boxed_str(),
             )
         };
-        let d = install(vec![("content show sp-req", 0, show(drafts))]);
+        let mut book = Notebook::session(&[drafts]);
+        let d = install(vec![("content show sp-req", 0, show(&book))]);
         assert_eq!(
             cmd_decline_draft(&argv(&[
                 "--request",
@@ -5696,12 +5713,12 @@ mod tests {
             ])),
             0
         );
-        let note = writes(&d)
+        let (argv_, text) = writes(&d)
             .into_iter()
             .find(|(a, _)| a[1] == "note")
-            .and_then(|(_, text)| text)
             .expect("the decline note");
-        let notes = format!("{drafts}\n{note}");
+        book.call(&argv_, text.as_deref());
+        let notes = book.notes.clone();
 
         let boundaries = DRAFT_ENDS;
         let (_, rest) = notes.split_once("### Draft: B\n\n").unwrap();
@@ -5718,7 +5735,7 @@ mod tests {
         std::fs::write(&f, &body).unwrap();
         let f = f.to_string_lossy().into_owned();
         let d = install(vec![
-            ("content show sp-req", 0, show(&notes)),
+            ("content show sp-req", 0, show(&book)),
             ("content create", 0, "sp-b\n"),
         ]);
         let args = [
@@ -5841,7 +5858,9 @@ mod tests {
     #[test]
     fn a_redraft_of_a_github_request_files_with_the_origins_ref() {
         let dir = testkit::TempDir::new("bead-steward-redraft-ref");
-        let redraft = r####"[{"id":"sp-req","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let redraft = by_session(
+            r####"[{"id":"sp-req","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####,
+        );
         let origin =
             r#"[{"id":"sp-orig","labels":["spira","draft"],"external_ref":"github:o/r#7"}]"#;
         let d = install(vec![
@@ -5864,6 +5883,27 @@ mod tests {
         );
     }
 
+    /// `shown` with each row's notes recorded as one note its session wrote.
+    fn by_session(shown: &str) -> &'static str {
+        let mut rows: serde_json::Value = serde_json::from_str(shown).unwrap();
+        for row in rows.as_array_mut().unwrap() {
+            if let Some(bytes) = row["notes"].as_str().map(str::len) {
+                row["metadata"][drafts::notes::RECORD_KEY] =
+                    drafts::notes::entry(0, bytes, drafts::notes::SESSION).into();
+            }
+        }
+        Box::leak(rows.to_string().into_boxed_str())
+    }
+
+    /// The bead's notes and record once each `(writer, text)` is written to it.
+    fn by(writes: &[(&str, &str)]) -> Notebook {
+        let mut book = Notebook::default();
+        for (writer, text) in writes {
+            book.write(writer, text);
+        }
+        book
+    }
+
     fn request_with(verdict: Option<(bead::steward::Call, &str, &str)>) -> &'static str {
         request_noting("### Draft: T\n\n## Build\nthe thing", verdict)
     }
@@ -5872,16 +5912,21 @@ mod tests {
         notes: &str,
         verdict: Option<(bead::steward::Call, &str, &str)>,
     ) -> &'static str {
-        request_checked(notes, verdict, Some(bead::source_check::Call::Match))
+        request_checked(
+            &Notebook::session(&[notes]),
+            verdict,
+            Some(bead::source_check::Call::Match),
+        )
     }
 
     /// The request with its steward `verdict` and a source-check verdict `checked` over each draft's text.
     fn request_checked(
-        notes: &str,
+        book: &Notebook,
         verdict: Option<(bead::steward::Call, &str, &str)>,
         checked: Option<bead::source_check::Call>,
     ) -> &'static str {
-        let mut metadata = serde_json::Map::new();
+        let notes = &book.notes;
+        let mut metadata = book.metadata.clone();
         if let Some((call, judged, text)) = verdict {
             let v = bead::steward::Verdict {
                 call,
@@ -5900,7 +5945,7 @@ mod tests {
                 .map(|title| bead::source_check::Judged {
                     title: title.to_string(),
                     digest: drafts::digest(
-                        &bead::source_check::body_of(notes, title).unwrap_or_default(),
+                        &bead::source_check::body_of(&book.read(), title).unwrap_or_default(),
                     ),
                 })
                 .collect();
@@ -6018,7 +6063,11 @@ mod tests {
     }
 
     fn unchecked(call: Option<bead::source_check::Call>) -> &'static str {
-        request_checked("### Draft: T\n\n## Build\nthe thing", None, call)
+        request_checked(
+            &Notebook::session(&["### Draft: T\n\n## Build\nthe thing"]),
+            None,
+            call,
+        )
     }
 
     fn passes(d: &Door) -> usize {
@@ -6079,14 +6128,14 @@ mod tests {
     fn a_match_over_other_text_refuses() {
         rostered();
         let other = request_checked(
-            "### Draft: T\n\n## Build\nthe thing",
+            &Notebook::session(&["### Draft: T\n\n## Build\nthe thing"]),
             None,
             Some(bead::source_check::Call::Match),
         );
         let row = other.replace("the thing\"", "the thing, changed\"");
         let moved = row.replacen("\\nthe thing\"", "\\nthe thing, changed\"", 1);
         assert_ne!(moved, other);
-        let (rc, d) = file_titled_from(Box::leak(moved.into_boxed_str()), "T", &[]);
+        let (rc, d) = file_titled_from(by_session(&moved), "T", &[]);
         assert_eq!(rc, 2);
         assert!(!created(&d));
         assert!(said().contains("other text"), "{}", said());
@@ -6096,7 +6145,11 @@ mod tests {
     #[test]
     fn filing_or_declining_one_draft_leaves_another_under_the_same_match_fileable() {
         rostered();
-        let row = request_checked(TWO_DRAFTS, None, Some(bead::source_check::Call::Match));
+        let row = request_checked(
+            &Notebook::session(&[TWO_DRAFTS]),
+            None,
+            Some(bead::source_check::Call::Match),
+        );
         let (rc, _) = file_titled_from(row, "A", &[]);
         assert_eq!(rc, 0, "{}", said());
         for (mark, value) in [
@@ -6224,9 +6277,20 @@ mod tests {
         notes: &str,
         verdict: Option<(bead::steward::Call, &str, &str)>,
     ) -> (i32, Arc<Door>) {
+        file_from_book(&Notebook::session(&[notes]), verdict)
+    }
+
+    fn file_from_book(
+        book: &Notebook,
+        verdict: Option<(bead::steward::Call, &str, &str)>,
+    ) -> (i32, Arc<Door>) {
         let dir = testkit::TempDir::new("bead-file-from-request");
         let d = install(vec![
-            ("content show sp-req", 0, request_noting(notes, verdict)),
+            (
+                "content show sp-req",
+                0,
+                request_checked(book, verdict, Some(bead::source_check::Call::Match)),
+            ),
             ("content create", 0, "sp-new\n"),
         ]);
         let rc = file_as(
@@ -6245,13 +6309,16 @@ mod tests {
     #[test]
     fn a_draft_is_filed_from_its_request_through_its_open_line_whatever_follows() {
         let draft = "## Build\nthe thing\n\nOpen: is it?; default: yes";
-        for after in [
-            "\n### Framing: x\nsome words\n### Harness\n\nSubmitted: work committed on branch b",
-            "\n### Draft: U\n\n## Build\nother",
-            "",
+        for (after, submitted) in [
+            ("\n### Framing: x\nsome words\n### Harness\n", true),
+            ("\n### Draft: U\n\n## Build\nother", false),
+            ("", false),
         ] {
-            let notes = format!("### Draft: T\n\n{draft}{after}");
-            let (rc, d) = file_from_request(&notes, None);
+            let mut book = Notebook::session(&[&format!("### Draft: T\n\n{draft}{after}")]);
+            if submitted {
+                book.write("dwarf", "Submitted: work committed on branch b");
+            }
+            let (rc, d) = file_from_book(&book, None);
             assert_eq!(rc, 0, "{after}: {}", said());
             assert_eq!(
                 created_body(&d),
@@ -6271,12 +6338,15 @@ mod tests {
     #[test_id(tqe5l0a)]
     #[test]
     fn a_draft_with_no_open_line_is_filed_from_its_request_to_its_end() {
-        for after in [
-            "\n### Draft: U\n\n## Build\nother",
-            "\nSubmitted: work committed on branch b",
+        for (writer, after) in [
+            ("session", "### Draft: U\n\n## Build\nother"),
+            ("dwarf", "Submitted: work committed on branch b"),
         ] {
-            let notes = format!("### Draft: T\n\n## Build\nthe thing{after}");
-            let (rc, d) = file_from_request(&notes, None);
+            let book = by(&[
+                ("session", "### Draft: T\n\n## Build\nthe thing"),
+                (writer, after),
+            ]);
+            let (rc, d) = file_from_book(&book, None);
             assert_eq!(rc, 0, "{after}: {}", said());
             assert_eq!(
                 created_body(&d),
@@ -6355,7 +6425,8 @@ mod tests {
             "draft",
             "sp-req",
             &["draft".to_string()],
-            "### Draft: T\n\n## Build\nx\nOpen: q\n### Framing: x\nwords",
+            &Notebook::session(&["### Draft: T\n\n## Build\nx\nOpen: q\n### Framing: x\nwords"])
+                .read(),
         )
         .unwrap_err();
         assert!(err.contains("without --body-file"), "{err}");
@@ -6591,7 +6662,7 @@ mod tests {
             r####"[{{"id":"sp-req","labels":["spira"],"notes":"### Draft: T\n\nbody","metadata":{{"{}":"sp-new"}}}}]"####,
             filed_key()
         );
-        let filed: &'static str = Box::leak(filed.into_boxed_str());
+        let filed = by_session(&filed);
         let d = install(vec![("content show sp-req", 0, filed)]);
         assert_eq!(
             cmd_decline_draft(&argv(&[
@@ -6738,7 +6809,11 @@ mod tests {
             note,
             "Draft decline withdrawn: \"A\" by concierge-1 — not a duplicate (declined as: dup of sp-x)"
         );
-        let resent = format!("### Draft: A\n\n## Build\nthe thing\n{note}");
+        let resent = by(&[
+            ("session", "### Draft: A\n\n## Build\nthe thing"),
+            ("bead.sh", &note),
+        ])
+        .read();
         assert_eq!(
             bead::draft_body(&resent, "A").map(|d| d.body).as_deref(),
             Some("## Build\nthe thing")

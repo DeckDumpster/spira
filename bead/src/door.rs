@@ -574,7 +574,7 @@ mod tests {
         assert_eq!(
             sent[1],
             (
-                ["content", "note", "sp-a", "--stdin"]
+                ["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]
                     .map(String::from)
                     .to_vec(),
                 Some("moved".to_string())

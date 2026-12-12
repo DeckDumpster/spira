@@ -242,6 +242,15 @@ fn joined<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
         .join("\n")
 }
 
+/// The `### ` sections of the text that trailed a draft. The rest was part of that send, and goes
+/// with it when the draft is sent again.
+fn sections(trailing: &str) -> String {
+    let from = heading_lines(trailing)
+        .find(|(_, line, _)| line.starts_with("### "))
+        .map_or(trailing.len(), |(end, line, _)| end - line.len());
+    trailing[from..].to_string()
+}
+
 /// `held` with each draft or amendment of `text` put in place of the same-titled one in a session
 /// note (later duplicates dropped), and the rest of `text` as a new session note. `None` when
 /// `text` has no heading, so it is a note of its own.
@@ -268,11 +277,14 @@ fn resent(held: Vec<Note>, text: &str) -> Option<Vec<Note>> {
         let same = |p: &Piece| title.is_some() && p.title == title;
         let held = cut.iter_mut().find_map(|(_, parts, changed)| {
             let at = parts.iter().position(&same)?;
-            Some((&mut parts[at], changed))
+            Some((parts, at, changed))
         });
         match held {
-            Some((held, changed)) => {
-                held.text = piece.text;
+            Some((parts, at, changed)) => {
+                parts[at].text = piece.text;
+                if let Some(after) = parts.get_mut(at + 1).filter(|p| p.title.is_none()) {
+                    after.text = sections(&after.text);
+                }
                 *changed = true;
             }
             None => match tail.iter().position(&same) {

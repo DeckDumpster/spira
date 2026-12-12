@@ -879,7 +879,9 @@ mod tests {
     #[test_id(tkalgy2)]
     #[test]
     fn a_request_with_two_returned_drafts_names_them_and_takes_the_one_named() {
-        let mut metadata = serde_json::Map::new();
+        let mut book =
+            bead::notes::Notebook::session(&["### Draft: A\n\nbody\n\n### Draft: B\n\nbody\n"]);
+        let metadata = &mut book.metadata;
         for title in ["A", "B"] {
             let verdict = bead::steward::Verdict {
                 call: Call::Return,
@@ -894,8 +896,8 @@ mod tests {
         }
         let f = Fake {
             content: Content {
-                notes: "### Draft: A\n\nbody\n\n### Draft: B\n\nbody\n".into(),
-                metadata,
+                notes: book.notes,
+                metadata: book.metadata,
                 priority: 1,
             },
             facts: RefCell::default(),
