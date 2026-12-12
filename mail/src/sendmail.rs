@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn the_flags_add_headers_only_where_stdin_has_none() {
         let id = Some("a@spira");
-        let out = compose("Go: see http://x\n\nbody\n", None, id).unwrap();
+        let out = compose("X-Spira-Kind: note\n\nbody\n", None, id).unwrap();
         assert!(out.starts_with("In-Reply-To: <a@spira>\n"), "{out}");
         let out = compose("http://x is up\n", None, id).unwrap();
         assert!(out.ends_with("\n\nhttp://x is up\n"), "{out}");
