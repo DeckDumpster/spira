@@ -905,7 +905,10 @@ fn a_successful_fetch_asks_for_the_ended_episodes_notice_to_be_archived() {
 #[test_id(t6n4h9k)]
 #[test]
 fn an_episode_that_ended_without_mail_asks_for_no_archive() {
-    let (d, noted) = reads(&Kept::default(), &[failed_fetch(1_000, 4), recovered(2_000)]);
+    let (d, noted) = reads(
+        &Kept::default(),
+        &[failed_fetch(1_000, 4), recovered(2_000)],
+    );
     assert!(noted.is_empty(), "{noted:?}");
     assert!(inputs(&d, ARCHIVE_NOTES).is_empty(), "{:?}", names(&d));
 }
@@ -921,7 +924,11 @@ fn a_later_episodes_end_asks_for_its_own_notice_alone() {
             recovered(3_000),
         ],
     );
-    let done = turn(archive_answer(&first, Answer::Succeeded("archived 1".into())), &first.carry, &quiet());
+    let done = turn(
+        archive_answer(&first, Answer::Succeeded("archived 1".into())),
+        &first.carry,
+        &quiet(),
+    );
     let (second, second_noted) = reads(
         &done.carry,
         &[
@@ -950,7 +957,11 @@ fn archive_answer(d: &Decision<Kept>, outcome: Answer) -> Event {
 fn an_archive_that_failed_or_was_lost_is_asked_again_until_it_succeeds() {
     let (d, _) = reads(
         &Kept::default(),
-        &[failed_fetch(1_000, 4), failed_fetch(2_000, 4), recovered(3_000)],
+        &[
+            failed_fetch(1_000, 4),
+            failed_fetch(2_000, 4),
+            recovered(3_000),
+        ],
     );
     let wanted = inputs(&d, ARCHIVE_NOTES);
     let mut carry = d.carry.clone();
@@ -967,7 +978,11 @@ fn an_archive_that_failed_or_was_lost_is_asked_again_until_it_succeeds() {
     let done = archive_answer(&d, Answer::Succeeded("archived 1".into()));
     let carry = turn(done, &carry, &quiet()).carry;
     let after = turn(observed(recovered(5_000)), &carry, &quiet());
-    assert!(inputs(&after, ARCHIVE_NOTES).is_empty(), "{:?}", names(&after));
+    assert!(
+        inputs(&after, ARCHIVE_NOTES).is_empty(),
+        "{:?}",
+        names(&after)
+    );
 }
 
 #[test_id(t7vsoq6)]
@@ -1358,8 +1373,8 @@ fn a_forge_push_that_succeeded_ends_the_publish() {
 
 #[test_id(t3v20bt)]
 #[test]
-fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retries_a_minute_later(
-) {
+fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retries_a_minute_later()
+{
     for effect in [PUSH_BRANCH, PUSH_FORGE, PR_CREATE] {
         let failed = outcome(effect, &at_head(), Answer::Failed(" boom ".into()));
         let d = turn(failed, &carried_in(State::Opening), &quiet());
@@ -1419,13 +1434,148 @@ fn an_adopted_record_goes_straight_to_settling_and_a_failed_one_refuses() {
     assert_eq!(state_in(&d), State::Refused);
 }
 
-#[test_id(tei6wqy)]
+const LOCK_HELD: &str = r#"{"busy":true}"#;
+
+fn lock_held() -> Answer {
+    Answer::Succeeded(LOCK_HELD.into())
+}
+
+fn gone() -> Repo {
+    Repo {
+        publish_rec: Some(rec()),
+        pr: Pr::Gone,
+        pr_word: "MERGED".into(),
+        ..repo()
+    }
+}
+
+/// The retirement PR 7's gone record asks for, answered with `answer`.
+fn retired(carried: &Kept, answer: Answer) -> Decision<Kept> {
+    turn(outcome(RETIRE, &at_head(), answer), carried, &quiet())
+}
+
+/// The next pass after `carried`, seeing the record still naming the gone PR, and the answer to
+/// the retirement it asks.
+fn redriven(carried: &Kept, answer: Answer) -> [Decision<Kept>; 2] {
+    let pass = turn(observed(gone()), carried, &quiet());
+    let input = request(&pass, RETIRE).input;
+    let answered = turn(answered(RETIRE, &input, answer), &pass.carry, &quiet());
+    [pass, answered]
+}
+
+fn mails(turns: &[&Decision<Kept>]) -> Vec<Pub> {
+    turns
+        .iter()
+        .flat_map(|d| requests(d))
+        .filter(|r| r.name == NOTIFY)
+        .map(|r| serde_json::from_str(&r.input).unwrap())
+        .collect()
+}
+
+#[test_id(t0s6s1h)]
 #[test]
-fn a_retire_that_failed_tells_a_hand_whatever_the_state() {
-    let failed = outcome(RETIRE, &at_head(), Answer::Failed("locked".into()));
-    let d = turn(failed, &carried_in(State::Idle), &quiet());
-    assert_eq!(names(&d), [NOTIFY]);
-    assert_eq!(state_in(&d), State::Idle);
+fn a_retire_refused_by_a_held_lock_mails_nobody_and_is_due_again_in_the_minimum_gap() {
+    for state in [
+        State::Idle,
+        State::Observing,
+        State::Opening,
+        State::Refused,
+    ] {
+        let d = retired(&carried_in(state), lock_held());
+        assert!(names(&d).is_empty(), "{state:?}: {:?}", names(&d));
+        assert_eq!(state_in(&d), state, "{state:?}");
+        assert_eq!(d.carry.repos[R].retry_at_ms, NOW + MIN_GAP_MS, "{state:?}");
+        assert_eq!(d.next_wake_ms, Some(NOW + MIN_GAP_MS), "{state:?}");
+    }
+}
+
+#[test_id(tex8hts)]
+#[test]
+fn a_retire_refused_by_a_held_lock_is_asked_again_by_the_pass_that_still_sees_the_record() {
+    let held = retired(&Kept::default(), lock_held());
+    let pass = turn(observed(gone()), &held.carry, &quiet());
+    assert_eq!(asked(&pass, RETIRE).pr, 7);
+    assert!(mails(&[&held, &pass]).is_empty());
+}
+
+#[test_id(tn6fulx)]
+#[test]
+fn a_held_retirement_is_redriven_while_the_publish_it_came_with_is_still_in_flight() {
+    let first = turn(observed(gone()), &Kept::default(), &quiet());
+    let input = request(&first, RETIRE).input;
+    let held = turn(
+        answered(RETIRE, &input, lock_held()),
+        &first.carry,
+        &quiet(),
+    );
+    let pass = turn(observed(gone()), &held.carry, &quiet());
+    assert_eq!(state_in(&pass), State::Opening);
+    assert_eq!(names(&pass), [RETIRE]);
+    assert!(mails(&[&first, &held, &pass]).is_empty());
+    let asked_again = turn(observed(gone()), &pass.carry, &quiet());
+    assert!(names(&asked_again).is_empty(), "{:?}", names(&asked_again));
+}
+
+#[test_id(tnkdzvd)]
+#[test]
+fn a_retire_that_succeeds_after_a_held_lock_mails_nobody() {
+    let held = retired(&Kept::default(), lock_held());
+    let [pass, done] = redriven(&held.carry, Answer::Succeeded("{}".into()));
+    assert!(mails(&[&held, &pass, &done]).is_empty());
+}
+
+#[test_id(t7exaaj)]
+#[test]
+fn a_retire_that_keeps_failing_is_mailed_once_on_its_first_failure() {
+    let first = retired(&Kept::default(), Answer::Failed("cannot open".into()));
+    let [pass, again] = redriven(&first.carry, Answer::Failed("cannot remove".into()));
+    let sent = mails(&[&first, &pass, &again]);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(mails(&[&first]), sent);
+    assert_eq!(sent[0].subject, "publish PR 7 for r not retired");
+    assert_eq!(sent[0].body, "cannot open");
+}
+
+#[test_id(t8vq5gy)]
+#[test]
+fn a_retire_lost_or_timed_out_is_mailed_once() {
+    for lost_at_restart in [true, false] {
+        let answer = || Answer::TimedOut { lost_at_restart };
+        let first = retired(&Kept::default(), answer());
+        assert_eq!(mails(&[&first]).len(), 1, "{lost_at_restart}");
+        assert!(mails(&[&retired(&first.carry, answer())]).is_empty());
+    }
+}
+
+#[test_id(togdr0a)]
+#[test]
+fn a_held_lock_between_two_failures_neither_mails_nor_starts_a_new_episode() {
+    let failed = || Answer::Failed("cannot open".into());
+    let first = retired(&Kept::default(), failed());
+    let held = retired(&first.carry, lock_held());
+    let again = retired(&held.carry, failed());
+    assert_eq!(mails(&[&first, &held, &again]).len(), 1);
+}
+
+#[test_id(tkinmoa)]
+#[test]
+fn a_retire_that_succeeds_ends_the_episode_and_a_later_failure_mails_again() {
+    let failed = || Answer::Failed("cannot open".into());
+    let first = retired(&Kept::default(), failed());
+    let done = retired(&first.carry, Answer::Succeeded("{}".into()));
+    let later = retired(&done.carry, failed());
+    assert_eq!(mails(&[&later]).len(), 1);
+}
+
+#[test_id(twuruts)]
+#[test]
+fn a_record_that_no_longer_names_the_pr_ends_the_episode_and_a_later_failure_mails_again() {
+    let failed = || Answer::Failed("cannot open".into());
+    let first = retired(&Kept::default(), failed());
+    let moved = turn(observed(repo()), &first.carry, &quiet());
+    let later = retired(&moved.carry, failed());
+    assert_eq!(mails(&[&first]).len(), 1);
+    assert_eq!(mails(&[&later]).len(), 1);
 }
 
 #[test_id(trcdszc)]
@@ -1554,7 +1704,12 @@ fn a_direct_update_is_planned_with_its_remote_branch_expected_revision_and_head(
     let d = turn(observed(r), &Kept::default(), &quiet());
     let p = asked(&d, PUSH_FORGE);
     assert_eq!(
-        (p.remote.as_str(), p.branch.as_str(), p.base.as_str(), p.head.as_str()),
+        (
+            p.remote.as_str(),
+            p.branch.as_str(),
+            p.base.as_str(),
+            p.head.as_str()
+        ),
         ("origin", "main", "h1", "h2")
     );
 }
@@ -1563,7 +1718,11 @@ fn a_direct_update_is_planned_with_its_remote_branch_expected_revision_and_head(
 #[test]
 fn a_dropped_plan_mails_nothing_and_observes_again_at_once() {
     let d = turn(
-        outcome(PUSH_FORGE, &plan(), pushed(Push::Dropped, "the remote moved", "")),
+        outcome(
+            PUSH_FORGE,
+            &plan(),
+            pushed(Push::Dropped, "the remote moved", ""),
+        ),
         &pushing(),
         &quiet(),
     );
@@ -1584,7 +1743,11 @@ fn probe_of(d: &Decision<Kept>) -> ObserveIn {
 #[test]
 fn a_held_plan_mails_nothing_and_is_planned_again_when_the_hold_is_lifted() {
     let d = turn(
-        outcome(PUSH_FORGE, &plan(), pushed(Push::Held, "publish lane stopped", "")),
+        outcome(
+            PUSH_FORGE,
+            &plan(),
+            pushed(Push::Held, "publish lane stopped", ""),
+        ),
         &pushing(),
         &quiet(),
     );
@@ -1602,7 +1765,11 @@ fn a_held_plan_mails_nothing_and_is_planned_again_when_the_hold_is_lifted() {
 #[test]
 fn a_busy_queue_lock_is_tried_again_after_the_minimum_gap_with_no_mail() {
     let d = turn(
-        outcome(PUSH_FORGE, &plan(), pushed(Push::Busy, "the lock is held", "")),
+        outcome(
+            PUSH_FORGE,
+            &plan(),
+            pushed(Push::Busy, "the lock is held", ""),
+        ),
         &pushing(),
         &quiet(),
     );
@@ -1618,7 +1785,11 @@ fn missing_evidence_is_mailed_once_per_head_naming_the_command_that_produces_it(
         outcome(
             PUSH_FORGE,
             &plan(),
-            pushed(Push::Missing, "no full-suite local-pass record", "queue hand-land --evidence-full-suite"),
+            pushed(
+                Push::Missing,
+                "no full-suite local-pass record",
+                "queue hand-land --evidence-full-suite",
+            ),
         )
     };
     let d = turn(missing(), &pushing(), &quiet());
@@ -1639,7 +1810,11 @@ fn missing_evidence_is_mailed_once_per_head_naming_the_command_that_produces_it(
         outcome(
             PUSH_FORGE,
             &moved,
-            pushed(Push::Missing, "no full-suite local-pass record", "queue hand-land --evidence-full-suite"),
+            pushed(
+                Push::Missing,
+                "no full-suite local-pass record",
+                "queue hand-land --evidence-full-suite",
+            ),
         ),
         &pushing_with(&d),
         &quiet(),
@@ -1657,7 +1832,13 @@ fn pushing_with(d: &Decision<Kept>) -> Kept {
 #[test]
 fn a_timed_out_update_is_reconciled_against_the_remote_before_anything_is_mailed() {
     let d = turn(
-        outcome(PUSH_FORGE, &plan(), Answer::TimedOut { lost_at_restart: false }),
+        outcome(
+            PUSH_FORGE,
+            &plan(),
+            Answer::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
         &pushing(),
         &quiet(),
     );
@@ -1668,11 +1849,21 @@ fn a_timed_out_update_is_reconciled_against_the_remote_before_anything_is_mailed
     assert!(d.carry.repos[R].pushing.is_some(), "still unknown");
 
     let still = turn(
-        outcome(PUSH_FORGE, &again, Answer::TimedOut { lost_at_restart: false }),
+        outcome(
+            PUSH_FORGE,
+            &again,
+            Answer::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
         &pushing_with(&d),
         &quiet(),
     );
-    assert_eq!(names(&still), [NOTIFY], "a reconcile that cannot settle it is mailed");
+    assert_eq!(
+        names(&still),
+        [NOTIFY],
+        "a reconcile that cannot settle it is mailed"
+    );
 }
 
 #[test_id(t4vpclz)]
@@ -1692,7 +1883,11 @@ fn an_update_of_unknown_outcome_is_read_against_the_remote_before_a_new_plan_is_
         ..RepoCarry::default()
     });
     let d = turn(observed(r), &lost, &quiet());
-    assert_eq!(names(&d), [PUSH_FORGE], "the remote already holds h2: it is settled, not idle");
+    assert_eq!(
+        names(&d),
+        [PUSH_FORGE],
+        "the remote already holds h2: it is settled, not idle"
+    );
     assert_eq!(asked(&d, PUSH_FORGE).base, "h1");
 }
 
@@ -1752,7 +1947,11 @@ fn a_fetch_that_keeps_failing_is_mailed_once_however_the_message_and_count_chang
     let d = turn(observed(second), &d.carry, &quiet());
     assert_eq!(names(&d), [NOTIFY]);
     let body = asked(&d, NOTIFY).body;
-    for part in ["7 commit(s)", "First failure: first words", "Latest failure: later words"] {
+    for part in [
+        "7 commit(s)",
+        "First failure: first words",
+        "Latest failure: later words",
+    ] {
         assert!(body.contains(part), "{body}");
     }
     let third = turn(

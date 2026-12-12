@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use deciders::publish::{
-    Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Push, Pushed, Repo, Settled,
-    Snapshot, Trail, MERGE, PHASE,
+    Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Push, Pushed, Repo, Retired,
+    Settled, Snapshot, Trail, MERGE, PHASE,
 };
 use runtime::event::EffectSpec;
 
@@ -681,12 +681,7 @@ pub fn retire(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let p = input(spec)?;
     let _held = match queue::lock::try_lock_as(&e.queue_dir, &p.repo, "publish.retire") {
         Acquire::Held(g) => g,
-        Acquire::Busy => {
-            return Err(format!(
-                "{}: another queue operation holds the lock",
-                p.repo
-            ))
-        }
+        Acquire::Busy => return json(&Retired { busy: true }),
         Acquire::Unopenable => return Err(format!("{}: cannot open the queue lock", p.repo)),
     };
     let path = e.queue_dir.join(&p.repo).join("publish");
