@@ -5,12 +5,16 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use spira_otel::fixture::Sink;
 use task_kernel::world::World;
 use worker_git::alerted::Alerted;
-use worker_git::landed_ancestry::WAIT;
-use worker_git::transitions::{RunFacts, Snapshot};
+use worker_git::gate_records::WAIT;
+use worker_git::transitions::{RunFacts, Snapshot, STORE_BOUND};
+
+/// A cap on a wait for a signal.
+const CAP: Duration = Duration::from_secs(30);
 
 /// A checkout on `branch` mapped as repo `r`, and the observer that reads it.
 struct Fixture {
@@ -72,12 +76,22 @@ impl Fixture {
 }
 
 fn observe(alerted: &Alerted, root: &Path, tips: &[String], landings: &[String]) -> Snapshot {
+    observe_beads_of("r", alerted, root, tips, landings)
+}
+
+fn observe_beads_of(
+    repo: &str,
+    alerted: &Alerted,
+    root: &Path,
+    tips: &[String],
+    landings: &[String],
+) -> Snapshot {
     let beads: Vec<_> = tips
         .iter()
         .enumerate()
         .map(|(i, tip)| {
             let state = if i % 2 == 0 { "SUBMITTED" } else { "CERTIFIED" };
-            serde_json::json!({"id": format!("sp-{i:02}"), "repo": "r", "state": state, "since": 5, "tip": tip})
+            serde_json::json!({"id": format!("sp-{i:02}"), "repo": repo, "state": state, "since": 5, "tip": tip})
         })
         .collect();
     let landed: Vec<_> = landings
@@ -197,8 +211,12 @@ fn stall_git(repo: &Path) -> PathBuf {
 fn a_git_that_does_not_answer_leaves_a_readable_snapshot_naming_the_repository() {
     let f = Fixture::new("local/main");
     let tips = [f.landed(), f.landed()];
+    let release = f.head();
+    let landings = [f.landed()];
     let fifo = stall_git(&f.repo);
-    let mut alerted = f.observer(None);
+    let sink = Sink::start();
+    let mut alerted = f.observer(Some(release));
+    alerted.world.metrics_endpoint = Some(sink.addr().to_string());
     let writers = Mutex::new(vec![]);
     let asked = Arc::new(Mutex::new(BTreeSet::new()));
     let seen = Arc::clone(&asked);
@@ -210,10 +228,91 @@ fn a_git_that_does_not_answer_leaves_a_readable_snapshot_naming_the_repository()
         writers.lock().unwrap().push(writer.unwrap());
     }));
 
-    let snap = observe(&alerted, f.root.path(), &tips, &[]);
+    let snap = observe(&alerted, f.root.path(), &tips, &landings);
 
     assert!(snap.readable, "{}", snap.why);
     assert_eq!(*asked.lock().unwrap(), BTreeSet::from(["r".to_string()]));
     assert_eq!(landed_of(&snap), [false, false]);
-    assert_eq!(snap.landed_unread["r"], "git on repo r had not answered");
+    let why = "git on repo r had not answered";
+    assert_eq!(snap.landed_unread["r"], why);
+    // A landing not read is not reported as one no release contains.
+    assert_eq!(snap.landings_unread.as_deref(), Some(why));
+    assert_eq!(snap.landed_after.get("r"), None);
+    let pushed = loop {
+        let seen = sink.received(CAP);
+        if seen.iter().any(|p| p.label("open_phase") == Some("done")) {
+            break seen;
+        }
+    };
+    assert!(
+        pushed
+            .iter()
+            .any(|p| p.name == "spira_observe_phase_seconds_open"
+                && p.label("open_phase") == Some("mark_landed")),
+        "{pushed:?}"
+    );
+}
+
+#[test_id(tg6x478)]
+#[test]
+fn a_land_ref_that_does_not_resolve_leaves_the_landings_read() {
+    let f = Fixture::new("trunk");
+    let release = f.head();
+    let tips = [f.landed()];
+    let outside = f.landed();
+    // With no local/main and no branch checked out there is no land ref to walk from.
+    testkit::git(&f.repo, &["checkout", "-q", "--detach"]);
+
+    let snap = observe(&f.observer(Some(release)), f.root.path(), &tips, &[outside]);
+
+    assert_eq!(landed_of(&snap), [false]);
+    let why = &snap.landed_unread["r"];
+    assert!(why.starts_with("git on repo r failed: "), "{why}");
+    assert_eq!(snap.landings_unread, None);
+    assert_eq!(snap.landed_after.get("r"), Some(&100));
+}
+
+#[test_id(twgh103)]
+#[test]
+fn a_bead_of_a_repository_with_no_checkout_is_answered_by_the_release_repositorys() {
+    let f = Fixture::new("local/main");
+    let tips = [f.landed(), f.unlanded("local/main", "spira/sp-x")];
+    let alerted = f.observer(None);
+
+    let snap = observe_beads_of("elsewhere", &alerted, f.root.path(), &tips, &[]);
+    assert_eq!(landed_of(&snap), [true, false]);
+    assert_eq!(snap.landed_unread, Default::default());
+
+    std::fs::write(f.repo.join(".git/config"), "[core\n").unwrap();
+    let snap = observe_beads_of("elsewhere", &alerted, f.root.path(), &tips, &[]);
+    assert_eq!(landed_of(&snap), [false, false]);
+    let why = &snap.landed_unread["elsewhere"];
+    assert!(why.starts_with("git on repo r failed: "), "{why}");
+}
+
+#[test_id(td8wn0y)]
+#[test]
+fn the_wait_for_the_ancestry_shrinks_with_what_is_left_of_the_bound() {
+    let f = Fixture::new("local/main");
+    let tips = [f.landed()];
+    let mut alerted = f.observer(None);
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let read = Arc::clone(&now);
+    alerted.world.time.now = Some(Arc::new(move || *read.lock().unwrap()));
+    let facts = alerted.run_volume.read.take().unwrap();
+    // All but 1.5 s of the bound goes before the ancestry is reached.
+    alerted.run_volume.read = Some(Arc::new(move |run, releases| {
+        *now.lock().unwrap() += STORE_BOUND - Duration::from_millis(1500);
+        facts(run, releases)
+    }));
+    let spans = Arc::new(Mutex::new(vec![]));
+    let seen = Arc::clone(&spans);
+    alerted.ancestry.waiting = Some(Arc::new(move |_, answered, span| {
+        seen.lock().unwrap().push(span);
+        answered.recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's answer
+    }));
+
+    observe(&alerted, f.root.path(), &tips, &[]);
+
+    assert_eq!(*spans.lock().unwrap(), [Duration::from_millis(500)]);
 }

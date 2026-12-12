@@ -12,7 +12,7 @@ use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
 use crate::gate_records::{self, GateRecords};
 use crate::halt::read_halt;
-use crate::landed_ancestry::{self, Ancestry, Answers, Question};
+use crate::landed_ancestry::{Ancestry, Answers, Question, Unread};
 use deciders::watch_throughput as wtp;
 use deciders::watch_throughput::{
     LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot,
@@ -211,6 +211,7 @@ struct Landed {
     answers: Answers,
     /// A bead's repository to the one whose checkout answers for it.
     aliases: BTreeMap<String, String>,
+    asked_landings: bool,
     /// How long the reads had been open when one was not read.
     open_s: Option<f64>,
 }
@@ -762,9 +763,9 @@ impl Alerted {
             progress.lock().unwrap_or_else(|e| e.into_inner()).detail = repo.to_string();
             mark("mark_landed", repo, "");
         });
-        let release_read = ancestry.answers.get(&p.release_repo);
+        let release_read = ancestry.answers.get(&p.release_repo).map(|c| &c.landings);
         let ancestor = |commit: &str, _: &str| match release_read {
-            Some(Ok(found)) => Ok(found.landings.contains(commit)),
+            Some(Ok(found)) => Ok(found.contains(commit)),
             Some(Err(unread)) => Err(unread.why().to_string()),
             None => Err(format!("no checkout for repo {}", p.release_repo)),
         };
@@ -781,28 +782,31 @@ impl Alerted {
             snap.maintenance = facts.maintenance_seen();
         }
         snap.halt = facts.halt.clone();
-        wt::mark_landed(
-            &mut snap,
-            &|repo, tip| match ancestry.answers.get(ancestry.asked_of(repo)) {
-                Some(Ok(found)) => Ok(found.tips.contains(tip)),
-                Some(Err(unread)) => Err(unread.why().to_string()),
-                None => Err(format!("no checkout for repo {repo}")),
-            },
-        );
+        let tips_of = |repo: &str| {
+            let answer = ancestry.answers.get(ancestry.asked_of(repo));
+            answer.map(|c| &c.tips)
+        };
+        wt::mark_landed(&mut snap, &|repo, tip| match tips_of(repo) {
+            Some(Ok(found)) => Ok(found.contains(tip)),
+            Some(Err(unread)) => Err(unread.why().to_string()),
+            None => Err(format!("no checkout for repo {repo}")),
+        });
         snap.landed_unread = snap
             .beads
             .iter()
-            .map(|b| b.repo.as_str())
-            .chain([p.release_repo.as_str()])
-            .filter_map(|repo| {
-                let unread = ancestry
-                    .answers
-                    .get(ancestry.asked_of(repo))?
-                    .as_ref()
-                    .err()?;
-                Some((repo.to_string(), unread.why().to_string()))
+            .filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED"))
+            .filter_map(|b| {
+                let unread = tips_of(&b.repo)?.as_ref().err()?;
+                Some((b.repo.clone(), unread.why().to_string()))
             })
             .collect();
+        // A landing not read is not a landing no release contains.
+        if ancestry.asked_landings {
+            if let Some(Err(unread)) = release_read {
+                snap.landings_unread = Some(unread.why().to_string());
+                snap.landed_after.remove(&p.release_repo);
+            }
+        }
         phase("mark_gated");
         let span = self
             .observe_bound
@@ -927,22 +931,24 @@ impl Alerted {
             .filter(|c| !c.is_empty())
             .map(str::to_string)
             .collect();
+        let mut asked_landings = false;
         if !landings.is_empty() && !in_effect.is_empty() {
             if let Some(root) = root(release_repo) {
                 let entry = asked
                     .entry(release_repo.to_string())
                     .or_insert((root, Question::default()));
+                asked_landings = true;
                 entry.1.landings = landings;
                 entry.1.releases = in_effect.into_iter().collect();
             }
         }
         let span = self
             .observe_bound
-            .map_or(landed_ancestry::WAIT, |(began, total)| {
+            .map_or(gate_records::WAIT, |(began, total)| {
                 total
                     .saturating_sub(self.time.since(began))
                     .saturating_sub(AFTER_ANCESTRY)
-                    .min(landed_ancestry::WAIT)
+                    .min(gate_records::WAIT)
             });
         let asked_at = self.time.now();
         let answers = self.ancestry.read(
@@ -956,11 +962,12 @@ impl Alerted {
         );
         let open_s = answers
             .values()
-            .any(|a| matches!(a, Err(landed_ancestry::Unread::Open(_))))
+            .any(|c| matches!(c.tips, Err(Unread::Open(_))))
             .then(|| self.time.since(asked_at).as_secs_f64());
         Landed {
             answers,
             aliases,
+            asked_landings,
             open_s,
         }
     }

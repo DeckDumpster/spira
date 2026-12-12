@@ -9,9 +9,6 @@ use std::time::Duration;
 use runtime::ports::{Proc, ProcSpec, SysProc};
 use task_kernel::world::ObserveTime;
 
-/// How long an observe waits for the reads: the longest deadline any call may carry.
-pub const WAIT: Duration = Duration::from_secs(5);
-
 const CALL_DEADLINE: Duration = Duration::from_secs(4);
 
 /// What one checkout is asked.
@@ -25,11 +22,11 @@ pub struct Question {
 }
 
 /// The tips on the landing ref and the landings some release contains, spelled as asked. A commit
-/// the checkout does not know is in neither.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// the checkout does not know is in neither. Each is walked, and fails, on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contained {
-    pub tips: BTreeSet<String>,
-    pub landings: BTreeSet<String>,
+    pub tips: Result<BTreeSet<String>, Unread>,
+    pub landings: Result<BTreeSet<String>, Unread>,
 }
 
 /// Why a repository's ancestry was not read, naming it.
@@ -49,7 +46,7 @@ impl Unread {
 }
 
 /// One answer per repository asked.
-pub type Answers = BTreeMap<String, Result<Contained, Unread>>;
+pub type Answers = BTreeMap<String, Contained>;
 
 type Await = Arc<dyn Fn(&str, &Receiver<()>, Duration) + Send + Sync + std::panic::RefUnwindSafe>;
 
@@ -90,8 +87,10 @@ impl Ancestry {
                 let (done, answered) = std::sync::mpsc::channel();
                 let (tx, rx) = std::sync::mpsc::channel();
                 let tally = spira_config::bounded::tally();
+                let name = repo.clone();
                 std::thread::spawn(move || {
-                    let found = spira_config::bounded::in_tally(tally, || read(&root, &question));
+                    let found =
+                        spira_config::bounded::in_tally(tally, || read(&name, &root, &question));
                     let _ = tx.send(found);
                     let _ = done.send(());
                 });
@@ -107,11 +106,13 @@ impl Ancestry {
                     Some(wait) => wait(&repo, &answered, left),
                     None => drop(time.wait(&answered, left)),
                 }
-                let found = match found.try_recv() {
-                    Ok(read) => read
-                        .map_err(|why| Unread::Failed(format!("git on repo {repo} failed: {why}"))),
-                    Err(_) => Err(Unread::Open(format!("git on repo {repo} had not answered"))),
-                };
+                let found = found.try_recv().unwrap_or_else(|_| {
+                    let open = Unread::Open(format!("git on repo {repo} had not answered"));
+                    Contained {
+                        tips: Err(open.clone()),
+                        landings: Err(open),
+                    }
+                });
                 (repo, found)
             })
             .collect()
@@ -192,8 +193,9 @@ fn contained(
 
 const LOCAL_MAIN: &str = "local/main";
 
-fn read(root: &str, q: &Question) -> Result<Contained, String> {
-    let known = commits(
+fn read(repo: &str, root: &str, q: &Question) -> Contained {
+    let failed = |why: String| Unread::Failed(format!("git on repo {repo} failed: {why}"));
+    let known = match commits(
         root,
         std::iter::once(LOCAL_MAIN).chain(
             q.tips
@@ -202,21 +204,29 @@ fn read(root: &str, q: &Question) -> Result<Contained, String> {
                 .chain(&q.releases)
                 .map(String::as_str),
         ),
-    )?;
+    ) {
+        Ok(known) => known,
+        Err(why) => {
+            return Contained {
+                tips: Err(failed(why.clone())),
+                landings: Err(failed(why)),
+            }
+        }
+    };
     let tips = if q.tips.iter().any(|t| known.contains_key(t.as_str())) {
         let landing = match known.get(LOCAL_MAIN) {
             Some(id) => id.clone(),
             None => crate::transitions::mapped_land_ref(root),
         };
-        contained(root, &known, &q.tips, &[&landing])?
+        contained(root, &known, &q.tips, &[&landing]).map_err(failed)
     } else {
-        BTreeSet::new()
+        Ok(BTreeSet::new())
     };
     let releases: Vec<&str> = q
         .releases
         .iter()
         .filter_map(|r| known.get(r.as_str()).map(String::as_str))
         .collect();
-    let landings = contained(root, &known, &q.landings, &releases)?;
-    Ok(Contained { tips, landings })
+    let landings = contained(root, &known, &q.landings, &releases).map_err(failed);
+    Contained { tips, landings }
 }
