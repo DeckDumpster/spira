@@ -1703,7 +1703,7 @@ mod claim_view_read {
         let read = |st: &Store, labels: RepairLabels| {
             let mut stdin = std::io::empty();
             let none = |_: &str| None;
-            let mut env = Env {
+            let env = Env {
                 stdin: &mut stdin,
                 config: Config {
                     control_store: true,
@@ -1714,7 +1714,7 @@ mod claim_view_read {
                 },
                 lookup: &none,
             };
-            viewed(&Args::parse(&[]).unwrap(), &mut env, st).map(|_| ())
+            viewed(&Args::parse(&[]).unwrap(), &env, st).map(|_| ())
         };
         let refused = read(
             &biased,
