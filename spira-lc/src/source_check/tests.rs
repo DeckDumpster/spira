@@ -336,6 +336,69 @@ fn a_ledger_row_it_cannot_read_a_quote_no_draft_holds_or_a_path_the_ref_lacks_re
     say(&mut fake, &["match"], &good).unwrap();
 }
 
+const OBSERVED: &str =
+    "observation: \"first draft line\" | the other item has finished since; nothing to build changes";
+
+#[test_id(t96icul)]
+#[test]
+fn an_observation_row_is_printed_without_fail_and_a_match_is_recorded_over_it() {
+    let mut fake = designed();
+    let rows = ledger(&[
+        "requirement: \"a\" | delivered | \"first draft line\"",
+        OBSERVED,
+    ]);
+    say(&mut fake, &["match"], &rows).unwrap();
+    assert_eq!(recorded(&fake)[0].call, Call::Match);
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-req");
+    assert_eq!(code, 0, "{out}");
+    let row = "     observation | \"first draft line\" | the other item has finished since; nothing to build changes";
+    assert!(out.lines().any(|l| l == row), "{row}\n{out}");
+}
+
+#[test_id(tuznpos)]
+#[test]
+fn an_observation_row_is_left_out_of_the_gaps_count() {
+    let mut fake = designed();
+    let rows = ledger(&["requirement: \"a\" | missing", OBSERVED]);
+    let (_, why) = say(&mut fake, &["match"], &rows).unwrap_err();
+    assert!(why.contains(sc::OBSERVATION_RULE), "{why}");
+    let (code, why) = say(&mut fake, &["gaps", "2"], &rows).unwrap_err();
+    assert_eq!(code, REFUSED);
+    assert!(why.contains("does not match the ledger"), "{why}");
+    say(&mut fake, &["gaps", "1"], &rows).unwrap();
+    assert_eq!(recorded(&fake)[0].call, Call::Gaps(1));
+}
+
+#[test_id(t2wfyib)]
+#[test]
+fn an_observation_of_a_line_no_judged_draft_holds_or_without_a_reason_is_refused() {
+    let mut fake = designed();
+    let held = "requirement: \"a\" | delivered | \"first draft line\"";
+    for (bad, said) in [
+        (
+            "observation: \"words no draft holds\" | stale",
+            "the draft line quoted is in none of the drafts judged",
+        ),
+        (
+            "observation: \"\" | stale",
+            "an observation quotes a draft line",
+        ),
+        (
+            "observation: \"first draft line\"",
+            "an observation names its draft line and why",
+        ),
+    ] {
+        let (code, why) = say(&mut fake, &["match"], &ledger(&[held, bad])).unwrap_err();
+        assert_eq!(code, REFUSED, "{why}");
+        assert!(why.contains(said), "{said}\n{why}");
+        assert!(
+            why.contains("observation: \"<the draft line>\" | <why it is stale and harmless>"),
+            "{why}"
+        );
+    }
+    assert!(recorded(&fake).is_empty());
+}
+
 #[test_id(td53wsk)]
 #[test]
 fn a_pass_does_not_end_while_a_draft_has_no_verdict_and_does_once_it_does() {

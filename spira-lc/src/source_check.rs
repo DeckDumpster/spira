@@ -388,9 +388,10 @@ pub fn verdict(
     let source = source_of(&pass.request, &row, world)?;
     let text = stdin.ok_or_else(|| refused("the ledger arrives on stdin"))?;
     if text.trim().is_empty() {
-        return Err(refused(
-            "the ledger is empty: pipe the ledger rows on stdin (requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)",
-        ));
+        return Err(refused(format!(
+            "the ledger is empty: pipe the ledger rows on stdin, one a line, in the forms {}",
+            sc::LEDGER_FORMS.join("; ")
+        )));
     }
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
@@ -399,7 +400,8 @@ pub fn verdict(
     match call {
         Call::Match if failures > 0 => {
             return Err(refused(format!(
-                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`"
+                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`. {}",
+                sc::OBSERVATION_RULE
             )))
         }
         Call::Gaps(n) if n as usize != failures => {

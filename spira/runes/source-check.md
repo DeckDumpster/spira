@@ -52,18 +52,10 @@ earned by walking every requirement to a line of a draft, never by the drafts re
 It arrives on stdin as sections, each row one line:
 
     work source-verdict gaps <n> <<'LEDGER'
-    requirement: "<the source's words>" | delivered | "<the draft line>"
-    requirement: "<the source's words>" | missing
-    requirement: "<the source's words>" | weakened | "<the draft line>"
-    requirement: "<the source's words>" | contradicted | "<the draft line>"
-    requirement: "<the source's words>" | deferred | "<the draft line>"
-    adds: <what the drafts add that the source does not ask for>
-    identity: <the thing drafted> | name | place | authority | holds|differs: <how>
-    premise: "<the claim>" | true | <path at the landing ref>
-    premise: "<the claim>" | false
-    premise: "<the claim>" | could-not-check
-    acceptance: <step> | passes|fails
+    {{LEDGER_FORMS}}
     LEDGER
+
+{{OBSERVATION_RULE}}
 
 `match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise or a failed
 acceptance step; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`

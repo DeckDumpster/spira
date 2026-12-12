@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use bead::source_check;
 use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
@@ -806,6 +807,13 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
     for (k, v) in &t.single {
         p = p.replace(&format!("{{{{{k}}}}}"), v);
     }
+    // What a check accepts is said in its own words, to every persona that names it.
+    p = p
+        .replace(
+            "{{LEDGER_FORMS}}",
+            &source_check::LEDGER_FORMS.join("\n    "),
+        )
+        .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE);
     for (k, v) in [
         ("BEAD", &t.bead),
         ("PARK", &t.park),
@@ -1320,6 +1328,37 @@ mod tests {
         ] {
             assert!(p.contains(said), "{said}\n{p}");
         }
+    }
+
+    #[test_id(tpvk6xi)]
+    #[test]
+    fn the_source_check_brief_lists_the_observation_row_and_says_when_such_a_line_counts() {
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        for said in [
+            "\n    observation: \"<the draft line>\" | <why it is stale and harmless>\n",
+            "\n    finding: <text>\n    LEDGER\n",
+            "about another item's state or branch is a dated observation",
+            "as an `observation` row, which is not counted, when it would not change what the builder builds",
+            "as a `false` premise when it would mislead the builder about what to build",
+            "depends on another item's unlanded branch is a failed `acceptance` row",
+        ] {
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+        for said in source_check::LEDGER_FORMS
+            .iter()
+            .chain([&source_check::OBSERVATION_RULE])
+        {
+            assert!(p.contains(said), "the check's own words: {said}\n{p}");
+        }
+        assert!(!p.contains("{{"), "{p}");
     }
 
     #[test_id(tnl7a0t)]
