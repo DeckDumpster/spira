@@ -179,8 +179,22 @@ pub fn run(
                     .to_string(),
                 evidence_tip: hand.evidence_tip.clone(),
             });
+            let spec = super::round::spec_file(&super::round::rounds_dir(&c), batch, 0, suite);
+            let other = merged_side(&spec);
             let rc = mended(
-                w, &label, &path, &kv, batch, pass, suite, tips, checked, diagnosis, &by, hand_fix,
+                w,
+                &label,
+                &path,
+                &kv,
+                batch,
+                pass,
+                suite,
+                tips,
+                checked,
+                diagnosis,
+                &by,
+                hand_fix,
+                other.as_ref().map(String::as_str).map_err(String::as_str),
             );
             if rc == OK && !hand_by.is_empty() {
                 super::round::retire_failure_mender(
@@ -215,6 +229,7 @@ fn mended(
     diagnosis: &str,
     by: &str,
     hand: Option<mending::HandFix>,
+    other: Result<&str, &str>,
 ) -> i32 {
     let wanted: Vec<(String, String)> = tips
         .split(',')
@@ -306,6 +321,28 @@ fn mended(
                 ));
             }
             let sides = QueueSides { w, repo: path };
+            if mending::Sides::merge_parent(&sides, tip).is_none() {
+                let merges: Result<Vec<Vec<String>>, String> = w
+                    .git
+                    .log_range(path, &format!("{current}..{tip}"))
+                    .map(|log| {
+                        log.into_iter()
+                            .filter(|c| c.parents.len() > 1)
+                            .map(|c| [vec![c.sha], c.parents].concat())
+                            .collect()
+                    });
+                w.err(format!(
+                    "queue {label}: {}",
+                    mending::not_a_merge(
+                        bead,
+                        &current,
+                        tip,
+                        other,
+                        merges.as_deref().map_err(String::as_str)
+                    )
+                ));
+                return FAIL;
+            }
             if let Err(why) = mending::resolution_refusal(&sides, &current, tip) {
                 return giveup(&why);
             }
@@ -428,6 +465,17 @@ fn mended(
             FAIL
         }
     }
+}
+
+/// The commit a merge row's spec names as the other side.
+fn merged_side(spec: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(spec).map_err(|e| format!("{}: {e}", spec.display()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", spec.display()))?;
+    json["merge"]["onto"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| format!("{}: no merge.onto", spec.display()))
 }
 
 struct QueueSides<'a, 'w> {

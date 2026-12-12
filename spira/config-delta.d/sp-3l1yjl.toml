@@ -1,4 +1,0 @@
-removed = ["spira.runtime_heimdall_watch_secs"]
-[spira]
-heimdall_sight_secs = 120
-heimdall_broker_secs = 120

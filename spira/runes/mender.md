@@ -88,7 +88,8 @@ merge commit on the member's tip with `onto` as second parent, the subject
 `spira: <id>: resolve conflict with <onto-label> for round <batch>`, keeping every line either side
 added. `return` when the resolution turns on intent or a physical constraint
 (`law-conflicts-are-not-escalations`), citing the hunk as `<file>:<line>`. `environment` and `flaky`
-are refused for it, a resolution that drops a line a side added is returned, and the round holds its
+are refused for it. A `mended` tip that is not a merge commit is refused back to you: correct the
+branch and answer again. A resolution that drops a line a side added is returned. The round holds its
 first pass until you settle or the deadline passes.
 
 ## A dead gate

@@ -673,6 +673,10 @@ pub fn finish_caused(
             spec.batch, spec.pass, spec.suite
         ));
     }
+    let moved = match kind {
+        Kind::Mended => moved_members(w, &spec)?,
+        _ => Vec::new(),
+    };
     if !row.is_some_and(|r| !r["triage_ended_at"].is_null()) {
         event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}))?;
     }
@@ -685,7 +689,7 @@ pub fn finish_caused(
         )?;
     }
     let reply = match kind {
-        Kind::Mended => mend(w, &spec, checks.unwrap_or("")),
+        Kind::Mended => mend(w, &spec, checks.unwrap_or(""), moved),
         _ => event(w, &spec, outcome::terminal_event(kind, &text, members)),
     }?;
     count_reviews(w, &causes);
@@ -849,9 +853,9 @@ fn package_name(w: &dyn World, repo: &str, rev: &str, dir: &str) -> Option<Strin
         })
 }
 
-/// Takes each member's branch head as its mended tip and hands the machine the facts to
-/// assess; the machine, not the mender, decides whether the mend is taken.
-fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
+/// Each member whose branch moved, as `(bead, recorded tip, branch head)`. An answer refused here
+/// is the mender's to correct: nothing is recorded and the row stays open.
+fn moved_members(w: &dyn World, spec: &Spec) -> Result<Vec<(String, String, String)>, String> {
     let beads: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
     let recorded: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&lc_ok(
         w,
@@ -865,10 +869,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
         ],
     )?)
     .map_err(|e| format!("spira-lc mending tips: {e}"))?;
-    let mut moves = Vec::new();
-    let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
-    let mut required: Vec<String> = Vec::new();
-    let mut mended_tips: Vec<String> = Vec::new();
+    let mut moved = Vec::new();
     for m in &spec.members {
         let current = recorded
             .get(&m.bead)
@@ -896,6 +897,48 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
                 w,
                 repo: &spec.repo,
             };
+            if lifecycle::mending::Sides::merge_parent(&sides, &tip).is_none() {
+                let range = format!("{current}..{tip}");
+                let merges: Result<Vec<Vec<String>>, String> = w
+                    .git(&spec.repo, &["rev-list", "--merges", "--parents", &range])
+                    .map(|out| {
+                        out.lines()
+                            .map(|l| l.split_whitespace().map(String::from).collect())
+                            .collect()
+                    });
+                return Err(format!(
+                    "mended: {}",
+                    lifecycle::mending::not_a_merge(
+                        &m.bead,
+                        &current,
+                        &tip,
+                        Ok(&merge.onto),
+                        merges.as_deref().map_err(String::as_str)
+                    )
+                ));
+            }
+        }
+        moved.push((m.bead.clone(), current, tip));
+    }
+    if moved.is_empty() {
+        return Err("mended: no member branch has moved since the round last saw it; push the fix to the member's branch first".into());
+    }
+    Ok(moved)
+}
+
+/// Takes each member's branch head as its mended tip and hands the machine the facts to
+/// assess; the machine, not the mender, decides whether the mend is taken.
+fn mend(w: &dyn World, spec: &Spec, checks: &str, moved: Vec<(String, String, String)>) -> Reply {
+    let mut moves = Vec::new();
+    let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    let mut required: Vec<String> = Vec::new();
+    let mut mended_tips: Vec<String> = Vec::new();
+    for (bead, current, tip) in moved {
+        if let Some(merge) = &spec.merge {
+            let sides = MenderSides {
+                w,
+                repo: &spec.repo,
+            };
             if let Err(why) = lifecycle::mending::resolution_refusal(&sides, &current, &tip) {
                 let _ = event(
                     w,
@@ -909,7 +952,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
                 e.0 += c.added;
                 e.1 += c.deleted;
             }
-            moves.push(format!("{}:{current}:{tip}", m.bead));
+            moves.push(format!("{bead}:{current}:{tip}"));
             continue;
         }
         let stat = numstat(w, &spec.repo, &current, &tip)?;
@@ -925,10 +968,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str) -> Reply {
             |p| suites_naming(w, &spec.repo, &tip, p),
         ));
         mended_tips.push(tip.clone());
-        moves.push(format!("{}:{current}:{tip}", m.bead));
-    }
-    if moves.is_empty() {
-        return Err("mended: no member branch has moved since the round last saw it; push the fix to the member's branch first".into());
+        moves.push(format!("{bead}:{current}:{tip}"));
     }
     required.sort();
     required.dedup();
@@ -2199,6 +2239,49 @@ mod tests {
                 .iter()
                 .any(|c| c.contains("\"Return\"") && c.contains("other line")),
             "{calls:?}"
+        );
+    }
+
+    #[test_id(t372i35)]
+    #[test]
+    fn a_merge_answer_that_is_not_a_merge_is_refused_back_with_the_exit_and_nothing_recorded() {
+        let mut w = resolving("keep\nmember line\nother line\n");
+        w.git_out.remove("rev-parse --verify a2^2");
+        let err = finish(&w, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap_err();
+        assert!(
+            err.contains("cannot list the merges of aaa..a2: no git answer"),
+            "a git failure is not read as no merge: {err}"
+        );
+        for want in [
+            "a2 is not a merge commit",
+            "point spira/sp-a at a merge commit on aaa with ccc as second parent",
+            "answer `mended` again",
+        ] {
+            assert!(err.contains(want), "{want} missing: {err}");
+        }
+        assert!(!err.contains("returned"), "{err}");
+        let calls = w.lc_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("lc mending event") || c.starts_with("lc mending mend ")),
+            "nothing is recorded, so the row stays MENDING: {calls:?}"
+        );
+    }
+
+    #[test_id(td6pjvg)]
+    #[test]
+    fn a_refused_answer_on_top_of_a_merge_of_the_other_side_names_that_merge() {
+        let mut w = resolving("keep\nmember line\nother line\n");
+        w.git_out.remove("rev-parse --verify a2^2");
+        w.git_out.insert(
+            "rev-list --merges --parents aaa..a2".into(),
+            "f63 aaa ccc\n".into(),
+        );
+        let err = finish(&w, "spec", "mended", "merged", Some("crate:mender"), &[]).unwrap_err();
+        assert!(
+            err.contains("f63 below it merges ccc") && err.contains("a2 is not a merge commit"),
+            "{err}"
         );
     }
 

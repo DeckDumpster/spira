@@ -5498,15 +5498,13 @@ mod tests {
         let ask =
             r#"bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <file>"#;
         let read = "work read <request>";
-        let file = r#"bead.sh file "<title>" --for builder --repo <repo> --priority <n> --body-file <its body> --drafted-by <request>"#;
+        let file = r#"bead.sh file "<title>" --for builder --repo <repo> --priority <n> --drafted-by <request>"#;
         let decline =
             r#"bead.sh decline-draft --request <request> --title "<title>" --reason "<why>""#;
         for template in [ask, read, file, decline, "`--depends-on <id>`"] {
             assert!(persona.contains(template), "persona lacks {template}");
         }
-        let start = persona
-            .find("A builder item you file is a Skuld draft")
-            .unwrap();
+        let start = persona.find("**On `match`,** file each draft").unwrap();
         let paragraph = persona[start..].split("\n\n").next().unwrap();
         assert!(!paragraph.contains("dep add"), "{paragraph}");
 
@@ -5516,42 +5514,15 @@ mod tests {
             serde_json::to_string(notes).unwrap()
         );
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
-        let boundaries = DRAFT_ENDS;
-        assert!(paragraph.contains("`Draft declined: `"), "{paragraph}");
-        for b in &boundaries {
-            let text = b.trim_start_matches(['\n', '#', ' ']);
-            let text = text.split(" <").next().unwrap_or(text).trim_end();
-            assert!(paragraph.contains(text), "persona does not name {text}");
-        }
-        let cut = |title: &str| {
-            let (_, rest) = notes
-                .split_once(&format!("### Draft: {title}\n\n"))
-                .unwrap();
-            let end = boundaries
-                .iter()
-                .filter_map(|m| rest.find(m))
-                .min()
-                .unwrap_or(rest.len());
-            rest[..end].trim().to_string()
-        };
-        let body_file = |name: &str, body: String| {
-            let f = dir.path().join(name);
-            std::fs::write(&f, body).unwrap();
-            f.to_string_lossy().into_owned()
-        };
-        let first = body_file("first.md", cut("First"));
-        let second = body_file("second.md", cut("Second"));
-        assert!(cut("Second").ends_with("Depends: draft 1"));
-        let file_args = |body: &str, more: &[&str]| {
+        let file_args = |more: &[&str]| {
             let mut a = vec![
                 "--for",
                 "builder",
                 "--priority",
                 "2",
-                "--body-file",
-                body,
                 "--drafted-by",
                 "sp-req",
+                "--no-body",
             ];
             a.extend(more);
             a.into_iter().map(String::from).collect::<Vec<_>>()
@@ -5577,15 +5548,15 @@ mod tests {
             .lock()
             .unwrap()
             .push(("content create", 0, "sp-one\n"));
-        assert_eq!(run("First", &file_args(&first, &[])), 0, "{}", said());
+        assert_eq!(run("First", &file_args(&[])), 0, "{}", said());
         TEST_SAID.with(|s| s.borrow_mut().clear());
-        assert_eq!(run("Second", &file_args(&second, &[])), 2);
+        assert_eq!(run("Second", &file_args(&[])), 2);
         let refusal = said();
         assert!(refusal.contains("--depends-on"), "{refusal}");
         let before = sent(&d).iter().filter(|a| a[1] == "create").count();
         assert_eq!(before, 1);
         assert_eq!(
-            run("Second", &file_args(&second, &["--depends-on", "sp-one"])),
+            run("Second", &file_args(&["--depends-on", "sp-one"])),
             0,
             "{}",
             said()
