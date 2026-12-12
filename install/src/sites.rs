@@ -192,23 +192,32 @@ pub fn gate_lock(
 pub fn shared_run_dir(instance: &str, sites: &Sites, unit_dir: &Path) -> Result<(), Conflict> {
     let run = resolved(Path::new(location(&sites.run, "SPIRA_RUN", sites)?));
     let our_unit = spira_config::unit::unit_name("runtime", "service", instance);
+    let unreadable = |p: &Path, e: std::io::Error| {
+        cannot_check(format!(
+            "cannot read {} to compare with SPIRA_RUN={run}: {e}",
+            p.display()
+        ))
+    };
+    let entries = match std::fs::read_dir(unit_dir) {
+        Ok(rd) => rd
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| unreadable(unit_dir, e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(unreadable(unit_dir, e)),
+    };
     let mut others = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(unit_dir) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if !(n.starts_with("spira-runtime-") && n.ends_with(".service")) || n == our_unit {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(e.path()) else {
-                continue;
-            };
-            let log = text.lines().find_map(|l| {
-                l.strip_prefix("StandardOutput=append:")
-                    .or_else(|| l.strip_prefix("StandardError=append:"))
-            });
-            if let Some(dir) = log.and_then(|l| Path::new(l).parent()) {
-                others.push((n.clone(), resolved(dir)));
-            }
+    for e in entries {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !(n.starts_with("spira-runtime-") && n.ends_with(".service")) || n == our_unit {
+            continue;
+        }
+        let text = std::fs::read_to_string(e.path()).map_err(|err| unreadable(&e.path(), err))?;
+        let log = text.lines().find_map(|l| {
+            l.strip_prefix("StandardOutput=append:")
+                .or_else(|| l.strip_prefix("StandardError=append:"))
+        });
+        if let Some(dir) = log.and_then(|l| Path::new(l).parent()) {
+            others.push((n.clone(), resolved(dir)));
         }
     }
     guards::conflict_instance_run(
@@ -475,6 +484,25 @@ mod tests {
         assert_eq!(s.run, b.at("run").display().to_string());
         assert_eq!(s.dolt_data, b.at("dolt").display().to_string());
         assert_eq!(s.checkout(), Ok(b.at("checkout").to_str().unwrap()));
+    }
+
+    // covers: UC-instance-lifecycle-16
+    #[test_id(tk8sdrg)]
+    #[test]
+    fn a_unit_directory_that_cannot_be_read_refuses_the_run_dir_check() {
+        let b = Box_::new("checkout");
+        let sites = b.sites();
+        assert_eq!(shared_run_dir("prod", &sites, &b.at("no-units")), Ok(()));
+        b.write("not-a-directory", "");
+        let e = shared_run_dir("prod", &sites, &b.at("not-a-directory")).unwrap_err();
+        assert!(e.message.contains("not-a-directory"), "{}", e.message);
+        b.mkdir("units/spira-runtime-other.service");
+        let e = shared_run_dir("prod", &sites, &b.at("units")).unwrap_err();
+        assert!(
+            e.message.contains("spira-runtime-other.service"),
+            "{}",
+            e.message
+        );
     }
 
     fn host_of(b: &Box_) -> Result<HostValues, String> {

@@ -903,9 +903,6 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         .clone()
         .or_else(|| nonempty_env("SPIRA_INSTANCE"));
     let ephemeral = opts.ephemeral && requested.is_none();
-    if let Some(p) = nonempty_env("CONFIGURE_PROD") {
-        std::env::set_var("SPIRA_PROD", p);
-    }
     let mut instance = if ephemeral {
         format!("eph-{}", std::process::id())
     } else {
@@ -1034,7 +1031,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     // ---- phase 0.5: conflicts -------------------------------------------------------------
     if nonempty_env("SPIRA_INSTALL_CONFLICT_CONSIDERED").is_none() {
         phase("phase 0.5: conflict checks");
-        if let Err(c) = conflicts(&instance, ephemeral, &sites) {
+        if let Err(c) = conflicts(&instance, &sites) {
             eprintln!("install: CONFLICT — {}", c.message);
             eprintln!("install:   remedy: {}", c.remedy);
             eprintln!("install:   override: SPIRA_INSTALL_CONFLICT_CONSIDERED=1");
@@ -1275,7 +1272,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     };
     let systemctl = RealSystemctl::from_env();
 
-    if let Err(lines) = checks::preflight_unless_forced(
+    if let Err(lines) = checks::preflight_install(
         nonempty_env("SPIRA_INSTALL_FORCE").is_some(),
         &instance,
         &host,
@@ -1944,18 +1941,12 @@ fn create_beads_store(lc: &str, prefix: &str, port: u16, dbname: &str) -> (i32, 
     }
 }
 
-/// Conflict checks 1–5 (phase 0.5), over real `/proc`, `flock` and a TCP probe.
-fn conflicts(
-    instance: &str,
-    ephemeral: bool,
-    sites: &Sites,
-) -> Result<(), install::guards::Conflict> {
+/// The conflict checks (phase 0.5), over real `/proc`, `flock` and a TCP probe.
+fn conflicts(instance: &str, sites: &Sites) -> Result<(), install::guards::Conflict> {
     let unit_dir = bootstrap::unit_dir();
     sites::foreign_units(instance, sites, &unit_dir)?;
     sites::live_dwarf(sites, &proc_cmdlines())?;
     sites::gate_lock(sites, &flock_free)?;
-    let configured = (!ephemeral).then(configured_instance).flatten();
-    install::guards::conflict_instance_arg(instance, configured.as_deref(), &sites.toml)?;
     sites::shared_run_dir(instance, sites, &unit_dir)?;
     let port = read_yaml_port(&format!("{}/dolt-server.yaml", sites.dolt_data)).unwrap_or(3307);
     sites::dolt_port(sites, port, tcp_up(port), &dolt_servers())

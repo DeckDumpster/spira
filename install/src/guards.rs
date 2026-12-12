@@ -182,21 +182,6 @@ pub fn conflict_lock(lock: &str, held: bool) -> Result<(), Conflict> {
     }
 }
 
-/// Conflict 4a: the instance argument disagrees with the existing config's `SPIRA_INSTANCE`.
-pub fn conflict_instance_arg(
-    instance: &str,
-    conf_instance: Option<&str>,
-    conf_file: &str,
-) -> Result<(), Conflict> {
-    match conf_instance {
-        Some(v) if !v.is_empty() && v != instance => Err(Conflict::new(
-            format!("instance argument '{instance}' disagrees with config SPIRA_INSTANCE='{v}'"),
-            format!("re-run without an instance argument, or edit SPIRA_INSTANCE in {conf_file}"),
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// The instance to install: the configured `spira.instance`, which an explicit request (argument
 /// or `SPIRA_INSTANCE`) must agree with — a disagreement is refused, never resolved either way.
 pub fn settle_instance(
@@ -489,15 +474,6 @@ mod tests {
             "{}",
             e.message
         );
-    }
-
-    #[test_id(tgscalc)]
-    #[test]
-    fn conflict_instance_arg_is_clear_unless_it_disagrees_with_the_existing_config() {
-        assert!(conflict_instance_arg("prod", None, "spira.conf").is_ok());
-        assert!(conflict_instance_arg("prod", Some("prod"), "spira.conf").is_ok());
-        let e = conflict_instance_arg("test", Some("prod"), "spira.conf").unwrap_err();
-        assert!(e.message.contains("disagrees"), "{}", e.message);
     }
 
     #[test_id(towb8ty)]
