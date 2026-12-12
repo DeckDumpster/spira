@@ -4,6 +4,7 @@
 //! test-testenv-owner-guard.sh.
 
 use super::*;
+use regex::Regex;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
