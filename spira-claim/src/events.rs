@@ -1238,6 +1238,7 @@ mod tests {
             ("closed-while-live", NotAReturn),
             ("alert-recur", NotAReturn),
             ("rebase-conflict", RebaseReturn),
+            ("batch-conflict", RebaseReturn),
             ("merge-conflict", RebaseReturn),
             ("round-122-conflict-returned", RebaseReturn),
             ("rebase-stale", RebaseReturn),
