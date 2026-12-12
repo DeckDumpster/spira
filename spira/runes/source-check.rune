@@ -22,8 +22,8 @@ RUNE_LEASE_MINUTES=35
 RUNE_HEARTBEAT_SECONDS=30
 
 # Reads the landing ref and the wiki checkout and records one verdict: no Edit or Write, no filing
-# verb, no bead.sh, no `work read`, and no git log or diff, whose --output writes files.
-RUNE_TOOLS="Bash(work source-verdict*),Bash(work show*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * show*),Bash(git -C * grep*),Bash(git -C * status*),Bash(git -C * ls-tree*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite"
+# verb, no bead.sh, no `work read`, and no git show, log or diff, whose --output writes files.
+RUNE_TOOLS="Bash(work source-verdict*),Bash(work show*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(git cat-file -p *),Bash(git grep -e *),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * cat-file -p *),Bash(git -C * grep -e *),Bash(git -C * status*),Bash(git -C * ls-tree*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace

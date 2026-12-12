@@ -2819,6 +2819,27 @@ fn a_release_shipping_source_check_over_one_that_does_not_rosters_it_and_gives_i
             || d.replaced.contains_key("persona.source-check.model"),
         "{d:?}"
     );
+    let text = fs::read_to_string(root.join("spira/testlib/complete.toml")).unwrap();
+    let mut doc: toml::Table = text.parse().unwrap();
+    doc["persona"]
+        .as_table_mut()
+        .unwrap()
+        .remove("source-check");
+    for (key, value) in d.added.iter().chain(d.replaced.iter()) {
+        let mut at = &mut doc;
+        let parts: Vec<&str> = key.split('.').collect();
+        for part in &parts[..parts.len() - 1] {
+            at = at
+                .entry(part.to_string())
+                .or_insert_with(|| toml::Value::Table(Default::default()))
+                .as_table_mut()
+                .unwrap();
+        }
+        at.insert(parts[parts.len() - 1].to_string(), value.clone());
+    }
+    let out = tmp.path().join("activated.toml");
+    fs::write(&out, doc.to_string()).unwrap();
+    spira_config::load(&out).expect("the strict load of the activated config passes");
 }
 
 #[test_id(t9tj0m4)]

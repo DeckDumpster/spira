@@ -28,7 +28,7 @@ earned by walking every requirement to a line of a draft, never by the drafts re
    not name.** The wiki checkout is `{{WIKI_DIR}}`: `grep -ril <subject> {{WIKI_DIR}}`. A draft
    built to a design the source does not name has the wrong authority.
 4. **Check every "already exists" premise against the landing ref.**
-   `git -C <repo> show <ref>:<path>` and `git -C <repo> grep <pattern> <ref>`. A premise is `true`
+   `git -C <repo> cat-file -p <ref>:<path>` and `git -C <repo> grep -e <pattern> <ref>`. A premise is `true`
    with its path at the landing ref, `false`, or `could-not-check`.
 5. **Walk the source's own acceptance, step by step**, through the drafts as written. A step the
    drafts do not make pass is a failed step.

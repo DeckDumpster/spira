@@ -1326,7 +1326,7 @@ mod tests {
         for needed in [
             "Bash(work source-verdict*)",
             "Bash(work ask*)",
-            "Bash(git -C * show*)",
+            "Bash(git -C * cat-file -p *)",
         ] {
             assert!(tools.contains(&needed), "{needed}: {tools:?}");
         }
@@ -1346,6 +1346,22 @@ mod tests {
                     || tool.strip_prefix("Bash(").is_some_and(|c| c.contains(b))),
                 "{tool}"
             );
+            if let Some(git) = tool.strip_prefix("Bash(git ") {
+                let verb = git.strip_prefix("-C * ").unwrap_or(git);
+                let verb = verb.split_whitespace().next().unwrap_or_default();
+                assert!(
+                    [
+                        "cat-file",
+                        "grep",
+                        "status",
+                        "ls-tree",
+                        "for-each-ref",
+                        "rev-parse"
+                    ]
+                    .contains(&verb.trim_end_matches(['*', ')'])),
+                    "a git verb that can write a file: {tool}"
+                );
+            }
         }
     }
 
