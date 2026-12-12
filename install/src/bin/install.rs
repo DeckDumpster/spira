@@ -1,7 +1,7 @@
 //! `spira-install` — the root installer (`install.sh`, in Rust). Named `spira-install`, not
 //! `install`: `/usr/bin/install` is a system command, and a release refuses to ship a binary
-//! that shadows one (release::build::clashes). Nine phases: preflight, conflict checks,
-//! config, build, database, units, hooks, cockpit, verify. Every tool this phase sequence
+//! that shadows one (release::build::clashes). Nine phases: config, preflight, conflict
+//! checks, build, database, units, hooks, cockpit, verify. Every tool this phase sequence
 //! calls that has not itself moved to Rust yet (`doctor.sh`, `build.sh`,
 //! `seed.sh`, `mail`, `release session-hook`, `release intake`, `exclude.sh`, `ready.sh`)
 //! is invoked by bare name on the launcher `PATH`, exactly as `install.sh` did — none of
@@ -24,6 +24,7 @@ use install::bootstrap::{self, nonempty_env, refuse_root_owner};
 use install::checks;
 use install::claude_channel;
 use install::install_units::{self, Ctx};
+use install::sites::{self, Sites};
 use install::systemctl::RealSystemctl;
 use install::telemetry::Endpoint;
 use std::io::Write;
@@ -751,9 +752,10 @@ fn refuse_instance(c: &install::guards::Conflict) -> ExitCode {
 }
 
 /// The launcher declares `SPIRA_TOML` and `SPIRA_RELEASE`; install refuses, naming the key,
-/// without either. The release's `bin/`+`spira/` go ahead of the operator's PATH, and the
-/// releases directory is the config's `spira.releases`.
-fn require_declared_config_and_release() -> Result<(), String> {
+/// without either. The release is this install's home: its `bin/`+`spira/` go ahead of the
+/// operator's PATH. A full install may run before its config exists, so only a standalone mode
+/// (`standalone`) requires `spira.releases` from a config that is not there yet.
+fn require_declared_config_and_release(standalone: bool) -> Result<(), String> {
     let root = install::guards::require_declared(
         nonempty_env("SPIRA_TOML").as_deref(),
         nonempty_env(spira_config::RELEASE_ENV).as_deref(),
@@ -766,11 +768,25 @@ fn require_declared_config_and_release() -> Result<(), String> {
             format!("{}:{}:{path}", bin.display(), root.join("spira").display()),
         );
     }
-    std::env::set_var(
-        "SPIRA_RELEASES",
-        spira_config::process::cfg("SPIRA_RELEASES")?,
-    );
+    std::env::set_var("SPIRA_HOME", root.join("spira"));
+    std::env::remove_var(sites::REPO_ENV);
+    if standalone || config_exists() {
+        std::env::set_var(
+            "SPIRA_RELEASES",
+            spira_config::process::cfg("SPIRA_RELEASES")?,
+        );
+    } else {
+        std::env::remove_var("SPIRA_RELEASES");
+    }
     Ok(())
+}
+
+/// Whether every layer `SPIRA_TOML` names is there to read.
+fn config_exists() -> bool {
+    spira_config::process::spec().is_ok_and(|spec| {
+        spec.split(':')
+            .all(|p| p.is_empty() || Path::new(p).is_file())
+    })
 }
 
 fn main() -> ExitCode {
@@ -785,11 +801,9 @@ fn run_main() -> (ExitCode, Endpoint) {
             return (ExitCode::from(2), Endpoint::Process);
         }
     };
-    match proc_starts_or_declared(
-        opts.proc_starts,
-        opts.system_user,
-        require_declared_config_and_release,
-    ) {
+    match proc_starts_or_declared(opts.proc_starts, opts.system_user, || {
+        require_declared_config_and_release(opts.channel_plugin || opts.system_user)
+    }) {
         Ok(true) => standalone_proc_starts(opts.instance.as_deref(), opts.dry),
         Ok(false) => (run_declared(opts), Endpoint::Process),
         Err(e) => {
@@ -911,59 +925,21 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     if opts.system_user {
         return standalone_system_user(&instance, opts.dry);
     }
-    // ---- phase -1: dependencies ----------------------------------------------------------
-    // Install provides what its own doctor demands BEFORE the preflight judges the host
-    // (law-install-installs-every-dependency, sp-k0n0j): a fresh host used to fail preflight on
-    // two things install could have supplied — dolt's telemetry flag and duckdb.
-    phase("phase -1: dependencies");
-    if let Err(e) = dependencies(opts.dry) {
-        eprintln!("install: {e}");
-        return ExitCode::from(1);
-    }
-
-    // ---- phase 0: preflight -------------------------------------------------------------
-    phase("phase 0: preflight");
-    // doctor is a compiled binary now (sp-yyk47, merged on top of this crate's own
-    // sp-31dm0) — was doctor.sh.
-    let (rc, out) = tool_output("doctor", &[], &[("SPIRA_DOCTOR_INSTALLING", "1")]);
-    for l in out.lines() {
-        println!("  {l}");
-    }
-    if rc != 0 {
-        eprintln!("\ninstall: preflight failed — see doctor output above");
-        return ExitCode::from(1);
-    }
-    info("preflight passed");
-
-    // ---- phase 0.5: conflicts -------------------------------------------------------------
-    if nonempty_env("SPIRA_INSTALL_CONFLICT_CONSIDERED").is_none() {
-        phase("phase 0.5: conflict checks");
-        if let Err(c) = conflicts(&instance) {
-            eprintln!("install: CONFLICT — {}", c.message);
-            eprintln!("install:   remedy: {}", c.remedy);
-            eprintln!("install:   override: SPIRA_INSTALL_CONFLICT_CONSIDERED=1");
-            return ExitCode::from(5);
-        }
-        info("conflict checks clear");
-    }
-
-    if let Some(p) = nonempty_env("CONFIGURE_PROD") {
-        let has_conf = Path::new(&p).join("conf.sh").is_file();
-        if let Err(e) = install::guards::configure_prod_guard(&p, has_conf) {
-            eprintln!("install: {e}");
-            return ExitCode::from(1);
-        }
-    }
-
-    // ---- phase 1: config --------------------------------------------------------------
-    phase("phase 1: config");
+    // ---- phase -2: config -----------------------------------------------------------------
+    // First: every later phase reads this box's locations from the config, and a first install
+    // has none until this one writes it.
+    phase("phase -2: config");
     // The one config (per Ryan 2026-10-07): the file SPIRA_TOML names — normally
     // produced by `release install-tarball` from the operator's answers. One already there is
     // validated and used, never overwritten; a missing one is produced here (asked for on a
     // terminal; with no terminal the refusal names each missing input).
     let mut changes = 0u32;
-    if opts.dry {
+    if opts.dry && !config_exists() {
         would("ensure the config SPIRA_TOML names (spira-config init)");
+        skip("no config yet: the remaining phases read their locations from it, so they are not planned");
+        return ExitCode::SUCCESS;
+    } else if opts.dry {
+        skip("config exists; a real run validates it");
     } else {
         let conf_d = match spira_config::resolve::locate_home_for_process() {
             Ok(h) => spira_config::resolve::default_conf_d(&h),
@@ -1000,9 +976,8 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         }
     }
 
-    // Resolve the locations the rest of install reads, now that the config exists. They
-    // were read straight from this process's environment, which a fresh host never sets,
-    // so the database phase initialised "" (sp-xbxcb). install.sh used to source conf.sh here.
+    // The locations the rest of install and the tools it starts read, from the config alone:
+    // whatever this process inherited under these names is replaced or removed.
     for (key, required) in [
         ("SPIRA_DB", true),
         ("SPIRA_RUN", true),
@@ -1010,15 +985,12 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         ("SPIRA_RELEASES", false),
         (spira_config::build_dir::BASE_ENV, false),
     ] {
-        if nonempty_env(key).is_some() {
-            continue;
-        }
         match spira_config::resolve::key_for_process(key) {
             Ok(v) if !v.trim().is_empty() => {
                 info(&format!("{key} = {v} (resolved from config)"));
                 std::env::set_var(key, v);
             }
-            Ok(_) | Err(_) if !required => {}
+            Ok(_) | Err(_) if !required => std::env::remove_var(key),
             Ok(_) => {
                 eprintln!("install: {key} resolved empty — refusing to continue");
                 return ExitCode::from(2);
@@ -1027,6 +999,58 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 eprintln!("install: cannot resolve {key}: {e}");
                 return ExitCode::from(2);
             }
+        }
+    }
+
+    let sites = match Sites::resolve(&std::env::vars().collect()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("install: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // ---- phase -1: dependencies ----------------------------------------------------------
+    // Install provides what its own doctor demands BEFORE the preflight judges the host
+    // (law-install-installs-every-dependency, sp-k0n0j): a fresh host used to fail preflight on
+    // two things install could have supplied — dolt's telemetry flag and duckdb.
+    phase("phase -1: dependencies");
+    if let Err(e) = dependencies(opts.dry) {
+        eprintln!("install: {e}");
+        return ExitCode::from(1);
+    }
+
+    // ---- phase 0: preflight -------------------------------------------------------------
+    phase("phase 0: preflight");
+    // doctor is a compiled binary now (sp-yyk47, merged on top of this crate's own
+    // sp-31dm0) — was doctor.sh.
+    let (rc, out) = tool_output("doctor", &[], &[("SPIRA_DOCTOR_INSTALLING", "1")]);
+    for l in out.lines() {
+        println!("  {l}");
+    }
+    if rc != 0 {
+        eprintln!("\ninstall: preflight failed — see doctor output above");
+        return ExitCode::from(1);
+    }
+    info("preflight passed");
+
+    // ---- phase 0.5: conflicts -------------------------------------------------------------
+    if nonempty_env("SPIRA_INSTALL_CONFLICT_CONSIDERED").is_none() {
+        phase("phase 0.5: conflict checks");
+        if let Err(c) = conflicts(&instance, ephemeral, &sites) {
+            eprintln!("install: CONFLICT — {}", c.message);
+            eprintln!("install:   remedy: {}", c.remedy);
+            eprintln!("install:   override: SPIRA_INSTALL_CONFLICT_CONSIDERED=1");
+            return ExitCode::from(5);
+        }
+        info("conflict checks clear");
+    }
+
+    if let Some(p) = nonempty_env("CONFIGURE_PROD") {
+        let has_conf = Path::new(&p).join("conf.sh").is_file();
+        if let Err(e) = install::guards::configure_prod_guard(&p, has_conf) {
+            eprintln!("install: {e}");
+            return ExitCode::from(1);
         }
     }
 
@@ -1227,11 +1251,9 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
 
     // ---- phase 4: units -------------------------------------------------------------------
     phase("phase 4: units");
-    let prod = nonempty_env("SPIRA_PROD").unwrap_or_default();
     if nonempty_env("SPIRA_INSTALL_PROD_GIT_CONSIDERED").is_none() {
-        let is_git = is_git_checkout(&prod);
-        let releases = nonempty_env("SPIRA_RELEASES").unwrap_or_default();
-        if let Err(e) = install::guards::prod_guard(&prod, is_git, false, &releases) {
+        let is_git = is_git_checkout(&sites.prod);
+        if let Err(e) = install::guards::prod_guard(&sites.prod, is_git, false, &sites.releases) {
             eprintln!("install: {e}");
             return ExitCode::from(2);
         }
@@ -1249,15 +1271,20 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         }
     }
 
-    let manifest = match bootstrap::manifest_from_env(&instance) {
-        Ok(m) => m,
+    let host = spira_config::process::spec().and_then(|_| {
+        let env = std::env::vars().collect();
+        let tail = install::orchestrate::path_tail().unwrap_or_default();
+        sites::units_host(&instance, &sites, &env, &spira_config::process::cfg, tail)
+    });
+    let host = match host {
+        Ok(h) => h,
         Err(e) => {
-            eprintln!("install: {e}");
+            eprintln!("install: phase units failed — {e}");
             return ExitCode::from(2);
         }
     };
-    let host = match bootstrap::host_from_env(&instance) {
-        Ok(h) => h,
+    let manifest = match bootstrap::manifest_from_env(&instance) {
+        Ok(m) => m,
         Err(e) => {
             eprintln!("install: {e}");
             return ExitCode::from(2);
@@ -1474,30 +1501,19 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
 
     // ---- phase 4.7: desired state ---------------------------------------------------------
     phase("phase 4.7: desired state");
-    let release_root = nonempty_env("SPIRA_HOME")
-        .map(|h| {
-            PathBuf::from(h)
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default()
-        })
+    let fragments = spira_config::process::cfg("SPIRA_DESIRED_FRAGMENTS_DIR")
+        .map(|dir| operator_fragments(Path::new(&dir)))
         .unwrap_or_default();
-    let default_doc = release_root.join("desired-state/examples/default.toml");
-    if !opts.dry && !default_doc.is_file() {
-        skip(&format!(
-            "no default desired state at {} — this install carries none to compose",
-            default_doc.display()
-        ));
-    } else if opts.dry {
-        would(&format!(
-            "run: spira compose {} + every *.toml in SPIRA_DESIRED_FRAGMENTS_DIR",
-            default_doc.display()
-        ));
-    } else {
-        let mut docs = vec![default_doc.to_string_lossy().into_owned()];
-        if let Ok(dir) = spira_config::process::cfg("SPIRA_DESIRED_FRAGMENTS_DIR") {
-            docs.extend(operator_fragments(Path::new(&dir)));
+    let docs = match sites::desired_documents(&sites.release, fragments) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("install: phase desired state failed — {e}");
+            return ExitCode::from(2);
         }
+    };
+    if opts.dry {
+        would(&format!("run: spira compose {}", docs.join(" ")));
+    } else {
         let args: Vec<&str> = std::iter::once("compose")
             .chain(docs.iter().map(String::as_str))
             .collect();
@@ -1526,22 +1542,25 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
 
     // ---- phase 5: hooks -------------------------------------------------------------------
     phase("phase 5: hooks");
-    let repo = nonempty_env("SPIRA_REPO").unwrap_or_default();
-    if Path::new(&repo).join(".git").is_dir() || Path::new(&repo).join(".git").is_file() {
-        if opts.dry {
-            would(&format!("run: spira/exclude.sh install {repo}"));
-        } else {
-            let (rc, out) = tool_output("exclude.sh", &["install", &repo], &[]);
-            print!("{out}");
-            if rc != 0 {
-                eprintln!("install: phase hooks failed — exclude.sh install failed — core.hooksPath not set");
-                return ExitCode::from(2);
-            }
+    let armed = sites::commit_hooks(&sites, opts.dry, &mut |tool, args| {
+        let (rc, out) = tool_output(tool, args, &[]);
+        print!("{out}");
+        match rc {
+            0 => Ok(()),
+            _ => Err("exclude.sh install failed — core.hooksPath not set".into()),
         }
-    } else {
-        skip(&format!(
-            "no git checkout at {repo} — no commit hooks to arm"
-        ));
+    });
+    match armed {
+        Ok(Some(line)) => skip(&line),
+        Ok(None) if opts.dry => would(&format!(
+            "run: spira/exclude.sh install {}",
+            sites.checkout().unwrap_or_default()
+        )),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("install: phase hooks failed — {e}");
+            return ExitCode::from(2);
+        }
     }
 
     if opts.ephemeral || opts.no_session_hook {
@@ -1565,7 +1584,8 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         }
     }
 
-    if let Some(glob) = nonempty_env("SPIRA_ALERT_GLOB") {
+    let alert_glob = bootstrap::declared("SPIRA_ALERT_GLOB");
+    if let Some(glob) = alert_glob {
         if opts.ephemeral {
             skip("alert intake skipped (--ephemeral)");
         } else if opts.dry {
@@ -1941,165 +1961,21 @@ fn create_beads_store(lc: &str, prefix: &str, port: u16, dbname: &str) -> (i32, 
     }
 }
 
-/// Conflict checks 1–5 (root `install.sh` phase 0.5), resolved with real `/proc`, `flock` and
-/// a TCP probe, decided by [`install::guards`].
-fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
-    use install::guards::*;
-    let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
-    let unit_dir = bootstrap::unit_dir();
-    let our_dir = Path::new(&home)
-        .canonicalize()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or(home.clone());
-
-    // Conflict 1: a foreign harness copy, read from the installed scheduler unit (the loop's one
-    // process since the scheduler consolidation; the sentinel timer it replaced is retired).
-    // Tried against SPIRA_HOME first, then against dirname(SPIRA_PROD or SPIRA_HOME)/bin — the
-    // unit ExecStarts the release's bin/spira-runtime, and comparing only SPIRA_HOME refused
-    // every reinstall of a cutover install as foreign: either match clears it.
-    let runtime_file = unit_dir.join(format!("spira-runtime-{instance}.service"));
-    let installed_exec_dir = std::fs::read_to_string(&runtime_file).ok().and_then(|t| {
-        t.lines()
-            .find_map(|l| l.strip_prefix("ExecStart="))
-            .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
-            .and_then(|exe| {
-                Path::new(&exe)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .and_then(|d| Path::new(&d).canonicalize().ok())
-            .map(|p| p.to_string_lossy().to_string())
-    });
-    let prod = nonempty_env("SPIRA_PROD").unwrap_or_else(|| home.clone());
-    let bin_dir = Path::new(&prod)
-        .parent()
-        .map(|p| p.join("bin"))
-        .map(|p| p.to_string_lossy().to_string())
-        .map(|p| {
-            Path::new(&p)
-                .canonicalize()
-                .map(|c| c.to_string_lossy().to_string())
-                .unwrap_or(p)
-        })
-        .unwrap_or_default();
-    if conflict_foreign(instance, installed_exec_dir.as_deref(), &our_dir).is_err() {
-        conflict_foreign(instance, installed_exec_dir.as_deref(), &bin_dir)?;
-    }
-
-    // Conflict 2: a live dwarf under this installation.
-    live_dwarf_conflict(&home, &prod, &proc_cmdlines())?;
-
-    // Conflict 3: the landing gate's tree lock.
-    let repo_base = nonempty_env("SPIRA_REPO")
-        .map(|r| {
-            Path::new(&r)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    let run = nonempty_env("SPIRA_RUN").unwrap_or_default();
-    let lock = format!("{run}/worktree/.gate.{repo_base}.lock");
-    let held = Path::new(&lock).is_file() && !flock_free(&lock);
-    conflict_lock(&lock, held)?;
-
-    // Conflict 4: instance argument / run-dir collision.
-    let conf_file = nonempty_env("SPIRA_CONF_FILE").unwrap_or_default();
-    let conf_instance = std::fs::read_to_string(&conf_file)
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                l.trim_start()
-                    .strip_prefix("SPIRA_INSTANCE")
-                    .map(str::to_string)
-            })
-        })
-        .and_then(|l| {
-            l.split('=')
-                .nth(1)
-                .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
-        });
-    conflict_instance_arg(instance, conf_instance.as_deref(), &conf_file)?;
-    let our_unit = format!("spira-runtime-{instance}.service");
-    let mut others = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&unit_dir) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("spira-runtime-") && n.ends_with(".service") && n != our_unit {
-                if let Ok(t) = std::fs::read_to_string(e.path()) {
-                    if let Some(rd_line) = t.lines().find_map(|l| {
-                        l.strip_prefix("StandardOutput=append:")
-                            .or_else(|| l.strip_prefix("StandardError=append:"))
-                    }) {
-                        if let Some(dir) = Path::new(rd_line).parent() {
-                            let real = dir
-                                .canonicalize()
-                                .map(|p| p.to_string_lossy().to_string())
-                                .unwrap_or_else(|_| dir.to_string_lossy().to_string());
-                            others.push((n.clone(), real));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let run_real = Path::new(&run)
-        .canonicalize()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or(run.clone());
-    conflict_instance_run(
-        &run_real,
-        &our_unit,
-        others.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-    )?;
-
-    // Conflict 5: a Dolt port collision.
-    let dolt_data = nonempty_env("SPIRA_DOLT_DATA").unwrap_or_default();
-    let port = read_yaml_port(&format!("{dolt_data}/dolt-server.yaml")).unwrap_or(3307);
-    let listening = !dolt_data.is_empty() && tcp_up(port);
-    let servers = dolt_servers();
-    conflict_dolt(
-        &dolt_data,
-        port,
-        listening,
-        servers.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-    )?;
-
-    Ok(())
-}
-
-/// Conflict 2 over resolved names: `<releases>/current/spira` and the tag directory it names
-/// are one installation, whichever of the two either side was launched with.
-fn live_dwarf_conflict(
-    home: &str,
-    prod: &str,
-    cmdlines: &[(String, String)],
+/// Conflict checks 1–5 (phase 0.5), over real `/proc`, `flock` and a TCP probe.
+fn conflicts(
+    instance: &str,
+    ephemeral: bool,
+    sites: &Sites,
 ) -> Result<(), install::guards::Conflict> {
-    let canonical = |p: &str| {
-        Path::new(p)
-            .canonicalize()
-            .ok()
-            .map(|c| c.to_string_lossy().to_string())
-    };
-    let mut homes: Vec<String> = [home, prod]
-        .iter()
-        .flat_map(|p| [Some(p.to_string()), canonical(p)])
-        .flatten()
-        .collect();
-    homes.sort();
-    homes.dedup();
-    let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
-    let resolved: Vec<(&str, String)> = cmdlines
-        .iter()
-        .map(|(pid, cmd)| {
-            let mut argv: Vec<String> = cmd.split('\0').map(str::to_string).collect();
-            if let Some(real) = install::guards::dwarf_home(cmd).and_then(canonical) {
-                argv[2] = real;
-            }
-            (pid.as_str(), argv.join("\0"))
-        })
-        .collect();
-    install::guards::conflict_dwarf(&homes, resolved.iter().map(|(p, c)| (*p, c.as_str())))
+    let unit_dir = bootstrap::unit_dir();
+    sites::foreign_units(instance, sites, &unit_dir)?;
+    sites::live_dwarf(sites, &proc_cmdlines())?;
+    sites::gate_lock(sites, &flock_free)?;
+    let configured = (!ephemeral).then(configured_instance).flatten();
+    install::guards::conflict_instance_arg(instance, configured.as_deref(), &sites.toml)?;
+    sites::shared_run_dir(instance, sites, &unit_dir)?;
+    let port = read_yaml_port(&format!("{}/dolt-server.yaml", sites.dolt_data)).unwrap_or(3307);
+    sites::dolt_port(sites, port, tcp_up(port), &dolt_servers())
 }
 
 fn proc_cmdlines() -> Vec<(String, String)> {
@@ -2119,14 +1995,14 @@ fn proc_cmdlines() -> Vec<(String, String)> {
     out
 }
 
-fn flock_free(path: &str) -> bool {
+fn flock_free(path: &Path) -> Result<bool, String> {
     spira_config::bounded::bounded("flock")
         .arg("-n")
         .arg(path)
         .arg("true")
         .status()
         .map(|s| s.success())
-        .unwrap_or(true)
+        .map_err(|e| format!("cannot run flock on {}: {e}", path.display()))
 }
 
 fn dolt_servers() -> Vec<(String, String)> {
@@ -3656,45 +3532,38 @@ mod proc_starts_phase_tests {
 }
 
 #[cfg(test)]
-mod live_dwarf_tests {
+mod launch_tests {
     use super::*;
 
-    fn dwarf_of(home: &Path) -> Vec<(String, String)> {
-        vec![(
-            "77".into(),
-            format!("rels/t1/bin/dwarf\0--home\0{}\0builder\0", home.display()),
-        )]
-    }
-
-    #[test_id(t241n3c)]
+    #[test_id(ts5jbjs)]
     #[test]
-    fn a_dwarf_is_this_installations_however_either_side_spells_the_home() {
-        let td = testkit::TempDir::new("live-dwarf");
-        let root = td.path().canonicalize().unwrap();
-        let (tag, current, other) = (root.join("tag"), root.join("current"), root.join("other"));
-        std::fs::create_dir_all(&tag).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::os::unix::fs::symlink(&tag, &current).unwrap();
-        let spelt = |p: &Path| p.display().to_string();
-        let refuses = |home: &Path, prod: &Path, dwarf: &Path| {
-            live_dwarf_conflict(&spelt(home), &spelt(prod), &dwarf_of(dwarf)).is_err()
-        };
-        assert!(
-            refuses(&current, &current, &tag),
-            "SPIRA_HOME a symlink, the dwarf names its target"
+    fn a_launch_before_its_config_exists_is_not_refused_and_inherits_no_location() {
+        let t = testkit::TempDir::new("install-first-launch");
+        let release = t.path().display().to_string();
+        let toml = t.join("none-yet.toml").display().to_string();
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(toml.as_str())),
+            ("SPIRA_RELEASE", Some(release.as_str())),
+            ("SPIRA_HOME", Some("elsewhere")),
+            ("SPIRA_REPO", Some("elsewhere")),
+            ("SPIRA_RELEASES", Some("elsewhere")),
+            ("SPIRA_INSTANCE", None),
+            ("PATH", Some(system_paths::USR_BIN)),
+        ]);
+        require_declared_config_and_release(false).expect("a first install is launched");
+        assert_eq!(
+            nonempty_env("SPIRA_HOME"),
+            Some(t.join("spira").display().to_string())
         );
-        assert!(
-            refuses(&tag, &tag, &current),
-            "the dwarf names a symlink to SPIRA_HOME"
+        assert_eq!(nonempty_env("SPIRA_REPO"), None);
+        assert_eq!(nonempty_env("SPIRA_RELEASES"), None);
+        let dry = parse_args_from(["--dry-run".to_string()]).unwrap();
+        assert_eq!(
+            format!("{:?}", install_or_system_user(dry)),
+            format!("{:?}", ExitCode::SUCCESS)
         );
-        assert!(
-            refuses(&other, &current, &tag),
-            "the dwarf's home is SPIRA_PROD"
-        );
-        assert!(
-            !refuses(&current, &current, &other),
-            "another installation's dwarf"
-        );
+        let e = require_declared_config_and_release(true).unwrap_err();
+        assert!(e.contains(&toml), "{e}");
     }
 }
 

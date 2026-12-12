@@ -56,7 +56,7 @@ drift checks `unit_drift`, `checkout_drift` and `bdi_drift`.
 
 ### Environment and keys
 
-`spira-install` requires `SPIRA_TOML` and `SPIRA_RELEASE`. It reads, among others, `SPIRA_RUN`, `SPIRA_DB`,
+`spira-install` requires `SPIRA_TOML` and `SPIRA_RELEASE`, and takes its home from the release: every location comes from one of those two, and an inherited `SPIRA_HOME`, `SPIRA_REPO` or path key does not stand in for the config. It reads, among others, `SPIRA_RUN`, `SPIRA_DB`,
 `SPIRA_DOLT_DATA`, `SPIRA_RELEASES`, `SPIRA_PROD`, `SPIRA_INSTANCE`, `SPIRA_SCCACHE_DAV_ADDR`,
 `SPIRA_ALERT_GLOB`, `SPIRA_DESIRED_FRAGMENTS_DIR` and `SPIRA_MAIL_READERS` through `spira-config`.
 `SPIRA_INSTALL_FORCE` skips the unit preflight, `SPIRA_SYSTEMCTL` names a substitute `systemctl`, and
@@ -83,19 +83,19 @@ order. A failed phase stops the run.
 
 | Phase | What happens |
 |---|---|
+| -2 config | First, so a launch with no config writes it before anything reads it: ensures `spira.toml` exists and validates, then resolves the database, run, data and releases directories. With `--dry-run` and no config, stops here. |
 | -1 dependencies | Fetches the few external programs the harness pins into `~/.local/bin`, turns off the database's own telemetry, and builds the pinned tool environment from the release's `flake.nix`. |
 | 0 preflight | Runs `doctor`. A non-zero exit ends the install with code 1. |
-| 0.5 conflicts | Refuses when another installation would collide: a foreign install directory, a live dwarf under this home, a held gate lock, an instance name that differs from the configured one, another instance using this run directory, or a database server on the port serving another data directory. |
-| 1 config | Ensures `spira.toml` exists and validates, then resolves the run directory, database, data directory and releases directory. |
+| 0.5 conflicts | Refuses when another installation would collide: a scheduler unit exec'ing outside the `bin/` rendered from `spira.prod`, a live dwarf under `spira.prod`, a held gate lock on the home repository (or no checkout registered for it), an instance name that differs from the configured one, another instance using this run directory, or a database server on the port serving another data directory. |
 | 1.5 credential | Creates the lifecycle store's credential and its read-only twin. |
 | 2 build | Runs the build script, unless skipped. |
 | 3 database | Refuses a database inside a git checkout or one that has a remote; starts a temporary database server, waits for it, and creates the beads database, retrying up to three times. |
-| 4 units | Ensures the operator's mailbox, runs the unit preflight, renders and installs units, then waits for the database service and the store to answer. |
+| 4 units | Refuses unless `home_repo` has a registered git checkout, which the units take as `--repo`. Ensures the operator's mailbox, runs the unit preflight, renders and installs units, then waits for the database service and the store to answer. |
 | 4.4–4.5 | Starts the content reader and the control store. Seeds the statutes once the content store answers, sweeps stale certify locks, and enables lingering so user units run without a login. |
-| 4.7 desired state | Composes the default desired-state document with any fragments. |
+| 4.7 desired state | Composes the release's `desired-state/examples/default.toml` with any fragments; a release without it fails the phase. |
 | 4.8 round records | Removes leftover per-repository round record files, refusing while one names a round the store still holds open. |
 | 4.9 funnel mapping | With `spira.tailscale` true and the `forge.changed` listener configured, maps Tailscale Funnel's `/github` on `spira.forge_hook_funnel_port` to the listener's loopback port. Refuses a port that already serves another handler, since Funnel is per port; warns and continues while tailscale is down. With `spira.tailscale` false it runs no `tailscale` and says it skipped the phase. |
-| 5 hooks | Installs the bead-exclusion hook in the home repository, the session hook, the channel plugin (without `claude` on `PATH`, a warning naming the later command instead), and alert intake when a glob is configured. |
+| 5 hooks | Installs the bead-exclusion hook in the checkout registered for `home_repo`, the session hook, the channel plugin (without `claude` on `PATH`, a warning naming the later command instead), and alert intake when a glob is configured. |
 | 6 cockpit | Brings the cockpit layout up. |
 | 7 verify | Runs the readiness script and restarts the loom. Not ready gives exit 3. |
 
