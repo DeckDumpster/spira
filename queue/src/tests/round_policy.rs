@@ -7,9 +7,9 @@ use super::*;
 
 const OWN_IMAGE: &str = "registry.example/own:1";
 
-struct Doc {
-    toml: PathBuf,
-    fixture: PathBuf,
+pub(super) struct Doc {
+    pub(super) toml: PathBuf,
+    pub(super) fixture: PathBuf,
 }
 
 fn policy_text(doc: &Doc, gate_argv: &str, round_argv: &str, fixture_digest: &str) -> String {
@@ -21,11 +21,11 @@ fn policy_text(doc: &Doc, gate_argv: &str, round_argv: &str, fixture_digest: &st
     )
 }
 
-fn digest_of(doc: &Doc) -> String {
+pub(super) fn digest_of(doc: &Doc) -> String {
     spira_config::check_policy::digest_path(&doc.fixture).unwrap()
 }
 
-fn register(t: &T, doc: &Doc, gate_argv: &str, round_argv: &str, fixture_digest: &str) {
+pub(super) fn register(t: &T, doc: &Doc, gate_argv: &str, round_argv: &str, fixture_digest: &str) {
     spira_config::repo_policy::set(
         "spira",
         "home",
@@ -39,7 +39,7 @@ fn register(t: &T, doc: &Doc, gate_argv: &str, round_argv: &str, fixture_digest:
 }
 
 /// A queue.local round world whose repository has a registered policy.
-fn policy_world() -> (T, Doc) {
+pub(super) fn policy_world() -> (T, Doc) {
     let mut t = round_world();
     let toml = t.dir.join("operator.toml");
     fs::write(
@@ -55,7 +55,7 @@ fn policy_world() -> (T, Doc) {
     (t, doc)
 }
 
-fn open(t: &T, members: &str) -> String {
+pub(super) fn open(t: &T, members: &str) -> String {
     assert_eq!(
         t.run(&["round", "open", "--members", members]),
         0,
@@ -80,7 +80,7 @@ fn declare_tree_testenv(t: &T, ci_entry: &str) {
     .unwrap();
 }
 
-fn certificate(t: &T) -> gate::cert::Cert {
+pub(super) fn certificate(t: &T) -> gate::cert::Cert {
     let p = gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap();
     gate::cert::certifies(
         &fs::read_to_string(p).unwrap(),
@@ -90,7 +90,7 @@ fn certificate(t: &T) -> gate::cert::Cert {
     .unwrap()
 }
 
-fn runs(t: &T, check: &str) -> usize {
+pub(super) fn runs(t: &T, check: &str) -> usize {
     t.scripts
         .policy_runs
         .borrow()

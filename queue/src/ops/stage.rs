@@ -693,7 +693,7 @@ fn stage_test_native(
         reds,
         unjudged,
         ..
-    } = run_round_checks(w, c, batch, wt, &p, &results, &deny_path);
+    } = run_round_checks(w, c, batch, wt, &p, &results, &deny_path, None);
     if !unjudged.is_empty() {
         return fault(format!(
             "round check {} left no verdict (round-vm exited {}){}",
