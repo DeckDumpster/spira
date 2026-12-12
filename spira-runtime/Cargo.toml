@@ -14,16 +14,14 @@ test-bins = ["spira-config", "spira-lc", "worker-housekeeping"]
 name = "it"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "pressure_source"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "decider_reads"
-required-features = ["integration"]
-
-[[test]]
-name = "decider_facts"
 required-features = ["integration"]
 
 [lib]

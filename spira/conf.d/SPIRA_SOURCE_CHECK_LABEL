@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=source-check
+DOC=THE SOURCE-CHECK PARTITION LABEL — the label on a pass bead that calls the source-check persona to judge a Skuld request's drafts against the source the request names.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Read by source-check.rune's predicate and stamped on each pass. Disjoint from the plan,
+    # Skuld and steward labels: a source-check session must never claim plan work.
+    : "${SPIRA_SOURCE_CHECK_LABEL:=source-check}"
+SPIRA_CONF_DEFAULT_EOF

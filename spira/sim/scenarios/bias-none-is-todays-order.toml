@@ -1,0 +1,40 @@
+# Proof 4 of the bias design: with no bias, claims come in today's order: REWORK first, then
+# priority, then id. sp-x is claimed first, goes red, and is claimed again ahead of the better
+# priority bead filed while it was being built.
+id = "tinfwk9"
+driver = "loop"
+until = 9000000
+stopped_until = 500000
+
+[[bead]]
+id = "sp-x"
+at = 30000
+priority = 2
+submits = [60000]
+
+[[bead]]
+id = "sp-y"
+at = 200000
+priority = 0
+
+[[bead]]
+id = "sp-z"
+at = 200000
+priority = 2
+
+[[verdict]]
+at = 300000
+bead = "sp-x"
+verdict = "red"
+
+[[claim]]
+bead = "sp-x"
+
+[[claim]]
+bead = "sp-x"
+
+[[claim]]
+bead = "sp-y"
+
+[[claim]]
+bead = "sp-z"

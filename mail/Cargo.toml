@@ -7,13 +7,8 @@ autotests = false
 description = "mail — Maildir mailboxes for operator/concierge messages: send with transport lint and repeat-guard, list/read/count/done and sendmail (RFC 5322 reply intake), and the readings the scheduler's mail.reconcile and mail.tidy tasks use. Replaces spira/mail.sh (sp-ooh1k)."
 
 [[test]]
-name = "dwarf_hook"
-path = "tests/dwarf_hook.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "sendmail_verb"
-path = "tests/sendmail_verb.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

@@ -22,6 +22,7 @@ use spira_store::lc_call::LcClient;
 
 use crate::core::{Core, Mode, Out, Owed, Saved, TopicRow, LIVENESS};
 use crate::protocol::{Delivery, Reading, ReadingState, Reply, Request, SUPERSEDED};
+use crate::transcript;
 
 /// The most a command waits for the broker to acknowledge what it asked of it.
 const ACK_DEADLINE: Duration = Duration::from_secs(3);
@@ -50,6 +51,8 @@ pub struct Options {
     pub name: String,
     pub broker: PathBuf,
     pub control_dir: PathBuf,
+    /// The run directory, where the Concierge's session record is kept.
+    pub run: PathBuf,
     pub clock: Arc<dyn Clock>,
     pub metrics: Option<MetricsSink>,
     pub seen: Seen,
@@ -196,6 +199,7 @@ type SetWriter = dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync;
 struct Server {
     name: String,
     set: PathBuf,
+    run: PathBuf,
     write_set: Box<SetWriter>,
     state: Mutex<State>,
     changed: Condvar,
@@ -570,6 +574,33 @@ impl Server {
         }
     }
 
+    fn adopt(&self, state: &mut State, session: &str) -> Reply {
+        let record = self.run.join(transcript::RECORD);
+        let named = transcript::read_record(&self.run).map(|r| r.id);
+        if named.as_deref() != Some(session) {
+            return Reply::Refused(format!(
+                "{session} is not the session {} names ({}); the record must name {session} before it can be adopted",
+                record.display(),
+                named.as_deref().unwrap_or("none"),
+            ));
+        }
+        let old = state.core.saved().session;
+        if old.as_deref() == Some(session) {
+            return Reply::Done {
+                out: format!("the session already is {session}; nothing was written"),
+                warning: None,
+            };
+        }
+        let out = state.core.adopt_session(session);
+        if let Some(why) = self.apply(state, out).unsaved {
+            return unsaved(&format!("the session is {session}"), &why);
+        }
+        Reply::Done {
+            out: format!("session {} -> {session}", old.as_deref().unwrap_or("none")),
+            warning: None,
+        }
+    }
+
     fn command(&self, request: Request) -> Reply {
         if matches!(request, Request::Add { .. }) {
             self.read_record();
@@ -665,6 +696,7 @@ impl Server {
                     warning: None,
                 };
             }
+            Request::Adopt { session } => return self.adopt(&mut state, &session),
             Request::Hello => {
                 let greeted = state.greet(&self.name);
                 self.tell_reading(&mut state);
@@ -1132,6 +1164,7 @@ pub fn run(options: Options) -> Result<(), String> {
         telemetry: telemetry(options.metrics, options.name.clone()),
         name: options.name,
         set,
+        run: options.run,
         write_set: Box::new(spira_config::write_atomic),
         state: Mutex::new(State::new(core)),
         changed: Condvar::new(),
@@ -1181,6 +1214,7 @@ mod tests {
         Server {
             name: "t".into(),
             set: dir.join("t.subs"),
+            run: dir.join("run"),
             write_set: Box::new(spira_config::write_atomic),
             state: Mutex::new(State::new(core)),
             changed: Condvar::new(),
@@ -1191,6 +1225,109 @@ mod tests {
                 mailboxes: vec!["concierge".to_string()],
             },
         }
+    }
+
+    fn record(server: &Server, id: &str) {
+        std::fs::create_dir_all(&server.run).unwrap();
+        std::fs::write(server.run.join(transcript::RECORD), format!("{id}\n/cwd\n")).unwrap();
+    }
+
+    fn core_given_to(session: &str) -> Core {
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
+        core.reader_session(Some(session.to_string()));
+        core.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        let sent = core.message("bead/sp-a/state", br#"{"state":"A"}"#, true, Mode::Acking);
+        core.ack(sent.receipts[0].seq);
+        core.released();
+        core
+    }
+
+    fn saved_session(server: &Server) -> Option<String> {
+        load(&server.set).unwrap().session
+    }
+
+    #[test_id(trot6xm)]
+    #[test]
+    fn adopt_of_the_recorded_session_says_old_and_new_and_replays_nothing() {
+        let dir = TempDir::new("sub-adopt");
+        let core = core_given_to("old");
+        let server = server(dir.path(), core);
+        record(&server, "new");
+
+        let reply = server.command(Request::Adopt {
+            session: "new".into(),
+        });
+
+        let Reply::Done { out, .. } = reply else {
+            panic!("{reply:?}")
+        };
+        assert!(out.contains("old") && out.contains("new"), "{out}");
+        assert_eq!(saved_session(&server).as_deref(), Some("new"));
+        let (_, lines) = server.attach(
+            Request::Channel {
+                session: Some("new".into()),
+            },
+            None,
+        );
+        assert!(lines.try_iter().all(|l| !l.contains("bead/sp-a/state")));
+        assert_eq!(server.lock().owed.total(), 0);
+        assert_eq!(server.lock().core.saved().subs[0].delivered.len(), 1);
+    }
+
+    #[test_id(tgzxyk1)]
+    #[test]
+    fn adopt_of_another_session_is_refused_naming_both_ids_and_the_record() {
+        let dir = TempDir::new("sub-adopt");
+        let core = core_given_to("old");
+        let server = server(dir.path(), core);
+        record(&server, "recorded");
+        std::fs::write(&server.set, "").unwrap();
+
+        let reply = server.command(Request::Adopt {
+            session: "other".into(),
+        });
+
+        let Reply::Refused(why) = reply else {
+            panic!("{reply:?}")
+        };
+        let path = server.run.join(transcript::RECORD);
+        for want in ["other", "recorded", &path.display().to_string()] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
+        assert_eq!(std::fs::read_to_string(&server.set).unwrap(), "");
+        assert_eq!(server.lock().core.saved().session.as_deref(), Some("old"));
+        assert_eq!(server.lock().core.saved().subs[0].delivered.len(), 1);
+
+        std::fs::remove_file(&path).unwrap();
+        let Reply::Refused(why) = server.command(Request::Adopt {
+            session: "other".into(),
+        }) else {
+            panic!("a missing record is refused")
+        };
+        assert!(why.contains(&path.display().to_string()), "{why}");
+    }
+
+    #[test_id(to9x1vv)]
+    #[test]
+    fn adopt_of_the_session_already_saved_writes_nothing_and_says_so() {
+        let dir = TempDir::new("sub-adopt");
+        let core = core_given_to("same");
+        let server = server(dir.path(), core);
+        record(&server, "same");
+
+        let reply = server.command(Request::Adopt {
+            session: "same".into(),
+        });
+
+        let Reply::Done { out, .. } = reply else {
+            panic!("{reply:?}")
+        };
+        assert!(out.contains("already"), "{out}");
+        assert!(!server.set.exists());
     }
 
     /// A server whose acking reader is sent `topics`, over a mail root holding `files`.

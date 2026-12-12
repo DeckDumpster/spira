@@ -491,7 +491,10 @@ pub fn foreign_bead_reference<'a>(
             continue;
         }
         // A verdict's title, quote and reasons are a draft's words, which may name any item.
-        if verb != "verdict" && looks_like_bead_id(prefix, a) && !a.eq_ignore_ascii_case(bound) {
+        if !matches!(verb, "verdict" | "source-verdict")
+            && looks_like_bead_id(prefix, a)
+            && !a.eq_ignore_ascii_case(bound)
+        {
             return Some(a);
         }
     }
@@ -526,6 +529,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
 ];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
@@ -573,6 +577,7 @@ pub const VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
     "ask",
     "read",
     "list",
@@ -1150,12 +1155,12 @@ pub fn build_request_in(
     let mut req = vec!["work".to_string(), bound.to_string(), verb.to_string()];
     match verb {
         "show" => {}
-        "note" | "cite-check" | "verdict" => {
+        "note" | "cite-check" | "verdict" | "source-verdict" => {
             req.extend(verb_args.iter().cloned());
             if let Some(b) = body {
                 req.extend(["--stdin".to_string(), b.to_string()]);
             }
-            if verb == "verdict" {
+            if matches!(verb, "verdict" | "source-verdict") {
                 req.extend(["--actor".to_string(), actor.to_string()]);
             }
         }
@@ -1169,7 +1174,10 @@ pub fn build_request_in(
             {
                 return Err(refusal(R::SubmitTipArg, "submit", &[("flag", t)]));
             }
-            req.extend(verb_args.iter().cloned());
+            req.extend(verb_args.iter().filter(|a| a.as_str() != "-").cloned());
+            if let Some(b) = body {
+                req.extend(["--stdin".to_string(), b.to_string()]);
+            }
             req.extend(["--tip".to_string(), tip.to_string()]);
             if let Some(d) = build_dir {
                 req.extend(["--build-dir".to_string(), d.to_string()]);
@@ -1342,6 +1350,30 @@ mod tests {
         let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
             .expect_err("unknown verb");
         assert!(err.contains("no-such-verb"), "{err}");
+    }
+
+    #[test_id(tlm84sz)]
+    #[test]
+    fn a_submit_with_a_refutation_carries_its_stdin_text_beside_the_flag_and_not_the_dash() {
+        let args: Vec<String> = ["--refutes", "tnew0001:3", "-"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let req = build_request_with_body(
+            "sp",
+            "sp-3m1p9",
+            "submit",
+            &args,
+            Some("abc"),
+            "dwarf",
+            Some("the clock is a parameter"),
+        )
+        .unwrap();
+        let at = |f: &str| req.iter().position(|a| a == f).unwrap();
+        assert_eq!(req[at("--refutes") + 1], "tnew0001:3");
+        assert_eq!(req[at("--stdin") + 1], "the clock is a parameter");
+        assert!(!req.iter().any(|a| a == "-"), "{req:?}");
+        assert_eq!(req[at("--tip") + 1], "abc");
     }
 
     fn selection_fixture() -> (testkit::TempDir, String) {

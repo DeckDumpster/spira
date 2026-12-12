@@ -1,7 +1,7 @@
 name = "sentinel-call"
 mode = "act"
 wakes = ["lifecycle/", "readiness/", "planning/"]
-reads = ["locks/lifecycle/"]
+reads = ["locks/lifecycle/", "bias/"]
 effects = [
     "sentinel-call.observe",
     "sentinel-call.unit_start",

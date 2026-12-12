@@ -15,13 +15,8 @@ name = "landing-pass"
 path = "src/main.rs"
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "landing_tree"
-path = "tests/landing_tree.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

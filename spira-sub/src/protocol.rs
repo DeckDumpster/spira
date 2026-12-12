@@ -33,6 +33,10 @@ pub enum Request {
         #[serde(default)]
         session: Option<String>,
     },
+    /// Counts what `run` has delivered as given to `session`, which the record must name.
+    Adopt {
+        session: String,
+    },
     /// Queues one "channel attached" delivery for the attached acking reader.
     Hello,
     /// Whether a session is reading: answered with a [`Reading`] as JSON.
@@ -101,6 +105,7 @@ impl Request {
             Request::Follow => "follow",
             Request::Receive { .. } => "receive",
             Request::Channel { .. } => "channel",
+            Request::Adopt { .. } => "adopt",
             Request::Hello => "hello",
             Request::Reading => "reading",
             Request::Ack { .. } => "ack",
