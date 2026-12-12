@@ -289,6 +289,13 @@ enum Entry {
     Policy(CheckPolicy),
 }
 
+impl Entry {
+    /// Whether the run's checks are under the offline isolation profile.
+    fn offline(&self) -> bool {
+        matches!(self, Entry::Policy(p) if p.isolation.is_some())
+    }
+}
+
 pub struct Deps<'a> {
     pub rt: &'a dyn ContainerRuntime,
     /// Where a foreign tier that declares `needs` runs.
@@ -623,11 +630,10 @@ fn run_foreign(
         return Finish::fault(2, "results-dir", 0);
     }
     *started.borrow_mut() = Some(results.clone());
-    let isolated =
-        matches!(entry, Entry::Policy(p) if p.isolation.is_some()).then_some(foreign::Isolated {
-            repo: tested.repo,
-            commit: tested.commit,
-        });
+    let isolated = entry.offline().then_some(foreign::Isolated {
+        repo: tested.repo,
+        commit: tested.commit,
+    });
     let images: std::collections::BTreeSet<String> = tiers
         .iter()
         .filter(|t| decl.tier[*t].needs.is_empty())
@@ -1583,7 +1589,8 @@ fn run_recorded(
             }
         },
     };
-    let share_tree = entry.as_ref().and_then(|_| {
+    // A profiled check mounts its own checkout, so a share's would be left registered and unused.
+    let share_tree = entry.as_ref().filter(|e| !e.offline()).and_then(|_| {
         foreign::share_tree(
             &spira_config::foreign_cache::root(&s.run),
             &repo.name,

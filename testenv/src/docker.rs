@@ -110,23 +110,7 @@ impl DockerCli for ProcDocker {
     }
 
     fn query(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
-        let errs = runtime::temp_output();
-        let Ok(err_file) = fs::File::create(&errs) else {
-            return ExecOutcome {
-                rc: 127,
-                output: format!("cannot make {}", errs.display()),
-            };
-        };
-        let mut cmd = self.command(args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(err_file);
-        let mut out = runtime::capture_bounded(cmd, deadline);
-        if out.rc != 0 && out.rc != 127 {
-            out.output = runtime::read_lossy(&errs);
-        }
-        let _ = fs::remove_file(&errs);
-        out
+        runtime::query(self.command(args), deadline)
     }
 
     fn run(

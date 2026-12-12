@@ -1579,7 +1579,7 @@ mod admission_wait {
 
     const OFFLINE: &str = "isolation = \"offline\"\n[[check]]\nname = \"reg\"\nargv = [\"registered\"]\nimage = \"i@sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n";
 
-    fn offline_run(name: &str, rt: &FakeRuntime) -> ForeignRun {
+    fn offline_run(name: &str, rt: &FakeRuntime, flags: &[&str]) -> ForeignRun {
         foreign_run_via(
             name,
             "",
@@ -1587,7 +1587,7 @@ mod admission_wait {
             &[],
             &crate::fixture::fake::NO_HOST,
             &|_| Ok(Some(policy_of(OFFLINE))),
-            &[],
+            flags,
             rt,
         )
     }
@@ -1610,7 +1610,7 @@ mod admission_wait {
             ]);
             fs::write(req.mount.join("written"), "x").unwrap();
         }));
-        let run = offline_run("testenv-offline-checkout", &rt);
+        let run = offline_run("testenv-offline-checkout", &rt, &[]);
         assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
         let calls = rt.once_calls.lock().unwrap().clone();
         let [req] = &calls[..] else {
@@ -1646,12 +1646,28 @@ mod admission_wait {
         assert!(!req.mount.exists(), "{}", req.mount.display());
     }
 
+    #[test_id(ta7a3su)]
+    #[test]
+    fn a_profiled_run_takes_no_share_so_its_checkout_is_removed_even_when_one_is_asked_for() {
+        let rt = FakeRuntime::new();
+        let run = offline_run("testenv-offline-share", &rt, &["--share-keep", "k"]);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+        let calls = rt.once_calls.lock().unwrap().clone();
+        assert!(!calls[0].mount.exists(), "{}", calls[0].mount.display());
+        let cache = spira_config::foreign_cache::root(&run.root.join("run"));
+        assert!(
+            crate::foreign::run_dirs(&cache).is_empty(),
+            "{:?}",
+            crate::foreign::run_dirs(&cache)
+        );
+    }
+
     #[test_id(tsd3xvn)]
     #[test]
     fn a_profiled_run_the_runtime_refuses_is_a_fault_naming_why_and_no_check_starts() {
         let rt = FakeRuntime::new();
         *rt.offline_refusal.lock().unwrap() = Some("the daemon is not rootless".into());
-        let run = offline_run("testenv-offline-refused", &rt);
+        let run = offline_run("testenv-offline-refused", &rt, &[]);
         assert!(rt.once_calls.lock().unwrap().is_empty(), "{}", run.seen);
         assert!(
             run.seen.contains("reason=container-backend") && !run.seen.contains("VERDICT RED"),

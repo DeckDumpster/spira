@@ -594,17 +594,15 @@ impl Podman {
             .success()
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
-    /// One query's stdout and rc, cut at the call deadline.
+    /// One query, cut at the call deadline: stdout on rc 0, podman's error text otherwise.
     fn podman_ask(&self, args: &[&str]) -> ExecOutcome {
-        let mut cmd = match self.command() {
-            Ok(c) => c,
-            Err(e) => return refused(&e),
-        };
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        capture_bounded(cmd, Some(Instant::now() + QUERY_DEADLINE))
+        match self.command() {
+            Ok(mut cmd) => {
+                cmd.args(args);
+                query(cmd, Some(Instant::now() + QUERY_DEADLINE))
+            }
+            Err(e) => refused(&e),
+        }
     }
     fn podman_quiet(&self, args: &[&str]) -> bool {
         let Ok(mut cmd) = self.command() else {
@@ -761,6 +759,27 @@ impl ContainerRuntime for Podman {
             Err(format!("podman cp {name}:{from} rc={}", out.rc))
         }
     }
+}
+
+/// `cmd` run to `deadline`: its stdout on rc 0, its error text otherwise, as
+/// [`crate::docker::DockerCli::query`] answers.
+pub(crate) fn query(mut cmd: Command, deadline: Option<Instant>) -> ExecOutcome {
+    let errs = temp_output();
+    let Ok(err_file) = File::create(&errs) else {
+        return ExecOutcome {
+            rc: 127,
+            output: format!("cannot make {}", errs.display()),
+        };
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(err_file);
+    let mut out = capture_bounded(cmd, deadline);
+    if out.rc != 0 && out.rc != 127 {
+        out.output = read_lossy(&errs);
+    }
+    let _ = fs::remove_file(&errs);
+    out
 }
 
 /// `<exe> container <args>` spawned detached and never waited on.
