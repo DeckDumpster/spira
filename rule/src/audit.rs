@@ -136,6 +136,58 @@ pub fn audit(memories: &BTreeMap<String, serde_json::Value>, release: &Release) 
         .collect()
 }
 
+/// One run over the statutes and the prompts against one [`Release`].
+pub struct Report {
+    pub lines: Vec<String>,
+    pub findings: Vec<Finding>,
+    /// 2 when a tool could not be asked: a run that left refs unjudged is not a pass.
+    pub exit: i32,
+}
+
+/// `prompts` is (file name, text); a prompt's finding holds its full `runes/…` lines.
+pub fn report(
+    memories: &BTreeMap<String, serde_json::Value>,
+    prompts: &[(String, String)],
+    resolve_path: &dyn Fn(&str) -> bool,
+    release: &Release,
+) -> Report {
+    let mut findings = audit(memories, release);
+    let mut lines: Vec<String> = findings
+        .iter()
+        .map(|f| format!("{}: {}", f.slug, f.missing.join(", ")))
+        .collect();
+    lines.push(format!(
+        "{} of {} statutes name something the release does not have",
+        findings.len(),
+        memories.keys().filter(|k| k.starts_with("law-")).count()
+    ));
+    let of_prompts: Vec<Finding> = prompts
+        .iter()
+        .filter_map(|(name, text)| {
+            let missing = prompt_findings(name, text, resolve_path, release);
+            (!missing.is_empty()).then(|| Finding {
+                slug: format!("runes/{name}"),
+                missing,
+            })
+        })
+        .collect();
+    lines.extend(of_prompts.iter().flat_map(|f| f.missing.clone()));
+    lines.push(format!(
+        "{} of {} persona prompts name something the release does not have",
+        of_prompts.len(),
+        prompts.len()
+    ));
+    findings.extend(of_prompts);
+    let untold = release.cannot_tell();
+    let exit = if untold.is_empty() { 0 } else { 2 };
+    lines.extend(untold);
+    Report {
+        lines,
+        findings,
+        exit,
+    }
+}
+
 pub fn finding_title(f: &Finding) -> String {
     if f.slug.starts_with("runes/") {
         return format!(
@@ -518,5 +570,37 @@ mod tests {
         all.push("shim.sh open-batch".to_string());
         both_paths(&all, &release);
         assert_eq!(*asked.borrow(), ["fixture-tool"]);
+    }
+
+    #[test_id(t0m9phw)]
+    #[test]
+    fn a_run_with_a_tool_it_cannot_ask_says_so_once_and_does_not_pass() {
+        let asked = RefCell::new(0);
+        let ask = |name: &str| match name {
+            "fixture-tool" => {
+                *asked.borrow_mut() += 1;
+                Err("`--verbs` failed".to_string())
+            }
+            other => compiled_states(other),
+        };
+        let text = "run `fixture-tool open-batch` and `work no-such-verb`".to_string();
+        let m: BTreeMap<String, serde_json::Value> = [("law-x".to_string(), json!(text))].into();
+        let prompts = [("x.md".to_string(), text)];
+        let release = Release::new(&compiled_files, &ask);
+        let r = report(&m, &prompts, &|_| false, &release);
+        assert_eq!(
+            r.lines,
+            [
+                "law-x: work no-such-verb",
+                "1 of 1 statutes name something the release does not have",
+                "runes/x.md:1: work no-such-verb",
+                "1 of 1 persona prompts name something the release does not have",
+                "rule: audit cannot tell which verbs fixture-tool serves: `--verbs` failed — its verbs are not judged",
+            ]
+        );
+        assert_eq!((r.findings.len(), r.exit, *asked.borrow()), (2, 2, 1));
+
+        let release = Release::new(&compiled_files, &compiled_states);
+        assert_eq!(report(&m, &prompts, &|_| false, &release).exit, 0);
     }
 }

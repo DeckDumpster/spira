@@ -137,7 +137,7 @@ how to fetch the full text. Runbooks (`sop-` keys) get their own list.
 backticks and placeholder paths, and looks each up in the release. A script's verb is read from its text. A
 compiled tool, or the one a wrapper script hands over to, is asked: `<tool> --verbs`, with an empty
 environment and a deadline, once per run. A tool that cannot answer is reported as one it cannot tell for,
-and its verbs are not judged. With `--file` it files one bead per finding not already named by an open bead,
+and its verbs are not judged; the run then exits 2. With `--file` it files one bead per finding not already named by an open bead,
 up to `--max`.
 
 ## How it fails
