@@ -232,6 +232,7 @@ mod tests {
     use crate::Settings;
     use runtime::units::Backend;
     use runtime_host::dial::Dial;
+    use runtime_host::sources::forge_hook::Repositories;
     use spira_otel::logs::LogSink;
 
     /// A store on a virtual clock: it refuses every read until `up_at`, each read then takes
@@ -381,6 +382,32 @@ mod tests {
             hosted.code.short_by.is_some(),
             hosted.code.held_bytes < hosted.code.bytes
         );
+    }
+
+    #[test_id(t0b0fc5)]
+    #[test]
+    fn the_forge_source_is_given_the_registered_names_and_a_way_to_publish() {
+        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let clock = Arc::new(VirtualClock::new(0));
+        let home = spira_config::resolve::locate_home_for_process().expect("home");
+        let edges = Edges {
+            dial: Dial::configured(),
+            mail: mail::env::Env::from_config(home, &spira_config::process::cfg).expect("mail"),
+            units: Backend::Scripted(Arc::new(runtime::units::ScriptedUnits::new(clock.clone()))),
+            logs: LogSink::new("", "spira-runtime"),
+            log_queue: 8,
+            debug: false,
+            marker: Arc::new(NullMarker),
+            clock,
+            programs: None,
+        };
+        let repos = Repositories {
+            slugs: ["a/b".into()].into(),
+            names: [("a/b".into(), "b".into())].into(),
+        };
+        let admit = compose(&settings, edges).forge_admit(&settings, repos.clone());
+        assert_eq!((admit.repos, admit.names), (repos.slugs, repos.names));
+        assert!(admit.dial.is_some());
     }
 
     #[test_id(tl9b31t)]

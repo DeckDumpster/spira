@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use ports::{SeededRng, VirtualClock};
@@ -15,7 +15,7 @@ use runtime::ForgeKind;
 use runtime_host::dial::Dial;
 use runtime_host::sources::forge_catchup::{CatchUp, DeliveryLog, Entry, Handles, Page};
 use runtime_host::sources::forge_hook::{Admit, Counts, ForgeHook, Reason};
-use runtime_host::sources::forge_runs::{RunReader, Runs};
+use runtime_host::sources::forge_runs::RunReader;
 use serde_json::{json, Value};
 use spira_pub::{Options, Publisher};
 use testkit::broker::{retained, Broker, Subscriber};
@@ -31,11 +31,16 @@ const NOW: u64 = 1_000_000;
 struct Forge {
     runs: Mutex<BTreeMap<u64, Value>>,
     failing: AtomicUsize,
+    /// Told the id of each read.
+    asked: Mutex<Option<mpsc::Sender<u64>>>,
 }
 
 impl RunReader for Forge {
     fn run(&self, slug: &str, run: u64) -> Result<Value, String> {
         assert_eq!(slug, "acme/widgets");
+        if let Some(asked) = self.asked.lock().unwrap().as_ref() {
+            let _ = asked.send(run);
+        }
         let failed = self
             .failing
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
@@ -95,6 +100,7 @@ struct Rig {
     log: Arc<Log>,
     counts: Arc<Counts>,
     woken: Arc<Mutex<Vec<String>>>,
+    funnel: Handles,
 }
 
 impl Rig {
@@ -108,6 +114,7 @@ impl Rig {
             log: Arc::default(),
             counts: Arc::default(),
             woken: Arc::default(),
+            funnel: Handles::default(),
         }
     }
 
@@ -144,27 +151,22 @@ impl Rig {
                 _ => String::new(),
             })
         };
-        let handles = Handles::default();
         let clock = Arc::new(VirtualClock::new(NOW * 1000));
         let admit = Admit {
             repos: BTreeSet::from(["acme/widgets".into(), "acme/unlisted".into()]),
             kinds: BTreeSet::from([ForgeKind::Check, ForgeKind::Push]),
-            catchup: handles.clone(),
+            catchup: self.funnel.clone(),
             counts: self.counts.clone(),
-            ..Admit::default()
+            names: BTreeMap::from([("acme/widgets".into(), "widgets".into())]),
+            dial: Some(self.dial()),
         };
         let mut hook = ForgeHook::configured(&cfg, admit, clock.clone()).unwrap();
-        hook.runs = Arc::new(Runs::new(
-            self.forge.clone(),
-            Some(self.dial()),
-            BTreeMap::from([("acme/widgets".into(), "widgets".into())]),
-            dir.clone(),
-        ));
+        Arc::get_mut(&mut hook.runs).unwrap().reader = self.forge.clone();
         hook.catchup = Arc::new(CatchUp::new(
             self.log.clone(),
             clock,
             dir,
-            handles,
+            self.funnel.clone(),
             FAILSAFE,
         ));
         hook
@@ -388,4 +390,68 @@ fn a_finish_the_forge_does_not_answer_for_is_counted_and_published_on_a_later_de
         [(TOPIC.to_string(), expected(41))]
     );
     assert_eq!(rig.counts.of(Reason::RunUnread), 1);
+}
+
+#[test_id(tkfhmau)]
+#[test]
+fn a_run_still_owed_from_the_last_process_is_published_at_start() {
+    let rig = Rig::new();
+    rig.forge_holds(run(41, "workflow_dispatch", "deploy.yml", 1));
+    let kept = rig.run_dir.path().join("forge-hook");
+    std::fs::create_dir_all(&kept).unwrap();
+    let owed = json!({"repository": "acme/widgets", "run": 41, "delivery": "d1"});
+    let ledger = json!({"owed": [owed], "latest": {}});
+    std::fs::write(kept.join("runs.json"), ledger.to_string()).unwrap();
+    let mut sub = rig.subscriber();
+    let (_rt, _) = rig.serve();
+
+    assert_eq!(
+        said_until(&mut sub, 41),
+        [(TOPIC.to_string(), expected(41))]
+    );
+}
+
+#[test_id(tf4qi3k)]
+#[test]
+fn a_funnel_return_tries_an_owed_run_again() {
+    let rig = Rig::new();
+    rig.forge_holds(run(41, "workflow_dispatch", "deploy.yml", 1));
+    rig.forge.failing.store(1, Ordering::SeqCst);
+    let (tx, asked) = mpsc::channel();
+    *rig.forge.asked.lock().unwrap() = Some(tx);
+    let mut sub = rig.subscriber();
+    let (_rt, addr) = rig.serve();
+
+    dispatched(addr, "d1", 41);
+    assert_eq!(asked.recv_timeout(FAILSAFE), Ok(41));
+    rig.funnel.funnel_returned();
+
+    assert_eq!(
+        said_until(&mut sub, 41),
+        [(TOPIC.to_string(), expected(41))]
+    );
+}
+
+#[test_id(tyc8np5)]
+#[test]
+fn a_broker_that_lost_its_values_is_told_them_again_by_the_next_process() {
+    let mut rig = Rig::new();
+    rig.forge_holds(run(41, "workflow_dispatch", "deploy.yml", 1));
+    rig.forge_holds(run(42, "workflow_dispatch", "gate.yml", 2));
+    let mut sub = rig.subscriber();
+    let (rt, addr) = rig.serve();
+    dispatched(addr, "d1", 41);
+    dispatched(addr, "d2", 42);
+    // Runs are taken one at a time, so 41 is kept once 42 is said.
+    said_until(&mut sub, 42);
+    drop(rt);
+
+    rig.broker = Broker::up();
+    let mut sub = rig.subscriber();
+    let (_rt, _) = rig.serve();
+
+    assert_eq!(
+        said_until(&mut sub, 41),
+        [(TOPIC.to_string(), expected(41))]
+    );
 }

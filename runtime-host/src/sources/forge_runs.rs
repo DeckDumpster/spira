@@ -9,12 +9,12 @@ use std::time::Duration;
 use runtime::sources::on_pool;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use spira_pub::{Class, Publisher};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::forge_hook::{Counts, Reason, NAME};
 use crate::dial::Dial;
+use crate::resident_topics::ResidentTopics;
 
 /// The GitHub event announcing a run, and the run's own triggering event that is published.
 pub const DELIVERY: &str = "workflow_run";
@@ -58,11 +58,19 @@ pub struct Owed {
     pub delivery: String,
 }
 
-/// What survives a restart: the runs still owed, and how late a finish each topic already holds.
+/// The value a topic holds, ordered by when its run finished.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    at: u64,
+    run: u64,
+    value: Value,
+}
+
+/// What survives a restart: the runs still owed, and what each topic holds.
 #[derive(Default, Serialize, Deserialize)]
 struct Ledger {
     owed: VecDeque<Owed>,
-    latest: BTreeMap<String, (u64, u64)>,
+    latest: BTreeMap<String, Kept>,
 }
 
 struct Finish {
@@ -119,7 +127,7 @@ pub struct Runs {
     pub names: BTreeMap<String, String>,
     run_dir: PathBuf,
     writing: Mutex<()>,
-    publisher: Mutex<Option<Publisher>>,
+    publisher: Mutex<Option<ResidentTopics>>,
     kick: Notify,
 }
 
@@ -185,6 +193,50 @@ impl Runs {
         self.edit_ledger(|l| l.owed.retain(|o| o != done))
     }
 
+    /// Runs `with` on the publisher, built at first use holding every kept value, which each
+    /// connect then says again. Blocking.
+    fn on_publisher<T>(
+        &self,
+        dial: &Dial,
+        with: impl FnOnce(&ResidentTopics) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut publisher = self.publisher.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only on the pool
+        let topics = match publisher.take() {
+            Some(t) => t,
+            None => {
+                let source = crate::pr_topics::source_publisher(dial).map_err(|e| e.to_string())?;
+                let topics = ResidentTopics::new(source);
+                let kept = {
+                    let _held = self.held();
+                    self.read_ledger().map_err(|e| e.to_string())?.latest
+                };
+                topics.hold(kept.into_iter().map(|(t, k)| (t, k.value)).collect());
+                topics.connect();
+                topics
+            }
+        };
+        with(publisher.insert(topics))
+    }
+
+    /// Says what the last process kept, to a broker that may have lost it. Blocking.
+    fn restore(&self) -> Result<(), String> {
+        let Some(dial) = &self.dial else {
+            return Ok(());
+        };
+        let any = {
+            let _held = self.held();
+            !self
+                .read_ledger()
+                .map_err(|e| e.to_string())?
+                .latest
+                .is_empty()
+        };
+        if any {
+            self.on_publisher(dial, |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
     /// Retains `finish` on its topic unless that topic already holds one as late. Blocking.
     fn publish(&self, name: &str, finish: &Finish) -> Result<(), String> {
         let Some(dial) = &self.dial else {
@@ -195,26 +247,25 @@ impl Runs {
             spira_pub::segment(name),
             spira_pub::segment(&finish.workflow)
         );
-        let order = (finish.at, finish.run);
-        let held = {
+        let later = {
             let _held = self.held();
-            self.read_ledger().map_err(|e| e.to_string())?
+            let ledger = self.read_ledger().map_err(|e| e.to_string())?;
+            ledger
+                .latest
+                .get(&topic)
+                .is_some_and(|k| (k.at, k.run) >= (finish.at, finish.run))
         };
-        if held.latest.get(&topic).is_some_and(|l| *l >= order) {
+        if later {
             return Ok(());
         }
-        let mut publisher = self.publisher.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only on the pool
-        if publisher.is_none() {
-            *publisher = Some(crate::pr_topics::source_publisher(dial).map_err(|e| e.to_string())?);
-        }
-        let Some(out) = publisher.as_ref() else {
-            return Ok(());
+        self.on_publisher(dial, |t| t.publish_one(&topic, &finish.value))?;
+        let kept = Kept {
+            at: finish.at,
+            run: finish.run,
+            value: finish.value.clone(),
         };
-        out.publish(Class::State, &topic, &finish.value)
-            .and_then(|()| out.flush(DEADLINE))
-            .map_err(|e| e.to_string())?;
         self.edit_ledger(|l| {
-            l.latest.insert(topic, order);
+            l.latest.insert(topic, kept);
         })
         .map_err(|e| e.to_string())
     }
@@ -278,8 +329,14 @@ impl Runs {
             .map_err(|e| e.to_string())
     }
 
-    /// One pass at the start and one after each kick.
+    /// Restores what was kept, then one pass at the start and one after each kick.
     pub(crate) async fn serve(self: Arc<Self>, counts: Arc<Counts>) {
+        let runs = self.clone();
+        match on_pool("forge runs restored", Arc::new(move || runs.restore())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => say(format!("kept runs not restored: {why}")).await,
+            Err(e) => say(format!("kept runs not restored: {e}")).await,
+        }
         loop {
             self.pass(&counts).await;
             self.kick.notified().await;
