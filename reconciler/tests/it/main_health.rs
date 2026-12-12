@@ -3,7 +3,7 @@
 
 use reconciler::{observe_main_health, Config, Seams, MAIN_REF};
 use reconciler_engine::core::RawStatus;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use testkit::{git, git_at, TempDir};
 
 const GRACE: u64 = 1800;
