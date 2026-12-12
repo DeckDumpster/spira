@@ -635,6 +635,179 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
     true
 }
 
+/// The subjects of the commits of `br` whose patch is on no landing ref and no `spira/*`
+/// branch; `None` when git could not say, which keeps the branch like any other unproven case.
+fn unlanded_subjects(g: &Git, landrefs: &[String], br: &str) -> Option<Vec<String>> {
+    if landrefs.is_empty() {
+        return None;
+    }
+    let mut left: Option<Vec<String>> = None;
+    for r in landrefs {
+        let plus = g.cherry_unapplied_commits(r, br)?;
+        left = Some(match left {
+            None => plus,
+            Some(l) => l.into_iter().filter(|c| plus.contains(c)).collect(),
+        });
+    }
+    let mut left = left.unwrap_or_default();
+    for sb in g.spira_branches() {
+        if left.is_empty() {
+            break;
+        }
+        let plus = g.cherry_unapplied_commits(&sb, br)?;
+        left.retain(|c| plus.contains(c));
+    }
+    Some(left.iter().map(|c| g.subject_of(c)).collect())
+}
+
+/// Registered worktrees outside the sanctioned root on a branch outside `spira/*`, and
+/// `worktree-agent-*` branches with no tree, are reclaimed when that loses nothing: not locked,
+/// clean, every patch on a landing ref or a `spira/*` branch. Anything else is kept and logged
+/// once per path. A tree goes only by git's non-forced `worktree remove`.
+pub fn reap_strays(run: &Path, reaplog_path: &Path, repo: &Path, landrefs: &[String]) {
+    let g = Git(repo);
+    let Some(entries) = g.worktree_entries() else {
+        return;
+    };
+    let root = run.join("worktree");
+    let repo_root = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let kept = |key: &str, id: &str, finding: String| {
+        let seen = std::fs::read_to_string(reaplog_path)
+            .is_ok_and(|t| t.lines().any(|l| l.contains("OUTSIDE") && l.contains(key)));
+        if !seen {
+            reaplog(reaplog_path, "OUTSIDE", id, &finding);
+        }
+    };
+    let mut occupied: Vec<String> = Vec::new();
+    for e in &entries {
+        let Some(br) = e.branch.as_deref() else {
+            continue;
+        };
+        occupied.push(br.to_string());
+        let here = e.path.canonicalize().unwrap_or_else(|_| e.path.clone());
+        if br.starts_with("spira/")
+            || here == repo_root
+            || inside_worktree_root(run, &e.path)
+            || landrefs.iter().any(|l| l == br)
+        {
+            continue;
+        }
+        let key = format!("stray worktree {} on ", e.path.display());
+        let w = Git(&e.path);
+        let why = if e.locked {
+            Some("it is locked".to_string())
+        } else if !w
+            .out(&["status", "--porcelain"])
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            Some("it has uncommitted changes".to_string())
+        } else {
+            match unlanded_subjects(&g, landrefs, br) {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(format!(
+                    "branch commits are on no other ref: {}",
+                    s.join("; ")
+                )),
+                None => Some("whether its commits are landed could not be read".to_string()),
+            }
+        };
+        if let Some(why) = why {
+            let exit = if e.locked {
+                "unlock it with `git worktree unlock` once its owner has ended, or leave it"
+            } else {
+                "commit or discard what it holds and land or delete the branch, then `git worktree remove` it"
+            };
+            kept(
+                &key,
+                br,
+                format!(
+                    "{key}{br} is outside {} and kept: {why}; {exit}",
+                    root.display()
+                ),
+            );
+            continue;
+        }
+        if !g.worktree_remove(&e.path) {
+            kept(
+                &key,
+                br,
+                format!(
+                    "{key}{br} is outside {} and kept: git refused to remove it; see `git worktree remove {}`",
+                    root.display(),
+                    e.path.display()
+                ),
+            );
+            continue;
+        }
+        reaplog(
+            reaplog_path,
+            "STRAYGONE",
+            br,
+            &format!(
+                "removed stray worktree {} (clean, every patch landed)",
+                e.path.display()
+            ),
+        );
+        remove_empty_claude_worktrees(e.path.parent());
+        occupied.pop();
+        delete_stray_branch(reaplog_path, &g, br);
+    }
+    for br in g.branches_matching("refs/heads/worktree-agent-*") {
+        if occupied.contains(&br) {
+            continue;
+        }
+        match unlanded_subjects(&g, landrefs, &br) {
+            Some(s) if s.is_empty() => delete_stray_branch(reaplog_path, &g, &br),
+            other => {
+                let why = match other {
+                    Some(s) => format!("branch commits are on no other ref: {}", s.join("; ")),
+                    None => "whether its commits are landed could not be read".to_string(),
+                };
+                let key = format!("stray branch {br} has no worktree");
+                kept(
+                    &key,
+                    &br,
+                    format!(
+                        "{key} and is kept: {why}; land it or delete it with `git branch -D {br}`"
+                    ),
+                );
+            }
+        }
+    }
+    remove_empty_claude_worktrees(Some(&repo.join(".claude").join("worktrees")));
+}
+
+fn delete_stray_branch(reaplog_path: &Path, g: &Git, br: &str) {
+    let err = g.branch_delete_sanctioned(br);
+    if g.branch_exists(br) {
+        reaplog(
+            reaplog_path,
+            "FAILED",
+            br,
+            &format!("stray branch not deleted: {err}"),
+        );
+    } else {
+        reaplog(
+            reaplog_path,
+            "STRAYGONE",
+            br,
+            "deleted stray branch (every patch landed)",
+        );
+    }
+}
+
+/// An empty `.claude/worktrees` directory goes; anything else stays, as does `.claude`.
+fn remove_empty_claude_worktrees(dir: Option<&Path>) {
+    let Some(dir) = dir else { return };
+    let under_claude = dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == ".claude");
+    if under_claude && dir.file_name().is_some_and(|n| n == "worktrees") {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// lib.sh `spira_destroy_worktree <id> <path> <repo> <why>`. `true`: removed, or nothing to
 /// remove. `false`: refused or failed (a reap-log line names which).
 pub fn destroy_worktree(
@@ -2397,5 +2570,207 @@ mod tests {
         let (out, _) = reap_out(&run, &repo, "IN_PROGRESS");
         assert!(matches!(out, ReapOutcome::Failed(_)));
         assert!(Git(&repo).branch_exists("spira/sp-out"));
+    }
+
+    // ---- strays: worktrees outside the root on a branch outside spira/* ---------------------
+
+    fn sg(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    fn commit_file(dir: &Path, name: &str) {
+        std::fs::write(dir.join(name), name).unwrap();
+        sg(dir, &["add", name]);
+        sg(dir, &["commit", "-q", "-m", &format!("add {name}")]);
+    }
+
+    struct Strays {
+        run: TempDir,
+        repo: PathBuf,
+        agents: PathBuf,
+    }
+
+    fn strays_fixture() -> Strays {
+        let run = tempdir();
+        let repo = run.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sg(&repo, &["init", "-q", "-b", "main"]);
+        sg(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let agents = repo.join(".claude").join("worktrees");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(repo.join(".claude").join("settings.local.json"), "{}").unwrap();
+        let add = |name: &str, file: &str| -> PathBuf {
+            let wt = agents.join(name);
+            sg(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("worktree-{name}"),
+                    wt.to_str().unwrap(),
+                ],
+            );
+            commit_file(&wt, file);
+            wt
+        };
+        let landed = add("agent-landed", "landed.txt");
+        let _ = landed;
+        let sha = sg(&repo, &["rev-parse", "worktree-agent-landed"]);
+        sg(&repo, &["cherry-pick", sha.trim()]);
+        let locked = add("agent-locked", "locked.txt");
+        let _ = locked;
+        sg(
+            &repo,
+            &[
+                "cherry-pick",
+                sg(&repo, &["rev-parse", "worktree-agent-locked"]).trim(),
+            ],
+        );
+        sg(
+            &repo,
+            &[
+                "worktree",
+                "lock",
+                agents.join("agent-locked").to_str().unwrap(),
+            ],
+        );
+        add("agent-dirty", "dirty.txt");
+        sg(
+            &repo,
+            &[
+                "cherry-pick",
+                sg(&repo, &["rev-parse", "worktree-agent-dirty"]).trim(),
+            ],
+        );
+        std::fs::write(agents.join("agent-dirty").join("unsaved"), "x").unwrap();
+        add("agent-unlanded", "unlanded.txt");
+        sg(
+            &repo,
+            &[
+                "branch",
+                "worktree-agent-treeless",
+                "worktree-agent-unlanded",
+            ],
+        );
+        Strays { run, repo, agents }
+    }
+
+    fn stray_log(run: &Path) -> Vec<String> {
+        std::fs::read_to_string(run.join("reap.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("OUTSIDE"))
+            .map(String::from)
+            .collect()
+    }
+
+    #[test_id(tmg4dq1)]
+    #[test]
+    fn a_clean_unlocked_stray_tree_whose_patches_are_landed_is_removed_with_its_branch() {
+        let f = strays_fixture();
+        reap_strays(
+            &f.run,
+            &f.run.join("reap.log"),
+            &f.repo,
+            &["main".to_string()],
+        );
+        let g = Git(&f.repo);
+        assert!(!f.agents.join("agent-landed").exists());
+        assert!(!g.branch_exists("worktree-agent-landed"));
+        assert!(g.worktree_of("worktree-agent-landed").is_none());
+        assert!(f.agents.exists(), "kept trees remain under the directory");
+    }
+
+    #[test_id(tn5hr2e)]
+    #[test]
+    fn a_stray_tree_that_is_locked_dirty_or_unlanded_is_kept_and_logged_once() {
+        let f = strays_fixture();
+        let log = f.run.join("reap.log");
+        let land = ["main".to_string()];
+        reap_strays(&f.run, &log, &f.repo, &land);
+        reap_strays(&f.run, &log, &f.repo, &land);
+        let g = Git(&f.repo);
+        for (name, word) in [
+            ("agent-locked", "locked"),
+            ("agent-dirty", "uncommitted"),
+            ("agent-unlanded", "add unlanded.txt"),
+        ] {
+            assert!(f.agents.join(name).exists(), "{name} kept");
+            assert!(g.branch_exists(&format!("worktree-{name}")));
+            let lines: Vec<_> = stray_log(&f.run)
+                .into_iter()
+                .filter(|l| l.contains(&format!("worktrees/{name} on ")))
+                .collect();
+            assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+            assert!(lines[0].contains(word), "{}", lines[0]);
+        }
+        assert!(g.branch_exists("worktree-agent-treeless"));
+        let treeless: Vec<_> = stray_log(&f.run)
+            .into_iter()
+            .filter(|l| l.contains("stray branch worktree-agent-treeless has no worktree"))
+            .collect();
+        assert_eq!(treeless.len(), 1, "{treeless:?}");
+        assert!(treeless[0].contains("add unlanded.txt"));
+    }
+
+    #[test_id(tp6js3f)]
+    #[test]
+    fn removing_the_last_stray_tree_removes_the_empty_directory_and_spares_its_siblings() {
+        let f = strays_fixture();
+        let wt = f.agents.join("agent-landed");
+        let land = ["main".to_string()];
+        for n in ["agent-locked", "agent-dirty", "agent-unlanded"] {
+            let w = f.agents.join(n);
+            if n == "agent-locked" {
+                sg(&f.repo, &["worktree", "unlock", w.to_str().unwrap()]);
+            }
+            sg(
+                &f.repo,
+                &["worktree", "remove", "--force", w.to_str().unwrap()],
+            );
+        }
+        sg(
+            &f.repo,
+            &[
+                "branch",
+                "-D",
+                "worktree-agent-unlanded",
+                "worktree-agent-treeless",
+            ],
+        );
+        reap_strays(&f.run, &f.run.join("reap.log"), &f.repo, &land);
+        assert!(!wt.exists());
+        assert!(!f.agents.exists());
+        assert!(f.repo.join(".claude").join("settings.local.json").exists());
+    }
+
+    #[test_id(tq7kt4g)]
+    #[test]
+    fn the_prune_the_runtime_task_calls_reaps_a_landed_stray_tree() {
+        use crate::ports::World;
+        let f = strays_fixture();
+        let real = crate::real::Real::minimal(f.run.join("home"), f.run.to_path_buf(), None)
+            .with_reaplog(f.run.join("reap.log"));
+        real.prune(&f.repo);
+        assert!(!f.agents.join("agent-landed").exists());
+        assert!(!Git(&f.repo).branch_exists("worktree-agent-landed"));
+        assert!(f.agents.join("agent-dirty").exists());
     }
 }

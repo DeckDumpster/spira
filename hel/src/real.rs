@@ -503,6 +503,8 @@ impl World for Real {
     }
     fn prune(&self, repo: &Path) {
         reap::prune_worktrees(&self.reaplog_path(), repo);
+        let landrefs = self.base(repo).map(|b| b.landrefs).unwrap_or_default();
+        reap::reap_strays(&self.run, &self.reaplog_path(), repo, &landrefs);
     }
     fn lc_past_builder(&self, id: &str) -> bool {
         let row = match self.claims.borrow().as_ref() {
