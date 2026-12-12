@@ -415,9 +415,10 @@ fn a_pass_over_a_tip_with_send_backs_is_kept_on_its_review_record() {
 #[test_id(tye8hs7)]
 #[test]
 fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_counter_by_name() {
-    let dash: serde_json::Value = serde_json::from_str(include_str!(
-        "../../spira/metrics/grafana/dashboards/gate-tooling.json"
-    ))
+    let dash: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spira/metrics/grafana/dashboards/gate-tooling.json"
+    )))
     .unwrap();
     let panel = dash["panels"]
         .as_array()
