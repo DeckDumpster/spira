@@ -42,21 +42,6 @@ impl RefBus {
         }
     }
 
-    /// On the throwaway broker at `socket`, its connect waited for, not timed: a test's.
-    #[cfg(feature = "integration")]
-    pub fn on_socket(socket: &std::path::Path, name: &'static str) -> RefBus {
-        let socket = socket.to_path_buf();
-        RefBus::with(move || {
-            let mut options = crate::Options::new(
-                &socket,
-                Arc::new(ports::VirtualClock::new(0)),
-                Box::new(ports::SeededRng::new(1)),
-            );
-            options.connect_deadline = std::time::Duration::from_secs(3600); // clock-safe: caps the wait for the broker's connack
-            Publisher::with(name, options)
-        })
-    }
-
     /// Publishes nothing.
     pub fn off() -> RefBus {
         RefBus::default()
