@@ -244,6 +244,7 @@ watchdog_unit_log = "/fixture/userhome/spira/run/spira-runtime.log"
 units = "systemd"
 runtime_lifecycle_section_secs = 60
 runtime_content_close_secs = 600
+runtime_heimdall_watch_secs = 120
 heimdall_confirm = 2
 heimdall_clear = 2
 heimdall_refresh = 3600
