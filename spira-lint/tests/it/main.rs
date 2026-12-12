@@ -16,9 +16,11 @@ fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// The findings `rule` reports under `--diff <base>` once `rel` is rewritten and committed on
-/// a branch.
-fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: &str) -> Vec<String> {
+const SKILL: &str = "spira/claude-plugins/p/skills/x/SKILL.md";
+
+/// The findings `rule` reports under `--diff <base>` once `rel` is rewritten, or deleted when
+/// `text` is `None`, and committed on a branch.
+fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: Option<&str>) -> Vec<String> {
     let t = testkit::TempDir::new(tag);
     for (path, text) in [
         (
@@ -32,7 +34,12 @@ fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: &str) -> Vec<St
             "work/src/main.rs",
             "fn main() { \"next: queue submit\"; }\n",
         ),
-        ("spira/runes/p.md", "run `queue submit`\n"),
+        (
+            "spira/claude-plugins/.claude-plugin/marketplace.json",
+            r#"{"plugins": [{"name": "p", "source": "./p"}]}"#,
+        ),
+        (SKILL, "x\n"),
+        ("spira/runes/p.md", "run `queue submit`\nthe `x` skill\n"),
     ] {
         write(&t, path, text);
     }
@@ -40,7 +47,10 @@ fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: &str) -> Vec<St
     testkit::git(&t, &["add", "-A"]);
     testkit::git(&t, &["commit", "-qm", "base"]);
     testkit::git(&t, &["checkout", "-q", "-b", "branch"]);
-    write(&t, rel, text);
+    match text {
+        Some(text) => write(&t, rel, text),
+        None => std::fs::remove_file(t.join(rel)).unwrap(),
+    }
     testkit::git(&t, &["commit", "-qam", "change"]);
 
     let tree = Tree::from_git(&t).unwrap().with_base(Some("main".into()));
@@ -62,7 +72,12 @@ fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: &str) -> Vec<St
 #[test]
 fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
     assert_eq!(
-        after_branch_rewrites(NAME, "prompt-verb", "queue/src/main.rs", "fn main() {}\n"),
+        after_branch_rewrites(
+            NAME,
+            "prompt-verb",
+            "queue/src/main.rs",
+            Some("fn main() {}\n")
+        ),
         vec![FINDING.to_string()]
     );
 }
@@ -72,12 +87,21 @@ fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
 fn a_bin_the_branch_renames_is_reported_where_a_prompt_still_names_it() {
     let renamed = "[package]\nname = \"queue\"\n[[bin]]\nname = \"q2\"\npath = \"src/main.rs\"\n";
     assert_eq!(
-        after_branch_rewrites(NAME, "prompt-bin", "queue/Cargo.toml", renamed),
+        after_branch_rewrites(NAME, "prompt-bin", "queue/Cargo.toml", Some(renamed)),
         vec![FINDING.to_string()]
     );
 }
 
-// covers: UC-safety-fences-37
+#[test_id(t9bn8st)]
+#[test]
+fn a_skill_the_branch_deletes_is_reported_where_a_prompt_still_names_it() {
+    assert_eq!(
+        after_branch_rewrites(NAME, "prompt-skill", SKILL, None),
+        vec!["persona-prompt-refs: spira/runes/p.md:2: skill x".to_string()]
+    );
+}
+
+// covers: UC-safety-fences-38
 #[test_id(t4ri6la)]
 #[test]
 fn a_verb_the_branch_removes_is_kept_at_a_published_literal_it_did_not_touch() {
@@ -86,7 +110,7 @@ fn a_verb_the_branch_removes_is_kept_at_a_published_literal_it_did_not_touch() {
             "published-command-refs",
             "published-verb",
             "queue/src/main.rs",
-            "fn main() {}\n"
+            Some("fn main() {}\n")
         ),
         vec!["published-command-refs: work/src/main.rs:1: queue submit".to_string()]
     );

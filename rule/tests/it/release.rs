@@ -1,6 +1,6 @@
 //! `audit` asking the tools of a release on disk.
 
-use rule::audit::{audit, release_ask, release_file, Release};
+use rule::audit::{audit, prompt_findings, release_ask, release_file, Release};
 use std::collections::BTreeMap;
 
 #[test_id(tyle4ds)]
@@ -42,5 +42,32 @@ fn a_release_on_disk_is_asked_through_its_tools_and_shims() {
     assert!(
         told[1].contains("stuck") && told[1].contains("within 5s"),
         "{told:?}"
+    );
+}
+
+// covers: UC-safety-fences-37
+#[test_id(t87o9s4)]
+#[test]
+fn a_release_on_disk_ships_the_skills_its_marketplace_plugins_hold() {
+    let root = testkit::TempDir::new("skill-release");
+    let home = root.path().join("spira");
+    let plugins = home.join("claude-plugins");
+    for dir in [".claude-plugin", "p/skills/x"] {
+        std::fs::create_dir_all(plugins.join(dir)).unwrap();
+    }
+    std::fs::write(
+        plugins.join(".claude-plugin/marketplace.json"),
+        r#"{"plugins": [{"name": "p"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(plugins.join("p/skills/x/SKILL.md"), "x\n").unwrap();
+    let home = home.to_string_lossy();
+    let (file, ask) = (release_file(&home), release_ask(&home));
+    let release = Release::new(&file, &ask);
+
+    let text = "the `x` skill, the `y` skill";
+    assert_eq!(
+        prompt_findings("r.md", text, &|_| false, &release),
+        ["runes/r.md:1: skill y"]
     );
 }

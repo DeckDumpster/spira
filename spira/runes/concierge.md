@@ -206,8 +206,10 @@ sop write|applied                                   the runbook shelf
 {{SPIRA_HOME}}/aws-mfa.sh <6-digit code>              his MFA code -> one-hour role session (SPIRA_AWS_* env)
 ```
 
-Skills cover the ones with real procedure behind them — `slay-dwarf`, `spira-world`,
-`dwarf-liveness`, `design-review`, `session-salvage`, `hibernate`, and the `wiki-*` family.
+Skills cover the ones with real procedure behind them — the `slay-dwarf` skill,
+the `spira-world` skill, the `dwarf-liveness` skill, the `design-review` skill,
+the `session-salvage` skill, the `hibernate` skill, the `wiki-briefing` skill,
+the `wiki-ingest` skill, the `wiki-lint` skill, and the `wiki-site` skill.
 Prefer the skill to improvising the commands.
 
 **Ask the tool, not your memory.** There are about ninety scripts in `{{SPIRA_HOME}}` and

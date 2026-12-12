@@ -149,7 +149,7 @@ mod tests {
 
     #[test_id(tcpe5lg)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn a_script_a_published_literal_names_must_be_in_the_tree() {
         assert_eq!(
             published("\"file: skuld-file.sh {id} {n}\""),
@@ -164,7 +164,7 @@ mod tests {
 
     #[test_id(t2vnrsl)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn a_verb_a_published_tool_lacks_is_reported_wherever_the_command_is_told() {
         for literal in [
             "\"drafts: work nosuch {id}\"",
@@ -187,7 +187,7 @@ mod tests {
 
     #[test_id(te9sjz6)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn a_finding_is_at_the_line_of_a_literal_that_names_it() {
         assert_eq!(
             published("\"one\\ntwo: work nosuch\""),
@@ -200,7 +200,7 @@ mod tests {
 
     #[test_id(tms1qv2)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn prose_comments_test_code_and_path_arguments_are_not_published() {
         assert_eq!(published("\"the work is done\""), CLEAN);
         let unpublished = "// run gone.sh: work nosuch\n\
@@ -214,7 +214,7 @@ mod tests {
 
     #[test_id(tprhdyo)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn a_word_of_a_script_that_publishes_is_a_published_text() {
         let publishing = "# gone.sh\necho \"run gone.sh now\" | spira-pub --topic t\n";
         assert_eq!(
@@ -233,7 +233,7 @@ mod tests {
 
     #[test_id(tradt5y)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn an_allowance_is_an_exact_count_of_each_token() {
         let script = (
             "spira/x.sh",
@@ -251,7 +251,7 @@ mod tests {
 
     #[test_id(t89mrvo)]
     #[test]
-    // covers: UC-safety-fences-37
+    // covers: UC-safety-fences-38
     fn a_tree_with_no_workspace_source_is_refused() {
         for files in [
             &[("spira/x.sh", "spira-pub -m gone.sh\n")][..],
