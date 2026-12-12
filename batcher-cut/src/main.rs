@@ -948,6 +948,12 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(carried)
     }
 
+    fn prior_pass_without_verdict(&mut self) -> Option<String> {
+        let batch = self.batch?;
+        let listed = io::lcq_held(self.env, &["list", "--batches", "--batch", batch]).ok()?;
+        endpass::pass_without_verdict(&listed, batch)
+    }
+
     fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
         let Some(batch) = self.batch else {
             return Ok(vec![]);
