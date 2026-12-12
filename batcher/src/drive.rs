@@ -222,8 +222,8 @@ pub trait RoundOps {
     }
     /// The fault the queue recorded when it ended the pass this attribution follows without a
     /// verdict (`PassIncomplete`); `None` when that pass has its verdict or cannot be read.
-    fn prior_pass_without_verdict(&mut self) -> Option<String> {
-        None
+    fn prior_pass_without_verdict(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
     }
     /// The reds of the batch's current pass whose mender row is still WAITING or MENDING.
     fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
@@ -317,6 +317,8 @@ pub const ATTRIBUTION_STALLED: &str = "attribution-stalled";
 pub const BASE_MOVED: &str = "round-vm: base moved from ";
 
 pub const RUNNER_ABORT: &str = "runner-abort";
+
+pub const REPO_TESTENV: &str = "testenv";
 
 pub const CONFIG_FAULT: &str = "config-fault";
 
@@ -1315,11 +1317,19 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         runner.set_members(&members);
     }
     let mut reds: Vec<Red> = vec![];
-    let no_verdict = ops.prior_pass_without_verdict();
-    if no_verdict.is_none() && runner.prior_build_output().is_some() {
+    let no_verdict = ops.prior_pass_without_verdict()?;
+    if runner.prior_build_output().is_some() {
         reds.push(Red::of(WORKSPACE_BUILD));
-    } else if no_verdict.is_none() {
-        reds.extend(runner.prior_reds().iter().map(Red::filter));
+    } else {
+        let silent =
+            |r: &&FilterRed| no_verdict.is_some() && r.name == REPO_TESTENV && r.failed.is_empty();
+        reds.extend(
+            runner
+                .prior_reds()
+                .iter()
+                .filter(|r| !silent(r))
+                .map(Red::filter),
+        );
         let suites = runner.prior_red_suites();
         let named = suites.iter().filter(|s| {
             (corpus.is_empty() || corpus.contains(s)) && !reds.iter().any(|r| r.name == **s)
@@ -1867,8 +1877,8 @@ mod tests {
         fn live_mender_reds(&mut self) -> Result<Vec<String>, String> {
             Ok(self.live_rows.clone())
         }
-        fn prior_pass_without_verdict(&mut self) -> Option<String> {
-            self.no_verdict.clone()
+        fn prior_pass_without_verdict(&mut self) -> Result<Option<String>, String> {
+            Ok(self.no_verdict.clone())
         }
         fn await_red_mender(
             &mut self,
@@ -2699,7 +2709,7 @@ mod tests {
 
     fn silent_testenv() -> FilterRed {
         FilterRed {
-            name: "testenv".into(),
+            name: REPO_TESTENV.into(),
             failed: vec![],
         }
     }
@@ -2734,6 +2744,21 @@ mod tests {
         let mut ops = Ops::saying("testenv", said(Outcome::Returned, &["m2"], "ci red"));
         run(&mut f, &mut ops, three());
         assert_eq!(ops.asked, ["testenv"]);
+    }
+
+    #[test_id(tk8gz4h)]
+    #[test]
+    fn a_pass_without_a_verdict_that_recorded_a_real_red_still_asks_that_reds_mender() {
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            no_verdict: Some("FAULT phase=x rc=75".into()),
+            ..Ops::saying("unit-tests", said(Outcome::Returned, &["m2"], "bad"))
+        };
+        run(&mut f, &mut ops, three());
+        assert_eq!(ops.asked, ["unit-tests"]);
     }
 
     #[test_id(t6okj3e)]

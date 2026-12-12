@@ -721,7 +721,7 @@ pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
 
 const CI_RESULT: &str = "ci";
 
-pub const REPO_TESTENV: &str = "testenv";
+pub use batcher::drive::REPO_TESTENV;
 
 const UNIT_TESTS: &str = "unit-tests";
 const INTEGRATION_TESTS: &str = "integration-tests";

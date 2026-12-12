@@ -948,9 +948,11 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(carried)
     }
 
-    fn prior_pass_without_verdict(&mut self) -> Option<String> {
-        let batch = self.batch?;
-        let listed = io::lcq_held(self.env, &["list", "--batches", "--batch", batch]).ok()?;
+    fn prior_pass_without_verdict(&mut self) -> Result<Option<String>, String> {
+        let Some(batch) = self.batch else {
+            return Ok(None);
+        };
+        let listed = io::lcq_held(self.env, &["list", "--batches", "--batch", batch])?;
         endpass::pass_without_verdict(&listed, batch)
     }
 

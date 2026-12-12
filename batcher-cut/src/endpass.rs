@@ -499,12 +499,17 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
 
 /// The reason the lifecycle recorded for `batch`'s newest pass, when that pass ended
 /// `PassIncomplete`; `listed` is the answer of `spira-lc list --batches --batch <batch>`.
-pub fn pass_without_verdict(listed: &str, batch: &str) -> Option<String> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(listed).ok()?;
-    let row = rows.iter().find(|b| b["batch_id"] == batch)?;
-    let pass = row["passes"].as_array()?.last()?;
-    (pass["verdict"] == "incomplete")
-        .then(|| pass["reason"].as_str().unwrap_or_default().to_string())
+pub fn pass_without_verdict(listed: &str, batch: &str) -> Result<Option<String>, String> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(listed)
+        .map_err(|e| format!("spira-lc list --batches {batch}: not a batch list: {e}"))?;
+    let row = rows
+        .iter()
+        .find(|b| b["batch_id"] == batch)
+        .ok_or_else(|| format!("spira-lc list --batches {batch}: no such batch"))?;
+    let newest = row["passes"].as_array().and_then(|p| p.last());
+    Ok(newest
+        .filter(|p| p["verdict"] == "incomplete")
+        .map(|p| p["reason"].as_str().unwrap_or_default().to_string()))
 }
 
 #[cfg(test)]
@@ -520,13 +525,14 @@ mod tests {
             r#"[{"n":1,"verdict":"red"},{"n":2,"verdict":"incomplete","reason":"FAULT phase=x rc=75"}]"#,
         );
         assert_eq!(
-            pass_without_verdict(&incomplete, "b1").as_deref(),
+            pass_without_verdict(&incomplete, "b1").unwrap().as_deref(),
             Some("FAULT phase=x rc=75")
         );
         let judged =
             listed(r#"[{"n":1,"verdict":"incomplete","reason":"r"},{"n":2,"verdict":"green"}]"#);
-        assert_eq!(pass_without_verdict(&judged, "b1"), None);
-        assert_eq!(pass_without_verdict(&incomplete, "other"), None);
+        assert_eq!(pass_without_verdict(&judged, "b1"), Ok(None));
+        assert!(pass_without_verdict(&incomplete, "other").is_err());
+        assert!(pass_without_verdict("garbage", "b1").is_err());
     }
 
     #[test_id(tygk57p)]
