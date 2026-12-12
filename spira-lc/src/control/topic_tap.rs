@@ -993,6 +993,37 @@ mod tests {
         assert_eq!(writes_after_a_restart(true), 0);
     }
 
+    #[test_id(tut4qba)]
+    #[test]
+    fn the_kinds_a_publisher_declares_in_its_up_record_are_stored_on_the_families_it_meets() {
+        let declaring = |name: &str, kind: topics::Ended, family: &str| {
+            let p = spira_pub::Publisher::offline(name).unwrap();
+            p.ended_values(kind, &[family]);
+            p.up_record().to_string()
+        };
+        let mut registry = Registry::default();
+        for (name, kind, family) in [
+            ("lc-serve", topics::Ended::Keeps, "bead/+/state"),
+            ("other", topics::Ended::Clears, "bead/#"),
+            ("lc-serve", topics::Ended::Keeps, "bead/+/state"),
+        ] {
+            registry.heard_presence(name, declaring(name, kind, family).as_bytes(), 1);
+        }
+        registry.saw("bead/sp-a/state", true, Some("lc-serve"), true, 1);
+        registry.saw("ask/sp-a", true, Some("lc-serve"), true, 1);
+
+        assert_eq!(
+            registry.rows["bead/+/state"].ended,
+            BTreeMap::from([
+                ("lc-serve".to_string(), topics::Ended::Keeps),
+                ("other".to_string(), topics::Ended::Clears)
+            ])
+        );
+        assert!(registry.rows["ask/+"].ended.is_empty());
+        let stored = serde_json::to_value(&registry.rows["bead/+/state"]).unwrap();
+        assert_eq!(stored["ended"]["lc-serve"], "keeps");
+    }
+
     #[test_id(t2nybxa)]
     #[test]
     fn a_family_keeps_at_most_sixteen_publisher_names_sorted() {

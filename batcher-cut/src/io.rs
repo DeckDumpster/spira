@@ -1244,7 +1244,8 @@ fn settle_conditions(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
             bus: env.bus.clone(),
             name: "batcher-cut".into(),
         }
-        .retain(topic, value)
+        .publisher_ended(spira_pub::Ended::Clears, spira_pub::topics::WATCH_ROWS)
+        .and_then(|p| spira_pub::report::retain_on(&p, topic, value))
         .map_err(|e| e.to_string())
     };
     let mut failed = 0;

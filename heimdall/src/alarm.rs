@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use spira_pub::{Class, PubError, Publisher};
+use spira_pub::{topics, Class, Ended, PubError, Publisher};
 
 use crate::classify::Firing;
 
@@ -77,6 +77,7 @@ fn lock(m: &Mutex<Alarms>) -> MutexGuard<'_, Alarms> {
 
 impl Announcer {
     pub fn new(publisher: Publisher) -> Announcer {
+        publisher.ended_values(Ended::Clears, &[topics::ALARMS]);
         let held = Arc::new(Mutex::new(Alarms::new()));
         let latest = held.clone();
         publisher.on_connect(move |again| {
@@ -162,5 +163,21 @@ mod tests {
             "alarm/gate-red-streak-a-b-c"
         );
         assert_eq!(topic("builder-still:x"), "alarm/builder-still:x");
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tucgw3c)]
+    #[test]
+    fn heimdall_declares_alarms_cleared() {
+        let publisher = spira_pub::Publisher::offline("heimdall").unwrap();
+        let publisher = Announcer::new(publisher).publisher;
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"alarm/#": "clears"}),
+        );
     }
 }

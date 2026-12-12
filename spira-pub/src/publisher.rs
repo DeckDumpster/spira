@@ -317,6 +317,20 @@ impl Publisher {
         lock(&self.inner.ended).extend(families.iter().map(|f| (f.to_string(), kind)));
     }
 
+    /// A publisher that has dialled nothing: for reading what it would say once it does.
+    pub fn offline(name: &str) -> Result<Publisher, PubError> {
+        let rng = Box::new(SeededRng::new(1));
+        Publisher::with(
+            name,
+            Options::new(PathBuf::new(), Arc::new(VirtualClock::new(0)), rng),
+        )
+    }
+
+    /// The `publisher/<name>` record this publisher says at every connect.
+    pub fn up_record(&self) -> Value {
+        self.inner.up_record()
+    }
+
     /// Runs `hook` on every connect, so this publisher's current state survives a broker that
     /// keeps nothing. Set it before the first publish. It runs on the client thread while
     /// publishers wait: it must not take a lock a caller holds across a publish.
@@ -635,8 +649,7 @@ impl Inner {
     }
 
     /// `publisher/<name>` = up, then whatever the hook republishes.
-    fn greeting(&self) -> Vec<Message> {
-        let mut out = Republish::default();
+    fn up_record(&self) -> Value {
         let mut up = json!({"state": "up", "since_ms": self.clock.now_ms()});
         let families = lock(&self.families).clone();
         if !families.is_empty() {
@@ -646,6 +659,12 @@ impl Inner {
         if !ended.is_empty() {
             up["ended"] = json!(ended);
         }
+        up
+    }
+
+    fn greeting(&self) -> Vec<Message> {
+        let mut out = Republish::default();
+        let up = self.up_record();
         if let Err(e) = out.publish(Class::State, &format!("publisher/{}", self.name), &up) {
             self.failed(&e, "on connect");
         }
@@ -684,6 +703,19 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t6cit7z)]
+    #[test]
+    fn the_up_record_names_each_family_declared_with_its_kind_and_a_later_declaration_wins() {
+        let p = Publisher::offline("a").unwrap();
+        assert!(p.up_record().get("ended").is_none());
+        p.ended_values(Ended::Keeps, &["pr/+/+", "ask/#"]);
+        p.ended_values(Ended::Clears, &["ask/#"]);
+        assert_eq!(
+            p.up_record()["ended"],
+            json!({"pr/+/+": "keeps", "ask/#": "clears"})
+        );
+    }
 
     #[test_id(tbbt35e)]
     #[test]

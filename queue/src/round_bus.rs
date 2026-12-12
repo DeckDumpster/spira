@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use spira_pub::round::{self, kept, kept_path, Kept};
-use spira_pub::{Class, PubError, Publisher};
+use spira_pub::{topics, Class, Ended, PubError, Publisher};
 use std::cell::OnceCell;
 use std::fs;
 use std::path::Path;
@@ -42,6 +42,11 @@ fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) 
 }
 
 /// The retained round values, as the broker holds them.
+/// What the queue's publisher says of the families it retains.
+pub fn declare(publisher: &Publisher) {
+    publisher.ended_values(Ended::Clears, &[round::FILTER, topics::WATCH_ROWS]);
+}
+
 type Retained = Box<dyn Fn() -> Result<spira_pub::Values, String>>;
 
 /// The process's one publisher, named `queue`, made at its first round event, and its reader of
@@ -97,6 +102,7 @@ impl RoundBus {
                 let publisher = make()
                     .map_err(|e| eprintln!("queue: no round is published: {e}"))
                     .ok()?;
+                declare(&publisher);
                 let run = run.to_path_buf();
                 publisher.on_connect(move |again| {
                     for k in kept(&run) {
@@ -268,5 +274,21 @@ mod tests {
         assert_eq!(kept(&dir).len(), 1);
         bus.announce(&dir, "r", "b1", "land", json!({"kind": "land"}), &none);
         assert!(kept(&dir).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(t5l4pmr)]
+    #[test]
+    fn the_queue_declares_rounds_cleared() {
+        let publisher = spira_pub::Publisher::offline("queue").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"round/+/+": "clears", "watch/#": "clears"}),
+        );
     }
 }

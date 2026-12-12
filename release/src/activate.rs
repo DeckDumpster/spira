@@ -2141,6 +2141,7 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
         .map_or(0, |d| d.as_secs());
     let payload = serde_json::json!({ "sha": sha, "at": at, "restarted": restarted });
     let sent = (ctx.publisher)().and_then(|p| {
+        declare(&p);
         p.publish(spira_pub::Class::State, "release/active", &payload)
             .and_then(|()| {
                 clear_publish_backlog_conditions(ctx, &p);
@@ -2150,6 +2151,10 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     if let Err(e) = sent {
         eprintln!("release: WARN: {sha} is active; release/active was not published: {e}");
     }
+}
+
+fn declare(p: &spira_pub::Publisher) {
+    p.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::WATCH_ROWS]);
 }
 
 /// The conditions the deleted publish-backlog row last held: no writer is left to clear them.
@@ -2395,5 +2400,21 @@ mod handover_tests {
         let e = decide("verify", &releases, &me).expect_err("an unverifiable target is refused");
         assert!(e.contains("not handing verify to its binary"), "{e}");
         assert!(e.contains("stray"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tksn9bp)]
+    #[test]
+    fn release_declares_watch_rows_cleared() {
+        let publisher = spira_pub::Publisher::offline("release").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"watch/#": "clears"}),
+        );
     }
 }

@@ -91,6 +91,11 @@ pub struct SessionFeed {
     order: Mutex<()>,
 }
 
+/// What the feed's publisher says of the families it retains.
+pub fn declare(publisher: &spira_pub::Publisher) {
+    publisher.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::SESSION_AGES]);
+}
+
 impl SessionFeed {
     pub fn new(
         bead: &str,
@@ -120,6 +125,7 @@ impl SessionFeed {
         cfg: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<SessionFeed, spira_pub::PubError> {
         let publisher = spira_pub::Publisher::from_config(&format!("dwarf-{bead}"), cfg)?;
+        declare(&publisher);
         let feed = SessionFeed::new(bead, rune, linger_s, |retained| {
             publisher.on_connect(move |again| {
                 for (topic, payload) in retained.messages() {
@@ -217,5 +223,21 @@ impl SessionFeed {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tpixkkp)]
+    #[test]
+    fn a_dwarfs_feed_declares_session_ages_cleared() {
+        let publisher = spira_pub::Publisher::offline("dwarf-sp-a").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"session/+/age/#": "clears"}),
+        );
     }
 }

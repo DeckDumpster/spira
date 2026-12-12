@@ -215,7 +215,12 @@ impl Run<'_> {
                 let since = strand::timefmt::parse_rfc3339(stamp).unwrap_or_default();
                 serde_json::json!({ "level": "P0", "text": text, "since": since, "at": since })
             });
-            if let Err(e) = reporter.retain(SUBMIT_BLOCKED_TOPIC, value.as_ref()) {
+            if let Err(e) = reporter
+                .publisher_ended(spira_pub::Ended::Clears, spira_pub::topics::WATCH_ROWS)
+                .and_then(|p| {
+                    spira_pub::report::retain_on(&p, SUBMIT_BLOCKED_TOPIC, value.as_ref())
+                })
+            {
                 self.log(&format!(
                     "{}: {SUBMIT_BLOCKED_TOPIC} not published: {e}",
                     self.f()

@@ -332,6 +332,11 @@ pub(crate) fn serve<B: Backend + Send + Sync + 'static>(
     }
 }
 
+fn declare(publisher: &Publisher) {
+    publisher.ended_values(spira_pub::Ended::Keeps, &[spira_pub::topics::BEAD_STATES]);
+    publisher.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::ASKS]);
+}
+
 fn start<B: Backend + Send + Sync + 'static>(
     store: &Arc<Store<B>>,
     publisher: Publisher,
@@ -340,6 +345,7 @@ fn start<B: Backend + Send + Sync + 'static>(
     let shared = Arc::new(Shared::default());
     let (weak, hooked, metrics) = (Arc::downgrade(store), shared.clone(), Arc::new(metrics));
     publisher.resident();
+    declare(&publisher);
     publisher.on_connect(move |again| republish(&weak, &hooked, again, &metrics));
     let (tx, rx) = sync_channel::<Handed>(BACKLOG);
     std::thread::Builder::new()
@@ -747,5 +753,21 @@ mod tests {
         outbox.transitions(1, &[audit("READY", "WORKING", true, "bead")]);
         outbox.transitions(2, &[audit("WORKING", "SUBMITTED", true, "bead")]);
         assert_eq!(rx.try_iter().map(|(rev, ..)| rev).collect::<Vec<_>>(), [1]);
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(t6tw6t5)]
+    #[test]
+    fn the_bridge_declares_item_states_kept_and_asks_cleared() {
+        let publisher = spira_pub::Publisher::offline("lc-serve").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"bead/+/state": "keeps", "ask/#": "clears"}),
+        );
     }
 }

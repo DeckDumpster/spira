@@ -27,6 +27,7 @@ pub fn say_on(
     Arc::new(move |batch, body| {
         let made = publisher.get_or_init(|| {
             make()
+                .inspect(declare)
                 .map_err(|e| eprintln!("round-vm run: no progress is published: {e}"))
                 .ok()
         });
@@ -36,6 +37,11 @@ pub fn say_on(
             }
         }
     })
+}
+
+/// What the pass's publisher says of the round topics it retains.
+pub fn declare(publisher: &spira_pub::Publisher) {
+    publisher.ended_values(spira_pub::Ended::Clears, &[spira_pub::round::FILTER]);
 }
 
 /// Seconds a phase may go without a change of phase or detail before it reports itself stalled.
@@ -1101,5 +1107,21 @@ mod tests {
             p.update(&res);
             assert_eq!(heard.last()["tests"]["done"], 31, "{torn:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tpw06mm)]
+    #[test]
+    fn the_round_vm_declares_rounds_cleared() {
+        let publisher = spira_pub::Publisher::offline("round-vm").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"round/+/+": "clears"}),
+        );
     }
 }

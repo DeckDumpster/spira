@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::report::{Bus, Reporter};
 use crate::segment;
+use crate::topics::Ended;
 
 pub const OPENED: &str = "opened";
 pub const COMMENT: &str = "comment";
@@ -32,7 +33,8 @@ pub fn say_on(bus: Bus, name: &str) -> Say {
     };
     Box::new(move |topic, value| {
         reporter
-            .retain(topic, Some(value))
+            .publisher_ended(Ended::Clears, crate::topics::REVIEWS)
+            .and_then(|p| crate::report::retain_on(&p, topic, Some(value)))
             .map_err(|e| e.to_string())
     })
 }

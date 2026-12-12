@@ -1437,6 +1437,22 @@ mod tests {
         ]
     }
 
+    #[test_id(t05net3)]
+    #[test]
+    fn a_topic_record_row_as_the_store_prints_it_carries_each_publishers_kind() {
+        let row: TopicRow = serde_json::from_value(
+            json!({"family": "bead/+/state", "resident": [], "ended": {"lc-serve": "keeps"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            row.ended,
+            BTreeMap::from([("lc-serve".to_string(), Ended::Keeps)])
+        );
+        let old: TopicRow =
+            serde_json::from_value(json!({"family": "a/+", "resident": []})).unwrap();
+        assert!(old.ended.is_empty());
+    }
+
     fn declaring(family: &str, by: &[(&str, Ended)]) -> TopicRow {
         TopicRow {
             ended: by.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
