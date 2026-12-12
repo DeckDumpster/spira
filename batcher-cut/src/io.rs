@@ -6865,12 +6865,12 @@ mod batch_red_pool_tests {
         std::iter::repeat_n(c, 40).collect()
     }
 
+    /// (bead, tip, recorded stack as (prerequisite, tip)).
+    type Row<'a> = (&'a str, char, &'a [(&'a str, char)]);
+
     /// The pool a cut reads from CERTIFIED `members` (id, tip, recorded stack), with `red_tips`
     /// as the queue's record of tips that went red in a batch.
-    fn pool(
-        members: &[(&str, char, &[(&str, char)])],
-        red_tips: &[(&str, char)],
-    ) -> (Vec<String>, Vec<(String, String)>) {
+    fn pool(members: &[Row], red_tips: &[(&str, char)]) -> (Vec<String>, Vec<(String, String)>) {
         let dir = testkit::TempDir::new("batch-red-pool");
         let heads = dir.path().join("repo/.git/refs/heads/spira");
         fs::create_dir_all(&heads).unwrap();
