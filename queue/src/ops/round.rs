@@ -936,6 +936,9 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
     );
     match w.lib.create_bug(&actor(w), &title, "1", &labels, &body) {
         Ok(bead) => {
+            if let Err(why) = w.lib.record_origin(&actor(w), &bead, id) {
+                w.err(format!("queue round open: WARNING — {bead} was filed but not recorded as coming from {id}: {why:?}"));
+            }
             w.lc.create_bead_in(&bead, &c.r.name);
             let _ = write_atomic(&marker, &format!("{bead}\n"));
             bind_mender(w, batch, 0, &suite, &bead);

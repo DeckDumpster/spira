@@ -57,16 +57,7 @@ pub fn stage(run: &RoundRun, into: &Path) -> Result<(), String> {
         let copy = into.join(&f.name);
         copy_tree(Path::new(&f.path), &copy)
             .map_err(|e| format!("fixture {}: cannot be read: {e}", f.name))?;
-        match spira_config::check_policy::digest_path(&copy) {
-            Ok(d) if d == f.sha256 => {}
-            Ok(d) => {
-                return Err(format!(
-                    "fixture {}: registered digest {} but {} holds {d}",
-                    f.name, f.sha256, f.path
-                ))
-            }
-            Err(e) => return Err(format!("fixture {}: {e}", f.name)),
-        }
+        check_fixture(&f.name, &copy.to_string_lossy(), &f.sha256)?;
     }
     Ok(())
 }
@@ -119,9 +110,68 @@ const CLIENT: &str = r#"ctr() {
 /// (`<status> <secs> <rc>`, `fault` for a cut or an image that would not start) and
 /// `check.<name>.out`. It exits 0 when every check is ok, 1 when one is red, 3 on a fault.
 pub fn entry(run: &RoundRun) -> String {
+    build_entry(run, false)
+}
+
+/// [`entry`] for a pass an executor runs: before the first check, each fixture the adapter
+/// delivered is checked against its registered digest by `round-vm fixture-check`, and one that is
+/// absent or differs ends the pass with [`REFUSED_FILE`] and no check run.
+pub fn executor_entry(run: &RoundRun) -> String {
+    build_entry(run, true)
+}
+
+/// Beside the results: why the pass ran no check because of a fixture.
+pub const REFUSED_FILE: &str = "fixtures.refused";
+
+const VERIFY_PRELUDE: &str = r#"refuse() { printf 'round-vm: %s\n' "$1" | tee "$res/fixtures.refused" >&2; exit 3; }
+command -v round-vm >/dev/null || refuse 'this pass finds no round-vm to check the fixtures with'
+"#;
+
+fn verify_line(f: &spira_config::check_policy::Fixture) -> String {
+    format!(
+        "msg=$(round-vm fixture-check --name {} --path \"$fx/\"{} --sha256 {} 2>&1) || refuse \"$msg\"\n",
+        shell_quote(&f.name),
+        shell_quote(&f.name),
+        shell_quote(&f.sha256)
+    )
+}
+
+/// The steps a pass on an executor adds to the entry, for the driver's build contract.
+pub fn verification_steps() -> String {
+    format!(
+        "{VERIFY_PRELUDE}{}",
+        verify_line(&spira_config::check_policy::Fixture {
+            name: "NAME".into(),
+            path: String::new(),
+            sha256: "SHA".into(),
+        })
+    )
+}
+
+/// Checks the fixture at `path` against `sha256`: the executor-side half of the delivery.
+pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String> {
+    match spira_config::check_policy::digest_path(Path::new(path)) {
+        Ok(d) if d == sha256 => Ok(()),
+        Ok(d) => Err(format!(
+            "fixture {name}: registered digest {sha256} but {path} holds {d}"
+        )),
+        Err(_) if fs::symlink_metadata(path).is_err() => Err(format!(
+            "fixture {name}: absent at {path} (registered digest {sha256})"
+        )),
+        Err(e) => Err(format!("fixture {name}: {e}")),
+    }
+}
+
+fn build_entry(run: &RoundRun, verify: bool) -> String {
     let mut s = format!(
         "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
     );
+    if verify && !run.fixtures.is_empty() {
+        s.push_str(VERIFY_PRELUDE);
+        for f in &run.fixtures {
+            s.push_str(&verify_line(f));
+        }
+    }
     for c in &run.checks {
         let (out, result) = (
             RoundRun::output_file(&c.name),
@@ -255,5 +305,38 @@ mod tests {
             "{e}"
         );
         let _: &Fixture = &r.fixtures[0];
+    }
+
+    #[test_id(t70k84m)]
+    #[test]
+    fn an_executor_entry_checks_each_fixture_before_the_first_check_and_a_vm_entry_does_not() {
+        let d = testkit::TempDir::new("policy-run-verify");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let r = run(&f);
+        let e = executor_entry(&r);
+        let check = e.find("round-vm fixture-check --name 'data'").expect(&e);
+        assert!(check < e.find("ctr pull").unwrap(), "{e}");
+        assert!(e.contains(&r.fixtures[0].sha256), "{e}");
+        assert!(!entry(&r).contains("fixture-check"));
+    }
+
+    #[test_id(tsm3u5p)]
+    #[test]
+    fn a_fixture_is_accepted_on_its_digest_and_refused_absent_or_changed() {
+        let d = testkit::TempDir::new("policy-run-check");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let sha = spira_config::check_policy::digest_path(&f).unwrap();
+        let path = f.to_str().unwrap();
+        assert_eq!(check_fixture("data", path, &sha), Ok(()));
+        let e = check_fixture("data", path, "0000").unwrap_err();
+        assert!(
+            e.contains("fixture data") && e.contains("0000") && e.contains(&sha),
+            "{e}"
+        );
+        let gone = d.path().join("gone");
+        let e = check_fixture("data", gone.to_str().unwrap(), &sha).unwrap_err();
+        assert!(e.contains("absent") && e.contains(&sha), "{e}");
     }
 }

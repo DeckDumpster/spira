@@ -267,26 +267,37 @@ pub fn install(
             }
             Ok(units) => {
                 eprintln!("release: restarting: {}", units.join(" "));
-                for u in units {
-                    match sc.restart(&u) {
-                        Ok(()) => restarted.push(u),
-                        Err(e) => restart_failed.push(format!("{u}: {e}")),
-                    }
-                }
-                if !restart_failed.is_empty() {
-                    eprintln!(
-                        "release: WARN: some units failed to restart: {}",
-                        restart_failed.join("; ")
-                    );
-                }
-                for (u, st) in crate::systemctl::await_settled(sc, &restarted, o.settle) {
-                    match st {
-                        Ok(s) if s.active == "active" => {}
-                        Ok(s) => eprintln!(
-                            "release: WARN: {u} is {} after restart (Result={})",
-                            s.active, s.result
-                        ),
-                        Err(e) => eprintln!("release: WARN: cannot read the state of {u}: {e}"),
+                let now = std::time::Instant::now;
+                let opened = crate::systemctl::Watch::open(sc, &now);
+                match opened {
+                    Err(e) => eprintln!("release: WARN: {e}; no unit was restarted"),
+                    Ok(mut watch) => {
+                        for u in units {
+                            match watch.mark(&u).and_then(|()| sc.restart(&u)) {
+                                Ok(()) => restarted.push(u),
+                                Err(e) => restart_failed.push(format!("{u}: {e}")),
+                            }
+                        }
+                        if !restart_failed.is_empty() {
+                            eprintln!(
+                                "release: WARN: some units failed to restart: {}",
+                                restart_failed.join("; ")
+                            );
+                        }
+                        for s in watch.settle(sc, &restarted, o.settle) {
+                            match (&s.stuck, s.state) {
+                                (Some(why), _) => eprintln!("release: WARN: {}: {why}", s.unit),
+                                (None, Ok(st)) if st.active == "active" => {}
+                                (None, Ok(st)) => eprintln!(
+                                    "release: WARN: {} is {} after restart (Result={})",
+                                    s.unit, st.active, st.result
+                                ),
+                                (None, Err(e)) => eprintln!(
+                                    "release: WARN: cannot read the state of {}: {e}",
+                                    s.unit
+                                ),
+                            }
+                        }
                     }
                 }
             }

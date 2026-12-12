@@ -28,6 +28,9 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_BEAD_SWEEP_WAIT_MIN", "31"),
     ("SPIRA_BEAD_SWEEP_BATCH_MIN", "21"),
     ("SPIRA_SCOPED_STOP_REVIEW_SECS", "3601"),
+    ("SPIRA_INCIDENT_LABEL", "incident-x"),
+    ("SPIRA_RED_TRACKER_LABEL", "red-x"),
+    ("SPIRA_MENDER_LABEL", "mender-x"),
 ];
 
 /// The served store answers every declared read but the content beads, which are answered here as
@@ -120,13 +123,13 @@ fn an_open_bead_with_no_lifecycle_row_is_sent_for_repair_and_a_blocked_one_is_no
 
 #[test_id(te2qikp)]
 #[test]
-fn the_directory_alone_declares_the_two_requests_the_causes_the_nine_keys_and_no_period() {
+fn the_directory_alone_declares_the_two_requests_the_causes_the_twelve_keys_and_no_period() {
     let (declared, _) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
     assert_eq!(declared.name, bs::NAME);
     assert_eq!(declared.effects, [bs::OBSERVE, bs::REPAIR]);
     assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "bias/"]);
-    assert_eq!(declared.keys.len(), 9);
+    assert_eq!(declared.keys.len(), 12);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert_eq!(declared.pools.len(), 2, "each request runs in the store pool");
 }

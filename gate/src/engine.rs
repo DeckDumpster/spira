@@ -754,7 +754,7 @@ fn disable_test<W: World>(
         "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead))
     };
     let fix = w
-        .file_flip_fix(at.repo, test, title, body)
+        .file_flip_fix(at.bead, at.repo, test, title, body)
         .map_err(|e| unrecordable("its fix bead could not be filed", e))?;
     let row = w.registry_disable(id, &fix, reason).map_err(|e| {
         unrecordable(

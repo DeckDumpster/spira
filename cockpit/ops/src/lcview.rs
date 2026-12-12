@@ -2773,7 +2773,7 @@ pub fn view(s: &Snapshot) -> View {
     nx.sort_by_key(|r| {
         (
             !r.rework,
-            s.bias.as_ref().map_or(0, |b| b.position(&r.id)),
+            s.bias.as_ref().map_or(0, |b| b.order(&r.id)),
             s.meta.get(&r.id).and_then(|m| m.priority).unwrap_or(9),
             r.since,
         )
@@ -6112,7 +6112,11 @@ BATCH
             "beads": [bead("sp-rest", "x"), bead("sp-b", "b"), bead("sp-a", "a")],
         });
         if bias {
-            s.bias = crate::biasview::BiasRead::from_claimable(&answer.to_string()).unwrap();
+            s.bias = crate::biasview::BiasRead::from_claimable(
+                &answer.to_string(),
+                &spira_claim::store::RepairLabels::answering(|| Ok(vec![])),
+            )
+            .unwrap();
         }
         s
     }

@@ -364,10 +364,43 @@ pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
     run_write(&["note", bead_id, text])
 }
 
+/// What a filing says of its GitHub issue, as `bead.sh file`'s flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue<'a> {
+    /// Nothing: right for any persona but Skuld.
+    Unstated,
+    Named(&'a str),
+    Absent,
+    /// A redraft of `request`; `resolves` is whether that request resolves to an issue.
+    Redraft {
+        request: &'a str,
+        resolves: bool,
+    },
+}
+
+impl Issue<'_> {
+    fn flags(&self) -> Vec<&str> {
+        match *self {
+            Issue::Unstated => vec![],
+            Issue::Named(r) => vec!["--issue", r],
+            Issue::Absent => vec!["--no-issue"],
+            Issue::Redraft {
+                request,
+                resolves: true,
+            } => vec!["--redraft-of", request],
+            Issue::Redraft {
+                request,
+                resolves: false,
+            } => vec!["--redraft-of", request, "--no-issue"],
+        }
+    }
+}
+
 /// Files through `spira/bead.sh`'s contract (the labelling rules `bd create` alone does not
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
 /// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
 /// two-step dance that this avoids by filing with the right labels from the start.
+#[allow(clippy::too_many_arguments)]
 pub fn file_child(
     title: &str,
     persona: &str,
@@ -376,6 +409,8 @@ pub fn file_child(
     body: Option<&str>,
     contract_considered: Option<&str>,
     priority: Option<&str>,
+    issue: Issue,
+    came_from: Option<&str>,
 ) -> Result<String, String> {
     file_child_via(
         ("bead.sh", FILING_SECS),
@@ -386,6 +421,8 @@ pub fn file_child(
         body,
         contract_considered,
         priority,
+        issue,
+        came_from,
     )
 }
 
@@ -416,8 +453,14 @@ fn file_child_via(
     body: Option<&str>,
     contract_considered: Option<&str>,
     priority: Option<&str>,
+    issue: Issue,
+    came_from: Option<&str>,
 ) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
+    args.extend(issue.flags());
+    if let Some(origin) = came_from {
+        args.extend(["--came-from", origin]);
+    }
     if let Some(priority) = priority {
         args.extend(["--priority", priority]);
     }
@@ -995,6 +1038,8 @@ mod filing_tests {
             None,
             None,
             None,
+            Issue::Unstated,
+            None,
         )
         .unwrap_err();
         assert!(
@@ -1023,13 +1068,64 @@ mod filing_tests {
             None,
             Some("a defect against an unready repo"),
             None,
+            Issue::Unstated,
+            None,
         )
         .unwrap();
         assert_eq!(said, "[a defect against an unready repo]");
         assert_eq!(
-            file_child_via((&prog, "5"), "t", "builder", "r", None, None, None, None).unwrap(),
+            file_child_via(
+                (&prog, "5"),
+                "t",
+                "builder",
+                "r",
+                None,
+                None,
+                None,
+                None,
+                Issue::Unstated,
+                None
+            )
+            .unwrap(),
             "[unset]"
         );
+    }
+
+    #[test_id(tx2m8vd)]
+    #[test]
+    fn a_filing_names_the_item_it_came_from_to_bead_sh_only_when_given() {
+        let dir = testkit::TempDir::new("filing-came-from");
+        let p = dir.path().join("bead.sh");
+        testkit::write_exe(&p, "#!/bin/sh\necho \"$@\"\n");
+        let prog = p.to_string_lossy().into_owned();
+        let said = file_child_via(
+            (&prog, "5"),
+            "t",
+            "builder",
+            "r",
+            None,
+            None,
+            None,
+            None,
+            Issue::Unstated,
+            Some("sp-b0"),
+        )
+        .unwrap();
+        assert!(said.contains("--came-from sp-b0"), "{said}");
+        let said = file_child_via(
+            (&prog, "5"),
+            "t",
+            "builder",
+            "r",
+            None,
+            None,
+            None,
+            None,
+            Issue::Unstated,
+            None,
+        )
+        .unwrap();
+        assert!(!said.contains("--came-from"), "{said}");
     }
 
     #[test_id(tuq9r4u)]

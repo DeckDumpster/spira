@@ -2,8 +2,10 @@
 //! settled from what the executor reports. The executor is the [`Units`] port; the attempt's
 //! slot is the unit's name, so one invocation is found again after a lost start reply or a restart.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use dwarf::executor::{resolve_named, Invocation, Registered};
 use runtime::units::{is_live_dwarf, Exit, UnitHandle, Units};
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
@@ -21,6 +23,12 @@ pub struct Attempt {
     pub slot: String,
     pub state: String,
     pub reserved_at: i64,
+    #[serde(default)]
+    pub executor: Option<String>,
+    #[serde(default)]
+    pub awaiting_since: Option<i64>,
+    #[serde(default)]
+    pub awaiting_why: Option<String>,
 }
 
 pub trait Attempts: Send + Sync {
@@ -31,6 +39,8 @@ pub trait Attempts: Send + Sync {
     /// Asks for the attempt's stop; the executor's confirmation settles it.
     fn cancel(&self, id: &str) -> Result<(), String>;
     fn settle(&self, id: &str, to: &str, why: &str) -> Result<(), String>;
+    /// Records that the pass left the attempt unsettled for want of its adapter's confirmation.
+    fn awaiting(&self, id: &str, why: &str) -> Result<(), String>;
     /// Every attempt not yet terminal.
     fn open(&self) -> Result<Vec<Attempt>, String>;
 }
@@ -101,6 +111,10 @@ impl Attempts for LcAttempts {
             .map(|_| ())
     }
 
+    fn awaiting(&self, id: &str, why: &str) -> Result<(), String> {
+        self.ask(&["await-attempt", id, "--why", why]).map(|_| ())
+    }
+
     fn open(&self) -> Result<Vec<Attempt>, String> {
         #[derive(Deserialize)]
         struct Open {
@@ -121,19 +135,50 @@ pub fn cancel_slot(attempts: &dyn Attempts, slot: &str) -> Result<(), String> {
     }
 }
 
+/// The registered executors' adapters as the config read at each ask registers them.
+pub struct Adapters {
+    pub spec: String,
+    pub run_dir: PathBuf,
+}
+
+impl Adapters {
+    fn resolve(&self, executor: &str, attempt: &str) -> Result<Registered, String> {
+        match resolve_named(&self.spec, &format!("attempt {attempt}"), executor) {
+            Ok(Some(r)) => Ok(r),
+            Ok(None) => Err(format!("executor {executor} is not an adapter")),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The adapter's answer about `attempt`'s own invocation; `Err` when it cannot be asked.
+    fn status(&self, executor: &str, attempt: &str) -> Result<Invocation, String> {
+        let exec = self.resolve(executor, attempt)?;
+        let request = exec.write_attempt_request(&self.run_dir, attempt)?;
+        Ok(exec.status(&request))
+    }
+
+    fn stop(&self, executor: &str, attempt: &str) -> Result<(), String> {
+        let exec = self.resolve(executor, attempt)?;
+        let request = exec.write_attempt_request(&self.run_dir, attempt)?;
+        exec.stop_attempt(&request)
+    }
+}
+
 /// What one reconciliation pass did, by attempt.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reconciled {
     pub steps: Vec<(String, String)>,
-    /// Attempts the executor or the store could not answer for this pass, tried again next.
-    pub unanswered: Vec<String>,
+    /// Attempts the executor or the store could not answer for this pass, with why; tried again next.
+    pub unanswered: Vec<(String, String)>,
 }
 
 /// Reads each non-terminal attempt's invocation from the executor and takes the one idempotent step
 /// that brings the attempt to what it reports. A pass that stops halfway is finished by the next.
+/// An attempt that records a registered executor ends only on that adapter's `ended`.
 pub fn reconcile(
     attempts: &dyn Attempts,
     units: &dyn Units,
+    adapters: &Adapters,
     now_s: i64,
 ) -> Result<Reconciled, String> {
     let mut done = Reconciled::default();
@@ -141,36 +186,105 @@ pub fn reconcile(
         let handle = UnitHandle::named(&a.slot);
         let facts = match units.facts(&handle) {
             Ok(f) => f,
-            Err(_) => {
-                done.unanswered.push(a.attempt_id);
+            Err(e) => {
+                done.unanswered.push((a.attempt_id, e.to_string()));
                 continue;
             }
         };
-        let step = match (a.state.as_str(), is_live_dwarf(&a.slot, facts.state)) {
-            ("RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
-            ("RESERVED", false) if now_s - a.reserved_at < RESERVED_GRACE_S => None,
-            ("RESERVED", false) => Some((
+        let live = is_live_dwarf(&a.slot, facts.state);
+        let clean = facts.exit == Some(Exit::Code(0));
+        let ended_as = |to_clean: bool| {
+            if to_clean {
+                ("completed", "COMPLETED")
+            } else {
+                ("failed", "FAILED")
+            }
+        };
+        let step = match (a.executor.as_deref(), a.state.as_str(), live) {
+            (_, "RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
+            (_, "CANCELLING", true) => Some(("stop", units.stop(&handle).map_err(|e| e.to_string()))),
+            (_, "RUNNING", true) => None,
+            (_, "RESERVED", false) if now_s - a.reserved_at < RESERVED_GRACE_S => None,
+            (None, "RESERVED", false) => Some((
                 "failed",
                 attempts.settle(&a.attempt_id, "FAILED", "its unit was never started"),
             )),
-            ("STARTED" | "RUNNING", false) => {
-                let clean = facts.exit == Some(Exit::Code(0));
-                let to = if clean { "COMPLETED" } else { "FAILED" };
+            (None, "STARTED" | "RUNNING", false) => {
+                let (what, to) = ended_as(clean);
                 Some((
-                    if clean { "completed" } else { "failed" },
+                    what,
                     attempts.settle(&a.attempt_id, to, &format!("unit ended: {:?}", facts.exit)),
                 ))
             }
-            ("CANCELLING", true) => Some(("stop", units.stop(&handle).map_err(|e| e.to_string()))),
-            ("CANCELLING", false) => Some((
+            (None, "CANCELLING", false) => Some((
                 "cancelled",
                 attempts.settle(&a.attempt_id, "CANCELLED", "its unit is gone"),
             )),
+            (Some(executor), state @ ("RESERVED" | "STARTED" | "RUNNING" | "CANCELLING"), false) => {
+                match adapters.status(executor, &a.attempt_id) {
+                    Ok(Invocation::Ended) => Some(match state {
+                        "CANCELLING" => (
+                            "cancelled",
+                            attempts.settle(
+                                &a.attempt_id,
+                                "CANCELLED",
+                                &format!("executor {executor} confirmed the invocation ended"),
+                            ),
+                        ),
+                        "RESERVED" => (
+                            "failed",
+                            attempts.settle(
+                                &a.attempt_id,
+                                "FAILED",
+                                &format!(
+                                    "its unit was never started; executor {executor} confirmed the invocation ended"
+                                ),
+                            ),
+                        ),
+                        _ => {
+                            let (what, to) = ended_as(clean);
+                            (
+                                what,
+                                attempts.settle(
+                                    &a.attempt_id,
+                                    to,
+                                    &format!(
+                                        "unit ended: {:?}; executor {executor} confirmed the invocation ended",
+                                        facts.exit
+                                    ),
+                                ),
+                            )
+                        }
+                    }),
+                    unconfirmed => {
+                        let why = match unconfirmed {
+                            Ok(Invocation::Running) => {
+                                format!("executor {executor} answered `running` for {}", a.attempt_id)
+                            }
+                            Ok(Invocation::Unanswered(why)) | Err(why) => why,
+                            Ok(Invocation::Ended) => unreachable!("handled above"),
+                        };
+                        let mut why = why;
+                        if state == "CANCELLING" {
+                            if let Err(e) = adapters.stop(executor, &a.attempt_id) {
+                                why = format!("{why}; its stop was not confirmed: {e}");
+                            }
+                        }
+                        if a.awaiting_why.as_deref() != Some(&why) {
+                            if let Err(e) = attempts.awaiting(&a.attempt_id, &why) {
+                                why = format!("{why}; not recorded as awaiting: {e}");
+                            }
+                        }
+                        done.unanswered.push((a.attempt_id, why));
+                        continue;
+                    }
+                }
+            }
             _ => None,
         };
         match step {
             Some((what, Ok(()))) => done.steps.push((a.attempt_id, what.into())),
-            Some((_, Err(_))) => done.unanswered.push(a.attempt_id),
+            Some((_, Err(why))) => done.unanswered.push((a.attempt_id, why)),
             None => {}
         }
     }

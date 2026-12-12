@@ -16,6 +16,7 @@ fn sweep() -> Config {
         wait_min: 30,
         batch_min: 20,
         stop_review_secs: 3600,
+        repair_labels: vec!["incident-x".into()],
     }
 }
 
@@ -545,8 +546,13 @@ fn an_epic_and_a_request_rule_read_the_content_beads_parent_dependency_and_draft
     assert_eq!(beads[0].parent.as_deref(), Some("sp-e"));
     assert_eq!(beads[1].drafted_by.as_deref(), Some("sp-r"));
     let rules = ["request:sp-r".to_string(), "epic:sp-e".to_string()];
-    assert_eq!(group_note(&rules, &beads, "sp-p"), "; group epic:sp-e (2 of 2)");
-    assert_eq!(group_note(&rules, &beads, "sp-q"), "; group request:sp-r (1 of 2)");
+    assert_eq!(group_note(&rules, &[], &beads, "sp-p"), "; group epic:sp-e (2 of 2)");
+    assert_eq!(group_note(&rules, &[], &beads, "sp-q"), "; group request:sp-r (1 of 2)");
+    assert_eq!(group_note(&rules, &["incident-x".into()], &beads[..], "sp-p"), "; group epic:sp-e (2 of 2)");
+    let mut fix = beads[0].clone();
+    fix.labels = vec!["incident-x".into()];
+    assert_eq!(group_note(&rules, &["incident-x".into()], &[fix], "sp-p"), "; repair");
+    assert_eq!(group_note(&[], &[], &beads, "sp-p"), "");
 }
 
 #[test_id(tj0hg8h)]

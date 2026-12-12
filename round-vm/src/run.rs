@@ -341,6 +341,14 @@ pub trait Remote: Sync {
     ) -> Result<(), PullError> {
         self.pull(addr, remote_path, local)
     }
+    /// Puts the staged fixtures (one entry per fixture name) where the round checks read them.
+    fn deliver_fixtures(&self, addr: &str, staged: &Path) -> Result<(), String> {
+        self.push(addr, staged, crate::policy_run::REMOTE_FIXTURES)
+    }
+    /// Whether the pass already exists on the remote, so nothing is sent to it again.
+    fn pass_held(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Copies the local directory `local` into the remote `remote_path`.
     fn push(&self, addr: &str, local: &Path, remote_path: &str) -> Result<(), String>;
     /// After the batch's ssh dropped: reconnects until the runner's exit code is recorded on the
@@ -4824,14 +4832,24 @@ fn on_vm_run(
         progress.finish(&results_dir, 2);
         return 2;
     }
-    if let Some(run) = &args.policy_run {
+    let held = match env.remote.pass_held() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("round-vm run: {e}");
+            progress
+                .marks()
+                .lose("the executor could not say whether it holds the pass");
+            progress.finish(&results_dir, 2);
+            return 2;
+        }
+    };
+    if let (Some(run), false) = (&args.policy_run, held) {
         let staged = results_dir.join(crate::policy_run::STAGED_FIXTURES);
         let pushed = crate::policy_run::stage(run, &staged).and_then(|()| {
             if run.fixtures.is_empty() {
                 Ok(())
             } else {
-                env.remote
-                    .push(&vm.addr, &staged, crate::policy_run::REMOTE_FIXTURES)
+                env.remote.deliver_fixtures(&vm.addr, &staged)
             }
         });
         let _ = fs::remove_dir_all(&staged);
@@ -4870,7 +4888,10 @@ fn on_vm_run(
         round_ref: round_ref.to_string(),
         round_sha: commit_sha.to_string(),
         ssh_log: results_dir.join(SSH_LOG_FILE),
-        ci_entry: args.ci_entry.clone(),
+        ci_entry: match (&args.policy_run, &args.executor) {
+            (Some(run), Some(_)) => Some(crate::policy_run::executor_entry(run)),
+            _ => args.ci_entry.clone(),
+        },
         ci_image: args.ci_image.clone(),
         ci_workdir: args.ci_workdir.clone(),
         resume_url: resume_url_for(&vm.handle, args.ci_entry.is_none() && args.executor.is_none(), cfg.resume_url.as_deref(), env.host_plan.map(|p| p.home.as_path())),
@@ -5775,6 +5796,13 @@ fn after_batch(
         );
         own_fault = true;
         keep_vm(env, vm, keep);
+    }
+    if let Ok(why) = fs::read_to_string(results_dir.join(crate::policy_run::REFUSED_FILE)) {
+        eprintln!(
+            "round-vm run: the round checks' fixtures were refused where the checks run, so no check ran and there is no verdict: {}",
+            why.trim()
+        );
+        return 2;
     }
     if !pulled_ok {
         eprintln!("round-vm run: INCOMPLETE: the results pull from {} failed after retries; this is not a verdict", vm.handle);

@@ -49,6 +49,9 @@ pub struct AttemptAudit {
     pub refusal: Option<AttemptRefusal>,
     pub fence: Option<FenceToken>,
     pub release: bool,
+    /// Who asked: the caller's actor, or the operator a release names.
+    #[serde(default)]
+    pub actor: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,9 +75,11 @@ pub struct NewAttempt<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reserved {
     Reserved(Box<AttemptRecord>),
-    /// A live attempt holds the slot and was not named as the one being succeeded.
+    /// A live attempt holds the slot and was not named as the one being succeeded. One awaiting
+    /// its executor's confirmation is freed only by `release-attempt`, never by a successor.
     Occupied {
         by: String,
+        awaiting: bool,
     },
 }
 
@@ -219,9 +224,6 @@ impl<B: Backend> Store<B> {
                 ))
                 .put(akey, Object::new(serde_json::json!({ "n": n })));
             if let Some(held) = alloc.attempt.clone() {
-                if new.succeeds != Some(held.as_str()) {
-                    return Ok(Reserved::Occupied { by: held });
-                }
                 let hkey = keys::attempt(&held);
                 let Some(hitem) = self.contract().get(&hkey)? else {
                     return Err(Error::Backend(format!(
@@ -229,6 +231,18 @@ impl<B: Backend> Store<B> {
                     )));
                 };
                 let mut old: AttemptRecord = decode(&hkey, &hitem.value)?;
+                if old.row.awaiting_since.is_some() {
+                    return Ok(Reserved::Occupied {
+                        by: held,
+                        awaiting: true,
+                    });
+                }
+                if new.succeeds != Some(held.as_str()) {
+                    return Ok(Reserved::Occupied {
+                        by: held,
+                        awaiting: false,
+                    });
+                }
                 let from = old.row.state;
                 old.row.state = AttemptState::Superseded;
                 old.row.outcome = Some(format!("{id} holds the slot"));
@@ -243,6 +257,7 @@ impl<B: Backend> Store<B> {
                     refusal: None,
                     fence: old.row.fence,
                     release: false,
+                    actor: Some(req.actor.clone()),
                 };
                 let akey = format!("{}{:08}", keys::attempt_audit(&held), line.n);
                 old.audits += 1;
@@ -252,7 +267,10 @@ impl<B: Backend> Store<B> {
                     .put(&akey, Object::new(encode(&line)?))
                     .delete(&format!("{}{held}", keys::ATTEMPT_OPEN));
             } else if new.succeeds.is_some() {
-                return Ok(Reserved::Occupied { by: String::new() });
+                return Ok(Reserved::Occupied {
+                    by: String::new(),
+                    awaiting: false,
+                });
             }
             alloc.attempt = Some(id.clone());
             let rec = AttemptRecord {
@@ -340,6 +358,7 @@ impl<B: Backend> Store<B> {
                 refusal: refusal.clone(),
                 fence,
                 release,
+                actor: Some(req.actor.clone()),
             };
             let audit_key = format!("{}{:08}", keys::attempt_audit(id), line.n);
             rec.audits += 1;

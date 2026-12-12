@@ -42,6 +42,10 @@ pub struct ReadyRow {
     /// Read only under a bias: the Skuld request the item was drafted from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafted_by: Option<String>,
+    /// Read only under a bias: the item this one was filed as the fix, remainder or mender
+    /// item of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -135,13 +139,16 @@ pub fn epic_started(children: &[ReadyRow], lc: &HashMap<String, LifecycleRow>) -
     })
 }
 
-/// The operator's order of groups and the content of the parents the rows name that are not
-/// rows themselves, which a child's group is read from.
+/// The operator's order of groups, the labels that mark a repair, and the content of the
+/// parents and origins the rows name that are not rows themselves, which a group is read from.
 #[derive(Debug, Clone, Copy)]
 pub struct Grouping<'a> {
     pub rules: &'a [String],
     pub parents: &'a BTreeMap<String, ReadyRow>,
+    pub repair_labels: &'a [String],
 }
+
+pub use bias_pure::{Place, LINEAGE_HOPS};
 
 impl bias_pure::Facts for ReadyRow {
     fn id(&self) -> &str {
@@ -159,22 +166,27 @@ impl bias_pure::Facts for ReadyRow {
     fn drafted_by(&self) -> Option<&str> {
         self.drafted_by.as_deref()
     }
-}
-
-impl Grouping<'_> {
-    /// The place of `r`'s group in the order: the first rule `r` or its parent matches, else
-    /// one past the last rule (`rest`).
-    pub fn position(&self, r: &ReadyRow, rows: &[ReadyRow]) -> usize {
-        bias_pure::position(self.rules, r, |p| {
-            self.parents
-                .get(p)
-                .or_else(|| rows.iter().find(|x| x.id == p))
-        })
+    fn came_from(&self) -> Option<&str> {
+        self.came_from.as_deref()
     }
 }
 
-/// What orders a bead: express, then REWORK (by bead priority), then fresh work by its group's
-/// place in the operator's bias, then bead priority, which is a floor within the group; the epic's
+impl Grouping<'_> {
+    /// `r`'s place in the bias: a repair is in no group; else the group of the first rule `r`
+    /// or its parent matches, else of the item it came from, else one past the last rule
+    /// (`rest`).
+    pub fn place(&self, r: &ReadyRow, rows: &[ReadyRow]) -> Place {
+        bias_pure::Bias::new(self.rules, self.repair_labels, |id| {
+            self.parents
+                .get(id)
+                .or_else(|| rows.iter().find(|x| x.id == id))
+        })
+        .place(r)
+    }
+}
+
+/// What orders a bead: express, then REWORK (by bead priority), then a repair, then fresh work
+/// by its group's place in the operator's bias, then bead priority, which is a floor within the group; the epic's
 /// priority and started-ness only break ties among equal bead priority
 /// (law-a-beads-priority-is-a-floor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,6 +194,8 @@ struct Tier {
     express: u8,
     /// 0 = REWORK, 1 = fresh.
     fresh: u8,
+    /// 0 = a repair under a bias, which no group outranks.
+    repair: u8,
     group: usize,
     bead_priority: i64,
     epic_priority: i64,
@@ -205,9 +219,9 @@ pub struct Ranked {
     pub age: String,
     pub id: String,
     pub epic_id: String,
-    /// The place of the bead's group in the bias; 0 with no bias.
+    /// Where the bias puts the bead; the default with no bias.
     #[serde(skip)]
-    pub group: usize,
+    pub place: Place,
 }
 
 impl Ranked {
@@ -216,6 +230,7 @@ impl Ranked {
             Tier {
                 express: self.express,
                 fresh: 0,
+                repair: 1,
                 group: 0,
                 bead_priority: self.bead_priority,
                 epic_priority: 0,
@@ -225,7 +240,8 @@ impl Ranked {
             Tier {
                 express: self.express,
                 fresh: 1,
-                group: self.group,
+                repair: u8::from(!self.place.repair),
+                group: self.place.group,
                 bead_priority: self.bead_priority,
                 epic_priority: self.epic_priority,
                 epic_started: self.epic_started.into(),
@@ -260,7 +276,7 @@ pub fn rank_one(
     lookup: &EpicLookup,
     resumable: &BTreeSet<String>,
     rework: &BTreeSet<String>,
-    group: usize,
+    place: Place,
 ) -> Ranked {
     // The lookup lists only epics, so any other parent is no grouping at all.
     let epic = r
@@ -285,12 +301,12 @@ pub fn rank_one(
             .unwrap_or_default(),
         id: r.id.clone(),
         epic_id: epic.map_or(&r.id, |(id, _)| id).clone(),
-        group,
+        place,
     }
 }
 
-fn group_of(r: &ReadyRow, rows: &[ReadyRow], grouping: Option<&Grouping>) -> usize {
-    grouping.map_or(0, |g| g.position(r, rows))
+fn place_of(r: &ReadyRow, rows: &[ReadyRow], grouping: Option<&Grouping>) -> Place {
+    grouping.map_or_else(Place::default, |g| g.place(r, rows))
 }
 
 /// Best first. Epic/event rows are dropped defensively (READY_ARGS excludes them already).
@@ -304,7 +320,7 @@ pub fn rank(
     let mut v: Vec<Ranked> = rows
         .iter()
         .filter(|r| !is_container(r))
-        .map(|r| rank_one(r, lookup, resumable, rework, group_of(r, rows, grouping)))
+        .map(|r| rank_one(r, lookup, resumable, rework, place_of(r, rows, grouping)))
         .collect();
     v.sort_by(|a, b| a.key().cmp(&b.key()));
     v
@@ -329,7 +345,7 @@ pub fn top_tier(
         .iter()
         .filter(|r| !is_container(r))
         .map(|r| {
-            let k = rank_one(r, lookup, &none, rework, group_of(r, rows, grouping));
+            let k = rank_one(r, lookup, &none, rework, place_of(r, rows, grouping));
             (r, k.tier())
         })
         .collect();
@@ -930,7 +946,7 @@ mod tests {
             &lk,
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(
             (r.epic_priority, r.epic_started, r.epic_id.as_str()),
@@ -969,7 +985,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(
             (r.epic_priority, r.bead_priority, r.age.as_str()),
@@ -1136,7 +1152,7 @@ mod tests {
             },
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(r.tsv(), "0\t0\t1\t1\t2026-01-01T00:00:00Z\tsp-a\tsp-E");
     }
@@ -2039,6 +2055,12 @@ mod tests {
         r.iter().map(|x| x.to_string()).collect()
     }
 
+    fn repair_labels() -> Vec<String> {
+        ["incident", "spira-red-tracker", "mender-failure"]
+            .map(String::from)
+            .to_vec()
+    }
+
     fn order(
         rows: &[ReadyRow],
         bias: &[&str],
@@ -2050,6 +2072,7 @@ mod tests {
         let grouping = Grouping {
             rules: &rules,
             parents: &parents,
+            repair_labels: &repair_labels(),
         };
         let rework = rework.iter().map(|r| r.to_string()).collect();
         let ranked = rank(
@@ -2137,6 +2160,7 @@ mod tests {
         let g = Grouping {
             rules: &a,
             parents: &none,
+            repair_labels: &[],
         };
         assert_eq!(
             top_tier(&rows, &EpicLookup::default(), &BTreeSet::new(), Some(&g)),
@@ -2265,6 +2289,123 @@ mod tests {
         assert_eq!(
             order(&rows, &["label:a", "label:b"], &[], &[]),
             ["p1", "p2", "b0"]
+        );
+    }
+
+    fn from_item(mut r: ReadyRow, origin: &str) -> ReadyRow {
+        r.came_from = Some(origin.into());
+        r
+    }
+
+    #[test_id(tr8k2mv)]
+    #[test]
+    fn an_item_is_in_the_group_of_the_item_it_came_from_whether_or_not_that_is_open() {
+        let origin = labelled(row("sp-o", 2, None, "2026-01-01"), &["a"]);
+        let remainder = from_item(row("sp-rem", 2, None, "2026-01-02"), "sp-o");
+        let rows = [row("rest1", 1, None, "2026-01-01"), remainder];
+        assert_eq!(
+            order(&rows, &["label:a"], std::slice::from_ref(&origin), &[]),
+            ["sp-rem", "rest1"]
+        );
+        assert_eq!(order(&rows, &["label:a"], &[], &[]), ["rest1", "sp-rem"]);
+    }
+
+    #[test_id(tp5d1ws)]
+    #[test]
+    fn an_item_whose_origin_came_from_an_item_in_a_group_is_in_that_group() {
+        let first = labelled(row("sp-1", 2, None, "2026-01-01"), &["a"]);
+        let second = from_item(row("sp-2", 2, None, "2026-01-01"), "sp-1");
+        let third = from_item(row("sp-3", 2, None, "2026-01-02"), "sp-2");
+        let rows = [row("rest1", 1, None, "2026-01-01"), third];
+        assert_eq!(
+            order(&rows, &["label:a"], &[first, second], &[]),
+            ["sp-3", "rest1"]
+        );
+    }
+
+    #[test_id(tz3h9ju)]
+    #[test]
+    fn the_parents_group_takes_precedence_over_the_origins() {
+        let parent = labelled(row("sp-p", 2, None, "2026-01-01"), &["b"]);
+        let origin = labelled(row("sp-o", 2, None, "2026-01-01"), &["a"]);
+        let mut both = from_item(row("sp-x", 2, Some("sp-p"), "2026-01-02"), "sp-o");
+        both.parent = Some("sp-p".into());
+        let rows = [labelled(row("b1", 2, None, "2026-01-03"), &["a"]), both];
+        assert_eq!(
+            order(&rows, &["label:b", "label:a"], &[parent, origin], &[]),
+            ["sp-x", "b1"]
+        );
+    }
+
+    #[test_id(tk6y0qa)]
+    #[test]
+    fn a_repair_is_ahead_of_every_group_and_behind_express_and_rework() {
+        let rows = [
+            labelled(row("a0", 0, None, "2026-01-01"), &["a"]),
+            labelled(row("inc", 3, None, "2026-01-02"), &["incident"]),
+            labelled(row("red", 3, None, "2026-01-03"), &["spira-red-tracker"]),
+            labelled(row("mend", 3, None, "2026-01-04"), &["mender-failure"]),
+            row("rest-rework", 4, None, "2026-01-05"),
+        ];
+        assert_eq!(
+            order(&rows, &["label:a"], &[], &["rest-rework"]),
+            ["rest-rework", "inc", "red", "mend", "a0"]
+        );
+        for repair in ["inc", "red", "mend"] {
+            let solo: Vec<ReadyRow> = rows
+                .iter()
+                .filter(|r| r.id == repair || r.id == "a0")
+                .cloned()
+                .collect();
+            assert_eq!(order(&solo, &["label:a"], &[], &[])[0], repair);
+        }
+    }
+
+    #[test_id(tn1b7xe)]
+    #[test]
+    fn an_item_whose_parent_or_origin_is_a_repair_is_a_repair() {
+        let tracker = labelled(row("sp-t", 3, None, "2026-01-01"), &["spira-red-tracker"]);
+        let child = row("sp-kid", 3, Some("sp-t"), "2026-01-02");
+        let remainder = from_item(row("sp-rem", 3, None, "2026-01-03"), "sp-t");
+        let rows = [
+            labelled(row("a0", 0, None, "2026-01-01"), &["a"]),
+            child,
+            remainder,
+        ];
+        assert_eq!(
+            order(&rows, &["label:a"], &[tracker], &[]),
+            ["sp-kid", "sp-rem", "a0"]
+        );
+    }
+
+    #[test_id(tw4c8fh)]
+    #[test]
+    fn with_no_bias_repair_labels_and_origins_change_nothing() {
+        let plain = vec![
+            row("a", 2, None, "2026-01-02"),
+            row("b", 1, None, "2026-01-03"),
+            row("c", 3, None, "2026-01-01"),
+        ];
+        let marked = vec![
+            from_item(row("a", 2, None, "2026-01-02"), "b"),
+            labelled(row("b", 1, None, "2026-01-03"), &["incident"]),
+            labelled(
+                from_item(row("c", 3, None, "2026-01-01"), "a"),
+                &["mender-failure"],
+            ),
+        ];
+        let lookup = EpicLookup::default();
+        let none = BTreeSet::new();
+        let tsv = |rows: &[ReadyRow]| -> Vec<String> {
+            rank(rows, &lookup, &none, &none, None)
+                .iter()
+                .map(Ranked::tsv)
+                .collect()
+        };
+        assert_eq!(tsv(&marked), tsv(&plain));
+        assert_eq!(
+            top_tier(&marked, &lookup, &none, None),
+            top_tier(&plain, &lookup, &none, None)
         );
     }
 }

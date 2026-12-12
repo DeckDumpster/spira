@@ -20,6 +20,9 @@ pub const VERBS: &[&str] = &[
     "bind-attempt",
     "cancel-attempt",
     "settle-attempt",
+    "executor-attempt",
+    "await-attempt",
+    "release-attempt",
     "attempt-output",
     "attempt-audit",
 ];
@@ -43,6 +46,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
             moved(store, id, AttemptEvent::Cancel, None, call)
         }),
         Some("settle-attempt") => settle(store, rest, call),
+        Some("executor-attempt") => executor(store, rest, call),
+        Some("await-attempt") => await_confirmation(store, rest, call),
+        Some("release-attempt") => release(store, rest, call),
         Some("attempt-output") => output(store, rest, call),
         Some("attempt-audit") => with_id(rest, "attempt-audit", |id| audit(store, id)),
         other => (
@@ -75,6 +81,9 @@ fn view(a: &AttemptRecord) -> Value {
         "fence": row.fence.map(fence_text),
         "state": row.state.as_str(),
         "outcome": row.outcome,
+        "executor": row.executor,
+        "awaiting_since": if row.state.is_terminal() { None } else { row.awaiting_since },
+        "awaiting_why": if row.state.is_terminal() { None } else { row.awaiting_why.clone() },
         "reserved_at": a.reserved_at,
         "settled_at": a.settled_at,
     })
@@ -117,7 +126,14 @@ fn reserve<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     };
     match store.reserve_attempt(&new, call.now, &request(call)) {
         Ok(Reserved::Reserved(a)) => (0, view(&a).to_string()),
-        Ok(Reserved::Occupied { by }) => (
+        Ok(Reserved::Occupied { by, awaiting: true }) => (
+            REFUSED,
+            format!(
+                "refused: {verb}: slot {slot} is held by {by}, whose executor has not confirmed its invocation ended; only `spira-lc release-attempt {by} --by <who> --why <text>` frees it{}",
+                if succeeds.is_some() { "" } else { " (--succeeds does not)" }
+            ),
+        ),
+        Ok(Reserved::Occupied { by, .. }) => (
             REFUSED,
             format!("refused: {verb}: slot {slot} is held by {by}; name it with --succeeds to take it over"),
         ),
@@ -176,6 +192,15 @@ fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
             "refused: {verb}: attempt {id} carries fence {} but its slot is held by {}; recorded under {id}",
             given.map_or("none".into(), fence_text),
             held_by.as_deref().unwrap_or("no one")
+        ),
+        AttemptRefusal::NotAwaiting { state } => format!(
+            "refused: {verb}: attempt {id} is {state}, not awaiting its executor's confirmation; only an attempt a reconciliation pass left unconfirmed is released"
+        ),
+        AttemptRefusal::NoExecutor => format!(
+            "refused: {verb}: attempt {id} records no executor, so none is awaited"
+        ),
+        AttemptRefusal::ExecutorBound { held } => format!(
+            "refused: {verb}: attempt {id} already records executor {held}"
         ),
         r => format!("refused: {verb}: attempt {id}: {r:?}"),
     }
@@ -245,6 +270,56 @@ fn settle<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
         };
         let fence = flag(args, "--fence").and_then(|f| fence_of(&f));
         moved(store, id, AttemptEvent::Settle { to, why }, fence, call)
+    })
+}
+
+/// `executor-attempt <id> --executor NAME`: the session on this attempt runs on executor NAME.
+fn executor<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "executor-attempt", |id| {
+        let Some(name) = flag(args, "--executor").filter(|n| !n.is_empty()) else {
+            return usage("executor-attempt", "--executor is required");
+        };
+        moved(store, id, AttemptEvent::Executor { name }, None, call)
+    })
+}
+
+/// `await-attempt <id> --why W`: a pass left the attempt unsettled for want of the adapter's word.
+fn await_confirmation<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "await-attempt", |id| {
+        let Some(why) = flag(args, "--why").filter(|w| !w.is_empty()) else {
+            return usage("await-attempt", "--why is required");
+        };
+        let ev = AttemptEvent::Await { at: call.now, why };
+        moved(store, id, ev, None, call)
+    })
+}
+
+/// `release-attempt <id> --by WHO --why W`: the operator's release of an attempt whose executor
+/// never confirmed; the audit names WHO as the actor.
+fn release<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "release-attempt", |id| {
+        let (Some(by), Some(why)) = (
+            flag(args, "--by").filter(|b| !b.is_empty()),
+            flag(args, "--why").filter(|w| !w.is_empty()),
+        ) else {
+            return (
+                REFUSED,
+                "refused: release-attempt: --by and --why are required: a release names who and why"
+                    .into(),
+            );
+        };
+        let req = Request::new(call.request, &by, "lc.attempt");
+        let ev = AttemptEvent::Release { by, why };
+        match store.attempt_event(id, &ev, None, call.now, &req) {
+            Ok(AttemptMove::Moved { record, repeat }) => {
+                let mut v = view(&record);
+                v["repeat"] = Value::Bool(repeat);
+                (0, v.to_string())
+            }
+            Ok(AttemptMove::NoAttempt) => no_attempt(id),
+            Ok(AttemptMove::Refused(r)) => (REFUSED, refusal(id, ev.name(), &r)),
+            Err(e) => cannot_tell(e),
+        }
     })
 }
 

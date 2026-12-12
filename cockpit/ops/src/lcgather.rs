@@ -659,7 +659,14 @@ fn gather_bias(env: &Env, s: &mut Snapshot) {
                 return Ok(None);
             }
             let t = (env.lc)(&["claimable"]).map_err(|e| e.to_string())?;
-            crate::biasview::BiasRead::from_claimable(&t)
+            let labels = crate::biasview::RepairLabels::KEYS
+                .iter()
+                .map(|k| (env.cfg)(k))
+                .collect::<Result<Vec<_>, _>>()?;
+            crate::biasview::BiasRead::from_claimable(
+                &t,
+                &crate::biasview::RepairLabels::answering(move || Ok(labels.clone())),
+            )
         });
     match read {
         Ok(bias) => s.bias = bias,
@@ -1155,7 +1162,14 @@ mod tests {
         };
         let dir = Path::new("run");
         let mut s = Snapshot::default();
-        gather_bias(&env(dir, &lc), &mut s);
+        let cfg = |_: &str| Ok("repair-x".to_string());
+        gather_bias(
+            &Env {
+                cfg: &cfg,
+                ..env(dir, &lc)
+            },
+            &mut s,
+        );
         let n = *calls.lock().unwrap();
         (s.bias, s.errors, n)
     }

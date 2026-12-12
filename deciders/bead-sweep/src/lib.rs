@@ -37,6 +37,12 @@ pub const CERT_KEY: &str = "SPIRA_BEAD_SWEEP_CERT_MIN";
 pub const WAIT_KEY: &str = "SPIRA_BEAD_SWEEP_WAIT_MIN";
 pub const BATCH_KEY: &str = "SPIRA_BEAD_SWEEP_BATCH_MIN";
 pub const STOP_REVIEW_KEY: &str = "SPIRA_SCOPED_STOP_REVIEW_SECS";
+/// The labels that mark an item a repair: its incident, red-tracker and mender labels.
+pub const REPAIR_LABEL_KEYS: [&str; 3] = [
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_RED_TRACKER_LABEL",
+    "SPIRA_MENDER_LABEL",
+];
 /// The topics of the scoped stops, overload holds and capacity pauses.
 pub const STOPS_TOPIC: &str = "stop/#";
 
@@ -67,6 +73,8 @@ pub struct Config {
     pub wait_min: u64,
     pub batch_min: u64,
     pub stop_review_secs: u64,
+    /// The labels that mark an item a repair under a bias.
+    pub repair_labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -127,6 +135,8 @@ pub struct Bead {
     pub external_ref: Option<String>,
     #[serde(default)]
     pub drafted_by: Option<String>,
+    #[serde(default)]
+    pub came_from: Option<String>,
 }
 
 impl bias_pure::Facts for Bead {
@@ -144,6 +154,9 @@ impl bias_pure::Facts for Bead {
     }
     fn drafted_by(&self) -> Option<&str> {
         self.drafted_by.as_deref()
+    }
+    fn came_from(&self) -> Option<&str> {
+        self.came_from.as_deref()
     }
 }
 
@@ -616,7 +629,7 @@ fn pool_wait(
             .map(|h| h.id.as_str())
             .collect();
     }
-    let group = group_note(&snap.bias, &snap.content, &r.id);
+    let group = group_note(&snap.bias, &p.repair_labels, &snap.content, &r.id);
     let holders: Vec<String> = ids
         .iter()
         .map(|id| format!("{id} {}", priority(id)))
@@ -635,17 +648,20 @@ fn pool_wait(
     ))
 }
 
-/// Under a bias, `; group <rule> (<n> of <m>)` or `; group rest`; with none, nothing.
-fn group_note(rules: &[String], content: &[Bead], id: &str) -> String {
+/// Under a bias, `; repair`, `; group <rule> (<n> of <m>)` or `; group rest`; with none, nothing.
+fn group_note(rules: &[String], repairs: &[String], content: &[Bead], id: &str) -> String {
     if rules.is_empty() {
         return String::new();
     }
-    let at = content.iter().find(|b| b.id == id).map_or(rules.len(), |b| {
-        bias_pure::position(rules, b, |p| content.iter().find(|x| x.id == p))
-    });
-    match rules.get(at) {
-        Some(rule) => format!("; group {rule} ({} of {})", at + 1, rules.len()),
-        None => "; group rest".to_string(),
+    let bias = bias_pure::Bias::new(rules, repairs, |p| content.iter().find(|x| x.id == p));
+    let place = content
+        .iter()
+        .find(|b| b.id == id)
+        .map_or(bias_pure::Place { repair: false, group: rules.len() }, |b| bias.place(b));
+    match (place.repair, rules.get(place.group)) {
+        (true, _) => "; repair".to_string(),
+        (false, Some(rule)) => format!("; group {rule} ({} of {})", place.group + 1, rules.len()),
+        (false, None) => "; group rest".to_string(),
     }
 }
 
@@ -966,7 +982,8 @@ pub fn live_beads(printed: &str) -> Result<Vec<Bead>, String> {
                     .as_str()
                     .filter(|r| !r.is_empty())
                     .map(str::to_string),
-                drafted_by: drafted_by(b),
+                drafted_by: metadata_str(b, drafts::DRAFTED_BY_KEY),
+                came_from: metadata_str(b, drafts::CAME_FROM_KEY),
             })
         })
         .collect())
@@ -987,12 +1004,12 @@ fn parent_of(b: &Value) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
-fn drafted_by(b: &Value) -> Option<String> {
+fn metadata_str(b: &Value, key: &str) -> Option<String> {
     let meta: Value = match b.get("metadata")? {
         Value::String(text) => serde_json::from_str(text).ok()?,
         other => other.clone(),
     };
-    meta.get(drafts::DRAFTED_BY_KEY)?
+    meta.get(key)?
         .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_string)
@@ -1355,6 +1372,10 @@ impl Decider for Decide {
             wait_min: values.positive(WAIT_KEY)?,
             batch_min: values.positive(BATCH_KEY)?,
             stop_review_secs: values.positive(STOP_REVIEW_KEY)?,
+            repair_labels: REPAIR_LABEL_KEYS
+                .iter()
+                .map(|k| values.get(k).map(str::to_string))
+                .collect::<Result<_, _>>()?,
         })
     }
 

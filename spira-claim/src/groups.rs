@@ -19,18 +19,25 @@ pub struct Matchable {
     pub waiting_since: Option<i64>,
 }
 
+pub const GROUP_REPAIR: &str = "repair";
 pub const REASON_EXPRESS: &str = "express";
 pub const REASON_REWORK: &str = "REWORK";
+pub const REASON_REPAIR: &str = "repairs rank ahead of every group";
 pub const REASON_FIRST: &str = "first in order with claimable work";
 
 pub fn standing(
     rules: &[String],
     parents: &BTreeMap<String, ReadyRow>,
+    repair_labels: &[String],
     items: &[Matchable],
     now: i64,
 ) -> Standing {
     let rows: Vec<ReadyRow> = items.iter().map(|i| i.row.clone()).collect();
-    let grouping = Grouping { rules, parents };
+    let grouping = Grouping {
+        rules,
+        parents,
+        repair_labels,
+    };
     let name = |at: usize| rules.get(at).map_or("rest", String::as_str).to_string();
     let mut groups: Vec<GroupLine> = (0..=rules.len())
         .map(|at| GroupLine {
@@ -41,7 +48,11 @@ pub fn standing(
         })
         .collect();
     for item in items {
-        let line = &mut groups[grouping.position(&item.row, &rows)];
+        let place = grouping.place(&item.row, &rows);
+        if place.repair {
+            continue;
+        }
+        let line = &mut groups[place.group];
         line.matched += 1;
         if item.claimable {
             line.claimable += 1;
@@ -69,11 +80,17 @@ pub fn standing(
     .into_iter()
     .next()
     .map(|top| NextClaim {
-        group: name(top.group),
+        group: if top.place.repair {
+            GROUP_REPAIR.to_string()
+        } else {
+            name(top.place.group)
+        },
         reason: if top.express == 0 {
             REASON_EXPRESS
         } else if top.rework == 0 {
             REASON_REWORK
+        } else if top.place.repair {
+            REASON_REPAIR
         } else {
             REASON_FIRST
         }
@@ -115,7 +132,7 @@ mod tests {
             item("c1", "c", true),
             item("x", "other", true),
         ];
-        let s = standing(&rules(), &BTreeMap::new(), &items, 1_600);
+        let s = standing(&rules(), &BTreeMap::new(), &[], &items, 1_600);
         let seen: Vec<(&str, usize, usize, Option<i64>)> = s
             .groups
             .iter()
@@ -144,7 +161,7 @@ mod tests {
     fn the_next_claim_is_named_by_express_and_by_rework_when_either_leads() {
         let mut items = [item("a1", "a", true), item("x", "other", true)];
         items[1].rework = true;
-        let s = standing(&rules(), &BTreeMap::new(), &items, 2_000);
+        let s = standing(&rules(), &BTreeMap::new(), &[], &items, 2_000);
         assert_eq!(
             s.next,
             Some(NextClaim {
@@ -153,7 +170,7 @@ mod tests {
             })
         );
         items[0].row.express = true;
-        let s = standing(&rules(), &BTreeMap::new(), &items, 2_000);
+        let s = standing(&rules(), &BTreeMap::new(), &[], &items, 2_000);
         assert_eq!(
             s.next.map(|n| (n.group, n.reason)),
             Some(("label:a".into(), REASON_EXPRESS.into()))
@@ -163,7 +180,13 @@ mod tests {
     #[test_id(t0o8aap)]
     #[test]
     fn with_nothing_claimable_there_is_no_next_claim() {
-        let s = standing(&rules(), &BTreeMap::new(), &[item("a1", "a", false)], 2_000);
+        let s = standing(
+            &rules(),
+            &BTreeMap::new(),
+            &[],
+            &[item("a1", "a", false)],
+            2_000,
+        );
         assert_eq!(s.next, None);
         assert_eq!(s.groups[0].matched, 1);
     }

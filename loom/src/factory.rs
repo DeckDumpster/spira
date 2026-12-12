@@ -621,11 +621,14 @@ async fn read_held(
 }
 
 async fn read_bias(client: &LcClient, budget: Duration) -> Result<Option<BiasRead>, String> {
-    if read(client, &["bias", "show"], budget).await?.is_null() {
+    if !read(client, &["bias", "show"], budget).await?.is_object() {
         return Ok(None);
     }
     let answer = read(client, &["claimable"], budget).await?;
-    BiasRead::from_claimable(&answer.to_string())
+    BiasRead::from_claimable(
+        &answer.to_string(),
+        &cockpit_ops::biasview::RepairLabels::default(),
+    )
 }
 
 /// Every read the floor is built from, all at once; the lifecycle and round lists come from
@@ -818,7 +821,7 @@ struct Item {
     title: Option<String>,
     verdict: Option<ClaimView>,
     /// Under a bias, the place of the item's group in it and the group's name.
-    group: Option<(usize, String)>,
+    group: Option<(i64, String)>,
 }
 
 impl Item {
@@ -1253,7 +1256,7 @@ fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, St
     let bias = reads.bias.as_ref().ok().and_then(Option::as_ref);
     if let Some(b) = bias {
         for i in items.iter_mut().filter(|i| i.kind == "bead") {
-            i.group = Some((b.position(&i.id), b.group(&i.id)));
+            i.group = Some((b.order(&i.id), b.group(&i.id)));
         }
     }
     if let Err(e) = &reads.bias {
@@ -1889,9 +1892,12 @@ mod tests {
             "bias": {"rules": ["label:a", "label:b"], "set_by": "ryan", "set_at": 90},
             "beads": [content("sp-rest", "x"), content("sp-b", "b"), content("sp-a", "a")],
         });
-        BiasRead::from_claimable(&answer.to_string())
-            .unwrap()
-            .unwrap()
+        BiasRead::from_claimable(
+            &answer.to_string(),
+            &cockpit_ops::biasview::RepairLabels::answering(|| Ok(vec![])),
+        )
+        .unwrap()
+        .unwrap()
     }
 
     fn ids(floor: &Value) -> Vec<&str> {

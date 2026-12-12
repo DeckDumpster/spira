@@ -6,6 +6,9 @@ edition = "2021"
 autotests = false
 description = "watchd — the watcher manifest, and the face over the logs and cursors systemd fills. Replaces spira/watchd.sh (sp-48f6g)."
 
+[package.metadata.spira]
+test-bins = ["spira-sub"]
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
