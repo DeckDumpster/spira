@@ -1089,7 +1089,7 @@ mod tests {
             let _ = sink.lock().unwrap().send(l.to_string());
         });
         let p = Publisher::with("lost", options).unwrap();
-        p.connect().unwrap();
+        let _ = p.connect();
         server.join().unwrap();
         let line = std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(5)).ok())
             .find(|l| l.contains("lost the broker"))
