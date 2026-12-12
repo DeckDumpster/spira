@@ -71,6 +71,7 @@ impl Run<'_> {
         let run = self.run_dir().to_path_buf();
         let pidfile = run.join(format!("dwarf-{f}-sweep-{}.pid", self.pid));
         let _ = std::fs::write(pidfile.with_extension("name"), &name);
+        self.record_start(&pidfile, None);
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
         strand::probe::write_lease(&pidfile, self.now() + SWEEP_LEASE_S);
         self.s.bead = "sweep".into();
@@ -104,6 +105,7 @@ impl Run<'_> {
                 self.die_line(&m);
                 let _ = std::fs::remove_file(&pidfile);
                 let _ = std::fs::remove_file(pidfile.with_extension("name"));
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(&pidfile));
                 self.ledger.done(
                     self.now(),
                     &f,
@@ -121,6 +123,7 @@ impl Run<'_> {
                 self.die_line(&m);
                 let _ = std::fs::remove_file(&pidfile);
                 let _ = std::fs::remove_file(pidfile.with_extension("name"));
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(&pidfile));
                 self.ledger.done(
                     self.now(),
                     &f,
@@ -171,6 +174,7 @@ impl Run<'_> {
         let _ = std::fs::remove_file(&pidfile);
         let _ = std::fs::remove_file(strand::probe::lease_file(&pidfile));
         let _ = std::fs::remove_file(pidfile.with_extension("name"));
+        let _ = std::fs::remove_file(unit_model::fleet::start_record(&pidfile));
         let fields = ledger::session_result_fields(Some(&logf), &self.conf.trace_mark());
         self.ledger
             .done(self.now(), &f, "sweep", rc, "sweep", &fields);

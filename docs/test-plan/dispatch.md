@@ -55,6 +55,7 @@ Tiers: T0 static, T1 unit, T2 component, T3 integration, T4 acceptance. "cert" m
 | UC-dispatch-22 | A bead whose `repo:` is not in the repo-map is parked by `dwarf.sh` with ask and overseer labels before its claim is released, so `bd ready` stops offering it and the decisions pane sees it. | recovery, observability | T1 (stub bd on the park function) / cert |
 | UC-dispatch-23 | Calling passes no `CPUQuota` and no `Nice` (retired by sp-b4oct, law-isolate-greedy-work-in-vms) and passes the rune's `RUNE_TIMEOUT_SECONDS`. Launch flags follow `RUNE_PROJECT_INSTRUCTIONS` in both sweep mode and bead mode. | config-compat, contract | T1 argv builder / cert |
 | UC-dispatch-24 | Ops tools are an allowlist of `Bash(pattern)` entries, never bare `Bash`. Diagnostics are allowed. Writes and systemd mutations are not. | fail-closed, contract | T0 (bare-Bash scan) + T1 matcher / cert |
+| UC-dispatch-25 | `dwarves` prints the live fleet split into pool, directed, lane and other as the scheduler's last pass counted it, or the scheduler's reason when it cannot answer. | correctness, observability, fail-closed | T1 (the binary over a served socket) / cert |
 
 Machine-readable declarations live in `docs/test-plan/dispatch.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 

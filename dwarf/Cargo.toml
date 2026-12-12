@@ -14,7 +14,7 @@ name = "dwarf"
 path = "src/main.rs"
 
 [features]
-integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration"]
+integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration"]
 [dependencies]
 gate = { path = "../gate" }
 ports = { path = "../ports" }
@@ -35,6 +35,7 @@ regex = "1"
 signal-hook = "0.3"
 sha2 = { version = "0.10", features = ["compress"] }
 lifecycle = { path = "../lifecycle" }
+unit-model = { path = "../unit-model" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

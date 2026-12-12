@@ -1444,6 +1444,8 @@ pub(crate) mod verdict_run {
         let dir = testkit::TempDir::new("dwarf-settle");
         let pidfile = dir.path().join("sp-x.pid");
         std::fs::write(&pidfile, "1").unwrap();
+        let record = unit_model::fleet::start_record(&pidfile);
+        std::fs::write(&record, "{}").unwrap();
         let ledger = dir.path().join("ledger");
         let exec = Settle(Default::default(), code, stderr);
         let sink = Mute::default();
@@ -1470,7 +1472,60 @@ pub(crate) mod verdict_run {
         let calls = exec.0.lock().unwrap().clone();
         let said = sink.0.lock().unwrap().join("\n");
         let ledger = std::fs::read_to_string(&ledger).unwrap_or_default();
-        (calls, said, pidfile.exists(), ledger)
+        (calls, said, pidfile.exists() || record.exists(), ledger)
+    }
+
+    #[test_id(tk8mtiv)]
+    #[test]
+    fn a_dwarf_starting_records_who_directed_it_or_that_nobody_did() {
+        let directed = Mode::Directed(crate::direct::Direct {
+            bead: "sp-x".into(),
+            by: "concierge".into(),
+            reason: "r".into(),
+            replaced: None,
+        });
+        let by_concierge = unit_model::fleet::Direction {
+            by: "concierge".into(),
+            reason: "r".into(),
+        };
+        for (mode, direction) in [(directed, Some(by_concierge)), (Mode::Claim, None)] {
+            let dir = testkit::TempDir::new("dwarf-start-record");
+            let mut vars = crate::tests::complete_vars();
+            vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+            let sink = Mute::default();
+            let rune = with_run_sink(
+                vars,
+                &NoBd,
+                Dirty(vec![]),
+                &Settle(Default::default(), 0, ""),
+                &|| 0,
+                &Seams(Default::default()),
+                &sink,
+                "",
+                |r| {
+                    r.mode = mode;
+                    r.own_unit = "spira-dwarf-builder-1.service".into();
+                    r.record_identity("sp-x");
+                    r.f().to_string()
+                },
+            );
+            let pidfile = dir.path().join(format!("dwarf-{rune}-sp-x.pid"));
+            assert!(
+                pidfile.is_file(),
+                "positive control: the pidfile is written"
+            );
+            let written =
+                std::fs::read_to_string(unit_model::fleet::start_record(&pidfile)).unwrap();
+            assert_eq!(
+                serde_json::from_str::<unit_model::fleet::StartRecord>(&written).unwrap(),
+                unit_model::fleet::StartRecord {
+                    rune,
+                    unit: "spira-dwarf-builder-1.service".into(),
+                    bead: Some("sp-x".into()),
+                    direction,
+                }
+            );
+        }
     }
 
     #[test_id(tz4im77)]
@@ -5439,6 +5494,76 @@ pub(crate) mod verdict_run {
             !lines.iter().any(|l| l.contains("at capacity")),
             "{lines:?}"
         );
+    }
+
+    /// Reads every start record under the run directory while the session runs.
+    struct Records(PathBuf, Mutex<Vec<unit_model::fleet::StartRecord>>);
+    impl Launcher for Records {
+        fn run(&self, _: &SessionSpec, _: &Stop) -> i32 {
+            for e in std::fs::read_dir(&self.0).unwrap().flatten() {
+                if e.path().extension().is_some_and(|x| x == "start") {
+                    let body = std::fs::read_to_string(e.path()).unwrap();
+                    self.1
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).unwrap());
+                }
+            }
+            0
+        }
+    }
+
+    #[test_id(tpdn51r)]
+    #[test]
+    fn a_sweep_records_its_start_with_no_bead_while_it_runs_and_takes_the_record_with_it() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-sweep-start-record");
+        let dir = signed_in_dir(root.path());
+        let run = root.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let launched = Records(run.clone(), Default::default());
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            spec_over(root.path(), &builder_names(Some(&dir))),
+        );
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Live(0),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.rune = Rune::from_vars("builder", &Default::default());
+                r.own_unit = "spira-ops.service".into();
+                r.resolve_sign_in()?;
+                Ok::<i32, String>(r.sweep(None))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        assert_eq!(
+            *launched.1.lock().unwrap(),
+            [unit_model::fleet::StartRecord {
+                rune: "builder".into(),
+                unit: "spira-ops.service".into(),
+                bead: None,
+                direction: None,
+            }]
+        );
+        let left = std::fs::read_dir(&run)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "start"))
+            .count();
+        assert_eq!(left, 0);
     }
 
     #[test_id(tizj5hw)]

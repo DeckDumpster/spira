@@ -187,9 +187,18 @@ pub struct Fleet {
     pub other_live: u32,
     /// The live units this task started, by name.
     pub live_units: Vec<String>,
+    /// Every unit counted, by name.
+    pub counted: std::collections::BTreeSet<String>,
 }
 
 impl Fleet {
+    fn counted_into(self, snap: &mut Snapshot) {
+        snap.live_by_rune = self.live_by_rune;
+        snap.other_live = self.other_live;
+        snap.live_units = self.live_units;
+        snap.counted_units = self.counted;
+    }
+
     /// Every live dwarf, on the roster or not: what `SPIRA_MAX_LIVE_DWARVES` bounds.
     pub fn total(&self) -> u32 {
         self.live_by_rune.values().sum::<u32>() + self.other_live
@@ -238,6 +247,7 @@ pub fn fleet(
             }
         }
     }
+    fleet.counted = seen;
     Ok(fleet)
 }
 
@@ -458,8 +468,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     }
     let rune_name = |f: &str| get(f, "RUNE_NAME", f);
     let fleet = fleet(unitp, &roster, &rune_name)?;
-    (snap.live_by_rune, snap.other_live, snap.live_units) =
-        (fleet.live_by_rune, fleet.other_live, fleet.live_units);
+    fleet.counted_into(&mut snap);
     let task: Vec<String> = roster
         .iter()
         .filter(|f| !snap.runes[*f].reactive)
@@ -759,38 +768,72 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
         else {
             continue;
         };
-        let Some((rune, unit)) = names
-            .iter()
-            .find(|(_, u)| stem.starts_with(&format!("{u}-")))
-        else {
-            continue;
-        };
-        let bead = stem[unit.len() + 1..].to_string();
-        if bead.starts_with("sweep-") || !sentinel::dwarf_alive(&entry.path()) {
+        if !sentinel::dwarf_alive(&entry.path()) {
             continue;
         }
+        let start = read_start(&entry.path());
+        let (directed, record_unit) = match &start {
+            Some(r) => (
+                r.direction.clone().map_or(Directed::No, Directed::Yes),
+                r.unit.clone(),
+            ),
+            None => (Directed::Unrecorded, String::new()),
+        };
         let started_ms = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as u64);
-        let dwarf = LiveUnit {
+        let dwarf = |rune: String, bead: String| LiveUnit {
             unit: format!("dwarf-{stem}"),
-            rune: rune.clone(),
+            rune,
             bead,
             started_ms,
+            directed,
+            record_unit,
         };
+        let Some((rune, unit)) = names
+            .iter()
+            .find(|(_, u)| stem.starts_with(&format!("{u}-")))
+        else {
+            if let Some(r) = start {
+                snap.unplanned_dwarves
+                    .push(dwarf(r.rune, r.bead.unwrap_or_default()));
+            }
+            continue;
+        };
+        let bead = &stem[unit.len() + 1..];
+        if bead.starts_with("sweep-") {
+            snap.unplanned_dwarves
+                .push(dwarf(rune.clone(), String::new()));
+            continue;
+        }
+        let dwarf = dwarf(rune.clone(), bead.to_string());
         if snap.runes[rune].reactive {
             snap.reactive_dwarves.push(dwarf.clone());
         }
         snap.live_dwarves.push(dwarf);
     }
-    snap.live_dwarves.sort_by(|a, b| {
-        b.started_ms
-            .cmp(&a.started_ms)
-            .then_with(|| a.unit.cmp(&b.unit))
-    });
+    for dwarves in [&mut snap.live_dwarves, &mut snap.unplanned_dwarves] {
+        dwarves.sort_by(|a, b| {
+            b.started_ms
+                .cmp(&a.started_ms)
+                .then_with(|| a.unit.cmp(&b.unit))
+        });
+    }
+}
+
+/// The start record of the dwarf whose pidfile is `pidfile`; one that cannot be read says nothing.
+fn read_start(pidfile: &Path) -> Option<unit_model::fleet::StartRecord> {
+    let path = unit_model::fleet::start_record(pidfile);
+    let read = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => Err(e.to_string()),
+        Ok(body) => serde_json::from_str(&body).map_err(|e| e.to_string()),
+    };
+    read.map_err(|e| eprintln!("{NAME}: start record {}: {e}", path.display()))
+        .ok()
 }
 
 /// The dwarf call's unit properties, and `stop_post`, the reap of its session's containers, when
@@ -1158,5 +1201,120 @@ mod tests {
         s.express_ready = Some(0);
         s.ready_by_rune.insert("x".into(), None);
         assert!(!answered(true, &s));
+    }
+
+    #[test_id(t08uhw5)]
+    #[test]
+    fn a_live_dwarfs_start_record_says_whether_it_was_directed_and_none_is_unrecorded() {
+        let dir = testkit::TempDir::new("sentinel-call-start-records");
+        let plant = |name: &str, record: Option<&str>| {
+            let pidfile = dir.path().join(format!("dwarf-{name}.pid"));
+            std::fs::write(&pidfile, "1").unwrap();
+            std::fs::write(pidfile.with_extension("lease"), i64::MAX.to_string()).unwrap();
+            if let Some(body) = record {
+                std::fs::write(unit_model::fleet::start_record(&pidfile), body).unwrap();
+            }
+        };
+        plant(
+            "builder-sp-directed",
+            Some(
+                r#"{"rune":"builder","unit":"u1","bead":"sp-directed","direction":{"by":"concierge","reason":"r"}}"#,
+            ),
+        );
+        plant(
+            "builder-sp-pool",
+            Some(r#"{"rune":"builder","unit":"u2","bead":"sp-pool","direction":null}"#),
+        );
+        plant("builder-sp-old", None);
+        plant(
+            "builder-sweep-7",
+            Some(r#"{"rune":"builder","unit":"u3","bead":null,"direction":null}"#),
+        );
+        plant(
+            "stranger-sp-x",
+            Some(r#"{"rune":"stranger","unit":"u4","bead":"sp-x","direction":null}"#),
+        );
+        let mut snap = Snapshot {
+            roster: vec!["builder".into()],
+            runes: [("builder".to_string(), RuneCfg::default())].into(),
+            ..Snapshot::default()
+        };
+        scan_pidfiles(dir.path(), &mut snap, &|r| r.to_string());
+        let directed: BTreeMap<&str, &Directed> = snap
+            .live_dwarves
+            .iter()
+            .map(|d| (d.bead.as_str(), &d.directed))
+            .collect();
+        assert_eq!(
+            directed,
+            [
+                (
+                    "sp-directed",
+                    &Directed::Yes(unit_model::fleet::Direction {
+                        by: "concierge".into(),
+                        reason: "r".into()
+                    })
+                ),
+                ("sp-old", &Directed::Unrecorded),
+                ("sp-pool", &Directed::No),
+            ]
+            .into()
+        );
+        let unplanned: BTreeMap<&str, (&str, &str)> = snap
+            .unplanned_dwarves
+            .iter()
+            .map(|d| (d.record_unit.as_str(), (d.rune.as_str(), d.bead.as_str())))
+            .collect();
+        assert_eq!(
+            unplanned,
+            [("u3", ("builder", "")), ("u4", ("stranger", "sp-x"))].into()
+        );
+    }
+
+    #[test_id(txvzeoq)]
+    #[test]
+    fn a_dwarf_the_unit_listing_counts_is_joined_to_the_record_that_names_its_unit() {
+        let dir = testkit::TempDir::new("sentinel-call-counted-units");
+        let units =
+            units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        units.script(NAME, 60_000, units::Exit::Code(0));
+        let unit = units::Units::start(
+            &units,
+            &UnitSpec {
+                task: NAME.into(),
+                key: "builder-1-0".into(),
+                argv: vec!["dwarf".into()],
+                env: vec![],
+                cwd: None,
+            },
+        )
+        .unwrap()
+        .name;
+        let pidfile = dir.path().join("dwarf-builder-sp-x.pid");
+        std::fs::write(&pidfile, "1").unwrap();
+        std::fs::write(pidfile.with_extension("lease"), i64::MAX.to_string()).unwrap();
+        std::fs::write(
+            unit_model::fleet::start_record(&pidfile),
+            serde_json::json!({"rune": "builder", "unit": unit, "bead": "sp-x", "direction": null})
+                .to_string(),
+        )
+        .unwrap();
+        let mut snap = Snapshot {
+            roster: vec!["builder".into()],
+            runes: [("builder".to_string(), RuneCfg::default())].into(),
+            ..Snapshot::default()
+        };
+        let rune_name = |r: &str| r.to_string();
+        fleet(&units, &snap.roster, &rune_name)
+            .unwrap()
+            .counted_into(&mut snap);
+        scan_pidfiles(dir.path(), &mut snap, &rune_name);
+        let split = fleet_split(&snap, 1);
+        assert_eq!(
+            (split.pool.count, split.pool.beads, split.unrecorded.count),
+            (1, vec!["sp-x".to_string()], 0),
+            "{:?}",
+            snap.counted_units
+        );
     }
 }

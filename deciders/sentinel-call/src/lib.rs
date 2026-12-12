@@ -2,13 +2,14 @@
 //! which overload hold to lift, why it refuses, and when to look again. The reads outside the
 //! store are the observe probe's answer; the store's claim view is a declared fact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{
     Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values,
     Watch,
 };
 use serde::{Deserialize, Serialize};
+use unit_model::fleet::{Class, Direction, Split};
 use unit_model::refusal::{Kind, Refusal};
 use unit_model::{EventKind, UnitRan, UNIT_RAN};
 
@@ -83,6 +84,20 @@ pub struct LiveUnit {
     pub rune: String,
     pub bead: String,
     pub started_ms: u64,
+    pub directed: Directed,
+    /// The unit the start record names; empty when unrecorded.
+    pub record_unit: String,
+}
+
+/// What a live dwarf's start record says of how it was started.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Directed {
+    /// No start record: nothing is known.
+    #[default]
+    Unrecorded,
+    No,
+    Yes(Direction),
 }
 
 /// A rune's own call settings (`RUNE_SINGLE_FLIGHT`, `RUNE_ELASTIC`, `RUNE_USES`, `RUNE_REACTIVE`).
@@ -155,6 +170,10 @@ pub struct Snapshot {
     pub start_refusals: Vec<Refusal>,
     /// Every roster rune's live dwarf that a pidfile names, newest first.
     pub live_dwarves: Vec<LiveUnit>,
+    /// Live dwarves the plan does not read, sweeps and those of no roster rune: for the split only.
+    pub unplanned_dwarves: Vec<LiveUnit>,
+    /// Every dwarf unit the fleet count counted, by name.
+    pub counted_units: BTreeSet<String>,
     /// The fleet ceiling `SPIRA_MAX_LIVE_DWARVES`.
     pub max_live: Option<u32>,
     /// The `build-disk` limit `SPIRA_MAX_DWARVES`.
@@ -302,6 +321,8 @@ pub struct Carry {
     pub bound: Option<Vec<plan::Bound>>,
     /// The overload holds still standing after the last pass, for `scheduler holds`.
     pub holds: Vec<Hold>,
+    /// The live fleet as the last pass counted it, for `scheduler fleet`; `None` before the first pass.
+    pub split: Option<Split>,
     /// The limit that bound task work on the last pass.
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
@@ -375,6 +396,76 @@ fn roster(snap: &Snapshot) -> Vec<String> {
     } else {
         snap.roster.clone()
     }
+}
+
+/// Every live dwarf the fleet ceiling counts, each in one class: directed by its record, else lane
+/// for a reactive rune, else pool. A record counts only when the unit listing counted its unit;
+/// a rune's live count past its counted records is unrecorded.
+pub fn fleet_split(snap: &Snapshot, at_ms: u64) -> Split {
+    let mut split = Split {
+        at_ms,
+        ..Split::default()
+    };
+    let add = |class: &mut Class, d: &LiveUnit| {
+        class.count += 1;
+        if !d.bead.is_empty() {
+            class.beads.push(d.bead.clone());
+        }
+    };
+    let dwarves = || snap.live_dwarves.iter().chain(&snap.unplanned_dwarves);
+    let counted = |d: &&LiveUnit| {
+        d.directed != Directed::Unrecorded && snap.counted_units.contains(&d.record_unit)
+    };
+    for (rune, &live) in &snap.live_by_rune {
+        let reactive = snap.runes.get(rune).is_some_and(|c| c.reactive);
+        let mut left = live;
+        for d in dwarves()
+            .filter(|d| d.rune == *rune)
+            .filter(counted)
+            .take(live as usize)
+        {
+            let class = match d.directed {
+                Directed::Yes(_) => &mut split.directed,
+                _ if reactive => &mut split.lane,
+                _ => &mut split.pool,
+            };
+            add(class, d);
+            left -= 1;
+        }
+        split.unrecorded.count += left;
+        split.unrecorded.beads.extend(
+            dwarves()
+                .filter(|d| d.rune == *rune && d.directed == Directed::Unrecorded)
+                .filter(|d| !d.bead.is_empty())
+                .take(left as usize)
+                .map(|d| d.bead.clone()),
+        );
+    }
+    let roster = roster(snap);
+    let mut left = snap.other_live;
+    for d in dwarves()
+        .filter(|d| !roster.contains(&d.rune))
+        .filter(counted)
+        .take(snap.other_live as usize)
+    {
+        let class = match d.directed {
+            Directed::Yes(_) => &mut split.directed,
+            _ => &mut split.other,
+        };
+        add(class, d);
+        left -= 1;
+    }
+    split.other.count += left;
+    for class in [
+        &mut split.pool,
+        &mut split.directed,
+        &mut split.lane,
+        &mut split.other,
+        &mut split.unrecorded,
+    ] {
+        class.beads.sort();
+    }
+    split
 }
 
 /// The world `plan` reads, from the snapshot.
@@ -815,6 +906,7 @@ impl Decide {
         next.room_at_ms = Some(now_ms);
         next.bound = Some(p.bound.clone());
         next.holds = hold_verdict(snap).1;
+        next.split = Some(fleet_split(snap, now_ms));
         next.task_limit = p.task_limit.clone();
         next.uncalled = Some(p.uncalled.clone());
         next.open_room = Some(p.open_room);
@@ -922,6 +1014,7 @@ impl Decider for Decide {
         Row::Field("room_since_ms"),
         Row::Field("bound"),
         Row::Field("holds"),
+        Row::Field("split"),
         Row::Field("task_limit"),
         Row::Field("open_room"),
         Row::Field("slot_refusal"),
