@@ -13,6 +13,25 @@ use testkit::lc_store::LcStore;
 
 use super::registration_with_row;
 
+/// The served store holds no content store: its `content show` is answered by an item row with no reference.
+struct WithoutContent(StoreFacts);
+
+impl runtime::facts::FactSource for WithoutContent {
+    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        let is_content = |a: &decider::Ask| {
+            matches!(a, decider::Ask::Read { argv, .. } if argv.first() == Some(&decider::Arg::text("content")))
+        };
+        let rest: Vec<decider::Ask> = asks.iter().filter(|a| !is_content(a)).cloned().collect();
+        let mut facts = self.0.fetch(task, &rest)?;
+        for ask in asks.iter().filter(|a| is_content(a)) {
+            if let decider::Ask::Read { fact, .. } = ask {
+                facts.reads.insert(fact.clone(), "[{\"id\":\"sp-held\"}]".into());
+            }
+        }
+        Ok(facts)
+    }
+}
+
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
 
@@ -59,10 +78,10 @@ fn a_wait_whose_no_progress_exits_trip_the_breaker_is_held_by_a_store_write_and_
     let socket = store.socket().to_path_buf();
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(StoreFacts {
+        .with_facts(Arc::new(WithoutContent(StoreFacts {
             lc_socket: socket.clone(),
             bound: FETCH_BOUND,
-        }))
+        })))
         .double(hs::OBSERVE, |_| {
             serde_json::to_string(&hs::Observed::default()).map_err(|e| e.to_string())
         })

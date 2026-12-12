@@ -48,6 +48,7 @@ pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
 const ASKS: &str = "asks";
 const HISTORY: &str = "history";
 const ROW: &str = "row";
+const ISSUE: &str = "issue";
 /// Stands for no bead in the reads of a history and a row while no sweep is reading one.
 const NO_BEAD: &str = "none";
 const SHADOW_KIND: &str = "holds";
@@ -274,6 +275,19 @@ impl Default for Decide {
                 Arg::text("list"),
                 Arg::text("--ids"),
                 Arg::carried("/cursor", NO_BEAD), // not a path: a JSON pointer into the carry
+            ],
+        ));
+        asks.push(Ask::read(
+            ISSUE,
+            vec![
+                Arg::text("content"),
+                Arg::text("list"),
+                Arg::text("--all"),
+                Arg::text("--limit"),
+                Arg::text("0"),
+                Arg::text("--id"),
+                Arg::carried("/cursor", NO_BEAD), // not a path: a JSON pointer into the carry
+                Arg::text("--json"),
             ],
         ));
         Decide { asks }
@@ -581,8 +595,12 @@ impl Decide {
         };
         let read = input.facts.map_err(str::to_string).and_then(|facts| {
             let bead = pass.pending.remove(0);
-            build(&pass.listed, &bead, facts.read(HISTORY)?, facts.read(ROW)?)
-                .map(|built| (bead, built))
+            build(
+                &pass.listed,
+                &bead,
+                (facts.read(HISTORY)?, facts.read(ROW)?, facts.read(ISSUE)?),
+            )
+            .map(|built| (bead, built))
         });
         match read {
             Err(why) => self.conclude(carry, pass, input, Some(why)),
@@ -741,7 +759,11 @@ impl Decide {
 }
 
 /// What the history and row of `bead` make of every hold listed for it.
-fn build(listed: &[(Kind, String)], bead: &str, history: &str, row: &str) -> Result<Built, String> {
+fn build(
+    listed: &[(Kind, String)],
+    bead: &str,
+    (history, row, issue): (&str, &str, &str),
+) -> Result<Built, String> {
     let kinds: Vec<Kind> = listed
         .iter()
         .filter(|(_, b)| b == bead)
@@ -780,6 +802,7 @@ fn build(listed: &[(Kind, String)], bead: &str, history: &str, row: &str) -> Res
     let diag = (kinds.contains(&Kind::Poison) || !exits.is_empty()).then(|| Diag {
         history: history.to_string(),
         row: row.to_string(),
+        issue: issue.to_string(),
     });
     Ok(Built {
         terminal: false,

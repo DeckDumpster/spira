@@ -365,15 +365,14 @@ fn cmd_stop(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--why" => {
-                why = args.get(i + 1).cloned().unwrap_or_default();
+                why = flag_value(args, i, "--why")
+                    .unwrap_or_else(|e| die(&e))
+                    .to_string();
                 i += 2;
             }
             "--cause" => i += 2,
             "--grace" => {
-                grace = args
-                    .get(i + 1)
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(0);
+                grace = number_flag(args, i, "--grace").unwrap_or_else(|e| die(&e));
                 i += 2;
             }
             "--round-drain" => {
@@ -381,9 +380,9 @@ fn cmd_stop(args: &[String]) -> i32 {
                 i += 1;
             }
             "--round-drain-timeout" => {
-                if let Some(n) = args.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
-                    round_drain_timeout = std::time::Duration::from_secs(n);
-                }
+                round_drain_timeout = std::time::Duration::from_secs(
+                    number_flag(args, i, "--round-drain-timeout").unwrap_or_else(|e| die(&e)),
+                );
                 i += 2;
             }
             "--work" | "--observability" | "--maintenance" | "--all" | "--hard" => i += 1,
@@ -1149,16 +1148,6 @@ fn cmd_unpause(args: &[String]) -> i32 {
 }
 
 fn cmd_cutover_mode(args: &[String]) -> i32 {
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--rev" | "--reason" | "--owner" if i + 1 < args.len() => i += 2,
-            other => {
-                eprintln!("spira: cutover-mode: unrecognised argument {other:?}; nothing was changed\n{USAGE}");
-                return 64;
-            }
-        }
-    }
     let run = run_or_die();
     let stamp = halt_stamp_or_die();
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_else(|e| die(&e));
@@ -1252,11 +1241,7 @@ fn cmd_hold_incoming(args: &[String]) -> i32 {
     }
 }
 
-fn cmd_release_incoming(args: &[String]) -> i32 {
-    if let Some(a) = args.first() {
-        eprintln!("spira: release-incoming takes no arguments; refusing {a:?}, nothing was changed\n{USAGE}");
-        return 64;
-    }
+fn cmd_release_incoming() -> i32 {
     let client = match store_client() {
         Ok(c) => c,
         Err(e) => {
@@ -1430,7 +1415,7 @@ struct MaintenanceArgs {
 }
 
 fn maintenance_args(rest: &[String]) -> Result<MaintenanceArgs, String> {
-    let usage = "usage: world store-maintenance --owner O --why WHY -- COMMAND [ARGS...]";
+    let usage = MAINTENANCE_USAGE;
     let (flags, command) = match rest.iter().position(|a| a == "--") {
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, &[][..]),
@@ -1447,7 +1432,10 @@ fn maintenance_args(rest: &[String]) -> Result<MaintenanceArgs, String> {
                 ))
             }
         };
-        *slot = it.next().cloned().filter(|v| !v.is_empty());
+        *slot = it
+            .next()
+            .cloned()
+            .filter(|v| !v.is_empty() && !v.starts_with('-'));
         if slot.is_none() {
             return Err(format!(
                 "{usage}   ({f} needs a value; nothing was changed)"
@@ -1521,7 +1509,15 @@ fn run_command(command: &[String]) -> i32 {
     }
 }
 
+const MAINTENANCE_USAGE: &str =
+    "usage: world store-maintenance --owner O --why WHY -- COMMAND [ARGS...]";
+
 fn cmd_store_maintenance(rest: &[String]) -> i32 {
+    let flags_end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    if rest[..flags_end].iter().any(|a| is_help(a)) {
+        println!("{MAINTENANCE_USAGE}");
+        return 0;
+    }
     let args = match maintenance_args(rest) {
         Ok(a) => a,
         Err(usage) => {
@@ -1569,6 +1565,10 @@ fn store_args_refusal(name: &str, rest: &[String]) -> Option<String> {
 }
 
 fn cmd_thaw_store(rest: &[String]) -> i32 {
+    if rest.iter().any(|a| is_help(a)) {
+        println!("usage: world.sh thaw-store");
+        return 0;
+    }
     if let Some(usage) = store_args_refusal("thaw-store", rest) {
         eprintln!("{usage}");
         return 2;
@@ -1593,6 +1593,135 @@ fn cmd_thaw_store(rest: &[String]) -> i32 {
     }
 }
 
+/// What a verb's arguments may be: bare flags, flags that take a value (some numeric), and
+/// how many bare words.
+struct Shape {
+    flags: &'static [&'static str],
+    valued: &'static [&'static str],
+    numbers: &'static [&'static str],
+    words: usize,
+}
+
+const NO_ARGS: Shape = Shape {
+    flags: &[],
+    valued: &[],
+    numbers: &[],
+    words: 0,
+};
+
+fn shape_of(cmd: &str) -> Option<Shape> {
+    let planes: &[&str] = &["--work", "--observability", "--maintenance", "--all"];
+    Some(match cmd {
+        "stop" => Shape {
+            flags: &[
+                "--work",
+                "--observability",
+                "--maintenance",
+                "--all",
+                "--hard",
+                "--round-drain",
+            ],
+            valued: &["--why", "--cause", "--grace", "--round-drain-timeout"],
+            numbers: &["--grace", "--round-drain-timeout"],
+            words: 0,
+        },
+        "start" => Shape {
+            flags: planes,
+            ..NO_ARGS
+        },
+        "resume" | "drain-check" | "release-incoming" | "status" | "cockpit-age" => NO_ARGS,
+        "pause" => Shape {
+            valued: &[
+                "--repo",
+                "--lanes",
+                "--bead",
+                "--cause",
+                "--reason",
+                "--until",
+                "--owner",
+                "--reserve",
+            ],
+            ..NO_ARGS
+        },
+        "unpause" => Shape {
+            valued: &["--repo", "--lanes", "--reserve"],
+            ..NO_ARGS
+        },
+        "hold-incoming" => Shape {
+            valued: &["--why", "--review-by", "--owner"],
+            ..NO_ARGS
+        },
+        "cutover-mode" => Shape {
+            valued: &["--rev", "--reason", "--owner"],
+            ..NO_ARGS
+        },
+        "scheduler-status" => Shape {
+            flags: &["--json"],
+            ..NO_ARGS
+        },
+        "scheduler-firings" => Shape {
+            flags: &["--json"],
+            valued: &["--since"],
+            numbers: &["--since"],
+            words: 0,
+        },
+        "scheduler-state" => Shape {
+            words: 1,
+            ..NO_ARGS
+        },
+        _ => return None,
+    })
+}
+
+fn vet(args: &[String], shape: &Shape) -> Result<(), String> {
+    let (mut i, mut words) = (0, 0);
+    while i < args.len() {
+        let a = args[i].as_str();
+        if shape.flags.contains(&a) {
+            i += 1;
+        } else if shape.valued.contains(&a) {
+            if shape.numbers.contains(&a) {
+                number_flag::<u64>(args, i, a)?;
+            } else {
+                flag_value(args, i, a)?;
+            }
+            i += 2;
+        } else if !a.starts_with('-') && words < shape.words {
+            words += 1;
+            i += 1;
+        } else {
+            return Err(format!("unrecognised argument {a:?}"));
+        }
+    }
+    Ok(())
+}
+
+enum Vetted {
+    Help(&'static str),
+    Refused(String),
+    Proceed,
+}
+
+/// Reads and checks every argument of a verb that vets here, before it reads or changes anything.
+fn vet_verb(cmd: &str, rest: &[String]) -> Vetted {
+    let help = match cmd {
+        "--help" | "-h" => return Vetted::Help(USAGE),
+        "scheduler-look" => scheduler::LOOK_HELP,
+        _ => USAGE,
+    };
+    if rest.iter().any(|a| is_help(a))
+        && (cmd == "drain" || cmd == "scheduler-look" || shape_of(cmd).is_some())
+    {
+        return Vetted::Help(help);
+    }
+    match shape_of(cmd).map(|s| vet(rest, &s)) {
+        Some(Err(why)) => {
+            Vetted::Refused(format!("spira: {cmd}: {why}; nothing was changed\n{USAGE}"))
+        }
+        _ => Vetted::Proceed,
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args
@@ -1605,7 +1734,31 @@ fn main() {
         "spira-world",
         &cmd,
     );
-    let rc = match cmd.as_str() {
+    let (rc, helped) = match vet_verb(&cmd, rest) {
+        Vetted::Help(text) => {
+            println!("{text}");
+            (0, true)
+        }
+        Vetted::Refused(why) => {
+            eprintln!("{why}");
+            (64, false)
+        }
+        Vetted::Proceed => (dispatch(&cmd, rest), false),
+    };
+    if rc == 0
+        && !helped
+        && matches!(
+            cmd.as_str(),
+            "stop" | "start" | "drain" | "resume" | "cutover-mode"
+        )
+    {
+        spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
+    }
+    spira_otel::metrics::process::finish_and_exit(rc);
+}
+
+fn dispatch(cmd: &str, rest: &[String]) -> i32 {
+    match cmd {
         "stop" => cmd_stop(rest),
         "start" => cmd_start(rest),
         "drain" => cmd_drain(rest),
@@ -1614,7 +1767,7 @@ fn main() {
         "pause" => cmd_pause(rest),
         "unpause" => cmd_unpause(rest),
         "hold-incoming" => cmd_hold_incoming(rest),
-        "release-incoming" => cmd_release_incoming(rest),
+        "release-incoming" => cmd_release_incoming(),
         "cutover-mode" => cmd_cutover_mode(rest),
         "status" => cmd_status(),
         "thaw-store" => cmd_thaw_store(rest),
@@ -1657,8 +1810,8 @@ fn main() {
         }
         "scheduler-firings" => {
             let Some((since, json)) = scheduler::firings_args(rest) else {
-                eprintln!("{USAGE}");
-                std::process::exit(64);
+                eprintln!("spira: scheduler-firings: --since wants at least 1; nothing was changed\n{USAGE}");
+                return 64;
             };
             let sock = runtime_socket_or_die();
             let (rc, lines) = scheduler::firings(&scheduler::Socket(&sock), since, json);
@@ -1672,25 +1825,27 @@ fn main() {
             rc
         }
         "scheduler-look" => {
-            if rest.iter().any(|a| a == "-h" || a == "--help") {
-                println!("{}", scheduler::LOOK_HELP);
-                std::process::exit(0);
-            }
-            let args = scheduler::look_args(rest).unwrap_or_else(|why| {
-                eprintln!(
-                    "spira: scheduler-look refused — {why} (exit {})\n{}",
-                    scheduler::RC_USAGE,
-                    scheduler::LOOK_HELP
-                );
-                std::process::exit(scheduler::RC_USAGE)
-            });
-            let actor = spira_config::holds::actor().unwrap_or_else(|why| {
-                eprintln!(
-                    "spira: scheduler-look refused — {why} (exit {})",
-                    scheduler::RC_USAGE
-                );
-                std::process::exit(scheduler::RC_USAGE)
-            });
+            let args = match scheduler::look_args(rest) {
+                Ok(a) => a,
+                Err(why) => {
+                    eprintln!(
+                        "spira: scheduler-look refused — {why} (exit {}); nothing was changed\n{}",
+                        scheduler::RC_USAGE,
+                        scheduler::LOOK_HELP
+                    );
+                    return scheduler::RC_USAGE;
+                }
+            };
+            let actor = match spira_config::holds::actor() {
+                Ok(a) => a,
+                Err(why) => {
+                    eprintln!(
+                        "spira: scheduler-look refused — {why} (exit {})",
+                        scheduler::RC_USAGE
+                    );
+                    return scheduler::RC_USAGE;
+                }
+            };
             let sock = runtime_socket_or_die();
             let (rc, lines) = scheduler::look(&scheduler::Socket(&sock), &args, &actor);
             for l in lines {
@@ -1704,8 +1859,10 @@ fn main() {
         }
         "scheduler-state" => {
             let Some(task) = rest.first() else {
-                eprintln!("{USAGE}");
-                std::process::exit(64);
+                eprintln!(
+                    "spira: scheduler-state: a task name is required; nothing was changed\n{USAGE}"
+                );
+                return 64;
             };
             let sock = runtime_socket_or_die();
             let (rc, out) = scheduler::state(&scheduler::Socket(&sock), task);
@@ -1716,22 +1873,11 @@ fn main() {
             }
             rc
         }
-        _ => {
-            eprintln!("{USAGE}");
+        other => {
+            eprintln!("spira: unknown verb {other:?}\n{USAGE}");
             64
         }
-    };
-    let asked_for_help = cmd == "drain" && rest.iter().any(|a| is_help(a));
-    if rc == 0
-        && !asked_for_help
-        && matches!(
-            cmd.as_str(),
-            "stop" | "start" | "drain" | "resume" | "cutover-mode"
-        )
-    {
-        spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
     }
-    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 #[cfg(test)]
@@ -1741,13 +1887,13 @@ mod tests {
     #[test_id(tgg0ls5)]
     #[test]
     fn store_verbs_refuse_help_and_unknown_arguments_without_acting() {
-        for arg in ["--help", "-h", "--bogus"] {
-            let rest = [arg.to_string()];
-            let usage =
-                store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
-            assert!(usage.starts_with("usage: world.sh thaw-store"), "{usage}");
-            assert_eq!(cmd_thaw_store(&rest), 2, "{arg}");
+        for arg in ["--help", "-h"] {
+            assert_eq!(cmd_thaw_store(&[arg.to_string()]), 0, "{arg}");
         }
+        let rest = ["--bogus".to_string()];
+        let usage = store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
+        assert!(usage.starts_with("usage: world.sh thaw-store"), "{usage}");
+        assert_eq!(cmd_thaw_store(&rest), 2);
         assert!(
             store_args_refusal("thaw-store", &[]).is_none(),
             "the bare verb must proceed"
@@ -1768,11 +1914,13 @@ mod tests {
             assert!(maintenance_args(&bad).is_err(), "{bad:?}");
             assert_eq!(cmd_store_maintenance(&bad), 2, "{bad:?}");
         }
-        let ok =
-            maintenance_args(&a(&["--owner", "o", "--why", "w", "--", "ls", "--owner"])).unwrap();
+        let ok = maintenance_args(&a(&[
+            "--owner", "o", "--why", "w", "--", "ls", "--owner", "--help",
+        ]))
+        .unwrap();
         assert_eq!(
             (ok.owner.as_str(), ok.why.as_str(), ok.command),
-            ("o", "w", a(&["ls", "--owner"]))
+            ("o", "w", a(&["ls", "--owner", "--help"]))
         );
     }
 
