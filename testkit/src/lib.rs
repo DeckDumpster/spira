@@ -575,6 +575,10 @@ pub fn bin_exe(name: &str) -> PathBuf {
 /// `dispatched`, saying nothing else and writing nothing.
 pub fn assert_states_verbs(name: &str, dispatched: &str) {
     let dir = TempDir::new("states-verbs");
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
     let o = std::process::Command::new(bin_exe(name))
         .arg("--verbs")
         .env_clear()
