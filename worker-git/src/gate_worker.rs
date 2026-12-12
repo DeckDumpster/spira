@@ -445,6 +445,18 @@ mod tests {
         assert_eq!(done.run.merged_onto(), Some("b1"));
     }
 
+    #[test_id(tb7ah14)]
+    #[test]
+    fn the_decider_watches_the_file_a_round_takes_the_host_with() {
+        use decider::{Decider, Watch};
+        assert!(
+            deciders::gate_worker::Decide::WATCHES.contains(&Watch::PathUnder(
+                "SPIRA_ROUND_VM_STATE_DIR",
+                round_vm::host::SLOT_FILE
+            ))
+        );
+    }
+
     #[test_id(tm8vwec)]
     #[test]
     fn the_deciders_copy_of_the_ordering_rule_agrees_with_the_gate_queues() {

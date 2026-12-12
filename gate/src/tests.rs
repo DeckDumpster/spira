@@ -9697,6 +9697,23 @@ mod machine_events {
         }
     }
 
+    #[test_id(t3u5djp)]
+    #[test]
+    fn a_host_round_cancel_that_stops_a_waiting_run_is_not_read_as_died_or_charged() {
+        let f = Fake::new();
+        f.put_var("SPIRA_GATE_BEAD", "sp-a");
+        f.signal.set(true);
+        f.cancel_at.set(Some(4));
+        f.cancel_for_host_round.set(true);
+        assert_eq!(f.run(), 75);
+        assert!(
+            f.verdict_line().contains("reason=host-round"),
+            "{}",
+            f.verdict_line()
+        );
+        assert_eq!(super::certified(&f, "infra"), 0);
+    }
+
     #[test_id(tj3mk9n)]
     #[test]
     fn a_cancel_that_stops_a_waiting_run_reads_as_cancelled_not_died() {

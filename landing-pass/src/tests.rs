@@ -5551,6 +5551,7 @@ fn a_gate_cancelled_for_a_host_round_charges_its_submitted_bead_nothing() {
     )
     .unwrap();
     h.run();
+    assert!(h.logged("CHECK6 sp-a: spira/sp-a is already with gate-worker at t1"));
     assert!(
         h.lc.certified.borrow().is_empty(),
         "{:?}",

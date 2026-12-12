@@ -16,6 +16,8 @@ pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const CANCEL: &str = "gate.worker.cancel";
 pub const UNIT_START: &str = "unit.start";
+/// The file under the round VM state directory a round writes as it takes the host.
+pub const HOST_SLOT_FILE: &str = "host-round.lock";
 
 /// The least time between two passes.
 pub const CADENCE_MS: u64 = 30_000;
@@ -31,6 +33,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_BUILD_CPU_WEIGHT",
     "SPIRA_GATE_IO_SOME_AVG10_MAX",
+    "SPIRA_ROUND_VM_STATE_DIR",
 ];
 
 /// The status a leg that ended without writing one is classified under: killed.
@@ -722,6 +725,7 @@ impl Decider for Decide {
         decider::Watch::File(decider::Root::Run, "gate-worker/legs"),
         decider::Watch::File(decider::Root::Run, "gate-admission"),
         decider::Watch::File(decider::Root::Run, "rounds"),
+        decider::Watch::PathUnder("SPIRA_ROUND_VM_STATE_DIR", HOST_SLOT_FILE),
         decider::Watch::RepoMap,
         decider::Watch::Numbered(decider::Root::Run, "gate-worker/legs", "SPIRA_CERTIFY_PAR"),
     ];

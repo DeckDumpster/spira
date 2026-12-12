@@ -1,6 +1,6 @@
 ### `gate.worker` (a)
 
-**Trigger:** A gate job (`gate/+/+`), a bead's state message (`bead/+/state`), a ref move, the gate queue, admission and round directories, the leg directories and the repository map; the end of a gate unit it started (`unit.ran`); and `gate.worker.tick` at least 30 s apart
+**Trigger:** A gate job (`gate/+/+`), a bead's state message (`bead/+/state`), a ref move, the gate queue, admission and round directories, the leg directories, the host round slot file and the repository map; the end of a gate unit it started (`unit.ran`); and `gate.worker.tick` at least 30 s apart
 
 **Reads:** The local gate queue and the admission slots (`gate.worker.observe` of `worker-git`)
 
