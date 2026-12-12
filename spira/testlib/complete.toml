@@ -534,6 +534,7 @@ steward_label = "steward"
 steward_deadline_secs = 1800
 source_check_label = "source-check"
 source_check_catchup_max = 2
+source_check_deadline_secs = 900
 plan_label = "plan"
 preflight_wall_secs = "240"
 prod = "/fixture/userhome/spira/spira-releases/current/spira"

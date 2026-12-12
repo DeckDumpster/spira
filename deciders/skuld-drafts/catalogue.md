@@ -2,9 +2,9 @@
 
 **Trigger:** Store change under `lifecycle/`, `planning/` only; one minute as the minimum gap
 
-**Reads:** Each bead with an event since the carried store revision, and each request already held: its lifecycle state, then, for each DONE one, its title, priority, labels and draft dispositions (`content show`, a read of the request's own)
+**Reads:** The chains of redrafts (`content list`, only while a request holds `gaps`). Each bead with an event since the carried store revision, and each request already held: its lifecycle state, then, for each DONE one, its title, priority, labels and draft dispositions (`content show`, a read of the request's own)
 
-**Writes or publishes:** Condition on `watch/skuld-drafts/<request>` while the request is DONE with a draft neither filed nor declined; the line says when drafts await a steward verdict, and OVERDUE once `SPIRA_STEWARD_DEADLINE_SECS` has passed since they were ready
+**Writes or publishes:** Condition on `watch/skuld-drafts/<request>` while the request is DONE with a draft neither filed nor declined; the line says when drafts await a steward verdict, and OVERDUE once `SPIRA_STEWARD_DEADLINE_SECS` has passed since they were ready. The line also says where the source check stands: not in force on an install that does not roster it, awaited and OVERDUE after `SPIRA_SOURCE_CHECK_DEADLINE_SECS`, or `gaps` with the ledger's failing rows and the redraft to file; a request with a redraft is released, and the third round of a chain with `gaps` raises one operator ask (`work ask`)
 
 **Library:** `decider`, with `drafts` for what became of each draft
 
