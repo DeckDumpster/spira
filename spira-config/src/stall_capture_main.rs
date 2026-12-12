@@ -10,19 +10,22 @@
 //! Without the two numbers the test has only nextest's wall-clock timer.
 //!
 //! A capture never decides a verdict: whatever cannot be read becomes one `stall-capture:` line
-//! saying why, the kill follows within [`BACKTRACE_WAIT`] either way, and the exit is the child's.
+//! saying why, the kill follows within [`BACKTRACE_WAIT`] plus [`REAP_GRACE`] either way, and the
+//! exit is the child's.
 
+use spira_config::bounded::{bounded_for, EXIT_DEADLINE};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TAG: &str = "stall-capture:";
 const BACKTRACE_WAIT: Duration = Duration::from_secs(2);
+const REAP_GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(100);
 const MAX_THREADS: usize = 64;
 const MAX_BACKTRACE_LINES: usize = 80;
@@ -109,54 +112,36 @@ fn program_on_path(name: &str, path: Option<std::ffi::OsString>) -> Option<PathB
 fn backtrace(pid: u32, path: Option<std::ffi::OsString>) -> Result<Vec<String>, String> {
     let program = program_on_path(BACKTRACE_PROGRAM, path)
         .ok_or_else(|| format!("{BACKTRACE_PROGRAM} is not on PATH"))?;
-    let mut child = Command::new(&program)
-        .args(["-p", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {BACKTRACE_PROGRAM}: {}", why(&e)))?;
-    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-    let readers: Vec<_> = [
-        (stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)),
-        stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|mut r| {
-        std::thread::spawn(move || {
-            let mut t = String::new();
-            let _ = r.read_to_string(&mut t);
-            t
-        })
-    })
-    .collect();
-    let deadline = Instant::now() + BACKTRACE_WAIT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "{BACKTRACE_PROGRAM} did not finish in {}s",
-                    BACKTRACE_WAIT.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("waiting for {BACKTRACE_PROGRAM}: {}", why(&e))),
-        }
+    let unfinished = || {
+        format!(
+            "{BACKTRACE_PROGRAM} did not finish in {}s",
+            BACKTRACE_WAIT.as_secs()
+        )
     };
-    let mut texts = readers.into_iter().map(|h| h.join().unwrap_or_default());
-    let (text, err) = (
-        texts.next().unwrap_or_default(),
-        texts.next().unwrap_or_default(),
-    );
-    if !status.success() || text.trim().is_empty() {
+    let (done, seen) = std::sync::mpsc::channel();
+    // `bounded` kills a program that overruns, but spawn, reap and pipe reads can each block
+    // past that (uninterruptible sleep, a descendant holding the pipe), so none runs here.
+    std::thread::spawn(move || {
+        let output = bounded_for(&program, &BACKTRACE_WAIT.as_secs().to_string())
+            .args(["-p", &pid.to_string()])
+            .output();
+        let _ = done.send(output);
+    });
+    let output = seen
+        .recv_timeout(BACKTRACE_WAIT + REAP_GRACE)
+        .map_err(|_| unfinished())?
+        .map_err(|e| format!("cannot run {BACKTRACE_PROGRAM}: {}", why(&e)))?;
+    if output.status.code() == Some(EXIT_DEADLINE) {
+        return Err(unfinished());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || text.trim().is_empty() {
+        let err = String::from_utf8_lossy(&output.stderr);
         let reason = err.trim().replace('\n', "; ");
         return Err(format!(
             "{BACKTRACE_PROGRAM} exited {}: {}",
-            status
+            output
+                .status
                 .code()
                 .map_or_else(|| "by signal".to_string(), |c| c.to_string()),
             if reason.is_empty() {
