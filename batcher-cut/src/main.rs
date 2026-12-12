@@ -474,6 +474,21 @@ impl LiveOps<'_> {
         Ok(returned)
     }
 
+    /// The error of an eject that did not go through: a held one as it came, a refusal naming its
+    /// member and round.
+    fn eject_failed(&self, id: &str, batch: &str, e: String) -> String {
+        if io::HeldEject::parse(&e).is_some() {
+            println!(
+                "batcher {}: eject of {id} from {batch} held: a pass of the round is running",
+                self.repo.name
+            );
+            return e;
+        }
+        let refusal = format!("eject of {id} from {batch} refused: {e}");
+        println!("batcher {}: {refusal}", self.repo.name);
+        refusal
+    }
+
     fn eject_with(
         &mut self,
         member: &Member,
@@ -525,13 +540,7 @@ impl LiveOps<'_> {
                     ),
                 };
                 if let Err(e) = ejected {
-                    if io::HeldEject::parse(&e).is_some() {
-                        println!("batcher {}: eject of {} from {batch} held: a pass of the round is running", self.repo.name, member.id);
-                        return Err(e);
-                    }
-                    let refusal = format!("eject of {} from {batch} refused: {e}", member.id);
-                    println!("batcher {}: {refusal}", self.repo.name);
-                    return Err(refusal);
+                    return Err(self.eject_failed(&member.id, batch, e));
                 }
             }
             None => io::eject_member(
@@ -646,6 +655,7 @@ impl drive::RoundOps for LiveOps<'_> {
         io::bead_note(self.env, &member.id, &note)?;
         io::send_back_unmerged(self.env, &member.id, &member.tip)?;
         io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
+            .map_err(|e| self.eject_failed(&member.id, batch, e))
     }
 
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
@@ -1333,7 +1343,7 @@ fn stabilize_round(
                 }),
             }))
         }
-        drive::RoundEnd::Blocked(why) => {
+        drive::RoundEnd::Blocked(why) | drive::RoundEnd::EjectRefused(why) => {
             println!("batcher {}: round blocked — {why}", repo.name);
             Ok(Stabilized::Blocked)
         }

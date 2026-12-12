@@ -507,6 +507,8 @@ pub enum RoundEnd {
     },
     /// Nothing lands; the reason was already reported.
     Blocked(String),
+    /// An eject was refused: nothing lands, and the refusal as the round effects said it.
+    EjectRefused(String),
     /// The red was not judged: the round is abandoned, no member is charged.
     Faulted(String),
     /// The pass faulted in its own setup: the `ROUND-FAULT:` line whole. Nothing is judged, nothing
@@ -1228,7 +1230,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
 
 /// The whole round: its reds are judged; then, while anyone left, the reds' suites (only those)
 /// run on the survivors' release build and are judged the same way. A refused eject ends it
-/// `Blocked` with the refusal as the reason.
+/// `EjectRefused` with the refusal.
 pub fn attribute_round<R: RoundRunner, O: RoundOps>(
     runner: &mut R,
     ops: &mut O,
@@ -1237,7 +1239,7 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
 ) -> Result<RoundEnd, String> {
     match attribute_members(runner, ops, corpus, starting) {
         Err(e) => match e.strip_prefix(EJECT_REFUSED) {
-            Some(reason) => Ok(RoundEnd::Blocked(reason.to_string())),
+            Some(reason) => Ok(RoundEnd::EjectRefused(reason.to_string())),
             None => Err(e),
         },
         ok => ok,
@@ -3141,7 +3143,7 @@ mod tests {
 
     #[test_id(t818ner)]
     #[test]
-    fn a_refused_eject_blocks_the_round_with_the_refusal_and_starts_no_pass() {
+    fn a_refused_eject_ends_the_round_with_the_refusal_and_starts_no_pass() {
         let mut f = Fake {
             prior_filter: Some(integration_red()),
             ..Fake::default()
@@ -3151,7 +3153,7 @@ mod tests {
             ..Ops::saying("unit-tests", said(Outcome::Returned, &["m1"], "bad"))
         };
         match run(&mut f, &mut ops, three()) {
-            RoundEnd::Blocked(why) => {
+            RoundEnd::EjectRefused(why) => {
                 assert!(why.contains("refused: --suites names gate"), "{why}")
             }
             other => panic!("{other:?}"),

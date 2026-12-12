@@ -8,6 +8,7 @@ use batcher::core::Member;
 use batcher::drive::{self, RoundOps, RoundRunner};
 
 use crate::attribute::Attribution;
+use crate::io::HeldEject;
 use crate::opts::Opts;
 use crate::vm;
 
@@ -157,6 +158,11 @@ fn outcome(
             head: head(),
         },
         Ok(drive::RoundEnd::Blocked(why)) => Attribution::Blocked(why),
+        // A held eject is not a refusal: the scheduler reads it from `Blocked` and issues it again.
+        Ok(drive::RoundEnd::EjectRefused(why)) if HeldEject::parse(&why).is_some() => {
+            Attribution::Blocked(why)
+        }
+        Ok(drive::RoundEnd::EjectRefused(why)) => Attribution::EjectRefused(why),
         Ok(drive::RoundEnd::Emptied(why)) => Attribution::Emptied(why),
         Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => {
             Attribution::Faulted(why)
@@ -168,5 +174,31 @@ fn outcome(
             Attribution::Fault(format!("the attribution did not finish: {e}"))
         }
         Err(e) => Attribution::Blocked(format!("the attribution did not finish: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(t6wsh40)]
+    #[test]
+    fn a_refused_eject_is_reported_as_one_and_a_held_eject_as_blocked() {
+        let said = |why: &str| {
+            outcome(
+                Ok(drive::RoundEnd::EjectRefused(why.into())),
+                false,
+                String::new,
+            )
+        };
+        let refused = "eject of m1 from b refused: no";
+        assert_eq!(said(refused), Attribution::EjectRefused(refused.into()));
+        let held = format!(
+            "{}{}",
+            batcher_pure::cut::EJECT_HELD,
+            r#"{"id":"m1","reason":"r","csv":"","said":""}"#
+        );
+        assert_eq!(said(&held), Attribution::Blocked(held.clone()));
     }
 }
