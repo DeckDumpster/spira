@@ -8666,6 +8666,20 @@ mod tests {
         );
     }
 
+    #[test_id(tpxgipw)]
+    #[test]
+    fn a_fence_runs_with_the_step_inputs_file_in_the_results_it_ships() {
+        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let loop_at = REMOTE_SCRIPT
+            .find("fence_run \"$fname\" \"$fcmd\"")
+            .unwrap();
+        let body = &REMOTE_SCRIPT[func..loop_at];
+        let names =
+            |text: &str| text.contains("STEP_INPUTS_FILE=\"$fence_res/step-inputs.jsonl\" bash -c");
+        assert!(!names("bash -c \"$cmd\""), "the matcher can fail");
+        assert!(names(body), "{body}");
+    }
+
     #[test_id(tz5raxb)]
     #[test]
     fn a_fence_that_exits_75_ends_the_pass_unjudged_not_red() {

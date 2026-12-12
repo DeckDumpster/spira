@@ -4054,13 +4054,20 @@ struct StepInputs {
     inputs: Vec<String>,
 }
 
-fn step_inputs(results: &Path) -> Vec<StepInputs> {
-    fs::read_to_string(results.join(STEP_INPUTS_RECORD))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str::<StepInputs>(l).ok())
-        .filter(|s| !s.inputs.is_empty())
-        .collect()
+fn step_inputs(results: &Path) -> Result<Vec<StepInputs>, String> {
+    let Ok(text) = fs::read_to_string(results.join(STEP_INPUTS_RECORD)) else {
+        return Ok(Vec::new());
+    };
+    let mut steps = Vec::new();
+    for l in text.lines() {
+        let step: StepInputs = serde_json::from_str(l).map_err(|e| {
+            format!("{STEP_INPUTS_RECORD} holds a line that is not a step's inputs ({e}): {l}")
+        })?;
+        if !step.inputs.is_empty() {
+            steps.push(step);
+        }
+    }
+    Ok(steps)
 }
 
 fn reaches(input: &str, path: &str) -> bool {
@@ -4133,7 +4140,15 @@ fn faulted_pass(
         .map(|m| (m, faulted_run(c, &m.id)))
         .filter(|(_, n)| *n >= FAULTED_PASSES_RED)
         .collect();
-    let steps = results.map(step_inputs).unwrap_or_default();
+    let steps = match results.map(step_inputs).transpose() {
+        Ok(steps) => steps.unwrap_or_default(),
+        Err(e) => {
+            w.err(format!(
+                "queue {label}: {e} — the fault is counted against no member"
+            ));
+            return FAULT;
+        }
+    };
     let mut evidence: BTreeMap<String, String> = BTreeMap::new();
     let mut charged: Vec<(&Member, usize)> = suspects.clone();
     if !steps.is_empty() {

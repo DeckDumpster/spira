@@ -12217,6 +12217,29 @@ fn two_members_aboard_both_faulted_passes_eject_only_the_one_whose_diff_reaches_
     assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
 }
 
+#[test_id(txoqqhe)]
+#[test]
+fn a_step_inputs_record_the_queue_cannot_read_charges_no_member() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    fault_next_pass(&t);
+    t.scripts
+        .round_vm_files
+        .borrow_mut()
+        .push(("step-inputs.jsonl".into(), "not json\n".into()));
+    for _ in 0..2 {
+        assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+    }
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert!(t.err().contains("is not a step's inputs"), "{}", t.err());
+}
+
 #[test_id(trf28xq)]
 #[test]
 fn every_member_reaching_the_reported_inputs_still_ejects_nobody() {

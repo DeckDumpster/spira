@@ -241,6 +241,18 @@ mod tests {
         );
     }
 
+    #[test_id(td7vaf4)]
+    #[test]
+    fn a_check_entry_exports_the_step_inputs_file_into_the_results() {
+        let d = testkit::TempDir::new("policy-run-inputs");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let names =
+            |text: &str| text.contains("export STEP_INPUTS_FILE=\"$res/step-inputs.jsonl\"");
+        assert!(!names("res=x"), "the matcher can fail");
+        assert!(names(&entry(&run(&f))));
+    }
+
     #[test_id(tynyu0r)]
     #[test]
     fn a_check_entry_starts_its_containers_on_the_exported_backend_and_endpoint_only() {
