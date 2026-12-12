@@ -12031,6 +12031,45 @@ fn fixture_policy(path: &std::path::Path, digest: &str) -> String {
     )
 }
 
+const POLICY_PINNED: &str = "[[check]]\nname = \"lint\"\nargv = [\"registered-lint\"]\nimage = \"i@sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n";
+
+fn profiled(text: &str) -> String {
+    format!("isolation = \"offline\"\n{text}")
+}
+
+#[test_id(talpfll)]
+#[test]
+fn a_changed_isolation_profile_alone_makes_the_next_gate_judge_again() {
+    let on = profiled(POLICY_PINNED);
+    for (first, second) in [(POLICY_PINNED, on.as_str()), (on.as_str(), POLICY_PINNED)] {
+        let (rc, line) = after_a_pass_under(&policy_gated(first), second, HEX_TREE);
+        assert_eq!(rc, PASS);
+        assert!(line.contains("reason=pass"), "{line}");
+    }
+    let (rc, line) = after_a_pass_under(&policy_gated(&on), &on, HEX_TREE);
+    assert_eq!(rc, PASS);
+    assert!(line.contains("reason=cached"), "control: {line}");
+}
+
+#[test_id(tsxuapd)]
+#[test]
+fn an_absent_image_under_the_profile_is_no_verdict_and_no_check_starts() {
+    let f = policy_gated(&profiled(POLICY_PINNED));
+    let said = "batch: container backend docker: the image i@sha256:1111 is not on the host; no check started\nVERDICT FAULT rc=2 ran=0 reason=container-backend\n";
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (NOVERDICT, said.into()));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(f.stderr().contains("is not on the host"), "{}", f.stderr());
+    assert_eq!(testenv_calls(&f).len(), 1, "no base trial, no rerun");
+    assert!(cert_written(&f).is_none());
+    assert!(
+        !f.verdict_line().contains("branch-red"),
+        "{}",
+        f.verdict_line()
+    );
+}
+
 #[test_id(txe5hj2)]
 #[test]
 fn a_changed_registered_fixture_digest_alone_makes_the_next_gate_judge_again() {

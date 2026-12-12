@@ -1577,6 +1577,105 @@ mod admission_wait {
         );
     }
 
+    const OFFLINE: &str = "isolation = \"offline\"\n[[check]]\nname = \"reg\"\nargv = [\"registered\"]\nimage = \"i@sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n";
+
+    fn offline_run(name: &str, rt: &FakeRuntime, flags: &[&str]) -> ForeignRun {
+        foreign_run_via(
+            name,
+            "",
+            Some(""),
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(Some(policy_of(OFFLINE))),
+            flags,
+            rt,
+        )
+    }
+
+    #[test_id(t2c2t2g)]
+    #[test]
+    fn a_profiled_check_writes_to_a_private_checkout_of_the_commit_that_is_gone_after_the_run() {
+        let rt = FakeRuntime::new();
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let during = seen.clone();
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |req| {
+            let git = |args: &str| {
+                let args: Vec<_> = args.split(' ').collect();
+                crate::util::git(&req.mount, &args).unwrap()
+            };
+            during.lock().unwrap().extend([
+                fs::read_to_string(req.mount.join("f")).unwrap(),
+                git("rev-list --all --count HEAD"),
+                git("status --porcelain"),
+            ]);
+            fs::write(req.mount.join("written"), "x").unwrap();
+        }));
+        let run = offline_run("testenv-offline-checkout", &rt, &[]);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+        let calls = rt.once_calls.lock().unwrap().clone();
+        let [req] = &calls[..] else {
+            panic!("one check: {calls:?}")
+        };
+        assert!(req.offline);
+        assert!(req.mounts.is_empty() && req.overlays.is_empty(), "{req:?}");
+        assert!(
+            req.env.iter().all(|(k, _)| !k.starts_with("CARGO_TARGET")
+                && k != "CARGO_HOME"
+                && k != "SPIRA_TEST_DENY_LIST"),
+            "{req:?}"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["2\n", "1", ""],
+            "the commit under test, alone and clean"
+        );
+        let worktree = run
+            .seen
+            .lines()
+            .find(|l| l.contains("testing topic"))
+            .and_then(|l| l.rsplit_once(" at "))
+            .map(|(_, p)| PathBuf::from(p))
+            .unwrap();
+        assert!(
+            worktree.join("f").exists(),
+            "control: {}",
+            worktree.display()
+        );
+        assert_ne!(req.mount, worktree);
+        assert!(!worktree.join("written").exists());
+        assert!(!req.mount.exists(), "{}", req.mount.display());
+    }
+
+    #[test_id(ta7a3su)]
+    #[test]
+    fn a_profiled_run_takes_no_share_so_its_checkout_is_removed_even_when_one_is_asked_for() {
+        let rt = FakeRuntime::new();
+        let run = offline_run("testenv-offline-share", &rt, &["--share-keep", "k"]);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+        let calls = rt.once_calls.lock().unwrap().clone();
+        assert!(!calls[0].mount.exists(), "{}", calls[0].mount.display());
+        let cache = spira_config::foreign_cache::root(&run.root.join("run"));
+        assert!(
+            crate::foreign::run_dirs(&cache).is_empty(),
+            "{:?}",
+            crate::foreign::run_dirs(&cache)
+        );
+    }
+
+    #[test_id(tsd3xvn)]
+    #[test]
+    fn a_profiled_run_the_runtime_refuses_is_a_fault_naming_why_and_no_check_starts() {
+        let rt = FakeRuntime::new();
+        *rt.offline_refusal.lock().unwrap() = Some("the daemon is not rootless".into());
+        let run = offline_run("testenv-offline-refused", &rt, &[]);
+        assert!(rt.once_calls.lock().unwrap().is_empty(), "{}", run.seen);
+        assert!(
+            run.seen.contains("reason=container-backend") && !run.seen.contains("VERDICT RED"),
+            "{}",
+            run.seen
+        );
+    }
+
     #[test_id(tblwr9y)]
     #[test]
     fn a_fixture_is_mounted_with_the_read_only_flag() {
