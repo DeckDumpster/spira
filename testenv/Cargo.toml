@@ -36,6 +36,10 @@ name = "image_build"
 path = "tests/image_build.rs"
 required-features = ["integration"]
 
+# image_build runs `testenv image`, which stages the `spira-config` built beside it.
+[package.metadata.spira]
+test-bins = ["spira-config"]
+
 [features]
 integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration"]
 [dependencies]
