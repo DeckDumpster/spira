@@ -107,6 +107,14 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
             (ROWS.to_string(), Value::from(rows).to_string()),
             (CONTENT.to_string(), Value::from(content).to_string()),
             (TERMINAL.to_string(), Value::from(terminal).to_string()),
+            (
+                BIAS.to_string(),
+                if s.bias.is_empty() {
+                    "null".to_string()
+                } else {
+                    json!({"rules": s.bias, "set_by": "t", "set_at": 1}).to_string()
+                },
+            ),
         ]
         .into(),
         carries: called
@@ -496,6 +504,27 @@ fn a_claimable_p0_waiting_on_a_full_pool_names_the_limit_and_its_holders() {
         .contains("sp-p READY P0 WAITING over 45m for a builder slot: pool full (limit unknown"));
     assert!(found[0].ends_with("working: sp-w P2"), "{}", found[0]);
     assert_eq!(d.carry.published["sp-p"].level, "P0");
+    assert_eq!(
+        d.carry.seen.iter().collect::<Vec<_>>(),
+        ["SUSPECT sp-p READY P0 WAITING for a builder slot: pool full"]
+    );
+}
+
+#[test_id(tbg9ohq)]
+#[test]
+fn a_wait_for_a_slot_names_the_items_group_under_a_bias_and_keeps_its_key() {
+    let (r, mut b) = p0_waiting(45.0);
+    b.labels = vec!["b".into()];
+    let mut s = pool_of((r, b), vec![holder("sp-h", 2, 5.0)]);
+    let called = || Some(full_pool(&["sp-h"], 1));
+    let today = lines_with(&s, called());
+    s.bias = vec!["label:a".into(), "label:b".into()];
+    let d = judged(&s, called(), &Repaired::default());
+    let found = held(&d);
+    assert_eq!(found[0], format!("{}; group label:b (2 of 2)", today[0]));
+    s.content[0].labels.clear();
+    let d = judged(&s, called(), &Repaired::default());
+    assert_eq!(held(&d)[0], format!("{}; group rest", today[0]));
     assert_eq!(
         d.carry.seen.iter().collect::<Vec<_>>(),
         ["SUSPECT sp-p READY P0 WAITING for a builder slot: pool full"]

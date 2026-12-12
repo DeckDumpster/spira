@@ -16,8 +16,9 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "hel/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["bias-pure/integration", "bead/integration", "hel/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
+bias-pure = { path = "../bias-pure" }
 system-paths = { path = "../system-paths" }
 bead = { path = "../bead" }
 lifecycle = { path = "../lifecycle" }

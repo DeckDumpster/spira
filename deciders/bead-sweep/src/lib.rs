@@ -45,6 +45,7 @@ pub const STOPS_TOPIC: &str = "stop/#";
 pub const ROWS: &str = "rows";
 pub const CONTENT: &str = "content";
 pub const TERMINAL: &str = "terminal";
+pub const BIAS: &str = "bias";
 /// The lifecycle states a sweep reads.
 pub const SWEPT_STATES: &str = "READY,REWORK,SUBMITTED,CERTIFIED,WORKING,OPEN,IN_DELIVERY";
 /// Stands for no id until the carry holds the ids to read.
@@ -120,6 +121,30 @@ pub struct Bead {
     pub open: bool,
     pub priority: i64,
     pub title: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    #[serde(default)]
+    pub drafted_by: Option<String>,
+}
+
+impl bias_pure::Facts for Bead {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn parent(&self) -> Option<&str> {
+        self.parent.as_deref()
+    }
+    fn labels(&self) -> &[String] {
+        &self.labels
+    }
+    fn external_ref(&self) -> Option<&str> {
+        self.external_ref.as_deref()
+    }
+    fn drafted_by(&self) -> Option<&str> {
+        self.drafted_by.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -150,6 +175,9 @@ pub struct Snapshot {
     /// Open integrations and their members, in record order.
     pub carried: Vec<(String, Vec<String>)>,
     pub pr_repos: BTreeSet<String>,
+    /// The rules of the operator's bias, in order; empty with none set.
+    #[serde(default)]
+    pub bias: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -588,6 +616,7 @@ fn pool_wait(
             .map(|h| h.id.as_str())
             .collect();
     }
+    let group = group_note(&snap.bias, &snap.content, &r.id);
     let holders: Vec<String> = ids
         .iter()
         .map(|id| format!("{id} {}", priority(id)))
@@ -600,10 +629,24 @@ fn pool_wait(
     Some((
         format!("{head} for a builder slot: pool full"),
         format!(
-            "{head} over {age}m for a builder slot: pool full ({limit}), working: {}",
+            "{head} over {age}m for a builder slot: pool full ({limit}), working: {}{group}",
             holders.join(", ")
         ),
     ))
+}
+
+/// Under a bias, `; group <rule> (<n> of <m>)` or `; group rest`; with none, nothing.
+fn group_note(rules: &[String], content: &[Bead], id: &str) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    let at = content.iter().find(|b| b.id == id).map_or(rules.len(), |b| {
+        bias_pure::position(rules, b, |p| content.iter().find(|x| x.id == p))
+    });
+    match rules.get(at) {
+        Some(rule) => format!("; group {rule} ({} of {})", at + 1, rules.len()),
+        None => "; group rest".to_string(),
+    }
 }
 
 /// When the row became claimable: the latest of its state entry, its readiness turning claimable (its last blocker landing) and its last hold's lifting.
@@ -918,9 +961,47 @@ pub fn live_beads(printed: &str) -> Result<Vec<Bead>, String> {
                 open: is_open(Kind::Ask, status_of(Kind::Ask, b)),
                 priority: b["priority"].as_i64().unwrap_or(2),
                 title: b["title"].as_str().unwrap_or("").to_string(),
+                parent: parent_of(b),
+                external_ref: b["external_ref"]
+                    .as_str()
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_string),
+                drafted_by: drafted_by(b),
             })
         })
         .collect())
+}
+
+fn parent_of(b: &Value) -> Option<String> {
+    b["parent"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            b["dependencies"].as_array()?.iter().find_map(|d| {
+                (d["type"].as_str().or(d["dependency_type"].as_str()) == Some("parent-child"))
+                    .then(|| d["depends_on_id"].as_str().or(d["id"].as_str()))
+                    .flatten()
+                    .map(str::to_string)
+            })
+        })
+        .filter(|p| !p.is_empty())
+}
+
+fn drafted_by(b: &Value) -> Option<String> {
+    let meta: Value = match b.get("metadata")? {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        other => other.clone(),
+    };
+    meta.get(drafts::DRAFTED_BY_KEY)?
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
+}
+
+/// The rules of the bias `bias show` printed; none when no bias is set.
+pub fn bias_rules(printed: &str) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_str(printed.trim()).map_err(|e| format!("{BIAS} unparsed: {e}"))?;
+    Ok(strings(&v["rules"]))
 }
 
 fn listed(fact: &str, printed: &str) -> Result<Vec<Value>, String> {
@@ -998,6 +1079,7 @@ fn asking_of(ids: &BTreeSet<String>) -> String {
 struct Read {
     rows: Vec<Row>,
     content: Vec<Bead>,
+    bias: Vec<String>,
     want: BTreeSet<String>,
 }
 
@@ -1005,7 +1087,13 @@ fn read(cfg: &Config, facts: &Facts) -> Result<Read, String> {
     let content = live_beads(facts.read(CONTENT)?)?;
     let rows = store_part(&cfg.ask_label, facts.read(ROWS)?, &content)?;
     let want = unrowed(&rows, &content);
-    Ok(Read { rows, content, want })
+    let bias = bias_rules(facts.read(BIAS)?)?;
+    Ok(Read {
+        rows,
+        content,
+        bias,
+        want,
+    })
 }
 
 /// The ids a repair is asked for: rowless beads first, then unwritten claims, each list cut to
@@ -1125,6 +1213,7 @@ impl Default for Decide {
                     content_argv().iter().map(|w| Arg::text(w)).collect(),
                 ),
                 Ask::read(TERMINAL, ids),
+                Ask::read(BIAS, text(&["bias", "show"])),
                 Ask::carry(CALL),
             ],
         }
@@ -1181,6 +1270,7 @@ impl Decide {
             reserved: files.reserved,
             carried: files.carried,
             pr_repos: files.pr_repos,
+            bias: read.bias,
         };
         if let Ok(repaired) = serde_json::from_str::<Repaired>(asked) {
             return self.finish(input, facts, &snap, &repaired);

@@ -143,19 +143,21 @@ pub struct Grouping<'a> {
     pub parents: &'a BTreeMap<String, ReadyRow>,
 }
 
-/// The repository named by a `github:<owner>/<name>#<n>` reference.
-fn issue_repo(external_ref: &str) -> Option<&str> {
-    let (path, _) = external_ref.strip_prefix("github:")?.split_once('#')?;
-    path.split_once('/').map(|(_, name)| name)
-}
-
-fn rule_matches(rule: &str, facts: &ReadyRow) -> bool {
-    match rule.split_once(':') {
-        Some(("issues", repo)) => facts.external_ref.as_deref().and_then(issue_repo) == Some(repo),
-        Some(("request", id)) => facts.drafted_by.as_deref() == Some(id),
-        Some(("epic", id)) => facts.parent.as_deref() == Some(id),
-        Some(("label", l)) => facts.labels.iter().any(|x| x == l),
-        _ => false,
+impl bias_pure::Facts for ReadyRow {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn parent(&self) -> Option<&str> {
+        self.parent.as_deref()
+    }
+    fn labels(&self) -> &[String] {
+        &self.labels
+    }
+    fn external_ref(&self) -> Option<&str> {
+        self.external_ref.as_deref()
+    }
+    fn drafted_by(&self) -> Option<&str> {
+        self.drafted_by.as_deref()
     }
 }
 
@@ -163,15 +165,11 @@ impl Grouping<'_> {
     /// The place of `r`'s group in the order: the first rule `r` or its parent matches, else
     /// one past the last rule (`rest`).
     pub fn position(&self, r: &ReadyRow, rows: &[ReadyRow]) -> usize {
-        let parent = r.parent.as_deref().and_then(|p| {
+        bias_pure::position(self.rules, r, |p| {
             self.parents
                 .get(p)
                 .or_else(|| rows.iter().find(|x| x.id == p))
-        });
-        self.rules
-            .iter()
-            .position(|rule| rule_matches(rule, r) || parent.is_some_and(|p| rule_matches(rule, p)))
-            .unwrap_or(self.rules.len())
+        })
     }
 }
 
