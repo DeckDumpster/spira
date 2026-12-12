@@ -357,8 +357,10 @@ fn fault(
     let cause = f.cause.filter(|_| fault_state == "rolled_back");
     let waiting = f.waiting.as_ref().filter(|_| !host_units.is_empty());
     let last = last_attempt(&f.stamp, head);
-    let due = !host_units.is_empty() || cause.is_some() || retry_due(last, now, seen.retry_secs);
-    let busy = f.activating.as_ref().filter(|_| due && f.built);
+    let redrive = !host_units.is_empty() || cause.is_some();
+    let due = redrive || retry_due(last, now, seen.retry_secs);
+    let activates = f.built && (redrive || matches!(fault_state.as_str(), "accepted" | "published"));
+    let busy = f.activating.as_ref().filter(|_| due && activates);
     let retried = if let Some(failure) = failed_under(&f.stamp, head, &f.identity) {
         refused(&seen.release_bin, &f.spec, &f.runs, failure)
     } else if let Some(unit) = &f.live {
@@ -400,19 +402,25 @@ fn fault(
     (vec![raise(&retried).effect(now_ms)], true)
 }
 
-/// One reading: what each fault asks for, and the held alarms of faults no longer standing cleared.
-/// When the next standing fault's retry falls due.
+/// When to read again without a watched change: the next standing fault's retry falling due, or
+/// the next pass while an activation runs, whose end nothing watched need show.
 fn next_retry_ms(seen: &Seen, now_ms: u64) -> Option<u64> {
-    seen.repos
-        .iter()
-        .filter_map(|r| match &r.marker {
-            Marker::Fault(f) => last_attempt(&f.stamp, &f.head),
+    let faults = || {
+        seen.repos.iter().filter_map(|r| match &r.marker {
+            Marker::Fault(f) => Some(f),
             _ => None,
         })
+    };
+    let running = faults().any(|f| f.activating.is_some() || f.live.is_some());
+    faults()
+        .filter_map(|f| last_attempt(&f.stamp, &f.head))
         .filter_map(|last| u64::try_from((last + seen.retry_secs).saturating_mul(1000)).ok())
         .filter(|at| *at > now_ms)
+        .chain(running.then_some(now_ms + EVERY_MS))
         .min()
 }
+
+/// One reading: what each fault asks for, and the held alarms of faults no longer standing cleared.
 
 fn pass(seen: &Seen, was: &State, now_ms: u64) -> (Vec<Effect>, State) {
     let mut state = was.clone();
@@ -535,6 +543,10 @@ impl Decider for Decide {
             {
                 if let Ok(answer) = serde_json::from_str::<Answer>(body) {
                     decision.effects = retried(&r, &answer, &mut state, input.now_ms);
+                    // The attempt may be refused for a running activation, or still running.
+                    if matches!(answer, Answer::Not(_)) {
+                        decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
+                    }
                     decision.carry = state;
                 }
             }
@@ -939,15 +951,21 @@ mod tests {
         assert!(deploys(&retried(&format!("{HEAD} {}", NOW_S - 1), cause, "accepted")).is_empty());
     }
 
+    fn next_pass_ms() -> u64 {
+        NOW_S as u64 * 1000 + EVERY_MS
+    }
+
     const REFUSED: &str = "The retry is refused until an input changes";
 
     #[test_id(trbgmxr)]
     #[test]
     fn a_retry_refused_for_a_running_activation_is_asked_again_on_the_next_reading() {
-        let first = turn(
-            &reading(&seen(faulted(behind("rolled_back"), ""), &[])),
-            &State::default(),
-        );
+        let rolled_back = || {
+            let mut f = fault(behind("rolled_back"), "");
+            f.cause = Some(Cause::StoreCannotTell);
+            seen(Marker::Fault(Box::new(f)), &[])
+        };
+        let first = turn(&reading(&rolled_back()), &State::default());
         let (_, input, _) = the_retry(&first);
         let busy = serde_json::to_string(&Answer::Not(
             "not activated: another activation is running; retrying next pass".into(),
@@ -958,12 +976,34 @@ mod tests {
             &first.carry,
         );
         assert!(!body(&alarms(&answered)[0]).contains(REFUSED));
-        let next = turn(
-            &reading(&seen(faulted(behind("rolled_back"), ""), &[])),
-            &answered.carry,
-        );
+        assert_eq!(answered.next_wake_ms, Some(next_pass_ms()));
+        let next = turn(&reading(&rolled_back()), &answered.carry);
         assert!(alarms(&next).is_empty(), "{:?}", next.effects);
         the_retry(&next);
+    }
+
+    #[test_id(trretnc)]
+    #[test]
+    fn a_head_no_retry_would_activate_is_not_said_to_wait_for_a_running_activation() {
+        let mut f = fault(behind("rolled_back"), "");
+        f.activating = Some("beef".into());
+        let d = turn(
+            &reading(&seen(Marker::Fault(Box::new(f)), &[])),
+            &State::default(),
+        );
+        the_retry(&d);
+    }
+
+    #[test_id(tbro93i)]
+    #[test]
+    fn an_activation_still_in_its_unit_is_looked_at_again_without_a_watched_change() {
+        let mut f = fault(behind("accepted"), "");
+        f.live = Some("unit".into());
+        let d = turn(
+            &reading(&seen(Marker::Fault(Box::new(f)), &[])),
+            &State::default(),
+        );
+        assert_eq!(d.next_wake_ms, Some(next_pass_ms()));
     }
 
     #[test_id(tye4qgf)]
@@ -987,6 +1027,7 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains(REFUSED), "{said}");
+        assert_eq!(waits.next_wake_ms, Some(next_pass_ms()));
         the_retry(&running("", false));
         let failed = format!("{HEAD} 1\nid-1\nretry failed");
         assert!(body(&alarms(&running(&failed, true))[0]).contains(REFUSED));
