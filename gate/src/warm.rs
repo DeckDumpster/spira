@@ -726,8 +726,6 @@ fn registry_packages(dep_info: &str) -> Vec<String> {
     out
 }
 
-const TARGET_DIR: &[u8] = b"/target/"; // not a path: the part of a build path after its tree
-
 /// The tree a directory was built in, and the one adopting it. Paths of either that a record
 /// names are moved to the adopter, and so are those of any other worktree's `target/` beside it:
 /// a pooled directory donated again names the tree it was adopted from.
