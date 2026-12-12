@@ -28,6 +28,7 @@ const USAGE: &str = "usage:
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
+  release smoke-annotate <log>   (prints one ::error:: annotation per FAIL record of a smoke log)
   release smoke-local <tree>   build <tree>'s tarball, run smoke in a container, record the pass
   release session-hook install|status|uninstall|prune <substring>
   release intake install|status|uninstall
@@ -854,6 +855,7 @@ fn main() -> ExitCode {
 fn run_main(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
         Some("smoke") => return ExitCode::from(release::smoke::main(&argv[1..])),
+        Some("smoke-annotate") => return ExitCode::from(release::smoke::annotate_main(&argv[1..])),
         Some("smoke-local") => return ExitCode::from(release::smoke::local_main(&argv[1..])),
         _ => {}
     }

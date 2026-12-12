@@ -157,14 +157,11 @@ jobs:
           "$HOME/.local/bin/release" smoke --tarball "$TARBALL" 2>&1 | tee "$HOME/acceptance-daily.log"
           exit "${PIPESTATUS[0]}"
 
-      - name: Annotate every FAIL line of the smoke
+      - name: Annotate every FAIL record of the smoke
         if: failure()
         run: |
           [ -f "$HOME/acceptance-daily.log" ] || exit 0
-          grep -E '^  FAIL  ' "$HOME/acceptance-daily.log" | while IFS= read -r _l; do
-            _l="${_l//'%'/%25}"; _l="${_l//$'\r'/%0D}"; _l="${_l//$'\n'/%0A}"
-            printf '::error::%s\n' "$_l"
-          done
+          "$HOME/.local/bin/release" smoke-annotate "$HOME/acceptance-daily.log"
 
       - name: Upload log and forensics
         if: always()
