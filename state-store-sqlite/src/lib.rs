@@ -2912,6 +2912,7 @@ impl Backend for SqliteBackend {
             return Err(e);
         }
         committing.confirm();
+        phases::step("after_commit");
         *lock(&self.0.last_commit) = CommitNote {
             writer_wait,
             checkpointed: backfilled != self.backfill(),
@@ -3921,6 +3922,16 @@ mod tests {
         let _t = phases::track_scoped(rec.clone());
         let out = f();
         (out, rec.snapshot())
+    }
+
+    #[test_id(t7xo7xf)]
+    #[test]
+    fn a_landed_commit_leaves_the_request_in_its_after_commit_step() {
+        let dir = testkit::TempDir::new("sqlite-after-commit");
+        let b = SqliteBackend::open(&dir.path().join("s.db"), Options::default()).unwrap();
+        let (main, snap) = recorded(|| b.commit(0, &[]));
+        assert_eq!(main.unwrap(), 1);
+        assert_eq!(snap.step, Some("after_commit"));
     }
 
     struct Steered(AtomicU64);

@@ -758,6 +758,7 @@ impl<B: Backend> Store<B> {
         req: &Request,
         part: &str,
     ) -> Result<state_store::TxnResult> {
+        state_store::phases::step("txn");
         refuse_discontinuity(then)?;
         let sub = sub_request(req, part, evidence(then, els));
         t = self.enqueue_closeouts(t, then)?;
@@ -773,6 +774,7 @@ impl<B: Backend> Store<B> {
             t = t.or_put(&entry(id), history_value(id, els, None)?);
         }
         let r = self.contract.txn(&t, &sub)?;
+        state_store::phases::step("publish");
         if r.succeeded && !r.already_applied {
             self.ship_transitions(then);
             if let Some(bridge) = self.bridge.get() {
@@ -994,8 +996,10 @@ impl<B: Backend> Store<B> {
         let r = self.audited_txn(t, &applied, &[lost], req, "apply")?;
         if r.succeeded {
             let fence = r.fences.into_iter().next();
+            state_store::phases::step("reread");
             let record = self.record_at(id, r.rev)?.map_or(next, |r| r.value);
             if let (false, Some(bridge)) = (r.already_applied, self.bridge.get()) {
+                state_store::phases::step("publish");
                 bridge.claim(r.rev, &record.row, ev.at);
             }
             return Ok((
@@ -1145,6 +1149,7 @@ impl<B: Backend> Store<B> {
         // Whoever moved the record out of WORKING, the claim's lock goes with it. A lock
         // already gone needs no release, and one left behind expires on its TTL.
         if let (Outcome::Applied { .. }, true, Some(held)) = (&outcome, leaves, held) {
+            state_store::phases::step("release_lock");
             let _ = self
                 .contract
                 .release(&held, &sub_request(req, "release", Value::Null));
@@ -1209,6 +1214,7 @@ impl<B: Backend> Store<B> {
         }
         let r = self.audited_txn(t, &applied, &[lost], req, "apply")?;
         if r.succeeded {
+            state_store::phases::step("reread");
             let record = self.record_at(id, r.rev)?.map_or(next, |r| r.value);
             return Ok(Outcome::Applied {
                 rev: r.rev,

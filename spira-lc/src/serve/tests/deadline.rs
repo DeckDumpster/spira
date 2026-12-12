@@ -487,7 +487,10 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     assert_eq!(
         logged_fields(&log),
-        [("content:list".to_string(), "REQUEST-CUT".to_string())],
+        [(
+            "content:list@dispatch".to_string(),
+            "REQUEST-CUT".to_string()
+        )],
         "a cut is logged even under the slow threshold"
     );
     drop(release);
@@ -1020,5 +1023,284 @@ fn a_read_that_gives_up_at_its_deadline_before_the_cut_is_answered_as_the_cut() 
     assert!(
         super::cut_if_given_up(answered, true, true).is_ok(),
         "an answer that arrived is taken"
+    );
+}
+
+/// The served door's log line for one `event` write whose work is cut while it is parked on
+/// entering `step`.
+fn line_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String {
+    let dir = testkit::TempDir::new("lc-serve-step-line");
+    let log = dir.join("slow.log");
+    let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+    let _env = testkit::env(&[
+        (spira_config::process::TOML_ENV, toml.to_str()),
+        ("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap())),
+    ]);
+    let (reached, at_step) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let observer: state_store::phases::Observer = Box::new(move |name| {
+        if name == step {
+            let _ = reached.send(());
+            let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        }
+    });
+    let door = door_cut_at(work, Duration::from_millis(50));
+    let arm = move || {
+        super::super::STEP_HOLD.with(|h| *h.borrow_mut() = Some(observer));
+        super::super::DEADLINE_HOLD.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                at_step
+                    .recv_timeout(Duration::from_secs(5)) // clock-safe: caps a wait for the step's signal
+                    .unwrap_or_else(|_| panic!("the request never entered {step}"));
+            }))
+        });
+    };
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let got = send_held(
+        &door,
+        None,
+        &argv,
+        None,
+        Some("req-step"),
+        Some(Box::new(arm)),
+    );
+    drop(release);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    std::fs::read_to_string(&log).unwrap()
+}
+
+/// The verb of the one line [`line_cut_in`] logs.
+fn verb_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String {
+    let line = line_cut_in(step, argv, work);
+    let fields: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!(fields[4], "REQUEST-CUT", "{line}");
+    fields[1].to_string()
+}
+
+type MemStore = crate::control::store::Store<state_store::MemBackend>;
+
+fn mem_store() -> Arc<MemStore> {
+    use state_store::{Config, Contract, MemBackend, Ports};
+    let contract = Contract::open(
+        MemBackend::new(),
+        Ports::virtual_clock(&runtime::ports::VirtualClock::new(STEP_AT as u64 * 1_000)),
+        Config {
+            min_lock_ttl_ms: 1_000,
+        },
+    )
+    .unwrap();
+    Arc::new(crate::control::store::Store::new(contract, 1_000))
+}
+
+const STEP_AT: i64 = 1_767_225_600;
+
+fn event_argv(expect: &str, version: u64, kind: &str) -> Vec<String> {
+    [
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        expect,
+        "--version",
+        &version.to_string(),
+        "--actor",
+        "t",
+        "--kind",
+        kind,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+const CLAIM: &str = r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#;
+
+fn submit_kind() -> String {
+    format!(r#"{{"Submit":{{"tip":"{}"}}}}"#, "1".repeat(40))
+}
+
+/// A store holding `sp-a` after `history`, and the work that serves a request from it.
+fn store_work(history: &[Vec<String>]) -> super::Work {
+    let store = mem_store();
+    let run = |argv: &[&str]| lc(&store, argv, STEP_AT);
+    run(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
+    for argv in history {
+        run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    Arc::new(move |req| {
+        let no_run_dir = || Err("no run dir here".to_string());
+        let (code, out) = crate::control::served::dispatch_on(&store, &req.argv, &no_run_dir)
+            .expect("a store verb");
+        crate::callers::Answer::out(code, out)
+    })
+}
+
+fn claimed() -> super::Work {
+    store_work(&[event_argv("READY", 0, CLAIM)])
+}
+
+fn ready() -> super::Work {
+    store_work(&[])
+}
+
+#[test_id(ti9sbou)]
+#[test]
+fn a_cut_before_a_runner_has_taken_up_the_work_says_it_was_queued() {
+    let got = verb_cut_in("queued", &event_argv("READY", 0, CLAIM), ready());
+    assert_eq!(got, "event@queued");
+}
+
+#[test_id(tqfouok)]
+#[test]
+fn a_cut_before_the_verb_reaches_the_store_says_it_was_dispatching() {
+    let got = verb_cut_in("dispatch", &event_argv("READY", 0, CLAIM), ready());
+    assert_eq!(got, "event@dispatch");
+}
+
+#[test_id(tcdn5qn)]
+#[test]
+fn a_cut_while_the_store_path_is_resolved_and_the_store_opened_says_open_store() {
+    let work: super::Work = Arc::new(|req| {
+        let (code, out) = crate::control::served::dispatch(&req.argv).expect("a store verb");
+        crate::callers::Answer::out(code, out)
+    });
+    let got = verb_cut_in("open_store", &event_argv("READY", 0, CLAIM), work);
+    assert_eq!(got, "event@open_store");
+}
+
+#[test_id(tsv59ns)]
+#[test]
+fn a_cut_while_the_record_is_read_and_the_event_judged_says_judge() {
+    let got = verb_cut_in("judge", &event_argv("READY", 0, CLAIM), ready());
+    assert_eq!(got, "event@judge");
+}
+
+#[test_id(t8rh5sq)]
+#[test]
+fn a_cut_while_the_txn_is_built_and_planned_says_txn() {
+    let got = verb_cut_in("txn", &event_argv("WORKING", 1, &submit_kind()), claimed());
+    assert_eq!(got, "event@txn");
+}
+
+#[test_id(thbcyp5)]
+#[test]
+fn a_cut_after_the_commit_and_before_the_txn_returns_says_after_commit() {
+    let got = verb_cut_in(
+        "after_commit",
+        &event_argv("WORKING", 1, &submit_kind()),
+        claimed(),
+    );
+    assert_eq!(got, "event@after_commit");
+}
+
+#[test_id(thk484d)]
+#[test]
+fn a_cut_while_the_applied_event_is_published_says_publish() {
+    let got = verb_cut_in(
+        "publish",
+        &event_argv("WORKING", 1, &submit_kind()),
+        claimed(),
+    );
+    assert_eq!(got, "event@publish");
+}
+
+#[test_id(toxzwrw)]
+#[test]
+fn a_cut_while_the_written_record_is_read_back_says_reread() {
+    let got = verb_cut_in(
+        "reread",
+        &event_argv("WORKING", 1, &submit_kind()),
+        claimed(),
+    );
+    assert_eq!(got, "event@reread");
+}
+
+#[test_id(tlegskf)]
+#[test]
+fn a_cut_while_the_claim_lock_is_given_back_says_release_lock() {
+    let got = verb_cut_in(
+        "release_lock",
+        &event_argv("WORKING", 1, &submit_kind()),
+        claimed(),
+    );
+    assert_eq!(got, "event@release_lock");
+}
+
+#[test_id(talqubx)]
+#[test]
+fn a_cut_while_a_claims_attempt_is_bound_says_bind_attempt() {
+    let mut argv = event_argv("READY", 0, CLAIM);
+    argv.extend(["--attempt".to_string(), "attempt-1".to_string()]);
+    let got = verb_cut_in("bind_attempt", &argv, ready());
+    assert_eq!(got, "event@bind_attempt");
+}
+
+#[test_id(tib4w0f)]
+#[test]
+fn a_cut_while_stacked_dependents_are_withdrawn_says_withdraw_dependents() {
+    let drop = serde_json::to_string(&lifecycle::bead::BeadEventKind::Drop {
+        reason: lifecycle::reason::DropReason::Unwanted,
+    })
+    .unwrap();
+    let work = store_work(&[
+        event_argv("READY", 0, CLAIM),
+        event_argv("WORKING", 1, &submit_kind()),
+    ]);
+    let got = verb_cut_in(
+        "withdraw_dependents",
+        &event_argv("SUBMITTED", 2, &drop),
+        work,
+    );
+    assert_eq!(got, "event@withdraw_dependents");
+}
+
+#[test_id(t0pp7f3)]
+#[test]
+fn a_cut_after_the_work_answered_and_before_the_answer_is_received_says_deliver() {
+    let got = verb_cut_in("deliver", &event_argv("READY", 0, CLAIM), ready());
+    assert_eq!(got, "event@deliver");
+}
+
+#[test_id(tnmq0wi)]
+#[test]
+fn a_cut_waiting_for_the_writer_still_names_its_holder_and_its_wait() {
+    let dir = testkit::TempDir::new("lc-serve-writer-wait-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let stamp = {
+        let _holder = state_store::phases::holder_scoped("sqlite-drain", "");
+        state_store::phases::writer_taken(Arc::new(state_store::MonotonicClock::new()))
+    };
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (opened, phase_open) = std::sync::mpsc::channel::<()>();
+    let opened = Mutex::new(opened);
+    let work: super::Work = Arc::new(move |_| {
+        let _waiting = state_store::phases::begin(state_store::phases::Phase::WriterWait);
+        let _ = opened.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let argv = event_argv("READY", 0, CLAIM);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let got = send_cut_after(
+        &door_cut_at(work, Duration::from_millis(50)),
+        &argv,
+        Some("req-writer"),
+        move || {
+            phase_open
+                .recv_timeout(Duration::from_secs(5)) // clock-safe: caps a wait for the worker's phase-open signal
+                .expect("the work opens its phase");
+        },
+    );
+    drop(release);
+    state_store::phases::writer_released(&stamp);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    let line = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        line.contains("\tevent@writer_wait\t")
+            && line.contains("\tREQUEST-CUT\theld_by=sqlite-drain\theld_by_caller=-\theld_ms=")
+            && line.contains("\twaited_ms="),
+        "{line}"
     );
 }
