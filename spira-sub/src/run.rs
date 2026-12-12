@@ -1232,6 +1232,20 @@ mod tests {
         std::fs::write(server.run.join(transcript::RECORD), format!("{id}\n/cwd\n")).unwrap();
     }
 
+    fn core_given_to(session: &str) -> Core {
+        let mut core = Core::new(
+            Arc::new(VirtualClock::new(1_000_000)),
+            Saved::default(),
+            Duration::ZERO,
+        );
+        core.reader_session(Some(session.to_string()));
+        core.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        let sent = core.message("bead/sp-a/state", br#"{"state":"A"}"#, true, Mode::Acking);
+        core.ack(sent.receipts[0].seq);
+        core.released();
+        core
+    }
+
     fn saved_session(server: &Server) -> Option<String> {
         load(&server.set).unwrap().session
     }
@@ -1240,12 +1254,7 @@ mod tests {
     #[test]
     fn adopt_of_the_recorded_session_says_old_and_new_and_replays_nothing() {
         let dir = TempDir::new("sub-adopt");
-        let mut core = Core::new(
-            Arc::new(VirtualClock::new(1_000_000)),
-            Saved::default(),
-            Duration::ZERO,
-        );
-        core.reader_session(Some("old".to_string()));
+        let core = core_given_to("old");
         let server = server(dir.path(), core);
         record(&server, "new");
 
@@ -1264,20 +1273,16 @@ mod tests {
             },
             None,
         );
-        assert!(lines.try_iter().all(|l| !l.contains("replayed")));
+        assert!(lines.try_iter().all(|l| !l.contains("bead/sp-a/state")));
         assert_eq!(server.lock().owed.total(), 0);
+        assert_eq!(server.lock().core.saved().subs[0].delivered.len(), 1);
     }
 
     #[test_id(tgzxyk1)]
     #[test]
     fn adopt_of_another_session_is_refused_naming_both_ids_and_the_record() {
         let dir = TempDir::new("sub-adopt");
-        let mut core = Core::new(
-            Arc::new(VirtualClock::new(1_000_000)),
-            Saved::default(),
-            Duration::ZERO,
-        );
-        core.reader_session(Some("old".to_string()));
+        let core = core_given_to("old");
         let server = server(dir.path(), core);
         record(&server, "recorded");
         std::fs::write(&server.set, "").unwrap();
@@ -1295,18 +1300,22 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&server.set).unwrap(), "");
         assert_eq!(server.lock().core.saved().session.as_deref(), Some("old"));
+        assert_eq!(server.lock().core.saved().subs[0].delivered.len(), 1);
+
+        std::fs::remove_file(&path).unwrap();
+        let Reply::Refused(why) = server.command(Request::Adopt {
+            session: "other".into(),
+        }) else {
+            panic!("a missing record is refused")
+        };
+        assert!(why.contains(&path.display().to_string()), "{why}");
     }
 
     #[test_id(to9x1vv)]
     #[test]
     fn adopt_of_the_session_already_saved_writes_nothing_and_says_so() {
         let dir = TempDir::new("sub-adopt");
-        let mut core = Core::new(
-            Arc::new(VirtualClock::new(1_000_000)),
-            Saved::default(),
-            Duration::ZERO,
-        );
-        core.reader_session(Some("same".to_string()));
+        let core = core_given_to("same");
         let server = server(dir.path(), core);
         record(&server, "same");
 
