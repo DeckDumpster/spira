@@ -5,6 +5,7 @@ use inotify::{EventMask, Inotify, WatchMask};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,6 +92,15 @@ impl SocketWatch {
     }
 }
 
+/// What the start step says of a wait: nothing when the store bound, else why its start fails.
+pub fn verdict(outcome: Result<Outcome, String>) -> Result<(), String> {
+    match outcome {
+        Ok(Outcome::Ready) => Ok(()),
+        Ok(Outcome::Stopped) => Err("the store did not bind its listeners".into()),
+        Err(e) => Err(format!("the store did not bind its listeners: {e}")),
+    }
+}
+
 /// A descriptor that becomes readable when this process is sent SIGTERM, which systemd does to a
 /// start step at the unit's start deadline.
 pub fn on_sigterm() -> Result<std::os::fd::OwnedFd, String> {
@@ -112,38 +122,65 @@ pub fn on_sigterm() -> Result<std::os::fd::OwnedFd, String> {
     }
 }
 
-/// The operator's server config with the listener's unix socket pinned to `socket`. Dolt ignores
-/// a `--socket` flag when it is given a config file, so the path has to ride in the file.
-pub fn with_socket(yaml: &str, socket: &Path) -> Result<String, String> {
-    let mut out = String::with_capacity(yaml.len() + 64);
-    let mut inserted = false;
-    for line in yaml.lines() {
-        if line.trim_start().starts_with("socket:") {
-            return Err("the server config already sets a socket".into());
-        }
-        out.push_str(line);
-        out.push('\n');
-        if line.trim_end() == "listener:" && !inserted {
-            out.push_str(&format!("  socket: \"{}\"\n", socket.display()));
-            inserted = true;
-        }
+/// The listener's unix socket in a Dolt server config: `None` when the file names none, which
+/// Dolt reads as its shared default path.
+pub fn socket_of(yaml: &str) -> Result<Option<PathBuf>, String> {
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(yaml).map_err(|e| format!("the server config is not yaml: {e}"))?;
+    match doc.get("listener").and_then(|l| l.get("socket")) {
+        None | Some(serde_yaml::Value::Null) => Ok(None),
+        Some(serde_yaml::Value::String(s)) if s.is_empty() => Ok(None),
+        Some(serde_yaml::Value::String(s)) => Ok(Some(PathBuf::from(s))),
+        Some(_) => Err("listener.socket is not a path".into()),
     }
-    if !inserted {
-        return Err("the server config has no top-level `listener:` section".into());
-    }
-    Ok(out)
 }
 
-/// What the unit's start does before Dolt runs: no stale socket (Dolt would carry on without its
-/// unix listener, and readiness would never be seen), and a config that names the socket.
-pub fn prepare(from: &Path, to: &Path, socket: &Path) -> Result<(), String> {
-    match std::fs::remove_file(socket) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot remove {}: {e}", socket.display())),
+/// The unit's copy of the operator's server config: his socket when he set one, else `unit_socket`.
+/// Dolt ignores a `--socket` flag beside `--config`, so the path has to ride in the config.
+pub fn served_config(yaml: &str, unit_socket: &Path) -> Result<(String, PathBuf), String> {
+    if let Some(chosen) = socket_of(yaml)? {
+        return Ok((yaml.to_string(), chosen));
     }
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(yaml).map_err(|e| format!("the server config is not yaml: {e}"))?;
+    let root = doc
+        .as_mapping_mut()
+        .ok_or("the server config is not a mapping")?;
+    let listener = root
+        .entry("listener".into())
+        .or_insert_with(|| serde_yaml::Mapping::new().into());
+    let listener = listener
+        .as_mapping_mut()
+        .ok_or("the server config's listener is not a mapping")?;
+    listener.insert(
+        "socket".into(),
+        unit_socket.to_string_lossy().into_owned().into(),
+    );
+    let text = serde_yaml::to_string(&doc).map_err(|e| format!("cannot write the config: {e}"))?;
+    Ok((text, unit_socket.to_path_buf()))
+}
+
+/// What the unit's start does before Dolt runs: derive the served config from the operator's, and
+/// clear a stale socket at the path it names (Dolt would carry on without its unix listener, and
+/// readiness would never be seen). The operator's file is only read.
+pub fn prepare(from: &Path, to: &Path, unit_socket: &Path) -> Result<PathBuf, String> {
     let yaml = std::fs::read_to_string(from)
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    let text = with_socket(&yaml, socket)?;
-    std::fs::write(to, text).map_err(|e| format!("cannot write {}: {e}", to.display()))
+    let (text, socket) = served_config(&yaml, unit_socket)?;
+    match std::fs::symlink_metadata(&socket) {
+        Ok(m) if m.file_type().is_socket() => std::fs::remove_file(&socket)
+            .map_err(|e| format!("cannot remove {}: {e}", socket.display()))?,
+        Ok(_) => return Err(format!("{} exists and is not a socket", socket.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot look at {}: {e}", socket.display())),
+    }
+    std::fs::write(to, text).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    Ok(socket)
+}
+
+/// The socket the served config names: what Dolt is given, and so what readiness watches.
+pub fn watched_socket(served: &Path) -> Result<PathBuf, String> {
+    let yaml = std::fs::read_to_string(served)
+        .map_err(|e| format!("cannot read {}: {e}", served.display()))?;
+    socket_of(&yaml)?.ok_or_else(|| format!("{} names no socket", served.display()))
 }

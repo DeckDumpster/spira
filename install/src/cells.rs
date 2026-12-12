@@ -891,8 +891,7 @@ fn the_store_unit_is_held_activating_by_the_step_that_watches_the_socket_dolt_is
     };
     assert_eq!(one("Type"), "exec");
 
-    let wait = one("ExecStartPost");
-    let watched = wait
+    let served = one("ExecStartPost")
         .split_once("store-persist await-socket ")
         .expect("the start-post step is the readiness step")
         .1
@@ -901,28 +900,25 @@ fn the_store_unit_is_held_activating_by_the_step_that_watches_the_socket_dolt_is
     let prepare = unit_lines(&rendered, "ExecStartPre")
         .into_iter()
         .find(|l| l.contains("store-persist serve-prepare "))
-        .expect("a pre-start step prepares the socket");
+        .expect("a pre-start step prepares the config and clears a stale socket before Dolt runs");
     let args: Vec<&str> = prepare
         .split_once("serve-prepare ")
         .unwrap()
         .1
         .split(' ')
         .collect();
-    let [operator_yaml, served_yaml, socket] = args[..] else {
-        panic!("serve-prepare takes from, to and socket: {args:?}")
+    let [operator_yaml, derived_yaml, unit_socket] = args[..] else {
+        panic!("serve-prepare takes from, to and the unit's socket: {args:?}")
     };
     assert_eq!(operator_yaml, "d/dolt-server.yaml");
     assert_eq!(
-        socket, watched,
-        "Dolt is given the socket the readiness step watches"
+        derived_yaml, served,
+        "the step watches the config Dolt is given"
     );
     assert!(
-        one("ExecStart").ends_with(&format!("sql-server --config {served_yaml}")),
-        "Dolt reads the config that names the socket: {}",
+        one("ExecStart").ends_with(&format!("sql-server --config {served}")),
+        "{}",
         one("ExecStart")
     );
-    assert!(
-        socket.starts_with("run/"),
-        "the socket is under the unit's run directory: {socket}"
-    );
+    assert!(unit_socket.starts_with("run/"), "{unit_socket}");
 }

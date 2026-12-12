@@ -10,7 +10,7 @@ use store_persist::history;
 use store_persist::ports::{Clock, Conn, Dolt};
 use store_persist::{Config, Mode};
 
-const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | serve-prepare FROM TO SOCKET | await-socket SOCKET";
+const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | serve-prepare FROM TO UNIT_SOCKET | await-socket SERVED";
 
 struct RealClock;
 
@@ -233,10 +233,11 @@ fn main() -> ExitCode {
 fn serve_step(argv: &[String]) -> Option<u8> {
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["serve-prepare", from, to, socket] => {
-            store_persist::ready::prepare(Path::new(from), Path::new(to), Path::new(socket))
+        ["serve-prepare", from, to, unit_socket] => {
+            store_persist::ready::prepare(Path::new(from), Path::new(to), Path::new(unit_socket))
+                .map(|_| ())
         }
-        ["await-socket", socket] => return Some(await_socket(Path::new(socket))),
+        ["await-socket", served] => return Some(await_socket(Path::new(served))),
         _ => return None,
     };
     Some(match result {
@@ -249,8 +250,8 @@ fn serve_step(argv: &[String]) -> Option<u8> {
 }
 
 /// Returns when Dolt has bound; ends at systemd's start deadline (SIGTERM) saying it did not.
-fn await_socket(socket: &Path) -> u8 {
-    use store_persist::ready::{on_sigterm, Outcome, SocketWatch};
+fn await_socket(served: &Path) -> u8 {
+    use store_persist::ready::{on_sigterm, verdict, watched_socket, SocketWatch};
     let stop = match on_sigterm() {
         Ok(fd) => fd,
         Err(e) => {
@@ -258,16 +259,13 @@ fn await_socket(socket: &Path) -> u8 {
             return 1;
         }
     };
-    let outcome =
-        SocketWatch::arm(socket).and_then(|mut w| w.wait(std::os::fd::AsFd::as_fd(&stop)));
-    match outcome {
-        Ok(Outcome::Ready) => 0,
-        Ok(Outcome::Stopped) => {
-            eprintln!("store-persist: the store did not bind its listeners");
-            1
-        }
+    let outcome = watched_socket(served)
+        .and_then(|socket| SocketWatch::arm(&socket))
+        .and_then(|mut w| w.wait(std::os::fd::AsFd::as_fd(&stop)));
+    match verdict(outcome) {
+        Ok(()) => 0,
         Err(e) => {
-            eprintln!("store-persist: the store did not bind its listeners: {e}");
+            eprintln!("store-persist: {e}");
             1
         }
     }

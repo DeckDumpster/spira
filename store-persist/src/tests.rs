@@ -1304,11 +1304,10 @@ fn the_daemon_pushes_a_lag_that_grows_while_its_passes_fail() {
 }
 
 mod ready {
-    use crate::ready::{prepare, with_socket, Outcome, SocketWatch};
+    use crate::ready::{prepare, socket_of, verdict, watched_socket, Outcome, SocketWatch};
     use std::fs;
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixListener;
-    use std::path::Path;
     use testkit::TempDir;
 
     fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
@@ -1370,32 +1369,85 @@ mod ready {
 
     #[test_id(tj2h6p0)]
     #[test]
-    fn a_stale_socket_is_removed_and_the_served_config_names_the_socket() {
+    fn a_stale_socket_is_cleared_and_the_served_config_names_the_unit_socket_when_the_operator_set_none(
+    ) {
         let dir = TempDir::new("ready-prepare");
         let (from, to, sock) = (
             dir.path().join("operator.yaml"),
             dir.path().join("served.yaml"),
             dir.path().join("dolt.sock"),
         );
-        fs::write(&from, "log_level: warning\nlistener:\n  port: 3307\n").unwrap();
-        fs::write(&sock, "stale").unwrap();
+        let operator = "log_level: warning\nlistener:\n  port: 3307\n";
+        fs::write(&from, operator).unwrap();
+        drop(UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
         prepare(&from, &to, &sock).unwrap();
         assert!(!sock.exists());
-        let served = fs::read_to_string(&to).unwrap();
-        assert!(
-            served.contains(&format!(
-                "listener:\n  socket: \"{}\"\n  port: 3307\n",
-                sock.display()
-            )),
-            "{served}"
+        assert_eq!(watched_socket(&to).unwrap(), sock);
+        assert_eq!(
+            fs::read_to_string(&from).unwrap(),
+            operator,
+            "his file is only read"
         );
+        let served: serde_yaml::Value =
+            serde_yaml::from_str(&fs::read_to_string(&to).unwrap()).unwrap();
+        assert_eq!(served["listener"]["port"].as_u64(), Some(3307));
     }
 
     #[test_id(tb8c4r5)]
     #[test]
-    fn a_config_that_already_sets_a_socket_or_has_no_listener_is_refused() {
-        let sock = Path::new("run/x.sock");
-        assert!(with_socket("listener:\n  socket: /tmp/a\n", sock).is_err());
-        assert!(with_socket("log_level: warning\n", sock).is_err());
+    fn a_socket_the_operator_set_is_the_one_served_cleared_and_watched() {
+        let dir = TempDir::new("ready-his");
+        let (from, to) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+        );
+        let (his, ours) = (dir.path().join("his.sock"), dir.path().join("ours.sock"));
+        fs::write(
+            &from,
+            format!("listener:\n  port: 3307\n  socket: {}\n", his.display()),
+        )
+        .unwrap();
+        drop(UnixListener::bind(&his).unwrap());
+        prepare(&from, &to, &ours).unwrap();
+        assert!(!his.exists(), "a stale file at his path is cleared");
+        assert_eq!(watched_socket(&to).unwrap(), his);
+    }
+
+    #[test_id(tm6y1d3)]
+    #[test]
+    fn a_file_that_is_not_a_socket_at_the_path_is_refused_not_removed() {
+        let dir = TempDir::new("ready-notsock");
+        let (from, to, sock) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+            dir.path().join("dolt.sock"),
+        );
+        fs::write(&from, "listener:\n  port: 3307\n").unwrap();
+        fs::write(&sock, "mine").unwrap();
+        assert!(prepare(&from, &to, &sock).is_err());
+        assert!(sock.exists());
+    }
+
+    #[test_id(tz9k3f8)]
+    #[test]
+    fn a_socket_key_outside_the_listener_is_not_the_listeners() {
+        assert_eq!(
+            socket_of("other:\n  socket: /x\nlistener:\n  port: 1\n").unwrap(),
+            None
+        );
+        assert_eq!(socket_of("listener:\n  socket: \"\"\n").unwrap(), None);
+    }
+
+    #[test_id(tr4w7n2)]
+    #[test]
+    fn a_wait_that_ends_unbound_fails_the_start_saying_the_store_did_not_bind() {
+        assert!(verdict(Ok(Outcome::Ready)).is_ok());
+        assert!(verdict(Ok(Outcome::Stopped))
+            .unwrap_err()
+            .contains("did not bind its listeners"));
+        assert!(verdict(Err("poll: x".into()))
+            .unwrap_err()
+            .contains("did not bind its listeners"));
     }
 }
