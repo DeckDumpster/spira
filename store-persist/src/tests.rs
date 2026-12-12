@@ -1394,7 +1394,7 @@ mod ready {
     #[test_id(tb8c4r5)]
     #[test]
     fn a_config_that_already_sets_a_socket_or_has_no_listener_is_refused() {
-        let sock = Path::new("/run/x.sock");
+        let sock = Path::new("run/x.sock");
         assert!(with_socket("listener:\n  socket: /tmp/a\n", sock).is_err());
         assert!(with_socket("log_level: warning\n", sock).is_err());
     }
