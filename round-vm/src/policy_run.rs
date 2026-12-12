@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::Path;
 
-use spira_config::check_policy::{fixture_env, Check, RoundRun};
+use spira_config::check_policy::{
+    fixture_env, Check, Isolation, RoundRun, FIXTURES_REFUSED, ISOLATION_REFUSED,
+};
 
 use crate::run::shell_quote;
 
@@ -66,12 +68,16 @@ fn guest_fixture(name: &str) -> String {
     format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES)
 }
 
-fn invocation(c: &Check) -> String {
+/// The offline profile's words on `run`; `$proxy_env` is set by the profile's preflight.
+const OFFLINE_RUN: &str =
+    " --network none --cap-drop ALL --security-opt no-new-privileges --pull=never $proxy_env";
+
+fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     let argv: Vec<String> = c.argv.iter().map(|a| shell_quote(a)).collect();
     let timeout = c
         .timeout
         .map_or(String::new(), |t| format!("timeout -k 5 {t} "));
-    if !c.needs.is_empty() {
+    if !c.needs.is_empty() && isolation.is_none() {
         let env: Vec<String> = c
             .env
             .iter()
@@ -79,8 +85,17 @@ fn invocation(c: &Check) -> String {
             .collect();
         return format!("{timeout}env {} {}", env.join(" "), argv.join(" "));
     }
-    let mut words =
-        vec!["ctr run --rm --pids-limit \"$pids_limit\" -v \"$PWD:/work:Z\" -w /work".to_string()];
+    let (client, tree, offline) = match isolation {
+        // `timeout` runs programs, not the shell function `ctr`.
+        Some(Isolation::Offline) if c.timeout.is_some() => {
+            ("bash -c 'ctr \"$@\"' ctr", "$work/tree", OFFLINE_RUN)
+        }
+        Some(Isolation::Offline) => ("ctr", "$work/tree", OFFLINE_RUN),
+        None => ("ctr", "$PWD", ""),
+    };
+    let mut words = vec![format!(
+        "{client} run --rm --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
+    )];
     for n in &c.fixtures {
         words.push(format!(
             "-v \"$fx/{n}:{}:ro,z\" -e {}",
@@ -115,13 +130,32 @@ pub fn entry(run: &RoundRun) -> String {
 
 /// [`entry`] for a pass an executor runs: before the first check, each fixture the adapter
 /// delivered is checked against its registered digest by `round-vm fixture-check`, and one that is
-/// absent or differs ends the pass with [`REFUSED_FILE`] and no check run.
+/// absent or differs ends the pass with [`FIXTURES_REFUSED`] and no check run.
 pub fn executor_entry(run: &RoundRun) -> String {
     build_entry(run, true)
 }
 
-/// Beside the results: why the pass ran no check because of a fixture.
-pub const REFUSED_FILE: &str = "fixtures.refused";
+/// Why the pass ran no check, when it refused to where it ran.
+pub fn refusal(results_dir: &Path) -> Option<String> {
+    [
+        (
+            FIXTURES_REFUSED,
+            "the round checks' fixtures were refused where the checks run",
+        ),
+        (
+            ISOLATION_REFUSED,
+            "the offline isolation profile cannot hold where the checks run",
+        ),
+    ]
+    .iter()
+    .find_map(|(file, what)| {
+        let why = fs::read_to_string(results_dir.join(file)).ok()?;
+        Some(format!(
+            "{what}, so no check ran and there is no verdict: {}",
+            why.trim()
+        ))
+    })
+}
 
 const VERIFY_PRELUDE: &str = r#"refuse() { printf 'round-vm: %s\n' "$1" | tee "$res/fixtures.refused" >&2; exit 3; }
 command -v round-vm >/dev/null || refuse 'this pass finds no round-vm to check the fixtures with'
@@ -148,6 +182,66 @@ pub fn verification_steps() -> String {
     )
 }
 
+/// What the offline profile proves of the runtime before the first check, and the private
+/// directory, outside the results, that each check's copy of the tree is made in.
+const PROFILE_PRELUDE: &str = r#"refuse_profile() { printf 'round-vm: %s\n' "$1" | tee "$res/isolation.refused" >&2; exit 3; }
+case "${SPIRA_CONTAINER_BACKEND:?}" in
+    podman)
+        said=$(ctr info --format '{{.Host.Security.Rootless}}' 2>&1) || refuse_profile "cannot verify that podman is rootless: $said"
+        [ "$said" = true ] || refuse_profile "the offline isolation profile needs a rootless runtime, and this podman is not rootless (it answered $said)"
+        proxy_env=--http-proxy=false ;;
+    docker)
+        said=$(ctr info --format '{{.SecurityOptions}}' 2>&1) || refuse_profile "cannot verify that the docker daemon is rootless: $said"
+        case "$said" in *name=rootless*) ;; *) refuse_profile "the offline isolation profile needs a rootless runtime, and this docker daemon is not rootless" ;; esac
+        proxy_env= ;;
+    *) refuse_profile "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" ;;
+esac
+export -f ctr
+"#;
+
+const PROFILE_WORKDIR: &str = r#"work="$HOME/round-isolated"
+trap 'rm -rf "$fx" "$work"' EXIT
+rm -rf "$work" && mkdir "$work" || refuse_profile 'cannot make a private directory for the checks'
+"#;
+
+fn image_line(image: &str) -> String {
+    format!(
+        "said=$(ctr image inspect {image} 2>&1 >/dev/null) || refuse_profile {}\"$said\"\n",
+        shell_quote(&format!(
+            "the image {image} is not on the host under its digest, and the offline isolation profile never pulls; load it first: "
+        )),
+        image = shell_quote(image),
+    )
+}
+
+/// A copy of the round's tree for one check, which leaves the results directory behind.
+fn private_copy(out: &str) -> String {
+    format!(
+        "rm -rf \"$work/tree\" && git clone --quiet --no-hardlinks \"$PWD\" \"$work/tree\" > \"$res/{out}\" 2>&1 || rc=125\n[ \"$rc\" -ne 0 ] || "
+    )
+}
+
+/// The steps the offline profile adds to a pass, for the driver's build contract.
+pub fn isolation_steps() -> String {
+    executor_entry(&RoundRun {
+        isolation: Some(Isolation::Offline),
+        checks: vec![Check {
+            name: "NAME".into(),
+            argv: vec!["ARGV".into()],
+            image: "IMAGE".into(),
+            env: [("KEY".to_string(), "VALUE".to_string())].into(),
+            timeout: Some(1),
+            needs: vec![],
+            fixtures: vec!["FIXTURE".into()],
+        }],
+        fixtures: vec![spira_config::check_policy::Fixture {
+            name: "FIXTURE".into(),
+            path: String::new(),
+            sha256: "SHA".into(),
+        }],
+    })
+}
+
 /// Checks the fixture at `path` against `sha256`: the executor-side half of the delivery.
 pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String> {
     match spira_config::check_policy::digest_path(Path::new(path)) {
@@ -172,23 +266,34 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
             s.push_str(&verify_line(f));
         }
     }
+    if run.isolation.is_some() {
+        s.push_str(PROFILE_PRELUDE);
+        let images: std::collections::BTreeSet<&str> =
+            run.checks.iter().map(|c| c.image.as_str()).collect();
+        for image in images {
+            s.push_str(&image_line(image));
+        }
+        s.push_str(PROFILE_WORKDIR);
+    }
     for c in &run.checks {
         let (out, result) = (
             RoundRun::output_file(&c.name),
             RoundRun::result_file(&c.name),
         );
-        let direct = !c.needs.is_empty();
+        let direct = !c.needs.is_empty() && run.isolation.is_none();
         s.push_str(&format!(
             "t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\ncase \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
             if direct {
                 String::new()
+            } else if run.isolation.is_some() {
+                private_copy(&out)
             } else {
                 format!(
                     "ctr pull --quiet {} > \"$res/{out}\" 2>&1 || rc=125\n[ \"$rc\" -ne 0 ] || ",
                     shell_quote(&c.image)
                 )
             },
-            invocation(c),
+            invocation(c, run.isolation),
             if direct { "" } else { "|125" },
         ));
     }
@@ -297,6 +402,87 @@ mod tests {
             e.contains("--policy-run") && e.contains("--ci-entry"),
             "{e}"
         );
+    }
+
+    const PINNED: &str =
+        "img@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn profiled(fixture: &Path) -> RoundRun {
+        let digest = spira_config::check_policy::digest_path(fixture).unwrap();
+        CheckPolicy::parse(
+            "r",
+            &format!(
+                "isolation = \"offline\"\n[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{PINNED}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\"]\nimage = \"{PINNED}\"\nfixtures = [\"data\"]\ntimeout = 60\n[[round_check]]\nname = \"other\"\nargv = [\"true\"]\nimage = \"{PINNED}\"\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+                fixture.display()
+            ),
+        )
+        .unwrap()
+        .round_run()
+    }
+
+    fn both_entries(tag: &str) -> [String; 2] {
+        let d = testkit::TempDir::new(tag);
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let r = profiled(&f);
+        [entry(&r), executor_entry(&r)]
+    }
+
+    fn launches(e: &str) -> Vec<&str> {
+        e.lines().filter(|l| l.contains("ctr run ")).collect()
+    }
+
+    #[test_id(tog7gbg)]
+    #[test]
+    fn a_profiled_check_runs_offline_with_no_capability_and_never_pulls() {
+        for e in both_entries("policy-run-profile-flags") {
+            assert!(!e.contains("ctr pull"), "{e}");
+            let runs = launches(&e);
+            assert_eq!(runs.len(), 2, "{e}");
+            for run in runs {
+                for flag in [
+                    "--network none",
+                    "--cap-drop ALL",
+                    "--security-opt no-new-privileges",
+                    "--pull=never",
+                ] {
+                    assert!(run.contains(flag), "{flag}: {run}");
+                }
+            }
+        }
+    }
+
+    #[test_id(ti9erth)]
+    #[test]
+    fn a_profiled_check_mounts_a_private_copy_and_neither_the_clone_nor_the_results() {
+        for e in both_entries("policy-run-profile-mounts") {
+            for run in launches(&e) {
+                assert!(run.contains("-v \"$work/tree:/work:Z\""), "{run}");
+                assert!(!run.contains("$PWD") && !run.contains("$res:"), "{run}");
+                assert!(!run.contains(".sock"), "{run}");
+            }
+            assert!(
+                e.contains("work=\"$HOME/round-isolated\""),
+                "the copy is made outside the results: {e}"
+            );
+            assert!(e.contains(":ro,z\""), "fixtures are read-only: {e}");
+        }
+    }
+
+    #[test_id(to6jph3)]
+    #[test]
+    fn a_profiled_entry_checks_rootlessness_and_each_image_before_the_first_container() {
+        for e in both_entries("policy-run-profile-preflight") {
+            let first = e.find("ctr run ").expect(&e);
+            for check in [
+                "{{.Host.Security.Rootless}}",
+                "{{.SecurityOptions}}",
+                &format!("ctr image inspect '{PINNED}'"),
+            ] {
+                assert!(e.find(check).is_some_and(|at| at < first), "{check}: {e}");
+            }
+            assert!(e.contains("isolation.refused"), "{e}");
+        }
     }
 
     #[test_id(t8t3qtr)]

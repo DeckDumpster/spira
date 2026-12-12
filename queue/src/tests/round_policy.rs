@@ -498,3 +498,92 @@ fn a_round_check_that_left_no_verdict_charges_only_the_suspect_whose_diff_reache
         assert!(!t.lib.has(&format!("bead_reopen {kept}")), "{kept}");
     }
 }
+
+const PINNED: &str =
+    "registry.example/check@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+/// Registers the world's policy on a digest-pinned image, under the offline profile or without it.
+pub(super) fn register_pinned(t: &T, doc: &Doc, profiled: bool) {
+    let text = policy_text(doc, "true", "make-slow", &digest_of(doc))
+        .replace("image = \"img\"", &format!("image = \"{PINNED}\""));
+    let profile = if profiled {
+        "isolation = \"offline\"\n"
+    } else {
+        ""
+    };
+    spira_config::repo_policy::set(
+        "spira",
+        "home",
+        &format!("{profile}{text}"),
+        &spira_config::repo_admin::Targets {
+            map: None,
+            toml: Some(doc.toml.clone()),
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}\n{}", t.err()));
+}
+
+#[test_id(t1w1223)]
+#[test]
+fn a_profiled_round_refused_where_it_runs_is_no_verdict_and_no_member_is_ejected() {
+    for cause in [
+        "the image is not on the host under its digest",
+        "this podman is not rootless",
+    ] {
+        let (t, doc) = policy_world();
+        register_pinned(&t, &doc, true);
+        t.lc_row("sp-d", "CERTIFIED", "td", 100);
+        t.git.ancestor("td", "merged-tc");
+        let batch = open(&t, "sp-a:ta,sp-b:tb,sp-c:tc,sp-d:td");
+        super::round::seed_faulted_pass(&t, "sp-a,sp-b");
+        super::round::member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
+        super::round::member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+        *t.scripts.policy_unjudged.borrow_mut() = Some(vec![
+            (
+                spira_config::check_policy::ISOLATION_REFUSED.into(),
+                format!("round-vm: {cause}\n"),
+            ),
+            (
+                "step-inputs.jsonl".into(),
+                super::round::METRICS_READY_INPUTS.into(),
+            ),
+        ]);
+        *t.scripts.policy_unjudged_out.borrow_mut() = Some(super::round::refusing_vm());
+
+        assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+
+        assert!(
+            t.err().contains(cause) && t.err().contains("no check ran"),
+            "{}",
+            t.err()
+        );
+        assert!(
+            !t.lc.has("eject-member") && !t.lib.has("bead_reopen"),
+            "{:?}",
+            t.lib.calls.borrow()
+        );
+        assert!(t.out().contains("fault="), "{}", t.out());
+        assert!(
+            !gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND)
+                .unwrap()
+                .exists()
+        );
+    }
+}
+
+#[test_id(tkaf5ub)]
+#[test]
+fn a_changed_isolation_profile_makes_certify_run_the_checks_again_on_the_green_round_and_it_lands()
+{
+    let (t, doc) = policy_world();
+    register_pinned(&t, &doc, false);
+    let batch = open(&t, "sp-a:ta,sp-b:tb");
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    register_pinned(&t, &doc, true);
+    assert_eq!(t.run(&["round", "land", &batch]), 1);
+    assert!(t.err().contains("queue round certify"), "{}", t.err());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(runs(&t, "slow"), 2);
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
+}

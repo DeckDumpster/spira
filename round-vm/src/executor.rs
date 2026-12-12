@@ -69,10 +69,17 @@ pub fn build_contract() -> String {
         crate::run::FOREIGN_SCRIPT,
         crate::spool::REMOTE_ATTR_SCRIPT,
         &crate::policy_run::verification_steps(),
+        &crate::policy_run::isolation_steps(),
     )
 }
 
-fn contract_of(harness: &str, foreign: &str, attr: &str, fixtures: &str) -> String {
+fn contract_of(
+    harness: &str,
+    foreign: &str,
+    attr: &str,
+    fixtures: &str,
+    isolation: &str,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     for (name, script) in [
@@ -80,6 +87,7 @@ fn contract_of(harness: &str, foreign: &str, attr: &str, fixtures: &str) -> Stri
         ("foreign", foreign),
         ("attr", attr),
         ("fixtures", fixtures),
+        ("isolation", isolation),
     ] {
         h.update(format!("{name}\0{}\0", script.len()));
         h.update(script.as_bytes());
@@ -715,13 +723,44 @@ mod tests {
             crate::policy_run::verification_steps(),
         );
         let fx = fx.as_str();
+        let iso = crate::policy_run::isolation_steps();
+        let iso = iso.as_str();
         assert!(script.contains("--workspace --bins"));
         let without = script.replace("--workspace --bins", "");
         assert_ne!(
-            contract_of(script, foreign, attr, fx),
-            contract_of(&without, foreign, attr, fx)
+            contract_of(script, foreign, attr, fx, iso),
+            contract_of(&without, foreign, attr, fx, iso)
         );
-        assert_eq!(contract_of(script, foreign, attr, fx), build_contract());
+        assert_eq!(
+            contract_of(script, foreign, attr, fx, iso),
+            build_contract()
+        );
+    }
+
+    #[test_id(tytssm2)]
+    #[test]
+    fn changing_a_profiled_launch_step_changes_the_contract() {
+        let iso = crate::policy_run::isolation_steps();
+        let fx = crate::policy_run::verification_steps();
+        for step in [
+            "--network none",
+            "--cap-drop ALL",
+            "ctr image inspect",
+            "git clone",
+        ] {
+            assert!(iso.contains(step), "{step}: {iso}");
+            assert_ne!(
+                contract_of(
+                    crate::run::REMOTE_SCRIPT,
+                    crate::run::FOREIGN_SCRIPT,
+                    crate::spool::REMOTE_ATTR_SCRIPT,
+                    &fx,
+                    &iso.replace(step, ""),
+                ),
+                build_contract(),
+                "{step}"
+            );
+        }
     }
 
     #[test_id(tcn8r3m)]

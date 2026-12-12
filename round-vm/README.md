@@ -214,6 +214,14 @@ read-only, and the entry removes `round-fixtures` when it ends. The verification
 `contract`, so a driver that predates them is refused before anything is sent. A pass the executor already holds
 (`--pass-id`) is sent no fixtures.
 
+#### A profiled pass
+
+A policy run under `isolation = "offline"` adds no verb: the job's `ci_entry` carries the profile. The
+executor needs, for the user the pass runs as, a rootless container runtime (the backend and endpoint the
+pass exports) already holding each round check's image under its digest, `git`, and the round's tree as a git
+checkout. The profile's launch steps are part of the driver's `contract`, so a driver that predates them is
+refused before anything is prepared.
+
 #### A pass that outlives its controller
 
 `round-vm run --pass-id ID` (`queue round certify` passes it, from the round's record) names the pass.
@@ -389,6 +397,13 @@ VM; each check then runs once in its own image with its fixtures mounted read-on
 path (named by `SPIRA_FIXTURE_<NAME>`), or directly on the VM when it declares `needs`. Each leaves
 `check.<name>.result` (`ok`, `red` or `fault`, seconds, exit) and `check.<name>.out` in the results; the
 fixtures are removed when the entry ends.
+
+Under the policy's `isolation = "offline"` the pass first proves the runtime its client reaches is rootless
+and that it holds every check's image under its digest; otherwise it runs no check, leaves `isolation.refused`
+in the results naming the cause, and `run` exits 2 with no verdict. It never pulls. Each check runs with no
+network, every capability dropped and no new privileges, on its own fresh clone of the round's commit at
+`/work` (made under the pass's home, outside the results directory) with its fixtures read-only, and mounts
+nothing else. A rootful runtime, as a round VM's Podman is, is therefore refused.
 
 ### Templates
 

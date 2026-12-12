@@ -15,7 +15,7 @@ pub const FIELD: &str = "check_policy";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckPolicy {
-    /// The isolation every gate check of the policy runs under; absent, they run as a tree's tiers do.
+    /// The isolation every gate and round check of the policy runs under; absent, they run as a tree's tiers do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
     #[serde(default)]
@@ -214,24 +214,21 @@ impl CheckPolicy {
 
     /// What the offline profile cannot hold, refused before the policy can stand.
     fn validate_isolation(&self, at: &str) -> Result<(), String> {
-        for (i, c) in self.check.iter().enumerate() {
-            if !is_digest_pinned(&c.image) {
-                return Err(format!(
-                    "{at}.check[{i}].image: {:?} is not pinned by digest (`<ref>@sha256:<64 lowercase hex>`), which the offline isolation profile requires",
-                    c.image
-                ));
+        for (field, list) in [("check", &self.check), ("round_check", &self.round_check)] {
+            for (i, c) in list.iter().enumerate() {
+                if !is_digest_pinned(&c.image) {
+                    return Err(format!(
+                        "{at}.{field}[{i}].image: {:?} is not pinned by digest (`<ref>@sha256:<64 lowercase hex>`), which the offline isolation profile requires",
+                        c.image
+                    ));
+                }
+                if !c.needs.is_empty() {
+                    return Err(format!(
+                        "{at}.{field}[{i}].needs: check {} runs outside a container, which the offline isolation profile cannot isolate",
+                        c.name
+                    ));
+                }
             }
-            if !c.needs.is_empty() {
-                return Err(format!(
-                    "{at}.check[{i}].needs: check {} runs outside a container, which the offline isolation profile cannot isolate",
-                    c.name
-                ));
-            }
-        }
-        if !self.round_check.is_empty() {
-            return Err(format!(
-                "{at}.round_check: rounds do not honour the offline isolation profile yet; remove the round checks or the profile"
-            ));
         }
         Ok(())
     }
@@ -409,9 +406,17 @@ pub fn fixture_env(name: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoundRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<Isolation>,
     pub checks: Vec<Check>,
     pub fixtures: Vec<Fixture>,
 }
+
+/// In a pass's results: why a check was not run for a fixture that is absent or changed.
+pub const FIXTURES_REFUSED: &str = "fixtures.refused";
+
+/// In a pass's results: why the offline isolation profile ran no check where the pass ran.
+pub const ISOLATION_REFUSED: &str = "isolation.refused";
 
 impl RoundRun {
     /// Each check's own result, `<status> <secs> <rc>` with status `ok`, `red` or `fault`, in
@@ -430,6 +435,7 @@ impl CheckPolicy {
     /// The pass the round checks make: each round check, and the fixtures they name.
     pub fn round_run(&self) -> RoundRun {
         RoundRun {
+            isolation: self.isolation,
             checks: self.round_check.clone(),
             fixtures: self.round_named_fixtures().into_iter().cloned().collect(),
         }
@@ -610,7 +616,10 @@ mod tests {
         let upper = pinned.replace(DIGEST_PINNED, &format!("img@sha256:{}", "A".repeat(64)));
         let nameless = pinned.replace(DIGEST_PINNED, &format!("@sha256:{}", "1".repeat(64)));
         let needs = pinned.replace("fixtures = [\"data\"]", "needs = [\"podman\"]");
-        let round = format!("{pinned}[[round_check]]\nname = \"full\"\nargv = [\"x\"]\nimage = \"{DIGEST_PINNED}\"\n");
+        let round = format!(
+            "{pinned}[[round_check]]\nname = \"full\"\nargv = [\"x\"]\nimage = \"img:latest\"\n"
+        );
+        let round_needs = format!("{pinned}[[round_check]]\nname = \"full\"\nargv = [\"x\"]\nimage = \"{DIGEST_PINNED}\"\nneeds = [\"podman\"]\n");
         let unknown = pinned.replace("\"offline\"", "\"airgap\"");
         for (text, field, why) in [
             (at_tag, "check[0].image", "digest"),
@@ -618,7 +627,8 @@ mod tests {
             (upper, "check[0].image", "digest"),
             (nameless, "check[0].image", "digest"),
             (needs, "check[0].needs", "outside a container"),
-            (round, "round_check", "rounds do not honour"),
+            (round, "round_check[0].image", "digest"),
+            (round_needs, "round_check[0].needs", "outside a container"),
             (unknown, "isolation", "offline"),
         ] {
             let e = CheckPolicy::parse("r", &text).unwrap_err();
@@ -646,10 +656,34 @@ mod tests {
         let pinned =
             CheckPolicy::parse("r", &offline().replace("isolation = \"offline\"\n", "")).unwrap();
         assert_ne!(pinned.identity(), profiled.identity());
-        // Deserialised past `parse`, which refuses the profile beside round checks.
-        let profiled_round: CheckPolicy =
-            toml::from_str(&format!("isolation = \"offline\"\n{GOOD}{WITH_ROUND}")).unwrap();
-        assert_ne!(both.round_identity(), profiled_round.round_identity());
+        let round = format!(
+            "{}[[round_check]]\nname = \"full\"\nargv = [\"x\"]\nimage = \"{DIGEST_PINNED}\"\n",
+            offline()
+        );
+        let profiled_round = CheckPolicy::parse("r", &round).unwrap();
+        let unprofiled_round =
+            CheckPolicy::parse("r", &round.replace("isolation = \"offline\"\n", "")).unwrap();
+        assert_ne!(
+            unprofiled_round.round_identity(),
+            profiled_round.round_identity()
+        );
+    }
+
+    #[test_id(t3db5c3)]
+    #[test]
+    fn a_profiled_queue_local_policy_with_round_checks_stands_and_hands_the_profile_to_the_round() {
+        let p = CheckPolicy::parse(
+            "r",
+            &format!(
+                "{}[[round_check]]\nname = \"full\"\nargv = [\"x\"]\nimage = \"{DIGEST_PINNED}\"\n",
+                offline()
+            ),
+        )
+        .unwrap();
+        assert!(refusal("r", "queue.local", &p).is_none());
+        let sent = serde_json::to_string(&p.round_run()).unwrap();
+        let got: RoundRun = serde_json::from_str(&sent).unwrap();
+        assert_eq!(got.isolation, Some(Isolation::Offline));
     }
 
     #[test_id(tx5qoiu)]

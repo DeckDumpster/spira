@@ -4769,8 +4769,17 @@ fn round_evidence_gap(
     }
 }
 
-/// A pass that has no verdict because the registered policy or a fixture cannot be trusted: the
-/// operator's to repair, so no member is counted against it.
+/// Why the pass ran no check where it ran, if it said so.
+fn refused_where_it_ran(results: &Path) -> Option<String> {
+    use spira_config::check_policy::{FIXTURES_REFUSED, ISOLATION_REFUSED};
+    [FIXTURES_REFUSED, ISOLATION_REFUSED]
+        .iter()
+        .find_map(|f| fs::read_to_string(results.join(f)).ok())
+        .map(|why| why.trim().to_string())
+}
+
+/// A pass that has no verdict because the registered policy, a fixture or the place it ran cannot
+/// be trusted: the operator's to repair, so no member is counted against it.
 fn no_verdict_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
     warn_unrecorded(
         w,
@@ -4873,6 +4882,9 @@ fn native_round_pass(
     {
         sent.unavailable = true;
         return Err(unavailable_pass(w, label, c, batch, pass));
+    }
+    if let Some(why) = refused_where_it_ran(&results) {
+        return Err(no_verdict_pass(w, label, c, batch, &why));
     }
     if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
         warn_unrecorded(

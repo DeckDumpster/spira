@@ -5808,11 +5808,8 @@ fn after_batch(
         own_fault = Some(format!("no suite results came back from {}", vm.handle));
         keep_vm(env, vm, keep);
     }
-    if let Ok(why) = fs::read_to_string(results_dir.join(crate::policy_run::REFUSED_FILE)) {
-        return refuse(format_args!(
-            "the round checks' fixtures were refused where the checks run, so no check ran and there is no verdict: {}",
-            why.trim()
-        ));
+    if let Some(why) = crate::policy_run::refusal(&results_dir) {
+        return refuse(format_args!("{why}"));
     }
     if !pulled_ok {
         keep_vm(env, vm, keep);
