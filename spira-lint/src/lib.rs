@@ -24,11 +24,13 @@ pub mod allowance;
 pub mod args;
 pub mod git;
 pub mod lex;
+pub mod published;
 pub mod record;
 pub mod rules;
 pub mod rust_test;
 #[cfg(test)]
 mod rustfmt_tests;
+pub mod shipped;
 pub mod tool_refs;
 
 /// One file in the walk.
@@ -381,6 +383,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "test-real-clock",
     "workspace-license",
     "persona-prompt-refs",
+    "published-command-refs",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -593,6 +596,11 @@ pub trait Rule: Send + Sync {
 
     /// Whether the allow file counts each [`Rule::allowance_key`] separately.
     fn counts_by_key(&self) -> bool {
+        false
+    }
+
+    /// Whether an allow-file key may be several words.
+    fn keys_are_phrases(&self) -> bool {
         false
     }
 
@@ -991,6 +999,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::proc_walk::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/proc_walk.rs", r)),
+    );
+    all.extend(
+        rules::published_command_refs::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/published_command_refs.rs", r)),
     );
     all.extend(
         rules::process_exit_in_library::rules()

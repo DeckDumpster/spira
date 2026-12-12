@@ -16,8 +16,9 @@ fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// The findings `--diff <base>` reports once `rel` is rewritten and committed on a branch.
-fn after_branch_rewrites(tag: &str, rel: &str, text: &str) -> Vec<String> {
+/// The findings `rule` reports under `--diff <base>` once `rel` is rewritten and committed on
+/// a branch.
+fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: &str) -> Vec<String> {
     let t = testkit::TempDir::new(tag);
     for (path, text) in [
         (
@@ -27,7 +28,10 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: &str) -> Vec<String> {
         ("queue/Cargo.toml", "[package]\nname = \"queue\"\n"),
         ("queue/src/main.rs", WITH_SUBMIT),
         ("work/Cargo.toml", "[package]\nname = \"work\"\n"),
-        ("work/src/main.rs", "fn main() {}\n"),
+        (
+            "work/src/main.rs",
+            "fn main() { \"next: queue submit\"; }\n",
+        ),
         ("spira/runes/p.md", "run `queue submit`\n"),
     ] {
         write(&t, path, text);
@@ -43,13 +47,13 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: &str) -> Vec<String> {
     let scope = DiffScope::from_tree(&tree).unwrap();
     let result = run(&tree, &all_rules())
         .into_iter()
-        .find(|r| r.rule == NAME)
+        .find(|r| r.rule == rule)
         .expect("the rule is registered");
     result
         .outcome
         .unwrap()
         .iter()
-        .filter(|f| kept_by(Some(&scope), NAME, f))
+        .filter(|f| kept_by(Some(&scope), rule, f))
         .map(|f| f.to_string())
         .collect()
 }
@@ -58,7 +62,7 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: &str) -> Vec<String> {
 #[test]
 fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
     assert_eq!(
-        after_branch_rewrites("prompt-verb", "queue/src/main.rs", "fn main() {}\n"),
+        after_branch_rewrites(NAME, "prompt-verb", "queue/src/main.rs", "fn main() {}\n"),
         vec![FINDING.to_string()]
     );
 }
@@ -68,7 +72,22 @@ fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
 fn a_bin_the_branch_renames_is_reported_where_a_prompt_still_names_it() {
     let renamed = "[package]\nname = \"queue\"\n[[bin]]\nname = \"q2\"\npath = \"src/main.rs\"\n";
     assert_eq!(
-        after_branch_rewrites("prompt-bin", "queue/Cargo.toml", renamed),
+        after_branch_rewrites(NAME, "prompt-bin", "queue/Cargo.toml", renamed),
         vec![FINDING.to_string()]
+    );
+}
+
+// covers: UC-safety-fences-37
+#[test_id(t4ri6la)]
+#[test]
+fn a_verb_the_branch_removes_is_kept_at_a_published_literal_it_did_not_touch() {
+    assert_eq!(
+        after_branch_rewrites(
+            "published-command-refs",
+            "published-verb",
+            "queue/src/main.rs",
+            "fn main() {}\n"
+        ),
+        vec!["published-command-refs: work/src/main.rs:1: queue submit".to_string()]
     );
 }

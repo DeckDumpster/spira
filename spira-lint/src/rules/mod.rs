@@ -56,6 +56,7 @@ pub mod plan_matrix;
 pub mod pool_state_readers;
 pub mod proc_walk;
 pub mod process_exit_in_library;
+pub mod published_command_refs;
 pub mod release_spawn_env;
 pub mod release_state_readers;
 pub mod release_tool_exec;
