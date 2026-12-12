@@ -5,7 +5,7 @@
 #   metrics-ready.sh --base REF [--tree DIR] [--head REF] [--timeout SECS] | --force
 #
 # Runs only when the diff base...head touches spira/metrics/stack.env, spira/metrics-stack.sh, spira/container-client.sh or this script; any
-# other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
+# other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to the backend's client
 # (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run on the
 # backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit. Nothing is
 # fetched: an image the store lacks, or a Grafana plugin the live unit installed at another version, prints
@@ -59,19 +59,21 @@ trap 'exit 130' INT TERM
 ctr_stage_config metrics-ready "$TREE" "$work" || exit 75
 ctr_select metrics-ready "$work" || exit 75
 
-mkdir "$work/stub" && cat > "$work/stub/podman" <<'STUB' && chmod +x "$work/stub/podman" || exit 2
+mkdir "$work/stub" && cat > "$work/stub/podman" <<'STUB' && chmod +x "$work/stub/podman" && cp "$work/stub/podman" "$work/stub/docker" || exit 2
 #!/bin/sh
-while [ "${1#--}" != "$1" ]; do shift 2; done
+while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
+[ "$1" != info ] || echo name=rootless
 [ "$1" = run ] || exit 0
 shift
 printf '%s\0' "$@" > "$METRICS_READY_ARGS"
 STUB
 
-# Runs the launcher for one part against a podman that records its `run` arguments instead of starting anything.
+# Runs the launcher for one part against a client of the selected backend that records its `run` arguments instead of starting anything.
 plan_of() {
     : > "$work/args"
     env -i PATH="$work/stub:$PATH" HOME="${HOME:-/}" XDG_RUNTIME_DIR="$work" SPIRA_METRICS_DATA="$work/data" SPIRA_RUN="$work/run" \
         SPIRA_METRICS_FLUSH_MINUTES=1 SPIRA_OTEL_KEEP_DAYS=1 SPIRA_METRICS_GRAFANA_ADDR=127.0.0.1:3000 \
+        SPIRA_CONTAINER_BACKEND="$CTR_BACKEND" SPIRA_DOCKER_HOST="$CTR_ENDPOINT" \
         METRICS_READY_ARGS="$work/args" bash "$TREE/spira/metrics-stack.sh" "$1" >"$work/plan.out" 2>&1
     mapfile -d '' PLAN <"$work/args"
     [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }

@@ -1,32 +1,49 @@
 #!/usr/bin/env bash
 #
-# metrics-stack.sh <vm|logs|collector|grafana> — start one container of the metrics stack for the
-# Type=notify unit that runs it: the unit reads ready only once the service prints its ready line,
-# and its main process is then conmon.
-# metrics-stack.sh stop <part> <grace-secs> — stop that container in the same podman store.
+# metrics-stack.sh <vm|logs|collector|grafana> — start one container of the metrics stack on the
+# declared container backend for the Type=notify unit that runs it: the unit reads ready only once
+# the service prints its ready line. Its main process is then conmon (podman), or this launcher
+# holding the attached client (docker), named spira-dockerrun so the unit can tell.
+# metrics-stack.sh stop <part> <grace-secs> — stop that container on the same backend.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"
+. "$HERE/container-client.sh"
 
-metrics_store_flags() {
+metrics_select_backend() {
     case "${XDG_RUNTIME_DIR:-}" in /*) ;; *) printf 'metrics-stack: XDG_RUNTIME_DIR=%q must be an absolute path\n' "${XDG_RUNTIME_DIR:-}" >&2; exit 2 ;; esac
-    pm=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
+    ctr_select metrics-stack "$XDG_RUNTIME_DIR/spira-metrics-client" || exit 2
+    [ "$CTR_BACKEND" != podman ] || CTR+=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
+}
+# docker stop has no --ignore: a container already gone is a success.
+docker_stop() {
+    local out rc
+    out="$("${CTR[@]}" stop -t "$2" "$1" 2>&1)" && return 0  # batch-job: stop waits out the grace
+    rc=$?
+    case "$out" in *"No such container"*) return 0 ;; esac
+    printf '%s\n' "$out" >&2
+    return "$rc"
 }
 usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana | stop <part> <grace-secs>\n' >&2; exit 2; }
 verb=start
 [ "${1:-}" != stop ] || { verb=stop; shift; }
 part="${1:-}"
-case "$part" in vm|logs|collector|grafana) shift ;; *) usage ;; esac
+case "$part" in
+    vm) name=victoria-metrics own_grace=75 ;;
+    logs) name=victoria-logs own_grace=75 ;;
+    collector) name=otel-collector own_grace=20 ;;
+    grafana) name=grafana own_grace=20 ;;
+    *) usage ;;
+esac
+shift
+
 if [ "$verb" = stop ]; then
     grace="${1:-}"
     case "$grace" in ''|*[!0-9]*) usage ;; esac
-fi
-
-if [ "$verb" = stop ]; then
     [ -n "${SPIRA_METRICS_DATA:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to stop\n' >&2; exit 0; }
-    metrics_store_flags
-    case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
-    exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
+    metrics_select_backend
+    [ "$CTR_BACKEND" = podman ] || { docker_stop "$name" "$grace"; exit; }
+    exec "${CTR[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
@@ -40,8 +57,7 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     exit 0
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
-metrics_store_flags
-command -v podman >/dev/null 2>&1 || { printf 'metrics-stack: podman not found on PATH (%s)\n' "$PATH" >&2; exit 2; }
+metrics_select_backend
 
 . "$HERE/metrics/stack.env"
 data="$SPIRA_METRICS_DATA"
@@ -51,26 +67,54 @@ case "$part" in vm|logs)
 esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/grafana" || exit 2
-timeout 5 podman "${pm[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
+if [ "$CTR_BACKEND" = podman ]; then
+    timeout 5 "${CTR[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
+else
+    # The units start together and docker has no --ignore: losing the race to create is not a failure.
+    timeout 5 "${CTR[@]}" network inspect "$NETWORK" >/dev/null 2>&1 \
+        || err="$(timeout 5 "${CTR[@]}" network create "$NETWORK" 2>&1)" \
+        || timeout 5 "${CTR[@]}" network inspect "$NETWORK" >/dev/null 2>&1 \
+        || { printf '%s\n' "$err" >&2; exit 2; }
+fi
 
 # Ready is the service's own ready line on the pipe its output arrives on; TimeoutStartSec is the deadline.
 start_container() {
-    local name="$1" ready="$2" line notified=0 conmon
+    local name="$1" ready="$2" line notified=0 conmon client_rc=1
     shift 2
+    if [ "$CTR_BACKEND" = docker ]; then
+        # The container runs under the daemon, outside the unit's cgroup: only this stops it.
+        trap 'docker_stop "$name" "$own_grace"; exit 0' TERM
+        # docker run has no --replace.
+        docker_stop "$name" "$own_grace" || exit 2
+        timeout 5 "${CTR[@]}" rm -f "$name" >/dev/null 2>&1
+    fi
     while IFS= read -r line; do
         printf '%s\n' "$line"
+        case "$line" in "metrics-stack: $CTR_BACKEND run exited "*) client_rc="${line##* }" ;; esac
         [ "$notified" = 0 ] || continue
         case "$line" in *"$ready"*) ;; *) continue ;; esac
-        conmon="$(timeout 5 podman "${pm[@]}" inspect --format '{{.State.ConmonPid}}' "$name")"
-        case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
-        systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
+        if [ "$CTR_BACKEND" = podman ]; then
+            conmon="$(timeout 5 "${CTR[@]}" inspect --format '{{.State.ConmonPid}}' "$name")"
+            case "$conmon" in ''|*[!0-9]*) printf 'metrics-stack: no conmon pid for %s\n' "$name" >&2; exit 1 ;; esac
+            systemd-notify --ready "MAINPID=$conmon" || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
+        else
+            printf spira-dockerrun > "/proc/$$/comm" || exit 1
+            systemd-notify --ready || { echo 'metrics-stack: could not report ready to systemd' >&2; exit 1; }
+        fi
         notified=1
-    done < <(podman "${pm[@]}" "$@" 2>&1; echo "metrics-stack: podman run exited $?")  # batch-job: attached for the container's life
+    done < <("${CTR[@]}" "$@" 2>&1; echo "metrics-stack: $CTR_BACKEND run exited $?")  # batch-job: attached for the container's life
     printf 'metrics-stack: %s output ended\n' "$name" >&2
-    exit 1
+    [ "$CTR_BACKEND" = docker ] || exit 1
+    # A client can die and leave its container running. Its status is the unit's, so a clean stop is not a failure.
+    docker_stop "$name" "$own_grace"
+    exit "$client_rc"
 }
 
-common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=ignore --security-opt no-new-privileges)
+if [ "$CTR_BACKEND" = podman ]; then
+    common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=ignore --security-opt no-new-privileges)
+else
+    common=(run --rm --network "$NETWORK" --security-opt no-new-privileges)
+fi
 
 case "$part" in
 vm)

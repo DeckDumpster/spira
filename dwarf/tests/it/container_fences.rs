@@ -227,6 +227,7 @@ impl Rig {
         std::os::unix::fs::symlink(home.join("conf.sh"), tree.join("spira/conf.sh")).unwrap();
         for f in [
             "metrics-stack.sh",
+            "container-client.sh",
             "metrics/stack.env",
             "metrics/collector.yaml",
         ] {
@@ -332,7 +333,9 @@ impl Rig {
     }
 
     fn commit(&self, file: &str) {
-        write(self.tree.join(file), "changed\n");
+        let path = self.tree.join(file);
+        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        write(path, &format!("{before}# changed\n"));
         git(&self.tree, &["add", "-A"]);
         let mut c = COMMIT.to_vec();
         c.extend(["commit", "-qm", "change"]);
@@ -511,6 +514,8 @@ const BOTH: [Backend; 2] = [Backend::Docker, Backend::Podman];
 const PROVISIONED: &str =
     "logger=provisioning msg=\"finished provisioning\"\nlogger=http msg=\"HTTP Server Listen\"\n";
 
+// covers: UC-safety-fences-36
+#[test_id(t3gjzuc)]
 #[test]
 fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
     let rig = Rig::new(Backend::Podman);

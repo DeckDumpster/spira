@@ -17,8 +17,8 @@ Delegate=yes
 # The first start pulls the image before the unit reads ready.
 TimeoutStartSec=900
 ExecStart=@SPIRA_PROD@/metrics-stack.sh grafana
-# Instances share container names, so only a unit whose main process is conmon stops one.
-ExecStop=/bin/sh -c '[ "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" != conmon ] || exec @SPIRA_PROD@/metrics-stack.sh stop grafana 20'
+# Instances share container names, so only a unit whose main process is conmon, or a docker launcher, stops one.
+ExecStop=/bin/sh -c 'case "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" in conmon|spira-dockerrun) exec @SPIRA_PROD@/metrics-stack.sh stop grafana 20 ;; esac'
 CPUQuota=50%
 TimeoutStopSec=30
 Restart=always

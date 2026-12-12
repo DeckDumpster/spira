@@ -1,4 +1,4 @@
-# container-client.sh — the container client a gate fence starts its containers with. Sourced, never executed.
+# container-client.sh — the declared backend's client, for the gate fences and the metrics launcher. Sourced, never executed.
 #
 # Source conf.sh first. ctr_select <fence> <scratch-dir> reads SPIRA_CONTAINER_BACKEND and
 # SPIRA_DOCKER_HOST and fills CTR (the client argv) and CTR_RM (the force-remove verb); it returns 1
