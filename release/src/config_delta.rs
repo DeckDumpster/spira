@@ -252,13 +252,17 @@ fn legacy_undo(text: &str) -> Option<Delta> {
     Some(d)
 }
 
-pub fn save_undo(state: &Path, sha: &str, undo: &Delta) -> Result<(), String> {
+/// Keeps `undo` and who had written what it puts back. An empty undo, as re-activating the
+/// release in force gives, leaves the record already kept.
+pub fn save_undo(state: &Path, sha: &str, undo: &Delta, records: &Records) -> Result<(), String> {
     if undo.is_empty() {
         return Ok(());
     }
     let p = undo_path(state, sha);
     fs::create_dir_all(p.parent().unwrap_or(state))
         .map_err(|e| format!("cannot create {}: {e}", state.join(UNDO_DIR).display()))?;
+    let json = serde_json::to_string(records).map_err(|e| e.to_string())?;
+    fsutil::write_atomic(&undo_writers_path(state, sha), &json)?;
     fsutil::write_atomic(&p, &undo.render())
 }
 
@@ -296,18 +300,6 @@ fn undo_writers_path(state: &Path, sha: &str) -> PathBuf {
 }
 
 /// Who had written the keys a rollback off `sha` puts back.
-pub fn save_undo_writers(state: &Path, sha: &str, records: &Records) -> Result<(), String> {
-    let p = undo_writers_path(state, sha);
-    if records.is_empty() {
-        let _ = fs::remove_file(&p);
-        return Ok(());
-    }
-    fs::create_dir_all(state.join(UNDO_DIR))
-        .map_err(|e| format!("cannot create {}: {e}", state.join(UNDO_DIR).display()))?;
-    let json = serde_json::to_string(records).map_err(|e| e.to_string())?;
-    fsutil::write_atomic(&p, &json)
-}
-
 pub fn load_undo_writers(state: &Path, sha: &str) -> Result<Records, String> {
     let p = undo_writers_path(state, sha);
     match fs::read_to_string(&p) {
@@ -322,19 +314,25 @@ fn under(key: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// The records a rename in `delta` moves to its new key: a `spira` key's only where the new
-/// key is not already set, since a set one keeps its own value.
-fn renamed_records(delta: &Delta, original: &[Table], in_force: &Records) -> Records {
-    let mut moved = Records::new();
+/// The records the renames in `delta` move: first for the `spira` keys `apply` creates, which
+/// replace whatever a blank new key held, then for the persona tables, which fill. A new key
+/// already set keeps its own value and record.
+fn renamed_records(delta: &Delta, original: &[Table], in_force: &Records) -> (Records, Records) {
+    let (mut spira, mut persona) = (Records::new(), Records::new());
     for (from, to) in &delta.renamed {
-        if is_spira_key(from) && original.iter().any(|t| get(t, to).is_some()) {
-            continue;
-        }
+        let set_already = original
+            .iter()
+            .any(|t| get(t, to).is_some_and(|v| v.as_str() != Some("")));
+        let moved = match is_spira_key(from) {
+            true if set_already => continue,
+            true => &mut spira,
+            false => &mut persona,
+        };
         for (key, by) in in_force.iter().filter(|(k, _)| under(k, from)) {
             moved.insert(format!("{to}{}", &key[from.len()..]), *by);
         }
     }
-    moved
+    (spira, persona)
 }
 
 fn get<'a>(t: &'a Table, path: &str) -> Option<&'a Value> {
@@ -389,6 +387,8 @@ pub struct Txn {
     pub undo_writers: Records,
     /// Each layer's writer record as the activation found it.
     records: Vec<Records>,
+    /// Records that replace those of the keys the pre write gives a renamed key's value.
+    moved: Records,
     /// Records for the keys this writes that another key, or an earlier activation, held.
     carried: Records,
     /// Key paths (and the tables under them) the delta sets outright: a concurrent change to one does not stop the write.
@@ -924,7 +924,7 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         .map(|f| writers::read(f))
         .collect::<Result<Vec<_>, _>>()?;
     let in_force = writers::in_force(&files)?;
-    let carried = renamed_records(delta, &original, &in_force);
+    let (moved, carried) = renamed_records(delta, &original, &in_force);
     let undo_writers = in_force
         .into_iter()
         .filter(|(k, _)| undo.added.keys().any(|dropped| under(k, dropped)))
@@ -954,6 +954,7 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         undo,
         undo_writers,
         records,
+        moved,
         carried,
         forced: forced_paths(delta),
         deferred,
@@ -1169,12 +1170,18 @@ impl Txn {
         }
     }
 
-    /// Writes layer `i`, then drops the records of the keys it removed and gives `records` to
-    /// the keys it created.
-    fn write_layer(&self, i: usize, text: &str, records: &Records) -> Result<(), String> {
+    /// Writes layer `i`, then drops the records of the keys it removed, gives `moved` to its
+    /// keys and `records` to those of its keys that have none.
+    fn write_layer(
+        &self,
+        i: usize,
+        text: &str,
+        moved: &Records,
+        records: &Records,
+    ) -> Result<(), String> {
         spira_config::write_atomic(&self.files[i], text)
             .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))?;
-        writers::follow(&self.files[i], records)
+        writers::follow(&self.files[i], moved, records)
     }
 
     /// The layer as it stands; `None` when the file is absent. A layer that cannot be read or
@@ -1194,7 +1201,13 @@ impl Txn {
     /// Move layer `i` from `base` to `target`, applied to the layer as it stands now: a key
     /// changed since `base` was read keeps its value. A layer still equal to `base` is written
     /// whole from `target`.
-    fn write_layer_change(&self, i: usize, base: &Table, target: &Table) -> Result<(), String> {
+    fn write_layer_change(
+        &self,
+        i: usize,
+        base: &Table,
+        target: &Table,
+        moved: &Records,
+    ) -> Result<(), String> {
         let to = match self.on_disk(i)? {
             Some(current) if current != *base => {
                 let merged = merge(base, target, &current, &self.forced)?;
@@ -1206,13 +1219,13 @@ impl Txn {
             _ => target.clone(),
         };
         let text = toml::to_string_pretty(&Value::Table(to)).map_err(|e| e.to_string())?;
-        self.write_layer(i, &text, &self.carried)
+        self.write_layer(i, &text, moved, &self.carried)
     }
 
-    fn write_changed(&self, from: &[Table], to: &[Table]) -> Result<(), String> {
+    fn write_changed(&self, from: &[Table], to: &[Table], moved: &Records) -> Result<(), String> {
         for i in 0..to.len() {
             if from[i] != to[i] {
-                self.write_layer_change(i, &from[i], &to[i])?;
+                self.write_layer_change(i, &from[i], &to[i], moved)?;
             }
         }
         Ok(())
@@ -1227,19 +1240,20 @@ impl Txn {
                     .map_err(|e| format!("cannot back up {}: {e}", self.files[i].display()))?;
             }
         }
-        self.write_changed(&self.original, &self.pre).map_err(|e| {
-            let undo = self.restore();
-            if undo.is_empty() {
-                e
-            } else {
-                format!("{e}; restoring the config also failed: {}", undo.join("; "))
-            }
-        })
+        self.write_changed(&self.original, &self.pre, &self.moved)
+            .map_err(|e| {
+                let undo = self.restore();
+                if undo.is_empty() {
+                    e
+                } else {
+                    format!("{e}; restoring the config also failed: {}", undo.join("; "))
+                }
+            })
     }
 
     /// After the flip: drop the keys the release dropped, which the old release needed until now.
     pub fn apply_post(&self) -> Result<(), String> {
-        self.write_changed(&self.pre, &self.post)
+        self.write_changed(&self.pre, &self.post, &Records::new())
     }
 
     /// Undo what this activation wrote to every layer, leaving any other key as it finds it.
@@ -1257,9 +1271,9 @@ impl Txn {
                     let m = merge(&self.post[i], &self.original[i], &current, &[])?;
                     let text =
                         toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
-                    self.write_layer(i, &text, &self.records[i])
+                    self.write_layer(i, &text, &Records::new(), &self.records[i])
                 }
-                _ => self.write_layer(i, &self.original_text[i], &self.records[i]),
+                _ => self.write_layer(i, &self.original_text[i], &Records::new(), &self.records[i]),
             });
             if let Err(e) = result {
                 errs.push(e);
@@ -1292,6 +1306,7 @@ mod retire_tests {
             undo: Delta::default(),
             undo_writers: Records::new(),
             records: vec![Records::new()],
+            moved: Records::new(),
             carried: Records::new(),
             forced: Vec::new(),
             deferred: Vec::new(),

@@ -100,6 +100,11 @@ mod tests {
     fn set_show_and_rm_round_trip_a_list_and_leave_the_registration() {
         let b = doc("queue.local");
         set("r", &paths(&["ci/checks.toml", "gate/"]), &b.t).unwrap();
+        let by = crate::writers::read(&b.toml).unwrap();
+        assert_eq!(
+            by.get("repo.r.gate_owned"),
+            Some(&crate::writers::Writer::Operator)
+        );
         assert_eq!(show("r", &b.t).unwrap(), "ci/checks.toml\ngate/");
         set("r", &paths(&["a"]), &b.t).unwrap();
         assert_eq!(show("r", &b.t).unwrap(), "a", "a replace, not a merge");

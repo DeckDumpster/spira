@@ -560,6 +560,7 @@ fn record_answers(
     let has_row = answered(answers, "home_repo_path").is_some();
     let paths: Vec<String> = answers
         .keys()
+        .filter(|k| answered(answers, k).is_some())
         .filter_map(|k| {
             let row_field = match k.as_str() {
                 "home_repo_path" => "path",
@@ -567,8 +568,7 @@ fn record_answers(
                 "home_repo_base" => "base",
                 _ => return Some(format!("spira.{k}")),
             };
-            (has_row && answered(answers, k).is_some())
-                .then(|| format!("repo.{home_repo}.{row_field}"))
+            has_row.then(|| format!("repo.{home_repo}.{row_field}"))
         })
         .collect();
     let wrote: Vec<_> = paths
@@ -1005,6 +1005,7 @@ mod tests {
         let out = d.path().join("spira.toml");
         let mut a = full();
         a.insert("home_repo_path".into(), "b/scratch".into());
+        a.insert("release".into(), "".into());
         ensure(&out, a, None, &reg()).unwrap();
         let by = |path: &str| crate::writers::writer_of(std::slice::from_ref(&out), path).unwrap();
         for answered in ["spira.instance", "spira.db", "repo.scratch.path"] {

@@ -2208,8 +2208,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
             }
         }
         if let Some(t) = &txn {
-            config_delta::save_undo(&state, sha, &t.undo)?;
-            config_delta::save_undo_writers(&state, sha, &t.undo_writers)?;
+            config_delta::save_undo(&state, sha, &t.undo, &t.undo_writers)?;
             config_delta::save_retired(&state, &t.deferred)?;
         }
         Ok(())

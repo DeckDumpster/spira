@@ -177,3 +177,33 @@ fn a_library_write_naming_the_program_class_reads_back_as_program() {
     spira_config::unset_paths_in_file(&l.toml, &["spira.max_dwarves"]).unwrap();
     assert_eq!(l.writer("spira.max_dwarves"), "none");
 }
+
+#[test_id(t5bw41k)]
+#[test]
+fn conf_shs_setter_records_the_class_its_caller_names() {
+    let l = layer("writer-conf-sh");
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let bin = testkit::bin_exe("spira-config");
+    let script = format!(
+        ". '{}' && spira_config_set install SPIRA_MAX_DWARVES 5",
+        home.join("conf.sh").display()
+    );
+    let out = Command::new("bash")
+        .args(["-c", &script])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", bin.parent().unwrap().display()),
+        )
+        .env("HOME", l.d.path())
+        .env("SPIRA_HOME", &home)
+        .env("SPIRA_TOML", l.file())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(l.writer("spira.max_dwarves"), "install");
+}

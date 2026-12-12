@@ -119,11 +119,13 @@ pub fn record(layer: &Path, text: &str, wrote: &[(&str, Writer)]) -> Result<(), 
 }
 
 /// For a writer that rewrote `layer` without [`crate::set_paths_in_file`]: drops the records
-/// of the keys it removed and gives `carried` to those it moved or put back.
-pub fn follow(layer: &Path, carried: &Records) -> Result<(), String> {
+/// of the keys it removed, gives `moved` to the keys it moved a value to, and `carried` to
+/// those of its keys that have no record.
+pub fn follow(layer: &Path, moved: &Records, carried: &Records) -> Result<(), String> {
     let _held = crate::lock_config(layer).map_err(|e| format!("{}: {e}", layer.display()))?;
     let text = std::fs::read_to_string(layer).map_err(|e| format!("{}: {e}", layer.display()))?;
-    update(layer, &text, &[], carried)
+    let wrote: Vec<_> = moved.iter().map(|(k, by)| (k.as_str(), *by)).collect();
+    update(layer, &text, &wrote, carried)
 }
 
 /// The record in force for each key of `layers` (base first): that of the last layer holding

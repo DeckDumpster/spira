@@ -76,3 +76,32 @@ fn a_bead_branch_the_queue_reaps_after_landing_leaves_no_retained_ref() {
 
     assert_eq!(broker.retained(topic), []);
 }
+
+#[test_id(tjwqzxl)]
+#[test]
+fn a_land_mode_transition_records_the_rows_mode_and_base_as_the_operators_write() {
+    let _env = testkit::env_read();
+    use queue::ports::ConfigStore;
+    use spira_config::writers::{writer_of, Writer};
+    let dir = testkit::TempDir::new("queue-row-writer");
+    let map = dir.join("rows.map").display().to_string();
+    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_REPO_MAP", &map)]);
+    spira_config::set_paths_in_file(
+        &toml,
+        &[(
+            "repo.r",
+            r#"{"path":"/r","mode":"push","base":"origin/main"}"#,
+        )],
+        Writer::Program,
+    )
+    .unwrap();
+
+    queue::real::RealConfig
+        .set_repo_row(&toml, "r", "queue.local", "local/main")
+        .unwrap();
+
+    for path in ["repo.r.mode", "repo.r.base"] {
+        let by = writer_of(std::slice::from_ref(&toml), path).unwrap();
+        assert_eq!(by, Some(Writer::Operator), "{path}");
+    }
+}

@@ -2252,7 +2252,9 @@ pub fn remove_named_tables_in_file(
     }
     let doc: SpiraToml = serde_json::from_value(json).map_err(|e| e.to_string())?;
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
+    writers::read(file)?;
     commit_edit(&lock, file, &text, &out)?;
+    writers::record(file, &out, &[])?;
     Ok(true)
 }
 

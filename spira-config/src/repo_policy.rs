@@ -132,6 +132,15 @@ mod tests {
     fn set_show_list_and_rm_round_trip_a_policy() {
         let b = doc("push");
         let id = set("r", "home", POLICY, &b.t).unwrap();
+        let by = crate::writers::read(&b.toml).unwrap();
+        let policy: Vec<_> = by
+            .iter()
+            .filter(|(k, _)| k.starts_with("repo.r.check_policy."))
+            .collect();
+        assert!(!policy.is_empty(), "{by:?}");
+        assert!(policy
+            .iter()
+            .all(|(_, w)| **w == crate::writers::Writer::Operator));
         let shown = show("r", &b.t).unwrap();
         assert!(shown.contains(&format!("identity: {id}")), "{shown}");
         assert!(shown.contains("fixture data sha256 0000"), "{shown}");

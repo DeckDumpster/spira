@@ -1518,6 +1518,24 @@ mod tests {
         )
     }
 
+    #[test_id(t9l3gza)]
+    #[test]
+    fn repo_set_is_the_operators_write_and_repo_rm_leaves_no_record() {
+        use crate::writers::{read, Writer};
+        let f = fx();
+        let t = registered(&f);
+        set("fixture", "lanes", "plan,incident", &t).unwrap();
+        set("fixture", "publish-mode", "pr", &t).unwrap();
+        let by = read(&f.toml).unwrap();
+        assert_eq!(by.get("repo.fixture.lanes"), Some(&Writer::Operator));
+        assert_eq!(by.get("publish.fixture.mode"), Some(&Writer::Operator));
+        assert_eq!(by.get("repo.fixture.path"), Some(&Writer::Program));
+
+        rm("fixture", &t).unwrap();
+
+        assert_eq!(read(&f.toml).unwrap(), Default::default());
+    }
+
     #[test_id(tjos2d4)]
     #[test]
     fn set_writes_the_table_reports_old_and_new_and_regenerates_the_map() {
