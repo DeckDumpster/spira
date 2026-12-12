@@ -157,7 +157,9 @@ fn logsql(stream: &str, limit: usize) -> String {
 }
 
 fn request(ask: &Ask) -> Select {
-    Select::query(&logsql(&ask.stream, ask.limit)).between(&ask.since, ask.until.as_deref())
+    Select::query(&logsql(&ask.stream, ask.limit))
+        .between(&ask.since, ask.until.as_deref())
+        .time_limit(DEADLINE)
 }
 
 /// The order of two UTC times as the store writes them, whose fractions vary in length.
@@ -438,8 +440,10 @@ mod tests {
             target,
             Select::query(&logsql("a\" | delete", 7))
                 .between("2026-12-11T04:00:00Z", Some("2026-12-11T05:00:00-07:00"))
+                .time_limit(DEADLINE)
                 .target()
         );
+        assert!(target.ends_with("&timeout=5s"), "{target}");
         assert!(
             target.contains("&start=2026-12-11T04%3A00%3A00Z&end="),
             "{target}"

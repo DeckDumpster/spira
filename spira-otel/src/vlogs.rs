@@ -145,24 +145,6 @@ fn connect(addr: &str, end: Instant) -> std::io::Result<TcpStream> {
     Ok(s)
 }
 
-/// Reads to the end of `s`; `end` bounds the whole read, not each chunk of it.
-fn read_by(s: &mut TcpStream, end: Instant, into: &mut Vec<u8>) -> std::io::Result<()> {
-    let mut chunk = [0u8; 8192];
-    loop {
-        let left = end
-            .checked_duration_since(Instant::now()) // clock-safe: the socket's own deadline
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline passed"))?;
-        s.set_read_timeout(Some(left))?;
-        match s.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => into.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 fn post(addr: &str, body: &str, deadline: Duration) -> std::io::Result<()> {
     let mut s = connect(addr, Instant::now() + deadline)?;
     write!(s, "POST {INSERT_PATH} HTTP/1.0\r\nHost: {addr}\r\nContent-Type: application/stream+json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
@@ -273,6 +255,12 @@ impl Select {
         if let Some(end) = end {
             self.0.push_str(&format!("&end={}", encode(end)));
         }
+        self
+    }
+
+    /// Has the store itself give the query up after `limit`, in whole seconds.
+    pub fn time_limit(mut self, limit: Duration) -> Select {
+        self.0.push_str(&format!("&timeout={}s", limit.as_secs()));
         self
     }
 
@@ -492,8 +480,7 @@ impl Logs {
         let mut s = connect(&self.addr, end).map_err(|e| down("connect", e))?;
         write!(s, "GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.addr)
             .map_err(|e| down("write", e))?;
-        let mut raw = Vec::new();
-        read_by(&mut s, end, &mut raw).map_err(|e| down("read", e))?;
+        let raw = crate::wire::read_response(&mut s, end).map_err(|e| down("read", e))?;
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -794,6 +781,26 @@ mod tests {
         let logs = Logs::new(&format!("http://{}", hung.local_addr().unwrap())).unwrap();
         let got = logs.event_records(&Select::query("x"), Duration::from_millis(20));
         assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+    }
+
+    // covers: UC-cockpit-observability-53
+    #[test_id(tb2cr7n)]
+    #[test]
+    fn a_response_still_trickling_at_the_deadline_is_given_up() {
+        let store = TcpListener::bind("127.0.0.1:0").unwrap();
+        let logs = Logs::new(&format!("http://{}", store.local_addr().unwrap())).unwrap();
+        let trickling = std::thread::spawn(move || {
+            let (mut c, _) = store.accept().unwrap();
+            let _ = c.read(&mut [0u8; 1024]);
+            let mut open = c.write_all(b"HTTP/1.0 200 X\r\n\r\n").is_ok();
+            let cap = Instant::now() + Duration::from_millis(500); // clock-safe: ends the trickle if the reader never does
+            while open && Instant::now() < cap {
+                open = c.write_all(b"\n").is_ok(); // clock-safe: same cap
+            }
+        });
+        let got = logs.event_records(&Select::query("x"), Duration::from_millis(20));
+        assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+        trickling.join().unwrap();
     }
 
     // covers: UC-cockpit-observability-53

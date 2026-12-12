@@ -16,6 +16,7 @@ pub mod query;
 pub mod rounds;
 pub mod testresult;
 pub mod vlogs;
+pub(crate) mod wire;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

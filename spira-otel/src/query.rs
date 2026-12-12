@@ -4,12 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 pub const DEADLINE: Duration = Duration::from_secs(5);
-const MAX_BODY: usize = 256 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryError {
@@ -133,25 +132,10 @@ impl Store {
         let head = format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.addr);
         s.write_all(head.as_bytes())
             .map_err(|e| unreachable("write", e))?;
-        let mut raw = Vec::new();
-        let mut chunk = [0u8; 64 << 10];
-        loop {
-            s.set_read_timeout(Some(left("read")?))
-                .map_err(|e| unreachable("read", e))?;
-            match s.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    raw.extend_from_slice(&chunk[..n]);
-                    if raw.len() > MAX_BODY {
-                        return Err(QueryError::Malformed(format!(
-                            "response over {MAX_BODY} bytes"
-                        )));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(unreachable("read", e)),
-            }
-        }
+        let raw = crate::wire::read_response(&mut s, end).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => QueryError::Malformed(e.to_string()),
+            _ => unreachable("read", e),
+        })?;
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
