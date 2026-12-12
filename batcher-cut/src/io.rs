@@ -4189,6 +4189,27 @@ fn verb_failed(what: &str, run: &VerbRun) -> String {
     )
 }
 
+/// The error of an eject that did not go through: a held one as it came, anything else naming its
+/// member and round.
+pub fn eject_failure(id: &str, batch: &str, e: String) -> String {
+    if HeldEject::parse(&e).is_some() {
+        return e;
+    }
+    format!("eject of {id} from {batch} refused: {e}")
+}
+
+/// An eject's refusal with all of its stderr: the round pause is where it is read.
+fn eject_refusal(run: &VerbRun) -> String {
+    format!(
+        "queue round eject exited {}: {}",
+        run.code.map_or("by signal".to_string(), |c| c.to_string()),
+        match run.err.trim() {
+            "" => "(no stderr)",
+            err => err,
+        }
+    )
+}
+
 /// `queue round open` for `members` in `wt`: the batch id, once the verb admitted and merged
 /// exactly the members asked for. Any other outcome is an Err and, when a round was opened, it
 /// is abandoned first — the batcher never works a round it did not name.
@@ -4603,14 +4624,14 @@ fn eject_result(run: &VerbRun, id: &str, reason: &str, csv: &str) -> Result<(), 
                 id: id.into(),
                 reason: reason.into(),
                 csv: csv.into(),
-                said: verb_failed("queue round eject", run),
+                said: eject_refusal(run),
             };
             Err(format!(
                 "{EJECT_HELD}{}",
                 serde_json::to_string(&held).unwrap_or_default()
             ))
         }
-        _ => Err(verb_failed("queue round eject", run)),
+        _ => Err(eject_refusal(run)),
     }
 }
 
@@ -6624,5 +6645,38 @@ mod gate_own_tests {
             why.contains("registered gate-owned paths") && why.contains("repo.r.gate_owned"),
             "{why}"
         );
+    }
+}
+
+#[cfg(test)]
+mod eject_refusal_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tlqxsla)]
+    #[test]
+    fn a_refused_eject_carries_every_line_of_the_refusal() {
+        let run = VerbRun {
+            code: Some(1),
+            out: String::new(),
+            err: "--suites names no suite of the round:\n  merge:sp-a\n".into(),
+        };
+        let said = eject_result(&run, "sp-a", "why", "merge:sp-a").unwrap_err();
+        assert_eq!(
+            said,
+            "queue round eject exited 1: --suites names no suite of the round:\n  merge:sp-a"
+        );
+    }
+
+    #[test_id(tdz6v92)]
+    #[test]
+    fn a_failed_eject_names_its_member_and_round_and_a_held_one_is_left_as_it_came() {
+        assert_eq!(
+            eject_failure("sp-a", "r1", "the note was not written".into()),
+            "eject of sp-a from r1 refused: the note was not written"
+        );
+        let held =
+            format!("{EJECT_HELD}{{\"id\":\"sp-a\",\"reason\":\"\",\"csv\":\"\",\"said\":\"\"}}");
+        assert_eq!(eject_failure("sp-a", "r1", held.clone()), held);
     }
 }

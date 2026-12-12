@@ -474,19 +474,17 @@ impl LiveOps<'_> {
         Ok(returned)
     }
 
-    /// The error of an eject that did not go through: a held one as it came, a refusal naming its
-    /// member and round.
     fn eject_failed(&self, id: &str, batch: &str, e: String) -> String {
-        if io::HeldEject::parse(&e).is_some() {
+        let said = io::eject_failure(id, batch, e);
+        if io::HeldEject::parse(&said).is_some() {
             println!(
                 "batcher {}: eject of {id} from {batch} held: a pass of the round is running",
                 self.repo.name
             );
-            return e;
+        } else {
+            println!("batcher {}: {said}", self.repo.name);
         }
-        let refusal = format!("eject of {id} from {batch} refused: {e}");
-        println!("batcher {}: {refusal}", self.repo.name);
-        refusal
+        said
     }
 
     fn eject_with(
@@ -652,9 +650,13 @@ impl drive::RoundOps for LiveOps<'_> {
             .batch
             .ok_or_else(|| format!("{} has no round to leave", member.id))?;
         let note = format!("{} leaves round {batch}: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
-        io::bead_note(self.env, &member.id, &note)?;
-        io::send_back_unmerged(self.env, &member.id, &member.tip)?;
-        io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
+        io::bead_note(self.env, &member.id, &note)
+            .map_err(|e| format!("its note was not written: {e}"))
+            .and_then(|()| {
+                io::send_back_unmerged(self.env, &member.id, &member.tip)
+                    .map_err(|e| format!("it was not sent back: {e}"))
+            })
+            .and_then(|()| io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note))
             .map_err(|e| self.eject_failed(&member.id, batch, e))
     }
 

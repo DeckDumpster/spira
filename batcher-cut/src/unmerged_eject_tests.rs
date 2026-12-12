@@ -46,9 +46,16 @@ fn lifecycle(c: &Call, state: &RefCell<&'static str>) -> String {
     }
 }
 
-#[test_id(t2m9lrt)]
-#[test]
-fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() {
+struct Run {
+    end: drive::RoundEnd,
+    fake: Fake,
+    state: Rc<RefCell<&'static str>>,
+    run_dir: PathBuf,
+    _dir: testkit::TempDir,
+}
+
+/// The returned merge row driven to the round's end, with `eject` as `queue round eject`'s answer.
+fn run_round(eject: Result<String, String>) -> Run {
     let dir = testkit::TempDir::new("unmerged-eject");
     let toml = spira_config::process::fixture_toml(dir.path(), &[]);
     let _env = testkit::env(&[
@@ -64,6 +71,7 @@ fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() 
     let fake = Fake::install(move |c| {
         Some(Ok(match c.program.as_str() {
             "spira-lc" => lifecycle(c, &row),
+            "queue" if c.line().starts_with("round eject ") => return Some(eject.clone()),
             _ => String::new(),
         }))
     });
@@ -117,6 +125,26 @@ fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() 
     .unwrap()
     .unwrap();
 
+    Run {
+        end,
+        fake,
+        state,
+        run_dir: env.run.clone(),
+        _dir: dir,
+    }
+}
+
+#[test_id(t2m9lrt)]
+#[test]
+fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() {
+    let Run {
+        end,
+        fake,
+        state,
+        run_dir,
+        _dir,
+    } = run_round(Ok(String::new()));
+
     assert!(matches!(end, drive::RoundEnd::Emptied(_)), "{end:?}");
     let ejects: Vec<Call> = fake
         .calls_to("queue")
@@ -131,7 +159,7 @@ fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() 
     );
     assert!(String::from_utf8_lossy(&ejects[0].stdin).contains("x.rs:4 turns on intent"));
     assert_eq!(*state.borrow(), "REWORK");
-    assert!(!spira_config::red_tip_record::path(&env.run, &repo.name, "sp-a").exists());
+    assert!(!spira_config::red_tip_record::path(&run_dir, "r", "sp-a").exists());
     let recorded: Vec<String> = fake
         .calls_to("spira-lc")
         .iter()
@@ -139,4 +167,19 @@ fn a_merge_row_returned_mid_round_is_ejected_with_no_suite_and_records_no_red() 
         .filter(|l| l.starts_with("fact "))
         .collect();
     assert!(recorded.is_empty(), "no failing check: {recorded:?}");
+}
+
+#[test_id(tcm0k1a)]
+#[test]
+fn a_refused_unmerged_eject_ends_the_round_naming_member_round_and_refusal() {
+    let Run { end, .. } = run_round(Err("--suites names gate\nsecond line".into()));
+
+    let drive::RoundEnd::EjectRefused(why) = end else {
+        panic!("{end:?}");
+    };
+    assert!(
+        why.starts_with("eject of sp-a from b1 refused: queue round eject exited "),
+        "{why}"
+    );
+    assert!(why.ends_with("--suites names gate\nsecond line"), "{why}");
 }
