@@ -381,6 +381,27 @@ pub fn holds_any(metadata: &serde_json::Map<String, serde_json::Value>) -> bool 
         .any(|(k, v)| k.starts_with("skuld_held.") && v.as_str().is_some_and(|v| !v.is_empty()))
 }
 
+/// The held marks not declined, as (mark key, id waited on), read without the notes that title
+/// them.
+pub fn held_marks(metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {
+    let set = |key: &str| {
+        metadata
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    metadata
+        .keys()
+        .filter_map(|key| {
+            let hash = key.strip_prefix("skuld_held.")?;
+            let id = set(key)?;
+            set(&format!("skuld_declined.{hash}"))
+                .is_none()
+                .then(|| (key.clone(), id.to_string()))
+        })
+        .collect()
+}
+
 /// Whether the metadata records a verdict, hold or filing over drafts, so the bead has had some.
 pub fn marks_drafts(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
     metadata.keys().any(|k| {
