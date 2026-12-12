@@ -18,7 +18,51 @@ use bead::{
 };
 use spira_config::amendment;
 
+type Verb = fn(&str, &[String]) -> i32;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("file", |home, rest| cmd_file(home, rest, &parent_cmdline())),
+    ("pilgrimage", |home, rest| cmd_pilgrimage(home, rest)),
+    ("amend", |home, rest| cmd_amend(home, rest)),
+    ("label", |home, rest| cmd_label(home, rest)),
+    ("external-ref", |_, rest| cmd_external_ref(rest)),
+    ("drop", |_, rest| cmd_drop(rest)),
+    ("decline-draft", |_, rest| cmd_decline_draft(rest)),
+    ("withdraw-decline", |_, rest| cmd_withdraw_decline(rest)),
+    ("backfill-drafted-by", |_, rest| {
+        cmd_backfill_drafted_by(rest)
+    }),
+    ("contract", |home, _| cmd_contract(home)),
+    ("lint", |home, rest| cmd_lint(home, rest)),
+    ("event", |_, rest| cmd_event(rest)),
+    // `czar-fence.sh <class>`'s answer: 0 act, 1 shadow (the default), 2 otherwise, read
+    // from this process's environment as the script read it (bead::guard::czar_stage).
+    ("czar-fence", |_, rest| {
+        let class = rest.first().map(String::as_str).unwrap_or("");
+        match bead::guard::czar_stage(class, &|k| env::var(k).ok()) {
+            Ok(()) => 0,
+            Err(r) => {
+                eprint!("{}", r.text);
+                r.code
+            }
+        }
+    }),
+    ("dep", |_, rest| match rest.first().map(String::as_str) {
+        Some("add") => cmd_dep_add(&rest[1..]),
+        Some("remove") => cmd_dep_remove(&rest[1..]),
+        Some("epic-edges") => cmd_dep_epic_edges(),
+        Some("convert") => cmd_dep_convert(&rest[1..]),
+        _ => {
+            eprintln!("usage: bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>");
+            2
+        }
+    }),
+];
+
 fn main() {
+    if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
+        return;
+    }
     let argv: Vec<String> = env::args().skip(1).collect();
     let mut home = ".".to_string();
     let mut rest: Vec<String> = Vec::new();
@@ -40,43 +84,9 @@ fn main() {
         "spira-bead",
         &cmd,
     );
-    let rc = match cmd.as_str() {
-        "file" => cmd_file(&home, &rest, &parent_cmdline()),
-        "pilgrimage" => cmd_pilgrimage(&home, &rest),
-        "amend" => cmd_amend(&home, &rest),
-        "label" => cmd_label(&home, &rest),
-        "external-ref" => cmd_external_ref(&rest),
-        "drop" => cmd_drop(&rest),
-        "decline-draft" => cmd_decline_draft(&rest),
-        "withdraw-decline" => cmd_withdraw_decline(&rest),
-        "backfill-drafted-by" => cmd_backfill_drafted_by(&rest),
-        "contract" => cmd_contract(&home),
-        "lint" => cmd_lint(&home, &rest),
-        "event" => cmd_event(&rest),
-        // `czar-fence.sh <class>`'s answer: 0 act, 1 shadow (the default), 2 otherwise, read
-        // from this process's environment as the script read it (bead::guard::czar_stage).
-        "czar-fence" => {
-            match bead::guard::czar_stage(rest.first().map(String::as_str).unwrap_or(""), &|k| {
-                env::var(k).ok()
-            }) {
-                Ok(()) => 0,
-                Err(r) => {
-                    eprint!("{}", r.text);
-                    r.code
-                }
-            }
-        }
-        "dep" => match rest.first().map(String::as_str) {
-            Some("add") => cmd_dep_add(&rest[1..]),
-            Some("remove") => cmd_dep_remove(&rest[1..]),
-            Some("epic-edges") => cmd_dep_epic_edges(),
-            Some("convert") => cmd_dep_convert(&rest[1..]),
-            _ => {
-                eprintln!("usage: bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>");
-                2
-            }
-        },
-        _ => {
+    let rc = match spira_config::verbs::find(VERBS, &cmd) {
+        Some(run) => run(&home, &rest),
+        None => {
             eprintln!(
                 "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
