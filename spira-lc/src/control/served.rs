@@ -518,6 +518,7 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
         return Some(dispatch_sections(args));
     }
     kind_of(verb)?;
+    state_store::phases::step("open_store");
     let path = match store_path() {
         Some(Ok(p)) => p,
         Some(Err(e)) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),

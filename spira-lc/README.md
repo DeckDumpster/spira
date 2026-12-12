@@ -323,7 +323,8 @@ Anything at or over `SPIRA_SLOW_QUERY_MS` is appended to the slow-query log as
 for other events it is a marker: `REQUEST`, `REQUEST-CUT` (the deadline cut it), `WRITER-HOLD` (the store's
 writer was held that long), `WAL-RESET-ENDED` and `WAL-OVER-LINE`. A `REQUEST` or `REQUEST-CUT` line goes on
 with `waited_ms=`, how much of its time passed before its work began; a re-send answered by an earlier send's
-work carries none. A `work` request's lines carry its lane
+work carries none. A `REQUEST-CUT` line's verb ends `@<name>`: the store phase open at the cut
+(`writer_wait`, `commit`, `read`, …), or else, for an `event`, the step of the write then running. A `work` request's lines carry its lane
 verb (`work:done`) while it stays counted under `work`; its span names the lane in `spira.subverb`, leaving
 `rpc.method` as `work`. A verb whose calls go over
 `SPIRA_LC_ANSWER_MS` within a five-minute window logs one line when it goes over and one when it comes back.

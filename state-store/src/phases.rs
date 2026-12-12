@@ -137,11 +137,15 @@ struct Inner {
     content_max_shape: String,
     read_prefixes: std::collections::BTreeSet<String>,
     content_unreachable: bool,
+    step: Option<&'static str>,
 }
+
+/// Told the name of each step a request enters.
+pub type Observer = Box<dyn Fn(&'static str) + Send + Sync>;
 
 /// What a request recorded; shared between the worker thread and the one that answers.
 #[derive(Default)]
-pub struct Recorder(Mutex<Inner>);
+pub struct Recorder(Mutex<Inner>, Option<Observer>);
 
 /// A [`Recorder`] read at one moment.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -164,6 +168,8 @@ pub struct Snapshot {
     pub reads_reset_ended: u64,
     /// The innermost phase still running.
     pub open: Option<&'static str>,
+    /// The step last entered: where the request is when no phase is open.
+    pub step: Option<&'static str>,
     /// Every phase still running, outermost first, with the microseconds it has run so far.
     pub open_for: Vec<(&'static str, u64)>,
     /// Dolt SQL statements run.
@@ -180,6 +186,20 @@ pub struct Snapshot {
 impl Recorder {
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn observed(observer: Observer) -> Self {
+        Recorder(Mutex::default(), Some(observer))
+    }
+
+    pub fn set_step(&self, step: &'static str) {
+        self.inner().step = Some(step);
+    }
+
+    pub fn observe(&self, step: &'static str) {
+        if let Some(observer) = &self.1 {
+            observer(step);
+        }
     }
 
     fn add(&self, phase: Phase, took: Duration) {
@@ -221,6 +241,7 @@ impl Recorder {
             reads_ended_by_reset: g.reads_ended_by_reset,
             reads_reset_ended: g.reads_reset_ended,
             open: g.open.last().map(|(p, _)| p.name()),
+            step: g.step,
             open_for: g
                 .open
                 .iter()
@@ -333,6 +354,15 @@ pub fn holder() -> (String, String) {
 /// The recorder tracked on this thread, to hand to another one.
 pub fn current() -> Option<Arc<Recorder>> {
     CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Names the part of the request this thread has reached, for a cut that finds no phase open;
+/// nothing when no recorder is installed.
+pub fn step(name: &'static str) {
+    if let Some(rec) = current() {
+        rec.set_step(name);
+        rec.observe(name);
+    }
 }
 
 /// A phase that ends, recording its duration, when dropped.

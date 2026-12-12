@@ -315,7 +315,8 @@ fn send_cut_after(
     request_id: Option<&str>,
     hold: impl FnOnce() + Send + 'static,
 ) -> (i32, String) {
-    send_held(door, None, argv, None, request_id, Some(Box::new(hold)))
+    let arm = move || super::DEADLINE_HOLD.with(|h| *h.borrow_mut() = Some(Box::new(hold)));
+    send_held(door, None, argv, None, request_id, Some(Box::new(arm)))
 }
 
 fn send_held(
@@ -324,7 +325,7 @@ fn send_held(
     argv: &[&str],
     body: Option<&str>,
     request_id: Option<&str>,
-    hold: Option<Box<dyn FnOnce() + Send>>,
+    arm: Option<Box<dyn FnOnce() + Send>>,
 ) -> (i32, String) {
     use std::io::{Read, Write};
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
@@ -343,8 +344,8 @@ fn send_held(
     let mut got = String::new();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            if let Some(hold) = hold {
-                super::DEADLINE_HOLD.with(|h| *h.borrow_mut() = Some(hold));
+            if let Some(arm) = arm {
+                arm();
             }
             super::serve_one(server, sink, std::time::Instant::now(), door)
         });
