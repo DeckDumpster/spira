@@ -277,9 +277,6 @@ impl Holds {
     }
 }
 
-/// The lifecycle drops a bead's holds, with no lifting event, when it reaches one of these.
-const HOLDS_DROPPED_AT: [&str; 4] = ["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
-
 /// One `machine`'s completed stays in `states`, bucketed by state, each as (left at, seconds, key).
 /// A stay is entering a state to leaving it for a different one; a row re-recording the state continues it.
 /// A READY or REWORK stay's seconds leave out those under a deliberate hold.
@@ -321,7 +318,8 @@ fn stays<'a>(
         if entered.is_some() {
             holds.unrecorded = false;
         }
-        if HOLDS_DROPPED_AT.contains(&state) {
+        // The lifecycle drops a finished bead's holds with no lifting event.
+        if spira_store::lc_state::is_terminal(state) {
             holds = Holds::default();
         }
         entered = Some((state, ts_secs(r), held_secs));
@@ -1447,6 +1445,15 @@ mod dwell_tests {
         assert_eq!(whole_window(&rows, "REWORK"), one_stay(100.0));
     }
 
+    #[test_id(tmkohov)]
+    #[test]
+    fn a_hold_of_unrecorded_kind_is_lifted_by_an_answer_or_a_withdrawal() {
+        for lift in ["Reply", "AskWithdrawn"] {
+            let rows = held_stay("READY", None, lift);
+            assert_eq!(whole_window(&rows, "READY"), one_stay(160.0), "{lift}");
+        }
+    }
+
     #[test_id(ts62wqr)]
     #[test]
     fn a_hold_of_unrecorded_kind_ends_with_its_stay() {
@@ -1465,8 +1472,12 @@ mod dwell_tests {
     #[test_id(tag8bie)]
     #[test]
     fn a_wait_or_poison_hold_and_a_held_working_stay_count_in_full() {
-        for (state, kind) in [("READY", "wait"), ("READY", "poison"), ("WORKING", "ask")] {
-            let mut rows = held_stay(state, Some(kind), "Unhold");
+        for (state, kind, lift) in [
+            ("READY", "wait", "Unhold"),
+            ("READY", "poison", "Unhold"),
+            ("WORKING", "ask", "Reply"),
+        ] {
+            let mut rows = held_stay(state, Some(kind), lift);
             rows[3]["to_state"] = "SUBMITTED".into();
             assert_eq!(
                 whole_window(&rows, state),
