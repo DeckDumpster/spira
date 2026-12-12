@@ -76,7 +76,7 @@ mod tests {
     fn record(id: &str) -> Record {
         Record {
             id: id.into(),
-            cwd: "/brain".into(),
+            cwd: "brain".into(),
         }
     }
 
@@ -93,12 +93,12 @@ mod tests {
     fn a_start_of_an_id_the_record_does_not_name_is_refused_whatever_its_source_or_directory() {
         let a = record("A");
         for (source, cwd) in [
-            ("startup", "/brain"),
-            ("startup", "/scratch"),
-            ("resume", "/brain"),
-            ("compact", "/brain"),
-            ("fork", "/brain"),
-            ("clear", "/brain"),
+            ("startup", "brain"),
+            ("startup", "scratch"),
+            ("resume", "brain"),
+            ("compact", "brain"),
+            ("fork", "brain"),
+            ("clear", "brain"),
         ] {
             let verdict = decide(Some(&a), &start("B", source, cwd));
             assert_eq!(
@@ -113,7 +113,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            decide(None, &start("B", "startup", "/brain")),
+            decide(None, &start("B", "startup", "brain")),
             Verdict::Refused { recorded: None, .. }
         ));
     }
@@ -124,12 +124,12 @@ mod tests {
         let a = record("A");
         for source in ["startup", "resume"] {
             assert_eq!(
-                decide(Some(&a), &start("A", source, "/anywhere")),
+                decide(Some(&a), &start("A", source, "anywhere")),
                 Verdict::Own { hello: false }
             );
         }
         assert_eq!(
-            decide(Some(&a), &start("A", "compact", "/brain")),
+            decide(Some(&a), &start("A", "compact", "brain")),
             Verdict::Own { hello: true }
         );
     }
@@ -155,8 +155,8 @@ mod tests {
     #[test_id(tq2m7bz)]
     #[test]
     fn the_hook_reads_the_verdict_word_then_a_refusals_four_facts() {
-        let refused = decide(Some(&record("A")), &start("B", "clear", "/s p"));
-        assert_eq!(render(&refused), "refused\nB\nclear\n/s p\nA\n");
+        let refused = decide(Some(&record("A")), &start("B", "clear", "s p"));
+        assert_eq!(render(&refused), "refused\nB\nclear\ns p\nA\n");
         assert_eq!(
             render(&decide(None, &start("B", "x", "c"))),
             "refused\nB\nx\nc\n-\n"

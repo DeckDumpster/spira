@@ -2431,7 +2431,7 @@ mod tests {
         use crate::transcript::Record;
         let a = Record {
             id: "a".into(),
-            cwd: "/brain".into(),
+            cwd: "brain".into(),
         };
         let start = |id: &str, source: &str, cwd: &str| Start {
             session_id: id.into(),
@@ -2439,15 +2439,15 @@ mod tests {
             cwd: cwd.into(),
         };
         let starts = [
-            ("b", "startup", "/brain"),
-            ("b", "startup", "/scratch"),
-            ("b", "resume", "/brain"),
-            ("b", "compact", "/brain"),
-            ("b", "fork", "/brain"),
-            ("b", "clear", "/brain"),
-            ("a", "startup", "/brain"),
-            ("a", "resume", "/brain"),
-            ("a", "compact", "/brain"),
+            ("b", "startup", "brain"),
+            ("b", "startup", "scratch"),
+            ("b", "resume", "brain"),
+            ("b", "compact", "brain"),
+            ("b", "fork", "brain"),
+            ("b", "clear", "brain"),
+            ("a", "startup", "brain"),
+            ("a", "resume", "brain"),
+            ("a", "compact", "brain"),
         ];
         for (id, source, cwd) in starts {
             let verdict = decide(Some(&a), &start(id, source, cwd));

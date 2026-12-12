@@ -1313,7 +1313,7 @@ fn designate_records_an_id_that_has_a_transcript_once_and_refuses_one_that_has_n
 #[test]
 fn designate_is_refused_under_a_claude_ancestor_and_the_operator_is_told() {
     for chain in [
-        vec![(4001, "/usr/local/bin/claude"), (4002, "tmux")],
+        vec![(4001, "usr/local/bin/claude"), (4002, "tmux")],
         vec![(4001, "bash"), (4002, "claude"), (4003, "tmux")],
     ] {
         let fx = Fx::new();
