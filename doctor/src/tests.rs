@@ -3240,6 +3240,19 @@ fn a_help_flag_prints_usage_and_opens_no_world() {
     }
 }
 
+#[test_id(ttqorv4)]
+#[test]
+fn the_source_check_line_never_moves_the_exit_status_whether_it_warns_or_is_ok() {
+    let lacking = Fake::default();
+    roster_of(&lacking, &["builder"]);
+    let holding = Fake::default();
+    roster_of(&holding, &["builder", "source-check"]);
+    let declared_nothing = Fake::default();
+    let rc = run(&declared_nothing);
+    assert_eq!(run(&lacking), rc);
+    assert_eq!(run(&holding), rc);
+}
+
 #[test_id(tld8z1k)]
 #[test]
 fn no_arguments_open_the_world_and_return_the_run_code() {
