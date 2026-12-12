@@ -12,6 +12,7 @@ mod ci_spill;
 mod conflict_note;
 mod landing_published;
 mod pr_track;
+mod publish_fetch;
 mod publish_push;
 mod queue_publish;
 mod sift_fetch;
