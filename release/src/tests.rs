@@ -282,6 +282,16 @@ struct FakeSystemctl {
     /// How far a unit's restart advances `clock`, standing for how long its command takes.
     restart_takes: BTreeMap<String, Duration>,
     clock: VirtualClock,
+    /// The units whose state was asked by a spawned `systemctl`, which activation must not do.
+    spawned_reads: RefCell<Vec<String>>,
+    /// How many connections to the manager were opened, and the units each state read asked of.
+    opened: Cell<usize>,
+    conn_reads: RefCell<Vec<String>>,
+    /// The connection's state read of a unit named here fails with this, after that many reads of
+    /// it have answered.
+    read_fails: BTreeMap<String, (usize, String)>,
+    /// Units the manager says it does not have.
+    absent: BTreeSet<String>,
     /// Run at every state read that finds a unit `activating`, as the activation's wait does.
     on_activating_read: Option<Box<dyn Fn() -> String>>,
     at_activating_read: RefCell<Vec<String>>,
@@ -340,6 +350,11 @@ impl FakeSystemctl {
             events_refused: false,
             restart_takes: BTreeMap::new(),
             clock: VirtualClock::default(),
+            spawned_reads: RefCell::new(vec![]),
+            opened: Cell::new(0),
+            conn_reads: RefCell::new(vec![]),
+            read_fails: BTreeMap::new(),
+            absent: BTreeSet::new(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
         }
@@ -387,6 +402,33 @@ impl Events for FakeEvents<'_> {
                 st.active
             }),
         })
+    }
+    fn state(&mut self, unit: &str) -> Result<Option<UnitState>, String> {
+        let sc = self.0;
+        let answered = sc.reads_of(unit);
+        sc.conn_reads.borrow_mut().push(unit.into());
+        if let Some((_, e)) = sc.read_fails.get(unit).filter(|f| answered >= f.0) {
+            return Err(e.clone());
+        }
+        if sc.absent.contains(unit) {
+            return Ok(None);
+        }
+        if let Some(n) = sc.exits_after.borrow_mut().get_mut(unit) {
+            if *n == 0 {
+                sc.states
+                    .borrow_mut()
+                    .entry(unit.into())
+                    .or_default()
+                    .active = "inactive".into();
+            } else {
+                *n -= 1;
+            }
+        }
+        let st = sc.shown(unit);
+        if let (Some(p), "activating") = (&sc.on_activating_read, st.active.as_str()) {
+            sc.at_activating_read.borrow_mut().push(p());
+        }
+        Ok(Some(st))
     }
     fn stop_bound(&mut self, unit: &str) -> Result<Option<Duration>, String> {
         Ok(Some(
@@ -441,6 +483,26 @@ impl Events for FakeEvents<'_> {
 }
 
 impl FakeSystemctl {
+    fn shown(&self, unit: &str) -> UnitState {
+        self.states
+            .borrow()
+            .get(unit)
+            .cloned()
+            .unwrap_or_else(|| UnitState {
+                active: "inactive".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            })
+    }
+
+    fn reads_of(&self, unit: &str) -> usize {
+        self.conn_reads
+            .borrow()
+            .iter()
+            .filter(|u| *u == unit)
+            .count()
+    }
+
     fn invocation(&self, unit: &str) -> String {
         self.invocations
             .borrow()
@@ -490,36 +552,14 @@ impl Systemctl for FakeSystemctl {
         Ok(())
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
-        if let Some(n) = self.exits_after.borrow_mut().get_mut(unit) {
-            if *n == 0 {
-                self.states
-                    .borrow_mut()
-                    .entry(unit.into())
-                    .or_default()
-                    .active = "inactive".into();
-            } else {
-                *n -= 1;
-            }
-        }
-        let st = self
-            .states
-            .borrow()
-            .get(unit)
-            .cloned()
-            .unwrap_or_else(|| UnitState {
-                active: "inactive".into(),
-                result: "success".into(),
-                kind: "simple".into(),
-            });
-        if let (Some(p), "activating") = (&self.on_activating_read, st.active.as_str()) {
-            self.at_activating_read.borrow_mut().push(p());
-        }
-        Ok(st)
+        self.spawned_reads.borrow_mut().push(unit.into());
+        Ok(self.shown(unit))
     }
     fn open_events(&self) -> Result<Box<dyn Events + '_>, String> {
         if self.events_refused {
             return Err("cannot subscribe to the user manager's events: simulated".into());
         }
+        self.opened.set(self.opened.get() + 1);
         Ok(Box::new(FakeEvents(self)))
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
@@ -4179,7 +4219,10 @@ fn a_server_unit_that_fails_to_restart_does_not_fail_the_cache_backends_restart(
     );
     assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
     assert_eq!(
-        activate::cycle_cache_server(&sc),
+        activate::cycle_cache_server(
+            &sc,
+            &mut crate::systemctl::Watch::open(&sc, &skewed_now).unwrap()
+        ),
         Some(format!(
             "release: {SERVER} did not restart: {SERVER}: simulated restart failure"
         ))
@@ -9649,6 +9692,202 @@ fn install_that_cannot_subscribe_to_the_managers_events_restarts_nothing_and_sti
     sc.events_refused = true;
     install_restarting_every_active_unit(&sc, &cfg, &sb);
     assert!(sc.restarts.borrow().is_empty());
+}
+
+/// Release `A` places `web`, `worker`, `job` (a oneshot) and `dropped`; `B` changes the first
+/// three and omits `dropped`. `A` is active and every unit is up.
+fn planned_a_then_one_fewer_unit() -> (Planned, FakeSystemctl) {
+    let p = Planned::new();
+    let sc = p.sc();
+    for (name, kind) in [
+        ("web.service", "simple"),
+        ("worker.service", "simple"),
+        ("job.service", "oneshot"),
+    ] {
+        file(&p.unit(name), &svc("old"));
+        up(&sc, name, kind);
+    }
+    let entries = |cmd: &str, names: &[&str]| {
+        names
+            .iter()
+            .map(|n| unit_entry(&p.unit(n), &svc(cmd), true))
+            .collect::<Vec<_>>()
+    };
+    let three = ["web.service", "worker.service", "job.service"];
+    let mut a = entries("a", &three);
+    a.push(unit_entry(&p.unit("dropped.service"), &svc("d"), true));
+    p.adapter.plan(A, a);
+    p.adapter.plan(B, entries("b", &three));
+    p.activate(&sc, A).unwrap();
+    assert_eq!(sc.shown("dropped.service").active, "active");
+    sc.restarts.borrow_mut().clear();
+    sc.spawned_reads.borrow_mut().clear();
+    sc.conn_reads.borrow_mut().clear();
+    sc.opened.set(0);
+    (p, sc)
+}
+
+#[test_id(to3y8xm)]
+#[test]
+fn an_activation_reads_every_units_state_over_one_connection_and_spawns_none() {
+    let (p, sc) = planned_a_then_one_fewer_unit();
+
+    let out = p.activate(&sc, B).unwrap();
+
+    assert_eq!(
+        out.removed,
+        [p.unit("dropped.service").display().to_string()]
+    );
+    assert_eq!(out.restarted, ["web.service", "worker.service"]);
+    assert_eq!(out.deferred, ["job.service"]);
+    assert_eq!(sc.shown("web.service").active, "active");
+    assert_eq!(sc.shown("worker.service").active, "active");
+    assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
+    assert_eq!(sc.opened.get(), 1);
+    let read = sc.conn_reads.borrow();
+    assert!(read.len() >= 4, "{read:?}");
+    assert!(read.iter().any(|u| u == "dropped.service"), "{read:?}");
+}
+
+#[test_id(t6snc4b)]
+#[test]
+fn a_rollback_reads_every_units_state_over_its_one_connection_and_spawns_none() {
+    let w = world_rolling_back_to_a();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.slow_starts
+        .borrow_mut()
+        .insert("spira-tool-prod.service".into(), 1);
+
+    let rolled = rollback_with(&w, &sc).unwrap();
+
+    assert_eq!(rolled, A);
+    assert_eq!(
+        *sc.restarts.borrow(),
+        vec!["spira-tool-prod.service".to_string(); 2],
+        "it was restarted once more under the target"
+    );
+    assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
+    assert_eq!(sc.opened.get(), 1);
+    assert!(!sc.conn_reads.borrow().is_empty());
+}
+
+fn activation_whose_read_fails_with(said: &str) {
+    let w = world_activating_a_changed_unit();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.read_fails
+        .insert("spira-tool-prod.service".into(), (0, said.into()));
+
+    let e = activate_with(&w, &sc).unwrap_err();
+
+    assert!(
+        e.contains(&format!(
+            "cannot read the state of spira-tool-prod.service: {said}; rolled back"
+        )),
+        "{e}"
+    );
+    assert_eq!(
+        *sc.reloads.borrow(),
+        2,
+        "the units changed and were put back"
+    );
+    assert!(sc.restarts.borrow().is_empty());
+    assert!(!w.cfg.releases.join("current").exists());
+    assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
+}
+
+#[test_id(tglfjap)]
+#[test]
+fn a_state_read_past_its_deadline_rolls_the_activation_back_naming_the_unit() {
+    activation_whose_read_fails_with("GetAll: no reply within 5s");
+}
+
+#[test_id(tjk932j)]
+#[test]
+fn a_state_read_the_bus_answers_with_an_error_rolls_the_activation_back_with_that_error() {
+    activation_whose_read_fails_with("GetAll: org.freedesktop.DBus.Error.NoReply");
+}
+
+#[test_id(t4nc3nx)]
+#[test]
+fn a_failed_read_of_a_removed_unit_refuses_the_activation_before_anything_changes() {
+    let (p, mut sc) = planned_a_then_one_fewer_unit();
+    sc.read_fails.insert(
+        "dropped.service".into(),
+        (0, "LoadUnit: broken pipe".into()),
+    );
+    let units = ["web.service", "worker.service", "dropped.service"];
+    let before = p.standing(&sc, &units);
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(
+        e.contains("cannot read the state of dropped.service: LoadUnit: broken pipe"),
+        "{e}"
+    );
+    assert_eq!(p.standing(&sc, &units), before);
+    assert!(sc.restarts.borrow().is_empty());
+}
+
+#[test_id(thc3qoa)]
+#[test]
+fn a_removed_unit_the_manager_does_not_have_is_not_running_and_the_activation_goes_through() {
+    let (p, mut sc) = planned_a_then_one_fewer_unit();
+    sc.absent.insert("dropped.service".into());
+
+    let out = p.activate(&sc, B).unwrap();
+
+    assert_eq!(
+        out.removed,
+        [p.unit("dropped.service").display().to_string()]
+    );
+    let state = p.w.cfg.state_dir().unwrap();
+    let record = crate::machine::load(&state, B).unwrap().unwrap();
+    assert_eq!(record.state(), Some(ReleaseState::Activated));
+    assert!(sc.reads_of("dropped.service") > 0);
+    assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
+}
+
+#[test_id(t0vnx1a)]
+#[test]
+fn a_cache_server_the_manager_does_not_have_is_left_alone_without_a_warning() {
+    let w = world_activating_a_changed_unit();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.absent.insert(SERVER.into());
+    let mut watch = crate::systemctl::Watch::open(&sc, &skewed_now).unwrap();
+
+    assert_eq!(activate::cycle_cache_server(&sc, &mut watch), None);
+    assert!(sc.restarts.borrow().is_empty());
+}
+
+/// Both passes of the superseded-executable check: the one that finds lc-serve on the old binary
+/// and the one that looks again after restarting it.
+#[test_id(tx2y5k9)]
+#[test]
+fn a_failed_read_in_the_superseded_executable_check_rolls_the_activation_back() {
+    let healing = |fails_after: Option<usize>| {
+        let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
+        let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+        sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
+        lc_serve_running(&sc, &old_bin);
+        if let Some(n) = fails_after {
+            sc.read_fails
+                .insert("lc-serve.service".into(), (n, "GetAll: broken".into()));
+        }
+        let done = activate_with(&w, &sc);
+        (done, sc.reads_of("lc-serve.service"))
+    };
+    let (done, reads) = healing(None);
+    done.unwrap();
+
+    // The last read is the second look; the one before it is the settle, then the first look.
+    for fails_after in [reads - 3, reads - 1] {
+        let e = healing(Some(fails_after)).0.unwrap_err();
+        assert!(
+            e.contains("lc-serve.service: cannot read its state: GetAll: broken")
+                && e.contains("rolled back"),
+            "read {fails_after} of {reads}: {e}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- one activation or rollback at a time

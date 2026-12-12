@@ -632,10 +632,14 @@ fn switch(
         ));
     }
 
+    // The one connection every state read below is made over.
+    let mut watch = Watch::open(ctx.sc, ctx.now)
+        .map_err(|e| format!("{e}; nothing was restarted; nothing changed"))?;
     let snap = (!intent.is_idle())
         .then(|| {
             deploy::Snapshot::take(
                 ctx.sc,
+                &mut watch,
                 &cfg.state_dir()?,
                 intent.plan.as_ref(),
                 &intent.removals,
@@ -828,7 +832,7 @@ fn switch(
         if !unit.ends_with(".service") {
             continue;
         }
-        let st = match ctx.sc.state(unit) {
+        let st = match watch.state(unit) {
             Ok(st) => st,
             Err(e) => {
                 let undo = undo(
@@ -879,21 +883,6 @@ fn switch(
             }
         }
     };
-    let mut watch = match Watch::open(ctx.sc, ctx.now) {
-        Ok(w) => w,
-        Err(e) => {
-            let undo = undo(
-                ctx,
-                env.as_ref(),
-                &changes,
-                conf.as_ref(),
-                prev.as_deref(),
-                snap.as_ref(),
-                None,
-            );
-            return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
-        }
-    };
     let mut failed = Vec::new();
     let mut attempted = Vec::new();
     let mut logs = OwnLogs::default();
@@ -913,7 +902,7 @@ fn switch(
             .mark(u)
             .map_err(|e| format!("cannot read its invocation before the restart: {e}"))
             .and_then(|()| ctx.sc.reset_failed(u))
-            .and_then(|()| restart_unit(ctx.sc, u))
+            .and_then(|()| restart_unit(ctx.sc, &mut watch, u))
         {
             watch.forget(u);
             let bound = (u == STORE_SERVER)
@@ -965,7 +954,7 @@ fn switch(
         }
     }
     if failed.is_empty() {
-        failed.extend(stayed_up(ctx, &out.restarted, &logs));
+        failed.extend(stayed_up(ctx, &mut watch, &out.restarted, &logs));
     }
     if failed.is_empty() {
         failed.extend(heal_stale_executables(
@@ -1061,7 +1050,7 @@ fn switch(
     }
     // Past the last undo: a collection started sooner could remove an env an undo links back to.
     collect_superseded_env(ctx, env.as_ref(), &rel);
-    revive_failed(ctx, &mut out);
+    revive_failed(ctx, &mut watch, &mut out);
     out.unlinked = remove_dangling_bin_links(ctx);
     for s in units::path_shadows(&cfg.unit_dir, &rel, &cfg.releases) {
         eprintln!("release: WARN: {s}");
@@ -1127,7 +1116,7 @@ fn restored_outcome(
             Err(e) => down.push(format!("{}: cannot read its state: {e}", s.unit)),
         }
     }
-    down.extend(stayed_up(ctx, &settled, &OwnLogs::default()));
+    down.extend(stayed_up(ctx, watch, &settled, &OwnLogs::default()));
     let ready = if down.is_empty() {
         let units = match probe.previous_units.as_slice() {
             [] => restarted,
@@ -1317,14 +1306,19 @@ fn superseded_program(exe: &Path, releases: &Path, new: &Path) -> Option<PathBuf
 /// bytes differ from the same program in `new`, each with that binary.
 fn stale_executables(
     ctx: &Ctx,
+    watch: &mut Watch,
     rendered: &[(String, String, String, bool)],
     new: &Path,
-) -> Vec<(String, PathBuf)> {
+) -> Result<Vec<(String, PathBuf)>, String> {
     let mut stale = Vec::new();
     for (unit, _, _, _) in rendered {
-        if !unit.ends_with(".service")
-            || !matches!(ctx.sc.state(unit), Ok(st) if is_up(&st.active) && st.kind != "oneshot")
-        {
+        if !unit.ends_with(".service") {
+            continue;
+        }
+        let st = watch
+            .state(unit)
+            .map_err(|e| format!("{unit}: cannot read its state: {e}"))?;
+        if !is_up(&st.active) || st.kind == "oneshot" {
             continue;
         }
         for exe in ctx.sc.executables(unit) {
@@ -1338,7 +1332,7 @@ fn stale_executables(
             break;
         }
     }
-    stale
+    Ok(stale)
 }
 
 /// Activation does not finish while a long-lived service still executes a superseded
@@ -1352,7 +1346,10 @@ fn heal_stale_executables(
     (timings, watch): (&mut Timings, &mut Watch),
     store_wait: &mut Option<Duration>,
 ) -> Vec<String> {
-    let first = stale_executables(ctx, rendered, new);
+    let first = match stale_executables(ctx, watch, rendered, new) {
+        Ok(found) => found,
+        Err(e) => return vec![e],
+    };
     let mut failed = Vec::new();
     for (unit, exe) in &first {
         eprintln!(
@@ -1366,7 +1363,7 @@ fn heal_stale_executables(
         if let Err(e) = watch
             .mark(unit)
             .and_then(|()| ctx.sc.reset_failed(unit))
-            .and_then(|()| restart_unit(ctx.sc, unit))
+            .and_then(|()| restart_unit(ctx.sc, watch, unit))
         {
             watch.forget(unit);
             failed.push(format!(
@@ -1395,17 +1392,17 @@ fn heal_stale_executables(
             ));
         }
     }
-    failed.extend(
-        stale_executables(ctx, rendered, new)
-            .into_iter()
-            .filter(|(u, _)| healed.contains(u))
-            .map(|(u, e)| {
+    match stale_executables(ctx, watch, rendered, new) {
+        Ok(still) => failed.extend(still.into_iter().filter(|(u, _)| healed.contains(u)).map(
+            |(u, e)| {
                 format!(
                     "{u}: a process still runs {} after its restart",
                     e.display()
                 )
-            }),
-    );
+            },
+        )),
+        Err(e) => failed.push(e),
+    }
     failed
 }
 
@@ -1430,7 +1427,7 @@ fn restart_again_under_target(
         let named = failed.iter().any(|f| f.starts_with(&format!("{u}: ")));
         let up = attempted.contains(u)
             && !named
-            && matches!(ctx.sc.state(u), Ok(st) if st.active == "active");
+            && matches!(watch.state(u), Ok(st) if st.active == "active");
         if up {
             continue;
         }
@@ -1439,7 +1436,7 @@ fn restart_again_under_target(
         match watch
             .mark(u)
             .and_then(|()| ctx.sc.reset_failed(u))
-            .and_then(|()| restart_unit(ctx.sc, u))
+            .and_then(|()| restart_unit(ctx.sc, watch, u))
         {
             Ok(()) => {
                 timings.returned(u);
@@ -1477,7 +1474,7 @@ fn restart_again_under_target(
         .into_iter()
         .filter(|u| !down.iter().any(|d| &d.unit == u))
         .collect();
-    for f in stayed_up(ctx, &settled, &OwnLogs::default()) {
+    for f in stayed_up(ctx, watch, &settled, &OwnLogs::default()) {
         if let Some((unit, state)) = f.split_once(": ") {
             down.push(Down {
                 unit: unit.into(),
@@ -1541,7 +1538,7 @@ fn last_line_since(path: &Path, from: u64) -> Option<String> {
 /// A restarted unit that reached `active` and then left it did not come up: a service that
 /// fails after its start job is reported ready is caught by watching it for the settle time,
 /// not by one read.
-fn stayed_up(ctx: &Ctx, units: &[String], logs: &OwnLogs) -> Vec<String> {
+fn stayed_up(ctx: &Ctx, watch: &mut Watch, units: &[String], logs: &OwnLogs) -> Vec<String> {
     const POLLS: u32 = 5;
     let mut gone: BTreeSet<String> = BTreeSet::new();
     let mut failed = Vec::new();
@@ -1551,7 +1548,7 @@ fn stayed_up(ctx: &Ctx, units: &[String], logs: &OwnLogs) -> Vec<String> {
             if gone.contains(u) {
                 continue;
             }
-            let why = match ctx.sc.state(u) {
+            let why = match watch.state(u) {
                 Ok(st) if st.active == "active" => continue,
                 Ok(st) => format!(
                     "did not stay up after its restart (ActiveState={}, Result={}){}",
@@ -1568,7 +1565,7 @@ fn stayed_up(ctx: &Ctx, units: &[String], logs: &OwnLogs) -> Vec<String> {
     failed
 }
 
-fn revive_failed(ctx: &Ctx, out: &mut Switched) {
+fn revive_failed(ctx: &Ctx, watch: &mut Watch, out: &mut Switched) {
     let failed = match ctx.sc.list_failed("spira-*.service") {
         Ok(f) => f,
         Err(e) => return eprintln!("release: WARN: cannot list failed units: {e}"),
@@ -1581,7 +1578,7 @@ fn revive_failed(ctx: &Ctx, out: &mut Switched) {
         match ctx
             .sc
             .reset_failed(&u)
-            .and_then(|()| restart_unit(ctx.sc, &u))
+            .and_then(|()| restart_unit(ctx.sc, watch, &u))
         {
             Ok(()) => out.revived.push(u),
             Err(e) => eprintln!("release: WARN: {u} is still failed: {e}"),
@@ -1696,7 +1693,7 @@ fn undo(
     conf: Option<&ReplacedConf>,
     prev: Option<&str>,
     snap: Option<&deploy::Snapshot>,
-    mut cycling: Option<Cycling>,
+    cycling: Option<Cycling>,
 ) -> String {
     // The env goes first: what is restarted below must resolve the old release's tools.
     let mut errs: Vec<String> = restore_env(ctx, env).err().into_iter().collect();
@@ -1723,9 +1720,9 @@ fn undo(
     if let Err(e) = ctx.sc.daemon_reload() {
         errs.push(format!("daemon-reload: {e}"));
     }
-    for u in cycling.as_ref().map_or(&[][..], |c| c.restarted) {
-        let marked = match cycling.as_mut() {
-            Some(c) => match c.watch.mark(u) {
+    if let Some(c) = cycling {
+        for u in c.restarted {
+            let marked = match c.watch.mark(u) {
                 Ok(()) => true,
                 Err(e) => {
                     errs.push(format!(
@@ -1733,18 +1730,13 @@ fn undo(
                     ));
                     false
                 }
-            },
-            None => false,
-        };
-        if let Err(e) = restart_unit(ctx.sc, u) {
-            errs.push(format!("restart {u} on the previous release: {e}"));
-            if let Some(c) = cycling.as_mut() {
+            };
+            if let Err(e) = restart_unit(ctx.sc, c.watch, u) {
+                errs.push(format!("restart {u} on the previous release: {e}"));
                 c.watch.forget(u);
+                continue;
             }
-            continue;
-        }
-        if let (true, Some(c)) = (marked, cycling.as_mut()) {
-            if c.waited_on.contains(u) {
+            if marked && c.waited_on.contains(u) {
                 let s = c
                     .watch
                     .settle(ctx.sc, std::slice::from_ref(u), ctx.settle)
@@ -2098,13 +2090,13 @@ fn first_difference<'a>(
         .min()
 }
 
-fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
+fn restart_unit(sc: &dyn Systemctl, watch: &mut Watch, unit: &str) -> Result<(), String> {
     if unit == KILL_RESTARTED {
         return sc.kill(unit);
     }
     sc.restart(unit)?;
     if unit == COMPILER_CACHE_BACKEND {
-        if let Some(warning) = cycle_cache_server(sc) {
+        if let Some(warning) = cycle_cache_server(sc, watch) {
             eprintln!("{warning}");
         }
     }
@@ -2114,14 +2106,11 @@ fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
 /// Cycled as a unit so only its cgroup is signalled: other sccache servers belong to someone
 /// else. An inactive unit is left for the next build setup. Best effort: a failure is only the
 /// returned warning.
-pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
+pub(crate) fn cycle_cache_server(sc: &dyn Systemctl, watch: &mut Watch) -> Option<String> {
     let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
-    let cycled = sc.state(&unit).and_then(|s| {
-        if s.active == "active" {
-            sc.restart(&unit)
-        } else {
-            Ok(())
-        }
+    let cycled = watch.state(&unit).and_then(|s| match s.active.as_str() {
+        "active" => sc.restart(&unit),
+        _ => Ok(()),
     });
     cycled
         .err()

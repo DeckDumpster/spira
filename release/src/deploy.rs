@@ -4,7 +4,7 @@
 
 use crate::fsutil;
 use crate::machine::Ready;
-use crate::systemctl::Systemctl;
+use crate::systemctl::{Systemctl, Watch};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -800,6 +800,7 @@ impl Snapshot {
     /// Reads the earlier state of every planned and removed path, and of each removed unit.
     pub fn take(
         sc: &dyn Systemctl,
+        watch: &mut Watch,
         state: &Path,
         plan: Option<&Plan>,
         removals: &[(Kind, PathBuf)],
@@ -839,7 +840,11 @@ impl Snapshot {
             removed.push(UnitPrior {
                 enabled: sc.is_enabled(&unit)?,
                 up: matches!(
-                    sc.state(&unit)?.active.as_str(),
+                    watch
+                        .state(&unit)
+                        .map_err(|e| format!("cannot read the state of {unit}: {e}"))?
+                        .active
+                        .as_str(),
                     "active" | "activating" | "reloading"
                 ),
                 unit,
