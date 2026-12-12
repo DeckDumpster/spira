@@ -359,6 +359,17 @@ impl Action {
     }
 }
 
+/// A turn that read nothing has spent the wake it was called on: the grace ends still ahead are
+/// armed again, and one already passed is not.
+fn grace_wake(carry: &Carry, now_ms: u64, grace_ms: u64) -> Option<u64> {
+    carry
+        .unread_since
+        .values()
+        .map(|since| since.saturating_add(grace_ms))
+        .filter(|end| *end > now_ms)
+        .min()
+}
+
 pub struct Decide {
     asks: Vec<Ask>,
 }
@@ -494,7 +505,8 @@ impl Decide {
             ..carry.clone()
         }
         .with_reads();
-        kept(carry, next, vec![], None)
+        let wake = grace_wake(carry, input.now_ms, input.config.grace_ms);
+        kept(carry, next, vec![], wake)
     }
 }
 
@@ -539,7 +551,8 @@ impl Decider for Decide {
                 .and_then(|f| self.woke(input, f));
             return woke.unwrap_or_else(|_| {
                 let next = carry.clone().with_reads();
-                kept(carry, next, vec![], None)
+                let wake = grace_wake(carry, input.now_ms, input.config.grace_ms);
+                kept(carry, next, vec![], wake)
             });
         };
         match (asked.name.as_str(), outcome) {
@@ -563,7 +576,7 @@ impl Decider for Decide {
                 Err(_) => Decision {
                     effects: vec![],
                     carry: carry.clone(),
-                    next_wake_ms: None,
+                    next_wake_ms: grace_wake(carry, input.now_ms, input.config.grace_ms),
                 },
             },
             (OBSERVE, _) => self.unanswered(input, &asked.input),

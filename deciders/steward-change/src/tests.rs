@@ -497,3 +497,24 @@ fn the_observe_is_asked_with_what_the_row_published_and_an_unparsable_answer_cha
         (0, &held, None)
     );
 }
+
+#[test_id(t6w6w29)]
+#[test]
+fn a_turn_that_reads_nothing_inside_the_grace_keeps_the_wake_at_its_end() {
+    let grace = Config { grace_ms: 1_000 };
+    let carry = Carry {
+        unread_since: [("u t".to_string(), 100)].into(),
+        ..carried(7)
+    };
+    let facts = Facts::default();
+    let failed = |now| {
+        let event = answered(OBSERVE, "", Outcome::Failed("down".into()));
+        turn_under(&grace, event, &carry, Ok(&facts), now)
+    };
+    let unfetched = |now| turn_under(&grace, Event::Woke, &carry, Err("store down"), now);
+    for read_nothing in [&failed as &dyn Fn(u64) -> _, &unfetched] {
+        assert_eq!(read_nothing(500).next_wake_ms, Some(1_100));
+        assert!(published(&read_nothing(500)).is_empty());
+        assert_eq!(read_nothing(1_100).next_wake_ms, None, "never re-armed once past");
+    }
+}
