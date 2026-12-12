@@ -714,10 +714,14 @@ fn registry_packages(dep_info: &str) -> Vec<String> {
         for chunk in line.split(CARGO_DOWNLOADS[0]).skip(1) {
             let mut parts = chunk.split('/').skip(1);
             let Some(dir) = parts.next() else { continue };
-            let bytes = dir.as_bytes();
-            let cut = (1..bytes.len())
-                .find(|&i| bytes[i - 1] == b'-' && bytes[i].is_ascii_digit())
-                .map(|i| i - 1);
+            let cut = dir.match_indices('-').map(|(i, _)| i).find(|&i| {
+                let core = dir[i + 1..].split(['-', '+']).next().unwrap_or("");
+                let parts: Vec<_> = core.split('.').collect();
+                parts.len() == 3
+                    && parts
+                        .iter()
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            });
             if let Some(cut) = cut {
                 out.push(dir[..cut].replace('_', "-"));
             }
@@ -1042,10 +1046,8 @@ pub fn warm_start(
             purge_path_bound_units(dest, &built_in)
                 + purge_path_bound_units(&beside.join(NESTED).join(BUILD_DIR), &built_in)
         };
-        if built_in != tree {
-            for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
-                rehome_downloaded_units(&d, &built_in, tree)?;
-            }
+        for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
+            rehome_downloaded_units(&d, &built_in, tree)?;
         }
         clean(beside)?;
         Ok((counts, bound))
@@ -2275,26 +2277,41 @@ mod tests {
     #[test_id(tkx7p2m)]
     #[test]
     fn a_hyphenated_downloaded_packages_records_name_no_tree_but_the_adopting_one() {
+        hyphenated_records_adopted(false);
+    }
+
+    #[test_id(tkx7p3n)]
+    #[test]
+    fn a_directory_adopted_again_by_its_recorded_builder_loses_the_prebuild_paths_it_still_names() {
+        hyphenated_records_adopted(true);
+    }
+
+    fn hyphenated_records_adopted(builder_adopts: bool) {
         let t = testkit::TempDir::new("gate-warm-hyphen");
         let root = t.path().join("root");
-        let donor_tree = t.path().join("w/.gate.h.a");
+        let donor_tree = t.path().join(if builder_adopts {
+            ".gate.h.stale"
+        } else {
+            "w/.gate.h.a"
+        });
+        let outside = t.path().join("w/.gate.h.keep/target/debug/build/x/out");
         let prebuild = t.path().join(".gate.h.prebuild");
         let (tree, commit) = donor(t.path(), "a", true);
         let source = t
             .path()
-            .join("cargo/registry/src/index-0f/foo-bar-1.0.0/src/lib.rs");
+            .join("cargo/registry/src/index-0f/foo-2d-bar-1.0.0/src/lib.rs");
         let source = source.to_str().unwrap();
         let (bh, fh) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
         let record = |tree: &Path| {
-            tree.join(format!("target/debug/build/foo-bar-{bh}/out"))
+            tree.join(format!("target/debug/build/foo-2d-bar-{bh}/out"))
                 .display()
                 .to_string()
         };
         for sub in ["debug", "nested/debug"] {
             let sub = sub.replace("nested", NESTED);
             let d = root.join("a").join(sub);
-            let unit = d.join(format!("build/foo-bar-{bh}"));
-            let fp = d.join(format!(".fingerprint/foo-bar-{fh}"));
+            let unit = d.join(format!("build/foo-2d-bar-{bh}"));
+            let fp = d.join(format!(".fingerprint/foo-2d-bar-{fh}"));
             fs::create_dir_all(unit.join("out")).unwrap();
             fs::write(unit.join("out/gen.rs"), "x").unwrap();
             fs::create_dir_all(&fp).unwrap();
@@ -2324,13 +2341,16 @@ mod tests {
             )
             .unwrap();
             fs::write(unit.join("root-output"), record(&prebuild)).unwrap();
+            let mut kept = fs::read_to_string(unit.join("output")).unwrap();
+            kept.push_str(&format!("cargo:rerun-if-changed={}\n", outside.display()));
+            fs::write(unit.join("output"), kept).unwrap();
         }
         assert!(donate(
             &root,
             "r",
             &root.join("a/debug"),
             &commit,
-            &donor_tree
+            if builder_adopts { &tree } else { &donor_tree }
         ));
         let dest = empty_dest(&root);
         fs::create_dir_all(tree.join("target")).unwrap();
@@ -2342,10 +2362,10 @@ mod tests {
         for d in [dest.clone(), root.join("dest").join(NESTED).join("debug")] {
             for f in [
                 format!("deps/fb-{fh}.d"),
-                format!(".fingerprint/foo-bar-{fh}/dep-lib-fb"),
-                format!(".fingerprint/foo-bar-{fh}/run-build-script-build-script-build.json"),
-                format!("build/foo-bar-{bh}/output"),
-                format!("build/foo-bar-{bh}/root-output"),
+                format!(".fingerprint/foo-2d-bar-{fh}/dep-lib-fb"),
+                format!(".fingerprint/foo-2d-bar-{fh}/run-build-script-build-script-build.json"),
+                format!("build/foo-2d-bar-{bh}/output"),
+                format!("build/foo-2d-bar-{bh}/root-output"),
             ] {
                 let text = String::from_utf8_lossy(&fs::read(d.join(&f)).unwrap()).into_owned();
                 assert!(!text.contains(donor_tree.to_str().unwrap()), "{f}: {text}");
@@ -2353,7 +2373,40 @@ mod tests {
                 assert!(text.contains(&mine), "{f}: {text}");
             }
             assert!(Path::new(&mine).join("gen.rs").is_file());
+            let output =
+                fs::read_to_string(d.join(format!("build/foo-2d-bar-{bh}/output"))).unwrap();
+            assert!(output.contains(outside.to_str().unwrap()), "{output}");
         }
+    }
+
+    #[test_id(tkx7p4o)]
+    #[test]
+    fn rehoming_a_record_keeps_its_modification_time() {
+        let t = testkit::TempDir::new("gate-warm-rehome-mtime");
+        let (from, to) = (t.path().join("w/.gate.h.a"), t.path().join("w/.gate.h.b"));
+        let d = t.path().join("debug");
+        fs::create_dir_all(d.join("deps")).unwrap();
+        let file = d.join("deps/reg-aaaa.d");
+        fs::write(
+            &file,
+            format!(
+                "x: c/registry/src/i/reg-1.0.0/src/lib.rs {}/out\n",
+                from.display()
+            ),
+        )
+        .unwrap();
+        let old = SystemTime::now() - Duration::from_secs(86_400 * 3);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(rehome_downloaded_units(&d, &from, &to), Ok(1));
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), old);
+        assert!(fs::read_to_string(&file)
+            .unwrap()
+            .contains(to.to_str().unwrap()));
     }
 
     #[test_id(tiffd0i)]
