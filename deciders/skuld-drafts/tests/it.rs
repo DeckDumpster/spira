@@ -766,7 +766,7 @@ fn a_matched_requests_drafts_are_filed_in_order_with_their_edges_and_said_in_one
         assert!(labels.contains("plan") && labels.contains("repo:demo"), "{labels}");
         assert!(!filer.express(id));
     }
-    assert_eq!(blocks(&filer.issue(&two)), [one.clone()]);
+    assert_eq!(blocks(&filer.issue(&two)), std::slice::from_ref(&one));
     assert!(blocks(&filer.issue(&one)).is_empty());
     assert_eq!(filer.items().len(), 2);
     let said = f.said();
@@ -860,7 +860,7 @@ fn a_refused_draft_is_named_holds_back_what_waits_on_it_and_is_not_tried_again()
 #[test]
 fn a_draft_already_filed_is_not_filed_again_after_a_lost_answer_or_a_filing_by_hand() {
     let filer = Filer::new("skuld-drafts-once");
-    let (request, carried) = filer.request(&[ONE, TWO], false);
+    let (_, carried) = filer.request(&[ONE, TWO], false);
     let mut first = filing_world(&filer, carried);
     first.lose.store(true, Ordering::SeqCst);
     first.w.woken();
