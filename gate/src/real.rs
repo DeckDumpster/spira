@@ -1864,8 +1864,8 @@ impl World for Real {
         *self.cancel.borrow_mut() = Some(crate::machine::cancel_path(run, &r.id));
         crate::machine::save(run, r)
     }
-    fn machine_cancelled(&self, run: &Path, id: &str) -> bool {
-        crate::machine::cancel_requested(run, id)
+    fn machine_cancelled(&self, run: &Path, id: &str) -> Option<&'static str> {
+        crate::machine::cancel_cause(run, id)
     }
     fn machine_clear_cancel(&self, run: &Path, id: &str) {
         crate::machine::clear_cancel(run, id)
