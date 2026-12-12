@@ -2630,8 +2630,8 @@ fn flip_rerun(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32>
     None
 }
 
-/// One fix bead per test still in `flip_tests`, each struck from the record once filed. Err: a
-/// flip is never landed without its record.
+/// One fix bead per test still in `flip_tests` (its open one, else a new one), each struck from
+/// the record once it has one. Err: a flip is never landed without its record.
 pub(super) fn file_flips(
     w: &World,
     c: &Ctx,
@@ -2654,10 +2654,12 @@ pub(super) fn file_flips(
         let body = format!(
             "{test} was red on batch PR {pr} and run {run} was rerun once on the same tree (law-a-flipping-test-is-disabled-by-a-registry-row). No registry row was written, so it can flip again on a later batch.\n\nFirst run: {first}\nRerun:     {second}\n\n## Build\n\nFind the nondeterminism in {test} in {name}, then fix the test or replace it with a deterministic one.\n"
         );
-        let id = w
-            .lib
-            .file_flip_fix(&c.s.run, name, &title, &body)
-            .map_err(|e| format!("the fix bead of flipped test {test} could not be filed: {e}"))?;
+        let key = gate::flip::pr_test_key(name == c.s.home_repo, test);
+        let records = w.lib.fix_records();
+        let id = gate::flip::fix_item(&*records, name, &key, &mut || {
+            w.lib.file_flip_fix(&c.s.run, name, &title, &body, &key)
+        })
+        .map_err(|e| format!("the fix bead of flipped test {test} could not be filed: {e}"))?;
         let rest = tests[i + 1..].join(",");
         let add: Vec<(&str, &str)> = (!rest.is_empty())
             .then_some((FLIP_TESTS, rest.as_str()))

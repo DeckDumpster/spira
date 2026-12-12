@@ -1358,14 +1358,20 @@ impl Lib for RealLib {
         repo: &str,
         title: &str,
         body: &str,
+        test: &str,
     ) -> Result<String, String> {
-        gate::flip::file_fix_via(
+        gate::flip::file_flip(
             &spira_config::bounded::Bounded::output,
             &run.join("tmp"),
             repo,
             title,
             body,
+            None,
+            test,
         )
+    }
+    fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_> {
+        Box::new(gate::flip::StoreRecords::new(self.home.clone()))
     }
     fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
         let field = format!("{}={origin}", bead::CAME_FROM_KEY);

@@ -118,6 +118,7 @@ struct Fake {
     registry_rows: RefCell<Vec<(String, String, String)>>,
     /// Why filing a fix bead, or writing its row, is refused.
     fix_refused: RefCell<Option<String>>,
+    records: crate::flip::MemoryRecords,
     row_refused: RefCell<Option<String>>,
     prior_since: RefCell<Vec<i64>>,
     gate_starts: RefCell<Vec<String>>,
@@ -387,6 +388,7 @@ impl Fake {
             fix_origins: RefCell::new(Vec::new()),
             registry_rows: RefCell::new(Vec::new()),
             fix_refused: RefCell::new(None),
+            records: Default::default(),
             row_refused: RefCell::new(None),
             flips_body: RefCell::new(Vec::new()),
             flip_answer: RefCell::new(Ok(())),
@@ -1001,7 +1003,13 @@ impl World for Fake {
         self.fix_origins.borrow_mut().push(bead.into());
         let mut all = self.fix_beads.borrow_mut();
         all.push((repo.into(), test.into(), title.into(), body.into()));
-        Ok(format!("sp-fix{}", all.len()))
+        let id = format!("sp-fix{}", all.len());
+        let key = crate::ports::flip_test_id(test).unwrap_or_else(|| test.into());
+        self.records.item(&id, &key, "READY");
+        Ok(id)
+    }
+    fn fix_records(&self) -> Box<dyn crate::flip::FixRecords + '_> {
+        Box::new(&self.records)
     }
     fn registry_disable(
         &self,
@@ -12259,4 +12267,61 @@ fn a_fence_that_could_not_run_for_a_cause_outside_the_tree_is_a_no_verdict_namin
         "{}",
         g.stderr()
     );
+}
+
+/// A judged flip of `t::t0aaaaa` over `seed`ed fix records.
+fn flip_over(seed: impl Fn(&crate::flip::MemoryRecords)) -> (Fake, i32) {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
+    seed(&f.records);
+    let rc = f.run();
+    (f, rc)
+}
+
+#[test_id(t0wgpxh)]
+#[test]
+fn a_flip_of_a_test_with_an_open_fix_item_writes_its_row_on_that_item_and_files_nothing() {
+    let (f, rc) = flip_over(|r| {
+        r.rows
+            .borrow_mut()
+            .push(("test:t0aaaaa".into(), "sp-hand".into()));
+        r.item("sp-hand", "", "READY");
+    });
+    assert_eq!(rc, PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty());
+    assert_eq!(f.registry_rows.borrow()[0].1, "sp-hand");
+    assert!(f.stderr().contains("fix bead sp-hand"), "{}", f.stderr());
+}
+
+#[test_id(t9ibaux)]
+#[test]
+fn a_gate_flip_of_a_test_whose_fix_item_landed_files_one_that_the_next_flip_reuses() {
+    let (f, rc) = flip_over(|r| r.item("sp-done", "test:t0aaaaa", "LANDED"));
+    assert_eq!(rc, PASS, "{}", f.stderr());
+    assert_eq!(f.fix_beads.borrow().len(), 1);
+    assert_eq!(f.registry_rows.borrow()[0].1, "sp-fix1");
+    let filed: Vec<String> = f
+        .records
+        .items
+        .borrow()
+        .iter()
+        .map(|i| i.0.clone())
+        .collect();
+    assert_eq!(filed, ["sp-done", "sp-fix1"]);
+    let again = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *again.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
+    again.records.item("sp-fix1", "test:t0aaaaa", "READY");
+    assert_eq!(again.run(), PASS);
+    assert!(again.fix_beads.borrow().is_empty());
+    assert_eq!(again.registry_rows.borrow()[0].1, "sp-fix1");
+}
+
+#[test_id(ta0trgb)]
+#[test]
+fn a_gate_flip_whose_records_cannot_be_read_is_flip_unrecorded_and_files_nothing() {
+    let (f, rc) = flip_over(|r| r.unreadable.set(true));
+    assert_eq!(rc, NOVERDICT);
+    assert!(meter(&f).contains("flip-unrecorded"), "{}", meter(&f));
+    assert!(f.stderr().contains("t::t0aaaaa"), "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
 }

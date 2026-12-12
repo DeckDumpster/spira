@@ -549,6 +549,7 @@ struct FLib {
     bug_not_filed: RefCell<Option<NotFiled>>,
     amend_ok: Cell<bool>,
     flip_filing_down: Cell<bool>,
+    fixes: gate::flip::MemoryRecords,
     /// When set, what `amend_bug` fails with.
     note_not_filed: RefCell<Option<NotFiled>>,
     dead_beads: RefCell<Vec<String>>,
@@ -759,12 +760,21 @@ impl Lib for FLib {
         repo: &str,
         title: &str,
         body: &str,
+        test: &str,
     ) -> Result<String, String> {
         self.log(format!("file_flip_fix {repo} {title}\n{body}"));
         if self.flip_filing_down.get() {
             return Err("bead.sh file exited 1: store down".into());
         }
-        Ok("sp-flip".into())
+        let id = match self.fixes.items.borrow().len() {
+            0 => "sp-flip".to_string(),
+            n => format!("sp-flip{n}"),
+        };
+        self.fixes.item(&id, test, "READY");
+        Ok(id)
+    }
+    fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_> {
+        Box::new(&self.fixes)
     }
     fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
         self.log(format!("record_origin {actor} {id} {origin}"));
@@ -2888,6 +2898,7 @@ impl T {
             bug_not_filed: RefCell::default(),
             amend_ok: Cell::new(true),
             flip_filing_down: Cell::new(false),
+            fixes: Default::default(),
             note_not_filed: RefCell::default(),
             dead_beads: RefCell::new(Vec::new()),
             pf_rc: Cell::new(0),

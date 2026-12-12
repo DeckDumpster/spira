@@ -324,6 +324,7 @@ pub(super) fn set_state(
         deps: Vec::new(),
         description,
         external_ref: String::new(),
+        metadata: Vec::new(),
         assignee: String::new(),
         id: None,
         inherit_labels: false,

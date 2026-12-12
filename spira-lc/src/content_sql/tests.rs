@@ -522,8 +522,8 @@ fn a_quote_in_a_value_cannot_end_the_string() {
 #[test_id(t1r6mks)]
 #[test]
 fn a_flag_the_door_does_not_serve_is_refused_by_name() {
-    let e = parse(&v(&["list", "--metadata-field", "a=b"])).unwrap_err();
-    assert!(e.contains("--metadata-field"), "{e}");
+    let e = parse(&v(&["list", "--spec-id", "a"])).unwrap_err();
+    assert!(e.contains("--spec-id"), "{e}");
     assert!(parse(&v(&["list", "--closed-after", "yesterday"]))
         .unwrap_err()
         .contains("--closed-after"));
@@ -1419,4 +1419,18 @@ fn a_ref_read_is_one_exact_match_on_external_ref_and_never_a_scan() {
         "[]"
     );
     assert!(parse(&v(&["ref"])).is_err() && parse(&v(&["ref", "a", "b"])).is_err());
+}
+
+#[test_id(tq5l9sz)]
+#[test]
+fn a_metadata_field_filters_the_list_by_that_keys_exact_value() {
+    let l = parsed_list(&["list", "--metadata-field", "flip_test=a'b"]);
+    assert!(
+        l.where_clause(DB)
+            .contains(r#"JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."flip_test"')) = 'a\'b'"#),
+        "{}",
+        l.where_clause(DB)
+    );
+    assert!(parse(&v(&["list", "--metadata-field", "no-value"])).is_err());
+    assert!(parse(&v(&["list", "--metadata-field", "a\"b=c"])).is_err());
 }

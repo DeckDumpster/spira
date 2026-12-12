@@ -872,22 +872,21 @@ impl drive::RoundOps for LiveOps<'_> {
 
     fn file_unreached_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
         let red = self.red_output();
-        for (test, reading) in flips {
-            let bead = io::file_unreached_flip_bead(
-                self.env,
-                self.repo,
-                test,
-                &self.round_branch,
-                reading,
-                red.as_deref(),
-            )
-            .map_err(|e| format!("cannot file the fix item for {test}: {e}"))?;
-            println!(
-                "batcher {}: {test} was red and green on a rerun of the same tree — fix item {bead}",
-                self.repo.name
-            );
-        }
-        Ok(())
+        let (env, repo, branch) = (self.env, self.repo, self.round_branch.clone());
+        io::file_unreached_flips_with(
+            &io::StoreRecords::new(env.home.clone()),
+            &repo.name,
+            &mut |test, reading| {
+                io::file_unreached_flip_bead(env, repo, test, &branch, reading, red.as_deref())
+            },
+            flips,
+            &mut |test, bead| {
+                println!(
+                    "batcher {}: {test} was red and green on a rerun of the same tree — fix item {bead}",
+                    repo.name
+                );
+            },
+        )
     }
 
     fn await_rerun_red_mender(

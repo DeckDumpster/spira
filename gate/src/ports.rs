@@ -418,6 +418,8 @@ pub trait World {
     ) -> Result<String, String> {
         Err("no bead filing in this world".into())
     }
+    /// The records that say whether a flipped test already has an open fix item.
+    fn fix_records(&self) -> Box<dyn crate::flip::FixRecords + '_>;
     /// Writes the registry row that disables `test` for the registry's hold, naming `bead`.
     fn registry_disable(
         &self,

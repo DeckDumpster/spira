@@ -410,8 +410,8 @@ Before either, a red that names only tests, in the log tail or the failure excer
 asks the forge for `workflow-rerun --flip`. The keys are written first so a pass that dies between the two
 leaves a later red read as the second one; the other order could land a flaky test with no record of it.
 If the rerun does not start the keys are dropped and the red is attributed or judged. A red on the rerun strikes
-`flip_tests`: red on both runs is a defect, not a flip. A green on the rerun owes one fix bead per test
-still in `flip_tests`, filed before the batch lands; a filing that fails ends the pass with exit 1 and the
+`flip_tests`: red on both runs is a defect, not a flip. A green on the rerun owes each test
+still in `flip_tests` its fix bead (the open one, else a new one) before the batch lands; a filing that fails ends the pass with exit 1 and the
 record open. A rebuild on a moved base drops all three keys, because the new head's run is a new one.
 
 A file named `attributing-<pr>` in the repository's queue directory is never skipped silently: each is

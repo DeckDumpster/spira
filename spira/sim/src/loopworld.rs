@@ -1316,6 +1316,8 @@ fn attribute_flips(w: &World, leg: &bl::Leg, flips: &[Flip]) -> Result<String, S
             Ok(f.follow_on.clone())
         };
         batcher_cut::io::disable_flips_with(
+            &batcher_cut::io::MemoryRecords::default(),
+            "spira",
             &mut file_bead,
             &mut |t, b, r| reg.disable(now, t, b, r),
             &pass,
