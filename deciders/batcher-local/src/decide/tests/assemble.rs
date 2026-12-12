@@ -294,7 +294,6 @@ fn an_assemble_or_a_round_open_shadowed_under_observe_ends_the_cut_and_is_not_as
     assert_eq!(state_of(&open.carry), State::Idle);
 }
 
-
 #[test_id(tvav2wc)]
 #[test]
 fn a_conflict_is_noted_on_the_member_once_with_the_members_and_files_it_conflicts_over() {
