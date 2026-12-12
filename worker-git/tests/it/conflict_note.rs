@@ -12,7 +12,7 @@ fn a_conflict_note_is_written_and_leaves_other_beads_records_alone() {
     let tmp = testkit::TempDir::new("conflict-note");
     let home = tmp.path().to_path_buf();
     testkit::write_exe(
-        &home.join("bead.sh"),
+        home.join("bead.sh"),
         "printf '%s\\n' \"$@\" >>\"$SPIRA_HOME/said\"\n",
     );
     let records = home.join("batcher-left-out/fixture");
