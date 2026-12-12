@@ -10210,7 +10210,7 @@ fn absolve_clears_a_red_only_the_gate_recorded() {
 
 const OWN_IMAGE: &str = "docker.io/library/rust:1.99.1-bookworm";
 
-fn declare_own_testenv(t: &T) {
+pub(super) fn declare_own_testenv(t: &T) {
     let wt = PathBuf::from(&kv_of(t, "round")["worktree"]);
     fs::create_dir_all(wt.join(".spira")).unwrap();
     fs::write(

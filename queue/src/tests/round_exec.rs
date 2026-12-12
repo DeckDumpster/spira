@@ -2,7 +2,7 @@
 //! identifier and inputs are on the round's record before it is sent, and a certify that finds
 //! the pass again takes it up instead of judging it left open.
 
-use super::round::{batch_of, events_of, kv_of, round_world};
+use super::round::{batch_of, declare_own_testenv, events_of, kv_of, round_world};
 use super::*;
 
 fn executor_world() -> (T, String) {
@@ -33,7 +33,7 @@ fn passes_named(t: &T) -> Vec<String> {
         .calls
         .borrow()
         .iter()
-        .filter(|c| c.starts_with("round-vm "))
+        .filter(|c| c.starts_with("round-vm ") || c.starts_with("repo-round-vm "))
         .filter_map(|c| c.split(" pass=").nth(1).map(str::to_string))
         .collect()
 }
@@ -196,4 +196,135 @@ fn abandoning_a_round_stops_the_pass_it_has_on_the_executor() {
         *t.scripts.ended_passes.borrow(),
         [format!("{batch}.p1 stop")]
     );
+}
+
+fn snapshot(at: u64, rows: &[&str]) -> String {
+    let mut s = format!("# test-registry deny-list at={at} rows={}\n", rows.len());
+    for r in rows {
+        s.push_str(r);
+        s.push('\n');
+    }
+    s
+}
+
+fn serve_snapshot(t: &T, text: String) {
+    *t.scripts.deny_list.borrow_mut() = Some(Ok(text));
+}
+
+/// A round with an executor and a CI entry whose first certify lost the executor's reply.
+fn ci_round_left_open(rows: &[&str], with_ci: bool) -> (T, String) {
+    let (t, batch) = executor_world();
+    if with_ci {
+        declare_own_testenv(&t);
+    }
+    serve_snapshot(&t, snapshot(t.clock.now(), rows));
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    (t, batch)
+}
+
+fn assert_same_pass_recovered(t: &T, batch: &str, started: usize) {
+    assert_eq!(
+        passes_named(t),
+        [format!("{batch}.p1"), format!("{batch}.p1")]
+    );
+    assert_eq!(
+        kv_of(t, "round").get("exec-pass"),
+        Some(&format!("{batch}.p1"))
+    );
+    let after = &events_of(t, batch)[started..];
+    assert!(
+        !after
+            .iter()
+            .any(|e| e.contains("PassIncomplete") || e.contains("PassStarted")),
+        "{after:?}"
+    );
+    assert!(!t.out().contains("deny-list ("), "{}", t.out());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack")]
+    );
+}
+
+fn recertify_later(t: &T, batch: &str, rows: &[&str]) -> usize {
+    t.clock.now.set(t.clock.now() + 5000);
+    serve_snapshot(t, snapshot(t.clock.now(), rows));
+    let started = events_of(t, batch).len();
+    assert_eq!(t.run(&["round", "certify", batch]), 0, "{}", t.err());
+    started
+}
+
+#[test_id(tclm001)]
+#[test]
+fn an_empty_deny_list_taken_later_leaves_a_ci_entry_pass_recoverable() {
+    let (t, batch) = ci_round_left_open(&[], true);
+    let started = recertify_later(&t, &batch, &[]);
+    assert_same_pass_recovered(&t, &batch, started);
+}
+
+#[test_id(tclm002)]
+#[test]
+fn unchanged_deny_rows_taken_later_leave_a_ci_entry_pass_recoverable() {
+    let rows = ["deny\ttest-a\tsp-z\t99999", "flaky\ttest-b\tsp-y\t88888"];
+    let (t, batch) = ci_round_left_open(&rows, true);
+    let started = recertify_later(&t, &batch, &rows);
+    assert_same_pass_recovered(&t, &batch, started);
+}
+
+/// Guard: the kept snapshot of a round with no CI entry was already recovered on main.
+#[test_id(tclm003)]
+#[test]
+fn a_kept_snapshot_with_the_clock_advanced_leaves_the_pass_recoverable() {
+    let (t, batch) = ci_round_left_open(&[], false);
+    let started = recertify_later(&t, &batch, &[]);
+    assert_same_pass_recovered(&t, &batch, started);
+}
+
+fn assert_new_pass_for_changed_rows(first: &[&str], later: &[&str]) {
+    let (t, batch) = ci_round_left_open(first, true);
+    recertify_later(&t, &batch, later);
+    assert_eq!(
+        passes_named(&t),
+        [format!("{batch}.p1"), format!("{batch}.p2")]
+    );
+    let out = t.out();
+    assert!(
+        out.contains("deny-list (") && out.contains("its evidence is refused for this state"),
+        "{out}"
+    );
+    assert_eq!(
+        kv_of(&t, "round").get("exec-pass"),
+        Some(&format!("{batch}.p2"))
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop"), format!("{batch}.p2 ack")]
+    );
+}
+
+#[test_id(tclm004)]
+#[test]
+fn an_added_deny_row_gives_a_new_pass() {
+    assert_new_pass_for_changed_rows(&[], &["deny\ttest-a\tsp-z\t99999"]);
+}
+
+#[test_id(tclm005)]
+#[test]
+fn a_changed_deny_row_state_bead_or_until_gives_a_new_pass() {
+    let row = "deny\ttest-a\tsp-z\t99999";
+    for changed in [
+        "flaky\ttest-a\tsp-z\t99999",
+        "deny\ttest-a\tsp-q\t99999",
+        "deny\ttest-a\tsp-z\t77777",
+    ] {
+        assert_new_pass_for_changed_rows(&[row], &[changed]);
+    }
+}
+
+#[test_id(tclm006)]
+#[test]
+fn a_deny_row_whose_until_has_passed_gives_a_new_pass() {
+    assert_new_pass_for_changed_rows(&["deny\ttest-a\tsp-z\t1500"], &[]);
 }

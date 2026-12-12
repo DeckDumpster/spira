@@ -20,6 +20,16 @@ const ACKED: &str = "acked";
 /// of the round, which the recorded pass has already joined.
 const FROM_RECORD: &str = "only";
 
+const DENY_HEADER: &str = "# test-registry deny-list at=";
+
+/// A snapshot's rows without its header: the header carries the query time, which is not an input.
+fn effective_rows(snapshot: &str) -> String {
+    snapshot
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with(DENY_HEADER))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Inputs(Vec<(String, String)>);
 
@@ -51,7 +61,7 @@ impl Inputs {
         v.extend([
             (
                 "deny-list".to_string(),
-                sha256_hex(selection.deny_list.as_bytes()),
+                sha256_hex(effective_rows(selection.deny_list).as_bytes()),
             ),
             ("host-only".to_string(), selection.host_only.to_string()),
             (
