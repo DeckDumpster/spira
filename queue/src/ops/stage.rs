@@ -346,7 +346,9 @@ pub fn stage(
     drop(g);
     let Some(lock_wait) = super::simple::gate_lock_wait(w, label, &c) else {
         w.git.worktree_remove(&path, &wt);
-        w.git.branch_delete_sanctioned(&path, &branch);
+        super::deleting(w, &c.r.name, &branch, || {
+            w.git.branch_delete_sanctioned(&path, &branch)
+        });
         return FAIL;
     };
     let (rc, out) = w.scripts.gate(&branch, &repo_name, "", &lock_wait);
@@ -354,7 +356,9 @@ pub fn stage(
         Ok(g) => g,
         Err(rc) => {
             w.git.worktree_remove(&path, &wt);
-            w.git.branch_delete_sanctioned(&path, &branch);
+            super::deleting(w, &c.r.name, &branch, || {
+                w.git.branch_delete_sanctioned(&path, &branch)
+            });
             return rc;
         }
     };
@@ -371,7 +375,9 @@ pub fn stage(
     if moved {
         w.err(format!("queue {label}: the round {parent} ended or another stage took its place while the fences ran — not staged; retry"));
         w.git.worktree_remove(&path, &wt);
-        w.git.branch_delete_sanctioned(&path, &branch);
+        super::deleting(w, &c.r.name, &branch, || {
+            w.git.branch_delete_sanctioned(&path, &branch)
+        });
         return FAIL;
     }
     if rc != 0 {
@@ -387,7 +393,9 @@ pub fn stage(
             tail(&out, 20)
         ));
         w.git.worktree_remove(&path, &wt);
-        w.git.branch_delete_sanctioned(&path, &branch);
+        super::deleting(w, &c.r.name, &branch, || {
+            w.git.branch_delete_sanctioned(&path, &branch)
+        });
         return if infra { rc } else { FAIL };
     }
 
@@ -404,7 +412,9 @@ pub fn stage(
             "queue {label}: spira-lc stage refused for {batch} (rc={rc}): {out}"
         ));
         w.git.worktree_remove(&path, &wt);
-        w.git.branch_delete_sanctioned(&path, &branch);
+        super::deleting(w, &c.r.name, &branch, || {
+            w.git.branch_delete_sanctioned(&path, &branch)
+        });
         return FAIL;
     }
     let now = w.clock.now().to_string();
@@ -860,7 +870,9 @@ pub(super) fn discard_staged(
     let _ = fs::remove_file(c.queue_file(STAGED));
     w.git
         .worktree_remove(path, &PathBuf::from(kv.get("worktree").unwrap_or("")));
-    w.git.branch_delete_sanctioned(path, &branch_of(&batch));
+    super::deleting(w, &c.r.name, &branch_of(&batch), || {
+        w.git.branch_delete_sanctioned(path, &branch_of(&batch))
+    });
     crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, &batch);
     finish(
         w,
@@ -1136,7 +1148,9 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             return FAIL;
         }
         let _ = fs::remove_file(c.queue_file(STAGED));
-        w.git.branch_delete_sanctioned(&path, &branch_of(&batch));
+        super::deleting(w, &c.r.name, &branch_of(&batch), || {
+            w.git.branch_delete_sanctioned(&path, &branch_of(&batch))
+        });
         mark_running(&c, &batch);
         round_event(
             w,

@@ -3244,6 +3244,7 @@ fn halt_dry_run_reports_and_touches_nothing() {
         grace: 3,
         self_pid: 1,
         repos: None,
+        refs: &spira_pub::refs::RefBus::off(),
     };
     let (rc, out, _) = halt::halt(
         &cx,
@@ -3311,6 +3312,7 @@ fn halt_terms_then_kills_records_why_and_tears_down_only_live_containers() {
         grace: 3,
         self_pid: 1,
         repos: Some(&repos),
+        refs: &spira_pub::refs::RefBus::off(),
     };
     let (rc, out, _) = halt::halt(
         &cx,
@@ -3358,6 +3360,7 @@ fn halt_tears_down_every_recorded_container_when_the_backend_cannot_list_the_run
         grace: 3,
         self_pid: 1,
         repos: None,
+        refs: &spira_pub::refs::RefBus::off(),
     };
     let (rc, out, _) = halt::halt(
         &cx,
@@ -3396,6 +3399,7 @@ fn halt_keeps_every_batch_branch_of_a_repo_whose_open_batch_the_queue_cannot_sho
         grace: 3,
         self_pid: 1,
         repos: Some(&repos),
+        refs: &spira_pub::refs::RefBus::off(),
     };
     let (rc, out, _) = halt::halt(
         &cx,
@@ -3428,6 +3432,7 @@ fn halt_refuses_when_no_pass_is_running_or_the_record_is_our_own_pid() {
         grace: 3,
         self_pid: 777,
         repos: None,
+        refs: &spira_pub::refs::RefBus::off(),
     };
     let (rc, _, err) = halt::halt(
         &cx,
@@ -7301,4 +7306,49 @@ mod review {
         h.run();
         assert!(!h.lib.has("disarm") && !h.lib.has("removal"));
     }
+}
+
+#[cfg(feature = "integration")]
+#[test_id(ta37flw)]
+#[test]
+fn halt_removing_a_batch_branch_clears_its_retained_ref_topic() {
+    let broker = testkit::broker::Broker::up();
+    let (dir, mut ports) = halt_setup(false);
+    let repo = repo_row(&dir, "spira", LandMode::Queue);
+    fs::remove_dir_all(&repo.path).unwrap();
+    fs::create_dir_all(&repo.path).unwrap();
+    testkit::git(&repo.path, &["init", "-q", "-b", "main"]);
+    testkit::git(&repo.path, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let refs = refs_on(broker.socket());
+    let git = crate::real::RealGit;
+    crate::ref_moves::rewriting(&git, &refs, "spira", &repo.path, "spira/queue/old", || {
+        testkit::git(&repo.path, &["branch", "spira/queue/old"])
+    });
+    drop(refs);
+    let topic = "ref/spira/refs/heads/spira/queue/old";
+    assert_eq!(broker.retained(topic).len(), 1, "positive control");
+
+    ports.shown = vec![("spira".into(), Ok(String::new()))];
+    let repos = vec![repo];
+    let refs = refs_on(broker.socket());
+    let cx = HaltCtx {
+        files: Files::new(&dir),
+        grace: 3,
+        self_pid: 1,
+        repos: Some(&repos),
+        refs: &refs,
+    };
+    let (rc, out, _) = halt::halt(
+        &cx,
+        &HaltArgs {
+            reason: "operator".into(),
+            dry_run: false,
+        },
+        &ports,
+        &git,
+    );
+    drop(refs);
+
+    assert_eq!(rc, 0, "{out:?}");
+    assert_eq!(broker.retained(topic), []);
 }

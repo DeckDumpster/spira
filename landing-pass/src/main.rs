@@ -366,7 +366,9 @@ fn halt_cmd(reason: Reason, dry_run: bool) -> i32 {
             }
         },
     };
+    let refs = spira_pub::refs::RefBus::configured("landing-refs");
     let hc = HaltCtx {
+        refs: &refs,
         files: Files::new(&run),
         grace,
         self_pid: std::process::id(),

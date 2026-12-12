@@ -285,7 +285,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     }
     let archive = format!("refs/archive/{base}");
     let _ = super::move_ref(w, &name, &path, &archive, &ls_, None);
-    let _ = w.git.branch_delete(&path, &base);
+    super::deleting(w, &name, &base, || w.git.branch_delete(&path, &base));
     w.lib.notify(
         &c.s.mailbox,
         &name,
@@ -393,7 +393,9 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     if write_row(w, &c, LandMode::QueueLocal, &new_base).is_err() {
-        let _ = w.git.branch_delete(&path, &new_base);
+        super::deleting(w, &name, &new_base, || {
+            w.git.branch_delete(&path, &new_base)
+        });
         w.err(format!("queue to-local: writing the new row failed for {name} — reconcile the config and the legacy map by hand"));
         return FAIL;
     }

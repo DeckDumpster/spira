@@ -1907,9 +1907,10 @@ fn fast_forward(w: &World, c: &Ctx, b: &Batch, base: &str, remote: &str, base_br
     }
     drop_record(w, c, b);
     if !b.branch.is_empty() {
-        w.lib
-            .push(b.path, remote, &format!(":refs/heads/{}", b.branch));
-        if w.git.branch_delete_sanctioned(b.path, &b.branch) {
+        super::delete_remote(w, name, b.path, remote, &b.branch);
+        if super::deleting(w, name, &b.branch, || {
+            w.git.branch_delete_sanctioned(b.path, &b.branch)
+        }) {
             w.out(format!("verdict {name}: deleted batch branch {}", b.branch));
         } else {
             w.err(format!(
@@ -1934,7 +1935,9 @@ fn reap_stale_queue_refs(w: &World, c: &Ctx, path: &Path, base: &str) {
         if br.is_empty() || Some(&br) == open_br.as_ref() {
             continue;
         }
-        if w.git.is_ancestor(path, &br, base) && w.git.branch_delete_sanctioned(path, &br) {
+        if w.git.is_ancestor(path, &br, base)
+            && super::deleting(w, name, &br, || w.git.branch_delete_sanctioned(path, &br))
+        {
             w.out(format!("verdict {name}: reaped stale queue ref {br}"));
         }
     }
