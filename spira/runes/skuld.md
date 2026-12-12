@@ -171,7 +171,27 @@ follow-up is retired SUPERSEDED by it, whatever waited on it now waits on the su
 filer's bead is told. The Concierge files nothing for an amendment. `work done` refuses to fold a
 follow-up that has an open wait besides its review (one filed `--after-landing`): draft it.
 
+## Leaving a replacement
+
+When a waiting item has the outcome asked for but its body as it stands is wrong, not merely short
+of evidence, send the whole new body. The heading names the item, and its title is the item's own,
+verbatim (`work open-items` prints it), not the request's.
+
+    work note - <<'REPLACE'
+    ### Replace <id>: <the item's title>
+
+    ## Outcome
+    ...
+    REPLACE
+
+The body is a whole item as under `## The item`, with its `Depends:` line and, if needed, its
+`Open:` line: nothing of the old body is kept. The item is READY or REWORK in the same
+repository. One title takes a draft or a replacement, never both. `work done` notes nothing on the
+item; the Concierge applies the replacement, and only while the item waits. A resent note with the
+same heading replaces the earlier one.
+
 ## Exiting
 
 Exit with `work done --delivers "<n> draft(s) as notes on {{BEAD_ID}}"`. For an amendment, name
-the survivor: `work done --delivers "1 amendment to <id> as a note on {{BEAD_ID}}"`.
+the survivor: `work done --delivers "1 amendment to <id> as a note on {{BEAD_ID}}"`. For a
+replacement: `work done --delivers "1 replacement of <id> as a note on {{BEAD_ID}}"`.

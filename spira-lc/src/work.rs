@@ -2225,6 +2225,9 @@ impl Review {
     /// `work done`: judges everything, and then holds or applies it.
     fn on_done(&self, rostered: bool, w: &dyn Applying) -> Option<(i32, String)> {
         let item = |id: &str| w.item(id);
+        if let Some(refusal) = judge_replacements(&self.request, &self.notes, &item) {
+            return Some(refusal);
+        }
         if self.dependents.is_empty() {
             if !rostered {
                 return apply_amends(&self.request, &self.notes, item, |id, t| w.note(id, t));
@@ -2841,6 +2844,60 @@ fn apply_verdicts(
                 }
                 crate::bd::record_event("spira_skuld_amendments_applied", "done");
             }
+        }
+    }
+    None
+}
+
+/// The refusal a request's replacements earn. `work done` applies none of them and notes none on
+/// its item: `bead.sh amend --replace --drafted-by` applies each.
+fn judge_replacements(
+    request: &str,
+    notes: &str,
+    item: &impl Fn(&str) -> Result<Item, String>,
+) -> Option<(i32, String)> {
+    let replacements = ::bead::replacements(notes);
+    if replacements.is_empty() {
+        return None;
+    }
+    let refuse = |why: String| {
+        crate::bd::record_event("spira_skuld_refusals", "done");
+        Some((REFUSED, format!("refused: work done: {why}")))
+    };
+    let read =
+        |id: &str| item(id).map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {id}: {e}")));
+    let notes = notes.replace("\r\n", "\n");
+    let drafted: Vec<String> = drafts::heading_lines(&notes)
+        .filter_map(|(_, _, h)| h.filter(|h| h.kind == ::bead::Kind::Draft))
+        .map(|h| h.title)
+        .collect();
+    let repo = match read(request) {
+        Ok(i) => i.repo,
+        Err(refusal) => return Some(refusal),
+    };
+    for r in replacements {
+        let head = ::bead::replace_heading(&r.id, &r.title);
+        if drafted.contains(&r.title) {
+            return refuse(format!("{request} holds a draft and a replacement both titled \"{}\"; they share one record, so send the one you mean again with `work note`, which replaces both", r.title));
+        }
+        if ::bead::proposed_body(&notes, &r.title).is_none() {
+            return refuse(format!("`{head}` has no body; send `{head}`, a blank line, then the whole body with `work note`"));
+        }
+        let found = match read(&r.id) {
+            Ok(i) => i,
+            Err(refusal) => return Some(refusal),
+        };
+        let waiting = matches!(
+            found.state,
+            Some(bead::BeadState::Ready | bead::BeadState::Rework)
+        );
+        if !waiting || repo.is_none() || found.repo != repo {
+            let state = found.state.map_or("unknown", |s| s.as_str());
+            let repo = repo.as_deref().unwrap_or("an unnamed repo");
+            return refuse(format!("`{head}`: {} is {state}, not a waiting item of {repo}; a replacement is of a READY or REWORK item: draft it instead", r.id));
+        }
+        if found.title.trim() != r.title {
+            return refuse(format!("`{head}` is headed \"{}\", but {} is titled \"{}\"; send the replacement again under the item's title", r.title, r.id, found.title.trim()));
         }
     }
     None
@@ -6923,6 +6980,159 @@ mod tests {
             None
         );
         assert_eq!(super::skuld_draft_notes_refusal("sp-r1", AMEND), None);
+    }
+
+    /// Records every write `work done` and the apply-on-match path make; `sp-x` is `state` and
+    /// titled `title`, everything else waits.
+    struct Writes {
+        state: bead::BeadState,
+        title: &'static str,
+        made: std::cell::RefCell<Vec<(&'static str, String)>>,
+    }
+
+    impl Writes {
+        fn new(state: bead::BeadState, title: &'static str) -> Writes {
+            Writes {
+                state,
+                title,
+                made: Default::default(),
+            }
+        }
+        fn made(&self, what: &'static str, on: &str) -> Result<(), String> {
+            self.made.borrow_mut().push((what, on.to_string()));
+            Ok(())
+        }
+    }
+
+    impl super::Applying for Writes {
+        fn item(&self, id: &str) -> Result<super::Item, String> {
+            let state = if id == "sp-x" {
+                self.state
+            } else {
+                bead::BeadState::Ready
+            };
+            Ok(super::Item {
+                state: Some(state),
+                superseded_by: None,
+                repo: Some("spira".to_string()),
+                title: self.title.to_string(),
+                waits_on: Vec::new(),
+            })
+        }
+        fn replace(&self, id: &str, _: &str) -> Result<(), String> {
+            self.made("replace", id)
+        }
+        fn note(&self, id: &str, _: &str) -> Result<(), String> {
+            self.made("note", id)
+        }
+        fn supersede(&self, dep: &str, _: &str) -> Result<(), String> {
+            self.made("supersede", dep)
+        }
+        fn record(&self, request: &str, _: &str) -> Result<(), String> {
+            self.made("record", request)
+        }
+        fn hold(&self, dep: &str, _: &str) -> Result<(), String> {
+            self.made("hold", dep)
+        }
+        fn release(&self, dep: &str) -> Result<(), String> {
+            self.made("release", dep)
+        }
+        fn express(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn pass_over(&self, request: &str, _: &str, _: &str) -> Result<(), String> {
+            self.made("pass", request)
+        }
+    }
+
+    fn request_review(
+        notes: &str,
+        metadata: serde_json::Map<String, serde_json::Value>,
+    ) -> super::Review {
+        super::Review {
+            request: "sp-r1".into(),
+            notes: notes.into(),
+            metadata,
+            filed: None,
+            dependents: Vec::new(),
+            origin: None,
+        }
+    }
+
+    const REPLACE: &str = "### Replace sp-x: Fix x\n\n## Outcome\nwhole new body\n";
+
+    #[test_id(tphkfdz)]
+    #[test]
+    fn work_done_notes_nothing_on_the_item_of_a_replacement() {
+        for rostered in [true, false] {
+            let w = Writes::new(bead::BeadState::Ready, "Fix x");
+            let review = request_review(REPLACE, Default::default());
+            assert_eq!(review.on_done(rostered, &w), None, "{rostered}");
+            assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
+        }
+    }
+
+    #[test_id(t9wnc0f)]
+    #[test]
+    fn work_done_refuses_a_replacement_that_cannot_be_applied_and_changes_nothing() {
+        let both = format!("### Draft: Fix x\n\n## Build\nnew\n\n{REPLACE}");
+        for (notes, state, title, said) in [
+            (REPLACE, bead::BeadState::Landed, "Fix x", "sp-x is LANDED"),
+            (
+                REPLACE,
+                bead::BeadState::Working,
+                "Fix x",
+                "sp-x is WORKING",
+            ),
+            (
+                REPLACE,
+                bead::BeadState::Ready,
+                "Fix y",
+                "is headed \"Fix x\", but sp-x is titled \"Fix y\"",
+            ),
+            (
+                both.as_str(),
+                bead::BeadState::Ready,
+                "Fix x",
+                "a draft and a replacement both titled \"Fix x\"",
+            ),
+        ] {
+            for rostered in [true, false] {
+                let w = Writes::new(state, title);
+                let (code, out) = request_review(notes, Default::default())
+                    .on_done(rostered, &w)
+                    .expect("refused");
+                assert_eq!(code, super::REFUSED);
+                assert!(out.contains(said), "{said}: {out}");
+                assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
+            }
+        }
+    }
+
+    #[test_id(tkw0fyl)]
+    #[test]
+    fn a_matched_source_check_applies_the_held_amendment_and_never_the_replacement() {
+        let notes = format!("### Amend sp-y: Grow y\n\nevidence\n\n{REPLACE}");
+        let mut metadata = serde_json::Map::new();
+        let record = ::bead::source_check::Record {
+            call: ::bead::source_check::Call::Match,
+            judged: ::bead::source_check::judgeable(&notes, &metadata),
+            ledger: serde_json::json!({}),
+        };
+        assert_eq!(record.judged.len(), 2, "the verdict lists the replacement");
+        metadata.insert(record.key(), record.encode().into());
+        metadata.insert(
+            ::bead::draft_key(::bead::DraftMark::Held, "Grow y"),
+            "sp-y".into(),
+        );
+        let w = Writes::new(bead::BeadState::Ready, "Fix x");
+        assert_eq!(
+            request_review(&notes, metadata).on_allowed(&w),
+            Ok(vec!["sp-y".to_string()])
+        );
+        let made = w.made.borrow();
+        assert!(made.contains(&("note", "sp-y".to_string())), "{made:?}");
+        assert!(!made.iter().any(|(_, on)| on == "sp-x"), "{made:?}");
     }
 
     #[test_id(ta56fwl)]

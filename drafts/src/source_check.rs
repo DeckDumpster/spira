@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{digest, draft_dispositions, last_headed, last_note, Disposition};
+use crate::{draft_dispositions, last_note, listing, Disposition, Kind};
 
 pub const RUNE: &str = "source-check";
 
@@ -22,7 +22,8 @@ pub struct Judged {
     pub digest: String,
 }
 
-/// The drafts neither filed nor declined, and the amendments, of a request, by title and digest.
+/// The drafts and replacements neither filed nor declined, and the amendments, of a request, by
+/// title and digest.
 pub fn judgeable(
     notes: &str,
     metadata: &serde_json::Map<String, serde_json::Value>,
@@ -32,15 +33,12 @@ pub fn judgeable(
         .filter(|(_, d)| *d == Disposition::Unfiled)
         .map(|(t, _)| t)
         .collect();
-    last_headed(notes)
+    listing(notes)
         .into_iter()
-        .filter(|(h, _)| h.survivor.is_some() || unfiled.contains(&h.title))
-        .filter_map(|(h, _)| {
-            let (_, note) = last_note(notes, &h.title)?;
-            Some(Judged {
-                digest: digest(&note.body),
-                title: h.title,
-            })
+        .filter(|l| matches!(l.kind, Kind::Amend(_)) || unfiled.contains(&l.title))
+        .map(|l| Judged {
+            title: l.title,
+            digest: l.digest,
         })
         .collect()
 }
