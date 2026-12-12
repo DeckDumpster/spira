@@ -1731,6 +1731,10 @@ impl<'w, W: World> Trial<'w, W> {
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
         let compiling = self.compile_env(&ctx, &tmpdir);
+        let image_record = Path::new(&self.s.run)
+            .join("gate-image")
+            .join(format!("{rev}.json"));
+        w.remove(&image_record);
         let env = |branch: &str, repeat: &str| -> Vec<(String, String)> {
             let e = |k: &str, v: &str| (k.to_string(), v.to_string());
             let rest = vec![
@@ -1766,6 +1770,10 @@ impl<'w, W: World> Trial<'w, W> {
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_default(),
+                ),
+                e(
+                    crate::testenv_image::RECORD_ENV,
+                    &image_record.to_string_lossy(),
                 ),
                 e("SPIRA_GATE_ALL", ctx.var_or("SPIRA_GATE_ALL", "0")),
                 e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
@@ -2034,6 +2042,26 @@ impl<'w, W: World> Trial<'w, W> {
                 format!("gate: signalled during the trial of {br}"),
             );
         }
+        // THE TESTENV IMAGE the step started alongside the tests is settled here: a build that
+        // ended red on the tree is the gate's red, one still running is left to the batcher.
+        let mut image_note = String::new();
+        match crate::testenv_image::settle(w.read(&image_record).as_deref()) {
+            crate::testenv_image::Settle::Pass(note) => {
+                if let Some(n) = note {
+                    image_note = format!("\ngate: {n}");
+                }
+            }
+            crate::testenv_image::Settle::Red(evidence) => {
+                self.s.suite = crate::testenv_image::FENCE.to_string();
+                return v(FAIL, crate::testenv_image::RED_REASON, format!(
+                    "gate: the testenv image of {br} does not build — the tree is red, not the host.\n{evidence}"));
+            }
+            crate::testenv_image::Settle::Fault(cause) => {
+                self.s.suite = crate::testenv_image::FENCE.to_string();
+                return v(NOVERDICT, "harness-fault", format!(
+                    "gate: the testenv image of {br} could not be built — {cause}\ngate: this is the host, not a fault in {br}; it judged nothing."));
+            }
+        }
         // EVERY FENCE PROVES IT CHECKED (sp-ufbkh). The fences the string that ran names must
         // each have printed `fence: <name> checked <n> <unit>` with n > 0; a fence that exited
         // 0 without it (skipped, a precondition unmet, empty input) judged nothing, and a
@@ -2097,7 +2125,7 @@ impl<'w, W: World> Trial<'w, W> {
                     format!("gate: gate PASS covered suites: {pass_suites}{left}")
                 } else {
                     format!("gate: fences checked: {checked}\ngate: gate PASS covered suites: {pass_suites}{left}")
-                },
+                } + &image_note,
             );
         }
         let out = if out.trim().is_empty() {

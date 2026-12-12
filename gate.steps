@@ -33,6 +33,7 @@ own gate/
 own spira/lint-staged.sh
 own spira/build-fence.sh
 own spira/round-image-preflight.sh
+own spira/testenv-image.sh
 own spira/grafana-load.sh
 own spira/metrics-ready.sh
 own spira/container-client.sh
@@ -75,6 +76,8 @@ bin SPIRA_FIXTURE_BIN gate
 step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE" && { ! "$SPIRA_FIXTURE_BIN" -h | grep -q 'gate spawn-tally ' || "$SPIRA_FIXTURE_BIN" spawn-tally --tree . --base "$SPIRA_GATE_BASE"; }
 # A branch touching a round-image recipe input runs the image setup in a base-OS container; any other branch skips it.
 step bash spira/round-image-preflight.sh
+# A branch touching an input of the testenv image tag gets that image: present, pulled or built; a build that fails on the tree is the gate's red image-build. Any other branch pays the diff.
+step bash spira/testenv-image.sh
 # A branch touching Grafana provisioning, dashboards or the pinned image starts that Grafana on them; any other skips.
 step bash spira/grafana-load.sh --base "$SPIRA_GATE_BASE"
 # A branch touching stack.env or metrics-stack.sh starts each pinned image and waits for the ready text the launcher waits for; any other skips.

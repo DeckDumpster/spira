@@ -2158,6 +2158,44 @@ fn image_builds_the_trees_own_tag_and_a_malformed_tree_flag_is_usage() {
     assert_eq!(d.dispatch(&args(&["tag", "--tree", ""])), 1);
 }
 
+#[test_id(tlzuiau)]
+#[test]
+fn image_no_build_answers_present_absent_and_unreachable_and_never_builds() {
+    let f = Fake::new();
+    harness(&f, "h");
+    harness(&f, "t");
+    let c = conf("h");
+    let d = Driver { host: &f, conf: &c };
+    let want = tree_tag(&f, &c, "t");
+    let ask = || d.dispatch(&args(&["image", "--tree", "t", "--no-build"]));
+    assert_eq!(ask(), 0);
+    assert_eq!(
+        f.out.borrow().last().cloned(),
+        Some(format!("localhost/spira-testenv:{want}"))
+    );
+    f.when(&["image", "exists"], 1, "");
+    assert_eq!(ask(), RC_IMAGE_NOT_READY);
+    f.when(&["info"], 125, "");
+    assert_eq!(ask(), RC_BACKEND_UNREACHABLE);
+    assert!(f.errs().contains("container backend does not answer"));
+    assert!(f.calls_with("build").is_empty());
+}
+
+#[test_id(tlo58p3)]
+#[test]
+fn image_no_build_with_a_keep_log_or_on_tag_is_usage() {
+    let f = Fake::new();
+    harness(&f, "h");
+    let c = conf("h");
+    let d = Driver { host: &f, conf: &c };
+    for a in [
+        &["image", "--tree", "t", "--keep-log", "l", "--no-build"][..],
+        &["tag", "--tree", "t", "--no-build"][..],
+    ] {
+        assert_eq!(d.dispatch(&args(a)), 1, "{a:?}");
+    }
+}
+
 // ---- a prune keeps the image the landing ref asks for (sp-klmt10) --------------------
 
 fn images_json(rows: &[(&str, &str, i64)]) -> String {

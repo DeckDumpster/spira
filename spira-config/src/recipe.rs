@@ -24,6 +24,11 @@ pub const TAG_INPUTS: [&str; 5] = [
 
 pub use round_codes::HAND_BUILD;
 
+/// What `testenv container image --no-build` exits with when only a build would give the image.
+pub const IMAGE_ABSENT_RC: i32 = 66;
+/// What it exits with when the selected container backend does not answer.
+pub const IMAGE_BACKEND_UNREACHABLE_RC: i32 = 69;
+
 pub fn touches_tag_input<S: AsRef<str>>(changed: &[S]) -> bool {
     changed.iter().any(|p| TAG_INPUTS.contains(&p.as_ref()))
 }
