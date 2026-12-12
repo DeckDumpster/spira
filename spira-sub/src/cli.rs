@@ -125,7 +125,7 @@ pub enum Command {
     Hello,
     Adopt {
         session: String,
-        },
+    },
     SessionStart {
         run: String,
     },
@@ -138,8 +138,6 @@ pub enum Parsed {
 }
 
 const VERBS: [&str; 10] = [
-    "run", "add", "set", "drop", "list", "follow", "channel", "hello", "adopt",
-        },
     "run",
     "add",
     "set",
@@ -148,6 +146,7 @@ const VERBS: [&str; 10] = [
     "follow",
     "channel",
     "hello",
+    "adopt",
     "session-start",
 ];
 
