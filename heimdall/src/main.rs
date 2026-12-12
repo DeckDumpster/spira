@@ -1,11 +1,12 @@
-//! spira-heimdall — `pass` runs one watch of the loop, on the platform's timer and apart from
-//! the scheduler, so it keeps watching while the scheduler is down.
+//! spira-heimdall — `serve` is the resident program: it looks when something it reads changes or
+//! a deadline it armed comes due, apart from the scheduler, so it keeps watching while the
+//! scheduler is down. `pass` is one look.
 
 use heimdall::pass::{pass, Deps};
 use heimdall::watch::{Cfg, KEYS};
 use ports::WallClock;
 
-fn run_pass() -> Result<String, String> {
+fn with_deps<R>(f: impl FnOnce(&Cfg, &Deps) -> Result<R, String>) -> Result<R, String> {
     let cfg: Cfg = KEYS
         .iter()
         .map(|k| spira_config::process::cfg(k).map(|v| (k.to_string(), v)))
@@ -24,6 +25,7 @@ fn run_pass() -> Result<String, String> {
             Vec::new()
         }
     };
+    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
     let deps = Deps {
         clock: &WallClock,
         lc: &lc,
@@ -32,26 +34,42 @@ fn run_pass() -> Result<String, String> {
         control: &control,
         mail: mail::env::Env::load().map_err(|e| format!("mail environment: {e}")),
         alarms: &announce,
+        metrics: endpoint.as_deref(),
     };
-    pass(&cfg, &deps)
+    f(&cfg, &deps)
+}
+
+fn serve() -> Result<(), String> {
+    with_deps(|cfg, d| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        heimdall::sources::watch_files(d.run_dir, tx.clone())?;
+        let backoff = std::time::Duration::from_millis(heimdall::wake::sight_ms(cfg)?);
+        heimdall::sources::watch_store(d.lc.clone(), backoff, tx);
+        heimdall::serve::serve(cfg, d, &rx, &mut std::io::stdout())
+    })
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let op = args.first().cloned().unwrap_or_else(|| "usage".into());
-    let metered = spira_otel::metrics::Run::begin(
-        spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
-            .ok()
-            .as_deref(),
-        "heimdall",
-        &op,
-    );
     let result = match op.as_str() {
-        "pass" => run_pass(),
-        _ => Err("usage: spira-heimdall pass".into()),
+        "serve" => serve().map(|()| String::new()),
+        "pass" => {
+            let metered = spira_otel::metrics::Run::begin(
+                spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
+                    .ok()
+                    .as_deref(),
+                "heimdall",
+                &op,
+            );
+            let result = with_deps(pass);
+            metered.end(if result.is_ok() { "ok" } else { "error" });
+            result
+        }
+        _ => Err("usage: spira-heimdall serve | pass".into()),
     };
-    metered.end(if result.is_ok() { "ok" } else { "error" });
     match result {
+        Ok(line) if line.is_empty() => {}
         Ok(line) => println!("{}", line.trim_end()),
         Err(e) => {
             eprintln!("spira-heimdall: {e}");

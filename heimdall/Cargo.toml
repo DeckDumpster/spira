@@ -28,6 +28,7 @@ runtime = { path = "../runtime" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 ports = { path = "../ports" }
+inotify = { version = "0.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-store = { path = "../spira-store" }

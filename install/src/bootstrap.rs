@@ -202,7 +202,6 @@ pub fn host_from(
         snap_stale_s: cfg("SPIRA_SNAP_STALE_S")?,
         watchtower_start_timeout_s: cfg("SPIRA_WATCHTOWER_START_TIMEOUT_S")?,
         watchdog_every_s: cfg(watchdog::KEY_EVERY)?,
-        heimdall_every_s: cfg(watchdog::render::HEIMDALL_KEY_EVERY)?,
         unit_user: String::new(),
         path_tail,
         env_bin,

@@ -921,3 +921,5 @@ gate_io_some_avg10_max
 source_check_label
 source_check_catchup_max
 source_check_deadline_secs
+heimdall_sight_secs
+heimdall_broker_secs

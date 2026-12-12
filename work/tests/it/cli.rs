@@ -34,3 +34,26 @@ fn no_verb_exits_cannot_tell_with_the_usage() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("usage: work <verb>"));
 }
+
+#[test_id(tkwyil9)]
+#[test]
+fn checks_list_names_the_testenv_image_fence_of_this_trees_gate_steps() {
+    let d = testkit::TempDir::new("work-checks-list");
+    let steps = std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap();
+    std::fs::write(d.path().join("gate.steps"), steps).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(d.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let o = work(&d, &[], &["checks", "--list"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{said} {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(said.contains("fence-testenv-image"), "{said}");
+}

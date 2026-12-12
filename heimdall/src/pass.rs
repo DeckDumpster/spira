@@ -33,6 +33,8 @@ pub struct Deps<'a> {
     /// The operator's mail environment, or why there is none.
     pub mail: Result<mail::env::Env, String>,
     pub alarms: &'a dyn Fn(&crate::alarm::Alarms) -> Vec<String>,
+    /// Where a full look pushes its run metric; none pushes nothing.
+    pub metrics: Option<&'a str>,
 }
 
 /// The sentinel task's row of a `scheduler status` document. No document or no row is "cannot
@@ -56,6 +58,20 @@ pub fn sentinel_status(status: Option<&serde_json::Value>) -> TaskStatus {
             effect_failures: 0,
         },
     }
+}
+
+/// `scheduler status` on the control socket; none when the scheduler does not answer.
+pub fn scheduler_status(d: &Deps) -> Option<serde_json::Value> {
+    runtime::socket::lc_call(d.control, &["scheduler", "status"])
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Whether `status` holds no row for the sentinel.
+pub fn sentinel_unread(status: Option<&serde_json::Value>) -> bool {
+    status
+        .and_then(|s| s["tasks"].as_array())
+        .is_none_or(|rows| !rows.iter().any(|t| t["name"] == SENTINEL_TASK))
 }
 
 /// The still files of builders whose lease is live; a file left by a dead dwarf is not read.
@@ -91,15 +107,9 @@ pub fn stills(run_dir: &Path) -> Vec<Still> {
 /// store's heimdall conditions and gate rows, the run dir's halt and drain stamps, the builders'
 /// still files and one connect to the broker. It writes nothing to the store; a store that
 /// answers removes a fallback file left by an outage.
-pub fn observe(d: &Deps) -> Snapshot {
-    let status: Option<serde_json::Value> =
-        runtime::socket::lc_call(d.control, &["scheduler", "status"])
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
-    let sentinel_unread = status
-        .as_ref()
-        .and_then(|s| s["tasks"].as_array())
-        .is_none_or(|rows| !rows.iter().any(|t| t["name"] == SENTINEL_TASK));
+pub fn observe(d: &Deps, broker: Option<crate::broker::Reading>) -> Snapshot {
+    let status = scheduler_status(d);
+    let sentinel_unread = sentinel_unread(status.as_ref());
     let facts = crate::hosted::facts_runs(status.as_ref());
     let ops = LcConditions {
         client: d.lc.clone(),
@@ -135,7 +145,7 @@ pub fn observe(d: &Deps) -> Snapshot {
         facts_runs: facts.clone().unwrap_or_default(),
         facts_unread: facts.is_none(),
         stills: stills(d.run_dir),
-        broker: crate::broker::check(d.bus),
+        broker: broker.unwrap_or_else(|| crate::broker::check(d.bus)),
     }
 }
 
@@ -217,12 +227,22 @@ pub fn save(path: &Path, carry: &Carry) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// One pass: load the carry, observe, decide, perform each effect, save. A failed effect is
-/// reported and the pass goes on; the carry it decided is kept, as the scheduler's was.
-pub fn pass(cfg: &Cfg, d: &Deps) -> Result<String, String> {
+/// What one look found and left.
+pub struct Looked {
+    pub snap: Snapshot,
+    pub carry: Carry,
+    pub firing: usize,
+    pub effects: usize,
+    pub failed: usize,
+}
+
+/// One look: load the carry, observe (with the broker's reading when one was just taken), decide,
+/// perform each effect, save what changed. A failed effect is reported and the look goes on; the
+/// carry it decided is kept, as the scheduler's was.
+pub fn look(cfg: &Cfg, d: &Deps, broker: Option<crate::broker::Reading>) -> Result<Looked, String> {
     let state = d.run_dir.join(STATE_FILE);
     let carry = load(&state)?;
-    let snap = observe(d);
+    let snap = observe(d, broker);
     let (mut next, acts) = watch::decide(cfg, &carry, &snap, d.clock.now_ms())?;
     let mut failed = 0;
     for act in &acts {
@@ -236,14 +256,28 @@ pub fn pass(cfg: &Cfg, d: &Deps) -> Result<String, String> {
             }
         }
     }
-    save(&state, &next)?;
-    Ok(format!(
-        "{} firing, {} effects, {failed} failed",
-        next.keys
+    if next != carry || !state.exists() {
+        save(&state, &next)?;
+    }
+    Ok(Looked {
+        firing: next
+            .keys
             .values()
             .filter(|k| watch::raised(k.phase))
             .count(),
-        acts.len()
+        carry: next,
+        snap,
+        effects: acts.len(),
+        failed,
+    })
+}
+
+/// One look, reported as the program's `pass` line.
+pub fn pass(cfg: &Cfg, d: &Deps) -> Result<String, String> {
+    let l = look(cfg, d, None)?;
+    Ok(format!(
+        "{} firing, {} effects, {} failed",
+        l.firing, l.effects, l.failed
     ))
 }
 

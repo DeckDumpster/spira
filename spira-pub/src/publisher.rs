@@ -565,9 +565,9 @@ impl Inner {
                 break;
             }
             if requested {
-                self.session(&mut watch, false);
+                self.dial_and_rejoin(&mut watch, false);
             } else if watch.drain() && wanted {
-                self.session(&mut watch, true);
+                self.dial_and_rejoin(&mut watch, true);
             } else {
                 sleep_until_readable([Some(woken.as_raw_fd()), watch.fd()], None);
                 let mut buf = [0u8; 64];
@@ -578,9 +578,18 @@ impl Inner {
         self.changed.notify_all();
     }
 
-    /// One connection, from the attempt to its end. `announced` says the broker's socket has
+    /// A session, and after a connection it held ends, one more on the loss alone. Whatever
+    /// ends that rejoin, the next dial waits for a new cause.
+    fn dial_and_rejoin(&self, watch: &mut SocketWatch, announced: bool) {
+        if self.session(watch, announced, false) {
+            self.session(watch, false, true);
+        }
+    }
+
+    /// One connection, from the attempt to its end; true when one was held and its owner did
+    /// not close it. `announced` says the broker's socket has
     /// just appeared, so a refusal is waited out until the deadline.
-    fn session(&self, watch: &mut SocketWatch, announced: bool) {
+    fn session(&self, watch: &mut SocketWatch, announced: bool, rejoin: bool) -> bool {
         lock(&self.shared).phase = Phase::Connecting;
         if let Err(why) = watch.arm() {
             self.say(&format!(
@@ -602,12 +611,19 @@ impl Inner {
                 if announced {
                     self.say(&format!("reconnect failed: {}", lost.why));
                 }
+                if rejoin {
+                    self.say(&format!(
+                        "rejoining the broker failed: {}; waiting for the next publish, connect \
+                         or the broker's socket to appear",
+                        lost.why
+                    ));
+                }
                 let mut s = lock(&self.shared);
                 s.phase = Phase::Down;
                 s.failure = lost.why;
                 s.attempts += 1;
                 self.changed.notify_all();
-                return;
+                return false;
             }
         };
         let greeting = self.greeting();
@@ -616,7 +632,7 @@ impl Inner {
             s.attempts += 1;
             if s.closing {
                 s.phase = Phase::Down;
-                return;
+                return false;
             }
             s.phase = Phase::Up(client);
             for m in greeting {
@@ -646,6 +662,13 @@ impl Inner {
             });
         }
         self.changed.notify_all();
+        if rejoin && !closing {
+            self.say(&format!(
+                "the rejoined connection ended ({why}); waiting for the next publish, connect or \
+                 the broker's socket to appear"
+            ));
+        }
+        !closing
     }
 
     /// `publisher/<name>` = up, then whatever the hook republishes.
@@ -796,5 +819,229 @@ mod tests {
     fn the_class_sets_retain() {
         assert_eq!(delivery(Class::State), (QoS::AtLeastOnce, true));
         assert_eq!(delivery(Class::Chatter), (QoS::AtMostOnce, false));
+    }
+
+    /// One accepted connection of the in-process broker: only as much MQTT 5 as these tests use.
+    struct Wire(UnixStream);
+
+    struct Got {
+        topic: String,
+        payload: Value,
+        pkid: u16,
+    }
+
+    // clock-safe: only ends a hung wait; every wait below is for a packet or a connection.
+    const HUNG: Duration = Duration::from_secs(10);
+
+    impl Wire {
+        fn packet(&mut self) -> Option<(u8, Vec<u8>)> {
+            let mut first = [0u8];
+            self.0.read_exact(&mut first).ok()?;
+            let (mut len, mut shift) = (0usize, 0);
+            loop {
+                let mut b = [0u8];
+                self.0.read_exact(&mut b).ok()?;
+                len |= usize::from(b[0] & 0x7f) << shift;
+                shift += 7;
+                if b[0] & 0x80 == 0 {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            self.0.read_exact(&mut body).ok()?;
+            Some((first[0], body))
+        }
+
+        fn accept(listener: &std::os::unix::net::UnixListener) -> Wire {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(HUNG)).unwrap();
+            let mut wire = Wire(stream);
+            assert_eq!(wire.packet().unwrap().0, 0x10, "a CONNECT");
+            wire.0.write_all(&[0x20, 3, 0, 0, 0]).unwrap();
+            wire
+        }
+
+        fn next_publish(&mut self) -> Option<Got> {
+            loop {
+                let (head, body) = self.packet()?;
+                match head >> 4 {
+                    3 => {
+                        let n = usize::from(u16::from_be_bytes([body[0], body[1]]));
+                        let topic = String::from_utf8(body[2..2 + n].to_vec()).unwrap();
+                        let mut at = 2 + n;
+                        let pkid = u16::from_be_bytes([body[at], body[at + 1]]);
+                        at += 2;
+                        while body[at] & 0x80 != 0 {
+                            at += 1;
+                        }
+                        let props = usize::from(body[at]);
+                        let payload = serde_json::from_slice(&body[at + 1 + props..]).unwrap();
+                        return Some(Got {
+                            topic,
+                            payload,
+                            pkid,
+                        });
+                    }
+                    14 => return None,
+                    _ => {}
+                }
+            }
+        }
+
+        fn ack(&mut self, got: &Got) {
+            let [hi, lo] = got.pkid.to_be_bytes();
+            self.0.write_all(&[0x40, 2, hi, lo]).unwrap();
+        }
+
+        fn take_until(&mut self, last: &str) {
+            while let Some(got) = self.next_publish() {
+                self.ack(&got);
+                if got.topic == last {
+                    return;
+                }
+            }
+        }
+
+        fn relay(&mut self, seen: &std::sync::mpsc::Sender<(String, Value)>) {
+            while let Some(got) = self.next_publish() {
+                self.ack(&got);
+                let _ = seen.send((got.topic, got.payload));
+            }
+        }
+    }
+
+    type Lines = std::sync::mpsc::Receiver<String>;
+
+    fn publisher_on(
+        dir: &testkit::TempDir,
+    ) -> (std::os::unix::net::UnixListener, Publisher, Lines) {
+        let socket = dir.path().join("broker.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (said, lines) = std::sync::mpsc::channel();
+        let said = Mutex::new(said);
+        let mut options = Options::new(
+            socket,
+            Arc::new(VirtualClock::new(0)),
+            Box::new(SeededRng::new(3)),
+        );
+        options.log = Arc::new(move |line| {
+            let _ = lock(&said).send(line.to_string());
+        });
+        let publisher = Publisher::with("rejoiner", options).unwrap();
+        publisher.on_connect(|again| {
+            again
+                .publish(Class::State, "kept/value", &json!({"n": 7}))
+                .unwrap();
+        });
+        (listener, publisher, lines)
+    }
+
+    #[test_id(tr3j01n)]
+    #[test]
+    fn a_publisher_whose_connection_the_broker_closes_joins_again_and_says_up_with_its_hook() {
+        let dir = testkit::TempDir::new("rejoin-up");
+        let (listener, publisher, _lines) = publisher_on(&dir);
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            Wire::accept(&listener).take_until("first/value");
+            Wire::accept(&listener).relay(&seen);
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        let mut got = BTreeMap::new();
+        while got.len() < 2 {
+            let (topic, payload) = arrived
+                .recv_timeout(HUNG)
+                .expect("a second connection carrying the up record and the hook's value");
+            got.insert(topic, payload);
+        }
+        assert_eq!(got["publisher/rejoiner"]["state"], "up");
+        assert_eq!(got["kept/value"], json!({"n": 7}));
+        drop(publisher);
+        broker.join().unwrap();
+    }
+
+    #[test_id(tr3j02f)]
+    #[test]
+    fn a_rejoin_the_broker_ends_before_it_acknowledges_anything_is_the_last_until_the_next_publish()
+    {
+        let dir = testkit::TempDir::new("rejoin-fallback");
+        let (listener, publisher, lines) = publisher_on(&dir);
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            Wire::accept(&listener).take_until("first/value");
+            let mut refused = Wire::accept(&listener);
+            let _ = refused.next_publish();
+            drop(refused);
+            Wire::accept(&listener).relay(&seen);
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        let mut waiting = Vec::new();
+        while waiting.is_empty() {
+            let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
+            if line.contains("next publish") {
+                waiting.push(line);
+            }
+        }
+        publisher
+            .publish(Class::State, "second/value", &json!(2))
+            .unwrap();
+        loop {
+            let (topic, _) = arrived.recv_timeout(HUNG).expect("a third connection");
+            if topic == "second/value" {
+                break;
+            }
+        }
+        drop(publisher);
+        broker.join().unwrap();
+        waiting.extend(lines.try_iter().filter(|l| l.contains("next publish")));
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+    }
+
+    #[test_id(tr3j03a)]
+    #[test]
+    fn a_rejoin_the_broker_ends_after_acknowledging_is_still_the_last_until_the_next_publish() {
+        let dir = testkit::TempDir::new("rejoin-acked");
+        let (listener, publisher, lines) = publisher_on(&dir);
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn({
+            let asked = asked.clone();
+            move || {
+                Wire::accept(&listener).take_until("first/value");
+                Wire::accept(&listener).take_until("kept/value");
+                let mut third = Wire::accept(&listener);
+                let caller_asked = asked.load(std::sync::atomic::Ordering::SeqCst);
+                third.relay(&seen);
+                caller_asked
+            }
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        loop {
+            let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
+            if line.contains("next publish") {
+                break;
+            }
+        }
+        asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        publisher
+            .publish(Class::State, "second/value", &json!(2))
+            .unwrap();
+        loop {
+            let (topic, _) = arrived.recv_timeout(HUNG).expect("a third connection");
+            if topic == "second/value" {
+                break;
+            }
+        }
+        drop(publisher);
+        assert!(
+            broker.join().unwrap(),
+            "a dial came with no publish to cause it"
+        );
     }
 }

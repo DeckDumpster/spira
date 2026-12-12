@@ -44,6 +44,7 @@ pub mod stopped;
 pub mod target;
 pub mod telemetry;
 pub mod test_review;
+pub mod testenv_image;
 pub mod testevents;
 pub mod tier;
 pub mod toolkey;
@@ -58,6 +59,7 @@ pub const USAGE: &str = "usage:
   gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> (--base <rev> | --all)             refuse an uncounted program start
+  gate testenv-image --tree <dir> --base <rev>                      get the testenv image of a tree that changes its inputs
   gate grafana-log < log                                           read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit
