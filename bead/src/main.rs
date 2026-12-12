@@ -837,6 +837,8 @@ fn now_secs() -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
+type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 'a;
+
 /// Files `rune`'s pass bead, waiting on `item`; `mark` then records it on the item.
 fn file_pass(
     home: &str,
@@ -845,7 +847,7 @@ fn file_pass(
     repo: &str,
     title: &str,
     body: &str,
-    mark: Option<&dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String>>,
+    mark: Option<&Mark<'_>>,
 ) -> Result<(), String> {
     let labels = rune_predicate(home, rune)
         .map_err(|e| e.to_string())?
