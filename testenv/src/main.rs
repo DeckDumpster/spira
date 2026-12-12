@@ -110,7 +110,7 @@ const VERBS: &[(&str, Verb)] = &[
     // `testenv test-bins <package>…` — the workspace crates whose binaries those packages' tests launch, one per line.
     ("test-bins", |args| {
         let tree = std::env::current_dir().unwrap_or_default();
-        return match testenv::unit::tree_test_bins(&tree, &args[1..]) {
+        match testenv::unit::tree_test_bins(&tree, &args[1..]) {
             Ok(bins) => {
                 bins.iter().for_each(|b| println!("{b}"));
                 ExitCode::SUCCESS
@@ -119,7 +119,7 @@ const VERBS: &[(&str, Verb)] = &[
                 eprintln!("test-bins: {e}");
                 ExitCode::from(2)
             }
-        };
+        }
     }),
     // `testenv lint [--verify] <tip> [<repo>]` — the fast compile-and-lint check a tip passes
     // before it may be submitted.
@@ -137,7 +137,7 @@ const VERBS: &[(&str, Verb)] = &[
         let rc = testenv::lint::main(&args[1..], &run, &|n| {
             registry.root(n).map(std::path::PathBuf::from)
         });
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
     // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
@@ -160,7 +160,7 @@ const VERBS: &[(&str, Verb)] = &[
             }
         };
         let rc = testenv::session_reap::main(&args[1..], &run, rt.as_ref());
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv owed <tip> <repo>` — the declared tiers a tip's diff obliges it to have passed.
     ("owed", |args| {
@@ -178,7 +178,7 @@ const VERBS: &[(&str, Verb)] = &[
             })
         };
         let rc = testenv::owed::main(&args[1..], &resolve);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv shots …` — viewport captures of a tree's pages, and the submission guard that asks for them.
     ("shots", |args| {
@@ -226,7 +226,7 @@ const VERBS: &[(&str, Verb)] = &[
             rt.as_deref(),
             harness.as_deref(),
         );
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv ui <repo> [spec...]` — a repository's Playwright specs, run in the official browser image.
     ("ui", |args| {
@@ -263,28 +263,28 @@ const VERBS: &[(&str, Verb)] = &[
             &|n| registry.root(n).map(std::path::PathBuf::from),
             rt.as_deref(),
         );
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv preflight --suites <list>` — the selected suites' host dependencies, before any build.
     ("preflight", |args| {
         let rc = testenv::preflight::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv status [--json] <results-dir>` — a run's recorded phases, suites and verdict.
     ("status", |args| {
         let rc = testenv::phase::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv testdb …` — server-mode test databases (DESIGN-testdb.md).
     ("testdb", |args| {
         let rc = testenv::testdb::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv wait <out>` — block on a backgrounded run's own pid, not its VERDICT marker
     // (sp-tcarr): a run SIGKILLed mid-flight never writes one.
     ("wait", |args| {
         let rc = testenv::wait::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv container …` — the fixture container's driver (DESIGN.md §12, sp-s0e1k). A
     // branch literally named `container` is `testenv -- container`.
@@ -292,13 +292,13 @@ const VERBS: &[(&str, Verb)] = &[
         let env = |k: &str| std::env::var(k).ok();
         let harness = Harness::locate(&env).map(|h| h.root);
         let rc = testenv::container::main(&args[1..], harness);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     // `testenv plan <json>` — the container setup in one exec, run inside the container
     // (DESIGN.md §11.4, sp-t26yx).
     (testenv::plan::PLAN_ARG, |args| {
         let rc = testenv::plan::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
     }),
     (WARM, run_or_warm),
 ];
@@ -335,7 +335,7 @@ fn run_or_warm(args: &[String]) -> ExitCode {
     let inv = if warm_refill {
         None
     } else {
-        Some(match cli::parse(&args) {
+        Some(match cli::parse(args) {
             Ok(i) => i,
             Err(cli::UsageError(lines)) => {
                 for l in lines {
@@ -435,7 +435,7 @@ fn run_or_warm(args: &[String]) -> ExitCode {
             testenv::scope::Start::Reexec(bound) => {
                 eprintln!(
                     "batch: cannot start in its own scope, running without one: {}",
-                    testenv::scope::confine(&args, bound)
+                    testenv::scope::confine(args, bound)
                 );
             }
             testenv::scope::Start::Refuse(why) => {
