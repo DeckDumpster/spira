@@ -2691,8 +2691,8 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
 }
 
 /// The judgement's lifecycle row is terminal. An unreadable row is not: the batch stays held.
-fn judgement_ended(w: &World, id: &str) -> bool {
-    w.lc.bead_row(id)
+pub fn judgement_ended(lc: &dyn crate::ports::Lc, id: &str) -> bool {
+    lc.bead_row(id)
         .and_then(|r| lifecycle::bead::BeadState::from_str(&r.state))
         .is_some_and(|s| s.is_terminal())
 }
@@ -2724,6 +2724,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
         Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
         None => rebase_stale::seam::BeadStatus::Unreachable,
     };
+    w.git.prune_superseded(b.path, &status);
     for m in &b.members {
         if let Some(head) = moved_head(w, b.path, m) {
             if let Err((rc, e)) = w.lc.submit_only(&m.id, &head, &actor) {
@@ -2741,7 +2742,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 &format!("refs/heads/spira/{}", m.id),
                 || {
                     w.git
-                        .move_branch(b.path, &c.s.run, &m.id, &head, &head, &status)
+                        .move_branch(b.path, &c.s.run, &m.id, &head, &head, &m.tip, &status)
                 },
             );
             if let Err(e) = moved {
@@ -2798,7 +2799,7 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         ""
     };
     if let Some(j) = b.kv.get("judgement").filter(|j| !j.is_empty()) {
-        if judgement_ended(w, j) {
+        if judgement_ended(w.lc, j) {
             return judged(w, c, b, j, out, bo);
         }
         w.out(format!(

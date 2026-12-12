@@ -2115,7 +2115,7 @@ pub(super) fn settle_resolution(
         &format!("refs/heads/spira/{}", r.id),
         || {
             w.git
-                .move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)
+                .move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, "", &status)
         },
     )?;
     for f in &r.files {

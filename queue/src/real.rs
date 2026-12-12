@@ -685,10 +685,19 @@ impl Git for RealGit {
         id: &str,
         from: &str,
         to: &str,
+        old_tip: &str,
         status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
     ) -> Result<(), String> {
         let g = rebase_stale::git::Git::new(repo, "queue", "queue@localhost");
-        rebase_stale::merge_into::move_branch(&g, run, id, from, to, status)
+        rebase_stale::merge_into::move_branch_past(&g, run, id, from, to, old_tip, status)
+    }
+    fn prune_superseded(
+        &self,
+        repo: &Path,
+        status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Vec<String> {
+        let g = rebase_stale::git::Git::new(repo, "queue", "queue@localhost");
+        rebase_stale::merge_into::prune_superseded(&g, status)
     }
     fn is_clean(&self, wt: &Path) -> bool {
         stdout_of(git(wt).args(["status", "--porcelain"]))

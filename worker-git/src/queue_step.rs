@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deciders::queue_step::{
-    pr_state_of, CheckRead, ForgeAnswer, ForgeAsk, ForgePlan, PublishRec, Reads, Repo, RepoAnswer,
-    Snapshot, Step, NAME,
+    pr_state_of, CheckRead, ForgeAnswer, ForgeAsk, ForgePlan, ObserveIn, PublishRec, Reads, Repo,
+    RepoAnswer, Snapshot, Step, NAME,
 };
 use runtime::event::EffectSpec;
 use runtime::ports::{Proc, ProcSpec, SysProc};
@@ -170,8 +170,13 @@ pub fn queue_kv(
 /// The registry, files, host memory and git: per `queue`/`queue.local` repo, its mode, the
 /// standing publish record, the base the batch was sealed on and the land ref's head. What the
 /// forge says and what the store holds are the decider's to ask for.
-pub fn observe(e: &Env, _input: &str, _: &EffectSpec) -> Result<String, String> {
+pub fn observe(e: &Env, input: &str, _: &EffectSpec) -> Result<String, String> {
     let reg = e.registry()?;
+    let asked: ObserveIn = serde_json::from_str(input).unwrap_or_default();
+    let lc = queue::real::RealLc {
+        bin: None,
+        client: Some(lc(&e.lc_socket)),
+    };
     let mut snap = Snapshot {
         repos: Default::default(),
         world_running: !e.run_dir.join("world.halted").exists(),
@@ -200,6 +205,12 @@ pub fn observe(e: &Env, _input: &str, _: &EffectSpec) -> Result<String, String> 
                 publish_rec,
                 base_sha,
                 sealed_base,
+                judgement_ended: asked
+                    .judgements
+                    .get(&name)
+                    .filter(|j| queue::ops::verdict::judgement_ended(&lc, j))
+                    .cloned()
+                    .unwrap_or_default(),
                 ..Repo::default()
             },
         );
