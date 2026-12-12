@@ -15,7 +15,7 @@ use runtime_host::composition::{EngineEdges, Startup};
 use runtime_host::dial::Dial;
 use runtime_host::sink::OtlpSink;
 use runtime_host::sources::forge_catchup::Handles;
-use runtime_host::sources::forge_hook::Counts;
+use runtime_host::sources::forge_hook::{Counts, Repositories};
 use runtime_host::StoreViews;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
@@ -124,7 +124,7 @@ impl Hosted {
         settings: &Settings,
         cfg: &dyn Fn(&str) -> Result<String, String>,
         store: Option<StoreViews>,
-        repos: std::collections::BTreeSet<String>,
+        repos: Repositories,
     ) -> Result<Sources, String> {
         let forge = self.forge_admit(settings, repos);
         runtime_host::sources::real(
@@ -148,10 +148,12 @@ impl Hosted {
     pub fn forge_admit(
         &self,
         settings: &Settings,
-        repos: std::collections::BTreeSet<String>,
+        repos: Repositories,
     ) -> runtime_host::sources::forge_hook::Admit {
         runtime_host::sources::forge_hook::Admit {
-            repos,
+            repos: repos.slugs,
+            names: repos.names,
+            dial: Some(self.effects.dial.clone()),
             kinds: COMPOSITION.forge_kinds(settings),
             catchup: self.catchup.clone(),
             counts: self.forge_counts.clone(),

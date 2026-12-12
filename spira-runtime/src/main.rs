@@ -165,7 +165,7 @@ async fn serve(
     .map_err(|e| e.to_string())?
     .await
     .map_err(|e| e.to_string())??;
-    let engine = engine.with_forge_repos(repos.clone());
+    let engine = engine.with_forge_repos(repos.slugs.clone());
     let (tx, rx) = mpsc::channel(SUBMIT_QUEUE);
     let mut sources = hosted.sources(
         &settings,
