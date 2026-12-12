@@ -2878,24 +2878,21 @@ fn judge_replacements(
     for r in replacements {
         let head = ::bead::replace_heading(&r.id, &r.title);
         if drafted.contains(&r.title) {
-            return refuse(format!("{request} holds a draft and a replacement both titled \"{}\"; they share one record, so send the one you mean again with `work note`, which replaces both", r.title));
+            return refuse(format!("{request} holds a draft and a replacement both titled \"{0}\"; they share one record, so withdraw the one you do not mean: send its heading alone with `work note` (`### Draft: {0}` or `{head}`, nothing under it), then run work done again", r.title));
         }
         if ::bead::proposed_body(&notes, &r.title).is_none() {
             return refuse(format!("`{head}` has no body; send `{head}`, a blank line, then the whole body with `work note`"));
         }
-        let found = match read(&r.id) {
-            Ok(i) => i,
-            Err(refusal) => return Some(refusal),
+        let instead = format!("`{head}` replaces only such an item: draft it instead or ");
+        let found = match waiting_survivor(item, &r.id, repo.as_deref(), &instead) {
+            Ok(found) => found,
+            Err(refusal) => {
+                if refusal.0 == REFUSED {
+                    crate::bd::record_event("spira_skuld_refusals", "done");
+                }
+                return Some(refusal);
+            }
         };
-        let waiting = matches!(
-            found.state,
-            Some(bead::BeadState::Ready | bead::BeadState::Rework)
-        );
-        if !waiting || repo.is_none() || found.repo != repo {
-            let state = found.state.map_or("unknown", |s| s.as_str());
-            let repo = repo.as_deref().unwrap_or("an unnamed repo");
-            return refuse(format!("`{head}`: {} is {state}, not a waiting item of {repo}; a replacement is of a READY or REWORK item: draft it instead", r.id));
-        }
         if found.title.trim() != r.title {
             return refuse(format!("`{head}` is headed \"{}\", but {} is titled \"{}\"; send the replacement again under the item's title", r.title, r.id, found.title.trim()));
         }
@@ -2952,6 +2949,10 @@ fn apply_amends(
 }
 
 fn skuld_draft_notes_refusal(bead_id: &str, notes: &str) -> Option<(i32, String)> {
+    let replaces = ::bead::replace_refusals(notes);
+    if !replaces.is_empty() {
+        return Some((REFUSED, format!("refused: work done: {bead_id} holds a replacement nothing would read.\n{}\nResend it with `work note` and run `work done` again", replaces.join("\n"))));
+    }
     let amends = ::bead::amend_refusals(notes);
     if !amends.is_empty() {
         return Some((REFUSED, format!("refused: work done: {bead_id} holds an amendment that would move no evidence.\n{}\nResend it with `work note` and run `work done` again", amends.join("\n"))));
@@ -7107,6 +7108,29 @@ mod tests {
                 assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
             }
         }
+    }
+
+    #[test_id(tj2p4dr)]
+    #[test]
+    fn a_draft_and_a_replacement_noted_under_one_title_are_refused_until_one_is_withdrawn() {
+        let draft = "### Draft: Fix x\n\n## Build\nnew";
+        let noted = |held: &str, text: &str| ::bead::with_drafts(held, text).expect("a draft note");
+        let both = noted(draft, REPLACE);
+        let w = Writes::new(bead::BeadState::Ready, "Fix x");
+        let (code, out) = request_review(&both, Default::default())
+            .on_done(true, &w)
+            .expect("refused");
+        assert_eq!(code, super::REFUSED);
+        assert!(out.contains("send its heading alone"), "{out}");
+        let one = noted(&both, "### Draft: Fix x");
+        assert_eq!(
+            request_review(&one, Default::default()).on_done(true, &w),
+            None,
+            "{one}"
+        );
+        let malformed = super::skuld_draft_notes_refusal("sp-r1", "### Replace sp-x Fix x\n\nb\n")
+            .expect("refused");
+        assert!(malformed.1.contains("### Replace <id>:"), "{}", malformed.1);
     }
 
     #[test_id(tkw0fyl)]

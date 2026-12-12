@@ -285,7 +285,7 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         for title in unfiled(&row) {
             if let Some(draft) = ::bead::proposed_body(&row.notes, &title) {
                 let open = draft.open.map(|o| format!("\n\n{o}")).unwrap_or_default();
-                let of = replaced_by(&row.notes, &title)
+                let of = ::bead::replaced_by(&row.notes, &title)
                     .map_or("Draft".to_string(), |item| format!("Replacement of {item}"));
                 out.push_str(&format!("\n# {of}: {title}\n\n{}{open}\n", draft.body));
             }
@@ -331,14 +331,6 @@ fn parse(args: &[String], stdin: Option<&str>) -> Result<(String, Said), (i32, S
         );
     }
     Ok((title.trim().to_string(), said))
-}
-
-/// The item the request's replacement titled `title` replaces.
-fn replaced_by(notes: &str, title: &str) -> Option<String> {
-    ::bead::replacements(notes)
-        .into_iter()
-        .find(|r| r.title == title.trim())
-        .map(|r| r.id)
 }
 
 fn redraft_body(
@@ -451,7 +443,7 @@ pub fn verdict(
     if let (Target::Request(request), steward::Call::Return) = (&pass.target, verdict.call) {
         let body = redraft_body(
             request,
-            replaced_by(&row.notes, &title).as_deref(),
+            ::bead::replaced_by(&row.notes, &title).as_deref(),
             &title,
             &verdict,
             said.quote.as_deref().unwrap_or_default(),

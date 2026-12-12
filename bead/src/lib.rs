@@ -26,8 +26,8 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
     declined_reason, draft_body, draft_dispositions, draft_key, held, proposed_body,
-    replace_heading, replacements, Disposition, Draft, DraftMark, Kind, Replacement, CAME_FROM_KEY,
-    DECLINE_NOTE_PREFIX, DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE,
+    replace_heading, replaced_by, replacements, Disposition, Draft, DraftMark, Kind, Replacement,
+    CAME_FROM_KEY, DECLINE_NOTE_PREFIX, DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE,
     HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
@@ -715,6 +715,31 @@ pub fn amend_refusals(notes: &str) -> Vec<String> {
     found
 }
 
+/// One line for a line meant as a replacement heading that is not one, with no replacement after it.
+pub fn replace_refusals(notes: &str) -> Vec<String> {
+    let drafted = last_drafts(notes)
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect::<Vec<_>>();
+    let lines: Vec<&str> = notes.lines().collect();
+    let unread = lines.iter().rposition(|l| {
+        heading(l).is_none()
+            && l.strip_prefix(REPLACE_HEADING)
+                .is_some_and(|rest| meant_as_amendment(rest, &drafted))
+    });
+    unread
+        .filter(|at| replacements(&lines[*at + 1..].join("\n")).is_empty())
+        .map(|at| {
+            format!(
+                "`{}` names no item: want `{}`",
+                lines[at],
+                replace_heading("<id>", "<the item's title>")
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
 /// Whether an unread `### Amend <rest>` line is an attempt rather than a draft's own subsection:
 /// it opens with an id or the template's placeholder, repeats a draft's title, or sits in notes
 /// that hold no draft.
@@ -732,7 +757,25 @@ fn meant_as_amendment(rest: &str, drafted: &[String]) -> bool {
 /// other text.
 struct Piece {
     title: Option<String>,
+    /// A replacement's piece never stands in for a draft's of the same title, nor the reverse.
+    kind: Option<Kind>,
     text: String,
+}
+
+impl Piece {
+    fn is_replacement(&self) -> bool {
+        matches!(self.kind, Some(Kind::Replace(_)))
+    }
+
+    fn same_note(&self, other: &Piece) -> bool {
+        let apart = |a: &Piece, b: &Piece| a.is_replacement() && b.kind == Some(Kind::Draft);
+        self.title == other.title && !apart(self, other) && !apart(other, self)
+    }
+
+    /// A heading with nothing under it.
+    fn bare(&self) -> bool {
+        self.text.lines().skip(1).all(|l| l.trim().is_empty())
+    }
 }
 
 /// `notes` cut into drafts and the text between them. A draft ends after its `Open:` line, or
@@ -742,7 +785,7 @@ fn pieces(notes: &str) -> Vec<Piece> {
     let mut drafting = false;
     for (_, line, found) in heading_lines(&notes.replace("\r\n", "\n")) {
         let bare = line.trim_end();
-        let title = found.map(|h| h.title);
+        let (kind, title) = found.map_or((None, None), |h| (Some(h.kind), Some(h.title)));
         if title.is_some()
             || is_harness_note(bare)
             || out.is_empty()
@@ -751,6 +794,7 @@ fn pieces(notes: &str) -> Vec<Piece> {
             drafting = title.is_some();
             out.push(Piece {
                 title,
+                kind,
                 text: String::new(),
             });
         }
@@ -776,28 +820,38 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
     let mut kept = pieces(notes);
     let mut tail: Vec<Piece> = Vec::new();
     for piece in incoming {
-        match &piece.title {
-            Some(title) => {
-                match kept
-                    .iter_mut()
-                    .chain(tail.iter_mut())
-                    .find(|p| p.title.as_ref() == Some(title))
-                {
-                    Some(held) => held.text = piece.text,
-                    None => tail.push(piece),
-                }
-            }
+        if piece.title.is_none() {
+            tail.push(piece);
+            continue;
+        }
+        let conflicts = piece.bare()
+            && kept
+                .iter()
+                .chain(&tail)
+                .any(|p| p.title == piece.title && !p.same_note(&piece));
+        if conflicts {
+            // Its author withdraws one of a draft and a replacement that share a title.
+            kept.retain(|p| !p.same_note(&piece));
+            tail.retain(|p| !p.same_note(&piece));
+            continue;
+        }
+        match kept
+            .iter_mut()
+            .chain(tail.iter_mut())
+            .find(|p| p.same_note(&piece))
+        {
+            Some(held) => *held = piece,
             None => tail.push(piece),
         }
     }
-    let mut seen: Vec<String> = Vec::new();
-    kept.retain(|p| match &p.title {
-        Some(t) if seen.contains(t) => false,
-        Some(t) => {
-            seen.push(t.clone());
-            true
+    let mut seen: Vec<(Option<String>, bool)> = Vec::new();
+    kept.retain(|p| {
+        let key = (p.title.clone(), p.is_replacement());
+        if p.title.is_some() && seen.contains(&key) {
+            return false;
         }
-        None => true,
+        seen.push(key);
+        true
     });
     let mut parts: Vec<&str> = kept
         .iter()
@@ -1595,12 +1649,22 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 mod tests {
     use super::{
         amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body,
-        draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft,
+        draft_depends_refusals, replace_refusals, review_filed_from, review_request_body,
+        with_drafts, Amend, Draft,
     };
 
     #[test_id(tfdlzhx)]
     #[test]
     fn a_resent_replacement_replaces_the_earlier_one_of_that_heading() {
+        let both = with_drafts("### Draft: T\n\nbuild", "### Replace sp-x: T\n\nbody").unwrap();
+        assert!(both.contains("### Draft: T") && both.contains("### Replace sp-x: T"));
+        let one = with_drafts(&both, "### Draft: T").unwrap();
+        assert!(
+            !one.contains("### Draft: T") && one.contains("body"),
+            "{one}"
+        );
+        assert!(replace_refusals("### Replace sp-x T\n\nbody").len() == 1);
+        assert!(replace_refusals("### Replace sp-x T\n\n### Replace sp-x: T\n\nbody").is_empty());
         let held = "### Replace sp-x: T\n\nold\nOpen: q\n\n### Note\nkept";
         let merged = with_drafts(held, "### Replace sp-x: T\n\nnew").unwrap();
         assert!(

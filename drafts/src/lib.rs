@@ -245,6 +245,14 @@ pub fn replacements(notes: &str) -> Vec<Replacement> {
     found
 }
 
+/// The item the request's replacement titled `title` replaces.
+pub fn replaced_by(notes: &str, title: &str) -> Option<String> {
+    replacements(notes)
+        .into_iter()
+        .find(|r| r.title == title.trim())
+        .map(|r| r.id)
+}
+
 /// A request's draft, amendment or replacement as it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {

@@ -220,16 +220,10 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         source.printed(),
         row.description.trim()
     );
-    let replacements = ::bead::replacements(&row.notes);
     for (judged, text) in owed(&row) {
-        let replaces = replacements
-            .iter()
-            .find(|r| r.title == judged.title)
-            .map_or(String::new(), |r| {
-                format!(
-                    "A replacement: the whole new body of the waiting item {}.\n\n",
-                    r.id
-                )
+        let replaces = ::bead::replaced_by(&row.notes, &judged.title)
+            .map_or(String::new(), |item| {
+                format!("A replacement: the whole new body of the waiting item {item}.\n\n")
             });
         out.push_str(&format!(
             "\n# To judge: {} (digest {})\n\n{replaces}{}\n",
