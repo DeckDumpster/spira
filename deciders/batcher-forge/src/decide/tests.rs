@@ -517,7 +517,7 @@ fn a_conflict_streak_counts_each_cut_and_withdraws_the_member_at_the_limit() {
         &cut.carry,
         &none(),
     );
-    assert_eq!(first.carry.carry.repos[R].conflict_streaks["b2"], 1);
+    assert_eq!(b2_streak(&first), serde_json::json!(["tip-b2", 1]));
     assert!(!names(&first).contains(&WITHDRAW.to_string()));
     let mut again = first.carry.clone();
     again.carry.repos.get_mut(R).unwrap().state = State::Assembling;
@@ -528,6 +528,73 @@ fn a_conflict_streak_counts_each_cut_and_withdraws_the_member_at_the_limit() {
     assert!(!second.carry.carry.repos[R]
         .conflict_streaks
         .contains_key("b2"));
+}
+
+/// An assemble answer that merged `into` and left `b2` out as conflicting at `tip`.
+fn b2_conflicting_at(tip: &str) -> Outcome {
+    let body = Assembled {
+        merged: merged(&["b1"]),
+        conflicts: vec![("b2".into(), tip.into())],
+        base: "base0".into(),
+        ..Assembled::default()
+    };
+    Outcome::Succeeded(serde_json::to_string(&body).unwrap())
+}
+
+/// The next cut of `cut`'s repo, answering `outcome` over what `prev` carried.
+fn recut(cut: &Decision<Kept>, prev: &Kept, outcome: Outcome) -> Decision<Kept> {
+    let mut carried = prev.clone();
+    carried.carry.repos.get_mut(R).unwrap().state = State::Assembling;
+    turn(answer(cut, ASSEMBLE, outcome), &carried, &none())
+}
+
+fn b2_streak(d: &Decision<Kept>) -> serde_json::Value {
+    serde_json::to_value(&d.carry.carry.repos[R]).unwrap()["conflict_streaks"]["b2"].clone()
+}
+
+#[test_id(t4x6bo1)]
+#[test]
+fn a_member_that_merges_into_a_cut_starts_its_conflict_streak_again() {
+    let cut = turn(observed(pooled(&["b1", "b2"])), &Kept::default(), &none());
+    let first = turn(
+        answer(&cut, ASSEMBLE, b2_conflicting_at("tip-b2")),
+        &cut.carry,
+        &none(),
+    );
+    let joined = recut(&cut, &first.carry, assembled_body(&["b1", "b2"]));
+    let third = recut(&cut, &joined.carry, b2_conflicting_at("tip-b2"));
+    assert!(!names(&third).contains(&WITHDRAW.to_string()), "{:?}", names(&third));
+    assert_eq!(b2_streak(&third), serde_json::json!(["tip-b2", 1]));
+}
+
+#[test_id(tlily0q)]
+#[test]
+fn a_conflict_at_a_new_tip_starts_the_streak_again() {
+    let cut = turn(observed(pooled(&["b1", "b2"])), &Kept::default(), &none());
+    let first = turn(
+        answer(&cut, ASSEMBLE, b2_conflicting_at("tip-b2")),
+        &cut.carry,
+        &none(),
+    );
+    let second = recut(&cut, &first.carry, b2_conflicting_at("tip-b2-new"));
+    assert!(!names(&second).contains(&WITHDRAW.to_string()), "{:?}", names(&second));
+    assert_eq!(b2_streak(&second), serde_json::json!(["tip-b2-new", 1]));
+}
+
+#[test_id(tqeaej1)]
+#[test]
+fn a_carry_holding_bare_conflict_counts_loads_and_counts_afresh_at_the_tip() {
+    let cut = turn(observed(pooled(&["b1", "b2"])), &Kept::default(), &none());
+    let mut stored = serde_json::to_value(&cut.carry).unwrap();
+    stored["carry"]["repos"][R]["conflict_streaks"] = serde_json::json!({ "b2": 1 });
+    let carried: Kept = serde_json::from_value(stored).unwrap();
+    let next = turn(
+        answer(&cut, ASSEMBLE, b2_conflicting_at("tip-b2")),
+        &carried,
+        &none(),
+    );
+    assert!(!names(&next).contains(&WITHDRAW.to_string()), "{:?}", names(&next));
+    assert_eq!(b2_streak(&next), serde_json::json!(["tip-b2", 1]));
 }
 
 #[test_id(t70tvpz)]
@@ -568,7 +635,7 @@ fn a_conflict_is_noted_on_the_member_once_with_the_members_and_files_it_conflict
     assert_eq!((left[0].id.as_str(), left[0].tip.as_str()), ("b2", "tip-b2"));
     let line = left[0].line(R);
     assert!(line.contains("b1") && line.contains("worker-git/Cargo.toml"), "{line}");
-    assert!(line.ends_with("its next conflict, at this tip or a new one, returns it to REWORK"), "{line}");
+    assert!(line.contains("a second consecutive conflict at tip"), "{line}");
     let lost = turn(
         answer(&first, NOTE_LEFT_OUT, Outcome::Failed("no".into())),
         &first.carry,

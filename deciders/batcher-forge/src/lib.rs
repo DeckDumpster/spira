@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use task_names::{Act, EventKindTag};
 
 use crate::batcher_local::{
-    blocked_of, conflict_note, digest, forget_notes, left_out_note, select_split, table_step, Assembled, Leg, Policy,
+    blocked_of, conflict_note, conflict_streak, digest, forget_notes, left_out_note, select_split, table_step, Assembled, Leg, Policy,
     CONFLICT_EJECT_ROUNDS, HELD_KEYS,
 };
 
@@ -230,7 +230,9 @@ pub struct RepoCarry {
     pub state: State,
     pub round_key: Option<String>,
     pub base_moved: Option<(String, u64)>,
-    pub conflict_streaks: BTreeMap<String, u32>,
+    /// Per member: the tip it conflicted at and the cuts running it has at that tip.
+    #[serde(deserialize_with = "stored_streaks")]
+    pub conflict_streaks: BTreeMap<String, (String, u32)>,
     /// Round keys whose cut assembled nothing: not re-cut until the pool changes.
     #[serde(default)]
     pub held_keys: Vec<String>,
@@ -249,6 +251,27 @@ pub struct RepoCarry {
     /// The (id, cause tag, tip) of each bead the last note effect named as left out of the cut.
     #[serde(default)]
     pub left_noted: Vec<(String, String, String)>,
+}
+
+/// A carry may hold a bare count, whose tip is unknown: it matches none, so the next conflict
+/// counts afresh.
+fn stored_streaks<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, (String, u32)>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        AtTip(String, u32),
+        Bare(u32),
+    }
+    let stored = BTreeMap::<String, Stored>::deserialize(d)?;
+    Ok(stored
+        .into_iter()
+        .map(|(id, s)| match s {
+            Stored::AtTip(tip, n) => (id, (tip, n)),
+            Stored::Bare(n) => (id, (String::new(), n)),
+        })
+        .collect())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,8 +575,13 @@ impl Machine<'_> {
         }
         let mut kept = Vec::new();
         for (id, tip) in &a.conflicts {
-            let n = self.rc.conflict_streaks.get(id).copied().unwrap_or(0) + 1;
-            if n >= CONFLICT_EJECT_ROUNDS {
+            let prev = self
+                .rc
+                .conflict_streaks
+                .get(id)
+                .map(|(t, n)| (t.as_str(), *n));
+            let streak = conflict_streak(prev, tip);
+            if streak >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
                 self.rc.conflict_noted.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
@@ -561,7 +589,7 @@ impl Machine<'_> {
                     Leg {
                         bead: id.clone(),
                         key: format!("{id}:{version}"),
-                        why: format!("conflicted with the round {n} cuts running"),
+                        why: format!("conflicted with the round {streak} cuts running"),
                         conflict: a.details.get(id).cloned().unwrap_or_default(),
                         versions: [(id.clone(), version)].into(),
                         ..Leg::on(self.repo)
@@ -569,7 +597,9 @@ impl Machine<'_> {
                     .act(WITHDRAW),
                 );
             } else {
-                self.rc.conflict_streaks.insert(id.clone(), n);
+                self.rc
+                    .conflict_streaks
+                    .insert(id.clone(), (tip.clone(), streak));
                 kept.push((id.clone(), tip.clone()));
             }
         }
@@ -580,11 +610,11 @@ impl Machine<'_> {
                 &kept,
                 &a.details,
                 &leg.below,
-                false,
             )
             .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
         for (id, _) in &a.merged {
+            self.rc.conflict_streaks.remove(id);
             self.rc.conflict_noted.remove(id);
         }
         let key = core::round_key(&a.merged);

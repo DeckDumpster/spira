@@ -1792,7 +1792,6 @@ pub fn conflict_note(
     conflicts: &[(String, String)],
     details: &BTreeMap<String, cut::MergeConflict>,
     below: &[(String, String)],
-    per_tip: bool,
 ) -> Option<Leg> {
     let left: Vec<cut::LeftOut> = conflicts
         .iter()
@@ -1806,11 +1805,7 @@ pub fn conflict_note(
             cut::LeftOut {
                 id: id.clone(),
                 tip: tip.clone(),
-                cause: cut::Cause::Conflicted {
-                    conflict,
-                    stacked,
-                    per_tip,
-                },
+                cause: cut::Cause::Conflicted { conflict, stacked },
             }
         })
         .filter(|l| noted.get(&l.id) != Some(&(l.key(), l.tip.clone())))
@@ -4659,7 +4654,6 @@ impl Machine<'_> {
                 &kept,
                 &a.details,
                 &leg.below,
-                true,
             )
             .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );
