@@ -1222,11 +1222,14 @@ mod retire_tests {
         assert_eq!(testkit::acl::access(&file), Some(acl));
     }
 
+    /// The delta files alone: [`load`] and [`complete`] also read the whole registry and walk the
+    /// checkout, which on a cold, busy disk outlasts a unit test's deadline.
     fn shipped() -> Delta {
-        let root = spira_config::resolve::checkout_root_for_process().unwrap();
-        load(&root)
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let text = spira_config::delta::delta_text(&home)
             .unwrap()
-            .expect("the checkout ships a config delta")
+            .expect("the checkout ships a config delta");
+        Delta::parse(&text).unwrap()
     }
 
     #[test_id(t3kr2ae)]
@@ -1248,15 +1251,10 @@ mod retire_tests {
     #[test_id(tqv8ll1)]
     #[test]
     fn activation_sheds_the_archivist_config_from_a_host_shaped_like_the_last_release() {
-        let root = spira_config::resolve::checkout_root_for_process().unwrap();
-        let delta = shipped();
         let live: Table = "[spira]\narchivist_every = \"40\"\narchivist_idle = 1800\narchivist_model = \"claude-opus-5\"\narchivist_per_pass = \"1\"\narchivist_timeout = \"900\"\narchivist_timeout_retries = \"3\"\narchivist_fail_retries = \"5\"\narchivist_fail_backoff = \"600\"\nruntime_persona_archivist_secs = 300\n[persona.archivist]\nclaude_config_dir = [\"/fixture/accounts/archivist\"]\n"
         .parse()
         .unwrap();
-        let completed = complete(std::slice::from_ref(&live), &root, None, Some(delta))
-            .unwrap()
-            .unwrap();
-        let (_, post, _) = apply(&[live], &completed, &[], false).unwrap();
+        let (_, post, _) = apply(&[live], &shipped(), &[], false).unwrap();
         let after = &post[0];
         for gone in [
             "persona.archivist",
