@@ -18,6 +18,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 |---|---|
 | `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
+| `decline-draft --request <id> --title "<t>" --reason "<why>"`, `withdraw-decline …` (same flags) | Records that a request's draft is not filed, or withdraws that record, each noted on the request. A declined draft is refused by `file` and `amend --replace`. A steward-returned draft's decline is lifted only by `steward overrule`. |
 | `backfill-drafted-by --filed-before <ISO>` | Sets the drafting-request field (`drafted_by`, which `file --drafted-by` writes) on every open item filed before that time, from the `filed` entry its request holds; an item that has it is left alone. Run once, at the release's activation time, before the first `bias set` that names a `request:` rule. |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
@@ -142,6 +143,7 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
 | No steward verdict | `"<title>" has no steward verdict, and its repository has a product brief; …` | 2 | Wait for the steward's verdict, or the operator overrules. |
 | Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work ask`. |
+| Declined draft | `bead: refusing: <request> records draft "<title>" declined: <why>; …` | 2 | A new Skuld request, or `withdraw-decline`. |
 | Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |
 | `Depends:` line disagrees with flags | `bead: refusing: <why>` | 2 | Make the two agree. |
 | `--depends-on` names nothing | `bead: --depends-on <id>: no such bead` | 2 | Name an existing bead. |
