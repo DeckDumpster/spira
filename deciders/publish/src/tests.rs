@@ -839,137 +839,6 @@ fn a_fetch_failure_refuses_a_repo_whose_last_read_is_kept_but_opens_no_episode()
     assert!(d.carry.repos[R].fetch_failing.is_none());
 }
 
-/// A failed fetch `process` began at `began` and finished observing at `observed_at`.
-fn failed(process: &str, began: u64, observed_at: u64, why: &str, count: u64) -> Repo {
-    Repo {
-        fetch_error: Some(why.into()),
-        fetch_began: Some(began),
-        fetch_process: process.into(),
-        trail: Some(Ok(Trail {
-            count,
-            oldest_arrival: Some(500),
-        })),
-        observed_at,
-        ..repo()
-    }
-}
-
-/// Each look in turn over the carry the last left; answers the mails each sent and the carry.
-fn looks(looks: &[Repo]) -> (Vec<usize>, Kept) {
-    let mut carry = Kept::default();
-    let mails = looks
-        .iter()
-        .map(|r| {
-            let d = turn(observed(r.clone()), &carry, &quiet());
-            carry = d.carry.clone();
-            names(&d).iter().filter(|n| **n == NOTIFY).count()
-        })
-        .collect();
-    (mails, carry)
-}
-
-fn episode(carry: &Kept) -> &FetchFailing {
-    carry.repos[R].fetch_failing.as_ref().expect("an episode")
-}
-
-#[test_id(twwz4l9)]
-#[test]
-fn two_fetches_that_ran_side_by_side_and_failed_together_send_no_mail() {
-    for second in [
-        failed("p1", 970, 1_000, "deadline", 13),
-        failed("p1", 970, 1_003, "deadline", 13),
-        failed("p1", 1_000, 1_030, "deadline", 13),
-    ] {
-        let (mails, carry) = looks(&[failed("p1", 970, 1_000, "deadline", 13), second]);
-        assert_eq!(mails, [0, 0]);
-        assert_eq!(episode(&carry).since, 1_000);
-    }
-}
-
-#[test_id(ta1le7e)]
-#[test]
-fn a_fetch_that_keeps_failing_is_mailed_once_however_the_message_and_count_change() {
-    let first = failed("p1", 970, 1_000, "first words", 4);
-    let second = failed("p1", 2_000, 2_030, "later words", 7);
-    let d = turn(observed(first), &Kept::default(), &quiet());
-    let d = turn(observed(second), &d.carry, &quiet());
-    assert_eq!(names(&d), [NOTIFY]);
-    let body = asked(&d, NOTIFY).body;
-    for part in ["7 commit(s)", "First failure: first words", "Latest failure: later words"] {
-        assert!(body.contains(part), "{body}");
-    }
-    let third = turn(
-        observed(failed("p1", 3_000, 3_030, "other words", 9)),
-        &d.carry,
-        &quiet(),
-    );
-    assert!(names(&third).is_empty(), "{:?}", names(&third));
-}
-
-#[test_id(tlxrmh1)]
-#[test]
-fn a_restarted_runtimes_first_failure_is_not_the_redrive_and_its_second_is() {
-    let before = failed("p1", 970, 1_000, "deadline", 4);
-    let (mails, carry) = looks(&[before.clone(), failed("p2", 2_000, 2_030, "deadline", 4)]);
-    assert_eq!(mails, [0, 0]);
-    assert_eq!(episode(&carry).since, 1_000);
-    let (mails, _) = looks(&[
-        before,
-        failed("p2", 2_000, 2_030, "deadline", 4),
-        failed("p2", 2_030, 2_060, "deadline", 4),
-        failed("p2", 3_000, 3_030, "deadline", 4),
-        failed("p2", 4_000, 4_030, "deadline", 5),
-    ]);
-    assert_eq!(mails, [0, 0, 0, 1, 0]);
-}
-
-#[test_id(tmsoc0p)]
-#[test]
-fn a_fetch_that_recovers_between_two_failures_sends_no_mail_and_starts_a_new_episode() {
-    let (mails, carry) = looks(&[
-        failed("p1", 970, 1_000, "deadline", 4),
-        Repo {
-            observed_at: 2_000,
-            ..repo()
-        },
-        failed("p1", 3_000, 3_030, "deadline", 4),
-    ]);
-    assert_eq!(mails, [0, 0, 0]);
-    assert_eq!(episode(&carry).since, 3_030);
-}
-
-#[test_id(tvk4yq8)]
-#[test]
-fn a_failure_during_a_release_activation_is_not_mailed_and_one_that_outlasts_it_is() {
-    let during = |began, at| Repo {
-        fetch_in_activation: true,
-        ..failed("p1", began, at, "deadline", 4)
-    };
-    let (mails, carry) = looks(&[during(970, 1_000), during(1_010, 1_040)]);
-    assert_eq!(mails, [0, 0]);
-    assert_eq!(episode(&carry).since, 1_000);
-    let (mails, _) = looks(&[
-        during(970, 1_000),
-        during(1_010, 1_040),
-        failed("p1", 3_000, 3_030, "deadline", 4),
-    ]);
-    assert_eq!(mails, [0, 0, 1]);
-}
-
-#[test_id(tde60dy)]
-#[test]
-fn a_failed_fetch_with_no_begin_stamp_is_a_defect_that_refuses_the_repo_and_counts_for_nothing() {
-    let unstamped = Repo {
-        fetch_began: None,
-        ..failed("p1", 0, 1_000, "deadline", 4)
-    };
-    let d = turn(observed(unstamped.clone()), &Kept::default(), &quiet());
-    assert_eq!(state_in(&d), State::Refused);
-    assert!(d.carry.repos[R].fetch_failing.is_none());
-    let (mails, _) = looks(&[failed("p1", 970, 1_000, "deadline", 4), unstamped]);
-    assert_eq!(mails, [0, 0]);
-}
-
 #[test_id(t9qdwt0)]
 #[test]
 fn open_publish_prs_with_no_record_adopt_the_newest_and_close_the_older() {
@@ -1679,4 +1548,135 @@ fn an_update_of_unknown_outcome_is_read_against_the_remote_before_a_new_plan_is_
     let d = turn(observed(r), &lost, &quiet());
     assert_eq!(names(&d), [PUSH_FORGE], "the remote already holds h2: it is settled, not idle");
     assert_eq!(asked(&d, PUSH_FORGE).base, "h1");
+}
+
+/// A failed fetch `process` began at `began` and finished observing at `observed_at`.
+fn failed(process: &str, began: u64, observed_at: u64, why: &str, count: u64) -> Repo {
+    Repo {
+        fetch_error: Some(why.into()),
+        fetch_began: Some(began),
+        fetch_process: process.into(),
+        trail: Some(Ok(Trail {
+            count,
+            oldest_arrival: Some(500),
+        })),
+        observed_at,
+        ..repo()
+    }
+}
+
+/// Each look in turn over the carry the last left; answers the mails each sent and the carry.
+fn looks(looks: &[Repo]) -> (Vec<usize>, Kept) {
+    let mut carry = Kept::default();
+    let mails = looks
+        .iter()
+        .map(|r| {
+            let d = turn(observed(r.clone()), &carry, &quiet());
+            carry = d.carry.clone();
+            names(&d).iter().filter(|n| **n == NOTIFY).count()
+        })
+        .collect();
+    (mails, carry)
+}
+
+fn episode(carry: &Kept) -> &FetchFailing {
+    carry.repos[R].fetch_failing.as_ref().expect("an episode")
+}
+
+#[test_id(twwz4l9)]
+#[test]
+fn two_fetches_that_ran_side_by_side_and_failed_together_send_no_mail() {
+    for second in [
+        failed("p1", 970, 1_000, "deadline", 13),
+        failed("p1", 970, 1_003, "deadline", 13),
+        failed("p1", 1_000, 1_030, "deadline", 13),
+    ] {
+        let (mails, carry) = looks(&[failed("p1", 970, 1_000, "deadline", 13), second]);
+        assert_eq!(mails, [0, 0]);
+        assert_eq!(episode(&carry).since, 1_000);
+    }
+}
+
+#[test_id(ta1le7e)]
+#[test]
+fn a_fetch_that_keeps_failing_is_mailed_once_however_the_message_and_count_change() {
+    let first = failed("p1", 970, 1_000, "first words", 4);
+    let second = failed("p1", 2_000, 2_030, "later words", 7);
+    let d = turn(observed(first), &Kept::default(), &quiet());
+    let d = turn(observed(second), &d.carry, &quiet());
+    assert_eq!(names(&d), [NOTIFY]);
+    let body = asked(&d, NOTIFY).body;
+    for part in ["7 commit(s)", "First failure: first words", "Latest failure: later words"] {
+        assert!(body.contains(part), "{body}");
+    }
+    let third = turn(
+        observed(failed("p1", 3_000, 3_030, "other words", 9)),
+        &d.carry,
+        &quiet(),
+    );
+    assert!(names(&third).is_empty(), "{:?}", names(&third));
+}
+
+#[test_id(tlxrmh1)]
+#[test]
+fn a_restarted_runtimes_first_failure_is_not_the_redrive_and_its_second_is() {
+    let before = failed("p1", 970, 1_000, "deadline", 4);
+    let (mails, carry) = looks(&[before.clone(), failed("p2", 2_000, 2_030, "deadline", 4)]);
+    assert_eq!(mails, [0, 0]);
+    assert_eq!(episode(&carry).since, 1_000);
+    let (mails, _) = looks(&[
+        before,
+        failed("p2", 2_000, 2_030, "deadline", 4),
+        failed("p2", 2_030, 2_060, "deadline", 4),
+        failed("p2", 3_000, 3_030, "deadline", 4),
+        failed("p2", 4_000, 4_030, "deadline", 5),
+    ]);
+    assert_eq!(mails, [0, 0, 0, 1, 0]);
+}
+
+#[test_id(tmsoc0p)]
+#[test]
+fn a_fetch_that_recovers_between_two_failures_sends_no_mail_and_starts_a_new_episode() {
+    let (mails, carry) = looks(&[
+        failed("p1", 970, 1_000, "deadline", 4),
+        Repo {
+            observed_at: 2_000,
+            ..repo()
+        },
+        failed("p1", 3_000, 3_030, "deadline", 4),
+    ]);
+    assert_eq!(mails, [0, 0, 0]);
+    assert_eq!(episode(&carry).since, 3_030);
+}
+
+#[test_id(tvk4yq8)]
+#[test]
+fn a_failure_during_a_release_activation_is_not_mailed_and_one_that_outlasts_it_is() {
+    let during = |began, at| Repo {
+        fetch_in_activation: true,
+        ..failed("p1", began, at, "deadline", 4)
+    };
+    let (mails, carry) = looks(&[during(970, 1_000), during(1_010, 1_040)]);
+    assert_eq!(mails, [0, 0]);
+    assert_eq!(episode(&carry).since, 1_000);
+    let (mails, _) = looks(&[
+        during(970, 1_000),
+        during(1_010, 1_040),
+        failed("p1", 3_000, 3_030, "deadline", 4),
+    ]);
+    assert_eq!(mails, [0, 0, 1]);
+}
+
+#[test_id(tde60dy)]
+#[test]
+fn a_failed_fetch_with_no_begin_stamp_is_a_defect_that_refuses_the_repo_and_counts_for_nothing() {
+    let unstamped = Repo {
+        fetch_began: None,
+        ..failed("p1", 0, 1_000, "deadline", 4)
+    };
+    let d = turn(observed(unstamped.clone()), &Kept::default(), &quiet());
+    assert_eq!(state_in(&d), State::Refused);
+    assert!(d.carry.repos[R].fetch_failing.is_none());
+    let (mails, _) = looks(&[failed("p1", 970, 1_000, "deadline", 4), unstamped]);
+    assert_eq!(mails, [0, 0]);
 }
