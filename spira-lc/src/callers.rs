@@ -1644,6 +1644,7 @@ fn reopen_bars_tip(cause: &str) -> bool {
             | "gate-red"
             | "suites-failed"
             | "confine-fail"
+            | "confine-violation"
             | "cert-gate-red"
             | "pr-checks-red"
             | "fast-tier-red"
