@@ -37,7 +37,8 @@ pub struct Listing {
 #[derive(Default)]
 pub struct Memo {
     graph_root: Option<String>,
-    root_asked: Option<Receiver<Option<String>>>,
+    root_asked: Option<Receiver<Result<String, String>>>,
+    root_failed: Option<String>,
     dangling: Option<(String, u64)>,
     cockpit_whole: Option<String>,
 }
@@ -116,13 +117,14 @@ pub trait Host: Sync {
     /// What the container client `program` printed for `args` without `scrub` in its environment,
     /// when it exited zero.
     fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String>;
-    /// [`Host::container`] off the serving loop: its answer arrives on the channel.
+    /// [`Host::container`] off the serving loop: its output, or how it failed, arrives on the
+    /// channel.
     fn container_later(
         &self,
         program: &str,
         args: &[&str],
         scrub: &'static [&'static str],
-    ) -> Receiver<Option<String>>;
+    ) -> Receiver<Result<String, String>>;
     /// How long a reading waits on an `info` it has just asked.
     fn info_wait(&self) -> Duration;
     /// Whether `program` is there to be run at all.
@@ -280,15 +282,31 @@ fn graph_root(host: &dyn Host, client: &Client) -> Result<Option<String>, String
         return Ok(kept);
     }
     let info = format!("{} info", client.backend.name());
-    let unanswered = || format!("{info} has not answered yet");
-    // A finished failure nobody was waiting on is stale: ask afresh rather than report it.
+    let still_running = |rx| {
+        let mut m = memo(host);
+        m.root_asked = Some(rx);
+        let last = m.root_failed.as_ref();
+        let last = last.map_or_else(String::new, |why| format!("; the last one failed: {why}"));
+        Err(format!("{info} has not answered yet{last}"))
+    };
+    let named = |answer: Result<String, String>| {
+        answer.and_then(|out| match out.trim() {
+            "" => Err("it named no root".to_string()),
+            root => Ok(root.to_string()),
+        })
+    };
     let answered = match running.map(|rx| (rx.try_recv(), rx)) {
-        Some((Ok(Some(root)), _)) => Some(root),
-        Some((Err(TryRecvError::Empty), rx)) => {
-            memo(host).root_asked = Some(rx);
-            return Err(unanswered());
-        }
-        _ => {
+        Some((Err(TryRecvError::Empty), rx)) => return still_running(rx),
+        Some((Ok(answer), _)) => Some(named(answer)),
+        _ => None,
+    };
+    let answered = match answered {
+        Some(Ok(root)) => Ok(root),
+        // A failure nobody was waiting on is stale: keep why, and ask afresh.
+        stale => {
+            if let Some(Err(why)) = stale {
+                memo(host).root_failed = Some(why);
+            }
             if !host.installed(&client.program) {
                 return Ok(None);
             }
@@ -296,21 +314,22 @@ fn graph_root(host: &dyn Host, client: &Client) -> Result<Option<String>, String
             let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
             let rx = host.container_later(&client.program, &argv, client.scrub());
             match rx.recv_timeout(host.info_wait()) {
-                Ok(root) => root,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    memo(host).root_asked = Some(rx);
-                    return Err(unanswered());
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Ok(answer) => named(answer),
+                Err(mpsc::RecvTimeoutError::Timeout) => return still_running(rx),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err("it was dropped".to_string()),
             }
         }
     };
-    let root = answered
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty())
-        .ok_or_else(|| format!("{info} failed"))?;
-    memo(host).graph_root = Some(root.clone());
-    Ok(Some(root))
+    match answered {
+        Ok(root) => {
+            memo(host).graph_root = Some(root.clone());
+            Ok(Some(root))
+        }
+        Err(why) => {
+            memo(host).root_failed = Some(why.clone());
+            Err(format!("{info} failed: {why}"))
+        }
+    }
 }
 
 fn ask(host: &dyn Host, client: &Client, rest: &[&str]) -> Option<String> {
@@ -643,13 +662,15 @@ impl Host for Real {
         program: &str,
         args: &[&str],
         scrub: &'static [&'static str],
-    ) -> Receiver<Option<String>> {
+    ) -> Receiver<Result<String, String>> {
         let (tx, rx) = mpsc::channel();
         let program = program.to_string();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         std::thread::spawn(move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let _ = tx.send(reconciler::run_cmd_stdout_without(&program, &args, scrub).ok());
+            let info = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
+            // A cold `info` can outlast its bound; asked again at once, it finds the cache warm.
+            let _ = tx.send(info().or_else(|_| info()));
         });
         rx
     }
@@ -842,7 +863,7 @@ mod tests {
     fn a_failed_info_is_not_reported_as_no_check() {
         let host = Fake::declaring("podman", "");
         let why = images(&host).expect_err("a failed probe is not an absent backend");
-        assert!(why.contains("podman info"), "{why}");
+        assert!(why.contains("podman info failed: exit 1"), "{why}");
         let seen = disk(&host, &DiskAsk::default());
         assert!(seen.backend_refused.unwrap().contains("podman info"));
     }
@@ -879,6 +900,9 @@ mod tests {
         let mut host = Fake::declaring("podman", "");
         host.info_hangs = true;
         assert!(images(&host).is_err());
+        host.finish_info(None);
+        let why = images(&host).unwrap_err();
+        assert!(why.contains("the last one failed: exit 1"), "{why}");
         host.finish_info(None);
         host.info_hangs = false;
         host.podman_out.insert("info".into(), "graph".into());

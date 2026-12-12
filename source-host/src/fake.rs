@@ -26,7 +26,7 @@ pub struct Fake {
     pub docker_out: BTreeMap<String, String>,
     /// An `info` asked now does not answer until [`Fake::finish_info`].
     pub info_hangs: bool,
-    pub info_waiting: Mutex<Vec<Sender<Option<String>>>>,
+    pub info_waiting: Mutex<Vec<Sender<Result<String, String>>>>,
     /// Programs that are not installed.
     pub absent: Vec<String>,
     /// Why the seams cannot be resolved.
@@ -107,7 +107,7 @@ impl Fake {
     /// Ends every `info` left hanging.
     pub fn finish_info(&self, root: Option<&str>) {
         for waiting in self.info_waiting.lock().unwrap().drain(..) {
-            let _ = waiting.send(root.map(String::from));
+            let _ = waiting.send(root.map(String::from).ok_or_else(|| "exit 1".into()));
         }
     }
 
@@ -189,8 +189,10 @@ impl Host for Fake {
         program: &str,
         args: &[&str],
         scrub: &'static [&'static str],
-    ) -> Receiver<Option<String>> {
-        let answer = self.container(program, args, scrub);
+    ) -> Receiver<Result<String, String>> {
+        let answer = self
+            .container(program, args, scrub)
+            .ok_or_else(|| "exit 1".to_string());
         let (tx, rx) = mpsc::channel();
         if self.info_hangs {
             self.info_waiting.lock().unwrap().push(tx);
