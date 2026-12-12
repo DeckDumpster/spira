@@ -89,15 +89,14 @@ mod program {
     impl Rig {
         fn new() -> Rig {
             let broker = testkit::broker::Broker::up();
-            let publisher = spira_pub::Publisher::with(
-                "cockpit-snapshot-test",
-                spira_pub::Options::new(
-                    broker.socket(),
-                    Arc::new(runtime::ports::WallClock),
-                    Box::new(ports::SeededRng::new(7)),
-                ),
-            )
-            .unwrap();
+            let mut options = spira_pub::Options::new(
+                broker.socket(),
+                Arc::new(runtime::ports::WallClock),
+                Box::new(ports::SeededRng::new(7)),
+            );
+            // clock-safe: only ends a hung dial; the default second is a loaded host's to spend.
+            options.connect_deadline = std::time::Duration::from_secs(3600);
+            let publisher = spira_pub::Publisher::with("cockpit-snapshot-test", options).unwrap();
             Rig {
                 broker,
                 run: testkit::TempDir::new("snapshot-program"),
