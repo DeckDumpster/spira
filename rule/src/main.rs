@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rule::{
-    audit::{audit, finding_title},
+    audit::{audit, finding_title, Release},
     book::{read_mirrored, Book, Memories, Stop},
     code,
     hook::synth,
@@ -21,7 +21,36 @@ use rule::{
     EnactError, ToolDecl, USAGE,
 };
 
+type Verb = fn(&str, &[String]) -> i32;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("enact", |home, rest| {
+        with_book(|book| cmd_enact(book, home, rest))
+    }),
+    ("retire", |home, rest| {
+        with_book(|book| cmd_retire(book, home, rest))
+    }),
+    ("list", |_, _| cmd_list()),
+    ("show", |_, rest| cmd_show(rest)),
+    ("audit", |home, rest| {
+        with_book(|book| cmd_audit(book, home, rest))
+    }),
+    ("code", |home, rest| match rest {
+        [land] if land == "--land" => cmd_land_book(home),
+        _ => cmd_code(rest),
+    }),
+    ("render-memories", |home, rest| {
+        cmd_render_memories(home, rest)
+    }),
+    ("system-prompt-split", |_, rest| {
+        cmd_system_prompt_split(rest)
+    }),
+];
+
 fn main() {
+    if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
+        return;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut home: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
@@ -53,17 +82,9 @@ fn main() {
         &cmd,
     );
 
-    let rc = match cmd.as_str() {
-        "enact" => with_book(|book| cmd_enact(book, &home, &rest)),
-        "retire" => with_book(|book| cmd_retire(book, &home, &rest)),
-        "list" => cmd_list(),
-        "show" => cmd_show(&rest),
-        "audit" => with_book(|book| cmd_audit(book, &home, &rest)),
-        "code" if rest.len() == 1 && rest[0] == "--land" => cmd_land_book(&home),
-        "code" => cmd_code(&rest),
-        "render-memories" => cmd_render_memories(&home, &rest),
-        "system-prompt-split" => cmd_system_prompt_split(&rest),
-        _ => {
+    let rc = match spira_config::verbs::find(VERBS, &cmd) {
+        Some(run) => run(&home, &rest),
+        None => {
             println!("{USAGE}");
             1
         }
@@ -741,7 +762,7 @@ struct PromptAudit {
 
 /// Every `*.md` under `<home>/runes`, one `Finding` per prompt that names something the release
 /// lacks; its `missing` holds the full `runes/<file>:<line>: <token>` lines.
-fn prompt_audit(home: &str) -> Result<PromptAudit, String> {
+fn prompt_audit(home: &str, release: &Release) -> Result<PromptAudit, String> {
     let dir = Path::new(home).join("runes");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.display()))?
@@ -767,12 +788,11 @@ fn prompt_audit(home: &str) -> Result<PromptAudit, String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     let resolve = rule::audit::placeholder_resolver(&root, &bins);
-    let lookup = rule::audit::release_lookup(home);
     let mut findings = Vec::new();
     for n in &names {
         let text = std::fs::read_to_string(dir.join(n))
             .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(n).display()))?;
-        let missing = rule::audit::prompt_findings(n, &text, &resolve, &lookup);
+        let missing = rule::audit::prompt_findings(n, &text, &resolve, release);
         if !missing.is_empty() {
             findings.push(rule::audit::Finding {
                 slug: format!("runes/{n}"),
@@ -827,7 +847,10 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
             return 1;
         }
     };
-    let findings = audit(&memories, &rule::audit::release_lookup(home));
+    let file_of = rule::audit::release_file(home);
+    let ask = rule::audit::release_ask(home);
+    let release = Release::new(&file_of, &ask);
+    let findings = audit(&memories, &release);
     for f in &findings {
         println!("{}: {}", f.slug, f.missing.join(", "));
     }
@@ -836,7 +859,7 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
         findings.len(),
         memories.keys().filter(|k| k.starts_with("law-")).count()
     );
-    let prompts = match prompt_audit(home) {
+    let prompts = match prompt_audit(home, &release) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
@@ -853,6 +876,9 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
         prompts.findings.len(),
         prompts.total
     );
+    for line in release.cannot_tell() {
+        println!("{line}");
+    }
     let mut findings = findings;
     findings.extend(prompts.findings);
     if !file {

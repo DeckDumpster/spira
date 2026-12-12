@@ -14,6 +14,11 @@ path = "src/lib.rs"
 name = "rule"
 path = "src/main.rs"
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["spira-config/integration", "spira-store/integration", "spira-lint/integration", "sop/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 
