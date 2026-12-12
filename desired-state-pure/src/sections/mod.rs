@@ -6,7 +6,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub mod alarms;
-pub mod dwarf_fleet;
 pub mod gate;
 pub mod host;
 pub mod lifecycle;
@@ -72,7 +71,6 @@ pub fn typed<T: DeserializeOwned>(v: &Value) -> Result<(), SchemaError> {
 
 static KINDS: &[SectionKind] = &[
     alarms::KIND,
-    dwarf_fleet::KIND,
     gate::KIND,
     host::KIND,
     lifecycle::KIND,

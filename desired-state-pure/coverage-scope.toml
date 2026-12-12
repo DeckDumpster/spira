@@ -26,10 +26,6 @@ path = "desired-state-pure/src/sections/lifecycle.rs"
 functions = ["check_spec", "check_status"]
 
 [[scope]]
-path = "desired-state-pure/src/sections/dwarf_fleet.rs"
-functions = ["check_spec", "check_status"]
-
-[[scope]]
 path = "desired-state-pure/src/sections/gate.rs"
 functions = ["check_spec", "check_status"]
 
