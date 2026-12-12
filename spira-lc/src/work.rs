@@ -17,6 +17,14 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 pub mod submit_steps;
 
 pub fn dispatch(args: &[String]) -> (i32, String) {
+    dispatch_in(args, &mut crate::source_check::Live)
+}
+
+/// [`dispatch`], with what the source check reads and writes named by the caller.
+pub(crate) fn dispatch_in(
+    args: &[String],
+    checked: &mut dyn crate::source_check::World,
+) -> (i32, String) {
     let Some(bead_id) = args.first() else {
         return (CANNOT_TELL, "work: missing <bead-id>".into());
     };
@@ -28,15 +36,20 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
     if let Err(refusal) = gate(verb, rest) {
         return refusal;
     }
-    if crate::plan::serving() && exec_verb(verb) {
+    if crate::plan::serving() && recorded_for_scheduler(verb, rest) {
         return record(bead_id, args);
     }
-    run(bead_id, verb, rest)
+    run(bead_id, verb, rest, checked)
 }
 
 /// The verb's handler, run in the calling process: `lc-serve` for a verb that starts no program,
 /// the `work-exec` process for one that does.
-fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
+fn run(
+    bead_id: &str,
+    verb: &str,
+    rest: &[String],
+    checked: &mut dyn crate::source_check::World,
+) -> (i32, String) {
     match verb {
         "show" => cmd_show(bead_id),
         "note" => cmd_note(bead_id, rest),
@@ -46,7 +59,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
         "verdict" => cmd_verdict(bead_id, rest),
-        "source-verdict" => cmd_source_verdict(bead_id, rest),
+        "source-verdict" => cmd_source_verdict(bead_id, rest, checked),
         "superseded-by" => match crate::cutover::row_prefix() {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -1913,14 +1926,13 @@ fn cmd_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
     }
 }
 
-fn cmd_source_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
+fn cmd_source_verdict(
+    bead_id: &str,
+    rest: &[String],
+    world: &mut dyn crate::source_check::World,
+) -> (i32, String) {
     let call = split_reserved(rest);
-    match crate::source_check::verdict(
-        bead_id,
-        &call.args,
-        call.stdin.as_deref(),
-        &mut crate::source_check::Live,
-    ) {
+    match crate::source_check::verdict(bead_id, &call.args, call.stdin.as_deref(), world) {
         Ok(text) => (0, text),
         Err(refusal) => refusal,
     }
@@ -4081,6 +4093,16 @@ pub fn exec_verb(verb: &str) -> bool {
         || matches!(verb, "blocked" | "superseded-by" | "stack-on")
 }
 
+fn is_ledger_read(verb: &str, args: &[String]) -> bool {
+    verb == "source-verdict" && ::bead::source_check::ledger_read(args).is_some()
+}
+
+/// Whether a serving lc-serve leaves this call to the scheduler: a recorded verb, other than the
+/// ledger read, which starts no program.
+pub(crate) fn recorded_for_scheduler(verb: &str, rest: &[String]) -> bool {
+    exec_verb(verb) && !is_ledger_read(verb, &split_reserved(rest).args)
+}
+
 /// How long the scheduler lets a recorded verb run: the tool bound every program-running verb keeps.
 pub fn exec_bound_ms(verb: &str) -> u64 {
     match verb {
@@ -4261,10 +4283,11 @@ fn run_recorded(request: &crate::control::work_requests::WorkRequest) -> (i32, S
             ),
         );
     };
-    run(&bead, &verb, &argv[3..])
+    run(&bead, &verb, &argv[3..], &mut crate::source_check::Live)
 }
 
 const ANY: &[&str] = &["*"];
+const LEDGER_READ_OP: &str = "source-verdict ledger";
 
 /// THE allow table: operation → the personas that may run it (`*`: every persona). An
 /// operation absent from this table is refused for everyone. A tool verb's operation is
@@ -4285,6 +4308,8 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("cite-check", ANY),
     ("verdict", &["steward"]),
     ("source-verdict", &[::bead::source_check::RUNE]),
+    // `source-verdict show <request>`: the recorded verdicts, read back.
+    (LEDGER_READ_OP, ANY),
     // Reads and the operator mailbox.
     ("ask", ANY),
     ("read", ANY),
@@ -4411,6 +4436,9 @@ pub fn split_reserved(rest: &[String]) -> Call {
 
 /// The operation key [`ALLOW`] is read with.
 pub fn op_key(verb: &str, args: &[String]) -> String {
+    if is_ledger_read(verb, args) {
+        return LEDGER_READ_OP.to_string();
+    }
     match TOOLS.iter().find(|(v, _)| *v == verb) {
         Some(_) if verb != "census" => {
             format!("{verb} {}", args.first().map(String::as_str).unwrap_or(""))

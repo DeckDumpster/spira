@@ -136,7 +136,7 @@ fn main() {
     // sends `-` in the bound slot; a bound verb refuses without a binding.
     let bound = match std::env::var("SPIRA_WORK_BEAD_ID") {
         Ok(b) if !b.is_empty() => b,
-        _ if !work::needs_binding(&verb) => "-".to_string(),
+        _ if !work::needs_binding(&verb, &verb_args) => "-".to_string(),
         _ => {
             eprintln!("{}", refusal(R::NoBinding, "", &[]));
             {
@@ -148,7 +148,7 @@ fn main() {
     };
     let actor = spira_store::lc_call::session_actor();
     // A lane verb never consults the prefix, so it never reads it and never fails on it.
-    let prefix = if work::needs_binding(&verb) {
+    let prefix = if work::needs_binding(&verb, &verb_args) {
         match id_prefix() {
             Ok(p) => p,
             Err(code) => {

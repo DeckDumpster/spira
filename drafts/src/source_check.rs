@@ -15,6 +15,20 @@ pub const DISPATCHER: &str = "source-check-dispatch";
 /// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.
 pub const VERDICT_PREFIX: &str = "source_check.";
 
+/// The command that prints every verdict recorded on `request`.
+pub fn ledger_command(request: &str) -> String {
+    format!("work source-verdict show {request}")
+}
+
+/// The request whose verdicts `work source-verdict <args>` asks for: `None` for a pass's own
+/// `show` and for a verdict, which only the source-check persona may run.
+pub fn ledger_read(args: &[String]) -> Option<&str> {
+    match args {
+        [show, request] if show == "show" => Some(request),
+        _ => None,
+    }
+}
+
 /// A draft or amendment as a verdict lists it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Judged {

@@ -1,3 +1,4 @@
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Output};
 
@@ -56,4 +57,48 @@ fn checks_list_names_the_testenv_image_fence_of_this_trees_gate_steps() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert!(said.contains("fence-testenv-image"), "{said}");
+}
+
+#[test_id(tmg4vzh)]
+#[test]
+fn the_ledger_command_the_gaps_line_prints_reaches_the_socket_with_no_bead_bound() {
+    let d = testkit::TempDir::new("work-ledger-read");
+    let sock = d.path().join("lc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        sent.send(line).unwrap();
+        let out = "the ledger";
+        let head =
+            serde_json::json!({"exit_code": 0, "len": out.len(), "err_len": 0, "read_ended": true});
+        (&stream)
+            .write_all(format!("{head}\n{out}").as_bytes())
+            .unwrap();
+    });
+    let command = bead::source_check::ledger_command("sp-r");
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    let home = testkit::manifest_dir().join("../spira");
+    let complete = std::fs::read_to_string(home.join("testlib/complete.toml")).unwrap();
+    let declared = format!("lc_socket = \"{}\"", sock.display());
+    let toml = d.path().join("config.toml");
+    std::fs::write(&toml, complete.replace("lc_socket = \"\"", &declared)).unwrap();
+    let env = [
+        ("SPIRA_HOME", home.as_path()),
+        ("SPIRA_TOML", toml.as_path()),
+    ];
+    let o = work(&d, &env, &args);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("the ledger"),
+        "{err}"
+    );
+    let line = got.try_recv().unwrap();
+    assert!(
+        line.contains(r#""work","-","source-verdict","show","sp-r","--actor""#),
+        "{line}"
+    );
 }
