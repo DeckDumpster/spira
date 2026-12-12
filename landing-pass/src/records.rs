@@ -609,7 +609,7 @@ impl Files {
         let _ = fs::remove_file(self.backoff_file(branch));
     }
 
-    /// Removes every back-off no reader can honour any more; returns the bead ids of the rest.
+    /// Removes every back-off no reader can honour any more; returns the keys of the rest.
     pub fn expire_backoffs(&self, now: u64) -> Vec<String> {
         let Ok(dir) = fs::read_dir(self.run.join("gate-backoff")) else {
             return Vec::new();
@@ -620,10 +620,10 @@ impl Files {
             let Ok(text) = fs::read_to_string(e.path()) else {
                 continue;
             };
-            let name = e.file_name().to_string_lossy().into_owned();
-            match (name.strip_prefix("spira-"), parse_backoff(&text)) {
-                (Some(id), Some((_, until))) if now < until => live.push(id.to_string()),
-                _ => drop(fs::remove_file(e.path())),
+            if parse_backoff(&text).is_some_and(|(_, until)| now < until) {
+                live.push(e.file_name().to_string_lossy().into_owned());
+            } else {
+                drop(fs::remove_file(e.path()));
             }
         }
         live.sort();

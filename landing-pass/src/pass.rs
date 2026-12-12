@@ -9,6 +9,7 @@ use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
 use crate::util::{first_line, tail_bytes, tail_lines};
+use spira_config::branch_key::branch_key;
 use spira_config::gate_death;
 use std::cell::{Cell, RefCell};
 
@@ -371,22 +372,21 @@ impl<'a> Pass<'a> {
         if live.is_empty() {
             return;
         }
-        let rows = match self.beads.show(&live) {
-            Ok(rows) => rows,
+        let keep: HashSet<String> = match self.lc.submitted_or_rework() {
+            Ok(rows) => rows
+                .iter()
+                .filter(|r| r.state == "SUBMITTED" || r.judged_red)
+                .map(|r| branch_key(&format!("spira/{}", r.id)))
+                .collect(),
             Err(e) => {
                 self.log(&format!(
-                    "landing: cannot read the beads of the live back-offs ({e}) — all kept this pass"
+                    "landing: cannot tell which beads the live back-offs hold ({e}) — all kept this pass"
                 ));
                 return;
             }
         };
-        for id in live {
-            let gateable = rows.iter().any(|b| {
-                b.id == id && (b.state == "SUBMITTED" || (b.state == "REWORK" && b.red.is_some()))
-            });
-            if !gateable {
-                self.files.clear_backoff(&format!("spira/{id}"));
-            }
+        for key in live.iter().filter(|k| !keep.contains(*k)) {
+            self.files.clear_backoff(key);
         }
     }
 

@@ -13,6 +13,15 @@ pub struct Waiting {
     pub tip: String,
 }
 
+/// A SUBMITTED or REWORK row, as far as back-off pruning needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Returnable {
+    pub id: String,
+    pub state: String,
+    /// Holds a red at a tip, judged under a named deny list.
+    pub judged_red: bool,
+}
+
 /// A red gate verdict as the machine records it. `deny` names the deny list it was judged under.
 #[derive(Clone, Copy, Debug)]
 pub struct Red<'a> {
@@ -41,6 +50,8 @@ pub trait Lc {
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String>;
     /// `spira-lc list --state SUBMITTED,CERTIFIED`: each waiting row's `(repo, id, tip)`, every repo's in one read; a row with no tip is omitted. The pass's only `list`: its answer is also the proof the store is reachable.
     fn waiting(&self) -> Result<Vec<Waiting>, String>;
+    /// `spira-lc list --state SUBMITTED,REWORK`, every repo's in one read.
+    fn submitted_or_rework(&self) -> Result<Vec<Returnable>, String>;
     /// `spira-lc fact list`: the steward's facts of `id`, oldest first.
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String>;
     /// `spira-lc fact add`.
@@ -168,6 +179,20 @@ impl Lc for RealLc {
                 })
             })
             .collect())
+    }
+
+    fn submitted_or_rework(&self) -> Result<Vec<Returnable>, String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        Ok(
+            spira_store::lc_state::list_state_on(&c, "SUBMITTED,REWORK")?
+                .into_iter()
+                .map(|r| Returnable {
+                    judged_red: r.state == "REWORK" && r.tip.is_some() && r.red_deny.is_some(),
+                    id: r.bead_id,
+                    state: r.state,
+                })
+                .collect(),
+        )
     }
 
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String> {

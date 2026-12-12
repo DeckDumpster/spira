@@ -34,7 +34,7 @@ fn lc_word(bd_word: &str) -> String {
 
 #[derive(Default)]
 struct FakeBeads {
-    rows: RefCell<HashMap<String, BeadRow>>,
+    rows: std::rc::Rc<RefCell<HashMap<String, BeadRow>>>,
     /// Lifecycle state seen by a re-read (`bead_lc_state`), when it differs from the scan.
     reread: std::rc::Rc<RefCell<HashMap<String, String>>>,
     fail: Cell<bool>,
@@ -736,6 +736,8 @@ struct FakeLc {
     /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
     states: std::rc::Rc<RefCell<HashMap<String, String>>>,
     rejudge_reds: RefCell<Vec<String>>,
+    /// The rows of [`FakeBeads`].
+    rows: std::rc::Rc<RefCell<HashMap<String, BeadRow>>>,
 }
 impl crate::lifecycle::Lc for FakeLc {
     fn answer_to(&self, subject: &str) -> Option<bool> {
@@ -754,6 +756,22 @@ impl crate::lifecycle::Lc for FakeLc {
                 repo: "spira".into(),
                 id: id.clone(),
                 tip: tip.clone(),
+            })
+            .collect())
+    }
+    fn submitted_or_rework(&self) -> Result<Vec<crate::lifecycle::Returnable>, String> {
+        if let Some(e) = self.down.borrow().clone() {
+            return Err(e);
+        }
+        Ok(self
+            .rows
+            .borrow()
+            .values()
+            .filter(|b| b.state == "SUBMITTED" || b.state == "REWORK")
+            .map(|b| crate::lifecycle::Returnable {
+                id: b.id.clone(),
+                state: b.state.clone(),
+                judged_red: b.state == "REWORK" && b.red.is_some(),
             })
             .collect())
     }
@@ -914,6 +932,7 @@ impl H {
         let beads = FakeBeads::default();
         let lc = FakeLc {
             states: beads.reread.clone(),
+            rows: beads.rows.clone(),
             ..Default::default()
         };
         H {
@@ -4986,13 +5005,13 @@ fn a_live_back_off_on_a_red_awaiting_re_judge_is_kept() {
 
 #[test_id(t6nssci)]
 #[test]
-fn an_unreadable_bead_store_removes_expired_back_offs_and_no_live_one() {
+fn an_unreachable_machine_removes_expired_back_offs_and_no_live_one() {
     let h = h_worker(LandMode::Queue);
     let files = Files::new(&h.s.run);
     files.back_off("spira/sp-old", "t1", h.clock.t.get());
     files.back_off("spira/sp-live", "t1", h.clock.t.get() + 86_400);
     let live = back_off_record(&h, "sp-live");
-    h.beads.fail.set(true);
+    *h.lc.down.borrow_mut() = Some("down".into());
     h.run();
     assert_eq!(back_off_record(&h, "sp-old"), None);
     assert_eq!(back_off_record(&h, "sp-live"), live);
