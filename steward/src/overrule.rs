@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use bead::source_check::Overruled;
 use bead::steward::{digest, recorded, Call, Overrule};
 use bead::{draft_key, DraftMark};
 use spira_config::change_pass::{self, Facts};
@@ -459,7 +460,23 @@ fn admit(
     }
 }
 
-/// The branch the ruling's commit is on.
+/// Records the operator's admission of drafts the source check did not match; it writes no brief ruling.
+fn record_source_overrule(p: &dyn Ports, item: &str, source: &Overruled) -> Result<(), String> {
+    p.set_metadata(item, &source.key(), &source.encode())?;
+    p.note(
+        item,
+        &format!(
+            "{}{} ({}): \"{}\"\noverrules the source check of {} draft(s) of {item}",
+            bead::HARNESS_OVERRULE_NOTE,
+            source.by,
+            source.authority,
+            source.why,
+            source.judged.len()
+        ),
+    )
+}
+
+/// The branch the ruling's commit is on; empty when only the source check was overruled.
 pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failure> {
     let Request { item, ask, .. } = request;
     let tell = Failure::CannotTell;
@@ -472,10 +489,27 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
     let why = why.replace('"', "'");
     let content = p.content(item).map_err(tell)?;
     let facts = p.facts(item).map_err(Failure::CannotTell)?;
-    let returned = match returned_tip(p, item, &facts)? {
-        Some(returned) => returned,
-        None => returned_draft(item, &content, request.draft)?,
+    let lacking: Vec<_> = bead::source_check::lacking_a_match(&content.notes, &content.metadata)
+        .into_iter()
+        .filter(|j| request.draft.is_none_or(|t| t.trim() == j.title))
+        .collect();
+    let steward = match returned_tip(p, item, &facts)? {
+        Some(returned) => Ok(returned),
+        None => returned_draft(item, &content, request.draft),
     };
+    if !lacking.is_empty() {
+        let source = Overruled {
+            judged: lacking,
+            why: why.replace('"', "'"),
+            by: authority.by.clone(),
+            authority: authority.name.clone(),
+        };
+        record_source_overrule(p, item, &source).map_err(Failure::CannotTell)?;
+        if matches!(steward, Err(Failure::Refused(Refused::NoReturn(_)))) {
+            return Ok(String::new());
+        }
+    }
+    let returned = steward?;
 
     let subject = returned.subject(item);
     let brief_now = p

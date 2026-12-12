@@ -276,6 +276,31 @@ impl World {
         self.run(c)
     }
 
+    /// A source-check `match` over the draft `title` as `notes` holds it.
+    fn matched(&self, request: &str, notes: &str, title: &str) {
+        let record = bead::source_check::Record {
+            call: bead::source_check::Call::Match,
+            judged: vec![bead::source_check::Judged {
+                title: title.into(),
+                digest: bead::steward::digest(&bead::source_check::body_of(notes, title).unwrap()),
+            }],
+            ledger: serde_json::json!({}),
+        };
+        let pair = format!("{}={}", record.key(), record.encode());
+        self.lc(&["content", "update", request, "--set-metadata", &pair]);
+    }
+
+    fn file_draft(&self, request: &str, body: &Path) -> (Option<i32>, String) {
+        let mut c = self.command(&testkit::bin_exe("bead"));
+        c.env("SPIRA_CONCIERGE", "1")
+            .arg("--home")
+            .arg(spira_config::resolve::locate_home_for_process().unwrap())
+            .args(["file", "T", "--for", "builder", "--repo", "demo"])
+            .args(["--drafted-by", request, "--body-file"])
+            .arg(body);
+        self.run(c)
+    }
+
     fn rulings(&self) -> Vec<String> {
         let brief = git(&self.repo(), &["show", "main:.spira/product.md"]);
         brief
@@ -439,6 +464,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
         w.lc(&["content", "update", &request, "--set-metadata", &pair]);
     }
     w.lc(&["content", "note", &request, &note]);
+    w.matched(&request, &note, "T");
     let ruling = w.create("ruling");
     w.row(&ruling, &["--ready"]);
     w.answered("sp-ask1", "file it as written");
@@ -477,4 +503,57 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
         "{rulings:?}"
     );
     w.brief_check();
+}
+
+#[test_id(tisv1x7)]
+#[test]
+fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_why() {
+    let Some(w) = World::new() else { return };
+    let request = w.create("Ask");
+    w.row(&request, &["--ready"]);
+    w.lc(&[
+        "content",
+        "note",
+        &request,
+        &format!("### Draft: T\n\n{DRAFT}\n"),
+    ]);
+    let fits = bead::steward::Verdict {
+        call: bead::steward::Call::Fits,
+        draft: bead::steward::digest(DRAFT),
+        text: String::new(),
+    };
+    let pair = format!(
+        "{}={}",
+        bead::draft_key(bead::DraftMark::Verdict, "T"),
+        fits.encode()
+    );
+    w.lc(&["content", "update", &request, "--set-metadata", &pair]);
+    w.answered("sp-ask1", "the source is the operator's own words");
+    let body = w.dir.join("draft.md");
+    std::fs::write(&body, DRAFT).unwrap();
+
+    let (code, said) = w.file_draft(&request, &body);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("steward overrule"), "{said}");
+
+    let (code, said) = w.overrule(&[&request, "the source is the operator's own words"]);
+    assert_eq!(code, Some(3), "{said}");
+    let (code, said) = w.file_draft(&request, &body);
+    assert_eq!(code, Some(2), "{said}");
+
+    let (code, said) = w.overrule(&[
+        &request,
+        "the source is the operator's own words",
+        "--ask",
+        "sp-ask1",
+    ]);
+    assert_eq!(code, Some(0), "{said}");
+    let held = w.lc(&["content", "show", &request, "--json"]);
+    assert!(
+        held.contains("source_check_overrule.") && held.contains("the source is the operator"),
+        "{held}"
+    );
+    let (code, said) = w.file_draft(&request, &body);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(w.rulings().len(), 1, "no ruling is written to the brief");
 }
