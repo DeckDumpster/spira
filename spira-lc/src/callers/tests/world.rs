@@ -189,6 +189,9 @@ impl Machine for &World {
             inputs: &crate::control::claimable::FIXED,
         };
         match args.first().map(String::as_str) {
+            Some(crate::control::gh_closeout::VERB) => {
+                crate::control::gh_closeout::run(&self.store, args, &request)
+            }
             Some(v) if crate::control::verbs::VERBS.contains(&v) => {
                 crate::control::verbs::run(&self.store, args)
             }

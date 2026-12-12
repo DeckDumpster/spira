@@ -26,6 +26,10 @@
 #   bead.sh label add|remove <id> <label>
 #                                     set or drop a label through the contract; refuses the
 #                                     partition labels (and rune:*) that `file --for` derives
+#   bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why "<why>"
+#   bead.sh external-ref <id> --clear --why "<why>"
+#                                     set, correct or clear a bead's GitHub issue reference; the
+#                                     closeout follows it, and a note records who and why
 #   bead.sh dep add <id> <depends-on-id> [--type <type>]
 #                                     add the edge through the content door, refusing a blocks edge
 #                                     onto an epic or an incident-labelled bead, and each edge the

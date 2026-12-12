@@ -1141,6 +1141,22 @@ pub fn priority_note(actor: &str, old: Option<i64>, new: i64, reason: Option<&st
     note
 }
 
+/// The note recorded on a bead whose GitHub reference was set, changed or cleared.
+pub fn external_ref_note(actor: &str, old: &str, new: &str, why: &str) -> String {
+    let shown = |r: &str| {
+        if r.is_empty() {
+            "none".to_string()
+        } else {
+            r.to_string()
+        }
+    };
+    format!(
+        "GitHub reference changed {} (was {}) by {actor}. Why: {why}",
+        shown(new),
+        shown(old)
+    )
+}
+
 /// Parses one `bd dep list <id> --type blocks --json` payload into the list of
 /// `depends_on_id`s, reading whichever key the store actually used (`depends_on_id` for a
 /// batch shape, `id` for a single-id shape — `_bead_lint`'s own comment on why both exist).

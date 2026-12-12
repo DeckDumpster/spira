@@ -45,6 +45,7 @@ fn main() {
         "pilgrimage" => cmd_pilgrimage(&home, &rest),
         "amend" => cmd_amend(&home, &rest),
         "label" => cmd_label(&home, &rest),
+        "external-ref" => cmd_external_ref(&rest),
         "drop" => cmd_drop(&rest),
         "decline-draft" => cmd_decline_draft(&rest),
         "backfill-drafted-by" => cmd_backfill_drafted_by(&rest),
@@ -76,7 +77,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -2879,6 +2880,82 @@ fn cmd_dep_convert(args: &[String]) -> i32 {
 // dep remove
 // =========================================================================================
 
+/// `external-ref <id> (--set <ref> | --clear) --why <why>`: gives, corrects or clears a bead's
+/// GitHub reference and records who did it and why as a note.
+fn cmd_external_ref(args: &[String]) -> i32 {
+    let refuse = |why: &str| {
+        complain(&format!("bead: external-ref: refusing: {why}"));
+        2
+    };
+    let Some((id, flags)) = args.split_first().filter(|(i, _)| !i.starts_with('-')) else {
+        return refuse("usage: bead.sh external-ref <id> (--set github:<owner>/<repo>#<n> | --clear) --why \"<why>\"");
+    };
+    let (mut set, mut clear, mut why) = (None, false, None);
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        match f.as_str() {
+            "--clear" => clear = true,
+            "--set" | "--why" => {
+                let Some(v) = it.next() else {
+                    return refuse(&format!("{f} takes a value"));
+                };
+                if f == "--set" {
+                    set = Some(v.clone());
+                } else {
+                    why = Some(v.clone());
+                }
+            }
+            other => return refuse(&format!("unknown option: {other}")),
+        }
+    }
+    let new = match (&set, clear) {
+        (Some(_), true) => return refuse("--set and --clear are exclusive; give one"),
+        (None, false) => return refuse("--set <ref> or --clear is required"),
+        (Some(r), false) => match bead::issue_ref(r) {
+            Ok(r) => r.to_string(),
+            Err(_) => {
+                return refuse(&format!(
+                    "--set {r}: not a GitHub reference; give github:<owner>/<repo>#<n>"
+                ))
+            }
+        },
+        (None, true) => String::new(),
+    };
+    let Some(why) = why.filter(|w| !w.trim().is_empty()) else {
+        return refuse("--why \"<why>\" is required: say why the reference changes");
+    };
+    let Some(actor) = ["BEADS_ACTOR", "USER"]
+        .iter()
+        .find_map(|k| env::var(k).ok().filter(|a| !a.is_empty()))
+    else {
+        return refuse(
+            "no caller: set BEADS_ACTOR (or USER) so the note can name who changed the reference",
+        );
+    };
+    let Some(row) = shown_row(id) else {
+        return refuse(&format!("{id}: no such bead"));
+    };
+    if row.external_ref == new {
+        let held = if new.is_empty() { "none" } else { new.as_str() };
+        println!("bead: external-ref: {id} already carries {held}; nothing changed");
+        return 0;
+    }
+    let upd = put(&["update", id, "--external-ref", &new], None);
+    let took = upd == 0 || shown_row(id).is_some_and(|after| after.external_ref == new);
+    if !took {
+        return upd;
+    }
+    let noted = put_note(
+        id,
+        &bead::external_ref_note(&actor, &row.external_ref, &new, why.trim()),
+    );
+    if upd != 0 {
+        upd
+    } else {
+        noted
+    }
+}
+
 fn cmd_label(home: &str, args: &[String]) -> i32 {
     let (verb, id, label) = match args {
         [v, i, l]
@@ -4516,6 +4593,214 @@ mod tests {
         let request = r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
         let d = install(vec![
             ("content show sp-req", 0, request),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
+            0,
+            "{}",
+            said()
+        );
+        assert_eq!(
+            ref_on(&create_of(&d).expect("created")),
+            Some("github:o/r#7")
+        );
+    }
+
+    fn external_ref_as(actor: Option<&str>, args: &[&str]) -> i32 {
+        let _env = testkit::env(&[("BEADS_ACTOR", actor), ("USER", None)]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        cmd_external_ref(&argv(args))
+    }
+
+    fn updates_and_notes(d: &Door) -> Vec<Vec<String>> {
+        sent(d)
+            .into_iter()
+            .filter(|a| a[1] == "update" || a[1] == "note")
+            .collect()
+    }
+
+    const BARE: &str = r#"[{"id":"sp-a","labels":["spira"]}]"#;
+    const SEVEN: &str = r#"[{"id":"sp-a","labels":["spira"],"external_ref":"github:o/r#7"}]"#;
+
+    #[test_id(t5xr1fz)]
+    #[test]
+    fn external_ref_refuses_what_it_cannot_record_naming_each_cause_and_writes_nothing() {
+        for (args, actor, named) in [
+            (
+                &["sp-a", "--set", "o/r#7", "--why", "w"][..],
+                Some("op"),
+                "not a GitHub reference",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#x", "--why", "w"],
+                Some("op"),
+                "not a GitHub reference",
+            ),
+            (&["sp-a", "--set", "github:o/r#7"], Some("op"), "--why"),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--why", "  "],
+                Some("op"),
+                "--why",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--clear", "--why", "w"],
+                Some("op"),
+                "exclusive",
+            ),
+            (
+                &["sp-a", "--why", "w"],
+                Some("op"),
+                "--set <ref> or --clear",
+            ),
+            (
+                &["sp-none", "--set", "github:o/r#7", "--why", "w"],
+                Some("op"),
+                "no such bead",
+            ),
+            (
+                &["sp-a", "--set", "github:o/r#7", "--why", "w"],
+                None,
+                "no caller",
+            ),
+        ] {
+            let d = install(vec![
+                ("content show sp-a", 0, BARE),
+                ("content show sp-none", 1, ""),
+            ]);
+            assert_eq!(external_ref_as(actor, args), 2, "{args:?}");
+            assert!(said().contains(named), "{args:?}: {}", said());
+            assert!(updates_and_notes(&d).is_empty(), "{args:?}: {:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tq8m3dn)]
+    #[test]
+    fn external_ref_sets_then_records_one_note_naming_old_new_actor_and_why() {
+        let d = install(vec![("content show sp-a", 0, BARE)]);
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "built for #7"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        let sent_writes = writes(&d);
+        assert_eq!(sent_writes.len(), 2, "{sent_writes:?}");
+        assert_eq!(
+            sent_writes[0].0,
+            argv(&[
+                "content",
+                "update",
+                "sp-a",
+                "--external-ref",
+                "github:o/r#7"
+            ])
+        );
+        assert_eq!(
+            sent_writes[1].0,
+            argv(&["content", "note", "sp-a", "--stdin"])
+        );
+        let text = sent_writes[1].1.clone().unwrap();
+        for part in ["none", "github:o/r#7", "operator", "built for #7"] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+        drop(d);
+
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        let args = ["sp-a", "--set", "github:o/r#8", "--why", "wrong issue"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        let text = writes(&d)[1].1.clone().unwrap();
+        assert!(
+            text.contains("github:o/r#7") && text.contains("github:o/r#8"),
+            "{text}"
+        );
+        drop(d);
+
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        assert_eq!(
+            external_ref_as(Some("operator"), &["sp-a", "--clear", "--why", "not it"]),
+            0
+        );
+        let sent_writes = writes(&d);
+        assert_eq!(
+            sent_writes[0].0,
+            argv(&["content", "update", "sp-a", "--external-ref", ""])
+        );
+        assert!(sent_writes[1].1.clone().unwrap().contains("none"));
+    }
+
+    #[test_id(tb6n0ys)]
+    #[test]
+    fn external_ref_whose_update_fails_exits_nonzero_and_records_no_note() {
+        let d = install(vec![
+            ("content show sp-a", 0, BARE),
+            ("content update", 3, ""),
+        ]);
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert!(sent(&d).iter().all(|a| a[1] != "note"), "{:?}", sent(&d));
+    }
+
+    #[test_id(t0a4shh)]
+    #[test]
+    fn external_ref_that_took_but_left_its_closeout_behind_exits_nonzero_and_still_notes() {
+        let d = install(vec![
+            ("content show sp-a", 0, SEVEN),
+            ("content update", 3, ""),
+        ]);
+        *d.first.lock().unwrap() = vec![("content show sp-a", 0, BARE)];
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert_eq!(updates_and_notes(&d).len(), 2, "{:?}", sent(&d));
+    }
+
+    #[test_id(t2ke7hv)]
+    #[test]
+    fn external_ref_with_nothing_to_change_sends_neither_update_nor_note() {
+        let d = install(vec![("content show sp-a", 0, SEVEN)]);
+        let same = ["sp-a", "--set", "github:o/r#7", "--why", "again"];
+        assert_eq!(external_ref_as(Some("operator"), &same), 0, "{}", said());
+        assert!(updates_and_notes(&d).is_empty(), "{:?}", sent(&d));
+        drop(d);
+        let d = install(vec![("content show sp-a", 0, BARE)]);
+        assert_eq!(
+            external_ref_as(
+                Some("operator"),
+                &["sp-a", "--clear", "--why", "none to clear"]
+            ),
+            0
+        );
+        assert!(updates_and_notes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(tx4b9wc)]
+    #[test]
+    fn a_linked_request_gives_its_reference_to_items_filed_from_it_and_leaves_issue_filings_open() {
+        let dir = testkit::TempDir::new("bead-linked-request");
+        let bare = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![("content show sp-req", 0, bare)]);
+        let args = ["sp-req", "--set", "github:o/r#7", "--why", "request for #7"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 0, "{}", said());
+        assert_eq!(updates_and_notes(&d).len(), 2);
+        drop(d);
+
+        let carriers = r#"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"]},{"id":"sp-intake","external_ref":"github:o/r#7","labels":["spira","draft"]}]"#;
+        let d = install(vec![
+            ("content ref github:o/r#7", 0, carriers),
+            ("content create", 0, "sp-req2\n"),
+        ]);
+        let given = body_with(dir.path(), FENCED);
+        let extra = [
+            "--for",
+            "skuld",
+            "--issue",
+            "github:o/r#7",
+            "--body-file",
+            &given,
+        ];
+        assert_eq!(file_as(dir.path(), None, &extra), 0, "{}", said());
+        assert!(create_of(&d).is_some(), "{:?}", sent(&d));
+        drop(d);
+
+        let linked = r####"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![
+            ("content show sp-req", 0, linked),
             ("content create", 0, "sp-new\n"),
         ]);
         assert_eq!(
