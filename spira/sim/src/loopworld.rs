@@ -16,7 +16,7 @@
 //! writes `exec.log` in the kept run directory, one line per effect
 //! (`=== t=<vt> <effect> exit status: <rc> in <ms>ms`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::causes::{self, Declared};
@@ -38,6 +38,7 @@ use runtime::{EffectSpec, Engine, MemJournal};
 use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
+use spira_claim::rank::{self, EpicLookup, Grouping, ReadyRow};
 use spira_runtime::{registrations, tasks, Effects, Settings};
 
 pub const REPO: &str = "spira";
@@ -93,6 +94,28 @@ pub struct Bead {
     /// The bead is filed already CERTIFIED at its tip, as a gate outside the loop leaves it.
     #[serde(default)]
     pub certified: bool,
+    /// The labels the bead carries, which a bias's `label:` rule reads.
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+/// The operator's bias at a virtual time: `rules` as `bias set` takes them, none to clear it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BiasAt {
+    pub at: u64,
+    #[serde(default)]
+    pub rules: Vec<String>,
+}
+
+/// A claim the run must have made, in order: the bead and, when `at_slot_free`, that it came at
+/// the instant the claim before it ended its session and freed the one slot.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimIs {
+    pub bead: String,
+    #[serde(default)]
+    pub at_slot_free: bool,
 }
 
 /// How a repository of the scenario lands its rounds.
@@ -127,6 +150,7 @@ impl Bead {
             blocks: Vec::new(),
             repo: String::new(),
             certified: false,
+            labels: Vec::new(),
         }
     }
 
@@ -251,6 +275,11 @@ pub struct Script {
     pub lifts: Vec<Lift>,
     #[serde(default, rename = "look")]
     pub looks: Vec<Look>,
+    #[serde(default, rename = "bias")]
+    pub biases: Vec<BiasAt>,
+    /// The claims the loop must have made, in order; none lists nothing to check.
+    #[serde(default, rename = "claim")]
+    pub claims: Vec<ClaimIs>,
     /// Where the run stops, in virtual ms.
     pub until: u64,
     /// Settings the service boots with over [`settings_with`]'s defaults, by key.
@@ -366,6 +395,7 @@ pub enum Due {
         verdict: Verdict,
     },
     Look(usize),
+    Bias(Vec<String>),
 }
 
 /// A registry row a round's flip handling wrote.
@@ -406,6 +436,10 @@ pub struct Lc {
     pub rounds: u32,
     /// Every claim the loop made: the bead and the tips it stacked on.
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
+    /// When each of [`Self::claims`] was made.
+    pub claimed_at: Vec<u64>,
+    /// The operator's bias now, as the rules of the last `bias set`.
+    pub bias: Option<Vec<String>>,
     pub dwarves: BTreeMap<String, u64>,
     pub items: BTreeMap<String, String>,
     /// Per bead: the claims it has had (its sessions), so each session's tips are distinct.
@@ -623,6 +657,7 @@ impl Lc {
                         self.submitted.entry(bead).or_default().push(tip);
                     }
                 }
+                Due::Bias(rules) => self.bias = (!rules.is_empty()).then_some(rules),
                 Due::Look(i) => {
                     if let Some(reg) = &self.reg {
                         self.looks.push((
@@ -727,27 +762,44 @@ impl Lc {
         Some(stack)
     }
 
-    /// The bead a dwarf claims and the stack it builds on: REWORK before READY, then by priority.
+    /// The bead a dwarf claims and the stack it builds on: the first of `spira-claim`'s own sort
+    /// of the beads that may be claimed, under the bias in force.
     fn claimable(&self, script: &Script) -> Option<(String, lifecycle::bead::Stack)> {
-        let prio = |id: &str| {
-            script
-                .beads
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(u8::MAX, |b| b.priority)
-        };
-        let mut open: Vec<&LifecycleRow> = self
+        let rows: Vec<ReadyRow> = self
             .open_rows()
             .filter(|r| self.stack_for(script, &r.bead_id).is_some())
+            .map(|r| {
+                let bead = script.beads.iter().find(|b| b.id == r.bead_id);
+                ReadyRow {
+                    id: r.bead_id.clone(),
+                    priority: Some(bead.map_or(i64::from(u8::MAX), |b| i64::from(b.priority))),
+                    labels: bead.map(|b| b.labels.clone()).unwrap_or_default(),
+                    issue_type: Some("task".into()),
+                    express: r.express,
+                    ..Default::default()
+                }
+            })
             .collect();
-        open.sort_by_key(|r| {
-            (
-                r.state != BeadState::Rework,
-                prio(&r.bead_id),
-                r.bead_id.clone(),
-            )
+        let rework: BTreeSet<String> = self
+            .open_rows()
+            .filter(|r| r.state == BeadState::Rework)
+            .map(|r| r.bead_id.clone())
+            .collect();
+        let no_parents = BTreeMap::new();
+        let grouping = self.bias.as_ref().map(|rules| Grouping {
+            rules,
+            parents: &no_parents,
         });
-        let id = open.first()?.bead_id.clone();
+        let id = rank::rank(
+            &rows,
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &rework,
+            grouping.as_ref(),
+        )
+        .into_iter()
+        .next()?
+        .id;
         let stack = self.stack_for(script, &id)?;
         Some((id, stack))
     }
@@ -874,6 +926,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
         },
     )?;
     lc.claims.push((bead.clone(), stack));
+    lc.claimed_at.push(now);
     *lc.sessions.entry(bead.clone()).or_default() += 1;
     let submits = w
         .bead(&bead)
@@ -1806,6 +1859,7 @@ pub struct Run {
     pub rows: BTreeMap<String, LifecycleRow>,
     pub submitted: BTreeMap<String, Vec<String>>,
     pub claims: Vec<(String, lifecycle::bead::Stack)>,
+    pub claimed_at: Vec<u64>,
     pub opened: Vec<Vec<(String, String)>>,
     pub lands: Vec<Vec<(String, String)>>,
     pub sifted: Vec<(String, String)>,
@@ -1952,6 +2006,9 @@ pub fn run_with_fixtures(
     for (i, l) in script.looks.iter().enumerate() {
         lc.due.push((l.at, Due::Look(i)));
     }
+    for b in &script.biases {
+        lc.due.push((b.at, Due::Bias(b.rules.clone())));
+    }
     if !script.flips.is_empty() || !script.looks.is_empty() || !script.lifts.is_empty() {
         let hold = script
             .settings
@@ -2081,6 +2138,7 @@ pub fn run_with_fixtures(
             rows: lc.rows.clone(),
             submitted: lc.submitted.clone(),
             claims: lc.claims.clone(),
+            claimed_at: lc.claimed_at.clone(),
             opened: lc.opened.clone(),
             lands: lc.lands.clone(),
             sifted: lc.sifted.clone(),
@@ -2192,6 +2250,31 @@ impl Run {
     }
 
     /// Why the registry's walk missed what `script` expects of it, or `None`.
+    /// Why the claims the loop made are not the ones the scenario lists, in order.
+    fn claims_missed(&self, script: &Script) -> Option<String> {
+        if script.claims.is_empty() {
+            return None;
+        }
+        let made: Vec<&str> = self.claims.iter().map(|(b, _)| b.as_str()).collect();
+        let listed: Vec<&str> = script.claims.iter().map(|c| c.bead.as_str()).collect();
+        if made != listed {
+            return Some(format!(
+                "the loop claimed {made:?}, the scenario lists {listed:?}"
+            ));
+        }
+        for (n, c) in script.claims.iter().enumerate().skip(1) {
+            let gap = self.claimed_at[n] - self.claimed_at[n - 1];
+            if c.at_slot_free && gap != DWARF_MS {
+                return Some(format!(
+                    "{} was claimed {gap} ms after {}, not at the {DWARF_MS} ms its session frees the slot",
+                    c.bead,
+                    listed[n - 1],
+                ));
+            }
+        }
+        None
+    }
+
     fn registry_missed(&self, script: &Script) -> Option<String> {
         for f in &script.flips {
             if !self
@@ -2312,6 +2395,9 @@ impl Run {
             if at.as_deref() != Some(state.as_str()) {
                 return Some(format!("goal {g} unmet: {bead} is {at:?}"));
             }
+        }
+        if let Some(why) = self.claims_missed(script) {
+            return Some(why);
         }
         if let Some(why) = self.registry_missed(script) {
             return Some(why);

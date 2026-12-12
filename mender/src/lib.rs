@@ -13,6 +13,7 @@ pub mod outcome;
 pub mod pack;
 pub mod probe;
 pub mod reach;
+pub mod review;
 pub mod signature;
 pub mod telemetry;
 pub mod verbs;

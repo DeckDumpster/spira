@@ -2743,6 +2743,7 @@ name = "spira-lc"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "drafts",
  "libc",
  "lifecycle",
  "mail",
@@ -2867,6 +2868,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sim",
+ "spira-claim",
  "spira-config",
  "spira-otel",
  "spira-pub",

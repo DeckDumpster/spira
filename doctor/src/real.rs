@@ -819,6 +819,15 @@ impl World for Real {
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
+    fn declared_roster(&self) -> Option<(Vec<String>, String)> {
+        match spira_config::locate::locate(None) {
+            spira_config::locate::LocateOutcome::Found(p) => {
+                spira_config::roster::declared(&p.to_string_lossy())
+            }
+            _ => None,
+        }
+    }
+
     fn funnel_documents(&self) -> Option<(String, String)> {
         let bin = self.which("tailscale")?;
         let read = |args: &[&str]| {

@@ -491,7 +491,10 @@ pub fn foreign_bead_reference<'a>(
             continue;
         }
         // A verdict's title, quote and reasons are a draft's words, which may name any item.
-        if verb != "verdict" && looks_like_bead_id(prefix, a) && !a.eq_ignore_ascii_case(bound) {
+        if !matches!(verb, "verdict" | "source-verdict")
+            && looks_like_bead_id(prefix, a)
+            && !a.eq_ignore_ascii_case(bound)
+        {
             return Some(a);
         }
     }
@@ -526,6 +529,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
 ];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
@@ -573,6 +577,7 @@ pub const VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
     "ask",
     "read",
     "list",
@@ -1150,12 +1155,12 @@ pub fn build_request_in(
     let mut req = vec!["work".to_string(), bound.to_string(), verb.to_string()];
     match verb {
         "show" => {}
-        "note" | "cite-check" | "verdict" => {
+        "note" | "cite-check" | "verdict" | "source-verdict" => {
             req.extend(verb_args.iter().cloned());
             if let Some(b) = body {
                 req.extend(["--stdin".to_string(), b.to_string()]);
             }
-            if verb == "verdict" {
+            if matches!(verb, "verdict" | "source-verdict") {
                 req.extend(["--actor".to_string(), actor.to_string()]);
             }
         }

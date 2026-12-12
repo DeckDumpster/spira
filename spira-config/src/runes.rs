@@ -1415,7 +1415,15 @@ mod tests {
         assert_eq!(
             reactive,
             [
-                "czar", "groomer", "mender", "mimir", "ops", "pilgrim", "skuld", "steward",
+                "czar",
+                "groomer",
+                "mender",
+                "mimir",
+                "ops",
+                "pilgrim",
+                "skuld",
+                "source-check",
+                "steward",
                 "warden"
             ]
         );

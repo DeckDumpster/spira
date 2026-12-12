@@ -3,6 +3,10 @@
 //! moved in the store, the states of those requests and the ones already held, and the content
 //! of each that is DONE; the decision over what it read is `settle`. The first look takes the
 //! head as its baseline, so a request that was DONE before the task ran is not raised.
+//!
+//! The same look files the source-check pass: for a request it read as DONE whose drafts or
+//! amendments no recorded verdict lists, while `source-check` is rostered. A request that was DONE
+//! before the baseline is reached by a catch-up, listed once and held to a ceiling of passes open.
 
 use std::collections::BTreeSet;
 
@@ -11,6 +15,7 @@ use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
 };
+use drafts::source_check::{self, fingerprint, judgeable, redraft_of, uncovered, pass_title, Pass};
 use drafts::{draft_dispositions, unjudged, Called, Disposition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,12 +23,15 @@ use serde_json::Value;
 pub const NAME: &str = "skuld-drafts";
 const LABEL_KEY: &str = "SPIRA_SKULD_LABEL";
 const DEADLINE_KEY: &str = "SPIRA_STEWARD_DEADLINE_SECS";
+const CATCHUP_KEY: &str = "SPIRA_SOURCE_CHECK_CATCHUP_MAX";
 /// The shortest gap between looks, and the wait before one that did not finish is made again.
 pub const CADENCE_MS: u64 = 60_000;
 const SHOW_DEADLINE_MS: u64 = 10_000;
 const HEAD: &str = "head";
 const MOVED: &str = "moved";
 const STATES: &str = "states";
+const ROSTER: &str = "roster";
+const FILE_DEADLINE_MS: u64 = 60_000;
 /// The most revisions one read of what moved covers, as the store's other readers take.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
 /// The most states one read asks for.
@@ -33,6 +41,8 @@ pub const ROUND: usize = 100;
 pub struct Config {
     pub label: String,
     pub steward_deadline_secs: u64,
+    /// The most catch-up source-check passes open at once.
+    pub catchup_max: usize,
 }
 
 /// A DONE request with the label, read: what its drafts came to.
@@ -45,6 +55,15 @@ pub struct Req {
     pub unfiled: usize,
     /// Set while a dispatched steward pass owes verdicts.
     pub steward: Option<Owed>,
+    /// The repository the request is for; a pass is filed for it.
+    pub repo: Option<String>,
+    /// Which drafts and amendments no source-check verdict lists, as one fingerprint; empty when
+    /// every one is listed.
+    pub owed: String,
+    /// Whether one of them is a draft neither filed nor declined.
+    pub owes_draft: bool,
+    /// The fingerprint a source-check pass recorded on the request was called for.
+    pub called: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +86,45 @@ pub struct Look {
     pub requests: Vec<Req>,
     /// Candidates whose read failed: a held one stays held.
     pub unreadable: Vec<String>,
+    /// Whether `source-check` is rostered, read at the start of the look; `None` when it could not be read.
+    pub rostered: Option<bool>,
+    /// The Skuld requests are being listed for the catch-up.
+    pub listing: bool,
+    /// The requests the listing named, and which of them were read as DONE.
+    pub pool: Vec<String>,
+    pub done_pool: Vec<String>,
+    /// The ids whose state this look read.
+    pub checked: Vec<String>,
+    /// The listing answered: the requests named as the origin of a redraft.
+    pub listed: bool,
+    pub origins: Vec<String>,
+    /// The listing was asked for and not answered.
+    pub list_failed: bool,
+}
+
+/// The catch-up of source-check passes over requests DONE before the check was in force.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Catchup {
+    /// Listed once and every target since decided: it never lists again.
+    pub done: bool,
+    pub listed: bool,
+    /// Requests named as the origin of a redraft.
+    pub origins: Vec<String>,
+    /// Target requests that may be owed a pass, and those whose pass is open.
+    pub waiting: Vec<String>,
+    pub open: Vec<String>,
+    /// How many requests the last look would have filed a pass for and did not.
+    pub held_back: usize,
+}
+
+/// A pass filed and not yet recorded on its request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filing {
+    pub request: String,
+    pub drafts: String,
+    pub ready: i64,
+    pub catchup: bool,
 }
 
 /// The store revision read through (`None` before the baseline), what is held, the arguments of
@@ -80,6 +138,8 @@ pub struct Carry {
     pub until: String,
     pub ids: String,
     pub look: Option<Look>,
+    pub catchup: Catchup,
+    pub filing: Vec<Filing>,
 }
 
 impl Carry {
@@ -109,6 +169,7 @@ impl Default for Decide {
         moved.push(Arg::carried("/since", "0")); // not a path: a JSON pointer into the carry
         moved.push(Arg::text("--through"));
         moved.push(Arg::carried("/until", "0")); // not a path: a JSON pointer into the carry
+        let roster = text(&["rostered", source_check::RUNE]);
         let mut states = text(&["list", "--bare", "--ids"]);
         states.push(Arg::carried("/ids", "")); // not a path: a JSON pointer into the carry
         Decide {
@@ -116,6 +177,7 @@ impl Default for Decide {
                 Ask::read(HEAD, text(&["event-seq", "--head"])),
                 Ask::read(MOVED, moved),
                 Ask::read(STATES, states),
+                Ask::read(ROSTER, roster),
             ],
         }
     }
@@ -193,6 +255,48 @@ fn show(id: &str) -> Effect {
     ))
 }
 
+fn list(label: &str) -> Effect {
+    Effect::Probe(Request::store_call(
+        &format!("{NAME}:list"),
+        &["content", "list", "--label", label, "--all", "--limit", "0", "--json"],
+        FILE_DEADLINE_MS,
+    ))
+}
+
+/// Whether `source-check` is rostered, from what `rostered` printed.
+fn rostered(facts: &Facts) -> Option<bool> {
+    let seen: Value = serde_json::from_str(facts.read(ROSTER).ok()?).ok()?;
+    seen["rostered"].as_bool()
+}
+
+/// The ids a `content list` printed, and those among them a redraft names as its origin.
+fn listed(printed: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let at = printed.find('[').ok_or("no JSON list")?;
+    let rows: Vec<Value> = serde_json::from_str(&printed[at..]).map_err(|e| e.to_string())?;
+    let ids: BTreeSet<String> = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+    let origins: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|r| redraft_of(r["description"].as_str()?).map(str::to_string))
+        .collect();
+    Ok((ids.into_iter().collect(), origins.into_iter().collect()))
+}
+
+/// The call that files the source-check pass for `r`, which reads the drafts that `fingerprint` names.
+fn file(r: &Req, now_ms: u64, catchup: bool) -> (Effect, Filing) {
+    let ready = (now_ms / 1000) as i64;
+    let repo = r.repo.clone().unwrap_or_default();
+    let body = Pass { request: r.id.clone(), repo: repo.clone(), ready, catchup, drafts: r.owed.clone() }.body();
+    let priority = r.priority.to_string();
+    let filing = [
+        "work", "-", "file", &pass_title(&r.id), "--for", source_check::RUNE, "--repo", &repo,
+        "--priority", &priority, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER,
+    ];
+    (
+        Effect::Request(Request::store_call(&format!("{NAME}:file:{}:{}", r.id, r.owed), &filing, FILE_DEADLINE_MS)),
+        Filing { request: r.id.clone(), drafts: r.owed.clone(), ready, catchup },
+    )
+}
+
 /// What `content show --json` printed for the request `id`: its drafts as they stand, or nothing
 /// when it does not carry the label.
 fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String> {
@@ -224,6 +328,12 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
             due_ms: (called.ready.max(0) as u64 + config.steward_deadline_secs) * 1000,
         })
     });
+    let owing = uncovered(judgeable(notes, &metadata), &metadata);
+    let unfiled_titles: Vec<&String> = all
+        .iter()
+        .filter(|(_, d)| matches!(d, Disposition::Unfiled))
+        .map(|(t, _)| t)
+        .collect();
     Ok(Some(Req {
         id: id.to_string(),
         title: row["title"].as_str().unwrap_or("").to_string(),
@@ -231,6 +341,14 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         drafts: all.len(),
         unfiled,
         steward,
+        repo: row["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|l| l.as_str()?.strip_prefix("repo:").map(str::to_string)),
+        owed: if owing.is_empty() { String::new() } else { fingerprint(&owing) },
+        owes_draft: owing.iter().any(|j| unfiled_titles.contains(&&j.title)),
+        called: source_check::Called::recorded(&metadata).map(|c| c.drafts).unwrap_or_default(),
     }))
 }
 
@@ -337,6 +455,10 @@ impl Decide {
             ..carry.clone()
         }
         .with_reads();
+        let (filed, catchup, filing) = Self::passes(input, &look);
+        next.catchup = catchup;
+        next.filing = filing;
+        effects.extend(filed);
         let change: Option<Change> = next.watch.pass(NAME, standing, now);
         effects.extend(change.map(Effect::Publish));
         let full = carry
@@ -349,7 +471,7 @@ impl Decide {
             .map(|o| o.due_ms)
             .filter(|at| *at > now)
             .min();
-        let retry = (blind || full).then_some(now + CADENCE_MS);
+        let retry = (blind || full || look.list_failed).then_some(now + CADENCE_MS);
         let wake = [deadline, retry].into_iter().flatten().min();
         if next.watch != carry.watch {
             return Decision {
@@ -364,12 +486,20 @@ impl Decide {
     fn woke(input: &Input<'_, Carry, Config>, facts: &Facts) -> Result<Decision<Carry>, String> {
         let carry = input.carried;
         if let Some(look) = &carry.look {
-            if look.read || !look.asked.is_empty() {
+            if look.read || !look.asked.is_empty() || look.listing {
                 return Ok(Self::unchanged(carry, None));
             }
             let states = done(facts.read(STATES)?)?;
             let mut look = look.clone();
             look.read = true;
+            look.checked.extend(look.round.iter().cloned());
+            let pooled: Vec<String> = look
+                .round
+                .iter()
+                .filter(|id| look.pool.contains(*id) && states.contains(*id))
+                .cloned()
+                .collect();
+            look.done_pool.extend(pooled);
             look.asked = look
                 .round
                 .iter()
@@ -403,15 +533,32 @@ impl Decide {
         if to < from {
             return Ok(Self::unchanged(carry, None));
         }
-        let candidates: BTreeSet<String> = keys
+        let mut candidates: BTreeSet<String> = keys
             .into_iter()
             .chain(carry.watch.held.iter().map(|h| h.id.clone()))
             .collect();
-        let look = Look {
+        let rostered = rostered(facts);
+        let catching = rostered == Some(true) && !carry.catchup.done;
+        if catching {
+            candidates.extend(carry.catchup.open.iter().cloned());
+            if input.config.catchup_max > carry.catchup.open.len() {
+                candidates.extend(carry.catchup.waiting.iter().cloned());
+            }
+        }
+        let mut look = Look {
             to,
             todo: candidates.into_iter().collect(),
+            rostered,
             ..Look::default()
         };
+        if catching && !carry.catchup.listed {
+            look.listing = true;
+            let next = Carry {
+                look: Some(look),
+                ..carry.clone()
+            };
+            return Ok(Self::kept(carry, next, vec![list(&input.config.label)], None));
+        }
         Ok(Self::next_round(input, look, vec![]))
     }
 
@@ -448,6 +595,143 @@ impl Decide {
         Self::kept(carry, next, vec![], None)
     }
 
+    /// The step after the store answered the listing of the Skuld requests.
+    fn listing_answered(input: &Input<'_, Carry, Config>, outcome: &Outcome) -> Decision<Carry> {
+        let carry = input.carried;
+        let Some(look) = carry.look.as_ref().filter(|l| l.listing) else {
+            return Self::unchanged(carry, None);
+        };
+        let mut look = look.clone();
+        look.listing = false;
+        match outcome {
+            Outcome::Succeeded(printed) => match listed(printed) {
+                Ok((ids, origins)) => {
+                    let todo: BTreeSet<String> = look.todo.iter().chain(&ids).cloned().collect();
+                    look.todo = todo.into_iter().collect();
+                    look.pool = ids;
+                    look.origins = origins;
+                    look.listed = true;
+                }
+                Err(_) => look.list_failed = true,
+            },
+            _ => look.list_failed = true,
+        }
+        Self::next_round(input, look, vec![])
+    }
+
+    /// The step after the store answered a pass filed or recorded.
+    fn filed(input: &Input<'_, Carry, Config>, argv: &[String], outcome: &Outcome) -> Decision<Carry> {
+        let carry = input.carried;
+        let body = argv.iter().position(|a| a == "--stdin").and_then(|i| argv.get(i + 1));
+        let recorded = argv
+            .iter()
+            .position(|a| a == "--set-metadata")
+            .and_then(|i| argv.get(i + 1))
+            .and_then(|kv| kv.strip_prefix(&format!("{}=", source_check::PASS_KEY)));
+        let (request, drafts) = match (body.and_then(|b| Pass::parse(b)), recorded) {
+            (Some(p), _) => (p.request, p.drafts),
+            (None, Some(kv)) => {
+                let Some(called) = kv.split('@').nth(2) else {
+                    return Self::unchanged(carry, None);
+                };
+                (argv.get(2).cloned().unwrap_or_default(), called.to_string())
+            }
+            (None, None) => return Self::unchanged(carry, None),
+        };
+        let mut next = carry.clone();
+        let at = next.filing.iter().position(|f| f.request == request && f.drafts == drafts);
+        let mut effects = vec![];
+        match (&body, outcome, at) {
+            (Some(_), Outcome::Succeeded(printed), Some(i)) => {
+                let pass = printed
+                    .split_whitespace()
+                    .find(|w| decider::is_bead_id(w))
+                    .unwrap_or("filed");
+                let f = &next.filing[i];
+                let called = source_check::Called { pass: pass.to_string(), ready: f.ready, drafts: f.drafts.clone(), catchup: f.catchup };
+                let kv = format!("{}={}", source_check::PASS_KEY, called.encode());
+                effects.push(Effect::Request(Request::store_call(
+                    &format!("{NAME}:record:{request}:{drafts}"),
+                    &["content", "update", &request, "--set-metadata", &kv],
+                    FILE_DEADLINE_MS,
+                )));
+            }
+            (_, _, Some(i)) => {
+                next.filing.remove(i);
+            }
+            (_, _, None) => {}
+        }
+        Self::kept(carry, next, effects, None)
+    }
+
+    /// The passes this look files, and the catch-up as it stands after it.
+    fn passes(input: &Input<'_, Carry, Config>, look: &Look) -> (Vec<Effect>, Catchup, Vec<Filing>) {
+        let carry = input.carried;
+        let mut catchup = carry.catchup.clone();
+        let mut filing = carry.filing.clone();
+        if look.rostered != Some(true) {
+            return (vec![], catchup, filing);
+        }
+        let by_id: std::collections::BTreeMap<&str, &Req> = look.requests.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut effects = vec![];
+        let file_for = |r: &Req, catch: bool, effects: &mut Vec<Effect>, filing: &mut Vec<Filing>| {
+            let (effect, record) = file(r, input.now_ms, catch);
+            effects.push(effect);
+            filing.push(record);
+        };
+        let pending = |filing: &[Filing], r: &Req| filing.iter().any(|f| f.request == r.id && f.drafts == r.owed);
+        let owed = |r: &Req| !r.owed.is_empty() && r.repo.is_some();
+        let mut target: BTreeSet<String> = BTreeSet::new();
+        if !catchup.done {
+            if look.listed {
+                catchup.listed = true;
+                catchup.origins = look.origins.clone();
+                target.extend(look.done_pool.iter().cloned());
+            }
+            target.extend(catchup.waiting.iter().chain(&catchup.open).cloned());
+            let was_open = carry.catchup.open.clone();
+            let (mut eligible, mut open, mut waiting) = (vec![], vec![], vec![]);
+            for id in &target {
+                let kept = |was: bool, open: &mut Vec<String>, waiting: &mut Vec<String>| {
+                    if was { open.push(id.clone()) } else { waiting.push(id.clone()) }
+                };
+                if !look.checked.contains(id) || look.unreadable.contains(id) {
+                    kept(was_open.contains(id), &mut open, &mut waiting);
+                    continue;
+                }
+                let Some(r) = by_id.get(id.as_str()) else { continue };
+                if catchup.origins.contains(id) || !r.owes_draft || !owed(r) {
+                    continue;
+                }
+                if r.called == r.owed || pending(&filing, r) {
+                    open.push(id.clone());
+                } else {
+                    eligible.push(id.clone());
+                }
+            }
+            let room = input.config.catchup_max.saturating_sub(open.len());
+            let held = eligible.split_off(room.min(eligible.len()));
+            for id in &eligible {
+                if let Some(r) = by_id.get(id.as_str()) {
+                    file_for(r, true, &mut effects, &mut filing);
+                }
+                open.push(id.clone());
+            }
+            catchup.held_back = held.len();
+            waiting.extend(held);
+            catchup.done = catchup.listed && waiting.is_empty() && open.is_empty();
+            catchup.waiting = waiting;
+            catchup.open = open;
+        }
+        for r in &look.requests {
+            if target.contains(&r.id) || catchup.origins.contains(&r.id) || !owed(r) || r.called == r.owed || pending(&filing, r) {
+                continue;
+            }
+            file_for(r, false, &mut effects, &mut filing);
+        }
+        (effects, catchup, filing)
+    }
+
     fn lost_publish(carry: &Carry, asked: &Asked) -> Option<Change> {
         let lost: Change = serde_json::from_str(&asked.input).ok()?;
         resend(&lost, &carry.watch.published)
@@ -465,7 +749,11 @@ impl Decider for Decide {
         Row::Field("until"),
         Row::Field("ids"),
         Row::Field("look"),
+        Row::Field("catchup"),
+        Row::Field("filing"),
     ];
+
+    const WATCHES: &'static [decider::Watch] = &[decider::Watch::ConfigLayers];
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS
@@ -484,6 +772,7 @@ impl Decider for Decide {
         Ok(Config {
             label,
             steward_deadline_secs,
+            catchup_max: values.positive::<usize>(CATCHUP_KEY)?,
         })
     }
 
@@ -519,6 +808,12 @@ impl Decider for Decide {
                     Some([content, show, id, ..]) if content == "content" && show == "show" => {
                         Self::answered(input, id, outcome)
                     }
+                    Some([content, list, ..]) if content == "content" && list == "list" => {
+                        Self::listing_answered(input, outcome)
+                    }
+                    Some(argv @ [first, ..]) if first == "work" || first == "content" => {
+                        Self::filed(input, argv, outcome)
+                    }
                     _ => Self::unchanged(carry, None),
                 }
             }
@@ -539,6 +834,7 @@ mod tests {
         Config {
             label: "skuld".into(),
             steward_deadline_secs: 600,
+            catchup_max: 1,
         }
     }
 
@@ -547,6 +843,10 @@ mod tests {
     struct World {
         states: BTreeMap<String, String>,
         shown: BTreeMap<String, Result<String, String>>,
+        rostered: bool,
+        /// What `content list` prints for the Skuld requests.
+        listing: String,
+        listed: std::cell::Cell<usize>,
     }
 
     impl World {
@@ -586,6 +886,10 @@ mod tests {
                     serde_json::json!({"seq": to, "keys": keys}).to_string(),
                 ),
                 (STATES.to_string(), Value::from(states).to_string()),
+                (
+                    ROSTER.to_string(),
+                    serde_json::json!({"rune": "source-check", "rostered": world.rostered}).to_string(),
+                ),
             ]
             .into(),
             ..Facts::default()
@@ -607,7 +911,9 @@ mod tests {
         d.effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Probe(r) => store_argv(&r.input).map(|a| a[2].clone()),
+                Effect::Probe(r) => store_argv(&r.input)
+                    .filter(|a| a[1] == "show")
+                    .map(|a| a[2].clone()),
                 _ => None,
             })
             .collect()
@@ -621,6 +927,18 @@ mod tests {
             let Some(under_way) = d.carry.look.clone() else {
                 return d;
             };
+            if under_way.listing {
+                world.listed.set(world.listed.get() + 1);
+                let event = Event::Answered {
+                    asked: Asked {
+                        name: STORE_CALL.into(),
+                        input: serde_json::json!({"argv": ["content", "list", "--label", "skuld", "--all", "--limit", "0", "--json"]}).to_string(),
+                    },
+                    outcome: Outcome::Succeeded(world.listing.clone()),
+                };
+                d = turn(&event, Err("not asked"), &d.carry, now);
+                continue;
+            }
             let asked = shown_of(&d);
             if asked.is_empty() {
                 let f = facts(&d.carry, to, keys, world);
@@ -905,10 +1223,10 @@ mod tests {
     #[test_id(t6vpahu)]
     #[test]
     fn the_label_must_be_set_and_the_deadline_a_number_or_the_start_is_refused_naming_the_key() {
-        let ok = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (DEADLINE_KEY, "600")])).unwrap();
+        let ok = Decide::configure(&Values::of([(LABEL_KEY, "skuld"), (DEADLINE_KEY, "600"), (CATCHUP_KEY, "1")])).unwrap();
         assert_eq!(ok, config());
         for (label, deadline, key) in [("", "600", LABEL_KEY), ("skuld", "soon", DEADLINE_KEY)] {
-            let why = Decide::configure(&Values::of([(LABEL_KEY, label), (DEADLINE_KEY, deadline)])).unwrap_err();
+            let why = Decide::configure(&Values::of([(LABEL_KEY, label), (DEADLINE_KEY, deadline), (CATCHUP_KEY, "1")])).unwrap_err();
             assert!(why.contains(key), "{why}");
         }
         assert_eq!(Decide::min_gap_ms(&ok), CADENCE_MS);
@@ -920,5 +1238,177 @@ mod tests {
         let world = World::default().with("sp-r", "DONE", Ok(request(&["A"], &[])));
         let d = look(&at(40), 60, &["sp-r"], &world, NOW);
         assert!(d.carry.watch.held[0].line.contains("\"Plan P- work\""));
+    }
+
+    /// A request for the repository `spira`, one unfiled draft per title, with `extra` metadata.
+    fn drafted(titles: &[&str], extra: &[(String, String)]) -> String {
+        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
+        let metadata: serde_json::Map<String, Value> = extra.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
+        content(&["skuld", "repo:spira"], &notes, Value::Object(metadata))
+    }
+
+    /// The fingerprint of the drafts of `titles` no verdict lists.
+    fn owing(titles: &[&str]) -> String {
+        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
+        fingerprint(&judgeable(&notes, &serde_json::Map::new()))
+    }
+
+    fn verdict_over(titles: &[&str]) -> (String, String) {
+        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
+        let record = source_check::Record {
+            call: source_check::Call::Match,
+            judged: judgeable(&notes, &serde_json::Map::new()),
+            ledger: serde_json::json!({}),
+        };
+        (record.key(), record.encode())
+    }
+
+    fn pass_called(titles: &[&str]) -> (String, String) {
+        let called = source_check::Called { pass: "sp-pass".into(), ready: 1, drafts: owing(titles), catchup: false };
+        (source_check::PASS_KEY.to_string(), called.encode())
+    }
+
+    fn rostered_world() -> World {
+        World { rostered: true, ..World::default() }
+    }
+
+    fn filings(d: &Decision<Carry>) -> Vec<Vec<String>> {
+        d.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Request(r) => store_argv(&r.input),
+                _ => None,
+            })
+            .filter(|a| a.first().map(String::as_str) == Some("work"))
+            .collect()
+    }
+
+    fn filed_for(d: &Decision<Carry>) -> Vec<String> {
+        filings(d)
+            .iter()
+            .filter_map(|a| Pass::parse(&a[a.iter().position(|x| x == "--stdin")? + 1]).map(|p| p.request))
+            .collect()
+    }
+
+    #[test_id(t0f4bjg)]
+    #[test]
+    fn a_done_request_with_unfiled_drafts_and_no_verdict_files_one_source_check_pass_and_a_repeat_files_none() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let argv = &filings(&first)[0];
+        assert_eq!(filings(&first).len(), 1);
+        assert_eq!(&argv[..3], ["work", "-", "file"]);
+        assert!(argv.windows(2).any(|w| w == ["--for", "source-check"]) && argv.windows(2).any(|w| w == ["--repo", "spira"]));
+        let pass = Pass::parse(&argv[argv.iter().position(|x| x == "--stdin").unwrap() + 1]).unwrap();
+        assert_eq!((pass.request.as_str(), pass.catchup, pass.drafts), ("sp-r", false, owing(&["A", "B"])));
+        let answered = Event::Answered {
+            asked: Asked { name: STORE_CALL.into(), input: serde_json::json!({"argv": argv}).to_string() },
+            outcome: Outcome::Succeeded("sp-pass1\n".into()),
+        };
+        let recorded = turn(&answered, Err("not asked"), &first.carry, NOW + 1);
+        let write = store_argv(match &recorded.effects[0] { Effect::Request(r) => &r.input, e => panic!("{e:?}") }).unwrap();
+        assert_eq!(&write[..3], ["content", "update", "sp-r"]);
+        assert!(write[4].starts_with("source_check_pass=sp-pass1@") && write[4].contains(&owing(&["A", "B"])), "{write:?}");
+        let called = drafted(&["A", "B"], &[pass_called(&["A", "B"])]);
+        let again = look(&first.carry, 70, &["sp-r"], &rostered_world().with("sp-r", "DONE", Ok(called)), NOW + 2);
+        assert!(filed_for(&again).is_empty(), "a pass open for those drafts is not filed again");
+        let racing = look(&first.carry, 70, &["sp-r"], &world, NOW + 2);
+        assert!(filed_for(&racing).is_empty(), "a pass filed and not yet recorded is not filed again");
+    }
+
+    #[test_id(ta770qc)]
+    #[test]
+    fn with_source_check_not_rostered_no_pass_is_filed_and_no_catch_up_is_recorded() {
+        let world = World::default().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[])));
+        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+        assert!(filings(&d).is_empty());
+        assert_eq!((d.carry.catchup.clone(), world.listed.get()), (Catchup::default(), 0));
+        assert!(d.effects.iter().all(|e| !matches!(e, Effect::Probe(r) if store_argv(&r.input).is_some_and(|a| a[1] == "list"))));
+    }
+
+    #[test_id(t12slhh)]
+    #[test]
+    fn a_request_whose_drafts_a_verdict_lists_files_no_pass() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[verdict_over(&["A", "B"])])));
+        assert!(filed_for(&look(&at(40), 60, &["sp-r"], &world, NOW)).is_empty());
+    }
+
+    #[test_id(tefw9fk)]
+    #[test]
+    fn a_request_whose_steward_pass_is_owed_still_gets_its_source_check_pass_and_neither_waits_on_the_other() {
+        let steward = ("steward_pass".to_string(), "p9@1000@x".to_string());
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[steward])));
+        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+        assert_eq!(filed_for(&d), ["sp-r"]);
+        assert!(d.carry.watch.held[0].line.contains("await the steward's verdict"));
+    }
+
+    fn five() -> World {
+        let rows = serde_json::json!([
+            {"id": "sp-a", "description": ""}, {"id": "sp-b", "description": ""}, {"id": "sp-c", "description": ""},
+            {"id": "sp-d", "description": ""}, {"id": "sp-e", "description": ""}, {"id": "sp-f", "description": "Redraft of: sp-e\n"},
+        ]);
+        let mut world = rostered_world()
+            .with("sp-a", "DONE", Ok(drafted(&["A1", "A2"], &[])))
+            .with("sp-b", "DONE", Ok(drafted(&["B1"], &[])))
+            .with("sp-c", "DONE", Ok(drafted(&["C1"], &[verdict_over(&["C1"])])))
+            .with("sp-d", "DONE", Ok(content(&["skuld", "repo:spira"], "### Draft: D1\n\nx\n\n", serde_json::json!({ draft_key(DraftMark::Declined, "D1"): "no" }))))
+            .with("sp-e", "DONE", Ok(drafted(&["E1"], &[])))
+            .with("sp-f", "OPEN", Ok(drafted(&[], &[])));
+        world.listing = rows.to_string();
+        world
+    }
+
+    fn catchup_turn(carry: &Carry, world: &World, now: u64) -> Decision<Carry> {
+        look(carry, 41, &[], world, now)
+    }
+
+    #[test_id(t755jj6)]
+    #[test]
+    fn the_catch_up_lists_once_files_to_its_ceiling_and_files_the_next_only_after_a_pass_closes() {
+        let mut world = five();
+        let first = catchup_turn(&at(40), &world, NOW);
+        assert_eq!(world.listed.get(), 1);
+        assert_eq!(filed_for(&first), ["sp-a"]);
+        assert_eq!(first.carry.catchup.held_back, 1);
+        assert_eq!((first.carry.catchup.open.clone(), first.carry.catchup.waiting.clone()), (vec!["sp-a".to_string()], vec!["sp-b".to_string()]));
+        assert!(!first.carry.catchup.done);
+
+        world.shown.insert("sp-a".into(), Ok(drafted(&["A1", "A2"], &[pass_called(&["A1", "A2"])])));
+        let waiting = catchup_turn(&first.carry, &world, NOW + 60_000);
+        assert!(filed_for(&waiting).is_empty(), "A's pass is open: nothing is owed");
+        assert_eq!(world.listed.get(), 1, "the requests are not listed again");
+
+        world.shown.insert("sp-a".into(), Ok(drafted(&["A1", "A2"], &[verdict_over(&["A1", "A2"])])));
+        let next = catchup_turn(&waiting.carry, &world, NOW + 120_000);
+        assert_eq!(filed_for(&next), ["sp-b"]);
+        assert!(!filed_for(&next).iter().any(|r| ["sp-c", "sp-d", "sp-e"].contains(&r.as_str())));
+
+        world.shown.insert("sp-b".into(), Ok(drafted(&["B1"], &[verdict_over(&["B1"])])));
+        let last = catchup_turn(&next.carry, &world, NOW + 180_000);
+        assert!(last.carry.catchup.done && filed_for(&last).is_empty());
+        let after = catchup_turn(&last.carry, &world, NOW + 240_000);
+        assert!(filed_for(&after).is_empty() && world.listed.get() == 1);
+    }
+
+    #[test_id(t47ypwk)]
+    #[test]
+    fn the_catch_up_leaves_a_request_that_is_no_longer_done_and_one_a_redraft_descends_from() {
+        let mut world = five();
+        world.shown.insert("sp-a".into(), Ok(drafted(&["A1"], &[verdict_over(&["A1"])])));
+        world.shown.insert("sp-b".into(), Ok(drafted(&["B1"], &[verdict_over(&["B1"])])));
+        world.states.insert("sp-a".into(), "SUPERSEDED".into());
+        let d = catchup_turn(&at(40), &world, NOW);
+        assert!(filed_for(&d).is_empty(), "{:?}", d.carry.catchup);
+        assert!(d.carry.catchup.done);
+    }
+
+    #[test_id(tjxnynk)]
+    #[test]
+    fn the_catch_up_that_could_not_list_asks_again_after_a_cadence() {
+        let mut world = five();
+        world.listing = "not json".into();
+        let d = catchup_turn(&at(40), &world, NOW);
+        assert!(!d.carry.catchup.listed && d.next_wake_ms == Some(NOW + CADENCE_MS));
     }
 }
