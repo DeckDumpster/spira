@@ -2277,6 +2277,125 @@ fn install_tarball_makes_the_just_unpacked_release_live_over_a_stale_one_and_lea
     );
 }
 
+const EMPTY_SHA: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+#[test_id(tkz2llk)]
+#[test]
+fn install_tarball_release_can_be_pinned_and_still_matches_its_manifest() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let manifest: &'static str = Box::leak(format!("commit {A}\nbin/loom {EMPTY_SHA}\n").into());
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true), ("MANIFEST", manifest, false)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+    install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    let rel = cfg.releases.join("spira-20260101T000000Z");
+    let guard = spira_config::pin::pin(&rel).unwrap();
+    assert!(spira_config::pin::pinned(&rel).unwrap());
+    drop(guard);
+    assert_eq!(
+        Manifest::load(&rel).unwrap().check(&rel).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(fsutil::writable_paths(&rel).unwrap(), Vec::<String>::new());
+}
+
+#[test_id(tpndw28)]
+#[test]
+fn install_tarball_prune_keeps_a_release_a_live_process_pinned() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let [pinned, idle, newer] = [
+        "spira-20200101T000000Z",
+        "spira-20200102T000000Z",
+        "spira-20200103T000000Z",
+    ];
+    for n in [pinned, idle, newer] {
+        file(&cfg.releases.join(n).join("bin/loom"), "");
+    }
+    let guard = spira_config::pin::pin(&cfg.releases.join(pinned)).unwrap();
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+
+    let r = install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    assert_eq!(r.pruned, [idle]);
+    assert!(cfg.releases.join(pinned).is_dir());
+    drop(guard);
+}
+
+#[test_id(tdo8lvd)]
+#[test]
+fn install_tarball_prune_keeps_and_names_a_release_whose_pin_cannot_be_read() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let unreadable = "spira-20200101T000000Z";
+    for n in [unreadable, "spira-20200102T000000Z"] {
+        file(&cfg.releases.join(n).join("bin/loom"), "");
+    }
+    let pin = cfg
+        .releases
+        .join(unreadable)
+        .join(spira_config::pin::PIN_FILE);
+    std::os::unix::fs::symlink(spira_config::pin::PIN_FILE, &pin).unwrap();
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+
+    let r = install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    assert!(cfg.releases.join(unreadable).is_dir());
+    assert!(
+        r.prune_failed
+            .iter()
+            .any(|f| f.contains(unreadable) && f.contains("cannot read its pin")),
+        "{:?}",
+        r.prune_failed
+    );
+}
+
+#[test_id(tfh7930)]
+#[test]
+fn install_tarball_that_cannot_make_the_pin_file_leaves_no_release_behind() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![(".pinned/in-the-way", "", false)],
+        fails: false,
+    };
+
+    let err = install::install(&cfg, &sc, &un, &tb, &InstallOpts::default()).unwrap_err();
+
+    assert!(err.contains("pin file"), "{err}");
+    assert!(!cfg.releases.join("spira-20260101T000000Z").exists());
+    assert!(!cfg.releases.join("current").exists());
+}
+
 #[test_id(tic9jq2)]
 #[test]
 fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_directory() {

@@ -17,6 +17,20 @@ a claim it makes is a premise you check, never a fact you take.
 
 A source printed as unresolved, or a request that names none, is itself a finding.
 
+A packet too large for one answer comes in parts. A part opens `part <k> of <n>` and, unless it is
+the last, names the call that prints the next one. **Read every part, in order, until
+`# End of packet`.** Run each named call on its own, never piped or filtered.
+
+## When the read fails
+
+A `show` that exits non-zero, or a packet you have not read through to `# End of packet`,
+gets no verdict: you have not seen what you would be judging. A `gaps` verdict judges drafts
+you read; it never records a read that failed. End the pass with exactly this, quoting the failed read's own
+error line (leave out any backtick, double quote or `$` in it, which the shell would read),
+and nothing else:
+
+    work blocked "work source-verdict show failed: <the read's error line> — retry this pass?" --default "retry the pass once show answers" --to concierge
+
 ## Your stance
 
 Take the stance that the drafts do not deliver the source, and find where. A verdict of `match` is
