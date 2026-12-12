@@ -31,8 +31,11 @@ pub fn row_text(raw: &str, now: i64) -> String {
         (Ok(d), Err(_)) => format!("  {DIM}{d}/?{RST}"),
         _ => String::new(),
     };
+    let why = Some(at(6))
+        .filter(|w| !w.is_empty())
+        .map_or(String::new(), |w| format!("  {DIM}{w}{RST}"));
     format!(
-        "{B}{:<6}{RST} {}  {DIM}{} {elapsed}{RST}{progress}",
+        "{B}{:<6}{RST} {}  {DIM}{} {elapsed}{RST}{progress}{why}",
         at(0),
         at(1),
         at(2)
@@ -80,6 +83,8 @@ pub struct FlightRow {
     pub started: Option<i64>,
     pub done: Option<u64>,
     pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The same facts as the pane section, for a page and its JSON. `readable` is false when the
@@ -117,6 +122,7 @@ impl Flight {
                         started: at(3).parse().ok(),
                         done: at(4).parse().ok(),
                         total: at(5).parse().ok(),
+                        why: Some(at(6)).filter(|w| !w.is_empty()).map(String::from),
                     }
                 })
                 .collect()
@@ -157,10 +163,14 @@ impl Flight {
                 _ => String::new(),
             };
             h.push_str(&format!(
-                "<div class=line>{} {} {} {age}{progress}</div>",
+                "<div class=line>{} {} {} {age}{progress}{}</div>",
                 esc(&r.kind),
                 esc(&r.subject),
-                esc(&r.detail)
+                esc(&r.detail),
+                r.why.as_ref().map_or(String::new(), |w| format!(
+                    " <span class=dim>{}</span>",
+                    esc(w)
+                ))
             ));
         }
         h.push_str("</section>");
@@ -212,6 +222,37 @@ mod tests {
                 && out[2].contains("5/10")
         );
         assert!(out[3].contains("pre-merge") && out[3].contains("?"));
+    }
+
+    #[test_id(ts8fm17)]
+    #[test]
+    fn an_awaiting_rows_reason_is_on_its_one_line_and_other_rows_are_unchanged() {
+        let out = render(
+            "SP_INFLIGHT_SEG='\u{2699} 2 dwarves'\n\
+             SP_INFLIGHT_ROW0='dwarf|a9|builder far s9 awaiting confirmation a9|600|||running: no reply'\n\
+             SP_INFLIGHT_ROW1='dwarf|sp-1|warden|100||'\n",
+        );
+        assert_eq!(out.len(), 3);
+        assert!(out[1].ends_with("running: no reply"), "{}", out[1]);
+        assert!(
+            !out[2].contains("  warden  ") || out[2].ends_with("10m"),
+            "{}",
+            out[2]
+        );
+        let flight = Flight::from_snapshot(
+            &Snapshot::parse(
+                "SP_INFLIGHT_SEG='x'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_ROW0='dwarf|a9|d|600|||why <b>'\nSP_INFLIGHT_ROW1='dwarf|s|d|100||'\n",
+            ),
+            Some(0),
+            60,
+        );
+        let html = flight.html(700);
+        assert!(
+            html.contains("<span class=dim>why &lt;b&gt;</span>"),
+            "{html}"
+        );
+        assert_eq!(html.matches("<span class=dim>").count(), 1);
+        assert_eq!(flight.rows[1].why, None);
     }
 
     #[test_id(t42yszz)]

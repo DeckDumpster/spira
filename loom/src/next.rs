@@ -577,7 +577,10 @@ fn rounds(p: &Page) -> String {
             (Some(d), None) => format!("<span class=small>{d}/?</span>"),
             _ => String::new(),
         };
-        extra.push_str(&format!("<div class=\"row small\"><b>{}</b><span>{}</span><span class=dim>{} · {age}</span>{prog}</div>", esc(&r.kind), linked(&r.subject), esc(&r.detail)));
+        let why = r.why.as_ref().map_or(String::new(), |w| {
+            format!(" title=\"{}\"", esc(w).replace('"', "&quot;"))
+        });
+        extra.push_str(&format!("<div class=\"row small\"{why}><b>{}</b><span>{}</span><span class=dim>{} · {age}</span>{prog}</div>", esc(&r.kind), linked(&r.subject), esc(&r.detail)));
     }
     if !extra.is_empty() {
         b.push_str(&fold("rounds-more", false, &format!("<span class=\"small dim\">in flight · menders · batches · VM pool <span class=dim>({})</span></span>", esc(&p.flight.world)), &extra));
