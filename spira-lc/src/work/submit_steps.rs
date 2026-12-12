@@ -8,7 +8,7 @@ use lifecycle::bead::Rejection;
 use serde::{Deserialize, Serialize};
 use state_store::Rev;
 
-use super::{branch_refusal, held_stack, stack_evidence, SubmitCheckout, SubmitPorts};
+use super::{branch_refusal, held_stack, stack_evidence, BranchStack, SubmitCheckout, SubmitPorts};
 use crate::control::store::{Kept, Observation, Observed, Reason, Receipt, Settled};
 use crate::{CANNOT_TELL, INVALIDATED, REFUSED};
 
@@ -214,11 +214,15 @@ pub(super) fn prepare(
     let git = ports.checkout.as_ref().map(|c| c.git.as_ref());
     let judged = held_stack(row, tip, git, ports.read).map_err(Outcome::of_refusal)?;
     let tips = stack_evidence(bead_id, &judged, ports.read).map_err(Outcome::of_refusal)?;
-    if let Some(refusal) = ports
-        .checkout
-        .as_ref()
-        .and_then(|c| branch_refusal(c, bead_id, tip, &tips, ports.in_flight, &mut *ports.known))
-    {
+    if let Some(refusal) = ports.checkout.as_ref().and_then(|c| {
+        let ids: Vec<String> = judged.stack.keys().cloned().collect();
+        let stack = BranchStack {
+            ids: &ids,
+            tips: &tips,
+            read: ports.read,
+        };
+        branch_refusal(c, bead_id, tip, &stack, ports.in_flight, &mut *ports.known)
+    }) {
         return Err(Outcome::of_refusal(refusal));
     }
     let Some(fence) = observed.fence else {
