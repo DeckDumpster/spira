@@ -93,6 +93,8 @@ impl<B: Backend> Store<B> {
                 (Some(item), Some(r)) => {
                     let mut row = item.value.data.clone();
                     row["external_ref"] = Value::String(r.to_string());
+                    row["ask_id"] = Value::Null;
+                    row["attempts"] = json!(0);
                     Txn::new()
                         .when(Compare::ModRev(key.clone(), Some(item.mod_rev)))
                         .put(

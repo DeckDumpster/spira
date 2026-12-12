@@ -2941,13 +2941,19 @@ fn cmd_external_ref(args: &[String]) -> i32 {
         return 0;
     }
     let upd = put(&["update", id, "--external-ref", &new], None);
-    if upd != 0 {
+    let took = upd == 0 || shown_row(id).is_some_and(|after| after.external_ref == new);
+    if !took {
         return upd;
     }
-    put_note(
+    let noted = put_note(
         id,
         &bead::external_ref_note(&actor, &row.external_ref, &new, why.trim()),
-    )
+    );
+    if upd != 0 {
+        upd
+    } else {
+        noted
+    }
 }
 
 fn cmd_label(home: &str, args: &[String]) -> i32 {
@@ -4731,6 +4737,19 @@ mod tests {
         assert!(sent(&d).iter().all(|a| a[1] != "note"), "{:?}", sent(&d));
     }
 
+    #[test_id(t0a4shh)]
+    #[test]
+    fn external_ref_that_took_but_left_its_closeout_behind_exits_nonzero_and_still_notes() {
+        let d = install(vec![
+            ("content show sp-a", 0, SEVEN),
+            ("content update", 3, ""),
+        ]);
+        *d.first.lock().unwrap() = vec![("content show sp-a", 0, BARE)];
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert_eq!(updates_and_notes(&d).len(), 2, "{:?}", sent(&d));
+    }
+
     #[test_id(t2ke7hv)]
     #[test]
     fn external_ref_with_nothing_to_change_sends_neither_update_nor_note() {
@@ -4752,7 +4771,7 @@ mod tests {
 
     #[test_id(tx4b9wc)]
     #[test]
-    fn a_linked_request_gives_its_reference_to_items_filed_from_it_and_is_no_issue_item() {
+    fn a_linked_request_gives_its_reference_to_items_filed_from_it_and_leaves_issue_filings_open() {
         let dir = testkit::TempDir::new("bead-linked-request");
         let bare = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
         let d = install(vec![("content show sp-req", 0, bare)]);

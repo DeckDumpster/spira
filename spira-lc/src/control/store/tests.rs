@@ -1682,6 +1682,21 @@ fn a_reference_given_to_a_bead_owes_its_issue_one_closeout_whenever_the_bead_set
         (row["external_ref"].as_str(), row["sha"].as_str()),
         (Some("github:o/r#9"), Some(TIP))
     );
+    s.gh_closeout_failed("sp-late", &req("f9")).unwrap();
+    s.gh_closeout_asked("sp-late", "sp-ask9", &req("a9"))
+        .unwrap();
+    set("sp-late", "github:o/r#10");
+    s.relink_closeout("sp-late", 550, &req("link-4b")).unwrap();
+    let row = s.gh_closeout("sp-late").unwrap().unwrap();
+    assert_eq!(
+        (
+            row["external_ref"].as_str(),
+            row["ask_id"].as_str(),
+            row["attempts"].as_u64()
+        ),
+        (Some("github:o/r#10"), None, Some(0)),
+        "a re-pointed row forgets the ask and the failures made for the old reference"
+    );
     held.lock().unwrap().remove("sp-late");
     s.relink_closeout("sp-late", 600, &req("link-5")).unwrap();
     assert_eq!(
