@@ -1937,7 +1937,9 @@ dependencies = [
  "spira-desired-state",
  "spira-otel",
  "spira-store",
+ "spira-test-id",
  "store-view",
+ "testkit",
  "tsd",
 ]
 

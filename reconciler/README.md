@@ -46,6 +46,7 @@ The hold sweep decides in `deciders/hold-sweep`; this crate carries only what it
 
 ## How it fails
 
+- While `local/main` is ahead of the active release, lint is not judged: it reads pending until `SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS` after the ref first moved onto a commit the release lacks (its reflog), then a gap. With no reflog entry to date that move, the row is unknown.
 - A config key that does not resolve: `Config::from_process` returns the error and the task refuses.
 - An input an observer cannot read yields an unknown reading for that row, which hands off after grace like a gap.
 - A remedy step that fails or times out is logged; the next pass sees the gap persist and the engine backs the row off.
@@ -53,7 +54,4 @@ The hold sweep decides in `deciders/hold-sweep`; this crate carries only what it
 
 ## How it is tested
 
-Unit tests in `src/lib.rs` cover each observer against a fake `Host` or stand-in programs created with
-`testkit` and `perform_remedy`. `hold_sweep.rs` carries its own unit tests with
-recorded store answers. `tests/no_fork_edges.rs` (feature `integration`) checks the source for unmarked
-launches of harness programs; remedy programs are the marked exception. The deciders are driven by their own tests and the simulator's under `sim/tests/`. Remedies against a real unit manager, forge or container store are not exercised.
+`tests/it/` (feature `integration`) judges the activation lag against a real repository. Remedies against a real unit manager, forge or container store are not exercised.

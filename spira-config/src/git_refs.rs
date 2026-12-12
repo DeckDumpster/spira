@@ -670,6 +670,24 @@ pub fn same_tip(repo: &Path, a: &str, b: &str) -> Option<String> {
     (a == b).then_some(a)
 }
 
+/// The `git` words whose lines [`first_arrival`] reads; the ref follows them.
+pub const ARRIVAL_REFLOG: [&str; 4] = ["log", "-g", "--date=unix", "--format=%H %gd"];
+
+/// When a ref first moved onto a commit of `range` (a `rev-list`): the oldest reflog update
+/// (`<tip> <ref>@{<unix>}` per line, newest first) whose tip is in it.
+pub fn first_arrival(range: &str, reflog: &str) -> Option<u64> {
+    let range: std::collections::HashSet<&str> = range.split_whitespace().collect();
+    reflog
+        .lines()
+        .rev()
+        .filter_map(|l| {
+            let (tip, gd) = l.split_once(' ')?;
+            let secs = gd.rsplit_once('{')?.1.strip_suffix('}')?.parse().ok()?;
+            range.contains(tip).then_some(secs)
+        })
+        .next()
+}
+
 type Held = (String, Box<dyn std::any::Any + Send>);
 
 fn holds() -> &'static std::sync::Mutex<std::collections::HashMap<(PathBuf, String), Held>> {
@@ -778,6 +796,23 @@ fn walk(dir: &Path, stem: &str, want: &str, out: &mut BTreeMap<String, String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(ttpyali)]
+    #[test]
+    fn the_arrival_is_the_oldest_reflog_update_whose_tip_is_in_the_range() {
+        let range = "c3\nc2\n";
+        let reflog =
+            "c3 refs/heads/main@{300}\nc2 refs/heads/main@{200}\nc0 refs/heads/main@{100}\n";
+        assert_eq!(first_arrival(range, reflog), Some(200));
+    }
+
+    #[test_id(tymgwqk)]
+    #[test]
+    fn a_reflog_with_no_update_on_the_range_or_with_unreadable_lines_dates_nothing() {
+        assert_eq!(first_arrival("c3", "c0 main@{100}\n"), None);
+        assert_eq!(first_arrival("c3", "c3 main@{soon}\nc3\n"), None);
+        assert_eq!(first_arrival("c3", ""), None);
+    }
 
     fn sha(c: char) -> String {
         c.to_string().repeat(40)
