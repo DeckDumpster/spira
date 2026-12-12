@@ -352,6 +352,9 @@ pub struct Snapshot {
     /// The gate-records read the observe gave up on: a SUBMITTED bead with no `gate` is then unplaced, not gateless.
     #[serde(default)]
     pub gate_unread: Option<String>,
+    /// Per repo, why git's ancestry was not read: its waiting beads are then not known to be unlanded.
+    #[serde(default)]
+    pub landed_unread: BTreeMap<String, String>,
     /// Per repo, the newest `Claim`, `Submit`, `Cut` and `Delivered`, epoch seconds.
     #[serde(default)]
     pub last: BTreeMap<String, BTreeMap<String, u64>>,
@@ -743,6 +746,7 @@ pub fn table_line(snap: &Snapshot, now: u64, cfg: &Config) -> String {
             .chain(pr_wait_clause(snap))
             .chain(host_hold_clause(snap, Some(now)))
             .chain(gate_unread_clause(snap))
+            .chain(landed_unread_clauses(snap))
             .chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}")))
             .map(|c| format!(" | {c}"))
             .collect::<String>()
@@ -807,6 +811,29 @@ fn gate_unread_clause(snap: &Snapshot) -> Option<String> {
     })
 }
 
+/// One clause per repo whose ancestry was not read, naming the beads it left waiting.
+fn landed_unread_clauses(snap: &Snapshot) -> Vec<String> {
+    snap.landed_unread
+        .iter()
+        .map(|(repo, why)| {
+            let mut ids: Vec<&str> = snap
+                .beads
+                .iter()
+                .filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED"))
+                .filter(|b| b.repo == *repo)
+                .map(|b| b.id.as_str())
+                .collect();
+            ids.sort_unstable();
+            let ids = if ids.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", ids.join(" "))
+            };
+            format!("landed ancestry not read ({why}){ids}")
+        })
+        .collect()
+}
+
 /// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
 /// has only left the dwell window.
 pub fn newest_events(
@@ -846,6 +873,7 @@ fn table_facts(
         pr_wait_clause(snap),
         host_hold_clause(snap, None),
         gate_unread_clause(snap),
+        landed_unread_clauses(snap),
         undated(snap),
         over,
         stalls
@@ -1283,6 +1311,7 @@ pub fn snapshot_of(
         beads,
         gate_slots_free: 0,
         gate_unread: None,
+        landed_unread: BTreeMap::new(),
         last,
         activated_at,
         activation: None,
@@ -1730,6 +1759,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         id: format!("gate-unread/{read}"),
         subject: subject(ALL),
         line: format!("gate placement of SUBMITTED beads not read ({read} had not answered)"),
+    }));
+    standing.extend(snap.landed_unread.iter().map(|(repo, why)| Standing {
+        id: format!("landed-unread/{repo}"),
+        subject: subject(ALL),
+        line: format!("landed ancestry of repo {repo} not read ({why})"),
     }));
     next.conditions = conditions::keep(&carry.conditions, standing);
     next.stalled = keys;

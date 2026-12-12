@@ -14,6 +14,7 @@ pub mod env;
 pub mod gate_records;
 pub mod gate_worker;
 pub mod halt;
+pub mod landed_ancestry;
 pub mod landing;
 pub mod publish;
 pub mod queue_step;

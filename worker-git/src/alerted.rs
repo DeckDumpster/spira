@@ -12,6 +12,7 @@ use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
 use crate::gate_records::{self, GateRecords};
 use crate::halt::read_halt;
+use crate::landed_ancestry::{self, Ancestry, Answers, Question};
 use deciders::watch_throughput as wtp;
 use deciders::watch_throughput::{
     LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot,
@@ -38,6 +39,7 @@ pub struct Alerted {
     pub world: World,
     pub run_volume: RunVolume,
     pub gate_records: GateRecords,
+    pub ancestry: Ancestry,
 }
 
 impl Alerted {
@@ -46,6 +48,7 @@ impl Alerted {
             world,
             run_volume: RunVolume::default(),
             gate_records: GateRecords::default(),
+            ancestry: Ancestry::default(),
         }
     }
 
@@ -57,6 +60,7 @@ impl Alerted {
             },
             run_volume: self.run_volume.clone(),
             gate_records: self.gate_records.clone(),
+            ancestry: self.ancestry.clone(),
         }
     }
 }
@@ -203,6 +207,20 @@ pub fn ancestor_in(root: &str, commit: &str, of: &str) -> Result<bool, String> {
     }
 }
 
+struct Landed {
+    answers: Answers,
+    /// A bead's repository to the one whose checkout answers for it.
+    aliases: BTreeMap<String, String>,
+    /// How long the reads had been open when one was not read.
+    open_s: Option<f64>,
+}
+
+impl Landed {
+    fn asked_of<'a>(&'a self, repo: &'a str) -> &'a str {
+        self.aliases.get(repo).map_or(repo, String::as_str)
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct ThroughputParams {
     now: u64,
@@ -282,6 +300,9 @@ const ENGINE_MARGIN_MS: u64 = 1_000;
 
 /// What the wait for the gate records leaves of the observe's bound for the rest of the observe.
 const AFTER_GATE_RECORDS: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What the wait for the ancestry reads leaves of the observe's bound for the rest of the observe.
+const AFTER_ANCESTRY: std::time::Duration = std::time::Duration::from_millis(1_000);
 
 /// How long the observe's worker is awaited past the bound, so a store read that gives up on the bound names itself before the worker is abandoned.
 const PHASE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -733,11 +754,20 @@ impl Alerted {
             mark(name, "", &format!("since={}", wall_ms()));
             enter(name);
         };
-        let ancestor = repo_ancestor(&self.repo_map, &p.release_repo);
         let facts = self.run_volume.facts(&self.run_dir, &p.releases);
         phase("scheduler");
         let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("mark_landed");
+        let ancestry = self.landed_ancestry(&facts, &p.release_repo, p.dwell.as_ref(), &|repo| {
+            progress.lock().unwrap_or_else(|e| e.into_inner()).detail = repo.to_string();
+            mark("mark_landed", repo, "");
+        });
+        let release_read = ancestry.answers.get(&p.release_repo);
+        let ancestor = |commit: &str, _: &str| match release_read {
+            Some(Ok(found)) => Ok(found.landings.contains(commit)),
+            Some(Err(unread)) => Err(unread.why().to_string()),
+            None => Err(format!("no checkout for repo {}", p.release_repo)),
+        };
         let mut snap = wt::observe(
             &facts,
             &p.release_repo,
@@ -751,18 +781,28 @@ impl Alerted {
             snap.maintenance = facts.maintenance_seen();
         }
         snap.halt = facts.halt.clone();
-        wt::mark_landed(&mut snap, &|repo, tip| {
-            let (named, root) = match spira_config::repos::root_in_map(&self.repo_map, repo) {
-                Ok(root) => (repo, root),
-                Err(_) => (
-                    p.release_repo.as_str(),
-                    spira_config::repos::root_in_map(&self.repo_map, &p.release_repo)?,
-                ),
-            };
-            progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
-            mark("mark_landed", named, "");
-            ancestor_in(&root, tip, &crate::transitions::landing_ref(&root))
-        });
+        wt::mark_landed(
+            &mut snap,
+            &|repo, tip| match ancestry.answers.get(ancestry.asked_of(repo)) {
+                Some(Ok(found)) => Ok(found.tips.contains(tip)),
+                Some(Err(unread)) => Err(unread.why().to_string()),
+                None => Err(format!("no checkout for repo {repo}")),
+            },
+        );
+        snap.landed_unread = snap
+            .beads
+            .iter()
+            .map(|b| b.repo.as_str())
+            .chain([p.release_repo.as_str()])
+            .filter_map(|repo| {
+                let unread = ancestry
+                    .answers
+                    .get(ancestry.asked_of(repo))?
+                    .as_ref()
+                    .err()?;
+                Some((repo.to_string(), unread.why().to_string()))
+            })
+            .collect();
         phase("mark_gated");
         let span = self
             .observe_bound
@@ -795,6 +835,7 @@ impl Alerted {
                 .open
                 .iter()
                 .map(|(read, s)| (read.phase(), *s))
+                .chain(ancestry.open_s.map(|s| ("mark_landed", s)))
                 .collect();
             seen.read = None;
         }
@@ -837,6 +878,91 @@ impl Alerted {
             .enter("done");
         mark("done", "", "");
         serde_json::to_string(&snap).map_err(|e| e.to_string())
+    }
+
+    /// Every git ancestry question the observe has, one read per checkout. A bead of a repository
+    /// with no checkout is asked of the release repository's.
+    fn landed_ancestry(
+        &self,
+        facts: &crate::transitions::RunFacts,
+        release_repo: &str,
+        dwell: Option<&Value>,
+        waiting_on: &dyn Fn(&str),
+    ) -> Landed {
+        use crate::transitions as wt;
+        let mut asked: BTreeMap<String, (String, Question)> = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        let root = |repo: &str| spira_config::repos::root_in_map(&self.repo_map, repo).ok();
+        let beads = dwell
+            .and_then(|d| wt::snapshot_of(d, None, BTreeMap::new()).ok())
+            .map(|s| s.beads)
+            .unwrap_or_default();
+        for b in beads
+            .iter()
+            .filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED"))
+        {
+            let Some(tip) = &b.tip else { continue };
+            let Some((named, root)) = root(&b.repo)
+                .map(|r| (b.repo.as_str(), r))
+                .or_else(|| Some((release_repo, root(release_repo)?)))
+            else {
+                continue;
+            };
+            aliases.insert(b.repo.clone(), named.to_string());
+            let entry = asked
+                .entry(named.to_string())
+                .or_insert((root, Question::default()));
+            entry.1.tips.insert(tip.clone());
+        }
+        let releases = facts.releases.as_ref().and_then(|r| r.as_ref().ok());
+        let in_effect = wt::releases_in_effect(
+            releases.map_or(&[][..], Vec::as_slice),
+            facts.current.as_ref(),
+        );
+        let landings: BTreeSet<String> = dwell
+            .and_then(|d| d["landed_after"][release_repo].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["commit"].as_str())
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !landings.is_empty() && !in_effect.is_empty() {
+            if let Some(root) = root(release_repo) {
+                let entry = asked
+                    .entry(release_repo.to_string())
+                    .or_insert((root, Question::default()));
+                entry.1.landings = landings;
+                entry.1.releases = in_effect.into_iter().collect();
+            }
+        }
+        let span = self
+            .observe_bound
+            .map_or(landed_ancestry::WAIT, |(began, total)| {
+                total
+                    .saturating_sub(self.time.since(began))
+                    .saturating_sub(AFTER_ANCESTRY)
+                    .min(landed_ancestry::WAIT)
+            });
+        let asked_at = self.time.now();
+        let answers = self.ancestry.read(
+            asked
+                .into_iter()
+                .map(|(repo, (root, q))| (repo, root, q))
+                .collect(),
+            &self.time,
+            span,
+            waiting_on,
+        );
+        let open_s = answers
+            .values()
+            .any(|a| matches!(a, Err(landed_ancestry::Unread::Open(_))))
+            .then(|| self.time.since(asked_at).as_secs_f64());
+        Landed {
+            answers,
+            aliases,
+            open_s,
+        }
     }
 
     pub fn round_record_partition(&self) -> install::round_records::Partition {

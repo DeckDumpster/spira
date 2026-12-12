@@ -65,6 +65,7 @@ gate-worker = { path = "../gate-worker" }
 
 [dev-dependencies]
 gate = { path = "../gate" }
+libc = "0.2"
 runtime-host = { path = "../runtime-host" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }

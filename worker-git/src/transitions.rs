@@ -16,39 +16,8 @@ pub fn pinned() -> Result<Config, String> {
     Config::read(&|key| cfg(key))
 }
 
-fn git(repo: &str, args: &[&str]) -> Result<String, String> {
-    use runtime::ports::Proc;
-    let spec = runtime::ports::ProcSpec {
-        prog: "git".into(),
-        args: ["-C", repo]
-            .iter()
-            .chain(args)
-            .map(|s| s.to_string())
-            .collect(),
-        stdin: vec![],
-        deadline: std::time::Duration::from_secs(5),
-    };
-    let out = runtime::ports::SysProc.run(&spec)?;
-    if out.code != Some(0) {
-        return Err(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// The ref a landed tip is looked for on: `local/main` when the repo has it, else the repo map's land ref.
-pub fn landing_ref(repo: &str) -> String {
-    if git(
-        repo,
-        &["rev-parse", "--verify", "-q", "local/main^{commit}"],
-    )
-    .is_ok()
-    {
-        return "local/main".into();
-    }
+/// The repo map's land ref, where a landed tip is looked for in a checkout with no `local/main`.
+pub(crate) fn mapped_land_ref(repo: &str) -> String {
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
     spira_config::repos::landref(&reg, repo).unwrap_or_else(|| "local/main".into())
@@ -64,7 +33,7 @@ fn in_effect_commit(releases_dir: &std::path::Path) -> Option<String> {
 
 /// The commits that count as in force: the one `current` names, and the newest the release
 /// machine records activated. Either may lag the other, so a landing either contains is live.
-fn releases_in_effect(
+pub(crate) fn releases_in_effect(
     releases: &[release::machine::Release],
     current: Option<&String>,
 ) -> Vec<String> {
