@@ -1,6 +1,6 @@
-//! The root installer (`install.sh`, in Rust): nine phases — preflight, conflicts, config,
-//! build, database, units, hooks, cockpit, verify. Every phase that shells to a tool not yet
-//! ported (`doctor.sh`, `build.sh`, `seed.sh`, `mail.sh`,
+//! The root installer (`install.sh`, in Rust): eight phases — preflight, conflicts, config,
+//! database, units, hooks, cockpit, verify. Every phase that shells to a tool not yet
+//! ported (`doctor.sh`, `seed.sh`, `mail.sh`,
 //! `release session-hook`, `release intake`, `exclude.sh`, `ready.sh`, `loginctl`) does
 //! so through [`Deps`], by bare name on the launcher `PATH` (sp-gypjk) — none of those tools
 //! move in this bead; wave 6a is `install.sh`, `systemd/install.sh`, `unit-ensure.sh`,
@@ -29,7 +29,6 @@ pub struct Opts {
     pub instance: Option<String>,
     pub dry_run: bool,
     pub ephemeral: bool,
-    pub skip_build: bool,
     pub no_session_hook: bool,
     pub system_user: bool,
     pub conflict_considered: bool,
