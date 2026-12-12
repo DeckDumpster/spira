@@ -2139,14 +2139,17 @@ fn session_of(id: &str) -> Result<::bead::Session, String> {
     ::bead::Session::read(&crate::bd::notes(id)?, &crate::bd::metadata(id)?).map_err(|e| e.why(id))
 }
 
-/// What `id` holds unapplied; notes are read only when the metadata marks something held, so an
-/// origin with nothing held needs no writer record.
-fn held_by(id: &str) -> Result<Vec<(String, String)>, String> {
-    let metadata = crate::bd::metadata(id)?;
-    if !drafts::holds_any(&metadata) {
-        return Ok(Vec::new());
-    }
-    Ok(::bead::held(&session_of(id)?, &metadata))
+/// What a request's review is built from.
+trait Reading {
+    fn description(&self, id: &str) -> Result<String, String>;
+    fn metadata(&self, id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String>;
+    fn notes(&self, id: &str) -> Result<String, String>;
+    fn blocked_dependents(&self, id: &str) -> Result<Vec<crate::bd::Dependent>, String>;
+}
+
+/// What `id` holds unapplied, from its metadata alone: unreadable notes must not refuse a redraft.
+fn held_by(id: &str, r: &dyn Reading) -> Result<Vec<(String, String)>, String> {
+    Ok(drafts::held_marks(&r.metadata(id)?))
 }
 
 /// A Skuld request's notes as it applies them: the reviews and amendments its follow-ups and
@@ -2158,24 +2161,24 @@ struct Review {
     filed: Option<(String, String)>,
     /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
     dependents: Vec<(String, String)>,
-    /// The origin a redraft descends from and what it still holds, which the redraft's apply settles.
+    /// The origin a redraft descends from and its held marks, which the redraft's apply clears.
     origin: Option<(String, Vec<(String, String)>)>,
 }
 
-fn review_of(request: &str) -> Result<Review, String> {
-    let description = crate::bd::description(request)?;
-    let metadata = crate::bd::metadata(request)?;
-    let notes = ::bead::Session::read(&crate::bd::notes(request)?, &metadata)
-        .map_err(|e| e.why(request))?;
+fn review_of(request: &str, r: &dyn Reading) -> Result<Review, String> {
+    let description = r.description(request)?;
+    let metadata = r.metadata(request)?;
+    let notes = ::bead::Session::read(&r.notes(request)?, &metadata).map_err(|e| e.why(request))?;
     let origin = ::bead::steward::redraft_of(&description).map(str::to_string);
     let source = origin.as_deref().unwrap_or(request);
     let filed = match &origin {
-        Some(o) => ::bead::review_filed_from(&crate::bd::description(o)?),
+        Some(o) => ::bead::review_filed_from(&r.description(o)?),
         None => ::bead::review_filed_from(&description),
     };
     // A closed follow-up still owes an amendment its evidence and the filer's note.
     let amends = ::bead::amend_notes(&notes);
-    let dependents = crate::bd::blocked_dependents(source)?
+    let dependents = r
+        .blocked_dependents(source)?
         .into_iter()
         .filter(|d| d.open || amends.iter().any(|a| a.title == d.title.trim()))
         .filter(|d| {
@@ -2187,7 +2190,7 @@ fn review_of(request: &str) -> Result<Review, String> {
         .collect();
     let origin = match origin {
         Some(o) => {
-            let held = held_by(&o)?;
+            let held = held_by(&o, r)?;
             Some((o, held))
         }
         None => None,
@@ -2242,7 +2245,7 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
             ))
         }
     };
-    match review_of(bead_id) {
+    match review_of(bead_id, &LiveHeld) {
         Ok(review) => review.on_done(rostered, &LiveHeld),
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
@@ -2423,7 +2426,7 @@ impl Review {
                     .iter()
                     .flat_map(|(origin, marks)| marks.iter().map(move |m| (origin, m)))
                     .filter(|(_, (_, marked))| marked == id)
-                    .try_for_each(|(origin, (t, _))| w.record(origin, &self.held_value(t, "")))
+                    .try_for_each(|(origin, (key, _))| w.record(origin, &format!("{key}=")))
             });
             if let Err(e) = cleared {
                 return Err((
@@ -2442,6 +2445,21 @@ impl Review {
 
 /// How the reason of the hold a held review places begins, so that only that hold is lifted.
 struct LiveHeld;
+
+impl Reading for LiveHeld {
+    fn description(&self, id: &str) -> Result<String, String> {
+        crate::bd::description(id)
+    }
+    fn metadata(&self, id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        crate::bd::metadata(id)
+    }
+    fn notes(&self, id: &str) -> Result<String, String> {
+        crate::bd::notes(id)
+    }
+    fn blocked_dependents(&self, id: &str) -> Result<Vec<crate::bd::Dependent>, String> {
+        crate::bd::blocked_dependents(id)
+    }
+}
 
 impl Applying for LiveHeld {
     fn item(&self, id: &str) -> Result<Item, String> {
@@ -2547,7 +2565,7 @@ impl Applying for LiveHeld {
 
 /// Applies the reviews and amendments of `request` that the source check allows.
 pub(crate) fn apply_allowed(request: &str) -> Result<Vec<String>, (i32, String)> {
-    match review_of(request) {
+    match review_of(request, &LiveHeld) {
         Ok(review) => review.on_allowed(&LiveHeld),
         Err(e) => Err((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
@@ -2608,7 +2626,7 @@ fn held_request(id: &str) -> Result<Option<String>, String> {
         if kind != "blocks" || !is_request(&on)? {
             continue;
         }
-        let held = held_by(&on)?;
+        let held = held_by(&on, &LiveHeld)?;
         if held.iter().any(|(_, held_id)| held_id == id) {
             return Ok(Some(on));
         }
@@ -6716,14 +6734,97 @@ mod tests {
         reviewing("sp-r2", better, &world, &FOLLOWUP).on_done(true, &world);
         matching(&world, better, ::bead::source_check::Call::Match);
         let mut redraft = reviewing("sp-r2", better, &world, &FOLLOWUP);
-        redraft.origin = Some(("sp-r0".into(), vec![("Fix it".into(), "sp-f1".into())]));
-        assert_eq!(redraft.on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
         let key = ::bead::draft_key(::bead::DraftMark::Held, "Fix it");
+        redraft.origin = Some(("sp-r0".into(), vec![(key.clone(), "sp-f1".into())]));
+        assert_eq!(redraft.on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
         assert!(
             world.recorded.borrow().contains(&format!("sp-r0 {key}=")),
             "{:?}",
             world.recorded.borrow()
         );
+    }
+
+    /// The stored rows a redraft `sp-r2` of `sp-r0` is reviewed from. The origin holds "T" for
+    /// `sp-f1`, and its notes have no writer record.
+    struct Redraft {
+        origin: serde_json::Map<String, serde_json::Value>,
+    }
+
+    const REDRAFT: &str = "### Draft: T\n\nthe better body\n";
+
+    impl Redraft {
+        fn holding(marks: &[(::bead::DraftMark, &str)]) -> Self {
+            let origin = marks
+                .iter()
+                .map(|(mark, v)| (::bead::draft_key(*mark, "T"), (*v).into()))
+                .collect();
+            Redraft { origin }
+        }
+    }
+
+    impl super::Reading for Redraft {
+        fn description(&self, id: &str) -> Result<String, String> {
+            Ok(match id {
+                "sp-r2" => ::bead::source_check::redraft_line("sp-r0"),
+                _ => String::new(),
+            })
+        }
+        fn metadata(&self, id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+            Ok(match id {
+                "sp-r0" => self.origin.clone(),
+                _ => drafts::notes::Notebook::session(&[REDRAFT]).metadata,
+            })
+        }
+        fn notes(&self, id: &str) -> Result<String, String> {
+            Ok(match id {
+                "sp-r0" => "x".into(),
+                _ => drafts::notes::Notebook::session(&[REDRAFT]).notes,
+            })
+        }
+        fn blocked_dependents(&self, _: &str) -> Result<Vec<crate::bd::Dependent>, String> {
+            Ok(vec![crate::bd::Dependent {
+                id: "sp-f1".into(),
+                title: "T".into(),
+                open: true,
+            }])
+        }
+    }
+
+    /// What `sp-r2`'s review and apply record on its origin.
+    fn recorded_on_origin(store: &Redraft) -> Vec<String> {
+        let world = Held::default();
+        let review = || {
+            let mut review = super::review_of("sp-r2", store).unwrap_or_else(|e| panic!("{e}"));
+            review.metadata = world.metadata.borrow().clone();
+            review
+        };
+        assert_eq!(review().on_done(true, &world), None);
+        matching(&world, REDRAFT, ::bead::source_check::Call::Match);
+        assert_eq!(review().on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
+        let recorded = world.recorded.borrow();
+        recorded
+            .iter()
+            .filter(|r| r.starts_with("sp-r0 "))
+            .cloned()
+            .collect()
+    }
+
+    #[test_id(tn18ano)]
+    #[test]
+    fn a_redraft_clears_its_origins_held_mark_when_the_origins_notes_have_no_writer_record() {
+        let store = Redraft::holding(&[(::bead::DraftMark::Held, "sp-f1")]);
+        let key = ::bead::draft_key(::bead::DraftMark::Held, "T");
+        assert_eq!(recorded_on_origin(&store), [format!("sp-r0 {key}=")]);
+    }
+
+    #[test_id(tpm0x0b)]
+    #[test]
+    fn a_redraft_leaves_a_held_mark_its_origin_declined() {
+        let store = Redraft::holding(&[
+            (::bead::DraftMark::Held, "sp-f1"),
+            (::bead::DraftMark::Declined, "no"),
+        ]);
+        assert_eq!(recorded_on_origin(&store), Vec::<String>::new());
     }
 
     #[test_id(tnwvq6c)]
