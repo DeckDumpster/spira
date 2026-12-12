@@ -1,8 +1,4 @@
 stream = "task.roundvm.section"
 
-[period]
-duty = "heartbeat"
-why = "a section older than its max age reads as stale, so an unchanged one is published again"
-
 [pools]
 "roundvm.section.publish" = "store"

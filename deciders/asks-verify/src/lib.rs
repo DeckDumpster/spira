@@ -391,16 +391,13 @@ impl Decide {
         (next, vec![])
     }
 
-    fn answered(&self, carry: &Carry, asked: &Asked, outcome: &Outcome) -> (Turn, bool) {
+    fn answered(&self, carry: &Carry, asked: &Asked, outcome: &Outcome) -> Turn {
         match asked.name.as_str() {
-            CHECK => (
-                self.checked(carry, outcome),
-                !matches!(outcome, Outcome::TimedOut { lost_at_restart: true }),
-            ),
-            CLOSE => (self.closed(carry, asked, outcome), false),
-            WITHDRAW => (self.withdrawn(carry, asked, outcome), false),
-            STORE_CALL => (self.states(carry, asked, outcome), false),
-            _ => ((carry.clone(), vec![]), false),
+            CHECK => self.checked(carry, outcome),
+            CLOSE => self.closed(carry, asked, outcome),
+            WITHDRAW => self.withdrawn(carry, asked, outcome),
+            STORE_CALL => self.states(carry, asked, outcome),
+            _ => (carry.clone(), vec![]),
         }
     }
 }
@@ -411,10 +408,6 @@ impl Decider for Decide {
     const ROWS: &'static [Row] = &[Row::Map("asks"), Row::Map("checks"), Row::Field("watch")];
 
     fn min_gap_ms(config: &Config) -> u64 {
-        config.gap_ms
-    }
-
-    fn period_ms(config: &Config) -> u64 {
         config.gap_ms
     }
 
@@ -440,19 +433,15 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
-        let ((next, effects), checked) = match input.event {
-            Event::Woke => (self.listed(input), false),
+        let (next, effects) = match input.event {
+            Event::Woke => self.listed(input),
             Event::Answered { asked, outcome } => self.answered(carry, asked, outcome),
-            Event::Heard { .. } => ((carry.clone(), vec![]), false),
+            Event::Heard { .. } => (carry.clone(), vec![]),
         };
-        let open = carry
-            .asks
-            .values()
-            .any(|p| matches!(p, Phase::Checking | Phase::StillOpen));
         Decision {
             effects,
             carry: next,
-            next_wake_ms: (checked && open).then(|| input.now_ms + input.config.gap_ms),
+            next_wake_ms: None,
         }
     }
 }

@@ -114,7 +114,7 @@ fn a_skip_that_names_no_age_is_asked_again_a_cadence_on() {
 
 #[test_id(t2m0qdm)]
 #[test]
-fn a_failed_or_lost_publish_is_retried_a_cadence_on_and_changes_nothing() {
+fn a_failed_or_lost_publish_arms_no_retry_and_changes_nothing() {
     let c = published_carry();
     for outcome in [
         Outcome::Failed("socket".into()),
@@ -129,7 +129,7 @@ fn a_failed_or_lost_publish_is_retried_a_cadence_on_and_changes_nothing() {
         let d = turn(&c, &answer(outcome.clone()));
         assert_eq!(
             (d.carry, d.next_wake_ms, d.effects.is_empty()),
-            (c.clone(), Some(NOW + CADENCE_MS), true),
+            (c.clone(), None, true),
             "{outcome:?}"
         );
     }
