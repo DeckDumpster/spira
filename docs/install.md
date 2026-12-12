@@ -35,8 +35,9 @@ from anywhere else.
 - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
 - The Rust toolchain (`rustup`, `cargo`, `rustc`, `rustfmt`), to build or test the harness: `rustup` installs the
   toolchain `rust-toolchain.toml` pins.
-- `podman`, wherever the metrics stack is configured (`spira.metrics_data` is set): the stack's units run
-  it, whichever container backend is declared, and `doctor` fails without it.
+- `podman`, where the metrics stack is configured (`spira.metrics_data` is set) and the container backend is
+  `podman`: the stack's units run it, and `doctor` fails without it. With `docker`, they run the Docker client
+  instead (below).
 - For development, `bwrap` and `podman`.
 
 Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
@@ -50,6 +51,9 @@ delegation and subuid ranges. It must be rootless, run under cgroup v2 with syst
 enforced (Docker ignores them otherwise), and be able to mount an overlay filesystem in its user namespace. A run on a
 daemon that is missing, not rootless or cannot enforce the limits ends `VERDICT FAULT rc=2 reason=container-backend`
 and names the cause; Podman is never tried instead. The fixture container (`testenv container …`) runs on the selected backend.
+So does the metrics stack. Its Docker containers run under the daemon, so the units' `CPUQuota` does not bound them.
+Each is labelled with `spira.metrics_data`; a container of the same name without that label is left alone and the unit
+fails, naming it.
 
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
@@ -161,8 +165,8 @@ The commands you will use:
 - `cr_open_hour`: the local hour (0 to 23) the next scheduled review opens.
 - `gate_target_cap_mib`: the MiB the gate's build directories and warm pool may hold together.
 - `metrics_flush_minutes`: minutes between flushes of the metrics and logs stores to disk.
-- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack needs `podman` on the
-  machine, whatever `container_backend` says.
+- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack needs the client of
+  `container_backend` on the machine.
 - `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
   wildcard is refused.
 - `container_backend`: `podman` or `docker` (see the container backend above).

@@ -125,6 +125,7 @@ impl Default for Real {
 const RESOLVED_KEYS: &[&str] = &[
     "COCKPIT_SESSIONS",
     "SPIRA_RUNES_OVERLAY",
+    "SPIRA_CONTAINER_BACKEND",
     "SPIRA_DB",
     "SPIRA_DOLT_DATA",
     "SPIRA_INSTANCE",

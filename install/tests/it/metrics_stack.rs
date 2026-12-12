@@ -1,6 +1,7 @@
-// `spira/metrics-stack.sh` start path against a `podman` stub on PATH.
+// `spira/metrics-stack.sh` against a scripted container client on PATH.
 
-use std::process::{Command, Output};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Output, Stdio};
 
 const ALREADY: &str = "Error: network name spira-metrics already used: network already exists";
 
@@ -54,6 +55,7 @@ impl Host {
             .env("SPIRA_OTEL_KEEP_DAYS", "7")
             .env("XDG_RUNTIME_DIR", self.dir.join("xdg"))
             .env("USER", "nobody")
+            .env("SPIRA_CONTAINER_BACKEND", "podman")
             .output()
             .unwrap()
     }
@@ -143,4 +145,414 @@ fn the_collector_mounts_only_its_config_and_leaves_no_state_directory() {
     assert_eq!(collector.len(), 1, "{collector:?}");
     assert!(collector[0].ends_with("collector.yaml:/etc/otelcol/config.yaml:ro"));
     assert!(!h.dir.join("data/collector").exists());
+}
+
+const PARTS: [(&str, &str, &str); 4] = [
+    ("vm", "victoria-metrics", "starting server at"),
+    ("logs", "victoria-logs", "started server at"),
+    ("collector", "otel-collector", "Everything is ready"),
+    ("grafana", "grafana", "HTTP Server Listen"),
+];
+
+/// The shell text of the unit's `ExecStop`, as systemd would hand it to `/bin/sh`, with the
+/// launcher directory replaced by one holding a recorder.
+fn exec_stop(part: &str, prod: &std::path::Path) -> String {
+    let unit = testkit::manifest_dir().join(format!("../systemd/spira-metrics-{part}.service"));
+    let text = std::fs::read_to_string(unit).unwrap();
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStop=/bin/sh -c '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("the unit has an ExecStop shell line");
+    line.replace("$$", "$")
+        .replace("@SPIRA_PROD@", &prod.display().to_string())
+}
+
+/// The grace the unit's `ExecStop` passes to the stop verb.
+fn unit_grace(part: &str) -> String {
+    let text = exec_stop(part, std::path::Path::new("prod"));
+    let after = text
+        .split(&format!("stop {part} "))
+        .nth(1)
+        .expect("the unit stops its own part");
+    after.chars().take_while(char::is_ascii_digit).collect()
+}
+
+/// A scripted client of `backend` and nothing of the other one, with a `systemd-notify` that
+/// records its arguments and runs the unit's `ExecStop` against the process that called it.
+struct Unit {
+    dir: testkit::TempDir,
+    backend: &'static str,
+}
+
+impl Unit {
+    const ENDPOINT: &'static str = "unix:///run/fake/docker.sock";
+
+    fn new(backend: &'static str, run_body: &str) -> Unit {
+        let dir = testkit::TempDir::new("metrics-unit");
+        for d in ["bin", "sys", "xdg", "prod"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for d in [system_paths::USR_BIN, system_paths::BIN] {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let name = e.file_name();
+                if name != "docker" && name != "podman" {
+                    let _ = std::os::unix::fs::symlink(e.path(), dir.join("sys").join(&name));
+                }
+            }
+        }
+        let out = dir.display().to_string();
+        testkit::write_exe(
+            dir.join("bin").join(backend),
+            &format!(
+                r#"#!/bin/sh
+echo "$*" >> "{out}/client.log"
+while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
+case "$1" in
+info) echo '{{"SecurityOptions":["name=rootless"]}}' ;;
+inspect) echo 4242 ;;
+container) echo "{out}/data" ;;
+run) {run_body} ;;
+stop) [ ! -f "{out}/run.pid" ] || kill "$(cat "{out}/run.pid")" ;;
+esac
+exit 0
+"#
+            ),
+        );
+        testkit::write_exe(
+            dir.join("prod/metrics-stack.sh"),
+            &format!("#!/bin/sh\necho \"$*\" >> \"{out}/execstop.log\"\n"),
+        );
+        testkit::write_exe(
+            dir.join("bin/systemd-notify"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"{out}/notify.log\"\n\
+                 MAINPID=$PPID /bin/sh \"{out}/execstop.sh\"\n"
+            ),
+        );
+        Unit { dir, backend }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let spira = testkit::manifest_dir().join("../spira");
+        let part = *args.iter().find(|a| **a != "stop").unwrap();
+        std::fs::write(
+            self.dir.join("execstop.sh"),
+            exec_stop(part, &self.dir.join("prod")),
+        )
+        .unwrap();
+        let mut c = Command::new("bash");
+        c.arg(spira.join("metrics-stack.sh"))
+            .args(args)
+            .env_clear()
+            .env("HOME", self.dir.path())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.dir.join("bin").display(),
+                    self.dir.join("sys").display()
+                ),
+            )
+            .env("SPIRA_HOME", &spira)
+            .env("SPIRA_RUN", self.dir.join("run"))
+            .env("SPIRA_CONTAINER_BACKEND", self.backend)
+            .env("SPIRA_DOCKER_HOST", Self::ENDPOINT)
+            .env("SPIRA_METRICS_DATA", self.dir.join("data"))
+            .env("SPIRA_METRICS_FLUSH_MINUTES", "5")
+            .env("SPIRA_OTEL_KEEP_DAYS", "7")
+            .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
+            .env("XDG_RUNTIME_DIR", self.dir.join("xdg"))
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn log(&self, name: &str) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// The client's calls, each one checked to have named the declared endpoint.
+    fn docker_calls(&self) -> Vec<String> {
+        let prefix = format!("-H {} ", Self::ENDPOINT);
+        self.log("client.log")
+            .iter()
+            .map(|c| {
+                c.strip_prefix(&prefix)
+                    .unwrap_or_else(|| panic!("a call missed the endpoint: {c}"))
+                    .to_string()
+            })
+            .collect()
+    }
+}
+
+#[test_id(t65c07s)]
+#[test]
+fn on_docker_each_part_runs_attached_reads_ready_and_is_stopped_by_its_unit() {
+    for (part, name, ready) in PARTS {
+        let u = Unit::new("docker", &format!("echo '{ready}'; exit 137"));
+        let grace = unit_grace(part);
+
+        let out = u.run(&[part]);
+
+        let calls = u.docker_calls();
+        let run = calls
+            .iter()
+            .find(|c| c.starts_with("run "))
+            .unwrap_or_else(|| panic!("{part}: no run: {calls:?} {}", stderr(&out)));
+        assert!(run.contains(&format!("--name {name} ")), "{run}");
+        for podman_only in ["--replace", "--cgroups", "--sdnotify"] {
+            assert!(!run.contains(podman_only), "{run}");
+        }
+        assert_eq!(u.log("notify.log"), ["--ready"], "{part}: {}", stderr(&out));
+        assert_eq!(
+            u.log("execstop.log"),
+            [format!("stop {part} {grace}")],
+            "{part}: the unit's ExecStop must recognise the launcher as its main process"
+        );
+        assert_eq!(
+            calls.last().unwrap(),
+            &format!("stop -t {grace} {name}"),
+            "{part}: a client that died leaves no container behind"
+        );
+        assert_eq!(out.status.code(), Some(137), "{part}: {}", stderr(&out));
+    }
+}
+
+#[test_id(t1478ge)]
+#[test]
+fn on_podman_the_unit_hands_over_to_conmon_and_the_launcher_is_not_mistaken_for_it() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+
+    let out = u.run(&["collector"]);
+
+    assert_eq!(
+        u.log("notify.log"),
+        ["--ready MAINPID=4242"],
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(u.log("execstop.log"), Vec::<String>::new());
+    assert!(!u.log("client.log").iter().any(|c| c.contains(" stop ")));
+}
+
+#[test_id(tnjjn4e)]
+#[test]
+fn on_docker_the_stop_verb_stops_with_the_grace_and_forgives_a_container_already_gone() {
+    let u = Unit::new("docker", "exit 0");
+    let out = u.run(&["stop", "collector", "20"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        u.docker_calls().last().unwrap(),
+        "stop -t 20 otel-collector"
+    );
+
+    let gone = Unit::new("docker", "exit 0");
+    testkit::write_exe(
+        gone.dir.join("bin/docker"),
+        "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
+         container) echo 'Error response from daemon: No such container: otel-collector' >&2; exit 1 ;;\n\
+         stop) exit 1 ;;\nesac\n",
+    );
+    let out = gone.run(&["stop", "collector", "20"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    testkit::write_exe(
+        gone.dir.join("bin/docker"),
+        &format!(
+            "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
+             container) echo '{}' ;;\n\
+             stop) echo 'Error response from daemon: permission denied' >&2; exit 1 ;;\nesac\n",
+            gone.dir.join("data").display()
+        ),
+    );
+    let out = gone.run(&["stop", "collector", "20"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("permission denied"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test_id(ta6g07h)]
+#[test]
+fn a_stop_before_ready_stops_the_docker_container_the_unit_has_no_exec_stop_for() {
+    let u = Unit::new("docker", "");
+    let out_dir = u.dir.display().to_string();
+    testkit::write_exe(
+        u.dir.join("bin/docker"),
+        &format!(
+            r#"#!/bin/sh
+shift 2
+echo "$*" >> "{out_dir}/client.log"
+case "$1" in
+info) echo name=rootless ;;
+container) echo "{out_dir}/data" ;;
+run) echo $$ > "{out_dir}/run.pid"; echo running; exec cat ;;
+stop) [ ! -f "{out_dir}/run.pid" ] || kill "$(cat "{out_dir}/run.pid")" ;;
+esac
+"#
+        ),
+    );
+    let mut child = u
+        .command(&["logs"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The client blocks reading this pipe until the launcher stops it; `wait` would close it.
+    let _open = child.stdin.take();
+
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        lines.any(|l| l.unwrap() == "running"),
+        "the launcher ended before its container ran"
+    );
+    assert!(Command::new("kill")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        u.log("client.log").last().unwrap(),
+        &format!("stop -t {} victoria-logs", unit_grace("logs"))
+    );
+}
+
+#[test_id(taloj2e)]
+#[test]
+fn a_docker_declaration_without_a_docker_client_exits_2_and_never_falls_back_to_podman() {
+    let u = Unit::new("docker", "exit 0");
+    std::fs::remove_file(u.dir.join("bin/docker")).unwrap();
+    testkit::write_exe(
+        u.dir.join("bin/podman"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}/client.log\"\n",
+            u.dir.display()
+        ),
+    );
+
+    let out = u.run(&["collector"]);
+
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("docker"), "{}", stderr(&out));
+    assert_eq!(u.log("client.log"), Vec::<String>::new());
+}
+
+#[test_id(tj3azqp)]
+#[test]
+fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touched() {
+    for owner in ["", "another-install"] {
+        let u = Unit::new("docker", "exit 0");
+        testkit::write_exe(
+            u.dir.join("bin/docker"),
+            &format!(
+                "#!/bin/sh\nshift 2\necho \"$*\" >> \"{}/client.log\"\n\
+                 case \"$1\" in\ninfo) echo name=rootless ;;\ncontainer) echo '{owner}' ;;\nesac\n",
+                u.dir.display()
+            ),
+        );
+        for args in [&["grafana"][..], &["stop", "grafana", "20"][..]] {
+            let out = u.run(args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("container grafana"),
+                "{}",
+                stderr(&out)
+            );
+        }
+        let calls = u.log("client.log");
+        assert!(
+            calls.iter().any(|c| c.starts_with("container inspect ")),
+            "positive control: {calls:?}"
+        );
+        for verb in ["stop ", "rm ", "run "] {
+            assert!(!calls.iter().any(|c| c.starts_with(verb)), "{calls:?}");
+        }
+    }
+}
+
+#[test_id(t7czu1e)]
+#[test]
+fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
+    for (part, _, _) in PARTS {
+        let u = Unit::new("podman", "exit 0");
+        let mut conmon = Command::new("bash")
+            .args([
+                "-c",
+                "printf conmon > /proc/$$/comm && echo named; read -r _",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut named = String::new();
+        BufReader::new(conmon.stdout.take().unwrap())
+            .read_line(&mut named)
+            .unwrap();
+        assert_eq!(named, "named\n");
+
+        let ran = Command::new("sh")
+            .arg("-c")
+            .arg(exec_stop(part, &u.dir.join("prod")))
+            .env("MAINPID", conmon.id().to_string())
+            .status()
+            .unwrap();
+        drop(conmon.stdin.take());
+        conmon.wait().unwrap();
+
+        assert!(ran.success());
+        assert_eq!(
+            u.log("execstop.log"),
+            [format!("stop {part} {}", unit_grace(part))]
+        );
+    }
+}
+
+#[test_id(tpomrlj)]
+#[test]
+fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+    let out = u.run(&["collector"]);
+    u.run(&["stop", "collector", "20"]);
+
+    let store = format!(
+        "--root {} --runroot {}",
+        u.dir.join("data/podman").display(),
+        u.dir.join("xdg/spira-metrics-podman").display()
+    );
+    let spira = testkit::manifest_dir()
+        .join("../spira")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(
+        u.log("client.log"),
+        [
+            format!("{store} network create --ignore spira-metrics"),
+            format!(
+                "{store} run --rm --replace --network spira-metrics --cgroups=split \
+                 --sdnotify=ignore --security-opt no-new-privileges --name otel-collector \
+                 -e GOMAXPROCS=1 -p 127.0.0.1:4318:4318 \
+                 -v {}/metrics/collector.yaml:/etc/otelcol/config.yaml:ro \
+                 docker.io/otel/opentelemetry-collector-contrib:0.108.0 \
+                 --config=/etc/otelcol/config.yaml",
+                spira.display()
+            ),
+            format!("{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"),
+            format!("{store} stop --ignore -t 20 otel-collector"),
+        ],
+        "{}",
+        stderr(&out)
+    );
 }

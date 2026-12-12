@@ -269,19 +269,19 @@ name = "podman"
 tier = "optional"
 provider = "host"
 host_reason = "only the binaries an AppArmor profile names may create user namespaces where unprivileged ones are restricted; a /nix/store copy has no profile"
-purpose = "runs the metrics stack, which the running harness needs wherever spira.metrics_data is set; also the container fixtures for the suites that need a whole machine"
+purpose = "runs the metrics stack, which the running harness needs wherever spira.metrics_data is set and SPIRA_CONTAINER_BACKEND is podman; also the container fixtures for the suites that need a whole machine"
 version_min = ""
 version_probe = "podman --version"
-absent = "with spira.metrics_data set, the metrics units fail and doctor is fatal. Every suite that builds a container fixture cannot run; testenv.sh and the suites that use it fail rather than skip."
+absent = "with spira.metrics_data set and SPIRA_CONTAINER_BACKEND = podman, the metrics units fail and doctor is fatal. Every suite that builds a container fixture cannot run; testenv.sh and the suites that use it fail rather than skip."
 
 [[dep]]
 name = "docker"
 tier = "optional"
 provider = "spira-env"
-purpose = "the client testenv runs a repository's declared tiers through when SPIRA_CONTAINER_BACKEND is docker. The rootless daemon it talks to is the host's, never the pinned environment's: it needs the user's own cgroup v2 delegation, subuid ranges and systemd user manager, which a /nix/store copy cannot supply"
+purpose = "the client testenv runs a repository's declared tiers through, and the metrics stack runs its containers with, when SPIRA_CONTAINER_BACKEND is docker. The rootless daemon it talks to is the host's, never the pinned environment's: it needs the user's own cgroup v2 delegation, subuid ranges and systemd user manager, which a /nix/store copy cannot supply"
 version_min = ""
 version_probe = "docker --version"
-absent = "with SPIRA_CONTAINER_BACKEND = docker, every testenv run ends as a container-backend fault naming the missing client; with podman selected nothing changes."
+absent = "with SPIRA_CONTAINER_BACKEND = docker, every testenv run ends as a container-backend fault naming the missing client, and with spira.metrics_data set the metrics units fail and doctor is fatal; with podman selected nothing changes."
 
 [[dep]]
 name = "bwrap"

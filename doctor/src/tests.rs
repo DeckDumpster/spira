@@ -1220,14 +1220,23 @@ fn metrics_report(f: &Fake) -> (i32, Vec<String>) {
 #[test_id(tl07awl)]
 #[test]
 fn a_configured_metrics_stack_without_its_container_client_is_fatal() {
-    let f = Fake::default();
-    f.set("SPIRA_METRICS_DATA", "srv/metrics");
-    let (rc, named) = metrics_report(&f);
-    assert_eq!(rc, 1);
-    assert!(
-        named.len() == 1 && named[0].contains("FAIL") && named[0].contains("podman"),
-        "{named:?}"
-    );
+    for (backend, other) in [("podman", "docker"), ("docker", "podman")] {
+        let f = Fake::default();
+        f.set("SPIRA_METRICS_DATA", "srv/metrics");
+        f.set("SPIRA_CONTAINER_BACKEND", backend);
+        f.which
+            .borrow_mut()
+            .insert(other.into(), format!("bin/{other}").into());
+        let (rc, named) = metrics_report(&f);
+        assert_eq!(rc, 1);
+        assert!(
+            named.len() == 1
+                && named[0].contains("FAIL")
+                && named[0].contains(backend)
+                && !named[0].contains(other),
+            "{named:?}"
+        );
+    }
 }
 
 #[test_id(thfm13z)]
@@ -1235,6 +1244,7 @@ fn a_configured_metrics_stack_without_its_container_client_is_fatal() {
 fn a_configured_metrics_stack_with_its_container_client_passes() {
     let f = Fake::default();
     f.set("SPIRA_METRICS_DATA", "srv/metrics");
+    f.set("SPIRA_CONTAINER_BACKEND", "podman");
     f.which
         .borrow_mut()
         .insert("podman".into(), "bin/podman".into());

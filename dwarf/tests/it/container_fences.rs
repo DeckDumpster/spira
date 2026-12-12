@@ -227,6 +227,7 @@ impl Rig {
         std::os::unix::fs::symlink(home.join("conf.sh"), tree.join("spira/conf.sh")).unwrap();
         for f in [
             "metrics-stack.sh",
+            "container-client.sh",
             "metrics/stack.env",
             "metrics/collector.yaml",
         ] {
@@ -332,7 +333,9 @@ impl Rig {
     }
 
     fn commit(&self, file: &str) {
-        write(self.tree.join(file), "changed\n");
+        let path = self.tree.join(file);
+        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        write(path, &format!("{before}# changed\n"));
         git(&self.tree, &["add", "-A"]);
         let mut c = COMMIT.to_vec();
         c.extend(["commit", "-qm", "change"]);
@@ -510,6 +513,66 @@ fn finished(child: std::process::Child) -> (i32, String) {
 const BOTH: [Backend; 2] = [Backend::Docker, Backend::Podman];
 const PROVISIONED: &str =
     "logger=provisioning msg=\"finished provisioning\"\nlogger=http msg=\"HTTP Server Listen\"\n";
+
+// covers: UC-safety-fences-36
+#[test_id(t3gjzuc)]
+#[test]
+fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
+    let rig = Rig::new(Backend::Podman);
+    write(
+        rig.dir.join("run-out"),
+        "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+    );
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    let tree = rig.tree.display().to_string();
+    let data = rig.dir.join("metrics-data").display().to_string();
+    let scratch = format!("{}/", rig.dir.join("tmp").display());
+    let recorded = |unit: &str| -> String {
+        let args: Vec<String> = rig
+            .run_args(unit)
+            .iter()
+            .map(|a| {
+                let a = a.replace(&tree, "TREE").replace(&data, "LIVE");
+                match a.strip_prefix(&scratch).and_then(|r| r.split_once('/')) {
+                    Some((_, rest)) => format!("WORK/{rest}"),
+                    None if a.ends_with(&format!("-{unit}")) => "NAME".to_string(),
+                    None => a,
+                }
+            })
+            .collect();
+        args.join(" ")
+    };
+    let head = "--name NAME --network none --pull never";
+    let common = "--rm --security-opt no-new-privileges -e GOMAXPROCS=1";
+    assert_eq!(
+        recorded("victoria-metrics"),
+        format!("{head} {common} -v WORK/data/vm:/storage docker.io/victoriametrics/victoria-metrics:v1.102.1 -storageDataPath=/storage -retentionPeriod=30d -httpListenAddr=:8428 -inmemoryDataFlushInterval=1m")
+    );
+    assert_eq!(
+        recorded("victoria-logs"),
+        format!("{head} {common} -v WORK/data/logs:/storage docker.io/victoriametrics/victoria-logs:v1.53.0 -storageDataPath=/storage -retentionPeriod=1d -httpListenAddr=:9428 -inmemoryDataFlushInterval=1m")
+    );
+    assert_eq!(
+        recorded("otel-collector"),
+        format!("{head} {common} -v TREE/spira/metrics/collector.yaml:/etc/otelcol/config.yaml:ro docker.io/otel/opentelemetry-collector-contrib:0.108.0 --config=/etc/otelcol/config.yaml")
+    );
+    let grafana_env = [
+        "GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential",
+        "GF_ANALYTICS_REPORTING_ENABLED=false",
+        "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
+        "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
+        "GF_USERS_ALLOW_SIGN_UP=false",
+        "GF_AUTH_ANONYMOUS_ENABLED=false",
+        "SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured",
+    ]
+    .map(|e| format!("-e {e}"))
+    .join(" ");
+    assert_eq!(
+        recorded("grafana"),
+        format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana:/var/lib/grafana -v TREE/spira/metrics/grafana/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
+    );
+}
 
 // covers: UC-safety-fences-36
 #[test_id(t8fk2qa)]
