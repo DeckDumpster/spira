@@ -257,6 +257,28 @@ pub fn certify_par(v: Option<&str>) -> usize {
     }
 }
 
+/// Sets `test_review_armed` off in `file` with the `spira-config` at `program`, as a program's write.
+pub fn disarm_reviewer_in(program: &str, file: &str) -> Result<(), String> {
+    let out = spira_config::bounded::bounded_for(program, "30")
+        .args([
+            "set",
+            "--by",
+            "program",
+            "spira.test_review_armed",
+            "false",
+            file,
+        ])
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    out.status.success().then_some(()).ok_or_else(|| {
+        format!(
+            "spira-config set exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+    })
+}
+
 pub struct RealLib<'a> {
     pub seam: SeamRunner<'a>,
     /// sp-31hjr (family C, asks/escalation): the settings and bead reads the native
@@ -663,19 +685,8 @@ impl<'a> Lib for RealLib<'a> {
     }
     fn disarm_reviewer(&self) -> Result<(), String> {
         let spec = spira_config::process::spec()?;
-        let file = spec.rsplit(':').next().unwrap_or_default().to_string();
-        let program = spira_config::release_env::tool("spira-config")?;
-        let out = spira_config::bounded::bounded_for(&program, "30")
-            .args(["set", "spira.test_review_armed", "false", &file])
-            .output()
-            .map_err(|e| format!("cannot run {program}: {e}"))?;
-        out.status.success().then_some(()).ok_or_else(|| {
-            format!(
-                "spira-config set exited {}: {}",
-                out.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )
-        })
+        let file = spec.rsplit(':').next().unwrap_or_default();
+        disarm_reviewer_in(&spira_config::release_env::tool("spira-config")?, file)
     }
     fn file_reviewer_removal(&self, subject: &str) -> Result<String, String> {
         let (title, body) = crate::refute::removal_item(subject);

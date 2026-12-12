@@ -140,7 +140,7 @@ spira_toml_file() {
 spira_toml_resolve() { spira_toml_file; }
 spira_toml_write_target() { local t; t="$(spira_toml_file)"; [ -n "$t" ] && printf '%s' "${t##*:}"; }
 
-# _spira_config_write set <target> <SPIRA_KEY> <value> | unset <target> <SPIRA_KEY> — the one
+# _spira_config_write set <target> <SPIRA_KEY> <value> <writer> | unset <target> <SPIRA_KEY> — the one
 # place a [spira] key's dotted path is derived and `spira-config <verb>` is invoked, shared by
 # every writer below so the SPIRA_KEY -> dotted-path mapping cannot drift between them.
 # `spira-config set`/`unset` are where the actual file mutation happens, atomically.
@@ -149,16 +149,16 @@ _spira_config_write() {
     [ -n "$target" ] || { printf 'spira_config_%s: no config path resolved for %s\n' "$verb" "$key" >&2; return 1; }
     dotted="spira.$(printf '%s' "${key#SPIRA_}" | tr '[:upper:]' '[:lower:]')"
     case "$verb" in
-        set)   spira-config set "$dotted" "$4" "$target" ;;
+        set)   spira-config set --by "$5" "$dotted" "$4" "$target" ;;
         unset) spira-config unset "$dotted" "$target" ;;
         *)     printf '_spira_config_write: unknown verb %s\n' "$verb" >&2; return 1 ;;
     esac
 }
 
-# spira_config_set <SPIRA_KEY> <value> — write one key into THIS process's own config file in
-# force. deploy.sh's SPIRA_PROD writer is the live bash caller.
+# spira_config_set <operator|install|program> <SPIRA_KEY> <value> — write one key into THIS
+# process's own config file in force. deploy.sh's SPIRA_PROD writer is the live bash caller.
 spira_config_set() {
-    _spira_config_write set "$(spira_toml_write_target)" "$1" "$2"
+    _spira_config_write set "$(spira_toml_write_target)" "$2" "$3" "$1"
 }
 
 # spira_config_unset <SPIRA_KEY> — remove one key from THIS process's own config file in

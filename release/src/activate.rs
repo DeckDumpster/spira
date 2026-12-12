@@ -2208,7 +2208,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
             }
         }
         if let Some(t) = &txn {
-            config_delta::save_undo(&state, sha, &t.undo)?;
+            config_delta::save_undo(&state, sha, &t.undo, &t.undo_writers)?;
             config_delta::save_retired(&state, &t.deferred)?;
         }
         Ok(())
@@ -2430,7 +2430,9 @@ fn rollback_with(ctx: &Ctx, require_ready: bool) -> Result<String, String> {
     let txn = match &undo {
         Some(d) => {
             let rel = verify::release_dir(ctx.cfg, &prev.sha)?;
-            Some(config_delta::prepare(ctx.cfg, &rel, d, false)?)
+            let mut txn = config_delta::prepare(ctx.cfg, &rel, d, false)?;
+            txn.carry(config_delta::load_undo_writers(&state, &top.sha)?);
+            Some(txn)
         }
         None => None,
     };

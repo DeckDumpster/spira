@@ -30,7 +30,11 @@ pub fn set(name: &str, home: &str, text: &str, t: &Targets) -> Result<String, St
     }
     let json = serde_json::to_string(&policy).map_err(|e| e.to_string())?;
     let target = crate::repo_admin::write_layer(toml, "repo", name);
-    crate::set_paths_in_file(&target, &[(&path_of(name), &json)])?;
+    crate::set_paths_in_file(
+        &target,
+        &[(&path_of(name), &json)],
+        crate::writers::Writer::Operator,
+    )?;
     Ok(policy.identity())
 }
 
@@ -128,6 +132,15 @@ mod tests {
     fn set_show_list_and_rm_round_trip_a_policy() {
         let b = doc("push");
         let id = set("r", "home", POLICY, &b.t).unwrap();
+        let by = crate::writers::read(&b.toml).unwrap();
+        let policy: Vec<_> = by
+            .iter()
+            .filter(|(k, _)| k.starts_with("repo.r.check_policy."))
+            .collect();
+        assert!(!policy.is_empty(), "{by:?}");
+        assert!(policy
+            .iter()
+            .all(|(_, w)| **w == crate::writers::Writer::Operator));
         let shown = show("r", &b.t).unwrap();
         assert!(shown.contains(&format!("identity: {id}")), "{shown}");
         assert!(shown.contains("fixture data sha256 0000"), "{shown}");
@@ -237,11 +250,21 @@ mod tests {
         let before = text(&b);
         let e = crate::repo_admin::set("r", "queue", "forge", &b.t).unwrap_err();
         assert!(e.contains("repo policy rm r"), "{e}");
-        let e = crate::set_paths_in_file(&b.toml, &[("repo.r.mode", "pr")]).unwrap_err();
+        let e = crate::set_paths_in_file(
+            &b.toml,
+            &[("repo.r.mode", "pr")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap_err();
         assert!(e.contains("repo policy rm r"), "{e}");
         assert_eq!(text(&b), before);
         rm("r", &b.t).unwrap();
-        crate::set_paths_in_file(&b.toml, &[("repo.r.mode", "pr")]).unwrap();
+        crate::set_paths_in_file(
+            &b.toml,
+            &[("repo.r.mode", "pr")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
     }
 
     #[test_id(tdcbqq6)]

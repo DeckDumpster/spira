@@ -1179,10 +1179,15 @@ mod tests {
                 "repo.home",
                 r#"{"path":"/srv/home","mode":"push","base":"origin/main","lanes":["plan"]}"#,
             )],
+            spira_config::writers::Writer::Program,
         )
         .unwrap();
-        spira_config::set_paths_in_file(&toml, &[("repo.home.lanes", r#"["plan","incident"]"#)])
-            .unwrap();
+        spira_config::set_paths_in_file(
+            &toml,
+            &[("repo.home.lanes", r#"["plan","incident"]"#)],
+            spira_config::writers::Writer::Program,
+        )
+        .unwrap();
         let cfg = |key: &str| {
             Ok(if key == "SPIRA_REPO_MAP" {
                 map.display().to_string()

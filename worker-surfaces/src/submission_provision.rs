@@ -230,7 +230,11 @@ pub fn config_set(ports: &Ports, input: &str) -> Result<String, String> {
     let spec = spira_config::process::spec()?;
     let layer = spec.rsplit(':').next().unwrap_or("").to_string();
     let value = ports.expand(&c.value)?;
-    spira_config::set_paths_in_file(std::path::Path::new(&layer), &[(&c.key, &value)])?;
+    spira_config::set_paths_in_file(
+        std::path::Path::new(&layer),
+        &[(&c.key, &value)],
+        spira_config::writers::Writer::Program,
+    )?;
     Ok(format!("set {} = {value}", c.key))
 }
 
