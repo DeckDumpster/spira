@@ -55,12 +55,23 @@ pub fn dispatch(w: &World, cmd: &Cmd) -> i32 {
             USAGE
         }
         Cmd::Eject {
+            suites,
+            red,
+            harness_fault,
+            conflict: true,
+            ..
+        } if *red || *harness_fault || !suites.trim().is_empty() => {
+            w.err("queue eject: --conflict is a moved base, not a judged red or a harness fault — drop --red, --suites and --harness-fault");
+            USAGE
+        }
+        Cmd::Eject {
             id,
             repo,
             reason,
             suites,
             red,
             harness_fault,
+            conflict,
             dry_run,
         } => batch::eject(
             w,
@@ -70,6 +81,7 @@ pub fn dispatch(w: &World, cmd: &Cmd) -> i32 {
             suites,
             *red,
             *harness_fault,
+            *conflict,
             *dry_run,
         ),
         Cmd::Abandon {

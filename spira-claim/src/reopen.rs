@@ -29,8 +29,12 @@
 /// row and the submitted label it arrived with must survive); `eject` is deliberate for census
 /// (withdrawing a CERTIFIED-but-unbatched bead is the system working) but NOT exempt — it
 /// still needs WITHDRAWN written and the label stripped, or the bead stays admissible to
-/// the next batch cut (sp-eiatd).
-pub const DELIBERATE_CAUSES: &[(&str, bool)] = &[("work-close-converted", true), ("eject", false)];
+/// the next batch cut (sp-eiatd). `batch-conflict` is that withdrawal for a moved base.
+pub const DELIBERATE_CAUSES: &[(&str, bool)] = &[
+    ("work-close-converted", true),
+    ("eject", false),
+    ("batch-conflict", false),
+];
 
 /// lib.sh `_census_deliberate_reopen_causes` — "<cause> <0|1>\n" lines, one per cause, in
 /// [`DELIBERATE_CAUSES`]'s order.

@@ -50,6 +50,7 @@ pub enum Cmd {
         suites: String,
         red: bool,
         harness_fault: bool,
+        conflict: bool,
         dry_run: bool,
     },
     Abandon {
@@ -339,7 +340,7 @@ pub enum Round {
     },
 }
 
-pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue revert <id> [<repo>] --by <batcher|concierge|operator> --reason <evidence> --round <wait|subvert> [--tip <40-hex>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] [--carried <blocker> --evidence <text>]... | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] [--carried <blocker> --evidence <text>]... | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
+pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--conflict] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue revert <id> [<repo>] --by <batcher|concierge|operator> --reason <evidence> --round <wait|subvert> [--tip <40-hex>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] [--carried <blocker> --evidence <text>]... | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] [--carried <blocker> --evidence <text>]... | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
 
 /// A usage error: the message queue.sh printed (without trailing newline) and exit 2.
 #[derive(Debug, PartialEq, Eq)]
@@ -867,12 +868,14 @@ const VERBS: &[(&str, Parse)] = &[
         };
         let (mut repo, mut reason, mut suites, mut red, mut harness_fault, mut dry_run) =
             (None, Text::None, String::new(), false, false, false);
+        let mut conflict = false;
         while let Some(t) = w.next() {
             match t {
                 Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
                 Tok::Opt("suites", v) => suites = w.value(v),
                 Tok::Opt("red", None) => red = true,
                 Tok::Opt("harness-fault", None) => harness_fault = true,
+                Tok::Opt("conflict", None) => conflict = true,
                 Tok::Opt("dry-run", None) => dry_run = true,
                 Tok::Opt(k, _) => return Err(w.unknown(k)),
                 Tok::Pos(p) => repo = Some(p.to_string()),
@@ -885,6 +888,7 @@ const VERBS: &[(&str, Parse)] = &[
             suites,
             red,
             harness_fault,
+            conflict,
             dry_run,
         })
     }),
@@ -1409,6 +1413,7 @@ mod tests {
                 suites: String::new(),
                 red: true,
                 harness_fault: false,
+                conflict: false,
                 dry_run: false
             }
         );

@@ -112,6 +112,8 @@ pub enum EjectCause {
     Eject,
     /// A red test: judged, counted as a requeue and an attempt.
     EjectRed,
+    /// The branch no longer merges onto the landing ref: the base moved, never charged.
+    Conflict,
 }
 
 impl EjectCause {
@@ -119,6 +121,7 @@ impl EjectCause {
         match self {
             EjectCause::Eject => "eject",
             EjectCause::EjectRed => "eject-red",
+            EjectCause::Conflict => "batch-conflict",
         }
     }
 
