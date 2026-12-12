@@ -5803,7 +5803,7 @@ mod tests {
         for template in [ask, read, file, decline, undo, "`--depends-on <id>`"] {
             assert!(persona.contains(template), "persona lacks {template}");
         }
-        let start = persona.find("**On `match`,** file each draft").unwrap();
+        let start = persona.find("**Filing by hand**").unwrap();
         let paragraph = persona[start..].split("\n\n").next().unwrap();
         assert!(!paragraph.contains("dep add"), "{paragraph}");
 

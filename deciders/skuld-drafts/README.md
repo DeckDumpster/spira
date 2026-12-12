@@ -1,7 +1,8 @@
 # skuld-drafts
 
 Holds one condition on `watch/skuld-drafts/<request>` for each Skuld request that is DONE and
-holds a draft neither filed nor declined, until none is unfiled. It is woken by a change under
+holds a draft neither filed nor declined, until none is unfiled, and files what the source check
+allows. It is woken by a change under
 `lifecycle/` or `planning/`, at most once a minute.
 
 A look is made of rounds. It is given the keys that moved in the store since the revision it
@@ -19,6 +20,17 @@ slice was read in full is followed by another without waiting for a change.
 Only a look that changed what is held journals its carry: any other write would move the head the
 next look reads, and the look would never end. Everything between the rounds of a look, and a
 revision that moved alone, is kept in memory, and a restart resumes from the last journaled carry.
+
+Where the check has no objection the look files the unfiled drafts and applies the replacements,
+one call at a time, through `work skuld-file` and `work skuld-amend`, which run `bead.sh file
+--drafted-by` and `bead.sh amend --replace --drafted-by` as the Concierge does, so every refusal of
+a hand filing is a refusal here. Drafts are filed in note order, each after those its `Depends:`
+names; an express request's items are filed express; a replacement is applied only while its item is
+READY or REWORK. Each look that files or applies anything publishes one line on
+`watch/skuld-drafts/event`. A refused draft keeps the request held, its line naming the refusal and
+what is held back behind it, and is tried again only once the request's notes or draft records
+change. A call that was not answered is made again after a minute; a draft the request records as
+filed is never filed again.
 
 The line also says where the source check stands for the request: not in force where `source-check`
 is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
