@@ -2308,6 +2308,38 @@ fn install_tarball_release_can_be_pinned_and_still_matches_its_manifest() {
     assert_eq!(fsutil::writable_paths(&rel).unwrap(), Vec::<String>::new());
 }
 
+#[test_id(tpndw28)]
+#[test]
+fn install_tarball_prune_keeps_a_release_a_live_process_pinned() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let [pinned, idle, newer] = [
+        "spira-20200101T000000Z",
+        "spira-20200102T000000Z",
+        "spira-20200103T000000Z",
+    ];
+    for n in [pinned, idle, newer] {
+        file(&cfg.releases.join(n).join("bin/loom"), "");
+    }
+    let guard = spira_config::pin::pin(&cfg.releases.join(pinned)).unwrap();
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+
+    let r = install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    assert_eq!(r.pruned, [idle]);
+    assert!(cfg.releases.join(pinned).is_dir());
+    drop(guard);
+}
+
 #[test_id(tic9jq2)]
 #[test]
 fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_directory() {

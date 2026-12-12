@@ -332,8 +332,8 @@ pub fn install(
 
 /// Keep the newest `cfg.keep` timestamp-named (`spira-*`) release directories, newest name
 /// first (the name IS the timestamp, so lexical order is chronological order — `lib.sh`'s
-/// `_prune_candidates`), never removing whatever `current` now names. Best-effort: a failure
-/// to remove a candidate is reported, never fails the install.
+/// `_prune_candidates`), never removing whatever `current` now names or a live process pinned.
+/// Best-effort: a failure to remove a candidate is reported, never fails the install.
 fn prune(cfg: &Config, current_name: &str) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = match fs::read_dir(&cfg.releases) {
         Ok(rd) => rd
@@ -354,6 +354,14 @@ fn prune(cfg: &Config, current_name: &str) -> (Vec<String>, Vec<String>) {
     for (i, name) in names.into_iter().enumerate() {
         if i < cfg.keep || name == current_name {
             continue;
+        }
+        match spira_config::pin::pinned(&cfg.releases.join(&name)) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                failed.push(format!("{name}: cannot read its pin, so it is kept: {e}"));
+                continue;
+            }
         }
         eprintln!("release: prune: removing {name}");
         match fsutil::remove_tree(&cfg.releases.join(&name)) {
