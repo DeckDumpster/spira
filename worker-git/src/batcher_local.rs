@@ -1524,7 +1524,13 @@ pub fn note_left_out(p: &Ports, input: &str) -> Result<String, String> {
     let (env, leg) = ((p.env)()?, leg(bl::NOTE_LEFT_OUT, input)?);
     let left: Vec<batcher_cut::io::LeftOut> = serde_json::from_str(&leg.why)
         .map_err(|e| format!("{}: bad list: {e}", bl::NOTE_LEFT_OUT))?;
-    match batcher_cut::io::announce_left_out(&env, &repo_of(p, &env, &leg)?, &left) {
+    let repo = repo_of(p, &env, &leg)?;
+    let failed = if leg.append {
+        batcher_cut::io::announce_conflicts(&env, &repo, &left)
+    } else {
+        batcher_cut::io::announce_left_out(&env, &repo, &left)
+    };
+    match failed {
         0 => Ok("{}".into()),
         n => Err(format!("{n} left-out note(s) failed; they are tried again")),
     }
