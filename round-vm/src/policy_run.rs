@@ -87,13 +87,15 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
             .collect();
         return format!("{timeout}env {} {}", env.join(" "), argv.join(" "));
     }
-    let (client, tree, offline) = match isolation {
-        // `timeout` runs programs, not the shell function `ctr`.
-        Some(Isolation::Offline) if c.timeout.is_some() => {
-            ("bash -c 'ctr \"$@\"' ctr", "$work/tree", offline_run())
-        }
-        Some(Isolation::Offline) => ("ctr", "$work/tree", offline_run()),
-        None => ("ctr", "$PWD", String::new()),
+    // `timeout` runs programs, not the shell function `ctr`.
+    let client = if c.timeout.is_some() {
+        "bash -c 'ctr \"$@\"' ctr"
+    } else {
+        "ctr"
+    };
+    let (tree, offline) = match isolation {
+        Some(Isolation::Offline) => ("$work/tree", offline_run()),
+        None => ("$PWD", String::new()),
     };
     let mut words = vec![format!(
         "{client} run --rm --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
@@ -121,6 +123,7 @@ const CLIENT: &str = r#"ctr() {
         *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
     esac
 }
+export -f ctr
 "#;
 
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
@@ -198,7 +201,6 @@ case "${SPIRA_CONTAINER_BACKEND:?}" in
         proxy_env= ;;
     *) refuse_profile "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" ;;
 esac
-export -f ctr
 "#;
 
 const PROFILE_WORKDIR: &str = r#"work="$HOME/round-isolated"
