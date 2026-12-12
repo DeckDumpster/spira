@@ -907,7 +907,8 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
     let cursor = Arg::carried("/cursor", NO_BEAD); // not a path: a JSON pointer into the carry
     assert_eq!(named(HISTORY)[1], cursor);
     assert_eq!(named(ROW)[2], cursor);
-    assert_eq!(named(ISSUE)[2], cursor);
+    assert_eq!(named(ISSUE)[6], cursor);
+    assert!(!named(ISSUE).contains(&Arg::text("show")), "an unknown bead is an error from content show, and the cursor is none between beads");
     assert_eq!(asks.len(), 8);
 }
 

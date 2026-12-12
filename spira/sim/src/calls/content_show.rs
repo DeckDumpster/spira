@@ -1,5 +1,5 @@
 //! `content show <id> --json`: the item as the world files it, which carries no external
-//! reference; an empty list for an id the world does not file.
+//! reference; an error for an id the world does not file, as spira-lc answers.
 
 use serde_json::{json, Value};
 
@@ -10,14 +10,13 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
         return None;
     };
     let lc = at.world.lc();
-    Some(Ok(Value::Array(
-        lc.items
-            .get(*id)
-            .map(|title| json!({ "id": id, "title": title, "status": "open", "issue_type": "task", "labels": [] }))
-            .into_iter()
-            .collect(),
-    )
-    .to_string()))
+    Some(match lc.items.get(*id) {
+        Some(title) => Ok(Value::Array(vec![
+            json!({ "id": id, "title": title, "status": "open", "issue_type": "task", "labels": [] }),
+        ])
+        .to_string()),
+        None => Err(format!("no issue found matching \"{id}\"")),
+    })
 }
 
 #[cfg(test)]
@@ -26,11 +25,9 @@ mod tests {
 
     #[test_id(tcs8hw1)]
     #[test]
-    fn a_filed_item_is_shown_without_a_reference_and_an_unfiled_one_as_an_empty_list() {
-        assert_eq!(
-            told(&["content", "show", "sp-z", "--json"]),
-            Ok("[]".to_string())
-        );
+    fn a_filed_item_is_shown_without_a_reference_and_an_unfiled_one_is_refused() {
+        let refused = told(&["content", "show", "none", "--json"]).expect_err("an error");
+        assert!(refused.contains("no issue found matching \"none\""), "{refused}");
         let shown = told(&["content", "show", "sp-a", "--json"]).expect("an answer");
         assert!(shown.contains("\"id\":\"sp-a\""), "{shown}");
         assert!(!shown.contains("external_ref"), "{shown}");

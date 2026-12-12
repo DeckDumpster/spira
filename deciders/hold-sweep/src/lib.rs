@@ -281,7 +281,11 @@ impl Default for Decide {
             ISSUE,
             vec![
                 Arg::text("content"),
-                Arg::text("show"),
+                Arg::text("list"),
+                Arg::text("--all"),
+                Arg::text("--limit"),
+                Arg::text("0"),
+                Arg::text("--id"),
                 Arg::carried("/cursor", NO_BEAD), // not a path: a JSON pointer into the carry
                 Arg::text("--json"),
             ],

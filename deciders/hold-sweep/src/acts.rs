@@ -100,7 +100,7 @@ pub struct Diag {
     pub history: String,
     /// What `spira-lc list --ids <bead>` printed.
     pub row: String,
-    /// What `spira-lc content show <bead> --json` printed.
+    /// What `spira-lc content list --id <bead> --json` printed: an empty list for no bead.
     #[serde(default)]
     pub issue: String,
 }
@@ -123,7 +123,7 @@ impl Diag {
     /// The bead's `github:` reference; `Err` when its show answer cannot be read.
     pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
         let shown: Value = serde_json::from_str(self.issue.trim())
-            .map_err(|e| format!("spira-lc content show {bead}: not JSON: {e}"))?;
+            .map_err(|e| format!("spira-lc content list --id {bead}: not JSON: {e}"))?;
         let row = shown.as_array().and_then(|rows| rows.first()).unwrap_or(&shown);
         Ok(text(row, "external_ref").filter(|r| r.starts_with("github:")))
     }
@@ -360,7 +360,7 @@ fn execute(
         VerdictKind::Rewrite => {
             let issue = ctx
                 .diag
-                .ok_or_else(|| format!("spira-lc content show {bead}: not read"))?
+                .ok_or_else(|| format!("spira-lc content list --id {bead}: not read"))?
                 .github_ref(bead)?;
             let stated = match issue.as_deref() {
                 Some(r) => vec!["--issue", r],
