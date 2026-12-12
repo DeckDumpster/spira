@@ -799,12 +799,12 @@ impl Alerted {
             seen.read = None;
         }
         let found = gates.found;
-        if let (Some(jobs), Some(pool), Some(host_round)) =
-            (&found.jobs, &found.admission, found.host_round)
-        {
-            wt::mark_gated(
+        if let Some(jobs) = &found.jobs {
+            wt::mark_read(
                 &mut snap,
-                &wt::gates_of(jobs, &pool.holders, host_round),
+                jobs,
+                found.admission.as_ref().map(|pool| pool.holders.as_slice()),
+                found.host_round,
                 found.backoffs.as_deref().unwrap_or_default(),
             );
         }

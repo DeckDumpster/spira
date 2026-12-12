@@ -117,6 +117,34 @@ pub fn gates_of(
         .collect()
 }
 
+/// Marks each SUBMITTED bead whose own inputs answered. A queued job turns on the host round and
+/// a claimed one on the leases; a bead whose job cannot be judged takes no back-off either.
+pub fn mark_read(
+    snap: &mut Snapshot,
+    jobs: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)],
+    holders: Option<&[spira_config::admission::Lease]>,
+    host_round_open: Option<bool>,
+    backoffs: &[(String, u64)],
+) {
+    use landing_pass::gateq::Where;
+    let (known, unknown): (Vec<_>, Vec<_>) = jobs.iter().cloned().partition(|(w, _)| match w {
+        Where::Inbox => host_round_open.is_some(),
+        Where::Claimed => holders.is_some(),
+        _ => true,
+    });
+    let gates = gates_of(
+        &known,
+        holders.unwrap_or_default(),
+        host_round_open.unwrap_or_default(),
+    );
+    mark_gated(snap, &gates, backoffs);
+    for b in &mut snap.beads {
+        if !gates.contains_key(&b.id) && unknown.iter().any(|(_, j)| j.bead == b.id) {
+            b.gate = None;
+        }
+    }
+}
+
 /// Everything the observe reads from the run volume, read together so a slow volume is one wait
 /// that can be passed over, not one per file.
 #[derive(Clone, Debug, Default)]

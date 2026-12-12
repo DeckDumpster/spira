@@ -3,13 +3,13 @@
 
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use spira_otel::fixture::{Seen, Sink};
-use task_kernel::world::World;
+use task_kernel::world::{ObserveTime, World};
 use worker_git::alerted::Alerted;
 use worker_git::gate_records::{self, Read};
-use worker_git::transitions::{Gating, RunFacts, Snapshot, STORE_BOUND};
+use worker_git::transitions::{Gating, RunFacts, Snapshot, PHASE_MARKER, STORE_BOUND};
 
 /// A cap on a wait for a signal.
 const CAP: Duration = Duration::from_secs(30);
@@ -113,8 +113,8 @@ fn a_stalled_gate_read_leaves_a_readable_snapshot_naming_it_and_every_bead_still
 
         assert!(snap.readable, "{name}: {}", snap.why);
         assert_eq!(snap.gate_unread.as_deref(), Some(name));
-        // A placement needs the queue, the leases and the host slot; the back-offs add to it.
-        let queued = (read == Read::Backoffs).then_some(Gating::Queued);
+        // A job still in the inbox turns on the queue and the host slot alone.
+        let queued = matches!(read, Read::Admission | Read::Backoffs).then_some(Gating::Queued);
         assert_eq!(gate_of(&snap, "sp-queued"), queued, "{name}");
         assert_eq!(gate_of(&snap, "sp-other"), None, "{name}");
         let busy = snap.beads.iter().find(|b| b.id == "sp-busy").unwrap();
@@ -175,4 +175,127 @@ fn an_observe_that_finds_a_healthy_read_in_flight_waits_for_it_and_starts_no_oth
 
     assert_eq!(snap.gate_unread, None);
     assert_eq!(gate_of(&snap, "sp-queued"), Some(Gating::Queued));
+}
+
+#[test_id(tlkr0xx)]
+#[test]
+fn a_claimed_job_is_placed_by_its_lease_though_the_host_slot_stalls() {
+    let root = testkit::TempDir::new("gate-claimed");
+    let sink = Sink::start();
+    let mut alerted = observer(root.path(), &sink);
+    landing_pass::gateq::GateQueue::new(&root.path().join("run"))
+        .claim(1)
+        .unwrap();
+    let _held = stall(&mut alerted, Read::HostSlot);
+
+    let snap = observe(&alerted, root.path());
+
+    assert_eq!(gate_of(&snap, "sp-queued"), Some(Gating::Queued));
+}
+
+/// A clock the test moves.
+fn moved_clock() -> (Arc<Mutex<Instant>>, ObserveTime) {
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let read = Arc::clone(&now);
+    let time = ObserveTime {
+        now: Some(Arc::new(move || *read.lock().unwrap())),
+        lapse: None,
+    };
+    (now, time)
+}
+
+#[test_id(tbcqbmn)]
+#[test]
+fn the_wait_for_the_reads_shrinks_with_what_is_left_of_the_bound_and_of_a_stuck_read() {
+    let root = testkit::TempDir::new("gate-span");
+    let sink = Sink::start();
+    let mut alerted = observer(root.path(), &sink);
+    let _held = stall(&mut alerted, Read::Queue);
+    let (observe_now, observe_time) = moved_clock();
+    let (reads_now, reads_time) = moved_clock();
+    alerted.world.time = observe_time;
+    alerted.gate_records.time = reads_time;
+    let facts = alerted.run_volume.read.take().unwrap();
+    // All but a second of the bound goes before the gate records are reached.
+    alerted.run_volume.read = Some(Arc::new(move |run, releases| {
+        *observe_now.lock().unwrap() += STORE_BOUND - Duration::from_secs(1);
+        facts(run, releases)
+    }));
+    let spans = Arc::new(Mutex::new(vec![]));
+    let (seen, stalled) = (
+        Arc::clone(&spans),
+        alerted.gate_records.waiting.take().unwrap(),
+    );
+    alerted.gate_records.waiting = Some(Arc::new(move |read, answered, span| {
+        if read == Read::Queue {
+            seen.lock().unwrap().push(span);
+        }
+        stalled(read, answered, span);
+    }));
+
+    let first = observe(&alerted, root.path());
+    *reads_now.lock().unwrap() += gate_records::WAIT;
+    let second = observe(&alerted, root.path());
+
+    assert!(
+        first.readable && second.readable,
+        "{} {}",
+        first.why,
+        second.why
+    );
+    let spans = spans.lock().unwrap();
+    assert!(
+        spans[0] > Duration::ZERO && spans[0] < Duration::from_secs(1),
+        "{spans:?}"
+    );
+    assert_eq!(spans[1], Duration::ZERO, "{spans:?}");
+}
+
+#[test_id(thrm3gq)]
+#[test]
+fn an_observe_that_goes_blind_on_a_gate_read_names_it_in_its_line_and_its_marker() {
+    let root = testkit::TempDir::new("gate-blind");
+    let sink = Sink::start();
+    let mut alerted = observer(root.path(), &sink);
+    let (entered_tx, entered_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let (entered_tx, release_rx) = (Mutex::new(entered_tx), Mutex::new(release_rx));
+    alerted.gate_records.waiting = Some(Arc::new(move |read, answered, _| {
+        if read == Read::Backoffs {
+            entered_tx.lock().unwrap().send(()).unwrap();
+            let _ = release_rx.lock().unwrap().recv();
+        } else {
+            answered.recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's answer
+        }
+    }));
+    alerted.gate_records.before = Some(Arc::new(|read| {
+        if read == Read::Backoffs {
+            std::thread::park();
+        }
+    }));
+    let entered_rx = Mutex::new(entered_rx);
+    // The observe's bound lapses once the wait on the back-offs has begun.
+    alerted.world.time.lapse = Some(Arc::new(move |_| {
+        entered_rx.lock().unwrap().recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's signal
+    }));
+
+    let snap = observe(&alerted, root.path());
+
+    assert!(!snap.readable);
+    assert!(
+        snap.why
+            .starts_with("the gate back-off records had not answered")
+            && snap.why.contains("the mark_gated.backoffs phase"),
+        "{}",
+        snap.why
+    );
+    let marker = root.path().join("run").join(PHASE_MARKER);
+    // The marker is written off the observe's path; the test's own deadline ends a wait for it.
+    while !std::fs::read_to_string(&marker)
+        .unwrap_or_default()
+        .contains(Read::Backoffs.phase())
+    {
+        std::thread::yield_now();
+    }
+    drop(release_tx);
 }
