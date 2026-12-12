@@ -10,7 +10,7 @@ struct Fake {
     log: RefCell<Vec<Cmd>>,
     claude: bool,
     /// The directory holding podman, which is on the runner's PATH wherever it is.
-    podman_at: Option<&'static str>,
+    podman_at: Option<String>,
     install_rc: i32,
     install_secs: u64,
     reaches: &'static str,
@@ -27,7 +27,7 @@ impl Fake {
             clock: Cell::new(1_000),
             log: RefCell::new(vec![]),
             claude: true,
-            podman_at: Some(system_paths::USR_BIN),
+            podman_at: Some(system_paths::USR_BIN.into()),
             install_rc: 0,
             install_secs: 0,
             reaches: "LANDED",
@@ -105,7 +105,10 @@ impl Host for Fake {
         (prog != "claude" || self.claude) && (prog != "podman" || self.podman_at.is_some())
     }
     fn found_on(&self, prog: &str, path: &str) -> bool {
-        prog == "podman" && path.split(':').any(|d| Some(d) == self.podman_at)
+        prog == "podman"
+            && path
+                .split(':')
+                .any(|d| Some(d) == self.podman_at.as_deref())
     }
     fn now(&self) -> u64 {
         self.clock.get()
@@ -298,7 +301,7 @@ fn a_host_without_podman_is_refused_by_name_before_the_install_starts_the_metric
 fn a_podman_only_the_runners_path_reaches_is_refused_before_the_install() {
     let root = TempDir::new("smoke-prereq-podman-elsewhere");
     let f = Fake {
-        podman_at: Some("opt/elsewhere/bin"),
+        podman_at: Some("opt/elsewhere/bin".into()),
         ..Fake::new()
     };
     let missing = run(&f, &opts(&root)).unwrap_err();
@@ -321,10 +324,33 @@ fn a_podman_in_a_system_directory_passes_prerequisites() {
     for dir in [system_paths::USR_BIN, system_paths::USR_LOCAL_BIN] {
         let root = TempDir::new("smoke-prereq-podman-system");
         let f = Fake {
-            podman_at: Some(dir),
+            podman_at: Some(dir.into()),
             ..Fake::new()
         };
         let v = run(&f, &opts(&root)).unwrap();
+        assert!(
+            text(&v).contains("ok    prerequisites"),
+            "{dir}: {}",
+            text(&v)
+        );
+    }
+}
+
+#[test_id(t0z6vfk)]
+#[test]
+fn a_podman_in_any_other_directory_the_release_declares_passes_prerequisites() {
+    let root = TempDir::new("smoke-prereq-podman-declared");
+    let o = opts(&root);
+    for dir in [
+        spira_config::spira_env_bin(&o.home.display().to_string()),
+        o.home.join(".local/bin").display().to_string(),
+        o.home.join(".cargo/bin").display().to_string(),
+    ] {
+        let f = Fake {
+            podman_at: Some(dir.clone()),
+            ..Fake::new()
+        };
+        let v = run(&f, &o).unwrap();
         assert!(
             text(&v).contains("ok    prerequisites"),
             "{dir}: {}",

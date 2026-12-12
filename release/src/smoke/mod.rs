@@ -480,13 +480,9 @@ impl<'h> Smoke<'h> {
     /// The PATH the installed release's tools search: the unit templates' PATH plus the tail
     /// `conf.sh` appends. The smoke answers no `spira.path`.
     fn installed_path(&self) -> String {
-        let home = Self::s(&self.o.home);
-        let units = spira_config::release_path_with_env_and_tail(
-            &Self::s(&self.o.current()),
-            &spira_config::spira_env_bin(&home),
-            "",
-        )
-        .unwrap_or_default();
+        let (current, home) = (Self::s(&self.o.current()), Self::s(&self.o.home));
+        let units = spira_config::release_env::launcher_path(Some(&current), Some(&home), "")
+            .expect("release and home are set and the tail is empty");
         spira_config::env_bootstrap::path_tail(&units, "", &home)
     }
 

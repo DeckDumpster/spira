@@ -1638,7 +1638,9 @@ mod tests {
             step(&a, "Install podman", true)
         );
         let commented: String = podman.lines().map(|l| format!("#{l}\n")).collect();
-        for planted_step in ["", &commented] {
+        let line = "sudo apt-get update -q && sudo apt-get install -yq podman";
+        let command_commented = podman.replacen(line, &format!("# {line}"), 1);
+        for planted_step in ["", &commented, &command_commented] {
             let got = planted(acc, &podman, planted_step);
             assert!(
                 got.iter()
