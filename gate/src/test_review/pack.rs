@@ -144,19 +144,25 @@ fn join_norm(dir: &str, rel: &str) -> String {
 /// The new-side line numbers each file's zero-context diff adds.
 fn added_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let mut file = None;
-    for l in diff.lines() {
-        if let Some(p) = l.strip_prefix("+++ b/") {
-            file = Some(p.to_string());
-        } else if let (Some(f), Some(h)) = (&file, l.strip_prefix("@@ ")) {
-            if let Some((start, count)) = new_range(h) {
-                out.entry(f.clone())
-                    .or_default()
-                    .extend(start..start + count);
-            }
-        }
+    for (file, start, count) in new_hunks(diff) {
+        out.entry(file.to_string())
+            .or_default()
+            .extend(start..start + count);
     }
     out
+}
+
+/// `(file, first line, line count)` of each hunk's new side.
+fn new_hunks(diff: &str) -> impl Iterator<Item = (&str, usize, usize)> {
+    let mut file = None;
+    diff.lines().filter_map(move |l| {
+        if let Some(p) = l.strip_prefix("+++ b/") {
+            file = Some(p);
+            return None;
+        }
+        let (start, count) = new_range(l.strip_prefix("@@ ")?)?;
+        Some((file?, start, count))
+    })
 }
 
 fn markers_section(git: &Git, base: &str, rev: &str) -> Result<String, String> {
@@ -218,17 +224,10 @@ fn silent_section(tests: &[Test], helpers: &[Helper]) -> String {
 /// New-side line ranges of each file's changes in a zero-context diff.
 fn changed_lines(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     let mut out: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-    let mut file = None;
-    for l in diff.lines() {
-        if let Some(p) = l.strip_prefix("+++ b/") {
-            file = Some(p.to_string());
-        } else if let (Some(f), Some(h)) = (&file, l.strip_prefix("@@ ")) {
-            if let Some((start, count)) = new_range(h) {
-                out.entry(f.clone())
-                    .or_default()
-                    .push((start, start + count.max(1) - 1 + usize::from(count == 0)));
-            }
-        }
+    for (file, start, count) in new_hunks(diff) {
+        out.entry(file.to_string())
+            .or_default()
+            .push((start, start + count.max(1) - 1 + usize::from(count == 0)));
     }
     out
 }

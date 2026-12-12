@@ -3,6 +3,7 @@
 //! assignment forms), so a marker quoted in a string is not one.
 
 use super::knob;
+use super::rust_src::brace_end;
 use source_reads::cover::Covered;
 use source_reads::rust::{self, Class, Classified};
 use std::collections::BTreeSet;
@@ -57,12 +58,35 @@ fn lang(path: &str, src: &str) -> Option<Lang> {
     }
 }
 
-/// `src` classified as a script: `#` comments, quoted strings and heredoc bodies.
-fn classify_hash(src: &[u8], heredocs: bool) -> Classified<'_> {
+/// `src` classified as a script: `#` comments, quoted strings and heredoc bodies. A `$(…)`
+/// inside double quotes is code.
+fn classify_hash(src: &[u8], shell: bool) -> Classified<'_> {
     let mut class = vec![Class::Code; src.len()];
     let mut pending: Vec<Vec<u8>> = Vec::new();
+    // The open parentheses of each substitution a double quote holds.
+    let mut substitutions: Vec<usize> = Vec::new();
+    let mut quoted = false;
     let mut i = 0;
     while i < src.len() {
+        if quoted {
+            match src[i] {
+                b'"' => quoted = false,
+                b'$' if shell && src.get(i + 1) == Some(&b'(') => {
+                    substitutions.push(0);
+                    quoted = false;
+                    i += 1;
+                }
+                b => {
+                    class[i] = Class::Literal;
+                    if b == b'\\' && i + 1 < src.len() {
+                        i += 1;
+                        class[i] = Class::Literal;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
         match src[i] {
             b'\\' => i += 2,
             b'\n' => {
@@ -88,16 +112,37 @@ fn classify_hash(src: &[u8], heredocs: bool) -> Classified<'_> {
                     i += 1;
                 }
             }
-            q @ (b'\'' | b'"') => {
+            b'"' => {
+                quoted = true;
+                i += 1;
+            }
+            b'\'' => {
                 let start = i + 1;
                 i += 1;
-                while i < src.len() && src[i] != q {
-                    i += if q == b'"' && src[i] == b'\\' { 2 } else { 1 };
+                while i < src.len() && src[i] != b'\'' {
+                    i += 1;
                 }
                 class[start.min(src.len())..i.min(src.len())].fill(Class::Literal);
                 i += 1;
             }
-            b'<' if heredocs && src[i..].starts_with(b"<<") && !src[i..].starts_with(b"<<<") => {
+            b'(' => {
+                if let Some(depth) = substitutions.last_mut() {
+                    *depth += 1;
+                }
+                i += 1;
+            }
+            b')' => {
+                match substitutions.last_mut() {
+                    Some(0) => {
+                        substitutions.pop();
+                        quoted = true;
+                    }
+                    Some(depth) => *depth -= 1,
+                    None => {}
+                }
+                i += 1;
+            }
+            b'<' if shell && src[i..].starts_with(b"<<") && !src[i..].starts_with(b"<<<") => {
                 let rest = &src[i + 2..];
                 let rest = rest.strip_prefix(b"-").unwrap_or(rest).trim_ascii_start();
                 let tag: Vec<u8> = rest
@@ -172,24 +217,6 @@ fn item_id(comment: &[u8]) -> Option<(usize, String)> {
     (body.len() >= 3).then(|| (at, format!("sp-{body}")))
 }
 
-/// Just past the brace matching the one at `open`.
-fn closing(code: &[u8], open: usize) -> usize {
-    let mut depth = 0usize;
-    for (p, b) in code.iter().enumerate().skip(open) {
-        match b {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return p + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    code.len()
-}
-
 fn words(code: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut i = 0;
@@ -206,7 +233,8 @@ fn words(code: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 }
 
 /// The Rust loops of `code` as `(keyword, past its closing brace)`.
-fn rust_loops(code: &[u8]) -> Vec<(usize, usize)> {
+fn rust_loops(text: &str) -> Vec<(usize, usize)> {
+    let code = text.as_bytes();
     let mut out = Vec::new();
     for (at, w) in words(code) {
         if !matches!(w, b"loop" | b"while" | b"for") {
@@ -221,7 +249,7 @@ fn rust_loops(code: &[u8]) -> Vec<(usize, usize)> {
                 b'{' if depth <= 0 => {
                     let in_clause = words(&code[at..p]).any(|(_, w)| w == b"in");
                     if w != b"for" || in_clause {
-                        out.push((at, closing(code, p)));
+                        out.push((at, brace_end(text, p)));
                     }
                     break;
                 }
@@ -251,8 +279,10 @@ fn shell_loops(code: &[u8]) -> Vec<(usize, usize)> {
 }
 
 /// The script lines the comment at `start` sits on: its own when code precedes it, else the
-/// next line of code (with a table header, the whole table).
-fn script_cover(code: &[u8], start: usize, table: bool) -> (usize, usize) {
+/// next command (with a table header, the whole table).
+fn script_cover(cl: &Classified, start: usize, table: bool) -> (usize, usize) {
+    let code = cl.code_only();
+    let kept = cl.without_comments();
     let line_start = |at: usize| {
         code[..at]
             .iter()
@@ -265,23 +295,43 @@ fn script_cover(code: &[u8], start: usize, table: bool) -> (usize, usize) {
             .position(|b| *b == b'\n')
             .map_or(code.len(), |p| at + p)
     };
-    let continued = |at: usize| code[..at].trim_ascii_end().ends_with(b"\\");
+    // Whether the command goes on past the newline at `at`.
+    let continued = |at: usize| {
+        let line = kept[..at].trim_ascii_end();
+        cl.class.get(at) == Some(&Class::Literal)
+            || [&b"\\"[..], b"|", b"&&"]
+                .iter()
+                .any(|tail| line.ends_with(tail))
+    };
     let mut from = line_start(start);
-    if code[from..start].trim_ascii().is_empty() {
-        let next = code[start..].iter().position(|b| !b.is_ascii_whitespace());
+    if kept[from..start].trim_ascii().is_empty() {
+        let next = kept[start..].iter().position(|b| !b.is_ascii_whitespace());
         from = next.map_or(from, |p| line_start(start + p));
-    }
-    let mut to = line_end(from.max(start.min(line_end(from))));
-    while to < code.len() && continued(to) {
-        to = line_end(to + 1);
     }
     while from > 0 && continued(from - 1) {
         from = line_start(from - 1);
     }
+    let mut depth = 0i32;
+    let mut at = from;
+    let mut to = line_end(from);
+    loop {
+        for b in &code[at..to] {
+            match b {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+        }
+        if to >= code.len() || !(depth > 0 || continued(to) || to < start) {
+            break;
+        }
+        at = to;
+        to = line_end(to + 1);
+    }
     if table && code[from..].trim_ascii_start().starts_with(b"[") {
         while to < code.len() {
             let end = line_end(to + 1);
-            let line = code[to + 1..end].trim_ascii();
+            let line = kept[to + 1..end].trim_ascii();
             if line.is_empty() || line.starts_with(b"[") {
                 break;
             }
@@ -297,15 +347,15 @@ fn covered(
     lang: Lang,
     shape: &Covered,
     loops: &[(usize, usize)],
-    code: &[u8],
+    code: &str,
     (start, end): (usize, usize),
 ) -> (usize, usize) {
     let (from, to) = match lang {
         Lang::Rust => shape.range_of(&cl.src[start..end]).unwrap_or((start, end)),
-        _ => script_cover(code, start, lang == Lang::Hash),
+        _ => script_cover(cl, start, lang == Lang::Hash),
     };
     let from = from
-        + code[from..to]
+        + code.as_bytes()[from..to]
             .iter()
             .take_while(|b| b.is_ascii_whitespace())
             .count();
@@ -314,9 +364,9 @@ fn covered(
             .trim_ascii_end()
             .len();
     let mut to = to.max(from + 1);
-    if lang == Lang::Rust && code[from..to].trim_ascii_end().ends_with(b"{") {
-        let open = from + code[from..to].trim_ascii_end().len() - 1;
-        to = closing(code, open);
+    if lang == Lang::Rust && code.as_bytes()[from..to].trim_ascii_end().ends_with(b"{") {
+        let open = from + code.as_bytes()[from..to].trim_ascii_end().len() - 1;
+        to = brace_end(code, open);
     }
     let around = loops
         .iter()
@@ -367,11 +417,11 @@ pub fn added_in(path: &str, src: &str, added: &BTreeSet<usize>) -> Vec<Marker> {
     }
     found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     found.dedup_by(|a, b| a.1 == b.1 && cl.line_of(a.0) == cl.line_of(b.0));
-    let code = cl.code_only();
+    let code = String::from_utf8_lossy(&cl.code_only()).into_owned();
     let shape = Covered::new(&cl, |_| lang == Lang::Rust);
     let loops = match lang {
         Lang::Rust => rust_loops(&code),
-        Lang::Shell => shell_loops(&code),
+        Lang::Shell => shell_loops(code.as_bytes()),
         Lang::Hash => Vec::new(),
     };
     let lines: Vec<&str> = src.lines().collect();
@@ -384,7 +434,7 @@ pub fn added_in(path: &str, src: &str, added: &BTreeSet<usize>) -> Vec<Marker> {
             let (from, to) = match comment {
                 Some(_) => covered(&cl, lang, &shape, &loops, &code, span),
                 None => {
-                    let (from, to) = script_cover(&code, at, false);
+                    let (from, to) = script_cover(&cl, at, false);
                     loops
                         .iter()
                         .filter(|(a, b)| *a <= from && to <= *b)

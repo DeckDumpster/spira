@@ -804,6 +804,35 @@ fn a_shell_marker_is_listed_with_the_loop_it_sits_in_and_a_diff_without_one_says
     );
 }
 
+#[test_id(t0k43iu)]
+#[test]
+fn a_marker_is_found_in_a_quoted_substitution_and_its_continued_command_is_read_whole() {
+    let sh = "#!/bin/bash\nx=\"$(BDQ_READ_CONSIDERED=door bdq show a)\"\ny=\"$(\n    # batch-job: slow\n    walk |\n        sort &&\n        uniq\n)\"\n# waits-on: the socket; cap 2s\nsocat - \"u:$S\" ||\n    retry 'two\nlines'\n";
+    let toml = "[package]\nname = \"t\"\n\n[[test]]\nname = \"it\"\n\n# one-test-program: needs its own environment\n[[test]]\nname = \"env\"\npath = \"tests/env.rs\"\n\n[dependencies]\n";
+    let rs = "pub fn p() {\n    open(); // path-ok: a fixture\n}\n";
+    let pack = marked_pack(
+        &[],
+        &[("w.sh", sh), ("t/Cargo.toml", toml), ("krate/src/p.rs", rs)],
+    );
+    let m = section(&pack, "Escape markers");
+    entry(m, "w.sh:2", "BDQ_READ_CONSIDERED=");
+    let batch = entry(m, "w.sh:4", "batch-job:");
+    assert!(batch.contains("uniq"), "{batch}");
+    let wait = entry(m, "w.sh:9", "waits-on:");
+    assert!(wait.contains("retry 'two\nlines'"), "{wait}");
+    let table = entry(m, "t/Cargo.toml:7", "one-test-program:");
+    assert!(table.contains("path = \"tests/env.rs\""), "{table}");
+    assert!(!table.contains("[dependencies]"), "{table}");
+    let path = entry(m, "krate/src/p.rs:2", "path-ok:");
+    assert!(
+        path.lines()
+            .next()
+            .unwrap()
+            .ends_with("no spira-lint rule reads it"),
+        "{path}"
+    );
+}
+
 #[test_id(ta90sjq)]
 #[test]
 fn a_marker_on_a_moved_line_is_listed() {
@@ -834,31 +863,53 @@ fn marker_literals() -> Vec<String> {
     const NOT_MARKERS: &[&str] = &[
         "ConnectTimeout=",
         "PATH=",
-        "SPIRA_INCIDENT_REF=",
         "SCRATCH_FENCE_OK",
+        "SPIRA_INCIDENT_REF=",
         "aws-role-to-assume:",
         "concurrency:",
+        "config-delta-folded",
         "cut:",
+        "dev-dependencies",
         "env:",
         "group:",
         "inputs:",
+        "integration-closed",
         "jobs:",
+        "ls-remote",
         "name:",
         "needs:",
         "on:",
+        "one-test-program",
         "outputs:",
+        "rev-parse",
+        "round-records-live-only",
         "run:",
         "runs:",
+        "sp-",
         "spill:",
+        "spira-otel",
+        "state-store",
         "suites:",
         "tag:",
+        "test-",
         "tokio::",
         "vm-token:",
     ];
-    let rules = testkit::manifest_dir().join("../spira-lint/src/rules");
+    let mut dirs = vec![testkit::manifest_dir().join("../spira-lint/src")];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                files.push(path);
+            }
+        }
+    }
     let mut out = std::collections::BTreeSet::new();
-    for file in std::fs::read_dir(rules).unwrap() {
-        let src = std::fs::read_to_string(file.unwrap().path()).unwrap();
+    for file in files {
+        let src = std::fs::read_to_string(file).unwrap();
         let code = &src[..src.find("#[cfg(test)]\nmod ").unwrap_or(src.len())];
         let classes = source_reads::rust::classify(code.as_bytes()).class;
         let mut from = None;
@@ -910,7 +961,23 @@ fn marker_in(line_before: &str, literal: &str) -> Option<String> {
                 && w.chars()
                     .all(|c| c.is_ascii_alphanumeric() || (i == 0 && matches!(c, '-' | '_')))
         });
-    (t.len() <= 40 && (named || shaped)).then(|| t.to_string())
+    // A hyphenated word held in a constant or matched against a line can be a marker of any name.
+    let matched = [
+        ".contains(",
+        ".find(",
+        ".starts_with(",
+        ".strip_prefix(",
+        ".split_once(",
+    ]
+    .iter()
+    .any(|m| line_before.ends_with(m));
+    let declared = (line_before.contains("const ") || line_before.contains("static "))
+        && !line_before.contains("NAME:");
+    let worded = (matched || declared)
+        && t.contains('-')
+        && t.starts_with(|c: char| c.is_ascii_lowercase())
+        && t.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    (t.len() <= 40 && (named || shaped || worded)).then(|| t.to_string())
 }
 
 #[test_id(tk471hr)]
@@ -994,6 +1061,42 @@ fn a_test_that_can_pass_without_asserting_is_marked_at_the_line_and_a_sound_one_
         4,
         "{marks}"
     );
+}
+
+#[test_id(td9xcl8)]
+#[test]
+fn a_return_beside_the_asserting_branch_and_every_error_path_shape_are_marked() {
+    let body = [
+        ("tels0001", "if let Some(w) = World::new() {\n        assert_eq!(w.n, 1);\n    } else {\n        return;\n    }"),
+        ("tarm0001", "match World::new() {\n        Some(w) => assert_eq!(w.n, 1),\n        None => return,\n    }"),
+        ("tlet0001", "if let Err(why) = run_tool() {\n        assert!(why.is_empty());\n    }"),
+        ("tise0001", "let r = run_tool();\n    if r.is_err() {\n        assert!(noted());\n    }"),
+        ("tokk0001", "if let Ok(_) = run_tool() {\n    } else {\n        assert!(noted());\n    }"),
+        ("tclo0001", "run_tool().unwrap_or_else(|e| assert!(e.is_empty()));"),
+        ("tend0001", "match run_tool() {\n        Ok(n) => assert_eq!(n, 1),\n        Err(e) => panic!(\"{e}\"),\n    }\n    return;"),
+        ("tdon0001", "assert!(ready());\n    if done() {\n        return;\n    }"),
+    ];
+    let test: String = body
+        .iter()
+        .map(|(id, b)| format!("{}\nfn case_{id}() {{\n    {b}\n}}\n\n", attr(id)))
+        .collect();
+    let pack = marked_pack(&[], &[("krate/tests/it.rs", &test)]);
+    let marks = section(&pack, "Passing without asserting");
+    for (id, _) in &body[..2] {
+        assert!(
+            marks.contains(&format!("test {id} — returns before its assertions")),
+            "{id}\n{marks}"
+        );
+    }
+    for (id, _) in &body[2..6] {
+        assert!(
+            marks.contains(&format!("test {id} — asserts only on an error path")),
+            "{id}\n{marks}"
+        );
+    }
+    for (id, _) in &body[6..] {
+        assert!(!marks.contains(*id), "{id}\n{marks}");
+    }
 }
 
 #[test_id(t87uyn6)]

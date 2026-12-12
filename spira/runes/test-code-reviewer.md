@@ -46,7 +46,8 @@ listed marker sits on, which question 4 judges wherever it is.
 
 ## Bounds
 
-Not style, not naming, not coverage you would have liked, not the code under test. A test is judged on
+Not style, not naming, not coverage you would have liked, not the code under test except what a listed
+marker sits on (question 4). A test is judged on
 the pack and on what the tools show of the submitted tip; read code the pack does not show before judging it, and do not guess. A run time on the landing ref is a fact about the
 test, not a verdict: slow is not a send-back unless a form above explains it.
 

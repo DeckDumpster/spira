@@ -101,6 +101,23 @@ impl<'a> Body<'a> {
             .unwrap_or((0, self.code.len()))
     }
 
+    /// The innermost brace holding `at`.
+    fn block_of(&self, at: usize) -> Option<usize> {
+        (0..at)
+            .rev()
+            .find(|&i| self.code[i] == b'{' && self.pair[i] > at)
+    }
+
+    /// Whether every path to `to` has run the statement at `from`: an earlier statement of a
+    /// block that holds both.
+    fn precedes(&self, from: usize, to: usize) -> bool {
+        let Some(block) = self.block_of(from) else {
+            return false;
+        };
+        self.pair[block] > to
+            && (from..to).any(|i| self.code[i] == b';' && self.block_of(i) == Some(block))
+    }
+
     /// The end of the expression starting at `from`: its `;`, `,` or closing bracket.
     fn expression_end(&self, from: usize) -> usize {
         let mut i = from;
@@ -282,16 +299,22 @@ pub fn marks(item: &Item, is_test: bool, asserting: &BTreeSet<String>) -> Vec<Ma
         let early = if scope != outer {
             later
         } else if is_test {
-            let earlier = calls.iter().any(|(c, n)| *c < at && verifies(n));
+            let asserted = calls
+                .iter()
+                .any(|(c, n)| *c < at && verifies(n) && b.precedes(*c, at));
             let rest: Vec<u8> = b.code[end..close]
                 .iter()
                 .copied()
                 .filter(|c| !c.is_ascii_whitespace() && !b"};,)".contains(c))
                 .collect();
-            let tail = rest.is_empty() || rest == b"Ok((";
-            !tail && (later || !earlier)
+            // Only a last statement of the test itself skips nothing.
+            let tail = b.block_of(at) == Some(outer) && (rest.is_empty() || rest == b"Ok((");
+            !tail && (later || !asserted)
         } else {
-            later || in_let_else(&b, at) || (takes_code && end + 2 < outer_close)
+            let skips_a_branch = calls
+                .iter()
+                .any(|(c, n)| *c < at && verifies(n) && !b.precedes(*c, at));
+            later || skips_a_branch || in_let_else(&b, at) || (takes_code && end + 2 < outer_close)
         };
         if early {
             out.push(mark(at, Way::Return));
