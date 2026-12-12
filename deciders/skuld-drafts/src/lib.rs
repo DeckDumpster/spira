@@ -1850,4 +1850,34 @@ mod tests {
         let named = turn(&sent, Err("not asked"), &first.carry, NOW + 2);
         assert_eq!(named.carry.raised.get("sp-r3").map(String::as_str), Some("sp-ask1"));
     }
+
+    #[test_id(tnymlt4)]
+    #[test]
+    fn a_matched_request_says_the_drafts_may_be_filed_and_keeps_the_filing_command() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[verdict_over(&["A"])])));
+        let line = line_of(&look(&at(40), 60, &["sp-r"], &world, NOW), "sp-r");
+        assert!(line.contains("the drafts may be filed") && line.contains("bead.sh file \"<title>\" --for builder") && !line.contains("await"), "{line}");
+    }
+
+    #[test_id(tcpx09h)]
+    #[test]
+    fn the_chains_are_listed_again_only_when_something_unknown_moved_and_a_failed_listing_is_asked_again() {
+        let world = chain_world(3);
+        let first = look(&at(40), 60, &["sp-r3"], &world, NOW);
+        let listed = world.listed.get();
+        assert_eq!(listed, 2, "the catch-up's listing and the chains'");
+        let quiet = look(&first.carry, 70, &[], &world, NOW + 1);
+        assert_eq!(world.listed.get(), listed, "the cached chains name it and nothing unknown moved");
+        let stirred = look(&quiet.carry, 80, &["sp-other"], &world, NOW + 2);
+        assert_eq!(world.listed.get(), listed + 1, "an id the chains do not name moved");
+        assert!(asks(&stirred).is_empty() && stirred.carry.raised.len() == 1, "the ask is not raised twice across carries");
+
+        let mut broken = chain_world(3);
+        broken.listing = "not json".into();
+        let d = look(&at(40), 60, &["sp-r1"], &broken, NOW);
+        assert_eq!(held(&d), ["sp-r1"]);
+        assert!(line_of(&d, "sp-r1").contains("--redraft-of sp-r1"));
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "the listing is asked for again");
+        assert!(asks(&d).is_empty());
+    }
 }
