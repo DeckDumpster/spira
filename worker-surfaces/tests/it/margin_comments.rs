@@ -6,7 +6,7 @@
 use deciders::margin_comments as mc;
 use runtime::EventKind;
 
-use crate::{hour_with, other_task_ran_after, WORKER};
+use crate::{hour_with, other_task_ran_after, START_MS, WORKER};
 
 const CONFIG: &[(&str, &str)] = &[(mc::SWEEP_KEY, "41")];
 
@@ -23,11 +23,11 @@ fn published() -> Vec<(&'static str, EventKind)> {
 
 fn hour(running: bool, run: &std::path::Path) -> crate::Said {
     hour_with(
+        START_MS,
         mc::NAME,
         running,
         run,
         CONFIG,
-        None,
         Box::new(|_| None),
         published(),
     )

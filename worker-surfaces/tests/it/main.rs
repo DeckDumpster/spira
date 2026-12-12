@@ -316,18 +316,20 @@ pub(crate) fn fixture(key: &str) -> String {
         .to_string()
 }
 
-/// The task `task` and another run through the engine for ten minutes of virtual time with the
-/// program running or never started. `config` is what both the scheduler and the program read
-/// for each key it names; `facts` answers what the task asks the store for.
+/// 01:46:40 UTC, hours from any hour of the day a row under test is due at.
+pub(crate) const START_MS: u64 = 1_000_000_000_000;
+
+/// The task `task` and another run through the engine for ten minutes of virtual time from
+/// [`START_MS`] with the program running or never started. `config` is what both the scheduler
+/// and the program read for each key it names.
 pub(crate) fn hour_of(
     task: &str,
     running: bool,
     run: &std::path::Path,
     config: &[(&str, &str)],
-    facts: Option<Arc<dyn runtime::facts::FactSource>>,
     keep: Box<Keep>,
 ) -> Said {
-    hour_with(task, running, run, config, facts, keep, vec![])
+    hour_with(START_MS, task, running, run, config, keep, vec![])
 }
 
 /// The program's environment for a run: `config` in a file under `root`, and a `PATH` that names
@@ -386,13 +388,14 @@ pub(crate) fn host(
         .on_virtual_clock(clock)
 }
 
-/// [`hour_of`], with `heard` submitted to the engine as the sources would: (stream, event).
+/// [`hour_of`] from `now_ms`, with `heard` submitted to the engine as the sources would:
+/// (stream, event).
 pub(crate) fn hour_with(
+    now_ms: u64,
     task: &str,
     running: bool,
     run: &std::path::Path,
     config: &[(&str, &str)],
-    facts: Option<Arc<dyn runtime::facts::FactSource>>,
     keep: Box<Keep>,
     heard: Vec<(&str, runtime::EventKind)>,
 ) -> Said {
@@ -418,10 +421,6 @@ pub(crate) fn hour_with(
         .filter(|r| r.name == task || r.name == OTHER_TASK)
         .collect();
     assert_eq!(registrations.len(), 2, "{task} and {OTHER_TASK} are rows");
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
     let clock = VirtualClock::new(now_ms);
     let programs = host(VirtualClock::clone(&clock), env, running);
     let kept = Arc::new(Kept {
@@ -439,9 +438,6 @@ pub(crate) fn hour_with(
     let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev));
-    if let Some(facts) = facts {
-        engine = engine.with_facts(facts);
-    }
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, kept.clone());
     for (n, (stream, kind)) in heard.into_iter().enumerate() {

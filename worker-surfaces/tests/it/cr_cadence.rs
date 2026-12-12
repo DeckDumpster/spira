@@ -6,7 +6,7 @@ use deciders::cr_cadence as cadence;
 use runtime::ports::VirtualClock;
 use runtime::programs::{Message, Programs, Reply};
 
-use crate::{host, hour_of, other_task_ran_after, program_env, WORKER};
+use crate::{host, hour_of, hour_with, other_task_ran_after, program_env, WORKER};
 
 /// Pinned away from the shipped default, so a key the row does not read is seen.
 const CONFIG: &[(&str, &str)] = &[
@@ -32,7 +32,6 @@ fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_an
         true,
         &run_dir(&root),
         CONFIG,
-        None,
         Box::new(|_| None),
     );
     let observed: Vec<_> = said
@@ -45,6 +44,23 @@ fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_an
     let snap: cadence::Snapshot = serde_json::from_str(body).expect("the answer is a snapshot");
     assert!(snap.reviews.is_empty() && snap.due_at > 0, "{body}");
     assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
+}
+
+#[test_id(t1qpfd6)]
+#[test]
+fn a_review_falling_due_within_the_run_is_opened_once() {
+    let root = testkit::TempDir::new("cr-cadence-due");
+    let said = hour_with(
+        1_000_014_900_000,
+        cadence::NAME,
+        true,
+        &run_dir(&root),
+        CONFIG,
+        Box::new(|spec| (spec.name == cadence::OPEN).then(|| Ok("staged".into()))),
+        vec![],
+    );
+    let opened = said.iter().filter(|(n, _, _)| n == cadence::OPEN).count();
+    assert_eq!(opened, 1, "{said:#?}");
 }
 
 #[test_id(tbkyk49)]
@@ -79,7 +95,6 @@ fn with_the_program_not_running_the_read_fails_naming_it_nothing_is_opened_and_a
         false,
         &run_dir(&root),
         CONFIG,
-        None,
         Box::new(|_| None),
     );
     let read = said
