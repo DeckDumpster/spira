@@ -4931,6 +4931,7 @@ mod tests {
             sent: Arc<Mutex<Vec<Sent>>>,
             answers: Arc<Mutex<BTreeMap<String, Vec<Val>>>>,
             errors: Arc<Mutex<BTreeMap<String, String>>>,
+            bounds: Arc<Mutex<Vec<std::time::Instant>>>,
             signals: Arc<Mutex<VecDeque<Msg>>>,
             wire: Arc<
                 std::sync::OnceLock<(
@@ -5030,6 +5031,7 @@ mod tests {
                 *self.0.on_pending.lock().unwrap() = Some(f);
             }
             fn bound_until(&mut self, until: Option<std::time::Instant>) {
+                self.0.bounds.lock().unwrap().extend(until);
                 let bound = if until.is_some() { "bound" } else { "unbound" };
                 self.0.calls.lock().unwrap().push(bound.into());
             }
@@ -5186,6 +5188,12 @@ mod tests {
                     kind: "oneshot".into(),
                 }))
             );
+            let latest = std::time::Instant::now() + unit_run::dbus::CALL_DEADLINE;
+            let bounds = f.bounds.lock().unwrap().clone();
+            assert!(
+                matches!(bounds[..], [until] if until <= latest),
+                "{bounds:?}"
+            );
             assert_eq!(
                 f.calls()[before..],
                 [
@@ -5231,6 +5239,24 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[test_id(toeu29n)]
+        #[test]
+        fn a_watch_reads_a_unit_that_is_no_service_with_no_result_or_type() {
+            let f = Fake::default();
+            f.answer(
+                &format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit"),
+                props(&[("LoadState", "loaded"), ("ActiveState", "active")]),
+            );
+            let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+            assert_eq!(
+                w.state("sweep.timer"),
+                Ok(Some(ShownState {
+                    active: "active".into(),
+                    ..ShownState::default()
+                }))
+            );
         }
 
         #[test_id(tvtqxb7)]
