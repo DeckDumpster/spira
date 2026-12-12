@@ -47,12 +47,35 @@ pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<Str
 /// detached-HEAD tag checkout.
 pub fn check_landref(host: &HostValues) -> Result<(), String> {
     let exe = crate::bootstrap::argv0_path();
-    landref_currency(
+    let registry = std::cell::LazyCell::new(|| registry_of(host));
+    let unmeasured = currency(
         &host.repo,
         exe.as_deref(),
         no_spira_units_installed(&crate::bootstrap::unit_dir()),
-        || landref_of(host),
-    )
+        || registry.home_repo().to_string(),
+        || spira_config::repos::landref(&registry, &host.repo),
+    )?;
+    if let Some(line) = unmeasured {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `Ok(Some(line))`: the release was not judged, and the line says why.
+fn currency(
+    repo: &str,
+    exe: Option<&Path>,
+    fresh_install: bool,
+    home_repo: impl Fn() -> String,
+    landref: impl Fn() -> Option<String>,
+) -> Result<Option<String>, String> {
+    if let Some(built_from) = exe.and_then(release_of).and_then(built_from) {
+        let home = home_repo();
+        if built_from != home {
+            return Ok(Some(format!("install: release was built from repository {built_from}, the home repository is {home} — release currency not measured here")));
+        }
+    }
+    landref_currency(repo, exe, fresh_install, landref).map(|()| None)
 }
 
 fn no_spira_units_installed(unit_dir: &Path) -> bool {
@@ -87,7 +110,7 @@ fn landref_currency(
             Err(_) => (false, String::new()),
         }
     };
-    if let Some(commit) = exe.and_then(|e| release_commit(e.parent()?.parent()?)) {
+    if let Some(commit) = exe.and_then(release_of).and_then(release_commit) {
         let Some(base) = landref() else {
             return Err(format!("cannot resolve landref for {repo}"));
         };
@@ -116,21 +139,35 @@ fn landref_currency(
     Ok(())
 }
 
-fn landref_of(host: &HostValues) -> Option<String> {
-    let reg = spira_config::repos::Registry::from_env_checkout(
+fn registry_of(host: &HostValues) -> spira_config::repos::Registry {
+    spira_config::repos::Registry::from_env_checkout(
         std::env::vars().collect(),
         Path::new(&host.home),
-    );
-    spira_config::repos::landref(&reg, &host.repo)
+    )
+}
+
+/// The directory holding `bin/<exe>`.
+fn release_of(exe: &Path) -> Option<&Path> {
+    exe.parent()?.parent()
 }
 
 /// The commit a release directory records in its `MANIFEST`; `None` for anything that is not one.
 fn release_commit(release: &Path) -> Option<String> {
+    manifest_header(release, "commit")
+}
+
+/// The repository a release says it was built from.
+fn built_from(release: &Path) -> Option<String> {
+    release_commit(release)?;
+    manifest_header(release, "repo")
+}
+
+fn manifest_header(release: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(release.join("MANIFEST")).ok()?;
     text.lines()
-        .find_map(|l| l.strip_prefix("commit "))
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty())
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// A release is as current as its own commit, never the lagging checkout's HEAD.
@@ -384,6 +421,41 @@ mod tests {
         assert!(no_spira_units_installed(t.path()));
         std::fs::write(t.path().join("spira-watchdog-x.timer"), "").unwrap();
         assert!(!no_spira_units_installed(t.path()));
+    }
+
+    fn currency_of_a_release(manifest_tail: &str, home: &str) -> Result<Option<String>, String> {
+        let (d, _) = repo_with_commits(1);
+        let unknown = "0".repeat(40);
+        let rel = release_dir_at(&format!("{unknown}\n{manifest_tail}"));
+        currency(
+            d.path().to_str().unwrap(),
+            Some(&rel.path().join("bin/units-install")),
+            false,
+            || home.into(),
+            || Some("main".into()),
+        )
+    }
+
+    #[test_id(tz7weuv)]
+    #[test]
+    fn a_release_built_from_another_repository_is_admitted_and_the_line_names_both() {
+        let line = currency_of_a_release("repo spira\n", "product")
+            .expect("admitted")
+            .expect("says why");
+        assert!(
+            line.contains("spira") && line.contains("product") && !line.contains('\n'),
+            "{line}"
+        );
+    }
+
+    #[test_id(t1qwy2q)]
+    #[test]
+    fn a_release_of_the_home_repository_or_naming_none_is_still_judged() {
+        for tail in ["repo spira\n", ""] {
+            let err = currency_of_a_release(tail, "spira").unwrap_err();
+            assert!(err.contains("is not known to the repository"), "{err}");
+        }
+        assert!(currency_of_a_release("", "product").is_err());
     }
 
     #[test_id(trc5dso)]
