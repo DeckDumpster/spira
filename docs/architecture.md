@@ -175,7 +175,7 @@ rest are passing events. The main families:
 
 | Family | Publisher | Meaning |
 |---|---|---|
-| `bead/<id>/state`, `ask/<id>`, `incident/<ref>` | the store's bridge | lifecycle facts |
+| `bead/<id>/state`, `ask/<id>`, `incident/<ref>`, `rework/<repo>/<item>` | the store's bridge | lifecycle facts |
 | `session/<bead>/...` | `dwarf` | a session started, is ageing, ended |
 | `gate/<repo>/<bead>`, `round/<repo>/<batch>` | `gate`, `landing-pass`, `gate.worker`, `queue`, `round-vm` | judgement in progress and its result |
 | `pr/<repo>/<n>`, `issue/<repo>/<n>` | scheduler tasks | forge state |

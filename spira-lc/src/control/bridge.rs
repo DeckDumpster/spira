@@ -1,7 +1,8 @@
 //! The store bridge: each committed transition and claim as the retained topics
 //! `bead/<id>/state` and `bead/<id>/sessions`, each unfiled incident as `incident/<ref>`
 //! (cleared once its row goes), each open ask as `ask/<id>` (once it closes, the closed ask is
-//! published and then cleared), and every open bead's, unfiled incident's and open ask's again
+//! published and then cleared), each entry into REWORK once as chatter on
+//! `rework/<repo>/<item>`, and every open bead's, unfiled incident's and open ask's again
 //! on each connect to the broker, and one bead's state again when asked. A store call only hands a message to the publishing thread, because a publish waits while the
 //! publisher is connecting.
 
@@ -46,6 +47,17 @@ pub(crate) struct Message {
     topic: String,
     /// Null clears the topic's retained value.
     payload: Value,
+}
+
+impl Message {
+    /// A REWORK entry is an occurrence, not a value: everything else is retained.
+    fn class(&self) -> Class {
+        if self.topic.starts_with(topics::REWORKS) {
+            Class::Chatter
+        } else {
+            Class::State
+        }
+    }
 }
 
 /// `row`'s topic with what it holds; a deleted row, keyed `key`, is cleared.
@@ -102,6 +114,24 @@ fn transition_message(a: &Audit) -> Option<Message> {
             Some(a.at),
         )
     })
+}
+
+/// `record` is the row as `a` left it.
+fn rework_message(a: &Audit, record: &LifecycleRecord) -> Message {
+    let repo = record.repo.as_deref().filter(|r| !r.is_empty());
+    Message {
+        topic: topics::rework(&spira_pub::segment(repo.unwrap_or("unknown")), &a.lc_key),
+        payload: json!({ "from": a.from_state, "event": a.event, "reason": record.row.reason, "actor": a.actor, "tip": record.row.tip, "at": a.at }),
+    }
+}
+
+/// A hold or a mark on a REWORK row is not an entry; a second red on it is.
+fn entered_rework(a: &Audit) -> bool {
+    let rework = BeadState::Rework.as_str();
+    a.applied
+        && a.machine == "bead"
+        && a.to_state == rework
+        && (a.from_state != rework || a.event == "RejudgeRed")
 }
 
 fn sessions_message(row: &LifecycleRow, at: Option<i64>) -> Message {
@@ -189,6 +219,28 @@ impl Outbox {
             .for_each(|m| self.send(rev, m));
     }
 
+    /// Says each move into REWORK among `audits`; `record_at_rev` reads the row it left.
+    pub(super) fn reworks(
+        &self,
+        rev: u64,
+        audits: &[Audit],
+        record_at_rev: impl Fn(&str) -> Result<Option<LifecycleRecord>, String>,
+    ) {
+        for a in audits.iter().filter(|a| entered_rework(a)) {
+            match record_at_rev(&a.lc_key) {
+                Ok(Some(record)) => self.send(rev, rework_message(a, &record)),
+                Ok(None) => eprintln!(
+                    "spira-lc serve: publish failed (rework of {}): no record at revision {rev}",
+                    a.lc_key
+                ),
+                Err(e) => eprintln!(
+                    "spira-lc serve: publish failed (rework of {}): {e}",
+                    a.lc_key
+                ),
+            }
+        }
+    }
+
     pub(super) fn claim(&self, rev: u64, row: &LifecycleRow, at: Option<i64>) {
         self.send(rev, sessions_message(row, at));
     }
@@ -226,6 +278,9 @@ impl Ledger {
     /// bead's commits out of order, and a republish can overtake queued ones; an older value
     /// must not become the retained one.
     fn admits(&mut self, rev: u64, m: &Message) -> bool {
+        if m.class() == Class::Chatter {
+            return true;
+        }
         let (last, payload) = self.topics.entry(m.topic.clone()).or_default();
         if rev < *last {
             return false;
@@ -334,7 +389,10 @@ pub(crate) fn serve<B: Backend + Send + Sync + 'static>(
 
 fn declare(publisher: &Publisher) {
     publisher.ended_values(spira_pub::Ended::Keeps, &[spira_pub::topics::BEAD_STATES]);
-    publisher.ended_values(spira_pub::Ended::Clears, &[spira_pub::topics::ASKS]);
+    publisher.ended_values(
+        spira_pub::Ended::Clears,
+        &[spira_pub::topics::ASKS, spira_pub::topics::REWORKS],
+    );
 }
 
 fn start<B: Backend + Send + Sync + 'static>(
@@ -369,7 +427,7 @@ fn start<B: Backend + Send + Sync + 'static>(
                 let _ = if m.payload.is_null() {
                     publisher.clear(&m.topic)
                 } else {
-                    publisher.publish(Class::State, &m.topic, &m.payload)
+                    publisher.publish(m.class(), &m.topic, &m.payload)
                 };
             }
         })
@@ -475,9 +533,12 @@ fn open_messages<B: Backend>(
 
 #[cfg(test)]
 mod tests {
+    use lifecycle::bead::{BeadEvent, BeadEventKind, HoldKind};
+    use lifecycle::reason::{GateRedReason, HoldCause};
     use runtime::ports::VirtualClock;
     use state_store::{Config, Contract, MemBackend, Ports, Request};
 
+    use super::super::store::Outcome;
     use super::*;
 
     fn audit(from: &str, to: &str, applied: bool, machine: &str) -> Audit {
@@ -745,6 +806,182 @@ mod tests {
         assert_eq!((beads, seen.len()), (open as u64, open * 2));
     }
 
+    /// A store whose bridge hands to a channel, holding `sp-a` of `repo`, born SUBMITTED.
+    fn submitted(repo: Option<&str>) -> (Store<MemBackend>, std::sync::mpsc::Receiver<Handed>) {
+        let clock = VirtualClock::new(0);
+        let contract = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let store = Store::new(contract, 1_000);
+        let (tx, rx) = sync_channel(BACKLOG);
+        store.set_bridge(Outbox(tx));
+        store
+            .create(
+                "sp-a",
+                repo,
+                Some("t1"),
+                100,
+                &Request::new("born", "t", "t"),
+            )
+            .unwrap();
+        rx.try_iter().for_each(drop);
+        (store, rx)
+    }
+
+    fn apply(store: &Store<MemBackend>, at: i64, kind: BeadEventKind) -> bool {
+        let row = store.record("sp-a").unwrap().unwrap().value.row;
+        let ev = BeadEvent {
+            expect: row.state,
+            version: row.version,
+            kind,
+            actor: "gate".into(),
+            at: Some(at),
+        };
+        let req = Request::new(&format!("r{at}"), "t", "t");
+        matches!(
+            store.apply("sp-a", &ev, &req).unwrap(),
+            Outcome::Applied { .. }
+        )
+    }
+
+    fn gate_red(tip: &str) -> BeadEventKind {
+        BeadEventKind::GateRed {
+            tip: tip.into(),
+            reason: GateRedReason::SuitesFailed,
+            step: None,
+            message: None,
+            deny: Some("d1".into()),
+        }
+    }
+
+    fn reworks(said: &[Message]) -> Vec<&Message> {
+        said.iter()
+            .filter(|m| m.topic.starts_with("rework/"))
+            .collect()
+    }
+
+    fn drain(rx: &std::sync::mpsc::Receiver<Handed>) -> Vec<Message> {
+        rx.try_iter().map(|(_, m, _)| m).collect()
+    }
+
+    #[test_id(t80t73r)]
+    #[test]
+    fn each_entry_into_rework_is_said_once_as_chatter_beside_the_state() {
+        for (repo, topic) in [
+            (Some("harness"), "rework/harness/sp-a"),
+            (None, "rework/unknown/sp-a"),
+        ] {
+            let (store, rx) = submitted(repo);
+            assert!(apply(&store, 200, gate_red("t1")));
+            let said = drain(&rx);
+            let [rework] = reworks(&said)[..] else {
+                panic!("{said:?}")
+            };
+            assert_eq!(rework.topic, topic);
+            assert_eq!(rework.class(), Class::Chatter);
+            assert_eq!(
+                rework.payload,
+                json!({"from": "SUBMITTED", "event": "GateRed", "reason": "suites-failed", "actor": "gate", "tip": "t1", "at": 200})
+            );
+            let state = said
+                .iter()
+                .find(|m| m.topic == topics::state("sp-a"))
+                .unwrap();
+            assert_eq!(state.class(), Class::State);
+            assert_eq!(
+                state.payload,
+                json!({"state": "REWORK", "from": "SUBMITTED", "actor": "gate", "at": 200})
+            );
+
+            assert!(apply(
+                &store,
+                300,
+                BeadEventKind::RejudgeRed {
+                    tip: "t1".into(),
+                    reason: GateRedReason::Syntax,
+                    step: None,
+                    message: None,
+                    deny: Some("d2".into()),
+                }
+            ));
+            let again = drain(&rx);
+            let [rework] = reworks(&again)[..] else {
+                panic!("{again:?}")
+            };
+            assert_eq!(rework.payload["from"], "REWORK");
+            assert_eq!(rework.payload["reason"], "syntax");
+        }
+    }
+
+    #[test_id(tkqol56)]
+    #[test]
+    fn nothing_but_an_applied_move_into_rework_is_said_on_its_topic() {
+        let (store, rx) = submitted(Some("harness"));
+        assert!(!apply(&store, 150, gate_red("other")), "positive control");
+        assert!(apply(
+            &store,
+            160,
+            BeadEventKind::GatePass {
+                tip: "t1".into(),
+                gate_key: "k".into()
+            }
+        ));
+        let said = drain(&rx);
+        assert!(
+            said.iter().any(|m| m.topic == topics::state("sp-a")),
+            "{said:?}"
+        );
+        assert!(reworks(&said).is_empty(), "{said:?}");
+
+        assert!(apply(&store, 200, gate_red("t1")));
+        assert_eq!(reworks(&drain(&rx)).len(), 1, "positive control");
+        assert!(!apply(&store, 300, gate_red("t1")));
+        assert!(drain(&rx).is_empty());
+
+        let hold = BeadEventKind::Hold {
+            kind: HoldKind::Wait,
+            cause: HoldCause::ManualHold,
+            detail: None,
+        };
+        let unhold = BeadEventKind::Unhold {
+            kind: HoldKind::Wait,
+            break_glass: Default::default(),
+        };
+        for (at, kind) in [(310, hold), (320, unhold), (330, BeadEventKind::Express)] {
+            assert!(apply(&store, at, kind), "{at}");
+        }
+        let annotated = drain(&rx);
+        assert!(reworks(&annotated).is_empty(), "{annotated:?}");
+
+        let mut again = Vec::new();
+        open_messages(&store, |_, m| again.push(m)).unwrap();
+        republish_state(&store, "sp-a").unwrap();
+        again.extend(drain(&rx));
+        assert!(
+            again.iter().any(|m| m.topic == topics::state("sp-a")),
+            "{again:?}"
+        );
+        assert!(reworks(&again).is_empty(), "{again:?}");
+    }
+
+    #[test_id(t5ainc4)]
+    #[test]
+    fn a_rework_entry_overtaken_by_a_later_commit_is_still_said() {
+        let mut ledger = Ledger::default();
+        let entry = Message {
+            topic: topics::rework("harness", "sp-a"),
+            payload: json!({"at": 1}),
+        };
+        assert!(ledger.admits(7, &entry));
+        assert!(ledger.admits(6, &entry));
+        assert!(ledger.topics.is_empty(), "chatter has no value to keep");
+    }
+
     #[test_id(tdf1nx5)]
     #[test]
     fn a_full_backlog_drops_the_message_without_holding_the_store_call() {
@@ -762,12 +999,12 @@ mod declared {
 
     #[test_id(t6tw6t5)]
     #[test]
-    fn the_bridge_declares_item_states_kept_and_asks_cleared() {
+    fn the_bridge_declares_item_states_kept_and_asks_and_reworks_cleared() {
         let publisher = spira_pub::Publisher::offline("lc-serve").unwrap();
         declare(&publisher);
         assert_eq!(
             publisher.up_record()["ended"],
-            serde_json::json!({(spira_pub::topics::BEAD_STATES): "keeps", "ask/#": "clears"}),
+            serde_json::json!({(spira_pub::topics::BEAD_STATES): "keeps", "ask/#": "clears", "rework/#": "clears"}),
         );
     }
 }

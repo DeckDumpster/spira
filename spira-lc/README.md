@@ -120,7 +120,9 @@ Keys are read through `spira-config`. The ones that shape behaviour:
 
 The service publishes four families of retained MQTT topics from the control store and republishes them on
 every connect: `bead/<id>/state`, `bead/<id>/sessions`, `incident/<ref>` and `ask/<id>`. `republish-state <id>`
-publishes one record's `bead/<id>/state` again, ended or not, and writes nothing. It also subscribes to
+publishes one record's `bead/<id>/state` again, ended or not, and writes nothing. Each entry into `REWORK`,
+a second red on a `REWORK` row included, is also published once on `rework/<repo>/<item>` (`unknown` with no
+repository), not retained and never republished, as `{from, event, reason, actor, tip, at}`. It also subscribes to
 every topic and records the last message per family under `topics/<family>`, which the `topics` verb reads.
 
 `topics [--limit N] [--after <family>]` prints `{"topics": [...], "next": <family or null>}` in family order.

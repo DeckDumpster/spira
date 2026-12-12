@@ -119,9 +119,12 @@ session/+/age/#     a builder's session reached 15, 30 or 60 minutes; read it: `
 test/+/red          a test went red in a gate run (not retained)
 duty/concierge/#    a promise of yours came DUE or OVERDUE (id, state, condition, deadline, item, text)
 review/#            a review put in front of him: opened (surface, link, ask), each comment (author, anchor, comment, reply), published, approved, closed
+rework/#            an item entered REWORK (from, event, reason, actor, tip)
 pr/#                --batch 10m: a PR opened, red, green, merged, closed or deployed in any registered repo (state, sha, at, fail)
 issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
 ```
+
+Every REWORK arrives on `rework/<repo>/<item>`, so no `bead/+/state` subscription is held for it. It is not retained: one entered while spira-sub was not connected is read from the store.
 
 Your promises are duties, never subscription notes (a note is a label). A conditional promise, "when X, I will do Y", is `duty add --text "<Y>" --when <condition> --by <instant>`, closed with `duty done --id <id> --did "<what was done>"`:
 

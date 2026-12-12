@@ -257,7 +257,7 @@ fn a_hello_that_fails_says_why_on_one_line_and_the_session_still_starts() {
 }
 
 /// What the Concierge must hold on its stream.
-const STANDING: [&str; 9] = [
+const STANDING: [&str; 10] = [
     "watch/#",
     "ask/#",
     "mail/concierge/#",
@@ -267,6 +267,7 @@ const STANDING: [&str; 9] = [
     "test/+/red",
     "duty/concierge/#",
     "review/#",
+    "rework/#",
 ];
 
 /// What it must also hold, batched, listed after `STANDING`.
