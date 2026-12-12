@@ -36,6 +36,7 @@ pub fn watch_files(run_dir: &Path, tx: Sender<Cause>) -> Result<(), String> {
         let mut buf = [0u8; 4096];
         loop {
             let Ok(events) = inotify.read_events_blocking(&mut buf) else {
+                let _ = tx.send(Cause::Lost);
                 return;
             };
             let mut moved = false;
@@ -90,7 +91,7 @@ pub fn heard(answer: &str, from: u64) -> (u64, Vec<Cause>) {
         .flatten()
         .filter_map(|e| e["key"].as_str().map(cause_of))
         .collect();
-    causes.sort_by_key(|c| *c as u8);
+    causes.sort();
     causes.dedup();
     (v["through"].as_u64().unwrap_or(from), causes)
 }

@@ -401,6 +401,32 @@ mod resident {
         }
     }
 
+    /// A broker that answers every connect and counts them.
+    fn counting_broker(path: &Path) -> Arc<std::sync::atomic::AtomicUsize> {
+        use std::sync::atomic::Ordering;
+        let listener = UnixListener::bind(path).unwrap();
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connects.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 512];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            return;
+                        }
+                        if buf[0] >> 4 == 1 {
+                            let _ = stream.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]);
+                        }
+                    }
+                });
+            }
+        });
+        connects
+    }
+
     fn status_row(next_due_ms: u64) -> serde_json::Value {
         serde_json::json!({"name": spira_config::scheduler_link::SENTINEL_TASK, "mode": "act", "next_due_at": next_due_ms, "last_outcome": "succeeded"})
     }
@@ -555,5 +581,36 @@ mod resident {
             .unwrap();
         assert_eq!(set[2], "broker-down");
         fx.stop();
+    }
+
+    #[test_id(tv4a7ob)]
+    #[test]
+    fn a_broker_only_wake_that_finds_the_outage_as_it_was_makes_one_connect_and_nothing_else() {
+        use std::sync::atomic::Ordering;
+        let dir = testkit::TempDir::new("heimdall-broker-wake");
+        let socket = dir.join("broker.sock");
+        let connects = counting_broker(&socket);
+        let fx = Fixture::new(&[
+            ("SPIRA_HEIMDALL_BROKER_SECS", "1"),
+            ("SPIRA_BROKER_SOCKET", socket.to_str().unwrap()),
+        ]);
+        let program = fx.serve();
+        assert_eq!(program.started(), None);
+        let (state, lists, gates, statuses, connected) = (
+            fx.state(),
+            fx.count(&["condition", "list"]),
+            fx.count(&["section", "get"]),
+            fx.count(&["scheduler", "status"]),
+            connects.load(Ordering::SeqCst),
+        );
+        while connects.load(Ordering::SeqCst) < connected + 2 {
+            std::thread::yield_now(); // waits-on: the program's broker connects; cap: the test's own runner timeout
+        }
+        fx.stop();
+        assert_eq!(fx.state(), state);
+        assert_eq!(fx.count(&["condition", "list"]), lists);
+        assert_eq!(fx.count(&["section", "get"]), gates);
+        assert_eq!(fx.count(&["scheduler", "status"]), statuses);
+        program.silent();
     }
 }

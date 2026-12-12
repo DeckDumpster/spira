@@ -10,7 +10,7 @@ use crate::wake::{self, Look, Why};
 use crate::watch::{Cfg, Snapshot};
 
 /// What woke the program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
     /// A gate row or a heimdall condition changed in the store.
     Store,
@@ -18,6 +18,8 @@ pub enum Cause {
     Files,
     /// The runtime's journal moved: the scheduler's status may have.
     Sched,
+    /// A source of causes ended: nothing would wake the program for what it watched.
+    Lost,
 }
 
 /// What a look at the cheap sources settles: whether anything the full look judges has moved.
@@ -98,6 +100,7 @@ pub fn serve(
                 Ok(l) => {
                     held = Some(fingerprint(&l.snap));
                     deadline = wake::next_look(cfg, &l.snap, &l.carry, d.clock.now_ms())?;
+                    broker_at = d.clock.now_ms() + every;
                 }
                 Err(e) => {
                     eprintln!("spira-heimdall: {e}");
@@ -108,7 +111,6 @@ pub fn serve(
                     });
                 }
             }
-            broker_at = d.clock.now_ms() + every;
             let _ = writeln!(out, "{}", settled(deadline.as_ref()));
             let _ = out.flush();
         }
@@ -119,6 +121,7 @@ pub fn serve(
             _ => (broker_at, true),
         };
         match causes.recv_timeout(ms_in(now, at)) {
+            Ok(Cause::Lost) => return Err("a source of causes ended".into()),
             Ok(Cause::Store) => full = true,
             Ok(Cause::Files | Cause::Sched) => {
                 let seen = local(d);
