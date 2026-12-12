@@ -164,7 +164,7 @@ pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String>
 
 fn build_entry(run: &RoundRun, verify: bool) -> String {
     let mut s = format!(
-        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
+        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\nexport SPIRA_STEP_INPUTS=\"$res/step-inputs.jsonl\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
     );
     if verify && !run.fixtures.is_empty() {
         s.push_str(VERIFY_PRELUDE);

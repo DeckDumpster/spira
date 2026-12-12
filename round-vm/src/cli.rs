@@ -108,7 +108,7 @@ pub fn no_panic(f: impl FnOnce() -> i32) -> i32 {
 }
 
 /// `round-vm preflight-plan (--force | --tree DIR --base REF --head REF)`: prints `key=value` lines
-/// (`plan`, `npaths`, `touched`, `apt_line`, `apt_same`) for spira/round-image-preflight.sh.
+/// (`plan`, `npaths`, `touched`, `inputs`, `apt_line`, `apt_same`) for spira/round-image-preflight.sh.
 fn preflight_plan_verb(args: &[String]) -> i32 {
     use crate::recipe::{apt_lines, preflight_plan, tree_paths, PreflightPlan};
     let (mut tree, mut base, mut head, mut force) = (None, None, None, false);
@@ -126,8 +126,9 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
         }
     }
     let npaths = tree_paths().len();
+    let inputs = tree_paths().join(" ");
     if force {
-        println!("plan=full\nnpaths={npaths}\ntouched=\napt_line=\napt_same=0");
+        println!("plan=full\nnpaths={npaths}\ntouched=\ninputs={inputs}\napt_line=\napt_same=0");
         return 0;
     }
     let (Some(tree), Some(base), Some(head)) = (tree, base, head) else {
@@ -210,7 +211,7 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
         }
     };
     println!(
-        "plan={plan}\nnpaths={npaths}\ntouched={}\napt_line={apt_line}\napt_same={}",
+        "plan={plan}\nnpaths={npaths}\ntouched={}\ninputs={inputs}\napt_line={apt_line}\napt_same={}",
         hit.join(" "),
         u8::from(apt_same)
     );

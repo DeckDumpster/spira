@@ -30,8 +30,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-log="" list="" stage="" cname="" CTR=() CTR_RM=()
+log="" list="" stage="" inputs="" cname="" CTR=() CTR_RM=()
 cleanup() {
+    local rc=$?
+    [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
     [ -n "$cname" ] && timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$cname" >/dev/null 2>&1
     rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"}
 }
@@ -51,7 +53,7 @@ if round-vm preflight-plan --force >/dev/null 2>&1; then plan_cmd=(round-vm)
 else plan_cmd=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
 plan_out="$("${plan_cmd[@]}" preflight-plan "${plan_args[@]}")" || exit 2
 while IFS='=' read -r k v; do
-    case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; apt_line) apt_line="$v" ;; apt_same) apt_same="$v" ;; esac
+    case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; inputs) inputs="$v" ;; apt_line) apt_line="$v" ;; apt_same) apt_same="$v" ;; esac
 done <<<"$plan_out"
 [ -n "$plan" ] && [ "${npaths:-0}" -gt 0 ] || { echo "round-image-preflight: round-vm preflight-plan gave no plan" >&2; exit 1; }
 if [ "$plan" = skip ]; then
