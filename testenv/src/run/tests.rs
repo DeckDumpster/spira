@@ -268,7 +268,9 @@ mod admission_wait {
             scratch_slots: num!("SPIRA_TESTENV_SCRATCH_SLOTS").unwrap_or(4),
             max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
             scratch_root: run.join("scratch"),
-            unit_runner: crate::sandbox::Runner::Container,
+            unit_runner: get("SPIRA_TESTENV_UNIT_RUNNER")
+                .map(|v| crate::sandbox::Runner::parse(&v).unwrap())
+                .unwrap_or(crate::sandbox::Runner::Container),
             sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
             sandbox_target_keep: 24,
             results_retention: spira_config::results_retention::Retention {
@@ -294,7 +296,7 @@ mod admission_wait {
         }
     }
 
-    fn git(dir: &Path, cmd: &str) {
+    pub(super) fn git(dir: &Path, cmd: &str) {
         let ok = Command::new("sh")
             .arg("-c")
             .arg(cmd)
@@ -2961,9 +2963,13 @@ fn a_sandbox_run_leaves_the_script_the_nextest_tiers_under_the_configured_deadli
         ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", "17"),
     ];
     let (lines, _) = sandboxed_unit_run(&keys, &stub);
+    assert_the_rounds_test_step(kept.path(), &lines);
+}
+
+/// `kept` holds what the script found when it started, under [`ROUND_STEP_KEYS`].
+fn assert_the_rounds_test_step(kept: &Path, lines: &[String]) {
     let read = |name: &str| {
-        fs::read_to_string(kept.path().join(name))
-            .unwrap_or_else(|e| panic!("{name}: {e}: {lines:?}"))
+        fs::read_to_string(kept.join(name)).unwrap_or_else(|e| panic!("{name}: {e}: {lines:?}"))
     };
     let run = read("unit-tests.run");
     assert!(
@@ -2976,6 +2982,211 @@ fn a_sandbox_run_leaves_the_script_the_nextest_tiers_under_the_configured_deadli
         config.contains("period = \"13s\"") && config.contains("period = \"17s\""),
         "{config}"
     );
+}
+
+const ROUND_STEP_KEYS: [(&str, &str); 3] = [
+    ("RUST_TEST_THREADS", "7"),
+    ("SPIRA_UNIT_TEST_DEADLINE_SECS", "13"),
+    ("SPIRA_INTEGRATION_TEST_DEADLINE_SECS", "17"),
+];
+
+/// A unit run through the container path, `rc` and `output` standing in for the script; `kept`
+/// receives the files it found in its tree. `prepare` sees the root that holds `repo`.
+#[allow(clippy::too_many_arguments)]
+fn container_unit_run(
+    suites: &str,
+    flags: &[&str],
+    keys: &[(&str, &str)],
+    deny: Option<&str>,
+    shell_only: &str,
+    prepare: &dyn Fn(&Path),
+    (rc, output): (i32, &str),
+    kept: &Path,
+) -> Vec<String> {
+    let (kept, output) = (kept.to_path_buf(), output.to_string());
+    let setup = move |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
+        prepare(root);
+        rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        let (root, kept, output) = (root.to_path_buf(), kept.clone(), output.clone());
+        rt.on(
+            |r| {
+                r.argv
+                    .get(1)
+                    .is_some_and(|a| a.ends_with("spira/unit-tests.sh"))
+            },
+            move |_| {
+                for rel in [
+                    crate::unit::RUN_REL,
+                    crate::unit::WRAPPER_REL,
+                    crate::unit::DENY_REL,
+                    gate::compose::NEXTEST_CONFIG,
+                ] {
+                    if let Some(f) = admission_wait::find_file(&root, rel) {
+                        fs::copy(&f, kept.join(f.file_name().unwrap())).unwrap();
+                    }
+                }
+                crate::runtime::ExecOutcome {
+                    rc,
+                    output: output.clone(),
+                }
+            },
+        );
+    };
+    let (.., lines) = admission_wait::run_flags_rt(
+        "none",
+        suites,
+        deny,
+        None,
+        flags,
+        shell_only,
+        keys,
+        &setup,
+        &|| {},
+    );
+    lines
+}
+
+const BY_CONTAINER: [&str; 4] = ["--runner", "container", "--suites", "unit-tests.sh"];
+
+#[test_id(t0bsu1y)]
+#[test]
+fn a_container_run_leaves_the_script_the_nextest_tiers_under_the_configured_deadlines() {
+    let kept = testkit::TempDir::new("testenv-container-plan");
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &BY_CONTAINER,
+        &ROUND_STEP_KEYS,
+        None,
+        "",
+        &|_| {},
+        (0, ""),
+        kept.path(),
+    );
+    assert_the_rounds_test_step(kept.path(), &lines);
+}
+
+#[test_id(tb3c6yo)]
+#[test]
+fn a_named_test_that_needs_a_running_system_runs_under_nextest_in_the_container() {
+    let name = "a_run_pushes_its_invocation_duration_and_outcome";
+    let listed = |root: &Path| {
+        admission_wait::git(
+            &root.join("repo"),
+            &format!("git checkout -q shell && mkdir testenv && echo {name} > {} && git add testenv && git commit -qm listed && git checkout -q main", crate::sandbox::CONTAINER_TESTS_REL),
+        )
+    };
+    let kept = testkit::TempDir::new("testenv-container-named");
+    let mut keys = ROUND_STEP_KEYS.to_vec();
+    keys.push(("SPIRA_TESTENV_UNIT_RUNNER", "sandbox"));
+    let output = format!(
+        "        PASS [   0.010s] (1/1) a::it m::{name}\n     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n"
+    );
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &["--tests", name],
+        &keys,
+        None,
+        name,
+        &listed,
+        (0, &output),
+        kept.path(),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("runner=container for this run")),
+        "{lines:#?}"
+    );
+    assert_the_rounds_test_step(kept.path(), &lines);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with(&format!("ran 1 test(s): m::{name}"))),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN ran=1 "),
+        "{lines:#?}"
+    );
+}
+
+#[test_id(tjb57e6)]
+#[test]
+fn a_container_that_could_not_start_nextest_is_a_fault_and_no_red_branch() {
+    let kept = testkit::TempDir::new("testenv-container-no-nextest");
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &BY_CONTAINER,
+        &[],
+        None,
+        "",
+        &|_| {},
+        (
+            gate::compose::NO_NEXTEST_RC,
+            "gate: the test sandbox could not start cargo nextest\n",
+        ),
+        kept.path(),
+    );
+    let last = lines.last().unwrap();
+    assert!(
+        last.starts_with("VERDICT FAULT rc=2 ran=0 reason=unit-no-nextest"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("red ")
+            || l.contains(" red unit-tests.sh")
+            || l.contains("suite(s) red")),
+        "{lines:#?}"
+    );
+}
+
+#[test_id(trs4zve)]
+#[test]
+fn a_red_container_run_names_the_failing_tests_from_nextests_output() {
+    let kept = testkit::TempDir::new("testenv-container-red");
+    let output = "        FAIL [   0.020s] (1/1) a m::bad::tbbbbbb\n  stderr ───\n    thread 'm::bad::tbbbbbb' panicked at src/a.rs:9:5:\n    no broker\n     Summary [   0.030s] 1 test run: 0 passed, 1 failed, 0 skipped\n";
+    let lines = container_unit_run(
+        "unit-tests.sh",
+        &BY_CONTAINER,
+        &[],
+        None,
+        "",
+        &|_| {},
+        (100, output),
+        kept.path(),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.ends_with("unit-tests: 1 failing test(s):")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.ends_with("  m::bad::tbbbbbb")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT RED ran=1 red=1"),
+        "{lines:#?}"
+    );
+}
+
+#[test_id(t6i3bvj)]
+#[test]
+fn a_unit_run_beside_other_suites_still_leaves_out_the_denied_tests() {
+    let kept = testkit::TempDir::new("testenv-container-deny");
+    let lines = container_unit_run(
+        "unit-tests.sh,test-a.sh",
+        &["--suites", "unit-tests.sh,test-a.sh"],
+        &[],
+        Some("disabled\ttest:t0aaaaa\tsp-x\t9999999999\n"),
+        "",
+        &|_| {},
+        (0, ""),
+        kept.path(),
+    );
+    let denied = fs::read_to_string(kept.path().join("unit-tests.deny"));
+    assert_eq!(denied.ok().as_deref(), Some("::t0aaaaa\n"), "{lines:#?}");
 }
 
 #[test_id(tw579qz)]

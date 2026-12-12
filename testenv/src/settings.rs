@@ -60,7 +60,7 @@ pub struct Settings {
     /// How long the unit tier's compile may run before it is cut as a hang
     /// (`SPIRA_TESTENV_BUILD_HANG_SECS`); the suite cap does not count it.
     pub build_hang_secs: u64,
-    /// The gate's per-test deadlines of a sandbox unit run: `src/` tests, then `tests/` targets.
+    /// The gate's per-test deadlines of a unit run: `src/` tests, then `tests/` targets.
     pub unit_deadline: Deadline,
     pub integration_deadline: Deadline,
     pub gate_cap: u64,

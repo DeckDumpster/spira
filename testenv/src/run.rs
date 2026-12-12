@@ -1906,7 +1906,7 @@ fn run_recorded(
         Err(fault) => return fault,
     };
     let mut denied_tests: Vec<String> = Vec::new();
-    if unit_only {
+    if crate::unit::selected(&selected) {
         match crate::unit::write_deny(&wt.path, &deny) {
             Ok(names) => denied_tests = names,
             Err(e) => {
@@ -2184,6 +2184,11 @@ fn run_recorded(
             &results,
             rec,
         );
+    }
+    if crate::unit::selected(&active) {
+        if let Err(fault) = plan_test_step(deps, &s, &wt.path) {
+            return fault;
+        }
     }
     // ---- build in place (or stage the prebuilt set: D8) -----------------------------
     let (pdir, artifacts) = match &prebuilt {
@@ -3001,6 +3006,12 @@ fn run_recorded(
     // exit-file wait gave up under load) — their verdict is unknown, never a red, and
     // takes priority over whatever other suites did: a batch that can't vouch for every
     // suite reports VERDICT FAULT, not RED, and names the ones it lost.
+    if records
+        .get(crate::unit::SCRIPT)
+        .is_some_and(|r| r.rc == Some(gate::compose::NO_NEXTEST_RC))
+    {
+        return no_nextest(deps, "container", ran);
+    }
     let faulted = outcome.faulted();
     if !faulted.is_empty() {
         deps.log(&format!(
@@ -3079,6 +3090,13 @@ fn run_recorded(
     let results_s = results.display().to_string();
     if !reds.is_empty() {
         deps.log(&format!("{} suite(s) red", reds.len()));
+        if reds.iter().any(|r| r == crate::unit::SCRIPT) {
+            let out = fs::read_to_string(results.join(format!("{}.out", crate::unit::SCRIPT)))
+                .unwrap_or_default();
+            for l in crate::unit::failing_report(&out) {
+                deps.log(&l);
+            }
+        }
         if let Some((_, o)) = gate_diag(deps, &artifacts, &results_s, &run_env) {
             for l in o.lines() {
                 (deps.out)(l);
@@ -3336,10 +3354,35 @@ struct CleanLabels<'a> {
     repo: &'a str,
 }
 
-/// Regenerate `spira/conf.d.keys.generated.sh` on the host, as the worktree's owner, before the
-/// container mounts it for its unprivileged user: conf.sh refuses a stale file and cannot
-/// rewrite one there. Runs on the prebuilt-artifacts path too, which skips [`build`].
-// batch-job: a local registry regeneration, bounded by the host rather than a remote
+/// Leaves the unit script the round's test step; the answer is the test threads it was given.
+fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path) -> Result<u64, Finish> {
+    let threads = (deps.env)("RUST_TEST_THREADS")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(spira_config::admission::RUN_TEST_THREADS);
+    crate::unit::workspace_metadata(tree)
+        .and_then(|meta| {
+            crate::unit::write_test_step(
+                tree,
+                &meta,
+                s.unit_deadline,
+                s.integration_deadline,
+                threads,
+            )
+        })
+        .map_err(|e| {
+            deps.log(&format!("unit-tests: {e}"));
+            Finish::fault(2, "unit-run-plan", 0)
+        })?;
+    Ok(threads)
+}
+
+fn no_nextest(deps: &Deps, runner: &str, ran: usize) -> Finish {
+    deps.log(&format!(
+        "unit-tests: the {runner} could not start cargo nextest — no test was judged"
+    ));
+    Finish::fault(2, "unit-no-nextest", ran)
+}
+
 /// A filtered unit run in the sandbox (sp-yx0yu9): `spira/unit-tests.sh` under bwrap in this
 /// run's worktree, its cargo target kept per branch under `testenv.sandbox_target_root`. The
 /// same `.out`/`.result` files and verdict as the container path; no image, volume or test DB.
@@ -3380,22 +3423,10 @@ fn run_sandboxed(
     };
     let _ = fs::create_dir_all(&target);
     crate::sandbox::touch(&target);
-    let threads = (deps.env)("RUST_TEST_THREADS")
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(spira_config::admission::RUN_TEST_THREADS);
-    let planned = crate::unit::workspace_metadata(tree).and_then(|meta| {
-        crate::unit::write_sandbox_run(
-            tree,
-            &meta,
-            s.unit_deadline,
-            s.integration_deadline,
-            threads,
-        )
-    });
-    if let Err(e) = planned {
-        deps.log(&format!("unit-tests: {e}"));
-        return Finish::fault(2, "unit-run-plan", 0);
-    }
+    let threads = match plan_test_step(deps, s, tree) {
+        Ok(t) => t,
+        Err(fault) => return fault,
+    };
     let root = s.sandbox_target_root.trim();
     let profile =
         crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
@@ -3464,8 +3495,7 @@ fn run_sandboxed(
         return Finish::fault(2, crate::unit::BUILD_HANG, 0);
     }
     if ran.rc == Some(gate::compose::NO_NEXTEST_RC) {
-        deps.log("unit-tests: the sandbox could not start cargo nextest — no test was judged");
-        return Finish::fault(2, "unit-no-nextest", 0);
+        return no_nextest(deps, "sandbox", 0);
     }
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);
@@ -3558,6 +3588,9 @@ fn sandbox_red(script: &str, ran: &crate::sandbox::Ran) -> Finish {
     }
 }
 
+/// Regenerate `spira/conf.d.keys.generated.sh` on the host, as the worktree's owner, before the
+/// container mounts it for its unprivileged user: conf.sh refuses a stale file and cannot
+/// rewrite one there. Runs on the prebuilt-artifacts path too, which skips [`build`].
 fn warm_conf_gen(wt: &Path) -> Option<Finish> {
     let conf_gen = wt.join("spira/conf-gen.sh");
     if conf_gen.exists() {
