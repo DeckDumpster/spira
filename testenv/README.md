@@ -115,6 +115,12 @@ in its place. The tree's `lint` tiers and `owed` stay as extra checks before a s
 registered check. A check whose `argv` runs a script from the candidate's tree leaves that script in the
 candidate's hands.
 
+Under a policy's `isolation = "offline"`, each check's container has no network, every capability dropped and
+no-new-privileges, and mounts exactly two kinds of thing: a fresh checkout of the commit under test, holding
+that commit alone, removed after the check; and its fixtures, read-only. No warm cache, share, deny list or
+overlay is mounted. Before any check starts the runtime must prove itself rootless and hold every image
+already, or the run is `VERDICT FAULT rc=2 reason=container-backend` and nothing is pulled.
+
 ### The over-cap backstop
 
 With `SPIRA_TESTENV_RUN_SCOPE` on, a run re-execs into its own transient systemd scope (`spira-testenv-<pid>`)

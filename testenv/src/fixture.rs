@@ -1327,6 +1327,8 @@ pub mod fake {
         pub plan_answer: Mutex<Option<ExecOutcome>>,
         /// Foreign-repository tiers run (`run_once`), and the rc each tier name answers.
         pub once_calls: Mutex<Vec<crate::runtime::RunRequest>>,
+        /// What the offline profile's check refuses with; None = fit.
+        pub offline_refusal: Mutex<Option<String>>,
         /// Called with each `run_once` request as the container starts.
         pub on_run_once: Mutex<Option<RunOnceHook>>,
         pub once_rc: Mutex<std::collections::HashMap<String, i32>>,
@@ -1535,6 +1537,13 @@ pub mod fake {
     }
 
     impl ContainerRuntime for FakeRuntime {
+        fn check_offline(&self, _: &[String], _: &std::path::Path) -> Result<(), String> {
+            self.offline_refusal
+                .lock()
+                .unwrap()
+                .clone()
+                .map_or(Ok(()), Err)
+        }
         fn run_once(&self, req: &crate::runtime::RunRequest) -> ExecOutcome {
             self.once_calls.lock().unwrap().push(req.clone());
             if let Some(hook) = &*self.on_run_once.lock().unwrap() {

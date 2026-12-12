@@ -110,23 +110,7 @@ impl DockerCli for ProcDocker {
     }
 
     fn query(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
-        let errs = runtime::temp_output();
-        let Ok(err_file) = fs::File::create(&errs) else {
-            return ExecOutcome {
-                rc: 127,
-                output: format!("cannot make {}", errs.display()),
-            };
-        };
-        let mut cmd = self.command(args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(err_file);
-        let mut out = runtime::capture_bounded(cmd, deadline);
-        if out.rc != 0 && out.rc != 127 {
-            out.output = runtime::read_lossy(&errs);
-        }
-        let _ = fs::remove_file(&errs);
-        out
+        runtime::query(self.command(args), deadline)
     }
 
     fn run(
@@ -271,10 +255,19 @@ impl Docker {
             .ok_or_else(|| self.unfit("the daemon reports no ID", "Check the daemon"))
     }
 
-    /// The ID `image` has on the daemon, pulled first when it is absent.
-    fn image_id(&self, image: &str) -> Result<String, String> {
+    /// The ID `image` has on the daemon; an absent one is pulled first when `pull` allows it.
+    fn image_id(&self, image: &str, pull: bool) -> Result<String, String> {
         let inspect = |s: &Self| s.ask(&["image", "inspect", "--format", "{{.Id}}", image]);
         let mut o = inspect(self);
+        if !o.ok() && !pull {
+            return Err(self.unfit(
+                &format!(
+                    "the image {image} is not on the host ({}), and the offline profile never pulls",
+                    last_line(&o.output)
+                ),
+                "Load it on the daemon first",
+            ));
+        }
         if !o.ok() {
             let pulled = self.ask(&["pull", image]);
             if !pulled.ok() {
@@ -311,11 +304,11 @@ impl Docker {
         v
     }
 
-    fn checked(&self, images: &[String], results: &Path) -> Result<(), String> {
+    fn checked(&self, images: &[String], results: &Path, pull: bool) -> Result<(), String> {
         let daemon_id = self.fit()?;
         let mut ids = BTreeMap::new();
         for image in images {
-            ids.insert(image.clone(), self.image_id(image)?);
+            ids.insert(image.clone(), self.image_id(image, pull)?);
         }
         let record = self.record(&daemon_id, json!({ "stage": "check", "images": ids }));
         fs::write(results.join(CHECK_RECORD), format!("{record}\n")).map_err(|e| {
@@ -384,7 +377,7 @@ impl Docker {
                 "One run uses one daemon",
             ));
         }
-        for (i, o) in req.overlays.iter().enumerate() {
+        for (i, o) in req.overlay_mounts().iter().enumerate() {
             let volume = Self::volume_name(name, i);
             let opts = format!(
                 "lowerdir={},upperdir={},workdir={},userxattr",
@@ -474,7 +467,7 @@ pub fn create_args(req: &RunRequest, image_id: &str) -> Vec<String> {
     a.push(format!("{OWNER_LABEL}={}", req.name));
     a.push("-v".into());
     a.push(format!("{}:{}:Z", req.mount.display(), req.workdir));
-    for (host, ctr) in &req.mounts {
+    for (host, ctr) in req.shared_mounts() {
         a.push("-v".into());
         a.push(format!("{}:{ctr}:z", host.display()));
     }
@@ -482,7 +475,7 @@ pub fn create_args(req: &RunRequest, image_id: &str) -> Vec<String> {
         a.push("-v".into());
         a.push(format!("{}:{ctr}:ro,z", host.display()));
     }
-    for (i, o) in req.overlays.iter().enumerate() {
+    for (i, o) in req.overlay_mounts().iter().enumerate() {
         a.push("-v".into());
         a.push(format!("{}:{}", Docker::volume_name(&req.name, i), o.ctr));
     }
@@ -493,6 +486,9 @@ pub fn create_args(req: &RunRequest, image_id: &str) -> Vec<String> {
     if let Some(n) = req.pids_limit {
         a.push(runtime::PIDS_LIMIT_FLAG.into());
         a.push(n.to_string());
+    }
+    if req.offline {
+        a.extend(runtime::OFFLINE_FLAGS.map(String::from));
     }
     a.push("-w".into());
     a.push(req.workdir.clone());
@@ -593,7 +589,11 @@ impl ContainerRuntime for Docker {
     }
 
     fn check_backend(&self, images: &[String], results: &Path) -> Result<(), String> {
-        self.checked(images, results)
+        self.checked(images, results, true)
+    }
+
+    fn check_offline(&self, images: &[String], results: &Path) -> Result<(), String> {
+        self.checked(images, results, false)
     }
 
     fn tree_remover(&self) -> TreeRemover {
@@ -1119,6 +1119,7 @@ mod tests {
             cpus: Some("3".into()),
             pids_limit: Some(777),
             ends_itself: true,
+            offline: false,
         }
     }
 
@@ -1176,6 +1177,81 @@ mod tests {
         assert!(overlay
             .iter()
             .any(|x| x.starts_with("o=lowerdir=low,upperdir=up,workdir=wk")));
+    }
+
+    fn profiled(name: &str, results: &Path) -> RunRequest {
+        RunRequest {
+            offline: true,
+            ..request(name, results)
+        }
+    }
+
+    #[test_id(tl0i5ma)]
+    #[test]
+    fn a_profiled_tier_is_created_without_network_or_capability_and_mounts_only_its_two_things() {
+        let s = Scripted::new();
+        let root = testkit::TempDir::new("docker-offline-create");
+        let d = docker(&s);
+        d.check_offline(&["i".to_string()], root.path()).unwrap();
+        assert_eq!(d.run_once(&profiled("t-gate", root.path())).rc, 0);
+        let create = s
+            .calls()
+            .into_iter()
+            .find(|c| c[0] == "create")
+            .expect("a create call");
+        let at = |f: &str| {
+            create
+                .iter()
+                .position(|x| x == f)
+                .map(|i| create[i + 1].clone())
+        };
+        assert_eq!(at("--network").as_deref(), Some("none"));
+        assert_eq!(at("--cap-drop").as_deref(), Some("ALL"));
+        assert_eq!(at("--security-opt").as_deref(), Some("no-new-privileges"));
+        let mounts: Vec<_> = create
+            .windows(2)
+            .filter(|w| w[0] == "-v")
+            .map(|w| w[1].clone())
+            .collect();
+        assert_eq!(mounts, ["tree:w:Z", "fix:f:ro,z"]);
+        assert!(!s.called(&["volume", "create"]), "{:?}", s.calls());
+    }
+
+    #[test_id(tz6r3qw)]
+    #[test]
+    fn a_profiled_run_never_pulls_an_absent_image_and_names_it() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.images.clear();
+            d.pullable.insert("i".into(), "sha256:bbbb".into());
+        });
+        let root = testkit::TempDir::new("docker-offline-absent");
+        let d = docker(&s);
+        let e = d
+            .check_offline(&["i".to_string()], root.path())
+            .unwrap_err();
+        assert!(
+            e.contains("image i is not on the host") && e.contains(scripted::ENDPOINT),
+            "{e}"
+        );
+        assert!(!s.called(&["pull"]), "{:?}", s.calls());
+        assert_eq!(d.run_once(&profiled("t-gate", root.path())).rc, RC_BACKEND);
+        assert!(!s.called(&["create"]));
+    }
+
+    #[test_id(tr0579t)]
+    #[test]
+    fn a_profiled_run_on_a_daemon_that_is_not_rootless_starts_nothing() {
+        let s = Scripted::new();
+        s.with(|d| d.info["SecurityOptions"] = json!(["name=seccomp"]));
+        let root = testkit::TempDir::new("docker-offline-rootful");
+        let d = docker(&s);
+        let e = d
+            .check_offline(&["i".to_string()], root.path())
+            .unwrap_err();
+        assert!(e.contains("not rootless"), "{e}");
+        assert_eq!(d.run_once(&profiled("t-gate", root.path())).rc, RC_BACKEND);
+        assert!(!s.called(&["create"]) && s.daemon.lock().unwrap().starts.is_empty());
     }
 
     #[test_id(tsyi68i)]

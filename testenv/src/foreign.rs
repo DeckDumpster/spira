@@ -897,6 +897,13 @@ const THREAD_ENV: [&str; 3] = [
     "NEXTEST_TEST_THREADS",
 ];
 
+/// What the offline isolation profile checks out afresh for each check.
+#[derive(Debug, Clone, Copy)]
+pub struct Isolated<'a> {
+    pub repo: &'a Path,
+    pub commit: &'a str,
+}
+
 pub struct TierRun<'a> {
     pub cache: &'a Cache,
     pub rt: &'a dyn ContainerRuntime,
@@ -905,6 +912,9 @@ pub struct TierRun<'a> {
     pub repo: &'a str,
     pub decl: &'a Decl,
     pub tree: &'a Path,
+    /// Set under the offline isolation profile: a check mounts its own checkout in place of `tree`,
+    /// and no cache, deny list or overlay. The cache must hold no share.
+    pub isolated: Option<Isolated<'a>>,
     pub results: &'a Path,
     pub key: &'a str,
     pub deadline: Option<Instant>,
@@ -965,15 +975,6 @@ impl TierRun<'_> {
         if !tier.needs.is_empty() {
             return self.run_on_host(name, &running, t0);
         }
-        if self.cache.prepare().is_err() {
-            return (Outcome::Fault("cache-dir"), 0);
-        }
-        for t in self.cache.reap_idle() {
-            (self.log)(&format!(
-                "{name}: removed {}, unused past the idle window",
-                t.display()
-            ));
-        }
         static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let cname = format!(
             "testenv-foreign-{}-{}-{}-{name}",
@@ -981,15 +982,30 @@ impl TierRun<'_> {
             std::process::id(),
             RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let attached =
-            match self
-                .cache
-                .attach(&cname, self.deadline.map(|d| d + *excused), self.log)
-            {
-                Ok(a) => a,
-                Err(reason) => return (Outcome::Fault(reason), t0.elapsed().as_secs()),
-            };
-        *excused += attached.waited;
+        let attached = match self.isolated {
+            Some(_) => None,
+            None => {
+                if self.cache.prepare().is_err() {
+                    return (Outcome::Fault("cache-dir"), 0);
+                }
+                for t in self.cache.reap_idle() {
+                    (self.log)(&format!(
+                        "{name}: removed {}, unused past the idle window",
+                        t.display()
+                    ));
+                }
+                match self
+                    .cache
+                    .attach(&cname, self.deadline.map(|d| d + *excused), self.log)
+                {
+                    Ok(a) => {
+                        *excused += a.waited;
+                        Some(a)
+                    }
+                    Err(reason) => return (Outcome::Fault(reason), t0.elapsed().as_secs()),
+                }
+            }
+        };
         let _run_dir = self
             .cache
             .share
@@ -1005,7 +1021,7 @@ impl TierRun<'_> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (k, v) in self.cache.env() {
-            if !tier.env.contains_key(k) {
+            if attached.is_some() && !tier.env.contains_key(k) {
                 env.push((k.into(), v.into()));
             }
         }
@@ -1015,10 +1031,13 @@ impl TierRun<'_> {
                 env.push((k.into(), share.to_string()));
             }
         }
-        let mut mounts = self.cache.mounts();
+        let mut mounts = attached
+            .as_ref()
+            .map(|_| self.cache.mounts())
+            .unwrap_or_default();
         let (ro_mounts, fixture_env) = fixture_mounts(tier);
         env.extend(fixture_env);
-        if let Some(list) = self.deny_list {
+        if let Some(list) = self.deny_list.filter(|_| attached.is_some()) {
             use spira_config::unit_tier::DENY_LIST_ENV;
             env.retain(|(k, _)| k != DENY_LIST_ENV);
             env.push((
@@ -1030,15 +1049,30 @@ impl TierRun<'_> {
                 system_paths::guest::FOREIGN_DENY_LIST.into(),
             ));
         }
+        let mount = match self.isolated {
+            None => self.tree.to_path_buf(),
+            Some(of) => {
+                // Under `upper`, which every backend's tree remover takes whatever owns it.
+                let dir = self.cache.run_dir(&cname).join("upper").join("tree");
+                if let Err(e) = crate::worktree::private_checkout(of.repo, &dir, of.commit) {
+                    (self.log)(&format!(
+                        "{name}: cannot make its private checkout of {}: {e}; the check did not start",
+                        of.commit
+                    ));
+                    return (Outcome::Fault("checkout"), t0.elapsed().as_secs());
+                }
+                dir
+            }
+        };
         let req = RunRequest {
             name: cname.clone(),
             image: self.decl.image_for(name).to_string(),
-            mount: self.tree.to_path_buf(),
+            mount,
             workdir: self.decl.workdir.clone(),
             env,
             mounts,
             ro_mounts,
-            overlays: vec![attached.overlay.clone()],
+            overlays: attached.iter().map(|a| a.overlay.clone()).collect(),
             argv: tier.argv.clone(),
             timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),
             deadline: self.deadline.map(|d| d + *excused),
@@ -1046,6 +1080,7 @@ impl TierRun<'_> {
             cpus: Some(share.to_string()),
             pids_limit: Some(self.pids_limit),
             ends_itself: true,
+            offline: self.isolated.is_some(),
         };
         running.log(&req.output);
         running.step("container");
@@ -1066,8 +1101,9 @@ impl TierRun<'_> {
                 spira_config::session_containers::release(run, &cname);
             }
         }
+        let cached = attached.is_some();
         drop(attached);
-        if self.cache.share.is_none() {
+        if cached && self.cache.share.is_none() {
             if rc == 0 {
                 self.cache.publish(&cname, self.log);
             } else {
@@ -1125,6 +1161,7 @@ impl TierRun<'_> {
             cpus: None,
             pids_limit: Some(self.pids_limit),
             ends_itself: false,
+            offline: false,
         };
         running.log(&req.output);
         running.step("host");
@@ -1480,6 +1517,7 @@ mod tests {
             pids_limit: 12345,
             deny_list: None,
             session: None,
+            isolated: None,
         };
         run.run("a");
         let calls = rt.once_calls.lock().unwrap();
@@ -1606,6 +1644,7 @@ mod tests {
             pids_limit: 1,
             deny_list: None,
             session: None,
+            isolated: None,
         }
     }
 
