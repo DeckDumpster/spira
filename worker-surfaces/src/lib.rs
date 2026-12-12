@@ -48,7 +48,7 @@ fn answer(env: &Env, request: &Request) -> Result<String, String> {
             request.fact, request.deadline_ms
         ));
     }
-    run::run(env, &request.fact, &request.input)
+    run::run(env, &request.fact, &request.input, request.now_ms)
 }
 
 /// Answers each line of `from` on `to` until `from` ends.

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ports::Counted as _;
+use runtime::ports::{Clock as _, VirtualClock};
 use runtime::programs::{declared, Message, Programs, Reply, Request, Response};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -186,6 +187,40 @@ pub(crate) fn now_ms() -> u64 {
     runtime::ports::Clock::now_ms(&runtime::ports::WallClock)
 }
 
+/// One reply's wait, on the clock its deadline is judged on.
+pub(crate) enum Wait<'a> {
+    Wall(Instant),
+    Virtual(&'a VirtualClock, u64),
+}
+
+impl<'a> Wait<'a> {
+    pub(crate) fn begin(clock: Option<&'a VirtualClock>) -> Wait<'a> {
+        match clock {
+            Some(clock) => Wait::Virtual(clock, clock.now_ms()),
+            None => Wait::Wall(Instant::now()),
+        }
+    }
+
+    fn left(&self, deadline: Duration) -> Duration {
+        let gone = match self {
+            Wait::Wall(began) => began.elapsed(),
+            Wait::Virtual(clock, began) => {
+                Duration::from_millis(clock.now_ms().saturating_sub(*began))
+            }
+        };
+        deadline.saturating_sub(gone)
+    }
+
+    /// How long a wait may block in real time with `left` to run. A virtual clock does not move
+    /// with real time, so there only the reply or the program's end ends the wait.
+    pub(crate) fn block_for(&self, left: Duration) -> Option<Duration> {
+        match self {
+            Wait::Wall(_) => Some(left),
+            Wait::Virtual(..) => None,
+        }
+    }
+}
+
 pub struct Hosted {
     spawn: Arc<dyn Spawn>,
     seen: BTreeMap<String, Mutex<Seen>>,
@@ -196,6 +231,8 @@ pub struct Hosted {
     /// Programs that stay running, each held by its own supervising source.
     residents: BTreeMap<String, Arc<crate::resident::Handle>>,
     supervisors: Mutex<Vec<crate::resident::Resident>>,
+    /// The clock reply deadlines are judged on; the wall clock when none.
+    clock: Option<VirtualClock>,
 }
 
 impl Hosted {
@@ -215,7 +252,14 @@ impl Hosted {
             ids: AtomicU64::new(1),
             residents: BTreeMap::new(),
             supervisors: Mutex::new(vec![]),
+            clock: None,
         }
+    }
+
+    /// Judges every reply's deadline on `clock` instead of the wall clock.
+    pub fn on_virtual_clock(mut self, clock: VirtualClock) -> Hosted {
+        self.clock = Some(clock);
+        self
     }
 
     /// Hosts `program` as one that stays running: its source ([`Hosted::sources`]) starts it, sends
@@ -355,7 +399,7 @@ impl Hosted {
             deadline_ms: m.deadline_ms,
         };
         let line = serde_json::to_string(&request).map_err(|e| Failure::Said(e.to_string()))?;
-        let began = Instant::now();
+        let wait = Wait::begin(self.clock.as_ref());
         let deadline = Duration::from_millis(m.deadline_ms);
         let ended = |running: &mut Running, what: &str, grace: Duration| {
             Failure::Ended(format!("{program} {what}: {}", running.child.stop(grace)))
@@ -369,14 +413,14 @@ impl Hosted {
         );
         let mut reply = String::new();
         loop {
-            let left = deadline.saturating_sub(began.elapsed());
+            let left = wait.left(deadline);
             if left.is_zero() {
                 return Err(ended(running, &late, Duration::ZERO));
             }
             running
                 .from
                 .get_ref()
-                .set_read_timeout(Some(left))
+                .set_read_timeout(wait.block_for(left))
                 .map_err(|e| Failure::Said(e.to_string()))?;
             reply.clear();
             match running.from.read_line(&mut reply) {
@@ -435,7 +479,8 @@ impl Programs for Hosted {
 
     fn ask(&self, m: &Message) -> Reply {
         if let Some(resident) = self.residents.get(&m.program) {
-            return resident.ask(m);
+            let wait = Wait::begin(self.clock.as_ref());
+            return resident.ask(m, wait.block_for(Duration::from_millis(m.deadline_ms)));
         }
         let Some(idle) = self.programs.get(&m.program) else {
             return Reply::Failed(format!("no program {} is hosted", m.program));
@@ -496,6 +541,8 @@ impl Programs for Hosted {
 
 #[cfg(test)]
 mod tests {
+    use runtime::ports::VirtualClock;
+
     use super::*;
 
     #[derive(Clone, Copy)]
@@ -512,6 +559,8 @@ mod tests {
         RefusesLate,
         /// Takes one byte of a message, then closes with the rest unread.
         ClosesUnread,
+        /// Answers every message only after many times its deadline of real time.
+        AnswersLate,
     }
 
     struct Fake(Arc<Mutex<Option<String>>>);
@@ -577,6 +626,17 @@ mod tests {
                             };
                             writeln!(to, "{}", serde_json::to_string(&said).unwrap()).unwrap();
                         }
+                        Does::AnswersLate => {
+                            // clock-safe: what is tested is a reply that real time has made late
+                            std::thread::sleep(Duration::from_millis(500));
+                            let said = Response {
+                                id: request.id,
+                                ok: Some(format!("{{\"fact\":\"{}\"}}", request.fact)),
+                                err: None,
+                            };
+                            // A host that gave up has closed its end.
+                            let _ = writeln!(to, "{}", serde_json::to_string(&said).unwrap());
+                        }
                         Does::DiesOnTheFirst => {
                             *ends.lock().unwrap() = Some("exit status: 3".into());
                             return;
@@ -637,6 +697,53 @@ mod tests {
         assert!(
             why.contains("source-fixture") && why.contains("30 ms") && why.contains("deadline"),
             "{why}"
+        );
+    }
+
+    #[test_id(tv46nef)]
+    #[test]
+    fn a_reply_is_late_only_by_the_clock_the_host_judges_it_on() {
+        let answered = Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into());
+        let on_a_standing_clock = |does| hosted(does).0.on_virtual_clock(VirtualClock::new(0));
+        assert_eq!(
+            on_a_standing_clock(&[Does::AnswersLate]).ask(&message(10)),
+            answered
+        );
+        let exited = on_a_standing_clock(&[Does::DiesOnTheFirst]).ask(&message(10));
+        assert!(
+            matches!(&exited, Reply::Failed(why) if why.contains("source-fixture exited")),
+            "{exited:?}"
+        );
+        let late = hosted(&[Does::AnswersLate]).0.ask(&message(10));
+        assert!(
+            matches!(&late, Reply::Failed(why) if why.starts_with(
+                "source-fixture did not answer within 10 ms (the deadline passed)"
+            )),
+            "{late:?}"
+        );
+    }
+
+    #[test_id(t93dqno)]
+    #[test]
+    fn a_resident_programs_reply_is_waited_for_on_the_same_clock() {
+        let (_, program) = hosted(&[Does::AnswersLate]);
+        let host = Hosted::new([], program.clone())
+            .resident("source-fixture", "listen", [])
+            .on_virtual_clock(VirtualClock::new(0));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let _running = runtime.spawn(host.sources().remove(0).run(tx));
+        // waits-on: the supervisor starting the program; cap the test's own deadline
+        while program.started.load(Ordering::SeqCst) < 1 {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            host.ask(&message(10)),
+            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
         );
     }
 

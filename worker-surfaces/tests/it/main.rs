@@ -1,6 +1,6 @@
 // The engine path of the surfaces worker: mail.wake's row booted on the engine, its effects run
 // by the service's `Effects`, which sends them to the program the host starts. The program is the
-// built binary and the mailbox a temporary maildir; only the engine's clock is virtual.
+// built binary and the mailbox a temporary maildir.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use runtime::host::{Submit, VirtualDriver};
-use runtime::ports::VirtualClock;
+use runtime::ports::{Clock, VirtualClock};
 use runtime::{Engine, MemJournal};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
@@ -328,6 +328,62 @@ pub(crate) fn hour_of(
     hour_with(task, running, run, config, facts, keep, vec![])
 }
 
+/// The program's environment for a run: `config` in a file under `root`, and a `PATH` that names
+/// only an empty directory, so no effect can resolve a program.
+pub(crate) fn program_env(
+    root: &std::path::Path,
+    run: &std::path::Path,
+    config: &[(&str, &str)],
+) -> Vec<(&'static str, String)> {
+    let mut pairs = vec![
+        ("SPIRA_RUN", run.to_string_lossy().into_owned()),
+        (
+            "SPIRA_LC_SOCKET",
+            root.join("no-store.sock").to_string_lossy().into_owned(),
+        ),
+        ("SPIRA_METRICS_ENDPOINT", String::new()),
+    ];
+    pairs.extend(config.iter().map(|(k, v)| (*k, v.to_string())));
+    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let toml = spira_config::process::fixture_toml(root, &borrowed);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let no_programs = root.join("no-programs");
+    std::fs::create_dir_all(&no_programs).unwrap();
+    vec![
+        (
+            spira_config::process::TOML_ENV,
+            toml.to_string_lossy().into_owned(),
+        ),
+        ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+        ("HOME", root.to_string_lossy().into_owned()),
+        ("PATH", no_programs.to_string_lossy().into_owned()),
+    ]
+}
+
+/// The running program hosted for a run on `clock`, off the wall clock: the host judges each
+/// reply's deadline on `clock`, and the program's own now stands where `clock` does here.
+pub(crate) fn host(
+    clock: VirtualClock,
+    mut env: Vec<(&'static str, String)>,
+    running: bool,
+) -> Hosted {
+    env.push((
+        spira_config::vtime::VAR,
+        (clock.now_ms() / 1000).to_string(),
+    ));
+    let bin = testkit::bin_exe(WORKER);
+    let once = Once {
+        dir: bin.parent().unwrap().to_path_buf(),
+        env,
+        started: AtomicBool::new(!running),
+    };
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    Hosted::new([WORKER.to_string()], Arc::new(once))
+        .running(WORKER, ours.effects)
+        .on_virtual_clock(clock)
+}
+
 /// [`hour_of`], with `heard` submitted to the engine as the sources would: (stream, event).
 pub(crate) fn hour_with(
     task: &str,
@@ -339,21 +395,7 @@ pub(crate) fn hour_with(
     heard: Vec<(&str, runtime::EventKind)>,
 ) -> Said {
     let root = testkit::TempDir::new("surfaces-engine-path");
-    let mut pairs = vec![
-        ("SPIRA_RUN", run.to_string_lossy().into_owned()),
-        (
-            "SPIRA_LC_SOCKET",
-            root.path()
-                .join("no-store.sock")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        ("SPIRA_METRICS_ENDPOINT", String::new()),
-    ];
-    pairs.extend(config.iter().map(|(k, v)| (*k, v.to_string())));
-    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let toml = spira_config::process::fixture_toml(root.path(), &borrowed);
-    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let env = program_env(root.path(), run, config);
     let settings = Settings::from_lookup(&|k| {
         if let Some((_, v)) = config.iter().find(|(key, _)| *key == k) {
             return Ok(v.to_string());
@@ -374,23 +416,12 @@ pub(crate) fn hour_with(
         .filter(|r| r.name == task || r.name == OTHER_TASK)
         .collect();
     assert_eq!(registrations.len(), 2, "{task} and {OTHER_TASK} are rows");
-    let bin = testkit::bin_exe(WORKER);
-    let once = Once {
-        dir: bin.parent().unwrap().to_path_buf(),
-        env: vec![
-            (
-                spira_config::process::TOML_ENV,
-                toml.to_string_lossy().into_owned(),
-            ),
-            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
-            ("HOME", root.path().to_string_lossy().into_owned()),
-            ("PATH", std::env::var("PATH").unwrap_or_default()),
-        ],
-        started: AtomicBool::new(!running),
-    };
-    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
-    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = VirtualClock::new(now_ms);
+    let programs = host(VirtualClock::clone(&clock), env, running);
     let kept = Arc::new(Kept {
         effects: Effects {
             world: task_kernel::world::World {
@@ -403,11 +434,6 @@ pub(crate) fn hour_with(
         said: Default::default(),
         keep,
     });
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let clock = VirtualClock::new(now_ms);
     let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev));

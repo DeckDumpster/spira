@@ -45,6 +45,7 @@ system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
 deciders = { path = "../deciders" }
 incident = { path = "../incident" }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 duty = { path = "../duty" }
 spira-submission = { path = "../spira-submission" }
 cr = { path = "../cr" }
