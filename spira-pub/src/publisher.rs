@@ -652,7 +652,9 @@ impl Inner {
         drop(s);
         if !closing {
             self.say(&format!(
-                "lost the broker with {dropped} message(s) undelivered: {why}"
+                "lost the broker with {dropped} message(s) undelivered: {why} (at {}, client {})",
+                utc(self.clock.now_ms()),
+                self.client_id
             ));
         }
         if dropped > 0 {
@@ -721,6 +723,25 @@ impl Inner {
             }
         }
     }
+}
+
+fn utc(ms: u64) -> String {
+    let (days, secs) = ((ms / 86_400_000) as i64, ms / 1000 % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
 }
 
 #[cfg(test)]
@@ -1043,5 +1064,50 @@ mod tests {
             broker.join().unwrap(),
             "a dial came with no publish to cause it"
         );
+    }
+
+    #[test_id(tpl0st1)]
+    #[test]
+    fn a_connection_closed_without_a_disconnect_is_logged_with_its_time_and_client_id() {
+        let dir = testkit::TempDir::new("pub-lost");
+        let socket = dir.path().join("b.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf).unwrap();
+            c.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+        });
+        let (sink, lines) = std::sync::mpsc::channel::<String>();
+        let sink = Mutex::new(sink);
+        let mut options = Options::new(
+            &socket,
+            Arc::new(VirtualClock::new(1_765_454_400_000)),
+            Box::new(SeededRng::new(7)),
+        );
+        options.log = Arc::new(move |l| {
+            let _ = sink.lock().unwrap().send(l.to_string());
+        });
+        let p = Publisher::with("lost", options).unwrap();
+        let _ = p.connect();
+        server.join().unwrap();
+        let line = std::iter::from_fn(|| lines.recv_timeout(Duration::from_secs(5)).ok())
+            .find(|l| l.contains("lost the broker"))
+            .expect("a lost-the-broker line");
+        let id = &p.inner.client_id;
+        assert!(
+            line.contains("lost the broker with 1 message(s) undelivered: Mqtt state")
+                && line.contains("2025-12-11T12:00:00Z")
+                && line.contains(id.as_str()),
+            "{line}"
+        );
+    }
+
+    #[test_id(tpl0st2)]
+    #[test]
+    fn the_utc_stamp_is_right_at_the_epoch_a_leap_day_and_a_year_end() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400_000 + 3_661_000), "2000-02-29T01:01:01Z");
+        assert_eq!(utc(1_767_225_599_000), "2025-12-31T23:59:59Z");
     }
 }
