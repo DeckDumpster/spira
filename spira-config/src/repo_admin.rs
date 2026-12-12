@@ -1331,6 +1331,36 @@ fn unlock_registration(tree: &Path) {
     }
 }
 
+fn check_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(CHECK_PREFIX)?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// A cut killed before git wrote the tree's pointer leaves a locked registration that no tree
+/// leads to and prune skips, and it can fail every later `worktree add`.
+fn reap_dead_registrations(repo: &Path, pid_alive: &dyn Fn(u32) -> bool) {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let Ok(common) = git(repo, &args) else {
+        return;
+    };
+    let Ok(rd) = std::fs::read_dir(Path::new(&common).join("worktrees")) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let Some(pid) = check_pid(&e.file_name().to_string_lossy()) else {
+            continue;
+        };
+        if pid_alive(pid) {
+            continue;
+        }
+        let path = e.path().display().to_string();
+        match std::fs::remove_dir_all(e.path()) {
+            Ok(()) => eprintln!("repo-check: unregistered {path} (pid {pid} gone)"),
+            Err(err) => eprintln!("repo-check: cannot unregister {path}: {err}"),
+        }
+    }
+}
+
 /// Remove every `repo-check-<pid>-*` entry under `root` whose pid is gone; a name whose pid
 /// does not parse is kept. Returns the number removed.
 pub fn reap_dead_checks(root: &Path, pid_alive: &dyn Fn(u32) -> bool) -> usize {
@@ -1347,11 +1377,7 @@ fn reap_dead_checks_reporting(
     };
     let mut n = 0;
     for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix(CHECK_PREFIX) else {
-            continue;
-        };
-        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+        let Some(pid) = check_pid(&e.file_name().to_string_lossy()) else {
             continue;
         };
         let path = e.path().display().to_string();
@@ -1376,13 +1402,13 @@ pub fn cut_worktree(repo: &Path, land: &str) -> Result<Worktree, String> {
 }
 
 pub fn cut_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, String> {
-    add_worktree_in(root, repo, land, &[])
+    add_worktree_in(root, repo, land, &[], &pid_alive)
 }
 
 /// [`cut_worktree_in`] writing no files: it proves git can add the worktree, at a cost that
 /// does not grow with the tree.
 pub fn probe_worktree_in(root: &Path, repo: &Path, land: &str) -> Result<Worktree, String> {
-    add_worktree_in(root, repo, land, &["--no-checkout"])
+    add_worktree_in(root, repo, land, &["--no-checkout"], &pid_alive)
 }
 
 fn add_worktree_in(
@@ -1390,9 +1416,11 @@ fn add_worktree_in(
     repo: &Path,
     land: &str,
     flags: &[&str],
+    pid_alive: &dyn Fn(u32) -> bool,
 ) -> Result<Worktree, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    reap_dead_checks(root, &pid_alive);
+    reap_dead_checks(root, pid_alive);
+    reap_dead_registrations(repo, pid_alive);
     let _ = git(repo, &["worktree", "prune"]);
     let dir = root.join(format!(
         "{CHECK_PREFIX}{}-{}",
@@ -1863,6 +1891,77 @@ mod tests {
         git(&repo, &["worktree", "prune"]).unwrap();
         let listed = git(&repo, &["worktree", "list"]).unwrap();
         assert!(!listed.contains("repo-check-"), "{listed}");
+    }
+
+    /// What a cut killed before git wrote the tree's pointer leaves behind.
+    fn killed_registration(repo: &Path, name: &str, gitdir: &str) -> PathBuf {
+        let admin = repo.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&admin).unwrap();
+        for (file, body) in [("commondir", ""), ("gitdir", gitdir), ("locked", "")] {
+            std::fs::write(admin.join(file), body).unwrap();
+        }
+        admin
+    }
+
+    fn assert_dead_registration_cleared(flags: &[&str], tag: &str) {
+        let d = testkit::TempDir::new(tag);
+        let repo = repo_with_commit(d.path());
+        let root = d.path().join("wt");
+        let gone = d.path().join("gone/.git").display().to_string();
+        // git reads the empty `commondir`, and refuses the add, only once `gitdir` names a tree.
+        for gitdir in [gone.as_str(), ""] {
+            let admin = killed_registration(&repo, "repo-check-4242-1", gitdir);
+            let wt = add_worktree_in(&root, &repo, "main", flags, &|p| p != 4242).unwrap();
+            assert!(!admin.exists(), "gitdir {gitdir:?}");
+            let listed = git(&repo, &["worktree", "list"]).unwrap();
+            assert!(!listed.contains("repo-check-4242"), "{listed}");
+            drop(wt);
+        }
+    }
+
+    // Real git: the subject is git's worktree registry.
+    #[test_id(tfsezs9)]
+    #[test]
+    fn a_cut_clears_a_dead_pids_registration_that_has_no_tree() {
+        assert_dead_registration_cleared(&[], "wt-killed-full");
+    }
+
+    // Real git: the subject is git's worktree registry.
+    #[test_id(t5l0xk2)]
+    #[test]
+    fn a_probe_cut_clears_a_dead_pids_registration_that_has_no_tree() {
+        assert_dead_registration_cleared(&["--no-checkout"], "wt-killed-probe");
+    }
+
+    // Real git: the subject is git's worktree registry.
+    #[test_id(tco2ub9)]
+    #[test]
+    fn a_cut_leaves_live_pids_and_other_registrations_alone() {
+        let d = testkit::TempDir::new("wt-killed-kept");
+        let repo = repo_with_commit(d.path());
+        let other = d.path().join("other-1").display().to_string();
+        git(&repo, &["worktree", "add", "-q", "--detach", &other]).unwrap();
+        let admins = [
+            repo.join(".git/worktrees/other-1"),
+            killed_registration(&repo, "repo-check-4242-1", ""),
+            killed_registration(&repo, "repo-check-x-1", ""),
+        ];
+        let snapshot = || {
+            admins.each_ref().map(|admin| {
+                let mut files: Vec<_> = std::fs::read_dir(admin)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.path().is_file())
+                    .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+                    .collect();
+                files.sort();
+                files
+            })
+        };
+        let before = snapshot();
+        let wt = add_worktree_in(&d.path().join("wt"), &repo, "main", &[], &|_| true).unwrap();
+        assert_eq!(snapshot(), before);
+        drop(wt);
     }
 
     #[test_id(togag7w)]
