@@ -593,21 +593,21 @@ const UNIT_CLAUDE: &str = r#"#!/bin/sh
 settle="$STUB_UNITS/../settle"
 mkdir -p "$settle"
 case " $* " in
-*" --resume "*) rm -f "$STUB_EXITED"; touch "$settle/resumed"; exit 1 ;;
+*" --resume "*) touch "$settle/resumed"; exit 1 ;;
 esac
 touch "$settle/up"
 exec sleep 600
 "#;
-/// Stands in for the settle `sleep`: returns when the stub client has either come up or been seen
-/// dead by tmux (the pane-died hook's marker), under a deadline, so the check that follows never
-/// runs before the event it judges.
+/// Stands in for the settle `sleep`: returns when the stub client has either come up or tmux
+/// itself reports the resumed client's pane dead (the flag the launcher then reads), under a
+/// deadline, so the check that follows never runs before the event it judges.
 const UNIT_SETTLE_SLEEP: &str = r#"#!/bin/sh
 [ "$1" = "0.15" ] || exec /bin/sleep "$@"
 settle="$STUB_UNITS/../settle"
 i=0
 while [ "$i" -lt 2000 ]; do
     if [ -e "$settle/up" ]; then rm -f "$settle/up"; exit 0; fi
-    if [ -e "$settle/resumed" ] && [ -e "$STUB_EXITED" ]; then rm -f "$settle/resumed"; exit 0; fi
+    if [ -e "$settle/resumed" ] && [ "$(tmux -L "$STUB_SOCKET" list-panes -t "$STUB_SOCKET" -F '#{pane_dead}' 2>/dev/null | head -1)" = 1 ]; then rm -f "$settle/resumed"; exit 0; fi
     /bin/sleep 0.01
     i=$((i + 1))
 done
@@ -672,13 +672,10 @@ impl UnitRig {
             .env("TMUX_TMPDIR", &*self.rig.dir)
             .env("STUB_RESOLVED", self.rig.dir.join("resolved.sh"))
             .env("STUB_UNITS", self.rig.dir.join("units"))
-            .env(
-                "STUB_EXITED",
-                self.rig.dir.join("run/concierge-claude-exited"),
-            )
             .env("SPIRA_RELEASE", &self.rig.release)
             .env("SPIRA_TOML", &self.rig.toml)
             .env("SPIRA_TOKEN_PROJECTS", self.rig.dir.join("projects"))
+            .env("STUB_SOCKET", &self.socket)
             .env("CONCIERGE_SOCKET", &self.socket)
             .env("CONCIERGE_SESSION", &self.socket)
             .env("CONCIERGE_LAUNCH_SETTLE", "0.15")
