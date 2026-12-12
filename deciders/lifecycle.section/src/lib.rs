@@ -106,6 +106,10 @@ impl Decider for Decide {
         config.cadence_ms
     }
 
+    fn period_ms(_: &Config) -> u64 {
+        REPUBLISH_MS
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             cadence_ms: values.positive::<u64>(CADENCE_KEY)? * 1000,
@@ -129,18 +133,24 @@ impl Decider for Decide {
                 outcome: Outcome::Succeeded(body),
             } if name == PUBLISH => match serde_json::from_str::<Snapshot>(body) {
                 Ok(snap) => answered(carry, &snap, cadence_ms, now_ms),
-                Err(_) => Decision {
-                    effects: vec![],
-                    carry: carry.clone(),
-                    next_wake_ms: None,
-                },
+                Err(_) => retry(carry, cadence_ms, now_ms),
             },
+            Event::Answered { asked, .. } if asked.name == PUBLISH => retry(carry, cadence_ms, now_ms),
             Event::Answered { .. } | Event::Heard { .. } => Decision {
                 effects: vec![],
                 carry: carry.clone(),
                 next_wake_ms: None,
             },
         }
+    }
+}
+
+/// A publish that failed, was lost or answered nothing readable is asked again a cadence on.
+fn retry(carry: &Carry, cadence_ms: u64, now_ms: u64) -> Decision<Carry> {
+    Decision {
+        effects: vec![],
+        carry: carry.clone(),
+        next_wake_ms: Some(now_ms + cadence_ms),
     }
 }
 
