@@ -25,9 +25,10 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    draft_body, draft_dispositions, draft_key, held, proposed_body, replace_heading, replacements,
-    Disposition, Draft, DraftMark, Kind, Replacement, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
-    HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
+    declined_reason, draft_body, draft_dispositions, draft_key, held, proposed_body,
+    replace_heading, replacements, Disposition, Draft, DraftMark, Kind, Replacement, CAME_FROM_KEY,
+    DECLINE_NOTE_PREFIX, DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE,
+    HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
     headed, heading, heading_lines, information_note_start, is_bead_token, is_harness_note,

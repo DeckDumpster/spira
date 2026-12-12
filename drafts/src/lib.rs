@@ -151,6 +151,8 @@ pub const HARNESS_OVERRULE_NOTE: &str = "Steward return overruled by ";
 
 /// The start of the note `bead.sh decline-draft` writes; a draft before it ends there.
 pub const DECLINE_NOTE_PREFIX: &str = "Draft declined: ";
+/// The start of the note `bead.sh withdraw-decline` writes.
+pub const DECLINE_WITHDRAWN_NOTE_PREFIX: &str = "Draft decline withdrawn: ";
 
 pub fn is_harness_note(line: &str) -> bool {
     [
@@ -158,6 +160,7 @@ pub fn is_harness_note(line: &str) -> bool {
         HARNESS_NO_PROGRESS_NOTE,
         HARNESS_OVERRULE_NOTE,
         DECLINE_NOTE_PREFIX,
+        DECLINE_WITHDRAWN_NOTE_PREFIX,
     ]
     .iter()
     .any(|mark| line.starts_with(mark))
@@ -300,6 +303,18 @@ pub enum Disposition {
     Declined(String),
 }
 
+/// Why the draft titled `title` is declined. A withdrawal empties the record.
+pub fn declined_reason(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    title: &str,
+) -> Option<String> {
+    metadata
+        .get(&draft_key(DraftMark::Declined, title))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 /// Each draft of a request, in note order, with what became of it: filed wins over declined.
 pub fn draft_dispositions(
     notes: &str,
@@ -309,7 +324,6 @@ pub fn draft_dispositions(
         metadata
             .get(&draft_key(kind, title))
             .and_then(|v| v.as_str())
-            // An overrule withdraws a decline by emptying it.
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
@@ -318,7 +332,7 @@ pub fn draft_dispositions(
         .map(|(title, _)| {
             let d = match (
                 read(DraftMark::Filed, &title),
-                read(DraftMark::Declined, &title),
+                declined_reason(metadata, &title),
             ) {
                 (Some(id), _) => Disposition::Filed(id),
                 (None, Some(why)) => Disposition::Declined(why),

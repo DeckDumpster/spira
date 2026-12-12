@@ -14,6 +14,10 @@
 #   bead.sh file ... --for <persona> --repo <name> --contract-fix
 #                                     file the repair of a repo that breaks its landing contract
 #                                     (`repo-contract check`); without it that filing is refused
+#   bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"
+#   bead.sh withdraw-decline --request <id> --title "<title>" --reason "<why>"
+#                                     record that a Skuld draft is not filed (no filing files it),
+#                                     or withdraw that record
 #   bead.sh lint [--all|<id>...]     check that beads in the store satisfy the contract
 #   bead.sh contract                 legal personas, repos and kinds, read from source
 #   bead.sh amend <id> [--note "<text>"] [--body-file F --replace | --append-body F] [--express] [--priority N]
