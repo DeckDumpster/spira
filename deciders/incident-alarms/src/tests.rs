@@ -380,7 +380,7 @@ fn an_attempt_that_reached_no_one_is_published_as_an_undelivered_alarm() {
 
 #[test_id(t4d4z7u)]
 #[test]
-fn a_failed_publish_is_asked_again_a_cadence_on_and_any_other_answer_or_event_changes_nothing() {
+fn a_failed_publish_is_asked_again_a_minute_on_and_any_other_answer_or_event_changes_nothing() {
     let c = asking();
     for outcome in [
         Outcome::Failed("rev moved".into()),
@@ -389,9 +389,10 @@ fn a_failed_publish_is_asked_again_a_cadence_on_and_any_other_answer_or_event_ch
         },
     ] {
         let d = answered(&c, &answer(PUBLISH, "", outcome));
+        let failed = Carry { failures: 1, ..c.clone() };
         assert_eq!(
             (d.effects, d.carry, d.next_wake_ms),
-            (vec![], c.clone(), None)
+            (vec![], failed, decider::retry_at_ms(1, NOW))
         );
     }
     for (name, outcome) in [
@@ -417,7 +418,7 @@ fn a_failed_publish_is_asked_again_a_cadence_on_and_any_other_answer_or_event_ch
 
 #[test_id(t8w5kkc)]
 #[test]
-fn a_failed_observe_or_an_unreadable_snapshot_is_looked_at_again_a_cadence_on() {
+fn a_failed_observe_is_looked_at_again_a_minute_on_and_an_unreadable_snapshot_arms_nothing() {
     let empty = facts(vec![]);
     let garbled = Facts {
         reads: [(SECTIONS.to_string(), "not json".to_string())].into(),
@@ -434,9 +435,18 @@ fn a_failed_observe_or_an_unreadable_snapshot_is_looked_at_again_a_cadence_on() 
         (reading, Ok(&Facts::default())),
     ] {
         let d = turn_at(&asking(), &event, facts, NOW);
+        let observe_failed = matches!(
+            &event,
+            Event::Answered { outcome, .. } if outcome.failed()
+        );
+        let failures = u32::from(observe_failed);
         assert_eq!(
             (d.effects, d.carry, d.next_wake_ms),
-            (vec![], asking(), None),
+            (
+                vec![],
+                Carry { failures, ..asking() },
+                decider::retry_at_ms(failures, NOW)
+            ),
             "{event:?}"
         );
     }
@@ -444,7 +454,7 @@ fn a_failed_observe_or_an_unreadable_snapshot_is_looked_at_again_a_cadence_on() 
 
 #[test_id(tb3ue5w)]
 #[test]
-fn a_decider_built_from_its_cadence_declares_the_section_snapshot_and_waits_that_cadence_after_a_failure(
+fn a_decider_built_from_its_cadence_declares_the_section_snapshot_and_keeps_that_gap(
 ) {
     let config = Decide::configure(&Values::of([(CADENCE_KEY, "45")])).unwrap();
     assert_eq!(config, Config { cadence_ms: 45_000 });
@@ -465,5 +475,5 @@ fn a_decider_built_from_its_cadence_declares_the_section_snapshot_and_waits_that
         carried: &Carry::default(),
         config: &config,
     });
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, decider::retry_at_ms(1, NOW));
 }

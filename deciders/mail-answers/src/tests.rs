@@ -413,7 +413,7 @@ fn a_step_that_succeeded_is_recorded_in_the_ledger_and_one_that_failed_is_record
     for failure in [Outcome::Failed("k/note-orig: lifecycle said no".into()), Outcome::TimedOut { lost_at_restart: false }] {
         let failed = turn(&Carry::default(), &answer(NOTE, &input, failure));
         assert_eq!(steps(&requests(&failed)), ["fail:note-orig"]);
-        assert_eq!(failed.next_wake_ms, None);
+        assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
     }
 }
 
@@ -431,7 +431,7 @@ fn a_step_lost_at_a_restart_records_nothing_and_is_asked_again_a_cadence_later()
     for step in [NOTE, CLOSE, LIFT, ANSWER, INBOX] {
         let d = turn(&Carry::default(), &answer(step, "{}", lost.clone()));
         assert!(d.effects.is_empty(), "{step}");
-        assert_eq!(d.next_wake_ms, None, "{step}");
+        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "{step}");
     }
 }
 

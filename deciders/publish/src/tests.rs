@@ -460,7 +460,7 @@ fn a_merge_that_settled_tells_the_pull_request_merged_and_one_that_failed_is_mai
         .contains("green but not merged"));
     assert_eq!(state_in(&failed), State::Refused);
     assert_eq!(failed.carry.repos[R].retry_at_ms, 0);
-    assert_eq!(failed.next_wake_ms, None);
+    assert_eq!(failed.next_wake_ms, decider::retry_at_ms(1, NOW));
 }
 
 #[test_id(t8lzywo)]
@@ -487,7 +487,7 @@ fn a_request_lost_at_restart_is_not_a_failure_and_asks_for_no_retry() {
 
 #[test_id(tdzij2l)]
 #[test]
-fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_looks_again_a_cadence_later(
+fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_looks_again_a_minute_later(
 ) {
     let kept = Kept::default();
     let failed = turn(
@@ -496,7 +496,7 @@ fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_loo
         &quiet(),
     );
     assert!(failed.effects.is_empty());
-    assert_eq!(failed.next_wake_ms, None);
+    assert_eq!(failed.next_wake_ms, decider::retry_at_ms(1, NOW));
     let d = Decide::default().decide(&Input {
         event: &observed(repo()),
         now_ms: NOW,
@@ -506,7 +506,7 @@ fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_loo
         config: &config(),
     });
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, decider::retry_at_ms(1, NOW));
 }
 
 #[test_id(ti3xlxd)]
@@ -518,7 +518,7 @@ fn an_observe_of_a_repo_the_forge_could_not_answer_arms_a_retry_and_a_kept_read_
     };
     let d = turn(observed(unanswered), &Kept::default(), &quiet());
     assert_eq!(d.carry.repos[R].retry_at_ms, 0);
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, decider::retry_at_ms(1, NOW));
 }
 
 #[test_id(t2lbbga)]
@@ -1208,7 +1208,7 @@ fn a_forge_push_that_succeeded_ends_the_publish() {
 
 #[test_id(t3v20bt)]
 #[test]
-fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retries_a_cadence_later(
+fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retries_a_minute_later(
 ) {
     for effect in [PUSH_BRANCH, PUSH_FORGE, PR_CREATE] {
         let failed = outcome(effect, &at_head(), Answer::Failed(" boom ".into()));
@@ -1218,7 +1218,7 @@ fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retr
         assert_eq!(note.body, "boom");
         assert!(note.subject.contains(effect.trim_start_matches("publish.")));
         assert_eq!(state_in(&d), State::Refused, "{effect}");
-        assert_eq!(d.next_wake_ms, None, "{effect}");
+        assert_eq!(d.next_wake_ms, decider::retry_at_ms(1, NOW), "{effect}");
     }
 }
 

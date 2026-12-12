@@ -91,6 +91,8 @@ pub struct Carry {
     pub floor_asks: BTreeMap<String, String>,
     /// The last Alarms status asked to publish, without its clock fields.
     pub status: String,
+    /// The observes and publishes that failed in a row.
+    pub failures: u32,
 }
 
 pub use ap::Send;
@@ -340,6 +342,7 @@ impl Decider for Decide {
         Row::Map("floors"),
         Row::Map("floor_asks"),
         Row::Field("status"),
+        Row::Field("failures"),
     ];
     const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, "tsd/alarm-attempt.jsonl")];
 
@@ -376,11 +379,22 @@ impl Decider for Decide {
             Event::Heard { tag, .. } => (Err(format!("{NAME}: {tag} is not heard")), None),
         };
         match turn {
-            Ok((carry, effects)) => Decision {
-                effects,
-                carry,
-                next_wake_ms,
-            },
+            Ok((mut carry, effects)) => {
+                let mut next_wake_ms = next_wake_ms;
+                if let Event::Answered { asked, outcome } = input.event {
+                    if outcome.failed() && (asked.name == OBSERVE || asked.name == PUBLISH) {
+                        carry.failures = carry.failures.saturating_add(1);
+                        next_wake_ms = decider::retry_at_ms(carry.failures, input.now_ms);
+                    } else if matches!(outcome, Outcome::Succeeded(_)) && effects.is_empty() {
+                        carry.failures = 0;
+                    }
+                }
+                Decision {
+                    effects,
+                    carry,
+                    next_wake_ms,
+                }
+            }
             Err(_) => Decision {
                 effects: vec![],
                 carry: carry.clone(),

@@ -26,7 +26,7 @@ fn turn(event: &Event, facts: Result<&Facts, &str>) -> Decision<Carry> {
         now_ms: NOW,
         facts,
         delivered: &[],
-        carried: &Carry {},
+        carried: &Carry::default(),
         config: &config(),
     })
 }
@@ -124,7 +124,7 @@ fn a_row_tried_again_moves_the_drain_key() {
 
 #[test_id(tl1a9lx)]
 #[test]
-fn a_drain_that_succeeded_wakes_the_task_a_cadence_on_and_one_that_did_not_wakes_nothing() {
+fn a_drain_that_succeeded_wakes_nothing_and_one_that_did_not_is_retried_a_minute_on() {
     let d = turn(&drain_answered(Outcome::Succeeded("done".into())), Ok(&Facts::default()));
     assert!(d.effects.is_empty());
     assert_eq!(d.next_wake_ms, None);
@@ -133,13 +133,13 @@ fn a_drain_that_succeeded_wakes_the_task_a_cadence_on_and_one_that_did_not_wakes
         Outcome::TimedOut { lost_at_restart: false },
     ] {
         let d = turn(&drain_answered(outcome), Ok(&Facts::default()));
-        assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
+        assert_eq!((d.effects.len(), d.next_wake_ms), (0, decider::retry_at_ms(1, NOW)));
     }
 }
 
 #[test_id(t89o2cf)]
 #[test]
-fn an_observe_that_failed_or_answered_nothing_readable_asks_for_nothing_and_no_wake() {
+fn an_observe_that_failed_is_retried_and_one_that_answered_nothing_readable_asks_for_nothing() {
     let failed = Event::Answered {
         asked: Asked {
             name: OBSERVE.into(),
@@ -155,10 +155,10 @@ fn an_observe_that_failed_or_answered_nothing_readable_asks_for_nothing_and_no_w
         outcome: Outcome::Succeeded("not json".into()),
     };
     assert_eq!(requests(&turn(&observed(false), Ok(&pending(&[("a", 0)])))).len(), 1);
-    for ev in [failed, garbled] {
-        let d = turn(&ev, Ok(&pending(&[("a", 0)])));
-        assert!((d.effects.is_empty(), d.next_wake_ms) == (true, None));
-    }
+    let d = turn(&failed, Ok(&pending(&[("a", 0)])));
+    assert_eq!((d.effects.is_empty(), d.next_wake_ms), (true, decider::retry_at_ms(1, NOW)));
+    let d = turn(&garbled, Ok(&pending(&[("a", 0)])));
+    assert_eq!((d.effects.is_empty(), d.next_wake_ms), (true, None));
 }
 
 #[test_id(tml8wvm)]

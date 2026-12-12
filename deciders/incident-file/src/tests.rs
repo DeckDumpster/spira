@@ -37,17 +37,17 @@ fn listing(rows: &[Waiting]) -> Facts {
     }
 }
 
-fn turn(event: Event, now_ms: u64) -> Decision<()> {
+fn turn(event: Event, now_ms: u64) -> Decision<Option<u32>> {
     turn_on(event, now_ms, &Facts::default())
 }
 
-fn turn_on(event: Event, now_ms: u64, facts: &Facts) -> Decision<()> {
+fn turn_on(event: Event, now_ms: u64, facts: &Facts) -> Decision<Option<u32>> {
     Decide::default().decide(&Input {
         event: &event,
         now_ms,
         facts: Ok(facts),
         delivered: &[],
-        carried: &(),
+        carried: &None,
         config: &config(),
     })
 }
@@ -63,7 +63,7 @@ fn answered(name: &str, outcome: Outcome) -> Event {
 }
 
 /// The turn a wake over `rows` calls for, and for a refused row the turn its lanes' answer calls.
-fn looked(rows: Vec<Waiting>, now_ms: u64) -> Decision<()> {
+fn looked(rows: Vec<Waiting>, now_ms: u64) -> Decision<Option<u32>> {
     let facts = listing(&rows);
     let woke = turn_on(Event::Woke, now_ms, &facts);
     let [Effect::Probe(_)] = &woke.effects[..] else {
@@ -82,7 +82,7 @@ fn looked(rows: Vec<Waiting>, now_ms: u64) -> Decision<()> {
     )
 }
 
-fn requested(d: &Decision<()>) -> Vec<(&str, &str, u64)> {
+fn requested(d: &Decision<Option<u32>>) -> Vec<(&str, &str, u64)> {
     d.effects
         .iter()
         .filter_map(|e| match e {
@@ -120,22 +120,22 @@ fn a_wake_with_no_refused_row_asks_nothing_but_files_what_is_pending() {
 
 #[test_id(t8g3ze4)]
 #[test]
-fn rows_the_store_cannot_list_arm_no_retry() {
+fn rows_the_store_cannot_list_are_retried_a_minute_on() {
     let d = Decide::default().decide(&Input {
         event: &Event::Woke,
         now_ms: 5,
         facts: Err("store unavailable"),
         delivered: &[],
-        carried: &(),
+        carried: &None,
         config: &config(),
     });
-    assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, decider::retry_at_ms(1, 5)));
     let garbled = Facts {
         reads: [(INCIDENTS.to_string(), "not json".to_string())].into(),
         ..Facts::default()
     };
     let d = turn_on(Event::Woke, 5, &garbled);
-    assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, decider::retry_at_ms(1, 5)));
 }
 
 #[test_id(txl7rot)]
@@ -231,16 +231,16 @@ fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_fai
     };
     assert_eq!(pass(2, 0).next_wake_ms, Some(10 + CADENCE_MS));
     assert_eq!(pass(1, 3).next_wake_ms, Some(10 + CADENCE_MS));
-    assert_eq!(pass(0, 1).next_wake_ms, None);
+    assert_eq!(pass(0, 1).next_wake_ms, decider::retry_at_ms(1, 10));
     assert_eq!(pass(0, 0).next_wake_ms, None);
 }
 
 #[test_id(tzym7zn)]
 #[test]
-fn a_failed_look_or_pass_arms_no_retry() {
+fn a_failed_look_or_pass_is_retried_a_minute_on() {
     for effect in [OBSERVE, RUN] {
         let d = turn(answered(effect, Outcome::Failed("no".into())), 1_000);
-        assert_eq!(d.next_wake_ms, None, "{effect}");
+        assert_eq!(d.next_wake_ms, decider::retry_at_ms(1, 1_000), "{effect}");
         assert!(d.effects.is_empty());
     }
 }
@@ -248,9 +248,11 @@ fn a_failed_look_or_pass_arms_no_retry() {
 #[test_id(t95jyij)]
 #[test]
 fn an_unreadable_answer_an_unknown_request_and_a_heard_event_ask_for_nothing() {
+    for effect in [OBSERVE, RUN] {
+        let d = turn(answered(effect, Outcome::Succeeded("not json".into())), 1);
+        assert_eq!((d.effects.len(), d.next_wake_ms), (0, decider::retry_at_ms(1, 1)));
+    }
     for event in [
-        answered(OBSERVE, Outcome::Succeeded("not json".into())),
-        answered(RUN, Outcome::Succeeded("not json".into())),
         answered("other.effect", Outcome::Succeeded("{}".into())),
         Event::Heard {
             tag: "x".into(),

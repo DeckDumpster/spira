@@ -475,6 +475,7 @@ impl Decider for Decide {
             carry: carry.clone(),
             next_wake_ms: None,
         };
+        let again = |at| input.now_ms + at;
         match input.event {
             Event::Woke => kept(vec![observe(config, carry, false)]),
             Event::Heard { tag, .. } if tag == ARRIVED => kept(vec![observe(config, carry, true)]),
@@ -503,7 +504,17 @@ impl Decider for Decide {
                     },
                     next_wake_ms: None,
                 },
-                NOTE | CLOSE | LIFT | ANSWER | INBOX => kept(stepped(config, asked, outcome)),
+                NOTE | CLOSE | LIFT | ANSWER | INBOX => {
+                    let retry = match outcome {
+                        Outcome::Succeeded(_) => None,
+                        _ => Some(again(config.gap_ms)),
+                    };
+                    Decision {
+                        effects: stepped(config, asked, outcome),
+                        carry: carry.clone(),
+                        next_wake_ms: retry,
+                    }
+                }
                 _ => kept(vec![]),
             },
         }

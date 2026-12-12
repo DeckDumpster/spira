@@ -34,7 +34,11 @@ pub struct Halt {
 
 /// The decider keeps nothing between turns.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Carry {}
+#[serde(default)]
+pub struct Carry {
+    /// The looks and drains that failed in a row.
+    pub failures: u32,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -82,11 +86,24 @@ impl Default for Decide {
     }
 }
 
-fn turn(effects: Vec<Effect>) -> Decision<Carry> {
+fn turn(input: &Input<'_, Carry, Config>, effects: Vec<Effect>) -> Decision<Carry> {
+    let mut carry = input.carried.clone();
+    let mut next_wake_ms = None;
+    match input.event {
+        Event::Answered { outcome, .. } if outcome.failed() => {
+            carry.failures = carry.failures.saturating_add(1);
+            next_wake_ms = decider::retry_at_ms(carry.failures, input.now_ms);
+        }
+        Event::Answered {
+            outcome: Outcome::Succeeded(_),
+            ..
+        } if effects.is_empty() => carry.failures = 0,
+        _ => {}
+    }
     Decision {
         effects,
-        carry: Carry {},
-        next_wake_ms: None,
+        carry,
+        next_wake_ms,
     }
 }
 
@@ -138,7 +155,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         match input.event {
-            Event::Woke => turn(vec![Effect::Probe(Request {
+            Event::Woke => turn(input, vec![Effect::Probe(Request {
                 name: OBSERVE.into(),
                 key: OBSERVE.into(),
                 input: String::new(),
@@ -148,9 +165,10 @@ impl Decider for Decide {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
             } if name == OBSERVE => turn(
+                input,
                 serde_json::from_str::<Halt>(body).map_or(vec![], |halt| drained(input, halt)),
             ),
-            Event::Answered { .. } | Event::Heard { .. } => turn(vec![]),
+            Event::Answered { .. } | Event::Heard { .. } => turn(input, vec![]),
         }
     }
 }

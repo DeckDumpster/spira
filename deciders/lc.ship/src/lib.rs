@@ -61,6 +61,8 @@ pub struct Snapshot {
 pub struct Carry {
     pub revlog: Option<u64>,
     pub snapshot: Option<u64>,
+    /// The drains that failed in a row.
+    pub failures: u32,
 }
 
 /// `cadence_ms` is the least time between two wakes.
@@ -143,7 +145,11 @@ impl Decider for Decide {
                 };
                 let (revlog, runs) = ask(REVLOG, DRAIN, &s.dir, &s.revlog, carry.revlog, now_ms);
                 let (snapshot, snaps) = ask(SNAPSHOT, DRAIN_SNAPSHOT, &s.dir, &s.snapshot, carry.snapshot, now_ms);
-                decision.carry = Carry { revlog, snapshot };
+                decision.carry = Carry {
+                    revlog,
+                    snapshot,
+                    failures: carry.failures,
+                };
                 decision.effects.extend(runs.into_iter().chain(snaps));
             }
             Event::Answered {
@@ -157,6 +163,13 @@ impl Decider for Decide {
                     decision.carry.revlog = None;
                 } else {
                     decision.carry.snapshot = None;
+                }
+                if outcome.failed() {
+                    decision.carry.failures = carry.failures.saturating_add(1);
+                    decision.next_wake_ms =
+                        decider::retry_at_ms(decision.carry.failures, now_ms);
+                } else if matches!(outcome, Outcome::Succeeded(_)) {
+                    decision.carry.failures = 0;
                 }
             }
             Event::Answered { .. } | Event::Heard { .. } => {}

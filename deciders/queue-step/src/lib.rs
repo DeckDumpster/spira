@@ -442,6 +442,9 @@ pub struct Carry {
     pub repos: BTreeMap<String, RepoCarry>,
     #[serde(default)]
     pub watch: Watched,
+    /// The reads and effects that failed in a row.
+    #[serde(default)]
+    pub failures: u32,
 }
 
 /// Everything one act carries as its input.
@@ -1804,7 +1807,39 @@ impl Decide {
         }
     }
 
+    /// `answer`, with the backoff a failure arms; a success that asks nothing more ends the run.
     fn answered(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        asked: &Asked,
+        outcome: &Answer,
+    ) -> Decision<Carry> {
+        let mut decision = self.answer(input, asked, outcome);
+        let name = asked.name.as_str();
+        if name == UNIT_FACTS || name == WATCH_PUBLISH {
+            return decision;
+        }
+        let garbled = |body: &str| match name {
+            OBSERVE => serde_json::from_str::<Snapshot>(body).is_err(),
+            FORGE_READ => serde_json::from_str::<ForgeAnswer>(body).is_err(),
+            _ => false,
+        };
+        let failed = match outcome {
+            Answer::Succeeded(body) => garbled(body),
+            other => other.failed(),
+        };
+        if failed {
+            decision.carry.failures = decision.carry.failures.saturating_add(1);
+            if let Some(at) = decider::retry_at_ms(decision.carry.failures, input.now_ms) {
+                decision.next_wake_ms = Some(decision.next_wake_ms.map_or(at, |w| w.min(at)));
+            }
+        } else if matches!(outcome, Answer::Succeeded(_)) && decision.effects.is_empty() {
+            decision.carry.failures = 0;
+        }
+        decision
+    }
+
+    fn answer(
         &self,
         input: &Input<'_, Carry, Config>,
         asked: &Asked,
@@ -1880,7 +1915,11 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
-    const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Field("watch")];
+    const ROWS: &'static [Row] = &[
+        Row::Map("repos"),
+        Row::Field("watch"),
+        Row::Field("failures"),
+    ];
     const WATCHES: &'static [Watch] = &[
         Watch::UnderTo(Root::Run, "", 0),
         Watch::UnderTo(Root::Run, "stack-conflict", 0),

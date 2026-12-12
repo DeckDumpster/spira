@@ -67,7 +67,7 @@ fn a_wake_asks_the_program_what_the_queues_hold_as_a_probe() {
 #[test]
 fn a_kind_with_objects_queued_is_drained_by_its_own_request_with_the_oldest_in_the_key() {
     let d = observed(&Carry::default(), queue(2, "r-1"), queue(1, "s-1"));
-    assert_eq!(d.carry, Carry { revlog: Some(NOW), snapshot: Some(NOW) });
+    assert_eq!(d.carry, Carry { revlog: Some(NOW), snapshot: Some(NOW), ..Default::default() });
     assert_eq!(
         drains(&d),
         [
@@ -100,9 +100,10 @@ fn a_kind_with_a_drain_in_flight_is_left_alone_while_the_other_is_still_asked() 
     let carry = Carry {
         revlog: Some(NOW - 1_000),
         snapshot: None,
+        ..Default::default()
     };
     let d = observed(&carry, queue(5, "r"), queue(1, "s"));
-    assert_eq!(d.carry, Carry { revlog: Some(NOW - 1_000), snapshot: Some(NOW) });
+    assert_eq!(d.carry, Carry { revlog: Some(NOW - 1_000), snapshot: Some(NOW), ..Default::default() });
     assert_eq!(drains(&d).iter().map(|d| d.0).collect::<Vec<_>>(), [DRAIN_SNAPSHOT]);
 }
 
@@ -112,6 +113,7 @@ fn a_drain_asked_longer_ago_than_its_deadline_counts_as_idle_and_is_asked_again(
     let carry = Carry {
         revlog: Some(NOW - DRAIN_DEADLINE_MS),
         snapshot: None,
+        ..Default::default()
     };
     let d = observed(&carry, queue(1, "r"), queue(0, ""));
     assert_eq!(d.carry.revlog, Some(NOW));
@@ -126,6 +128,7 @@ fn an_answer_returns_only_its_own_kind_to_idle_whether_it_succeeded_failed_or_ti
     let busy = Carry {
         revlog: Some(1),
         snapshot: Some(2),
+        ..Default::default()
     };
     for outcome in [
         Outcome::Succeeded("1 object(s) uploaded".into()),
@@ -134,22 +137,23 @@ fn an_answer_returns_only_its_own_kind_to_idle_whether_it_succeeded_failed_or_ti
         Outcome::TimedOut { lost_at_restart: true },
     ] {
         let d = turn(&busy, &answer(DRAIN, outcome.clone()));
-        assert_eq!(d.carry, Carry { revlog: None, snapshot: Some(2) }, "{outcome:?}");
+        assert_eq!(d.carry, Carry { revlog: None, snapshot: Some(2), failures: u32::from(outcome.failed()) }, "{outcome:?}");
         let d = turn(&busy, &answer(DRAIN_SNAPSHOT, outcome.clone()));
-        assert_eq!(d.carry, Carry { revlog: Some(1), snapshot: None }, "{outcome:?}");
+        assert_eq!(d.carry, Carry { revlog: Some(1), snapshot: None, failures: u32::from(outcome.failed()) }, "{outcome:?}");
     }
 }
 
 #[test_id(tsvjhqy)]
 #[test]
-fn a_failed_or_timed_out_drain_is_asked_again_a_cadence_later_and_a_successful_or_lost_one_is_not() {
+fn a_failed_or_timed_out_drain_is_asked_again_a_minute_later_and_a_successful_or_lost_one_is_not() {
     let busy = Carry {
         revlog: Some(1),
         snapshot: None,
+        ..Default::default()
     };
     let wake = |outcome| turn(&busy, &answer(DRAIN, outcome)).next_wake_ms;
-    assert_eq!(wake(Outcome::Failed("no".into())), None);
-    assert_eq!(wake(Outcome::TimedOut { lost_at_restart: false }), None);
+    assert_eq!(wake(Outcome::Failed("no".into())), decider::retry_at_ms(1, NOW));
+    assert_eq!(wake(Outcome::TimedOut { lost_at_restart: false }), decider::retry_at_ms(1, NOW));
     assert_eq!(wake(Outcome::Succeeded("0 object(s) uploaded".into())), None);
     assert_eq!(wake(Outcome::TimedOut { lost_at_restart: true }), None);
 }
@@ -160,6 +164,7 @@ fn a_shadowed_drain_changes_nothing_and_an_answer_to_the_observe_that_is_not_a_s
     let busy = Carry {
         revlog: Some(1),
         snapshot: None,
+        ..Default::default()
     };
     let d = turn(&busy, &answer(DRAIN, Outcome::Shadowed));
     assert_eq!((d.carry, d.effects, d.next_wake_ms), (busy.clone(), vec![], None));

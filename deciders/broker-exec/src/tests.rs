@@ -20,22 +20,22 @@ fn facts(queued: &[Value], running: &[Value]) -> Facts {
     }
 }
 
-fn turn(event: &Event, facts: Result<&Facts, &str>, now_ms: u64) -> Decision<()> {
+fn turn(event: &Event, facts: Result<&Facts, &str>, now_ms: u64) -> Decision<Option<u32>> {
     Decide::default().decide(&Input {
         event,
         now_ms,
         facts,
         delivered: &[],
-        carried: &(),
+        carried: &None,
         config: &(),
     })
 }
 
-fn woke(queued: &[Value], running: &[Value]) -> Decision<()> {
+fn woke(queued: &[Value], running: &[Value]) -> Decision<Option<u32>> {
     turn(&Event::Woke, Ok(&facts(queued, running)), NOW_MS)
 }
 
-fn runs(d: &Decision<()>) -> Vec<&Request> {
+fn runs(d: &Decision<Option<u32>>) -> Vec<&Request> {
     d.effects
         .iter()
         .map(|e| match e {
@@ -66,7 +66,7 @@ fn a_queued_request_is_run_keyed_on_its_id_with_its_bound_plus_the_margin_as_dea
         job(asked[0]),
         Job { id: "r1".into(), bound_ms: 30_000, stale: false }
     );
-    assert_eq!((d.carry, d.next_wake_ms), ((), None));
+    assert_eq!((d.carry, d.next_wake_ms), (None, None));
 }
 
 #[test_id(tsjhn5t)]
@@ -140,7 +140,7 @@ fn the_two_lists_are_declared_as_the_stores_queued_and_running_work_requests() {
 
 #[test_id(til2ian)]
 #[test]
-fn facts_the_store_could_not_give_or_that_are_unreadable_run_nothing_and_ask_again_a_cadence_later() {
+fn facts_the_store_could_not_give_or_that_are_unreadable_run_nothing_and_ask_again_a_minute_later() {
     let down = turn(&Event::Woke, Err("the store is down"), NOW_MS);
     let unreadable = Facts {
         reads: [
@@ -154,8 +154,23 @@ fn facts_the_store_could_not_give_or_that_are_unreadable_run_nothing_and_ask_aga
     let missing = turn(&Event::Woke, Ok(&Facts::default()), NOW_MS);
     for d in [down, garbled, missing] {
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, None);
+        assert_eq!((d.carry, d.next_wake_ms), (Some(1), decider::retry_at_ms(1, NOW_MS)));
     }
+}
+
+#[test_id(tknz0x7)]
+#[test]
+fn a_store_that_stays_unreadable_stops_being_retried_and_a_read_starts_the_count_again() {
+    let spent = Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: NOW_MS,
+        facts: Err("the store is down"),
+        delivered: &[],
+        carried: &Some(decider::RETRIES),
+        config: &(),
+    });
+    assert_eq!(spent.next_wake_ms, None);
+    assert_eq!(woke(&[], &[]).carry, None);
 }
 
 #[test_id(tbhx417)]
@@ -174,7 +189,7 @@ fn the_end_of_a_run_changes_nothing_whether_it_failed_timed_out_was_lost_at_a_re
             outcome: outcome.clone(),
         };
         let d = turn(&event, Ok(&held), NOW_MS);
-        assert_eq!((d.effects, d.carry, d.next_wake_ms), (vec![], (), None), "{outcome:?}");
+        assert_eq!((d.effects, d.carry, d.next_wake_ms), (vec![], None, None), "{outcome:?}");
     }
 }
 
