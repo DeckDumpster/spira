@@ -797,6 +797,8 @@ fn skuld_gate(
 fn standing_return(row: &bead::ShowRow, title: &str) -> bool {
     bead::steward::recorded(&row.metadata, title).is_some_and(|v| {
         v.call == bead::steward::Call::Return
+            && bead::steward::Overrule::recorded(&row.metadata, title)
+                .is_none_or(|o| o.draft != v.draft)
             && bead::draft_body(&row.notes, title)
                 .is_some_and(|d| bead::steward::digest(&d.body) == v.draft)
     })
@@ -3279,23 +3281,16 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
     })
 }
 
-/// Writes the decline record (empty withdraws it) and then its note.
-fn record_decline(verb: &str, request: &str, title: &str, value: &str, note: &str) -> i32 {
-    if let Err(why) = set_metadata(
+fn record_decline(verb: &str, request: &str, title: &str, value: &str) -> Result<(), i32> {
+    set_metadata(
         request,
         &bead::draft_key(bead::DraftMark::Declined, title),
         value,
-    ) {
+    )
+    .map_err(|why| {
         complain(&format!("bead: {verb}: not recorded on {request}: {why}"));
-        return 1;
-    }
-    let rc = put_note(request, note);
-    if rc != 0 {
-        complain(&format!(
-            "bead: {verb}: recorded on {request}, but its note was not written"
-        ));
-    }
-    rc
+        1
+    })
 }
 
 /// Records that Skuld's draft `--title` on `--request` is declined, with the reason.
@@ -3316,13 +3311,19 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         ));
         return 2;
     }
-    record_decline(
-        "decline-draft",
+    if let Err(rc) = record_decline("decline-draft", &request, &title, &reason) {
+        return rc;
+    }
+    let rc = put_note(
         &request,
-        &title,
-        &reason,
         &format!("{}\"{title}\" — {reason}", bead::DECLINE_NOTE_PREFIX),
-    )
+    );
+    if rc != 0 {
+        complain(&format!(
+            "bead: decline-draft: recorded on {request}, but its note was not written"
+        ));
+    }
+    rc
 }
 
 /// Withdraws a draft's decline, recording who and why.
@@ -3348,17 +3349,22 @@ fn cmd_withdraw_decline(args: &[String]) -> i32 {
         ));
         return 2;
     }
-    record_decline(
-        "withdraw-decline",
+    // The note is the only record of who and why, so the decline is lifted only once it is written.
+    let rc = put_note(
         &request,
-        &title,
-        "",
         &format!(
             "{}\"{title}\" by {} — {reason} (declined as: {declined})",
             bead::DECLINE_WITHDRAWN_NOTE_PREFIX,
             amender()
         ),
-    )
+    );
+    if rc != 0 {
+        complain(&format!(
+            "bead: withdraw-decline: {request}: the note was not written, so the decline stands; retry"
+        ));
+        return rc;
+    }
+    record_decline("withdraw-decline", &request, &title, "").map_or_else(|rc| rc, |()| 0)
 }
 
 /// `backfill-drafted-by --filed-before <ISO>`: sets the drafting-request field of every open item
@@ -6616,11 +6622,10 @@ mod tests {
     #[test_id(t9zrxpu)]
     #[test]
     fn a_declined_draft_is_not_filed_however_the_filing_is_made() {
-        let with_body: &[&str] = &[];
         let express: &[&str] = &["--express"];
         let submitted: &[&str] = &["--submitted", "--tip", TIP];
         let from_request: &[&str] = &["--no-body"];
-        for extra in [with_body, from_request, express, submitted] {
+        for extra in [from_request, express, submitted] {
             TEST_SAID.with(|s| s.borrow_mut().clear());
             let mut args = vec!["--drafted-by", "sp-req"];
             args.extend(extra);
@@ -6629,6 +6634,13 @@ mod tests {
             assert!(writes(&d).is_empty(), "{extra:?}: {:?}", sent(&d));
             assert_names_the_decline_and_its_exits("A", &format!("{extra:?}"));
         }
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let dir = testkit::TempDir::new("bead-declined-body-file");
+        let d = install(vec![("content show sp-req", 0, declined_a("dup of sp-x"))]);
+        let rc = file_titled(dir.path(), "A", "", Some("1"), &["--drafted-by", "sp-req"]);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+        assert_names_the_decline_and_its_exits("A", "--body-file");
     }
 
     #[test_id(t1q5cky)]
@@ -6755,6 +6767,50 @@ mod tests {
         assert!(writes(&d).is_empty(), "{:?}", sent(&d));
         assert!(said().contains("steward overrule sp-req"), "{}", said());
         assert!(!said().contains("withdraw-decline"), "{}", said());
+    }
+
+    #[test_id(txsto79)]
+    #[test]
+    fn a_decline_made_after_an_overrule_can_be_withdrawn() {
+        let text = "## Build\nthe thing";
+        let overruled = with_metadata(
+            request_with(Some((bead::steward::Call::Return, text, "no"))),
+            &bead::draft_key(bead::DraftMark::Overrule, "T"),
+            &bead::steward::Overrule {
+                draft: bead::steward::digest(text),
+                why: "fine".into(),
+                by: "operator".into(),
+                authority: "operator".into(),
+                ruling: "sp-r".into(),
+            }
+            .encode(),
+        );
+        let declined = with_metadata(
+            overruled,
+            &bead::draft_key(bead::DraftMark::Declined, "T"),
+            "by mistake",
+        );
+        let (rc, _) = withdraw(declined, "T", "mistake");
+        assert_eq!(rc, 0, "{}", said());
+    }
+
+    #[test_id(t38pw3i)]
+    #[test]
+    fn a_withdrawal_whose_note_fails_leaves_the_decline_standing() {
+        let d = install(vec![
+            ("content show sp-req", 0, declined_a("dup of sp-x")),
+            ("content note", 1, "down"),
+        ]);
+        let rc = cmd_withdraw_decline(&argv(&[
+            "--request",
+            "sp-req",
+            "--title",
+            "A",
+            "--reason",
+            "why",
+        ]));
+        assert_ne!(rc, 0);
+        assert!(!sent(&d).iter().any(|a| a[1] == "update"), "{:?}", sent(&d));
     }
 
     #[test_id(t8xk4h4)]
