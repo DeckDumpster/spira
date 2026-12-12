@@ -4,11 +4,6 @@
 use std::path::PathBuf;
 
 pub const LABEL: &str = "spira-watchdog";
-/// The label of the timer that runs `spira-heimdall pass`, which watches the loop beside the
-/// scheduler.
-/// The seconds between its passes: read by the installer that renders the timer, not by a pass.
-pub const HEIMDALL_KEY_EVERY: &str = "SPIRA_RUNTIME_HEIMDALL_WATCH_SECS";
-pub const HEIMDALL_LABEL: &str = "spira-heimdall-watch";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimerSpec {
@@ -31,15 +26,6 @@ impl TimerSpec {
             env,
             every_s,
             about: "restart and page when the scheduler is wedged or absent".into(),
-        }
-    }
-
-    /// The heimdall program's timer: one `spira-heimdall pass` every `every_s`.
-    pub fn heimdall(program: PathBuf, every_s: u64, env: Vec<(String, String)>) -> TimerSpec {
-        TimerSpec {
-            label: HEIMDALL_LABEL.into(),
-            about: "watch the loop and raise or clear its alerts, scheduler up or not".into(),
-            ..TimerSpec::watchdog(program, every_s, env)
         }
     }
 }

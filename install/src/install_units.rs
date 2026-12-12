@@ -130,9 +130,6 @@ const STORE_SERVICE: &str = "lc-serve.service";
 /// The manifest rows rendered from [`watchdog_files`] rather than from a template file.
 const WATCHDOG_ROWS: [&str; 2] = ["spira-watchdog.service", "spira-watchdog.timer"];
 
-/// The manifest rows rendered from [`heimdall_files`].
-const HEIMDALL_ROWS: [&str; 2] = ["spira-heimdall-watch.service", "spira-heimdall-watch.timer"];
-
 fn prod_root(host: &HostValues) -> String {
     host.to_map()["SPIRA_PROD_ROOT"].clone()
 }
@@ -184,37 +181,6 @@ pub fn watchdog_files(
     watchdog::render::render(platform, &spec)
 }
 
-/// The heimdall program's timer files for `platform`: one `spira-heimdall pass` every
-/// `SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`, a unit of its own so it runs while the scheduler is down.
-pub fn heimdall_files(
-    platform: watchdog::render::Platform,
-    host: &HostValues,
-) -> Result<Vec<(String, String)>, String> {
-    let every = timer_seconds(
-        watchdog::render::HEIMDALL_KEY_EVERY,
-        &host.heimdall_every_s,
-        "heimdall",
-    )?;
-    let root = prod_root(host);
-    let spec = watchdog::render::TimerSpec {
-        label: format!("{}-{}", watchdog::render::HEIMDALL_LABEL, host.instance),
-        ..watchdog::render::TimerSpec::heimdall(
-            std::path::PathBuf::from(format!("{root}/bin/spira-heimdall")),
-            every,
-            timer_env(host),
-        )
-    };
-    watchdog::render::render(platform, &spec)
-}
-
-/// One heimdall row's file for this host's platform.
-fn render_heimdall_row(ctx: &Ctx, row: &str) -> Result<String, String> {
-    let platform = watchdog::render::Platform::for_os(std::env::consts::OS);
-    let inst = inst_name(row, &ctx.host.instance);
-    let files = heimdall_files(platform, ctx.host)?;
-    files.into_iter().find(|(n, _)| *n == inst).map(|(_, t)| t).ok_or_else(|| format!("{inst}: heimdall renders {platform:?} files on {}, which this systemd installer does not install", std::env::consts::OS))
-}
-
 /// One watchdog row's file for this host's platform. This installer writes systemd units, so a
 /// platform whose files carry other names (a launchd plist, a crontab line) is refused here.
 fn render_watchdog_row(ctx: &Ctx, row: &str) -> Result<String, String> {
@@ -232,8 +198,6 @@ pub fn render_all(ctx: &Ctx) -> Result<Vec<(String, String, String)>, String> {
     for name in ctx.manifest.template_names() {
         let text = if WATCHDOG_ROWS.contains(&name) {
             render_watchdog_row(ctx, name)?
-        } else if HEIMDALL_ROWS.contains(&name) {
-            render_heimdall_row(ctx, name)?
         } else {
             render_template(ctx, name, None)?
         };
@@ -1099,7 +1063,6 @@ mod tests {
             lc_password_file: "h/lc.credential".into(),
             lc_store_path: String::new(),
             watchdog_every_s: "60".into(),
-            heimdall_every_s: "120".into(),
             unit_user: String::new(),
             broker_socket: "run/broker.sock".into(),
         }
@@ -2009,38 +1972,35 @@ mod tests {
         HostValues {
             prod: prod.into(),
             watchdog_every_s: "60".into(),
-            heimdall_every_s: "120".into(),
             ..host()
         }
     }
 
     #[test_id(ta3ecfn)]
     #[test]
-    fn heimdall_renders_its_own_service_and_timer_every_period_and_the_manifest_enables_it() {
-        let h = watchdog_host("rel/current/spira");
-        let files = heimdall_files(watchdog::render::Platform::Systemd, &h).unwrap();
-        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "spira-heimdall-watch-prod.service",
-                "spira-heimdall-watch-prod.timer"
-            ]
+    fn heimdall_is_a_resident_unit_the_installer_renders_and_the_manifest_enables() {
+        let ctx_host = watchdog_host("rel/current/spira");
+        let text = render(
+            "spira-heimdall-watch.service",
+            &std::fs::read_to_string(
+                spira_config::resolve::checkout_root_for_process()
+                    .unwrap()
+                    .join("systemd/spira-heimdall-watch.service"),
+            )
+            .unwrap(),
+            &ctx_host,
+            None,
+        )
+        .unwrap();
+        assert!(
+            text.contains("ExecStart=rel/current/bin/spira-heimdall serve\n"),
+            "{text}"
         );
-        assert!(files[0]
-            .1
-            .contains("ExecStart=rel/current/bin/spira-heimdall pass\n"));
-        assert!(files[1].1.contains("OnUnitActiveSec=120s\n"));
-        assert!(files[1]
-            .1
-            .contains("Unit=spira-heimdall-watch-prod.service"));
-        let unset = HostValues {
-            heimdall_every_s: String::new(),
-            ..watchdog_host("rel/current/spira")
-        };
-        assert!(heimdall_files(watchdog::render::Platform::Systemd, &unset)
-            .unwrap_err()
-            .contains("SPIRA_RUNTIME_HEIMDALL_WATCH_SECS"));
+        assert!(text.contains("Restart=always\n"));
+        assert!(
+            !text.contains("Type=oneshot"),
+            "a resident unit is not run once"
+        );
         let m = build(&Inputs {
             instance: "prod".into(),
             dolt_data_set: true,
@@ -2051,8 +2011,14 @@ mod tests {
         });
         assert!(
             m.enable("prod")
-                .contains(&"spira-heimdall-watch-prod.timer".to_string()),
-            "the timer that runs heimdall is registered and enabled"
+                .contains(&"spira-heimdall-watch-prod.service".to_string()),
+            "the unit that runs heimdall is registered and enabled"
+        );
+        assert!(
+            !m.units
+                .iter()
+                .any(|u| u.name == "spira-heimdall-watch.timer"),
+            "no timer starts heimdall: it looks on a cause"
         );
     }
 
@@ -2077,7 +2043,6 @@ mod tests {
         );
         let unset = HostValues {
             watchdog_every_s: String::new(),
-            heimdall_every_s: String::new(),
             ..h
         };
         assert!(
@@ -2165,12 +2130,9 @@ mod tests {
     }
 
     /// The `spira-*-<instance>.timer` units `rendered` holds outside the scheduler's keep list
-    /// (design W2): its watchdog and heimdall.
+    /// (design W2): its watchdog.
     fn outside_the_keep_list(rendered: &[(String, String, String)]) -> Vec<String> {
-        const KEEP: [&str; 2] = [
-            "spira-watchdog-prod.timer",
-            "spira-heimdall-watch-prod.timer",
-        ];
+        const KEEP: [&str; 1] = ["spira-watchdog-prod.timer"];
         rendered
             .iter()
             .map(|(u, _, _)| u.as_str())

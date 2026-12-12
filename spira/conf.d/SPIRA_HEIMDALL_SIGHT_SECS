@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=heimdall
+DOC=Seconds between two sightings of a Heimdall key that is still counting toward its raise or clear, and before a read that failed is looked at again. A key that is not counting and whose reads answered is not looked at on any period.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_HEIMDALL_SIGHT_SECS:=120}"
+SPIRA_CONF_DEFAULT_EOF
