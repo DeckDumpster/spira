@@ -805,57 +805,6 @@
           "refId": "A"
         }
       ]
-    },
-    {
-      "id": 20,
-      "type": "timeseries",
-      "title": "Test code reviewer",
-      "description": "The reviewer's send-backs, the builders' refutations of them and the send-backs the gate judge agreed were wrong, per day. More than one wrong in five of its first 50 send-backs asks whether to retire it.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 96,
-        "w": 24,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(test_review_sendbacks[1d])) or vector(0)",
-          "legendFormat": "send-backs",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(test_review_refutations[1d])) or vector(0)",
-          "legendFormat": "refutations",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum(sum_over_time(test_review_wrong_sendbacks[1d])) or vector(0)",
-          "legendFormat": "wrong send-backs",
-          "refId": "C"
-        }
-      ]
     }
   ]
 }
