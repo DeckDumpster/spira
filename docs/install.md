@@ -35,8 +35,12 @@ from anywhere else.
 - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
 - The Rust toolchain (`rustup`, `cargo`, `rustc`, `rustfmt`), to build or test the harness: `rustup` installs the
   toolchain `rust-toolchain.toml` pins.
-- For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
-  profiles name may create them, and a `/nix/store` copy has no profile.
+- `podman`, wherever the metrics stack is configured (`spira.metrics_data` is set): the stack's units run
+  it, whichever container backend is declared, and `doctor` fails without it.
+- For development, `bwrap` and `podman`.
+
+Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
+`/nix/store` copy of `bwrap` or `podman` has no profile.
 
 **The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` or `docker`; `init` asks which. With `docker`,
 `SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
@@ -56,9 +60,9 @@ a tier, a purpose and a version probe. The tier does not say who supplies it.
 | Tier | Meaning | Examples |
 |---|---|---|
 | `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
-| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` |
+| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude`, `podman` |
 | `operator` | Needed by the person at the cockpit. | `inotifywait`, `sccache` |
-| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
+| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `bwrap`, `clang` |
 | `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 
 `spira-config deps list [tier]` prints the list, and `spira-config deps absent <bin>` says whether one

@@ -169,3 +169,22 @@ fn a_docker_declaration_without_an_endpoint_fails_naming_the_key_and_runs_no_cli
         (String::new(), String::new())
     );
 }
+
+#[test_id(t7wivr3)]
+#[test]
+fn a_config_that_sets_the_metrics_store_makes_an_absent_podman_fatal() {
+    let t = testkit::TempDir::new("doctor-metrics-stack");
+    let toml = config(&t, "podman", "");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("metrics_data = \"\"", "metrics_data = \"/fixture/metrics\"");
+    std::fs::write(&toml, text).unwrap();
+    pin(&toml);
+    let lines = doctor::check_metrics_stack(&real(&t));
+    assert!(
+        lines.len() == 1
+            && lines[0].level == doctor::Level::Fail
+            && lines[0].msg.contains("spira.metrics_data"),
+        "{lines:?}"
+    );
+}
