@@ -15,7 +15,8 @@ const FAKE_CLIENT: &str = r#"#!/bin/sh
 [ "$1" = -H ] && shift 2
 case $1 in
   pull) exit 0 ;;
-  rm) rm -f "$HOME/container-$3"; exit 0 ;;
+  rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
+      for id; do :; done; rm -f "$HOME/container-$id"; exit 0 ;;
   info)
     case $3 in
       *Rootless*) [ -e "$HOME/rootful" ] && echo false || echo true ;;

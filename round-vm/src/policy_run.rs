@@ -129,6 +129,12 @@ const CLIENT: &str = r#"ctr() {
         *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
     esac
 }
+ctr_remove_cut() {
+    local cid opts
+    cid=$(cat "$1" 2>/dev/null) && [ -n "$cid" ] || return 0
+    case "${SPIRA_CONTAINER_BACKEND:?}" in podman) opts='--ignore --time 0' ;; *) opts=--volumes ;; esac
+    timeout 30 bash -c "$(declare -f ctr); ctr \"\$@\"" ctr rm --force $opts "$cid"
+}
 "#;
 
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
@@ -294,7 +300,7 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
             (
                 format!("rm -f {CIDFILE}\n"),
                 format!(
-                    "case \"$rc\" in 124|137) ctr rm -f \"$(cat {CIDFILE})\" >/dev/null 2>&1 || true;; esac\n"
+                    "case \"$rc\" in 124|137) ctr_remove_cut {CIDFILE} >/dev/null 2>> \"$res/{out}\" || echo 'round-vm: the cut container could not be removed' >> \"$res/{out}\";; esac\n"
                 ),
             )
         } else {

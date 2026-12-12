@@ -14,7 +14,16 @@ struct Ran {
 }
 
 fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u64) -> Ran {
-    let p = Pass::new("timed-check");
+    pass_on(Pass::new("timed-check"), build, backend, script, timeout)
+}
+
+fn pass_on(
+    p: Pass,
+    build: fn(&RoundRun) -> String,
+    backend: &str,
+    script: &str,
+    timeout: u64,
+) -> Ran {
     let script = serde_json::to_string(script).unwrap();
     let policy = CheckPolicy::parse(
         "r",
@@ -75,9 +84,23 @@ fn a_check_that_outlives_its_timeout_is_a_fault_with_the_cut_exit() {
 #[test_id(t2lffgd)]
 #[test]
 fn a_cut_check_leaves_no_container_running() {
-    for build in [entry, executor_entry] {
-        let r = pass(build, "podman", "exec sleep 30", 1);
+    for backend in ["podman", "docker"] {
+        let r = pass(entry, backend, "exec sleep 30", 1);
         assert!(r.result.starts_with("fault "), "{} / {}", r.result, r.out);
         assert!(r.left.is_empty(), "{:?} / {}", r.left, r.calls);
     }
+}
+
+#[test_id(tpqia07)]
+#[test]
+fn a_cut_container_that_cannot_be_removed_is_said_in_the_checks_output() {
+    let p = Pass::new("timed-check-rm");
+    std::fs::write(p.path("rm-fails"), "").unwrap();
+    let r = pass_on(p, entry, "podman", "exec sleep 30", 1);
+    assert!(r.result.starts_with("fault "), "{} / {}", r.result, r.out);
+    assert!(
+        r.out.contains("daemon busy") && r.out.contains("could not be removed"),
+        "{}",
+        r.out
+    );
 }
