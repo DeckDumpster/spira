@@ -138,6 +138,7 @@ fn the_command_line_clears_the_alarm_a_detector_names() {
         &[
             ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
             ("SPIRA_RUN", d.path().to_str().unwrap()),
+            ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
         ],
     );
     std::fs::create_dir_all(d.join("release/bin")).unwrap();
