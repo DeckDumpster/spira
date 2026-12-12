@@ -25,7 +25,7 @@ fn the_first_start_honours_the_previous_versions_files_once_and_removes_their_di
         deadlines: three_seconds(),
         task_reads: None,
     });
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     assert_eq!(send(&door, &argv, Some("req-1")).1, "old-answer");
     let unknown = send(&door, &argv, Some("req-2"));
     assert_eq!(unknown.0, 2, "{unknown:?}");

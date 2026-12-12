@@ -80,7 +80,9 @@ fn a_write_cut_by_a_restart_is_answered_by_the_restarted_server_and_applied_once
     let service = Service::new(dir.join("run"));
     let listener = UnixListener::bind(&path).unwrap();
     let before = service.process(&r);
-    let argv: Vec<String> = ["content", "note", "sp-a", "x"].map(String::from).to_vec();
+    let argv: Vec<String> = ["content", "note", "sp-a", "x", "--writer", "bead.sh"]
+        .map(String::from)
+        .to_vec();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
             serve_and_cut(&listener, &before);
@@ -99,7 +101,7 @@ fn a_write_cut_by_a_restart_is_answered_by_the_restarted_server_and_applied_once
     assert_eq!(answer.0, 0, "{answer:?}");
     assert_eq!(
         r.notes.mutations(),
-        ["note sp-a x"],
+        ["note sp-a x --writer bead.sh"],
         "the store holds the write once"
     );
 }
@@ -144,7 +146,9 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
     let service = Service::new(dir.join("run"));
     let listener = UnixListener::bind(&path).unwrap();
     let before = service.process(&r);
-    let argv: Vec<String> = ["content", "note", "sp-a", "x"].map(String::from).to_vec();
+    let argv: Vec<String> = ["content", "note", "sp-a", "x", "--writer", "bead.sh"]
+        .map(String::from)
+        .to_vec();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
             serve_and_cut(&listener, &before);
@@ -165,7 +169,7 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
     assert!(answer.2.contains("whether the write landed"), "{answer:?}");
     assert_eq!(
         r.notes.mutations(),
-        ["note sp-a x"],
+        ["note sp-a x --writer bead.sh"],
         "applied once, by the process that died"
     );
 }
@@ -175,7 +179,7 @@ fn a_write_cut_by_a_restart_that_never_ends_fails_naming_whether_it_landed() {
 fn a_write_the_dead_server_began_and_never_answered_is_not_applied_again_and_says_it_is_unknown() {
     let r = rig(true, fifty_ms());
     let service = Service::new(testkit::TempDir::new("lc-restart-begun").join("run"));
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let before = service.process_within(&r, fifty_ms());
     let cut = send(&before, &argv, Some("req-1"));
     assert_eq!(
@@ -207,7 +211,9 @@ fn a_write_cut_with_the_run_directory_gone_is_answered_by_the_next_server_and_ap
     let listener = UnixListener::bind(&path).unwrap();
     let before = service.process(&r);
     std::fs::remove_dir_all(&service.run).unwrap();
-    let argv: Vec<String> = ["content", "note", "sp-a", "x"].map(String::from).to_vec();
+    let argv: Vec<String> = ["content", "note", "sp-a", "x", "--writer", "bead.sh"]
+        .map(String::from)
+        .to_vec();
     let answer = std::thread::scope(|scope| {
         scope.spawn(|| {
             serve_and_cut(&listener, &before);
@@ -224,7 +230,7 @@ fn a_write_cut_with_the_run_directory_gone_is_answered_by_the_next_server_and_ap
         })
     });
     assert_eq!(answer.0, 0, "{answer:?}");
-    assert_eq!(r.notes.mutations(), ["note sp-a x"]);
+    assert_eq!(r.notes.mutations(), ["note sp-a x --writer bead.sh"]);
 }
 
 #[test_id(tm9n2r6)]
@@ -232,7 +238,7 @@ fn a_write_cut_with_the_run_directory_gone_is_answered_by_the_next_server_and_ap
 fn a_write_begun_with_the_run_directory_gone_is_not_applied_again_and_says_it_is_unknown() {
     let r = rig(true, fifty_ms());
     let service = Service::new(testkit::TempDir::new("lc-restart-no-run").join("run"));
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let before = service.process_within(&r, fifty_ms());
     assert_eq!(send(&before, &argv, Some("X")).0, 2);
     let again = send(&service.process(&r), &argv, Some("X"));
@@ -249,7 +255,7 @@ fn a_stop_writes_the_record_so_a_restart_of_the_manager_that_empties_the_store_k
     let dir = testkit::TempDir::new("lc-restart-manager");
     let service = Service::new(dir.join("run"));
     std::fs::create_dir_all(&service.run).unwrap();
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let before = service.process_within(&r, fifty_ms());
     assert_eq!(
         send(&before, &argv, Some("X")).0,
@@ -305,7 +311,7 @@ fn the_start_takes_the_union_of_the_stored_record_and_the_one_written_at_stop() 
 
     let (door, start) = service.started(&r, Some(service.store()), three_seconds());
     assert_eq!(start.at_stop, 2);
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     assert_eq!(send(&door, &argv, Some("X")).1, "x-answer");
     assert_eq!(send(&door, &argv, Some("Z")).1, "z-answer");
     assert!(r.notes.mutations().is_empty());

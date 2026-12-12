@@ -291,29 +291,49 @@ fn with_last_red(text: &str, facts: &[serde_json::Value], tip: Option<&str>) -> 
     out
 }
 
-fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
-    let Some(text) = args.first() else {
-        return (CANNOT_TELL, "work note: missing <text>".into());
+/// The text and writer of a `work note`: `<text> | -  --writer <who>`.
+fn note_request(args: &[String]) -> Result<(String, String), (i32, String)> {
+    let call = split_reserved(args);
+    let [text, flag, writer] = call.args.as_slice() else {
+        return Err((REFUSED, "refused: work note: the note names no writer: it is `work <id> note (<text> | -) --writer <who>`; a session's `work note` names itself".into()));
     };
+    if flag != drafts::notes::WRITER_FLAG
+        || !drafts::notes::is_writer_name(writer)
+        || writer == drafts::notes::IMPORTED
+    {
+        return Err((
+            REFUSED,
+            format!("refused: work note: {writer:?} is not a writer; name one with --writer <who>"),
+        ));
+    }
     // `work note -`: the text arrived on the client's stdin, carried as `--stdin` (prose
     // belongs on stdin — law-commit-messages-via-stdin).
-    if text == "-" {
-        let call = split_reserved(args);
-        let Some(body) = call.stdin else {
-            return (
+    let text = match (text.as_str(), call.stdin) {
+        ("-", Some(body)) => body,
+        ("-", None) => {
+            return Err((
                 CANNOT_TELL,
                 "work note: `-` given but no text arrived on stdin".into(),
-            );
-        };
-        return match crate::bd::run_stdin(
-            &[s("note"), bead_id.to_string(), s("--stdin")],
-            Some(&body),
-        ) {
-            Ok(out) => (0, out),
-            Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
-        };
-    }
-    match crate::bd::note(bead_id, text) {
+            ))
+        }
+        _ => text.clone(),
+    };
+    Ok((text, writer.clone()))
+}
+
+fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
+    let (text, writer) = match note_request(args) {
+        Ok(n) => n,
+        Err(refusal) => return refusal,
+    };
+    let argv = [
+        s("note"),
+        bead_id.to_string(),
+        s("--stdin"),
+        s(drafts::notes::WRITER_FLAG),
+        writer,
+    ];
+    match crate::bd::run_stdin(&argv, Some(&text)) {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
@@ -1954,7 +1974,7 @@ fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
         .map(|d| d.title.trim().to_string())
         .collect();
     Ok(
-        ::bead::steward::unjudged(&crate::bd::notes(bead_id)?, &crate::bd::metadata(bead_id)?)
+        ::bead::steward::unjudged(&session_of(bead_id)?, &crate::bd::metadata(bead_id)?)
             .iter()
             .any(|title| !reviewed.contains(title)),
     )
@@ -2108,17 +2128,32 @@ fn skuld_draft_refusal(bead_id: &str) -> Option<(i32, String)> {
     if label.is_empty() || !labels.contains(&label) {
         return None;
     }
-    match crate::bd::notes(bead_id) {
+    match session_of(bead_id) {
         Ok(notes) => skuld_draft_notes_refusal(bead_id, &notes),
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
+}
+
+/// The drafts side of `id`'s notes: what its own session wrote.
+fn session_of(id: &str) -> Result<::bead::Session, String> {
+    ::bead::Session::read(&crate::bd::notes(id)?, &crate::bd::metadata(id)?).map_err(|e| e.why(id))
+}
+
+/// What `id` holds unapplied; notes are read only when the metadata marks something held, so an
+/// origin with nothing held needs no writer record.
+fn held_by(id: &str) -> Result<Vec<(String, String)>, String> {
+    let metadata = crate::bd::metadata(id)?;
+    if !drafts::holds_any(&metadata) {
+        return Ok(Vec::new());
+    }
+    Ok(::bead::held(&session_of(id)?, &metadata))
 }
 
 /// A Skuld request's notes as it applies them: the reviews and amendments its follow-ups and
 /// items take.
 struct Review {
     request: String,
-    notes: String,
+    notes: ::bead::Session,
     metadata: serde_json::Map<String, serde_json::Value>,
     filed: Option<(String, String)>,
     /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
@@ -2129,8 +2164,9 @@ struct Review {
 
 fn review_of(request: &str) -> Result<Review, String> {
     let description = crate::bd::description(request)?;
-    let notes = crate::bd::notes(request)?;
     let metadata = crate::bd::metadata(request)?;
+    let notes = ::bead::Session::read(&crate::bd::notes(request)?, &metadata)
+        .map_err(|e| e.why(request))?;
     let origin = ::bead::steward::redraft_of(&description).map(str::to_string);
     let source = origin.as_deref().unwrap_or(request);
     let filed = match &origin {
@@ -2151,7 +2187,7 @@ fn review_of(request: &str) -> Result<Review, String> {
         .collect();
     let origin = match origin {
         Some(o) => {
-            let held = ::bead::held(&crate::bd::notes(&o)?, &crate::bd::metadata(&o)?);
+            let held = held_by(&o)?;
             Some((o, held))
         }
         None => None,
@@ -2572,7 +2608,7 @@ fn held_request(id: &str) -> Result<Option<String>, String> {
         if kind != "blocks" || !is_request(&on)? {
             continue;
         }
-        let held = ::bead::held(&crate::bd::notes(&on)?, &crate::bd::metadata(&on)?);
+        let held = held_by(&on)?;
         if held.iter().any(|(_, held_id)| held_id == id) {
             return Ok(Some(on));
         }
@@ -2699,7 +2735,7 @@ fn apply_reviews(
     request: &str,
     filed: Option<&(String, String)>,
     dependents: &[(String, String)],
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
     replace: impl FnMut(&str, &str) -> Result<(), String>,
     note: impl FnMut(&str, &str) -> Result<(), String>,
@@ -2716,7 +2752,7 @@ fn apply_reviews(
 fn judge_reviews(
     request: &str,
     dependents: &[(String, String)],
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
 ) -> Result<Vec<(String, Verdict)>, (i32, String)> {
     let amends = ::bead::amend_notes(notes);
@@ -2867,7 +2903,7 @@ fn apply_verdicts(
 /// its item: `bead.sh amend --replace --drafted-by` applies each.
 fn judge_replacements(
     request: &str,
-    notes: &str,
+    notes: &::bead::Session,
     item: &impl Fn(&str) -> Result<Item, String>,
 ) -> Option<(i32, String)> {
     let replacements = ::bead::replacements(notes);
@@ -2880,8 +2916,9 @@ fn judge_replacements(
     };
     let read =
         |id: &str| item(id).map_err(|e| (CANNOT_TELL, format!("cannot tell: reading {id}: {e}")));
-    let notes = notes.replace("\r\n", "\n");
-    let drafted: Vec<String> = drafts::heading_lines(&notes)
+    let drafted: Vec<String> = notes
+        .notes()
+        .flat_map(drafts::heading_lines)
         .filter_map(|(_, _, h)| h.filter(|h| h.kind == ::bead::Kind::Draft))
         .map(|h| h.title)
         .collect();
@@ -2894,7 +2931,7 @@ fn judge_replacements(
         if drafted.contains(&r.title) {
             return refuse(format!("{request} holds a draft and a replacement both titled \"{0}\"; they share one record, so withdraw the one you do not mean: send its heading alone with `work note` (`### Draft: {0}` or `{head}`, nothing under it), then run work done again", r.title));
         }
-        if ::bead::proposed_body(&notes, &r.title).is_none() {
+        if ::bead::proposed_body(notes, &r.title).is_none() {
             return refuse(format!("`{head}` has no body; send `{head}`, a blank line, then the whole body with `work note`"));
         }
         let instead = format!("`{head}` replaces only such an item: draft it instead or ");
@@ -2935,7 +2972,7 @@ fn judge_amends(
 /// A request with no follow-up to retire: each amendment's evidence goes onto its waiting item.
 fn apply_amends(
     request: &str,
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
     mut note: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
@@ -2962,7 +2999,7 @@ fn apply_amends(
     None
 }
 
-fn skuld_draft_notes_refusal(bead_id: &str, notes: &str) -> Option<(i32, String)> {
+fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(i32, String)> {
     let replaces = ::bead::replace_refusals(notes);
     if !replaces.is_empty() {
         return Some((REFUSED, format!("refused: work done: {bead_id} holds a replacement nothing would read.\n{}\nResend it with `work note` and run `work done` again", replaces.join("\n"))));
@@ -4854,14 +4891,24 @@ pub fn plan(
             match (a.get(1).map(String::as_str), a.len()) {
                 (Some("-"), 2) => match &call.stdin {
                     Some(text) => Ok(vec![Step::Bd {
-                        args: vec![s("note"), id, s("--stdin")],
+                        args: vec![
+                            s("note"),
+                            id,
+                            s("--stdin"),
+                            s("--writer"),
+                            format!("note-on:{actor}"),
+                        ],
                         stdin: Some(text.clone()),
                     }]),
                     None => Err(usage(verb, "`-` given but no text arrived on stdin")),
                 },
-                (Some(text), 2) if !text.is_empty() => {
-                    Ok(vec![bd(vec![s("note"), id, text.to_string()])])
-                }
+                (Some(text), 2) if !text.is_empty() => Ok(vec![bd(vec![
+                    s("note"),
+                    id,
+                    text.to_string(),
+                    s("--writer"),
+                    format!("note-on:{actor}"),
+                ])]),
                 _ => Err(usage(verb, "want <bead-id> \"<text>\" (or - for stdin)")),
             }
         }
@@ -4931,7 +4978,13 @@ pub fn plan(
                     stdin: None,
                 },
                 Step::Bd {
-                    args: vec![s("note"), id, s("--stdin")],
+                    args: vec![
+                        s("note"),
+                        id,
+                        s("--stdin"),
+                        s("--writer"),
+                        format!("reopen:{actor}"),
+                    ],
                     stdin: Some(format!("reopened by {actor}: {ev}")),
                 },
             ])
@@ -6351,6 +6404,11 @@ mod tests {
         assert!(super::lane_requires_skuld_in(&home, "strict"));
     }
 
+    /// What the request's own session wrote, `text` as one `work note`.
+    fn of(text: &str) -> ::bead::Session {
+        drafts::notes::Notebook::session(&[text]).read()
+    }
+
     fn deps() -> Vec<(String, String)> {
         vec![("sp-f1".to_string(), "Fix x".to_string())]
     }
@@ -6362,7 +6420,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Other\n\nbody\n",
+            &of("### Draft: Other\n\nbody\n"),
             no_item,
             |_, _| panic!("no amend"),
             |_, _| panic!("no note"),
@@ -6390,7 +6448,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            notes,
+            &of(notes),
             no_item,
             |id, b| {
                 amended.borrow_mut().push((id.to_string(), b.to_string()));
@@ -6433,7 +6491,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Fix x\n\nb\n",
+            &of("### Draft: Fix x\n\nb\n"),
             no_item,
             |id, b| {
                 replaced.borrow_mut().push((id.to_string(), b.to_string()));
@@ -6462,7 +6520,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Fix x\n\nb\n",
+            &of("### Draft: Fix x\n\nb\n"),
             no_item,
             |_, _| Err("no".into()),
             |_, _| Ok(()),
@@ -6551,7 +6609,7 @@ mod tests {
     ) -> super::Review {
         super::Review {
             request: request.into(),
-            notes: notes.into(),
+            notes: of(notes),
             metadata: world.metadata.borrow().clone(),
             filed: Some(("builder".into(), "sp-b".into())),
             dependents: followups
@@ -6565,7 +6623,7 @@ mod tests {
     fn matching(world: &Held, notes: &str, call: ::bead::source_check::Call) {
         let record = ::bead::source_check::Record {
             call,
-            judged: ::bead::source_check::judgeable(notes, &world.metadata.borrow()),
+            judged: ::bead::source_check::judgeable(&of(notes), &world.metadata.borrow()),
             ledger: serde_json::json!({}),
         };
         world
@@ -6591,7 +6649,7 @@ mod tests {
         );
         assert!(world.held.borrow().contains("sp-f1"));
         assert_eq!(
-            ::bead::held(DRAFT, &world.metadata.borrow()),
+            ::bead::held(&of(DRAFT), &world.metadata.borrow()),
             [("Fix it".to_string(), "sp-f1".to_string())]
         );
         let unmatched = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world);
@@ -6639,7 +6697,7 @@ mod tests {
         assert_eq!(code, super::CANNOT_TELL, "{said}");
         assert!(world.held.borrow().contains("sp-f1"));
         assert_eq!(
-            ::bead::held(DRAFT, &world.metadata.borrow()).len(),
+            ::bead::held(&of(DRAFT), &world.metadata.borrow()).len(),
             1,
             "the mark stands until the release"
         );
@@ -6760,7 +6818,7 @@ mod tests {
             "Drafted by Skuld: sp-r1\n\nthe new body\n"
         );
         assert!(world.held.borrow().is_empty() && world.passes.borrow().is_empty());
-        assert!(::bead::held(DRAFT, &world.metadata.borrow()).is_empty());
+        assert!(::bead::held(&of(DRAFT), &world.metadata.borrow()).is_empty());
         assert_eq!(
             reviewing("sp-r2", AMEND, &world, &[]).on_done(false, &world),
             None
@@ -6816,7 +6874,7 @@ mod tests {
             "sp-r1",
             Some(&filed),
             &deps(),
-            AMEND,
+            &of(AMEND),
             item,
             |_, _| panic!("an amendment replaces no body"),
             |id, t| {
@@ -6894,7 +6952,7 @@ mod tests {
             "sp-r1",
             Some(&filed),
             &deps(),
-            AMEND,
+            &of(AMEND),
             plane(bead::BeadState::Ready, "spira"),
             |_, _| panic!("no replace"),
             |id, _| {
@@ -6984,9 +7042,11 @@ mod tests {
     #[test_id(tlkgx8o)]
     #[test]
     fn an_amendment_that_would_move_no_evidence_is_refused_at_done() {
-        let (code, out) =
-            super::skuld_draft_notes_refusal("sp-r1", "### Amend sp-x: Fix x\nno blank line\n")
-                .unwrap();
+        let (code, out) = super::skuld_draft_notes_refusal(
+            "sp-r1",
+            &of("### Amend sp-x: Fix x\nno blank line\n"),
+        )
+        .unwrap();
         assert_eq!(code, super::REFUSED);
         assert!(out.contains("Fix x") && out.contains("work note"), "{out}");
     }
@@ -6998,7 +7058,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Amend sp-f1: Fix x\n\ne\n",
+            &of("### Amend sp-f1: Fix x\n\ne\n"),
             no_item,
             |_, _| panic!("no replace"),
             |_, _| panic!("no note"),
@@ -7034,7 +7094,12 @@ mod tests {
             Ok(())
         };
         assert_eq!(
-            super::apply_amends("sp-r1", AMEND, plane(bead::BeadState::Ready, "spira"), note),
+            super::apply_amends(
+                "sp-r1",
+                &of(AMEND),
+                plane(bead::BeadState::Ready, "spira"),
+                note
+            ),
             None
         );
         assert_eq!(
@@ -7045,12 +7110,15 @@ mod tests {
             )]
         );
         assert_eq!(
-            super::apply_amends("sp-r1", "### Draft: New\n\nbody\n", no_item, |_, _| panic!(
-                "a draft files nothing"
-            )),
+            super::apply_amends(
+                "sp-r1",
+                &of("### Draft: New\n\nbody\n"),
+                no_item,
+                |_, _| panic!("a draft files nothing")
+            ),
             None
         );
-        assert_eq!(super::skuld_draft_notes_refusal("sp-r1", AMEND), None);
+        assert_eq!(super::skuld_draft_notes_refusal("sp-r1", &of(AMEND)), None);
     }
 
     /// Records every write `work done` and the apply-on-match path make; `sp-x` is `state` and
@@ -7117,12 +7185,12 @@ mod tests {
     }
 
     fn request_review(
-        notes: &str,
+        notes: &::bead::Session,
         metadata: serde_json::Map<String, serde_json::Value>,
     ) -> super::Review {
         super::Review {
             request: "sp-r1".into(),
-            notes: notes.into(),
+            notes: notes.clone(),
             metadata,
             filed: None,
             dependents: Vec::new(),
@@ -7137,7 +7205,7 @@ mod tests {
     fn work_done_notes_nothing_on_the_item_of_a_replacement() {
         for rostered in [true, false] {
             let w = Writes::new(bead::BeadState::Ready, "Fix x");
-            let review = request_review(REPLACE, Default::default());
+            let review = request_review(&of(REPLACE), Default::default());
             assert_eq!(review.on_done(rostered, &w), None, "{rostered}");
             assert!(w.made.borrow().is_empty(), "{:?}", w.made.borrow());
         }
@@ -7170,7 +7238,7 @@ mod tests {
         ] {
             for rostered in [true, false] {
                 let w = Writes::new(state, title);
-                let (code, out) = request_review(notes, Default::default())
+                let (code, out) = request_review(&of(notes), Default::default())
                     .on_done(rostered, &w)
                     .expect("refused");
                 assert_eq!(code, super::REFUSED);
@@ -7183,23 +7251,24 @@ mod tests {
     #[test_id(tj2p4dr)]
     #[test]
     fn a_draft_and_a_replacement_noted_under_one_title_are_refused_until_one_is_withdrawn() {
-        let draft = "### Draft: Fix x\n\n## Build\nnew";
-        let noted = |held: &str, text: &str| ::bead::with_drafts(held, text).expect("a draft note");
-        let both = noted(draft, REPLACE);
+        let mut book = drafts::notes::Notebook::session(&["### Draft: Fix x\n\n## Build\nnew"]);
+        book.write(drafts::notes::SESSION, REPLACE);
         let w = Writes::new(bead::BeadState::Ready, "Fix x");
-        let (code, out) = request_review(&both, Default::default())
+        let (code, out) = request_review(&book.read(), Default::default())
             .on_done(true, &w)
             .expect("refused");
         assert_eq!(code, super::REFUSED);
         assert!(out.contains("send its heading alone"), "{out}");
-        let one = noted(&both, "### Draft: Fix x");
+        book.write(drafts::notes::SESSION, "### Draft: Fix x");
         assert_eq!(
-            request_review(&one, Default::default()).on_done(true, &w),
+            request_review(&book.read(), Default::default()).on_done(true, &w),
             None,
-            "{one}"
+            "{}",
+            book.notes
         );
-        let malformed = super::skuld_draft_notes_refusal("sp-r1", "### Replace sp-x Fix x\n\nb\n")
-            .expect("refused");
+        let malformed =
+            super::skuld_draft_notes_refusal("sp-r1", &of("### Replace sp-x Fix x\n\nb\n"))
+                .expect("refused");
         assert!(malformed.1.contains("### Replace <id>:"), "{}", malformed.1);
     }
 
@@ -7207,6 +7276,7 @@ mod tests {
     #[test]
     fn a_matched_source_check_applies_the_held_amendment_and_never_the_replacement() {
         let notes = format!("### Amend sp-y: Grow y\n\nevidence\n\n{REPLACE}");
+        let notes = of(&notes);
         let mut metadata = serde_json::Map::new();
         let record = ::bead::source_check::Record {
             call: ::bead::source_check::Call::Match,
@@ -7235,7 +7305,7 @@ mod tests {
         let notes = "### Amend sp-y: One\n\ne\n### Amend sp-x: Two\n\ne\n";
         let (code, out) = super::apply_amends(
             "sp-r1",
-            notes,
+            &of(notes),
             plane(bead::BeadState::Landed, "spira"),
             |_, _| panic!("no note"),
         )
@@ -9750,23 +9820,24 @@ mod tests {
     #[test]
     fn a_skuld_draft_with_prose_on_its_depends_line_is_refused_at_done() {
         let prose = "### Draft: Fix it\n\nDepends: none. Related: sp-7gyqqy (rollback) and sp-0khlo0 (hotfix). Both touch `activate.rs`; sequence them, do not merge them.\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", prose).expect("refused");
+        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(prose)).expect("refused");
         assert_eq!(code, REFUSED);
         assert!(
             msg.contains("Fix it") && msg.contains("work note") && msg.contains("Context"),
             "{msg}"
         );
-        assert!(
-            skuld_draft_notes_refusal("sp-r", "### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
-                .is_none()
-        );
+        assert!(skuld_draft_notes_refusal(
+            "sp-r",
+            &of("### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
+        )
+        .is_none());
     }
 
     #[test_id(t8lhrc6)]
     #[test]
     fn a_skuld_draft_with_a_paragraph_after_its_open_line_is_refused_at_done() {
         let notes = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": twelve, not eleven.\n### Draft: Second\n\nbody2\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", notes).expect("refused");
+        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(notes)).expect("refused");
         assert_eq!(code, REFUSED);
         assert!(
             msg.contains("draft \"First\"")
@@ -9782,17 +9853,13 @@ mod tests {
     fn an_information_note_after_a_draft_closes_at_done_and_prose_is_still_refused() {
         let draft = "### Draft: T\n\nbody\nOpen: q; default: d";
         let info = "### Request notes: x\n\nrow a\nrow b";
-        let first = format!("{draft}\n");
-        let notes = [info.to_string(), draft.replace("body", "corrected")]
-            .iter()
-            .fold(first, |held, text| {
-                ::bead::with_drafts(&held, text).unwrap_or_else(|| format!("{held}\n{text}"))
-            });
-        assert!(notes.ends_with(info), "{notes}");
-        assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None);
+        let corrected = draft.replace("body", "corrected");
+        let book = drafts::notes::Notebook::session(&[&format!("{draft}\n"), info, &corrected]);
+        assert!(book.notes.ends_with(info), "{}", book.notes);
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
         let (code, msg) = skuld_draft_notes_refusal(
             "sp-r",
-            &format!("{draft}\nCorrection: twelve, not eleven.\n"),
+            &of(&format!("{draft}\nCorrection: twelve, not eleven.\n")),
         )
         .expect("refused");
         assert_eq!(code, REFUSED);
@@ -9807,8 +9874,12 @@ mod tests {
     #[test_id(tn2wq8d)]
     #[test]
     fn a_resent_skuld_draft_followed_by_a_no_progress_note_closes_at_done() {
-        let notes = "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n\n### Draft: T\n\nbody\nOpen: q\n\nNo progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n";
-        assert_eq!(skuld_draft_notes_refusal("sp-r", notes), None);
+        let draft = "### Draft: T\n\nbody\nOpen: q\n";
+        let mut book = drafts::notes::Notebook::session(&[draft]);
+        book.write("bead.sh", "Concierge: a note")
+            .write(drafts::notes::SESSION, draft)
+            .write("dwarf", "No progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n");
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
     }
 
     #[test_id(td6fwh4)]
@@ -11184,7 +11255,7 @@ mod tests {
         assert_eq!(
             plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "hi"]),
+                args: v(&["note", "sp-x1", "hi", "--writer", "note-on:czar"]),
                 stdin: None
             }]
         );
@@ -11199,7 +11270,7 @@ mod tests {
         assert_eq!(
             plan("sp", "note-on", "-", &c).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "--stdin"]),
+                args: v(&["note", "sp-x1", "--stdin", "--writer", "note-on:czar"]),
                 stdin: Some("long `prose`".into())
             }]
         );
@@ -11301,7 +11372,7 @@ mod tests {
                     stdin: None
                 },
                 Step::Bd {
-                    args: v(&["note", "sp-a1", "--stdin"]),
+                    args: v(&["note", "sp-a1", "--stdin", "--writer", "reopen:czar"]),
                     stdin: Some("reopened by czar: red on main".into())
                 },
             ]

@@ -40,19 +40,19 @@ fn a_store_txn_retried_under_the_clients_id_after_a_restart_applies_once() {
 #[test]
 fn a_content_note_sent_twice_under_one_request_id_writes_one_note() {
     let r = rig(false, three_seconds());
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let first = send(&r.door, &argv, Some("req-1"));
     let second = send(&r.door, &argv, Some("req-1"));
     assert_eq!(first.0, 0, "{first:?}");
     assert_eq!(second, first);
-    assert_eq!(r.notes.mutations(), ["note sp-a x"]);
+    assert_eq!(r.notes.mutations(), ["note sp-a x --writer bead.sh"]);
 }
 
 #[test_id(tqlozt4)]
 #[test]
 fn without_a_request_id_two_identical_notes_are_two_writes() {
     let r = rig(false, three_seconds());
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     send(&r.door, &argv, None);
     send(&r.door, &argv, None);
     assert_eq!(r.notes.mutations().len(), 2);
@@ -130,7 +130,7 @@ fn a_retry_after_a_deadline_gets_the_workers_real_answer_and_the_note_exists_onc
     // Its cuts are logged: never into the log another test has pointed the environment at.
     let _env = testkit::env_read();
     let r = rig(true, fifty_ms());
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let first = send(&r.door, &argv, Some("req-1"));
     assert_eq!(
         first,
@@ -149,7 +149,7 @@ fn a_retry_after_a_deadline_gets_the_workers_real_answer_and_the_note_exists_onc
     assert_eq!(second.0, 0, "{second:?}");
     let third = send(&r.door, &argv, Some("req-1"));
     assert_eq!(third.0, 0, "{third:?}");
-    assert_eq!(r.notes.mutations(), ["note sp-a x"]);
+    assert_eq!(r.notes.mutations(), ["note sp-a x --writer bead.sh"]);
 }
 
 /// [`Filing`] whose builder persona stops requiring a build spec once `repaired`.

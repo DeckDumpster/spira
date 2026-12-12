@@ -455,7 +455,7 @@ mod tests {
             .unwrap();
         let calls = bd.calls();
         assert_eq!(calls[0].1.as_deref(), Some("Approve it."));
-        assert_eq!(calls[2].0, vec!["note", "sp-work1", "Operator verdict on decision bead sp-dec1: Approve it.\n\nSecond paragraph.\n\nThird paragraph."]);
+        assert_eq!(calls[2].0, vec!["note", "sp-work1", "Operator verdict on decision bead sp-dec1: Approve it.\n\nSecond paragraph.\n\nThird paragraph.", "--writer", "mail"]);
     }
 
     #[test_id(t0m3e8n)]

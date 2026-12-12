@@ -523,7 +523,7 @@ fn a_detector_that_still_fires_after_the_landing_notes_it_under_the_fired_label(
         (r.key.as_str(), r.deadline_ms),
         ("i1:note:settle-fired:pin", NOTE_DEADLINE_MS)
     );
-    assert_eq!(argv(r), ["content", "note", "i1", "--stdin"]);
+    assert_eq!(argv(r), ["content", "note", "i1", "--stdin", "--writer", "incident-settle"]);
     assert!(body(r).starts_with("fix landed but the alarm persists: f1 (still)"));
     let v: serde_json::Value = serde_json::from_str(&r.input).unwrap();
     assert_eq!(v["label"], "settle-fired:pin");

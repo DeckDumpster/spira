@@ -64,8 +64,9 @@ impl Bd for BdCli<'_> {
         }
         let mut argv = vec!["content".to_string()];
         let reply = match args.first().map(String::as_str) {
-            Some("note") if args.len() == 3 => {
+            Some("note") if args.len() == 5 => {
                 argv.extend(["note".into(), args[1].clone(), "--stdin".into()]);
+                argv.extend_from_slice(&args[3..]);
                 self.lc.call_stdin(&argv, &args[2])
             }
             _ => {
@@ -242,9 +243,13 @@ pub fn child_work_count(json: &str) -> i64 {
         .count() as i64
 }
 
+/// The writer dwarf records on its own notes: they are never the session's, whatever claim
+/// writes them.
+pub const WRITER: &str = "dwarf";
+
 /// `note <id> <text>`, the answer dropped.
 pub fn note(bd: &dyn Bd, id: &str, text: &str) {
-    let _ = bd.bd(&args(&["note", id, text]));
+    let _ = bd.bd(&args(&["note", id, text, "--writer", WRITER]));
 }
 
 #[cfg(test)]
@@ -301,7 +306,7 @@ mod tests {
     fn writes_go_through_the_door_and_spawn_no_bdq() {
         let (bd, fake) = door(vec![]);
         for a in [
-            &["note", "sp-a", "- leading dash"][..],
+            &["note", "sp-a", "- leading dash", "--writer", "dwarf"][..],
             &["update", "sp-a", "--set-metadata", "k=v"],
             &["set-state", "sp-a", "branch=spira/sp-a"],
             &["label", "add", "sp-a", "overseer"],
@@ -309,7 +314,10 @@ mod tests {
             assert_eq!(bd.bd(&args(a)).code, 0, "{a:?}");
         }
         let seen = fake.requests();
-        assert_eq!(seen[0], args(&["content", "note", "sp-a", "--stdin"]));
+        assert_eq!(
+            seen[0],
+            args(&["content", "note", "sp-a", "--stdin", "--writer", "dwarf"])
+        );
         assert_eq!(
             seen[1],
             args(&["content", "update", "sp-a", "--set-metadata", "k=v"])
@@ -321,6 +329,19 @@ mod tests {
         assert_eq!(
             seen[3],
             args(&["content", "label", "add", "sp-a", "overseer"])
+        );
+    }
+
+    #[test_id(t01jxkg)]
+    #[test]
+    fn a_note_dwarf_writes_is_recorded_as_dwarfs() {
+        let (bd, fake) = door(vec![]);
+        note(&bd, "sp-a", "Released by dwarf: x");
+        assert_eq!(
+            fake.requests(),
+            vec![args(&[
+                "content", "note", "sp-a", "--stdin", "--writer", "dwarf"
+            ])]
         );
     }
 

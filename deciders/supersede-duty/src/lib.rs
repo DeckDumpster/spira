@@ -293,7 +293,7 @@ impl Decide {
                 next,
                 vec![match act.verb {
                     Verb::Supersede => call(&["bd-supersede", &act.id, &act.succ]),
-                    Verb::Unhold => call(&["bd-note", &act.id, &act.note]),
+                    Verb::Unhold => call(&["bd-note", &act.id, &act.note, "--writer", NAME]),
                 }],
                 None,
             )),
@@ -317,7 +317,7 @@ impl Decide {
                 if !took {
                     act.flags.push(BD_FAILED.into());
                 }
-                let note = call(&["bd-note", &act.id, &act.note]);
+                let note = call(&["bd-note", &act.id, &act.note, "--writer", NAME]);
                 next.acting.insert(id.clone(), act);
                 Some((next, vec![note], None))
             }
@@ -691,9 +691,9 @@ mod tests {
             3_000,
         );
         let note = "supersede-request confirmed: b2 is LANDED. Superseded by b2.";
-        assert_eq!(calls(&bd), [argv(&["bd-note", "b1", note])]);
+        assert_eq!(calls(&bd), [argv(&["bd-note", "b1", note, "--writer", "supersede-duty"])]);
         let noted = turn(
-            &answered(&["bd-note", "b1", note], ok()),
+            &answered(&["bd-note", "b1", note, "--writer", "supersede-duty"], ok()),
             Ok(&world),
             &bd.carry,
             4_000,
@@ -718,9 +718,9 @@ mod tests {
             &start.carry,
             2_000,
         );
-        assert_eq!(calls(&written), [argv(&["bd-note", "b1", &note])]);
+        assert_eq!(calls(&written), [argv(&["bd-note", "b1", &note, "--writer", "supersede-duty"])]);
         let noted = turn(
-            &answered(&["bd-note", "b1", &note], ok()),
+            &answered(&["bd-note", "b1", &note, "--writer", "supersede-duty"], ok()),
             Ok(&world),
             &written.carry,
             3_000,
@@ -751,11 +751,11 @@ mod tests {
         let note = bd.carry.acting["b1"].note.clone();
         assert_eq!(
             calls(&bd),
-            [argv(&["bd-note", "b1", &note])],
+            [argv(&["bd-note", "b1", &note, "--writer", "supersede-duty"])],
             "the note is still left"
         );
         let noted = turn(
-            &answered(&["bd-note", "b1", &note], failed()),
+            &answered(&["bd-note", "b1", &note, "--writer", "supersede-duty"], failed()),
             Ok(&world),
             &bd.carry,
             4_000,

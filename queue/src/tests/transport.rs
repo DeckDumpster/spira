@@ -402,7 +402,7 @@ fn a_live_bead_is_noted_with_the_body_on_stdin() {
         [
             call(&["show", "sp-a"], None),
             call(
-                &["content", "note", "sp-a", "--stdin"],
+                &["content", "note", "sp-a", "--stdin", "--writer", "queue"],
                 Some("Noted by queue.\n\nred again")
             ),
         ]

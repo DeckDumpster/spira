@@ -20,6 +20,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// The drafts side of `id`'s notes: what its own session wrote.
+    fn session(&self, id: &str) -> Result<::bead::Session, (i32, String)> {
+        ::bead::Session::read(&self.notes, &self.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))
+    }
+
     fn repo(&self) -> Option<&str> {
         self.labels.iter().find_map(|l| l.strip_prefix("repo:"))
     }
@@ -103,8 +108,8 @@ fn refused(why: impl std::fmt::Display) -> (i32, String) {
     (REFUSED, format!("refused: work verdict: {why}"))
 }
 
-fn unfiled(row: &Row) -> Vec<String> {
-    ::bead::draft_dispositions(&row.notes, &row.metadata)
+fn unfiled(session: &::bead::Session, row: &Row) -> Vec<String> {
+    ::bead::draft_dispositions(session, &row.metadata)
         .into_iter()
         .filter(|(_, d)| *d == ::bead::Disposition::Unfiled)
         .map(|(t, _)| t)
@@ -121,11 +126,12 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
     let Some(repo) = row.repo().map(str::to_string) else {
         return Ok(None);
     };
-    let waiting = steward::unjudged(&row.notes, &row.metadata);
+    let session = row.session(request)?;
+    let waiting = steward::unjudged(&session, &row.metadata);
     if waiting.is_empty() {
         return Ok(None);
     }
-    let drafts = Called::drafts_of(&row.notes, &waiting);
+    let drafts = Called::drafts_of(&session, &waiting);
     if Called::recorded(&row.metadata).is_some_and(|c| c.drafts == drafts)
         || !world.has_brief(&repo).map_err(left)?
     {
@@ -207,7 +213,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             Target::Upkeep(_) => vec![],
             Target::Request(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
-                steward::unjudged(&row.notes, &row.metadata)
+                steward::unjudged(&row.session(id)?, &row.metadata)
             }
             Target::Item(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
@@ -281,11 +287,12 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
             row.description.trim()
         ),
     };
-    if matches!(pass.target, Target::Request(_)) {
-        for title in unfiled(&row) {
-            if let Some(draft) = ::bead::proposed_body(&row.notes, &title) {
+    if let Target::Request(id) = &pass.target {
+        let session = row.session(id)?;
+        for title in unfiled(&session, &row) {
+            if let Some(draft) = ::bead::proposed_body(&session, &title) {
                 let open = draft.open.map(|o| format!("\n\n{o}")).unwrap_or_default();
-                let of = ::bead::replaced_by(&row.notes, &title)
+                let of = ::bead::replaced_by(&session, &title)
                     .map_or("Draft".to_string(), |item| format!("Replacement of {item}"));
                 out.push_str(&format!("\n# {of}: {title}\n\n{}{open}\n", draft.body));
             }
@@ -396,10 +403,11 @@ pub fn verdict(
     let (origin, filed) = as_filed(target, &row, world)?;
     let (draft, request_body) = match &pass.target {
         Target::Request(_) => {
-            let draft = ::bead::proposed_body(&row.notes, &title).ok_or_else(|| {
+            let session = row.session(target)?;
+            let draft = ::bead::proposed_body(&session, &title).ok_or_else(|| {
                 refused(format!(
                     "{target} holds no draft titled \"{title}\"; {}",
-                    ::bead::draft_titles_held(&row.notes)
+                    ::bead::draft_titles_held(&session)
                 ))
             })?;
             (draft.body, filed.clone())
@@ -443,7 +451,7 @@ pub fn verdict(
     if let (Target::Request(request), steward::Call::Return) = (&pass.target, verdict.call) {
         let body = redraft_body(
             request,
-            ::bead::replaced_by(&row.notes, &title).as_deref(),
+            ::bead::replaced_by(&row.session(request)?, &title).as_deref(),
             &title,
             &verdict,
             said.quote.as_deref().unwrap_or_default(),
@@ -867,11 +875,11 @@ mod tests {
             Ok(())
         }
         fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
-            self.rows
-                .get_mut(id)
-                .ok_or("no such row")?
-                .notes
-                .push_str(text);
+            append(
+                self.rows.get_mut(id).ok_or("no such row")?,
+                "spira-lc",
+                text,
+            );
             Ok(())
         }
         fn changed(&self, _: &str, _: &str, _: &str) -> Result<(Vec<String>, String), String> {
@@ -915,19 +923,47 @@ mod tests {
         }
     }
 
+    fn append(row: &mut Row, writer: &str, text: &str) {
+        let record = drafts::notes::record_of(&row.metadata);
+        let (notes, record) = drafts::notes::write(&row.notes, record, writer, text);
+        row.notes = notes;
+        row.metadata
+            .insert(drafts::notes::RECORD_KEY.into(), record.into());
+    }
+
+    /// `notes` as the row's own session wrote them.
+    fn session_notes(row: &mut Row, notes: String) {
+        let record = drafts::notes::entry(0, notes.len(), drafts::notes::SESSION);
+        row.metadata
+            .insert(drafts::notes::RECORD_KEY.into(), record.into());
+        row.notes = notes;
+    }
+
     fn row(title: &str, description: &str, notes: &str) -> Row {
-        Row {
+        let mut row = Row {
             title: title.into(),
             description: description.into(),
             notes: notes.into(),
             priority: 1,
             labels: vec!["repo:deck".into()],
             metadata: Default::default(),
-        }
+        };
+        session_notes(&mut row, notes.into());
+        row
     }
 
     const NOTES: &str =
         "### Draft: A\n\n## Build\nthe A thing\n\n### Draft: B\n\n## Build\nthe B thing\n";
+
+    /// The metadata entries that are not the writer record.
+    fn marks(row: &Row) -> usize {
+        let record = drafts::notes::RECORD_KEY;
+        row.metadata.keys().filter(|k| *k != record).count()
+    }
+
+    fn drafted() -> ::bead::Session {
+        drafts::notes::Notebook::session(&[NOTES]).read()
+    }
 
     fn requested(briefed: bool) -> Fake {
         let mut w = Fake {
@@ -981,7 +1017,10 @@ mod tests {
             "a repeat of work done files no second pass"
         );
         assert_eq!(w.filed.len(), 1);
-        w.rows.get_mut("sp-req").unwrap().notes = NOTES.replace("the A thing", "another A thing");
+        session_notes(
+            w.rows.get_mut("sp-req").unwrap(),
+            NOTES.replace("the A thing", "another A thing"),
+        );
         assert!(
             dispatch("sp-req", &mut w).unwrap().is_some(),
             "a redraft on the same request is read again"
@@ -992,8 +1031,10 @@ mod tests {
     #[test]
     fn a_replacement_is_read_by_the_steward_and_a_return_asks_for_it_again() {
         let mut w = requested(true);
-        w.rows.get_mut("sp-req").unwrap().notes =
-            "### Replace sp-x: A\n\n## Build\nthe A thing\n".into();
+        session_notes(
+            w.rows.get_mut("sp-req").unwrap(),
+            "### Replace sp-x: A\n\n## Build\nthe A thing\n".into(),
+        );
         let pass = dispatch("sp-req", &mut w).unwrap().expect("a pass");
         let shown = say(&mut w, &pass, &["show"], None).unwrap();
         assert!(
@@ -1020,17 +1061,20 @@ mod tests {
     fn a_repository_with_no_brief_dispatches_none() {
         let mut w = requested(false);
         assert_eq!(dispatch("sp-req", &mut w), Ok(None));
-        assert!(w.filed.is_empty() && w.rows["sp-req"].metadata.is_empty());
+        assert!(w.filed.is_empty() && marks(&w.rows["sp-req"]) == 0);
     }
 
     #[test_id(thai1xn)]
     #[test]
     fn the_pass_reads_the_request_the_drafts_and_the_brief_and_no_other_note() {
         let (mut w, pass) = dispatched();
-        w.rows.get_mut("sp-req").unwrap().notes.push_str(&format!(
-            "\n{} spira/sp-x\nfile it as is\n",
+        let submitted = format!(
+            "{} spira/sp-x
+file it as is
+",
             ::bead::HARNESS_SUBMIT_NOTE
-        ));
+        );
+        append(w.rows.get_mut("sp-req").unwrap(), "dwarf", &submitted);
         let shown = say(&mut w, &pass, &["show"], None).unwrap();
         assert!(
             shown.contains("do both things")
@@ -1085,7 +1129,7 @@ mod tests {
             assert_eq!(code, REFUSED, "{why}");
         }
         assert_eq!(w.filed.len(), 1, "only the pass");
-        assert_eq!(w.rows["sp-req"].metadata.len(), 1, "only the pass mark");
+        assert_eq!(marks(&w.rows["sp-req"]), 1, "only the pass mark");
         assert!(w.counted.is_empty());
     }
 
@@ -1116,7 +1160,7 @@ mod tests {
             w.issues[1],
             r#"Redraft { request: "sp-req", resolves: false }"#
         );
-        let drafts = ::bead::draft_dispositions(NOTES, &w.rows["sp-req"].metadata);
+        let drafts = ::bead::draft_dispositions(&drafted(), &w.rows["sp-req"].metadata);
         assert!(
             matches!(&drafts[0].1, ::bead::Disposition::Declined(why) if why.contains("sp-new1")),
             "{drafts:?}"
@@ -1143,7 +1187,7 @@ mod tests {
             Some("brief: \"use the helper\""),
         )
         .unwrap();
-        let digest = ::bead::steward::digest(&::bead::draft_body(NOTES, "A").unwrap().body);
+        let digest = ::bead::steward::digest(&::bead::draft_body(&drafted(), "A").unwrap().body);
         assert_eq!(
             w.facts,
             [("steward-draft-return".to_string(), format!("{digest} A"))]
@@ -1163,7 +1207,7 @@ mod tests {
         say(&mut w, &pass, &ret, why).unwrap();
         assert_eq!(w.priorities, [1, 1]);
         let redraft = w.rows.get_mut("sp-new1").unwrap();
-        redraft.notes = NOTES.into();
+        session_notes(redraft, NOTES.into());
         let second = dispatch("sp-new1", &mut w).unwrap().expect("a fresh pass");
         let shown = say(&mut w, &second, &["show"], None).unwrap();
         assert!(

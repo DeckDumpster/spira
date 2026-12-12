@@ -18,8 +18,17 @@ fn content_is_served_and_keeps_its_refusal_text() {
         err,
         "spira-lc content: `delete sp-a` is not a content verb\n"
     );
-    assert_eq!(over(&w, &c, &["bd-note", "sp-a", "hello"], None).0, 0);
-    assert_eq!(*c.0.borrow(), ["note sp-a hello"]);
+    assert_eq!(
+        over(
+            &w,
+            &c,
+            &["bd-note", "sp-a", "hello", "--writer", "bead.sh"],
+            None
+        )
+        .0,
+        0
+    );
+    assert_eq!(*c.0.borrow(), ["note sp-a hello --writer bead.sh"]);
 }
 
 #[test_id(tjpc09m)]

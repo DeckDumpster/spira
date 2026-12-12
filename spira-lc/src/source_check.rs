@@ -173,11 +173,13 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 }
 
 /// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
-fn owed(row: &Row) -> Vec<(Judged, String)> {
-    let mut all = sc::judgeable_texts(&row.notes, &row.metadata);
+fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
+    let session =
+        ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
+    let mut all = sc::judgeable_texts(&session, &row.metadata);
     let lacking = sc::uncovered(all.iter().map(|(j, _)| j.clone()).collect(), &row.metadata);
     all.retain(|(j, _)| lacking.contains(j));
-    all
+    Ok(all)
 }
 
 /// A pass ends only once every draft and amendment it reads has a verdict over it.
@@ -188,7 +190,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             &format!("reading {}", pass.request),
             world.row(&pass.request),
         )?;
-        Ok::<_, (i32, String)>(owed(&row).len())
+        Ok::<_, (i32, String)>(owed(&pass.request, &row)?.len())
     })();
     match found {
         Ok(0) => None,
@@ -222,11 +224,13 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         source.printed(),
         row.description.trim()
     );
-    for (judged, text) in owed(&row) {
-        let replaces = ::bead::replaced_by(&row.notes, &judged.title)
-            .map_or(String::new(), |item| {
-                format!("A replacement: the whole new body of the waiting item {item}.\n\n")
-            });
+    let owed = owed(&pass.request, &row)?;
+    let session = ::bead::Session::read(&row.notes, &row.metadata)
+        .map_err(|e| (CANNOT_TELL, e.why(&pass.request)))?;
+    for (judged, text) in owed {
+        let replaces = ::bead::replaced_by(&session, &judged.title).map_or(String::new(), |item| {
+            format!("A replacement: the whole new body of the waiting item {item}.\n\n")
+        });
         out.push_str(&format!(
             "\n# To judge: {} (digest {})\n\n{replaces}{}\n",
             judged.title,
@@ -382,7 +386,7 @@ pub fn verdict(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let items = owed(&row);
+    let items = owed(&pass.request, &row)?;
     if items.is_empty() {
         return Err(refused(format!(
             "{} holds no draft or amendment without a verdict; a second verdict over the same digests is refused",

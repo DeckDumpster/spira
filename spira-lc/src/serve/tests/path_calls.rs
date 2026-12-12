@@ -203,9 +203,17 @@ fn a_write_and_a_read_are_answered_without_a_path_call_off_the_database() {
     std::fs::create_dir_all(&service.run).unwrap();
     let (door, _) = service.started(&r, Some(service.store()), three_seconds());
     let seen = path_calls_of(move || {
-        let wrote = send(&door, &["content", "note", "sp-a", "x"], Some("req-1"));
+        let wrote = send(
+            &door,
+            &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
+            Some("req-1"),
+        );
         assert_eq!(wrote.0, 0, "{wrote:?}");
-        let again = send(&door, &["content", "note", "sp-a", "x"], Some("req-1"));
+        let again = send(
+            &door,
+            &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
+            Some("req-1"),
+        );
         assert_eq!(again.0, 0, "{again:?}");
         let read = send(&door, &["content", "list", "--limit", "0"], None);
         assert_eq!(read.0, 0, "{read:?}");

@@ -125,7 +125,7 @@ impl Beads for RealBeads {
         let _ = self.content(&["label", "remove", id, label], None);
     }
     fn note(&self, id: &str, text: &str) {
-        let _ = self.content(&["note", id, "--stdin"], Some(text));
+        let _ = self.content(&["note", id, "--stdin", "--writer", "slay"], Some(text));
     }
     fn repo_root_of(&self, id: &str) -> Option<PathBuf> {
         let stated = self
@@ -437,7 +437,7 @@ mod tests {
             seen,
             [
                 "content update sp-a --assignee  --force",
-                "content note sp-a --stdin",
+                "content note sp-a --stdin --writer slay",
                 "content label remove sp-a x"
             ]
         );

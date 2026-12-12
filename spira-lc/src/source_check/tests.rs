@@ -17,13 +17,23 @@ struct Fake {
 }
 
 fn row(title: &str, description: &str, notes: &str) -> Row {
-    Row {
+    let mut row = Row {
         title: title.into(),
         description: description.into(),
-        notes: notes.into(),
+        notes: String::new(),
         external_ref: String::new(),
         metadata: serde_json::Map::new(),
-    }
+    };
+    session_notes(&mut row, notes.into());
+    row
+}
+
+/// `notes` as the row's own session wrote them.
+fn session_notes(row: &mut Row, notes: String) {
+    let record = drafts::notes::entry(0, notes.len(), drafts::notes::SESSION);
+    row.metadata
+        .insert(drafts::notes::RECORD_KEY.into(), record.into());
+    row.notes = notes;
 }
 
 impl Fake {
@@ -290,10 +300,13 @@ fn after_one_judged_draft_is_filed_and_the_other_declined_the_verdict_still_read
         ::bead::draft_key(::bead::DraftMark::Declined, "B"),
         "no".into(),
     );
-    let a = sc::judgeable(NOTES, &serde_json::Map::new())
-        .into_iter()
-        .find(|j| j.title == "A")
-        .unwrap();
+    let a = sc::judgeable(
+        &drafts::notes::Notebook::session(&[NOTES]).read(),
+        &serde_json::Map::new(),
+    )
+    .into_iter()
+    .find(|j| j.title == "A")
+    .unwrap();
     assert_eq!(sc::call_over(md, &a.title, &a.digest), Some(Call::Match));
     assert!(unjudged("sp-pass", &fake).is_none(), "the pass may end");
 }
@@ -507,8 +520,10 @@ fn an_empty_or_blank_ledger_is_refused_as_empty_and_records_nothing() {
 #[test]
 fn a_request_holding_only_a_replacement_is_shown_to_the_pass_and_takes_a_verdict() {
     let mut fake = Fake::pass("Source: words\n\n## Intent\n\"Fix x.\"");
-    fake.rows.get_mut("sp-req").unwrap().notes =
-        "### Replace sp-x: Fix x\n\nwhole new body\n".into();
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        "### Replace sp-x: Fix x\n\nwhole new body\n".into(),
+    );
     let out = shown(&fake);
     assert!(
         out.contains("# To judge: Fix x (digest ")
@@ -620,8 +635,10 @@ fn a_request_judged_twice_prints_both_verdicts() {
         "requirement: \"first round\" | missing",
     )
     .unwrap();
-    fake.rows.get_mut("sp-req").unwrap().notes =
-        format!("{NOTES}### Draft: C\n\nthird draft line\n\n");
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("{NOTES}### Draft: C\n\nthird draft line\n\n"),
+    );
     say(
         &mut fake,
         &["match"],
@@ -767,7 +784,7 @@ fn large_notes() -> String {
 fn a_serving_broker_answers_a_passs_show_of_a_large_request_itself_in_parts_that_end() {
     let notes = large_notes();
     let mut fake = Fake::pass("Source: design designs/x.md\n\nThe request.");
-    fake.rows.get_mut("sp-req").unwrap().notes = notes.clone();
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), notes.clone());
     fake.designs.insert(
         "designs/x.md".into(),
         "FIRST LINE OF THE DESIGN\nand more".into(),
@@ -789,7 +806,10 @@ fn a_serving_broker_answers_a_passs_show_of_a_large_request_itself_in_parts_that
     assert!(packet
         .contains("# The source\n\nSource: design designs/x.md\n\nFIRST LINE OF THE DESIGN\n"));
     assert!(packet.contains("# The brief under review"));
-    let judged = sc::judgeable(&notes, &serde_json::Map::new());
+    let judged = sc::judgeable(
+        &drafts::notes::Notebook::session(&[&notes]).read(),
+        &serde_json::Map::new(),
+    );
     assert_eq!(judged.len(), 29);
     for j in judged {
         let heading = format!("# To judge: {} (digest {})\n", j.title, j.digest);
@@ -835,7 +855,7 @@ fn a_show_that_cannot_read_its_input_or_is_asked_past_the_last_part_prints_no_pa
         "{out}"
     );
     let mut fake = Fake::pass("Just a request.");
-    fake.rows.get_mut("sp-req").unwrap().notes = large_notes();
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), large_notes());
     let answers = every_answer(&mut fake);
     let past = (answers.len() + 1).to_string();
     let packet = answers[0]
@@ -859,7 +879,7 @@ fn a_show_that_cannot_read_its_input_or_is_asked_past_the_last_part_prints_no_pa
 #[test]
 fn a_later_part_of_a_packet_that_changed_since_the_first_is_not_served() {
     let mut fake = Fake::pass("Just a request.");
-    fake.rows.get_mut("sp-req").unwrap().notes = large_notes();
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), large_notes());
     let first = serve_show(&mut fake, &[]).1;
     let call: Vec<String> = first
         .lines()
@@ -869,7 +889,10 @@ fn a_later_part_of_a_packet_that_changed_since_the_first_is_not_served() {
         .split(' ')
         .map(String::from)
         .collect();
-    fake.rows.get_mut("sp-req").unwrap().notes = format!("### Draft: Z\n\nz\n\n{}", large_notes());
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("### Draft: Z\n\nz\n\n{}", large_notes()),
+    );
     let (code, out) = serve_show(&mut fake, &call);
     assert_eq!(code, CANNOT_TELL, "{out}");
     assert!(out.contains("changed"), "{out}");
@@ -880,7 +903,10 @@ fn a_later_part_of_a_packet_that_changed_since_the_first_is_not_served() {
 fn a_line_longer_than_a_part_is_split_and_the_packet_still_reassembles() {
     let long = "é".repeat(PART_CAP);
     let mut fake = Fake::pass("Just a request.");
-    fake.rows.get_mut("sp-req").unwrap().notes = format!("### Draft: A\n\n{long}\n\n");
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("### Draft: A\n\n{long}\n\n"),
+    );
     let answers = every_answer(&mut fake);
     assert!(answers.iter().all(|a| a.len() <= PART_CAP));
     let packet: String = answers.iter().map(|a| packet_text(a)).collect();

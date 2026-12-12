@@ -86,8 +86,11 @@ impl Bd for RealBd {
     }
 
     fn note(&self, bead: &str, text: &str) -> bool {
-        self.content(&["content", "note", bead, "--stdin"], Some(text))
-            .is_some_and(|r| r.code == 0)
+        self.content(
+            &["content", "note", bead, "--stdin", "--writer", "sop"],
+            Some(text),
+        )
+        .is_some_and(|r| r.code == 0)
     }
 }
 
@@ -545,7 +548,10 @@ mod door_tests {
                 v(&["content", "forget", "sop-a"], None),
                 v(&["content", "recall", "sop-a"], None),
                 v(&["content", "remember", "--key", "sop-a"], Some("the text")),
-                v(&["content", "note", "sp-1", "--stdin"], Some("a note")),
+                v(
+                    &["content", "note", "sp-1", "--stdin", "--writer", "sop"],
+                    Some("a note")
+                ),
                 v(&["content", "memories", "--json"], None),
             ]
         );

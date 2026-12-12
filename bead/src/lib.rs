@@ -25,13 +25,14 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    declined_reason, draft_body, draft_dispositions, draft_key, held, proposed_body,
-    replace_heading, replaced_by, replacements, Disposition, Draft, DraftMark, Kind, Replacement,
-    CAME_FROM_KEY, DECLINE_NOTE_PREFIX, DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE,
-    HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
+    declined_reason, draft_body, draft_dispositions, draft_key, held, marks_drafts, notes,
+    proposed_body, replace_heading, replaced_by, replacements, Disposition, Draft, DraftMark, Kind,
+    Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
+    DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
+    HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
-    headed, heading, heading_lines, information_note_start, is_bead_token, is_harness_note,
+    drafts_run_on, headed, heading, heading_lines, information_note_start, is_bead_token,
     last_drafts, last_headed, last_note, note_end, AMEND_HEADING, DRAFT_HEADING, REPLACE_HEADING,
 };
 
@@ -168,8 +169,8 @@ pub fn depends_prose(body: &str) -> Option<String> {
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
 /// `depends_prose` rejects.
-pub fn draft_depends_refusals(notes: &str) -> Vec<String> {
-    last_drafts(notes)
+pub fn draft_depends_refusals(session: &Session) -> Vec<String> {
+    last_drafts(session)
         .into_iter()
         .filter_map(|(title, body)| {
             depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`"))
@@ -177,24 +178,19 @@ pub fn draft_depends_refusals(notes: &str) -> Vec<String> {
         .collect()
 }
 
-/// One line per draft title whose last `### Draft:` note has a non-blank line after its `Open:`
-/// line other than a harness note: `Open:` ends a draft's note, and a correction is the whole
-/// draft again. A no-progress note is two paragraphs, and both are the harness's.
-pub fn draft_trailer_refusals(notes: &str) -> Vec<String> {
-    last_drafts(notes)
+/// One line per draft title whose last `### Draft:` has a non-blank line after its `Open:` line,
+/// in its own note or a later one of the session's: `Open:` ends a draft, and a correction is the
+/// whole draft again.
+pub fn draft_trailer_refusals(session: &Session) -> Vec<String> {
+    drafts_run_on(session)
         .into_iter()
         .filter_map(|(title, body)| {
-            let mut second_paragraph_due = false;
-            let line = body.lines().skip_while(|l| !l.starts_with("Open:")).skip(1).map(str::trim).filter(|l| !l.is_empty()).find(|l| {
-                if std::mem::take(&mut second_paragraph_due) {
-                    return false;
-                }
-                if l.starts_with(HARNESS_NO_PROGRESS_NOTE) {
-                    second_paragraph_due = true;
-                    return false;
-                }
-                !is_harness_note(l)
-            })?;
+            let line = body
+                .lines()
+                .skip_while(|l| !l.starts_with("Open:"))
+                .skip(1)
+                .map(str::trim)
+                .find(|l| !l.is_empty())?;
             Some(format!("draft \"{title}\": after its Open: line comes `{line}`; a correction is the whole draft again as a new note, never a paragraph after one; a note meant as information starts with a `### <name>` line"))
         })
         .collect()
@@ -468,16 +464,16 @@ pub fn parent_is_rule(cmdline: &[u8]) -> bool {
     )
 }
 
-/// `Ok` when `notes` holds a draft heading for `title`, a blank line, then `body` trimmed and verbatim
-/// (ending the note, or followed by an `Open:` line, another draft, or a harness note),
-/// on a request labelled `skuld_label`; else the refusal text.
+/// `Ok` when a session note holds a draft heading for `title`, a blank line, then `body` trimmed
+/// and verbatim (ending the note, or followed there by an `Open:` line or another draft), on a
+/// request labelled `skuld_label`; else the refusal text.
 pub fn skuld_drafted(
     title: &str,
     body: &str,
     skuld_label: &str,
     request: &str,
     labels: &[String],
-    notes: &str,
+    session: &Session,
 ) -> Result<(), String> {
     held_verbatim(
         &Kind::Draft,
@@ -486,7 +482,7 @@ pub fn skuld_drafted(
         skuld_label,
         request,
         labels,
-        notes,
+        session,
     )
 }
 
@@ -506,7 +502,7 @@ pub fn held_verbatim(
     skuld_label: &str,
     request: &str,
     labels: &[String],
-    notes: &str,
+    session: &Session,
 ) -> Result<(), String> {
     let how = "get a draft or review first: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <the intent, or your draft for review> (--issue github:<owner>/<repo>#<n> | --no-issue); then file the text of the note Skuld leaves with --drafted-by <that id>";
     let body = body.replace("\r\n", "\n");
@@ -521,43 +517,44 @@ pub fn held_verbatim(
     }
     let title = title.trim();
     let head = heading_of(kind, title);
-    let notes = notes.replace("\r\n", "\n");
-    let drafts: Vec<Option<usize>> = headed(&notes, title)
-        .filter(|(found, _)| found == kind)
-        .map(|(_, start)| start)
+    let drafts: Vec<(&str, Option<usize>)> = headed(session, title)
+        .filter(|(found, ..)| found == kind)
+        .map(|(_, note, start)| (note, start))
         .collect();
-    let after: Vec<&str> = drafts
-        .iter()
-        .flatten()
-        .filter_map(|&at| notes[at..].strip_prefix(body))
-        .collect();
-    let past_end = drafts.iter().flatten().find_map(|&at| {
-        let rest = notes[at..].strip_prefix(body)?;
-        let end = information_note_start(&notes[at..])?;
-        (end < notes[at..].len() - rest.len()).then(|| {
+    let texts = || {
+        drafts
+            .iter()
+            .filter_map(|(note, start)| Some((*note, (*start)?)))
+    };
+    let run_on = session.run_on();
+    let past_end = run_on_drafts(&run_on, kind, title).find_map(|at| {
+        let rest = run_on[at..].strip_prefix(body)?;
+        let end = information_note_start(&run_on[at..])?;
+        (end < run_on[at..].len() - rest.len()).then(|| {
             (
-                &notes[at..at + end],
-                notes[at + end..].lines().next().unwrap_or(""),
+                &run_on[at..at + end],
+                run_on[at + end..].lines().next().unwrap_or(""),
             )
         })
     });
     if let Some((draft, next)) = past_end {
         return Err(format!("the body runs past its draft's end into another note: the `{head}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line, or file again without --body-file to take the draft from {request}; {how}", draft.trim().lines().count(), next.trim_end()));
     }
-    let held = after.iter().any(|rest| {
-        let rest = rest.trim_start();
-        rest.is_empty()
-            || rest.starts_with("Open:")
-            || rest.starts_with(DRAFT_HEADING)
-            || rest.lines().next().and_then(heading).is_some()
-            || is_harness_note(rest)
-            || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
+    let held = texts().any(|(note, at)| {
+        note[at..].strip_prefix(body).is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.is_empty()
+                || rest.starts_with("Open:")
+                || rest.starts_with(DRAFT_HEADING)
+                || rest.lines().next().and_then(heading).is_some()
+                || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
+        })
     });
     if held {
         return Ok(());
     }
-    let parts = |at: usize| {
-        let rest = &notes[at..];
+    let parts = |note: &str, at: usize| {
+        let rest = &note[at..];
         let shared = rest
             .bytes()
             .zip(body.bytes())
@@ -565,24 +562,40 @@ pub fn held_verbatim(
             .count();
         parting(rest[..note_end(rest, true, shared).0].trim(), body)
     };
-    let continued = drafts.iter().flatten().find_map(|&at| {
-        let rest = notes[at..].strip_prefix(body)?.strip_prefix('\n')?;
-        Some((at, rest.lines().map(str::trim).find(|l| !l.is_empty())?))
+    let continued = texts().find_map(|(note, at)| {
+        let rest = note[at..].strip_prefix(body)?.strip_prefix('\n')?;
+        Some((
+            note,
+            at,
+            rest.lines().map(str::trim).find(|l| !l.is_empty())?,
+        ))
     });
-    if let Some((at, line)) = continued {
-        return Err(format!("a `{head}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(at)));
+    if let Some((note, at, line)) = continued {
+        return Err(format!("a `{head}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(note, at)));
     }
-    Err(match drafts.iter().rev().find_map(|start| *start) {
-        Some(at) => format!("no `{head}` note on {request} holds this body verbatim: {}; {how}", parts(at)),
-        None if !drafts.is_empty() => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", titles_held(&notes)),
-        None => format!("no `{head}` note on {request}; {}; {how}", titles_held(&notes)),
+    Err(match drafts.iter().rev().find_map(|(note, start)| Some((*note, (*start)?))) {
+        Some((note, at)) => format!("no `{head}` note on {request} holds this body verbatim: {}; {how}", parts(note, at)),
+        None if !drafts.is_empty() => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", draft_titles_held(session)),
+        None => format!("no `{head}` note on {request}; {}; {how}", draft_titles_held(session)),
     })
 }
 
-/// The text of the last draft headed `title` in `notes`, as `skuld_drafted` holds it: through its
-/// `Open:` line when it has one, else to the draft's end. The refusal says what is held.
-pub fn draft_to_file(title: &str, request: &str, notes: &str) -> Result<String, String> {
-    text_to_file(&Kind::Draft, title, request, notes)
+/// Where each note of `kind` titled `title` starts in the session's notes read as one text.
+fn run_on_drafts<'a>(
+    run_on: &'a str,
+    kind: &'a Kind,
+    title: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    heading_lines(run_on).filter_map(move |(end, _, h)| {
+        h.filter(|h| h.kind == *kind && h.title == title)?;
+        run_on[end..].starts_with('\n').then_some(end + 1)
+    })
+}
+
+/// The text of the last draft headed `title`, as `skuld_drafted` holds it: through its `Open:`
+/// line when it has one, else to the draft's end. The refusal says what is held.
+pub fn draft_to_file(title: &str, request: &str, session: &Session) -> Result<String, String> {
+    text_to_file(&Kind::Draft, title, request, session)
 }
 
 /// [`draft_to_file`] for the note of one `kind`.
@@ -590,21 +603,20 @@ pub fn text_to_file(
     kind: &Kind,
     title: &str,
     request: &str,
-    notes: &str,
+    session: &Session,
 ) -> Result<String, String> {
-    let notes = notes.replace("\r\n", "\n");
     let title = title.trim();
     let held = |why: &str| {
         format!(
             "{why}; {}; file it with --body-file or ask Skuld for it",
-            titles_held(&notes)
+            draft_titles_held(session)
         )
     };
     let head = heading_of(kind, title);
-    let Some((found, draft)) = last_note(&notes, title) else {
-        let why = match headed(&notes, title).last() {
+    let Some((found, note, draft)) = last_note(session, title) else {
+        let why = match headed(session, title).last() {
             None => format!("no `{head}` note on {request}"),
-            Some((_, None)) => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it"),
+            Some((_, _, None)) => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it"),
             Some(_) => format!("the last note titled {title:?} on {request} has no text"),
         };
         return Err(held(&why));
@@ -618,11 +630,11 @@ pub fn text_to_file(
     let Some(open) = draft.open else {
         return Ok(draft.body);
     };
-    let at = notes
+    let at = note
         .find(&draft.body)
-        .expect("last_note's body is cut from notes")
+        .expect("last_note's body is cut from its note")
         + draft.body.len();
-    let gap = &notes[at..];
+    let gap = &note[at..];
     let through = gap.find(&open).expect("the Open: line follows its draft") + open.len();
     Ok(format!("{}{}", draft.body, &gap[..through]))
 }
@@ -655,9 +667,12 @@ fn parting(held: &str, filed: &str) -> String {
 
 const TITLES_NAMED: usize = 5;
 
-fn titles_held(notes: &str) -> String {
+/// The titles of the session's drafts, for a refusal that names what is held.
+pub fn draft_titles_held(session: &Session) -> String {
     let mut titles: Vec<String> = Vec::new();
-    for h in heading_lines(notes)
+    for h in session
+        .notes()
+        .flat_map(heading_lines)
         .filter_map(|(_, _, h)| h)
         .filter(|h| h.kind.proposes_body())
     {
@@ -679,11 +694,6 @@ fn titles_held(notes: &str) -> String {
     };
     format!("the notes carry drafts titled {}{more}", named.join(", "))
 }
-/// The titles of `notes`' drafts, for a refusal that names what is held.
-pub fn draft_titles_held(notes: &str) -> String {
-    titles_held(&notes.replace("\r\n", "\n"))
-}
-
 /// Skuld's judgement that a waiting item, `survivor`, already has the outcome of `title`.
 #[derive(Debug, PartialEq)]
 pub struct Amend {
@@ -693,11 +703,11 @@ pub struct Amend {
 }
 
 /// The amendments in force: one per title whose last draft-or-amendment note is an amendment.
-pub fn amend_notes(notes: &str) -> Vec<Amend> {
-    last_headed(notes)
+pub fn amend_notes(session: &Session) -> Vec<Amend> {
+    last_headed(session)
         .into_iter()
         .filter_map(|(h, _)| {
-            let (Kind::Amend(survivor), note) = last_note(notes, &h.title)? else {
+            let (Kind::Amend(survivor), _, note) = last_note(session, &h.title)? else {
                 return None;
             };
             Some(Amend {
@@ -712,46 +722,48 @@ pub fn amend_notes(notes: &str) -> Vec<Amend> {
 /// One line per `### Amend` note that would move no evidence: the last note of its title with no
 /// blank line or no text; or a line meant as an amendment heading that is not one, with no
 /// amendment after it.
-pub fn amend_refusals(notes: &str) -> Vec<String> {
-    let usable = amend_notes(notes);
-    let mut found: Vec<String> = last_headed(notes)
+pub fn amend_refusals(session: &Session) -> Vec<String> {
+    let usable = amend_notes(session);
+    let mut found: Vec<String> = last_headed(session)
         .into_iter()
         .filter(|(h, _)| {
             matches!(h.kind, Kind::Amend(_)) && !usable.iter().any(|a| a.title == h.title)
         })
         .map(|(h, _)| format!("amendment \"{}\": want `### Amend <survivor-id>: <title>`, a blank line, then the evidence", h.title))
         .collect();
-    let drafted = last_headed(notes)
+    let drafted = last_headed(session)
         .into_iter()
         .filter(|(h, _)| h.kind.proposes_body())
         .map(|(h, _)| h.title)
         .collect::<Vec<_>>();
-    let lines: Vec<&str> = notes.lines().collect();
+    let run_on = session.run_on();
+    let lines: Vec<&str> = run_on.lines().collect();
     let unread = lines.iter().rposition(|l| {
         heading(l).is_none()
             && l.strip_prefix(AMEND_HEADING)
                 .is_some_and(|rest| meant_as_amendment(rest, &drafted))
     });
-    if let Some(at) = unread.filter(|at| amend_notes(&lines[*at + 1..].join("\n")).is_empty()) {
+    if let Some(at) = unread.filter(|at| amend_notes(&session.after_lines(at + 1)).is_empty()) {
         found.push(format!("`{}` names no `<survivor-id>: <title>`", lines[at]));
     }
     found
 }
 
 /// One line for a line meant as a replacement heading that is not one, with no replacement after it.
-pub fn replace_refusals(notes: &str) -> Vec<String> {
-    let drafted = last_drafts(notes)
+pub fn replace_refusals(session: &Session) -> Vec<String> {
+    let drafted = last_drafts(session)
         .into_iter()
         .map(|(title, _)| title)
         .collect::<Vec<_>>();
-    let lines: Vec<&str> = notes.lines().collect();
+    let run_on = session.run_on();
+    let lines: Vec<&str> = run_on.lines().collect();
     let unread = lines.iter().rposition(|l| {
         heading(l).is_none()
             && l.strip_prefix(REPLACE_HEADING)
                 .is_some_and(|rest| meant_as_amendment(rest, &drafted))
     });
     unread
-        .filter(|at| replacements(&lines[*at + 1..].join("\n")).is_empty())
+        .filter(|at| replacements(&session.after_lines(at + 1)).is_empty())
         .map(|at| {
             format!(
                 "`{}` names no item: want `{}`",
@@ -774,115 +786,6 @@ fn meant_as_amendment(rest: &str, drafted: &[String]) -> bool {
         || rest
             .split_once(':')
             .is_some_and(|(_, t)| drafted.iter().any(|d| d == t.trim()))
-}
-
-/// One piece of a request's notes: a draft or amendment under its heading (`title` set), or
-/// other text.
-struct Piece {
-    title: Option<String>,
-    /// A replacement's piece never stands in for a draft's of the same title, nor the reverse.
-    kind: Option<Kind>,
-    text: String,
-}
-
-impl Piece {
-    fn is_replacement(&self) -> bool {
-        matches!(self.kind, Some(Kind::Replace(_)))
-    }
-
-    fn same_note(&self, other: &Piece) -> bool {
-        let apart = |a: &Piece, b: &Piece| a.is_replacement() && b.kind == Some(Kind::Draft);
-        self.title == other.title && !apart(self, other) && !apart(other, self)
-    }
-
-    /// A heading with nothing under it.
-    fn bare(&self) -> bool {
-        self.text.lines().skip(1).all(|l| l.trim().is_empty())
-    }
-}
-
-/// `notes` cut into drafts and the text between them. A draft ends after its `Open:` line, or
-/// before the next draft heading or harness note.
-fn pieces(notes: &str) -> Vec<Piece> {
-    let mut out: Vec<Piece> = Vec::new();
-    let mut drafting = false;
-    for (_, line, found) in heading_lines(&notes.replace("\r\n", "\n")) {
-        let bare = line.trim_end();
-        let (kind, title) = found.map_or((None, None), |h| (Some(h.kind), Some(h.title)));
-        if title.is_some()
-            || is_harness_note(bare)
-            || out.is_empty()
-            || !drafting && out.last().is_some_and(|p| p.title.is_some())
-        {
-            drafting = title.is_some();
-            out.push(Piece {
-                title,
-                kind,
-                text: String::new(),
-            });
-        }
-        let last = out.last_mut().expect("a piece was just pushed");
-        last.text.push_str(line);
-        let proposal =
-            last.text.starts_with(DRAFT_HEADING) || last.text.starts_with(REPLACE_HEADING);
-        if drafting && bare.starts_with("Open:") && proposal {
-            drafting = false;
-        }
-    }
-    out
-}
-
-/// `notes` with each `### Draft:` of `text` put in place of the same-titled draft (later
-/// duplicates dropped) or appended, and the rest of `text` appended; `None` when `text` has no
-/// draft heading, so a plain note stays an append.
-pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
-    let incoming = pieces(text);
-    if !incoming.iter().any(|p| p.title.is_some()) {
-        return None;
-    }
-    let mut kept = pieces(notes);
-    let mut tail: Vec<Piece> = Vec::new();
-    for piece in incoming {
-        if piece.title.is_none() {
-            tail.push(piece);
-            continue;
-        }
-        let conflicts = piece.bare()
-            && kept
-                .iter()
-                .chain(&tail)
-                .any(|p| p.title == piece.title && !p.same_note(&piece));
-        if conflicts {
-            // Its author withdraws one of a draft and a replacement that share a title.
-            kept.retain(|p| !p.same_note(&piece));
-            tail.retain(|p| !p.same_note(&piece));
-            continue;
-        }
-        match kept
-            .iter_mut()
-            .chain(tail.iter_mut())
-            .find(|p| p.same_note(&piece))
-        {
-            Some(held) => *held = piece,
-            None => tail.push(piece),
-        }
-    }
-    let mut seen: Vec<(Option<String>, bool)> = Vec::new();
-    kept.retain(|p| {
-        let key = (p.title.clone(), p.is_replacement());
-        if p.title.is_some() && seen.contains(&key) {
-            return false;
-        }
-        seen.push(key);
-        true
-    });
-    let mut parts: Vec<&str> = kept
-        .iter()
-        .chain(&tail)
-        .map(|p| p.text.trim_end_matches('\n'))
-        .collect();
-    parts.retain(|p| !p.is_empty());
-    Some(parts.join("\n"))
 }
 
 /// The body of the Skuld request filed for an item a dwarf filed with `verb`: it asks for one draft
@@ -1672,24 +1575,52 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 mod tests {
     use super::{
         amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body,
-        draft_depends_refusals, replace_refusals, review_filed_from, review_request_body,
-        with_drafts, Amend, Draft,
+        draft_depends_refusals, replace_refusals, review_filed_from, review_request_body, Amend,
+        Draft, Session,
     };
+    use drafts::notes::{join, resend, Note, Notebook, SESSION};
+
+    fn by(writes: &[(&str, &str)]) -> Notebook {
+        let mut book = Notebook::default();
+        for (writer, text) in writes {
+            book.write(writer, text);
+        }
+        book
+    }
+
+    fn of(text: &str) -> Session {
+        Notebook::session(&[text]).read()
+    }
 
     #[test_id(tfdlzhx)]
     #[test]
     fn a_resent_replacement_replaces_the_earlier_one_of_that_heading() {
-        let both = with_drafts("### Draft: T\n\nbuild", "### Replace sp-x: T\n\nbody").unwrap();
-        assert!(both.contains("### Draft: T") && both.contains("### Replace sp-x: T"));
-        let one = with_drafts(&both, "### Draft: T").unwrap();
+        let mut book = by(&[
+            (SESSION, "### Draft: T\n\nbuild"),
+            (SESSION, "### Replace sp-x: T\n\nbody"),
+        ]);
+        assert!(
+            book.notes.contains("### Draft: T") && book.notes.contains("### Replace sp-x: T"),
+            "{}",
+            book.notes
+        );
+        let one = &book.write(SESSION, "### Draft: T").notes;
         assert!(
             !one.contains("### Draft: T") && one.contains("body"),
             "{one}"
         );
-        assert!(replace_refusals("### Replace sp-x T\n\nbody").len() == 1);
-        assert!(replace_refusals("### Replace sp-x T\n\n### Replace sp-x: T\n\nbody").is_empty());
-        let held = "### Replace sp-x: T\n\nold\nOpen: q\n\n### Note\nkept";
-        let merged = with_drafts(held, "### Replace sp-x: T\n\nnew").unwrap();
+        assert_eq!(replace_refusals(&of("### Replace sp-x T\n\nbody")).len(), 1);
+        assert!(
+            replace_refusals(&of("### Replace sp-x T\n\n### Replace sp-x: T\n\nbody")).is_empty()
+        );
+        let merged = by(&[
+            (
+                SESSION,
+                "### Replace sp-x: T\n\nold\nOpen: q\n\n### Note\nkept",
+            ),
+            (SESSION, "### Replace sp-x: T\n\nnew"),
+        ])
+        .notes;
         assert!(
             merged.contains("new") && !merged.contains("old") && merged.contains("kept"),
             "{merged}"
@@ -1700,7 +1631,11 @@ mod tests {
     #[test]
     fn a_second_write_of_one_title_replaces_the_first_in_place() {
         let first = "### Draft: A\n\nold a\n\nOpen: x\n### Draft: B\n\nb text\nOpen: y";
-        let merged = with_drafts(first, "### Draft: A\n\nnew a\n\nOpen: z").unwrap();
+        let merged = by(&[
+            (SESSION, first),
+            (SESSION, "### Draft: A\n\nnew a\n\nOpen: z"),
+        ])
+        .notes;
         assert_eq!(
             merged,
             "### Draft: A\n\nnew a\n\nOpen: z\n### Draft: B\n\nb text\nOpen: y"
@@ -1711,25 +1646,45 @@ mod tests {
     #[test_id(tfxsh4v)]
     #[test]
     fn two_titles_are_both_held_and_trailing_text_and_duplicates_are_handled() {
-        let merged = with_drafts("### Draft: A\n\na1", "### Draft: B\n\nb1").unwrap();
+        let merged = by(&[
+            (SESSION, "### Draft: A\n\na1"),
+            (SESSION, "### Draft: B\n\nb1"),
+        ])
+        .notes;
         assert_eq!(merged, "### Draft: A\n\na1\n### Draft: B\n\nb1");
-        let dup = "### Draft: A\n\na1\nOpen: o\nkept note\n### Draft: A\n\na2";
-        let merged = with_drafts(dup, "### Draft: A\n\na3\nOpen: p").unwrap();
+        let held = [
+            (SESSION, "### Draft: A\n\na1\nOpen: o"),
+            ("bead.sh", "kept note"),
+            (SESSION, "### Draft: A\n\na2"),
+        ]
+        .map(|(writer, text)| Note {
+            writer: writer.to_string(),
+            text: text.to_string(),
+        });
+        let (notes, record) = join(&held);
+        let (merged, _) = resend(&notes, &record, SESSION, "### Draft: A\n\na3\nOpen: p")
+            .expect("a resend merges");
         assert_eq!(merged, "### Draft: A\n\na3\nOpen: p\nkept note");
     }
 
     #[test_id(t6isv9q)]
     #[test]
     fn a_draft_ends_before_a_harness_note_and_a_plain_note_is_not_merged() {
-        let notes = "### Draft: A\n\na1\nSubmitted: work committed on branch x";
-        let merged = with_drafts(notes, "### Draft: A\n\na2").unwrap();
+        let held = [
+            (SESSION, "### Draft: A\n\na1"),
+            ("dwarf", "Submitted: work committed on branch x"),
+        ];
+        let mut book = by(&held);
+        let merged = by(&held).write(SESSION, "### Draft: A\n\na2").notes.clone();
         assert_eq!(
             merged,
             "### Draft: A\n\na2\nSubmitted: work committed on branch x"
         );
+        let plain = "just a note\n## Draft: not a heading";
+        let before = book.notes.clone();
         assert_eq!(
-            with_drafts(notes, "just a note\n## Draft: not a heading"),
-            None
+            book.write(SESSION, plain).notes,
+            format!("{before}\n{plain}")
         );
     }
 
@@ -1756,9 +1711,13 @@ mod tests {
     #[test_id(tqpawsr)]
     #[test]
     fn only_the_draft_with_prose_is_named() {
-        let notes =
-            "### Draft: First\n\nDepends: none\n\n### Draft: Second\n\nDepends: sp-a and more\n";
-        let found = draft_depends_refusals(notes);
+        let found = draft_depends_refusals(
+            &Notebook::session(&[
+                "### Draft: First\n\nDepends: none\n",
+                "### Draft: Second\n\nDepends: sp-a and more\n",
+            ])
+            .read(),
+        );
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("Second"), "{found:?}");
     }
@@ -1822,13 +1781,20 @@ mod tests {
     fn skuld_drafted_passes_an_exact_match_and_an_open_line_after_it() {
         let l = vec!["draft".to_string()];
         let notes = "### Draft: T\n\nbody line\nmore\n";
-        assert!(skuld_drafted("T", "body line\nmore\n\n", "draft", "sp-r", &l, notes).is_ok());
+        assert!(skuld_drafted("T", "body line\nmore\n\n", "draft", "sp-r", &l, &of(notes)).is_ok());
         let open = "chatter\n### Draft: T\n\nbody line\nmore\n\nOpen: which repo?\n";
-        assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, open).is_ok());
+        assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, &of(open)).is_ok());
     }
 
     fn drafted_t(body: &str, notes: &str) -> Result<(), String> {
-        skuld_drafted("T", body, "draft", "sp-r", &["draft".to_string()], notes)
+        skuld_drafted(
+            "T",
+            body,
+            "draft",
+            "sp-r",
+            &["draft".to_string()],
+            &of(notes),
+        )
     }
 
     #[test_id(twgnvo8)]
@@ -1851,7 +1817,7 @@ mod tests {
             "### Draft:\tT \n\nbody line\n",
         ] {
             assert_eq!(
-                draft_body(notes, "T").map(|d| d.body),
+                draft_body(&of(notes), "T").map(|d| d.body),
                 Some("body line".to_string()),
                 "{notes:?}"
             );
@@ -1868,7 +1834,7 @@ mod tests {
             "draft",
             "sp-r",
             &["draft".to_string()],
-            "### Draft: a  b\n\nx\n"
+            &of("### Draft: a  b\n\nx\n")
         )
         .is_err());
         assert!(
@@ -2030,18 +1996,8 @@ mod tests {
     fn an_information_note_between_a_draft_and_its_resend_is_a_note_of_its_own() {
         let info = "### Request notes: x\n\nrow a\nrow b";
         let draft = |body: &str| format!("### Draft: T\n\n{body}\nOpen: q; default: d");
-        let mut notes = String::new();
-        for text in [
-            draft("first body"),
-            info.to_string(),
-            draft("corrected body"),
-        ] {
-            notes = match with_drafts(&notes, &text) {
-                Some(merged) => merged,
-                None if notes.is_empty() => text,
-                None => format!("{notes}\n{text}"),
-            };
-        }
+        let notes =
+            Notebook::session(&[&draft("first body"), info, &draft("corrected body")]).read();
         assert_eq!(draft_trailer_refusals(&notes), Vec::<String>::new());
         assert!(draft_depends_refusals(&notes).is_empty());
         assert_eq!(
@@ -2084,18 +2040,19 @@ mod tests {
     #[test]
     fn draft_trailer_refusals_name_prose_after_an_open_line_only() {
         let sp = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": 12, not 11.\n### Draft: Second\n\nbody2\n";
-        let found = draft_trailer_refusals(sp);
+        let found = draft_trailer_refusals(&of(sp));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].contains("draft \"First\"") && found[0].contains("Correction to"),
             "{found:?}"
         );
-        assert!(draft_trailer_refusals("### Draft: T\n\nbody\nmore\n").is_empty());
-        assert!(draft_trailer_refusals("### Draft: T\n\nbody\nOpen: q\n").is_empty());
-        assert!(draft_trailer_refusals(
-            "### Draft: T\n\nbody\nOpen: q\n\nSubmitted: work committed on branch x\n"
-        )
-        .is_empty());
+        assert!(draft_trailer_refusals(&of("### Draft: T\n\nbody\nmore\n")).is_empty());
+        assert!(draft_trailer_refusals(&of("### Draft: T\n\nbody\nOpen: q\n")).is_empty());
+        let submitted = by(&[
+            (SESSION, "### Draft: T\n\nbody\nOpen: q\n"),
+            ("dwarf", "Submitted: work committed on branch x\n"),
+        ]);
+        assert!(draft_trailer_refusals(&submitted.read()).is_empty());
     }
 
     const HELD: &str = "No progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n";
@@ -2104,43 +2061,48 @@ mod tests {
     #[test_id(tmq3lh7)]
     #[test]
     fn a_clean_resend_supersedes_a_draft_with_prose_after_its_open_line() {
-        let notes =
-            "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n\n### Draft: T\n\nbody\nOpen: q\n";
+        let noted = "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n";
+        let clean = "### Draft: T\n\nbody\nOpen: q\n";
+        let resent = Notebook::session(&[noted, clean]).read();
         assert!(
-            draft_trailer_refusals(notes).is_empty(),
+            draft_trailer_refusals(&resent).is_empty(),
             "{:?}",
-            draft_trailer_refusals(notes)
+            draft_trailer_refusals(&resent)
         );
-        let guard =
-            "### Draft: T\n\nbody\nOpen: q\n\n### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n";
-        assert_eq!(draft_trailer_refusals(guard).len(), 1);
+        let guard = Notebook::session(&[clean, noted]).read();
+        assert_eq!(draft_trailer_refusals(&guard).len(), 1);
+        let theirs = by(&[
+            (SESSION, clean),
+            (SESSION, clean),
+            ("bead.sh", "Concierge: a note"),
+        ]);
+        assert!(draft_trailer_refusals(&theirs.read()).is_empty());
     }
 
     #[test_id(t5nd2cx)]
     #[test]
     fn a_clean_resend_supersedes_a_draft_with_a_prose_depends_line() {
-        let notes = "### Draft: T\n\nDepends: after the other\nbody\n\n### Draft: T\n\nDepends: none\nbody\n";
+        let prose = "### Draft: T\n\nDepends: after the other\nbody\n";
+        let clean = "### Draft: T\n\nDepends: none\nbody\n";
+        let resent = Notebook::session(&[prose, clean]).read();
         assert!(
-            draft_depends_refusals(notes).is_empty(),
+            draft_depends_refusals(&resent).is_empty(),
             "{:?}",
-            draft_depends_refusals(notes)
+            draft_depends_refusals(&resent)
         );
-        let guard = "### Draft: T\n\nDepends: none\nbody\n\n### Draft: T\n\nDepends: after the other\nbody\n";
-        assert_eq!(draft_depends_refusals(guard).len(), 1);
+        let guard = Notebook::session(&[clean, prose]).read();
+        assert_eq!(draft_depends_refusals(&guard).len(), 1);
     }
 
     #[test_id(tw8k4pe)]
     #[test]
     fn a_no_progress_note_after_a_last_draft_is_not_a_trailer() {
         for np in [HELD, AFTER] {
-            let notes = format!("### Draft: T\n\nbody\nOpen: q\n\n{np}");
-            assert!(
-                draft_trailer_refusals(&notes).is_empty(),
-                "{:?}",
-                draft_trailer_refusals(&notes)
-            );
-            let more = format!("{notes}\nCorrection: x\n");
-            let found = draft_trailer_refusals(&more);
+            let mut book = by(&[(SESSION, "### Draft: T\n\nbody\nOpen: q\n"), ("dwarf", np)]);
+            let found = draft_trailer_refusals(&book.read());
+            assert!(found.is_empty(), "{found:?}");
+            book.write(SESSION, "Correction: x\n");
+            let found = draft_trailer_refusals(&book.read());
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(found[0].contains("`Correction: x`"), "{found:?}");
         }
@@ -2151,7 +2113,11 @@ mod tests {
     fn a_no_progress_note_ends_a_draft_that_has_no_open_line() {
         let l = vec!["draft".to_string()];
         for np in [HELD, AFTER] {
-            let notes = format!("### Draft: T\n\nbody line\nmore\n\n{np}");
+            let notes = by(&[
+                (SESSION, "### Draft: T\n\nbody line\nmore\n"),
+                ("dwarf", np),
+            ])
+            .read();
             assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, &notes).is_ok());
             let got = draft_body(&notes, "T").expect("a draft");
             assert_eq!(got.body, "body line\nmore");
@@ -2163,7 +2129,7 @@ mod tests {
     #[test]
     fn a_heading_quoted_mid_line_does_not_start_a_draft() {
         let notes = "### Draft: Real\n\nsee the ### Draft: Fake heading\nOpen: q\nprose\n";
-        let found = draft_trailer_refusals(notes);
+        let found = draft_trailer_refusals(&of(notes));
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].contains("draft \"Real\"") && !found[0].contains("Fake\":"),
@@ -2175,7 +2141,7 @@ mod tests {
     #[test]
     fn drafts_of_two_titles_are_each_judged() {
         let notes = "### Draft: A\n\nx\nOpen: q\nprose a\n### Draft: B\n\ny\nOpen: q\nprose b\n";
-        assert_eq!(draft_trailer_refusals(notes).len(), 2);
+        assert_eq!(draft_trailer_refusals(&of(notes)).len(), 2);
     }
 
     #[test_id(tui95nw)]
@@ -2183,7 +2149,7 @@ mod tests {
     fn skuld_drafted_names_the_line_that_follows_a_body() {
         let l = vec!["draft".to_string()];
         let notes = "### Draft: T\n\nbody\n\nCorrection to T: fixed.\n";
-        let err = skuld_drafted("T", "body", "draft", "sp-r", &l, notes).unwrap_err();
+        let err = skuld_drafted("T", "body", "draft", "sp-r", &l, &of(notes)).unwrap_err();
         assert!(err.contains("continues with `Correction to"), "{err}");
         let err = skuld_drafted(
             "T",
@@ -2191,7 +2157,7 @@ mod tests {
             "draft",
             "sp-r",
             &l,
-            "### Draft: T\n\nbody line\n",
+            &of("### Draft: T\n\nbody line\n"),
         )
         .unwrap_err();
         assert!(err.contains("holds this body verbatim"), "{err}");
@@ -2200,7 +2166,14 @@ mod tests {
     #[test_id(tw5qqms)]
     #[test]
     fn a_decline_note_ends_the_draft_before_it() {
-        let notes = "### Draft: A\n\nbody a\nDepends: none\n### Draft: B\n\nbody b\nDepends: none\nDraft declined: \"A\" — dup of sp-x";
+        let notes = &by(&[
+            (
+                SESSION,
+                "### Draft: A\n\nbody a\nDepends: none\n### Draft: B\n\nbody b\nDepends: none",
+            ),
+            ("bead.sh", "Draft declined: \"A\" — dup of sp-x"),
+        ])
+        .read();
         let l = vec!["skuld".to_string()];
         assert!(skuld_drafted("B", "body b\nDepends: none", "skuld", "sp-r", &l, notes).is_ok());
         let body = draft_body(notes, "B").expect("draft B").body;
@@ -2226,15 +2199,19 @@ mod tests {
     #[test]
     fn skuld_drafted_passes_a_draft_followed_by_the_harness_submit_note() {
         let l = vec!["draft".to_string()];
-        let notes = "### Draft: T\n\nbody line\nmore\n\nSubmitted: work committed on branch and marked submitted; the landing pass closes this bead when it lands, citing the merge commit. No attempt charged.\n";
-        assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, notes).is_ok());
+        let notes = by(&[
+            (SESSION, "### Draft: T\n\nbody line\nmore\n"),
+            ("dwarf", "Submitted: work committed on branch and marked submitted; the landing pass closes this bead when it lands, citing the merge commit. No attempt charged.\n"),
+        ])
+        .read();
+        assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, &notes).is_ok());
     }
 
     #[test_id(t3qvtzd)]
     #[test]
     fn skuld_drafted_refuses_an_edited_body_a_foreign_request_and_an_empty_body() {
         let l = vec!["draft".to_string()];
-        let notes = "### Draft: T\n\nbody line\n";
+        let notes = &of("### Draft: T\n\nbody line\n");
         let edited =
             skuld_drafted("T", "body line EDITED", "draft", "sp-r", &l, notes).unwrap_err();
         assert!(edited.contains("--for skuld"));
@@ -2242,13 +2219,19 @@ mod tests {
             skuld_drafted("T", "body", "draft", "sp-r", &l, notes).is_err(),
             "a prefix of a line is not a match"
         );
-        let longer = "### Draft: T\n\na\nb\nc\n";
+        let longer = &of("### Draft: T\n\na\nb\nc\n");
         assert!(
             skuld_drafted("T", "a\nb", "draft", "sp-r", &l, longer).is_err(),
             "a truncated body is not verbatim"
         );
-        let submitted =
-            "### Draft: T\n\na\nb\n\nSubmitted: work committed on branch and marked submitted.\n";
+        let submitted = &by(&[
+            (SESSION, "### Draft: T\n\na\nb\n"),
+            (
+                "dwarf",
+                "Submitted: work committed on branch and marked submitted.\n",
+            ),
+        ])
+        .read();
         assert!(
             skuld_drafted("T", "a", "draft", "sp-r", &l, submitted).is_err(),
             "the submit note does not loosen verbatim matching"
@@ -2265,7 +2248,7 @@ mod tests {
     #[test_id(tv0u7k8)]
     #[test]
     fn draft_body_returns_the_body_of_a_matching_draft() {
-        let d = draft_body("chatter\n### Draft: T\n\nline a\nline b\n", "T").unwrap();
+        let d = draft_body(&of("chatter\n### Draft: T\n\nline a\nline b\n"), "T").unwrap();
         assert_eq!(
             d,
             Draft {
@@ -2278,7 +2261,7 @@ mod tests {
     #[test_id(tykymm6)]
     #[test]
     fn draft_body_takes_the_later_of_two_matching_notes() {
-        let d = draft_body("### Draft: T\n\nold\n\n### Draft: T\n\nnew\n", "T").unwrap();
+        let d = draft_body(&of("### Draft: T\n\nold\n\n### Draft: T\n\nnew\n"), "T").unwrap();
         assert_eq!(d.body, "new");
     }
 
@@ -2286,7 +2269,7 @@ mod tests {
     #[test]
     fn draft_body_stops_at_an_open_line_and_returns_it() {
         let d = draft_body(
-            "### Draft: T\n\nbody\nOpen: which repo?; default: spira\nmore\n",
+            &of("### Draft: T\n\nbody\nOpen: which repo?; default: spira\nmore\n"),
             "T",
         )
         .unwrap();
@@ -2302,8 +2285,8 @@ mod tests {
     #[test_id(t8jkas4)]
     #[test]
     fn draft_body_is_none_for_a_heading_that_differs_in_its_title() {
-        assert_eq!(draft_body("### Draft: T two\n\nbody\n", "T"), None);
-        assert_eq!(draft_body("### Draft: T\n\nbody\n", "T two"), None);
+        assert_eq!(draft_body(&of("### Draft: T two\n\nbody\n"), "T"), None);
+        assert_eq!(draft_body(&of("### Draft: T\n\nbody\n"), "T two"), None);
     }
 
     #[test_id(to02k0o)]
@@ -2315,15 +2298,15 @@ mod tests {
             "### Amend nonsense: T\n\ne",
             "### Amend sp-a T\n\ne",
         ] {
-            assert_eq!(amend_refusals(&format!("{bad}\n")).len(), 1, "{bad}");
+            assert_eq!(amend_refusals(&of(&format!("{bad}\n"))).len(), 1, "{bad}");
             assert_eq!(
-                amend_refusals(&format!("{bad}\n### Amend sp-a: T\n\ncorrected\n")),
+                amend_refusals(&of(&format!("{bad}\n### Amend sp-a: T\n\ncorrected\n"))),
                 Vec::<String>::new(),
                 "{bad}"
             );
         }
         for earlier in ["### Amend sp-z: T\n\nold", "### Draft: T\n\nold"] {
-            let notes = format!("{earlier}\n### Amend sp-a: T\nno blank line\n");
+            let notes = of(&format!("{earlier}\n### Amend sp-a: T\nno blank line\n"));
             assert_eq!(
                 (amend_notes(&notes), draft_body(&notes, "T")),
                 (vec![], None),
@@ -2341,7 +2324,7 @@ mod tests {
             "### Amend sp-a's table: columns",
         ] {
             let body = format!("## Build\nfirst\n\n{sub}\n\nsecond");
-            let notes = format!("### Draft: T\n\n{body}\n");
+            let notes = of(&format!("### Draft: T\n\n{body}\n"));
             assert_eq!(
                 draft_body(&notes, "T").map(|d| d.body),
                 Some(body.clone()),
@@ -2364,7 +2347,7 @@ mod tests {
             );
         }
         assert_eq!(
-            amend_refusals("### Draft: T\n\nd\n### Amend nonsense: T\n\ne\n").len(),
+            amend_refusals(&of("### Draft: T\n\nd\n### Amend nonsense: T\n\ne\n")).len(),
             1,
             "a line naming a draft's title is an attempt"
         );
@@ -2450,7 +2433,7 @@ mod tests {
             Some(("builder".to_string(), "sp-b0".to_string()))
         );
         assert_eq!(review_filed_from("an intent for Skuld"), None);
-        assert_eq!(amend_notes(&b), [], "the template names no survivor");
+        assert_eq!(amend_notes(&of(&b)), [], "the template names no survivor");
     }
 
     #[test_id(t4gv23z)]
@@ -2461,7 +2444,11 @@ mod tests {
             title: title.into(),
             evidence: evidence.into(),
         };
-        let notes = "### Amend sp-a: T\n\nold\n### Draft: U\n\nu draft\n### Amend sp-b.1: T\n\nnew\nlines\n\nSubmitted: work committed on branch x\n";
+        let notes = &by(&[
+            (SESSION, "### Amend sp-a: T\n\nold\n### Draft: U\n\nu draft\n### Amend sp-b.1: T\n\nnew\nlines\n"),
+            ("dwarf", "Submitted: work committed on branch x\n"),
+        ])
+        .read();
         assert_eq!(amend_notes(notes), [amend("sp-b.1", "T", "new\nlines")]);
         assert_eq!(
             draft_body(notes, "U").unwrap().body,
@@ -2470,12 +2457,12 @@ mod tests {
         );
         for bad in ["<survivor-id>", "x", "sp-", "sp-a b"] {
             assert_eq!(
-                amend_notes(&format!("### Amend {bad}: T\n\ne\n")),
+                amend_notes(&of(&format!("### Amend {bad}: T\n\ne\n"))),
                 [],
                 "{bad}"
             );
         }
-        let drafted_last = "### Amend sp-a: T\n\ne\n### Draft: T\n\nd\n";
+        let drafted_last = &of("### Amend sp-a: T\n\ne\n### Draft: T\n\nd\n");
         assert_eq!(
             (
                 amend_notes(drafted_last),
@@ -2483,7 +2470,8 @@ mod tests {
             ),
             (vec![], Some("d".to_string()))
         );
-        let amended_last = "### Draft: T\n\nDepends: after the other\n### Amend sp-a: T\n\ne\n";
+        let amended_last =
+            &of("### Draft: T\n\nDepends: after the other\n### Amend sp-a: T\n\ne\n");
         assert_eq!(
             (amend_notes(amended_last), draft_body(amended_last, "T")),
             (vec![amend("sp-a", "T", "e")], None)
@@ -2494,7 +2482,7 @@ mod tests {
         );
         let quoted = "### Amend sp-a: T\n\nthe log said:\nOpen: /x: denied\nand exited\n";
         assert_eq!(
-            amend_notes(quoted),
+            amend_notes(&of(quoted)),
             [amend(
                 "sp-a",
                 "T",
@@ -2502,15 +2490,15 @@ mod tests {
             )]
         );
         assert_eq!(
-            with_drafts(quoted, "### Amend sp-a: T\n\nagain").unwrap(),
+            by(&[(SESSION, quoted), (SESSION, "### Amend sp-a: T\n\nagain")]).notes,
             "### Amend sp-a: T\n\nagain",
             "a resend leaves no tail behind"
         );
-        let resent = with_drafts(
-            "### Draft: T\n\nfirst\n### Amend sp-a: T\n\ne",
-            "### Draft: T\n\nsecond",
-        )
-        .unwrap();
+        let resent = by(&[
+            (SESSION, "### Draft: T\n\nfirst\n### Amend sp-a: T\n\ne"),
+            (SESSION, "### Draft: T\n\nsecond"),
+        ])
+        .notes;
         assert_eq!(
             resent, "### Draft: T\n\nsecond",
             "a resend replaces either kind of note"

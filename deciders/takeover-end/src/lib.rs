@@ -79,7 +79,7 @@ impl Decider for Decide {
                 )));
                 effects.push(Effect::Request(Request::store_call_with_body(
                     &format!("{id}:takeover-end:{}", row.version),
-                    &["work", id, "note", "-"],
+                    &["work", id, "note", "-", "--writer", "takeover-end"],
                     &format!("Takeover ended by CHECK 2: its owner {owner} is gone, so the bead is open to undirected claims again."),
                     STORE_MS,
                 )));
@@ -149,7 +149,7 @@ mod tests {
                 "sentinel", "--kind", r#"{"TakeoverEnd":{"owner":"sess-1"}}"#
             ]
         );
-        assert_eq!(got[1], ["work", "sp-a", "note", "-"]);
+        assert_eq!(got[1], ["work", "sp-a", "note", "-", "--writer", "takeover-end"]);
         let Effect::Request(note) = &d.effects[1] else { panic!("{:?}", d.effects) };
         assert!(decider::store_body(&note.input).unwrap().contains("its owner sess-1 is gone"));
     }

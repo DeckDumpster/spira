@@ -331,10 +331,23 @@ fn standing(p: &dyn Ports, item: &str, tip: &str, record: &ItemRecord) -> Result
     Ok(())
 }
 
+/// The drafts side of the item's notes. An item no drafts were ever recorded on holds none,
+/// whatever its notes' writers.
+fn session_of(item: &str, content: &Content) -> Result<bead::Session, Failure> {
+    match bead::Session::read(&content.notes, &content.metadata) {
+        Ok(session) => Ok(session),
+        Err(bead::Unreadable::Imported) if !bead::marks_drafts(&content.metadata) => {
+            Ok(bead::Session::default())
+        }
+        Err(e) => Err(Failure::CannotTell(e.why(item))),
+    }
+}
+
 fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<Returned, Failure> {
+    let session = session_of(item, content)?;
     let mut standing = Vec::new();
     let mut moved = None;
-    for (title, disposition) in bead::draft_dispositions(&content.notes, &content.metadata) {
+    for (title, disposition) in bead::draft_dispositions(&session, &content.metadata) {
         if named.is_some_and(|n| n.trim() != title)
             || matches!(disposition, bead::Disposition::Filed(_))
         {
@@ -344,7 +357,7 @@ fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<
         else {
             continue;
         };
-        let now = bead::proposed_body(&content.notes, &title).map(|d| digest(&d.body));
+        let now = bead::proposed_body(&session, &title).map(|d| digest(&d.body));
         if now.as_ref() != Some(&verdict.draft) {
             moved = Some(title);
             continue;
@@ -498,13 +511,19 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
     let held_by = p.holder(item).map_err(tell)?;
     let item = held_by.as_deref().unwrap_or(item);
     let content = p.content(item).map_err(tell)?;
-    let held = bead::held(&content.notes, &content.metadata);
     let facts = p.facts(item).map_err(Failure::CannotTell)?;
-    let lacking: Vec<_> = bead::source_check::lacking_a_match(&content.notes, &content.metadata)
+    let tip = returned_tip(p, item, &facts)?;
+    // A returned tip is the item's own verdict: no draft is read, so no note's writer is needed.
+    let session = match tip {
+        Some(_) => bead::Session::default(),
+        None => session_of(item, &content)?,
+    };
+    let held = bead::held(&session, &content.metadata);
+    let lacking: Vec<_> = bead::source_check::lacking_a_match(&session, &content.metadata)
         .into_iter()
         .filter(|j| request.draft.is_none_or(|t| t.trim() == j.title))
         .collect();
-    let steward = match returned_tip(p, item, &facts)? {
+    let steward = match tip {
         Some(returned) => Ok(returned),
         None => returned_draft(item, &content, request.draft),
     };
@@ -862,10 +881,38 @@ mod tests {
         assert!(again.log.borrow().is_empty());
     }
 
+    #[test_id(tsumq2y)]
+    #[test]
+    fn a_returned_tip_is_overruled_though_the_items_notes_name_no_session() {
+        let notes = "Verdict recorded before writers were".to_string();
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            bead::notes::RECORD_KEY.into(),
+            bead::notes::entry(0, notes.len(), bead::notes::IMPORTED).into(),
+        );
+        metadata.insert(draft_key(DraftMark::Verdict, "A"), "return".into());
+        let f = Fake {
+            content: Content {
+                notes,
+                metadata,
+                priority: 1,
+            },
+            ..Fake::returned()
+        };
+        let request = Request {
+            item: "sp-i",
+            why: "yes",
+            ..Request::default()
+        };
+        assert!(run(&f, "demo", request).is_ok(), "{:?}", f.log.borrow());
+    }
+
     #[test_id(tkalgy2)]
     #[test]
     fn a_request_with_two_returned_drafts_names_them_and_takes_the_one_named() {
-        let mut metadata = serde_json::Map::new();
+        let mut book =
+            bead::notes::Notebook::session(&["### Draft: A\n\nbody\n\n### Draft: B\n\nbody\n"]);
+        let metadata = &mut book.metadata;
         for title in ["A", "B"] {
             let verdict = bead::steward::Verdict {
                 call: Call::Return,
@@ -880,8 +927,8 @@ mod tests {
         }
         let f = Fake {
             content: Content {
-                notes: "### Draft: A\n\nbody\n\n### Draft: B\n\nbody\n".into(),
-                metadata,
+                notes: book.notes,
+                metadata: book.metadata,
                 priority: 1,
             },
             facts: RefCell::default(),
@@ -910,7 +957,8 @@ mod tests {
     #[test_id(t3goqjd)]
     #[test]
     fn a_returned_replacement_can_be_overruled() {
-        let mut metadata = serde_json::Map::new();
+        let mut book = bead::notes::Notebook::session(&["### Replace sp-x: A\n\nbody\n"]);
+        let metadata = &mut book.metadata;
         let verdict = bead::steward::Verdict {
             call: Call::Return,
             draft: digest("body"),
@@ -920,8 +968,8 @@ mod tests {
         metadata.insert(draft_key(DraftMark::Declined, "A"), "returned".into());
         let f = Fake {
             content: Content {
-                notes: "### Replace sp-x: A\n\nbody\n".into(),
-                metadata,
+                notes: book.notes,
+                metadata: book.metadata,
                 priority: 1,
             },
             facts: RefCell::default(),

@@ -323,6 +323,12 @@ fn judge_work(b: &Binding, rest: &[String]) -> Result<(), String> {
     for (i, a) in args.iter().enumerate() {
         let flag_for =
             |flag: &str| a == flag && args.get(i + 1).map(String::as_str) != Some(&b.persona);
+        let session_note = verb == "note"
+            && a == "--writer"
+            && args.get(i + 1).map(String::as_str) != Some("session");
+        if session_note {
+            return Err("`--writer` names a writer other than this session".to_string());
+        }
         if flag_for("--actor") {
             return Err(format!(
                 "`--actor` names a persona other than {}",
@@ -508,6 +514,20 @@ mod tests {
             own,
             "the refused request sent nothing before it"
         );
+    }
+
+    #[test_id(t82i70i)]
+    #[test]
+    fn a_session_note_names_no_writer_but_the_session() {
+        let rig = rig(answered("", ""));
+        let said = refused(&send(
+            &rig.path,
+            &argv_line(&["work", "sp-a", "note", "hi", "--writer", "dwarf"]),
+        ));
+        assert!(said.contains("--writer"), "{said}");
+        let own = argv_line(&["work", "sp-a", "note", "hi", "--writer", "session"]);
+        send(&rig.path, &own);
+        assert_eq!(rig.seen.recv().unwrap(), own);
     }
 
     #[test_id(tuallqk)]

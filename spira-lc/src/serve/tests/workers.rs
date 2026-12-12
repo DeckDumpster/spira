@@ -221,7 +221,7 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
                 } else {
                     send_head(
                         path,
-                        &["content", "note", "sp-a", "x"],
+                        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
                         Some(&format!("req-{i}")),
                     )
                 };

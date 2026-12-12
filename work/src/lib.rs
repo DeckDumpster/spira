@@ -993,7 +993,7 @@ pub fn run_plan<E>(
 
 /// The tokens the client appends itself; a caller typing one could otherwise name another
 /// persona (`--actor`) or smuggle a body (`--stdin`) past the broker's trailer parse.
-pub const RESERVED: &[&str] = &["--actor", "--stdin", UNIT_RED_TESTS];
+pub const RESERVED: &[&str] = &["--actor", "--stdin", "--writer", UNIT_RED_TESTS];
 
 /// A bound verb needs `SPIRA_WORK_BEAD_ID`, except `source-verdict show <request>`, which names
 /// what it reads; a lane verb runs unbound too (a lane persona
@@ -1180,6 +1180,9 @@ pub fn build_request_in(
         "show" => {}
         "note" | "cite-check" | "verdict" | "source-verdict" => {
             req.extend(verb_args.iter().cloned());
+            if verb == "note" {
+                req.extend(["--writer".to_string(), "session".to_string()]);
+            }
             if let Some(b) = body {
                 req.extend(["--stdin".to_string(), b.to_string()]);
             }
@@ -1402,7 +1405,7 @@ mod tests {
         let (req, _) = wire("note", &["-"], Some("B"));
         assert_eq!(
             req,
-            argv(&["work", "sp-3m1p9", "note", "-", "--stdin", "B"])
+            argv(&["work", "sp-3m1p9", "note", "-", "--writer", "session", "--stdin", "B"])
         );
         let (req, _) = wire("verdict", &["T", "return", "--quote", "q", "-"], Some("B"));
         assert_eq!(
@@ -1414,7 +1417,10 @@ mod tests {
         );
         let (req, read) = wire("note", &["text"], None);
         assert!(!read);
-        assert_eq!(req, argv(&["work", "sp-3m1p9", "note", "text"]));
+        assert_eq!(
+            req,
+            argv(&["work", "sp-3m1p9", "note", "text", "--writer", "session"])
+        );
     }
 
     #[test_id(tsfkk6j)]

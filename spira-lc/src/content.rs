@@ -35,8 +35,9 @@ pub fn check(args: &[String]) -> Result<Kind, String> {
         ["comments", "add", id, _text] if !id.starts_with('-') => WRITE,
         ["comments", sub, ..] if *sub != "add" => Ok(Kind::Read),
         ["label", "add" | "remove", id, label] if word(id) && word(label) => WRITE,
-        ["note", id, "--stdin"] if word(id) => Ok(Kind::Write { body: true }),
-        ["note", id, text] if word(id) && !text.starts_with('-') && !text.trim().is_empty() => WRITE,
+        ["note", id, "--stdin", "--writer", w] if word(id) && crate::store_write::declarable(w) => Ok(Kind::Write { body: true }),
+        ["note", id, text, "--writer", w] if word(id) && !text.starts_with('-') && !text.trim().is_empty() && crate::store_write::declarable(w) => WRITE,
+        ["note", ..] => Err("the note names no writer: write it as `content note <id> (<text> | --stdin) --writer <who>`; `session` is `work note`'s alone".to_string()),
         ["dep", "add", id, dep] if word(id) && word(dep) => WRITE,
         ["dep", "add", id, dep, "--type", t] if word(id) && word(dep) && DEP_TYPES.contains(t) => WRITE,
         ["dep", "remove" | "relate", a, b] if word(a) && word(b) => WRITE,
@@ -90,7 +91,7 @@ fn update_flags(flags: &[&str]) -> Result<Kind, String> {
             ("--priority" | "-p", Some(p)) if matches!(*p, "0" | "1" | "2" | "3" | "4") => {}
             (bead::claimdesc::FORCE_FLAG, Some(reason)) if !reason.trim().is_empty() => forced = true,
             ("--add-label" | "--remove-label", Some(l)) if !l.is_empty() => {}
-            ("--set-metadata", Some(kv)) if kv.split_once('=').is_some_and(|(k, _)| word(k)) => {}
+            ("--set-metadata", Some(kv)) if kv.split_once('=').is_some_and(|(k, _)| word(k) && k != drafts::notes::RECORD_KEY) => {}
             ("--external-ref", Some(r)) if r.is_empty() || word(r) => {}
             ("--body-file", Some(&"-")) => body = true,
             ("--body-file", _) => return Err("update takes its description only as --body-file - (the request body)".into()),
@@ -1023,8 +1024,14 @@ mod tests {
                 &["label", "remove", "sp-a", "x"],
                 Kind::Write { body: false },
             ),
-            (&["note", "sp-a", "text"], Kind::Write { body: false }),
-            (&["note", "sp-a", "--stdin"], Kind::Write { body: true }),
+            (
+                &["note", "sp-a", "text", "--writer", "bead.sh"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
+                Kind::Write { body: true },
+            ),
             (&["close", "sp-a"], Kind::Write { body: false }),
             (
                 &["close", "sp-a", "--reason", "r"],
@@ -1168,7 +1175,7 @@ mod tests {
             &["label", "add", "sp-a"],
             &["label", "list", "sp-a", "x"],
             &["note", "sp-a", "--file", "x"],
-            &["note", "sp-a", " "],
+            &["note", "sp-a", " ", "--writer", "bead.sh"],
             &["create"],
             &["create", "--type", "task"],
             &["create", "T", "--body-file", system_paths::ETC_PASSWD],
@@ -1383,8 +1390,11 @@ mod tests {
             (&["label", "add", "sp-a", "x"], None),
             (&["label", "add", "sp-a", ASK], None),
             (&["label", "remove", "sp-a", ASK], None),
-            (&["note", "sp-a", "t"], None),
-            (&["note", "sp-a", "--stdin"], Some("world.sh stop")),
+            (&["note", "sp-a", "t", "--writer", "bead.sh"], None),
+            (
+                &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
+                Some("world.sh stop"),
+            ),
             (&["comments", "add", "sp-a", "t"], None),
             (&["create", "T", "--type", "task"], None),
             (&["create", "T", "--labels", "repo:deck"], None),
@@ -1913,21 +1923,39 @@ mod tests {
         let refused = |args: &[&str], body: Option<&str>| {
             filing_guard(&v(args), body, &none).0.unwrap_err().1
         };
-        assert!(
-            refused(&["note", "sp-a", "see pokedex"], None).contains("\"pokedex\" belongs to deck")
-        );
-        assert!(refused(&["note", "sp-a", "--stdin"], Some("see pokedex"))
-            .contains("\"pokedex\" belongs to deck"));
+        assert!(refused(
+            &["note", "sp-a", "see pokedex", "--writer", "bead.sh"],
+            None
+        )
+        .contains("\"pokedex\" belongs to deck"));
+        assert!(refused(
+            &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
+            Some("see pokedex")
+        )
+        .contains("\"pokedex\" belongs to deck"));
         assert!(
             refused(&["update", "sp-a", "--body-file", "-"], Some("pokedex"))
                 .contains("belongs to deck")
         );
-        assert!(refused(&["note", "sp-a", "forbidden plan"], None).contains("law-x"));
+        assert!(refused(
+            &["note", "sp-a", "forbidden plan", "--writer", "bead.sh"],
+            None
+        )
+        .contains("law-x"));
         assert_eq!(
-            filing_guard(&v(&["note", "sp-a", "spira-only is fine"]), None, &none).0,
+            filing_guard(
+                &v(&["note", "sp-a", "spira-only is fine", "--writer", "bead.sh"]),
+                None,
+                &none
+            )
+            .0,
             Ok(())
         );
-        let admitted = filing_guard(&v(&["note", "sp-a", "the allocator"]), None, &none);
+        let admitted = filing_guard(
+            &v(&["note", "sp-a", "the allocator", "--writer", "bead.sh"]),
+            None,
+            &none,
+        );
         assert_eq!(
             (admitted.0, admitted.1[2].as_str()),
             (Ok(()), "Statute check: law-y\n\nthe allocator")
@@ -2797,7 +2825,7 @@ mod tests {
         );
         assert_eq!(ans.code, REFUSED);
         let ans = run(
-            &v(&["note", "sp-a", "--stdin"]),
+            &v(&["note", "sp-a", "--stdin", "--writer", "bead.sh"]),
             &mut no_stdin,
             &mut admit,
             &mut no_after,

@@ -377,12 +377,12 @@ fn close_call(id: &str, evidence: &str, cleared: bool) -> Effect {
 fn note_call(id: &str, label: &str, note: &str) -> Effect {
     let mut request = Request::store_call_with_body(
         &format!("{id}:note:{label}"),
-        &["content", "note", id, "--stdin"],
+        &["content", "note", id, "--stdin", "--writer", "incident-settle"],
         note,
         NOTE_DEADLINE_MS,
     );
     request.input = serde_json::json!({
-        "argv": ["content", "note", id, "--stdin"],
+        "argv": ["content", "note", id, "--stdin", "--writer", "incident-settle"],
         "body": note,
         "label": label,
     })

@@ -17,6 +17,14 @@ fn refuse(verb: &str, why: &str) -> Answer {
 
 use crate::cutover::is_row_key;
 
+/// Whether a caller of the door may declare `writer`: the session's own notes come from `work
+/// note`, and only the conversion records an import.
+pub fn declarable(writer: &str) -> bool {
+    drafts::notes::is_writer_name(writer)
+        && writer != drafts::notes::SESSION
+        && writer != drafts::notes::IMPORTED
+}
+
 fn call(verb: &str, args: &[&str], bd: &dyn Fn(&[&str]) -> Result<String, String>) -> Answer {
     match bd(args) {
         Ok(out) => Answer {
@@ -57,20 +65,33 @@ pub fn note(
     args: &[String],
     bd: &dyn Fn(&[&str]) -> Result<String, String>,
 ) -> Answer {
-    let [id, text] = args else {
-        return Answer {
-            code: CANNOT_TELL,
-            stderr: "usage: spira-lc bd-note <bead-id> <text>\n".into(),
-            ..Default::default()
-        };
+    let unnamed = || {
+        refuse(
+            "bd-note",
+            "the note names no writer; usage: spira-lc bd-note <bead-id> <text> --writer <who>",
+        )
     };
+    let (id, text, flag, writer) = match args {
+        [id, text, flag, writer] => (id, text, flag, writer),
+        [_, _] => return unnamed(),
+        _ => {
+            return Answer {
+                code: CANNOT_TELL,
+                stderr: "usage: spira-lc bd-note <bead-id> <text> --writer <who>\n".into(),
+                ..Default::default()
+            }
+        }
+    };
+    if flag != drafts::notes::WRITER_FLAG || !declarable(writer) {
+        return unnamed();
+    }
     if !is_row_key(prefix, id) {
         return refuse("bd-note", "the first argument must be a bead id");
     }
     if text.trim().is_empty() {
         return refuse("bd-note", "empty note");
     }
-    call("bd-note", &["note", id, text], bd)
+    call("bd-note", &["note", id, text, flag, writer], bd)
 }
 
 #[cfg(test)]
@@ -121,13 +142,18 @@ mod tests {
         let calls = RefCell::new(vec![]);
         let ans = note(
             "sp",
-            &v(&["sp-a", "supersede-request confirmed: sp-b is LANDED"]),
+            &v(&[
+                "sp-a",
+                "supersede-request confirmed: sp-b is LANDED",
+                "--writer",
+                "sift",
+            ]),
             &recording(&calls),
         );
         assert_eq!(ans.code, 0);
         assert_eq!(
             *calls.borrow(),
-            ["note sp-a supersede-request confirmed: sp-b is LANDED"]
+            ["note sp-a supersede-request confirmed: sp-b is LANDED --writer sift"]
         );
     }
 
@@ -135,8 +161,10 @@ mod tests {
     #[test]
     fn note_refuses_empty_text_and_option_ids_before_calling_bd() {
         let never = |_: &[&str]| -> Result<String, String> { panic!("bd must not run") };
-        assert_eq!(note("sp", &v(&["sp-a", "  "]), &never).code, REFUSED);
-        assert_eq!(note("sp", &v(&["--x", "t"]), &never).code, REFUSED);
+        let writer = ["--writer", "sift"];
+        let with = |a: &[&str]| v(&[a, &writer[..]].concat());
+        assert_eq!(note("sp", &with(&["sp-a", "  "]), &never).code, REFUSED);
+        assert_eq!(note("sp", &with(&["--x", "t"]), &never).code, REFUSED);
         assert_eq!(note("sp", &v(&["sp-a"]), &never).code, CANNOT_TELL);
     }
 
@@ -149,6 +177,9 @@ mod tests {
             (ans.code, ans.stderr.as_str()),
             (1, "spira-lc bd-supersede: bd down\n")
         );
-        assert_eq!(note("sp", &v(&["sp-a", "t"]), &down).code, 1);
+        assert_eq!(
+            note("sp", &v(&["sp-a", "t", "--writer", "sift"]), &down).code,
+            1
+        );
     }
 }

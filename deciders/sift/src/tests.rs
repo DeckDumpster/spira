@@ -107,7 +107,7 @@ fn asked(d: &Decision<Carry>) -> Vec<(&str, &str)> {
 
 /// The store call of the note a send-back waits on, as the scheduler hands it back in an answer.
 fn note_call(id: &str) -> String {
-    serde_json::json!({ "argv": ["work", id, "note", "-"], "body": "evidence" }).to_string()
+    serde_json::json!({ "argv": ["work", id, "note", "-", "--writer", "sift"], "body": "evidence" }).to_string()
 }
 
 /// The id and text of the one note the decider asked the store for.

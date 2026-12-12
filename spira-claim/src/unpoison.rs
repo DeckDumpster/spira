@@ -491,9 +491,10 @@ pub struct Live {
 
 impl Live {
     fn door_note(&self, id: &str, text: &str) -> Result<(), String> {
-        let r = self
-            .store
-            .lc_stdin(&["content", "note", id, "--stdin"], text)?;
+        let r = self.store.lc_stdin(
+            &["content", "note", id, "--stdin", "--writer", "spira-claim"],
+            text,
+        )?;
         if r.code != 0 {
             return Err(format!(
                 "content note exit {}: {}",

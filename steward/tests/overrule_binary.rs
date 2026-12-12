@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\n- 2026-12-05: \"approved\"\n## Known departures\nnone\n";
+#[path = "overrule_binary/draft_notes.rs"]
+mod draft_notes;
+
 const DRAFT: &str = "## Build\nthe thing";
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -22,6 +25,22 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+fn dolt() -> Option<String> {
+    let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::var("TESTDB_DOLT")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .or_else(|| {
+            format!("{path}:{declared}:{home}/spira-env/bin")
+                .split(':')
+                .map(|d| Path::new(d).join("dolt"))
+                .find(|p| p.is_file())
+                .map(|p| p.display().to_string())
+        })
+}
+
 /// A private beads server, taken down with the world; `None` where there is no dolt.
 struct Beads {
     fixture: String,
@@ -31,19 +50,7 @@ struct Beads {
 
 impl Beads {
     fn up(root: &Path) -> Option<Beads> {
-        let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
-        let home = std::env::var("HOME").unwrap_or_default();
-        let path = std::env::var("PATH").unwrap_or_default();
-        let dolt = std::env::var("TESTDB_DOLT")
-            .ok()
-            .filter(|d| !d.is_empty())
-            .or_else(|| {
-                format!("{path}:{declared}:{home}/spira-env/bin")
-                    .split(':')
-                    .map(|d| Path::new(d).join("dolt"))
-                    .find(|p| p.is_file())
-                    .map(|p| p.display().to_string())
-            });
+        let dolt = dolt();
         let Some(dolt) = dolt else {
             eprintln!("SKIP: no dolt on PATH, spira.path or ~/spira-env/bin");
             return None;
@@ -183,6 +190,10 @@ impl World {
         Some(w)
     }
 
+    fn beads_port(&self) -> String {
+        self._beads.port.clone()
+    }
+
     fn repo(&self) -> PathBuf {
         self.dir.join("repo")
     }
@@ -260,6 +271,11 @@ impl World {
         said.lines().last().unwrap().trim().to_string()
     }
 
+    /// A note the bead's own session writes, as `work note` sends it.
+    fn session_note(&self, id: &str, text: &str) {
+        self.lc(&["work", id, "note", text, "--writer", "session"]);
+    }
+
     fn row(&self, id: &str, extra: &[&str]) {
         let mut args = vec!["create-bead", id, "--repo", "demo"];
         args.extend(extra);
@@ -306,7 +322,9 @@ impl World {
             call: bead::source_check::Call::Match,
             judged: vec![bead::source_check::Judged {
                 title: title.into(),
-                digest: bead::steward::digest(&bead::source_check::body_of(notes, title).unwrap()),
+                digest: bead::steward::digest(
+                    &bead::source_check::body_of(&drafted(notes), title).unwrap(),
+                ),
             }],
             ledger: serde_json::json!({}),
         };
@@ -492,7 +510,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
         let pair = format!("{}={value}", bead::draft_key(mark, "T"));
         w.lc(&["content", "update", &request, "--set-metadata", &pair]);
     }
-    w.lc(&["content", "note", &request, &note]);
+    w.session_note(&request, &note);
     w.matched(&request, &note, "T");
     let ruling = w.create("ruling");
     w.row(&ruling, &["--ready"]);
@@ -531,12 +549,7 @@ fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_wh
     let Some(w) = World::new() else { return };
     let request = w.create("Ask");
     w.row(&request, &["--ready"]);
-    w.lc(&[
-        "content",
-        "note",
-        &request,
-        &format!("### Draft: T\n\n{DRAFT}\n"),
-    ]);
+    w.session_note(&request, &format!("### Draft: T\n\n{DRAFT}\n"));
     let fits = bead::steward::Verdict {
         call: bead::steward::Call::Fits,
         draft: bead::steward::digest(DRAFT),
@@ -580,6 +593,10 @@ fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_wh
     assert_eq!(w.rulings().len(), 1, "no ruling is written to the brief");
 }
 
+fn drafted(note: &str) -> bead::Session {
+    bead::notes::Notebook::session(&[note]).read()
+}
+
 /// A Skuld request that reviews the follow-up it blocks, gaps recorded on its one draft and the
 /// review held: the request and the follow-up.
 fn held_review(w: &World, title: &str) -> (String, String) {
@@ -591,7 +608,7 @@ fn held_review(w: &World, title: &str) -> (String, String) {
         "content", "dep", "add", &follow, &request, "--type", "blocks",
     ]);
     let note = format!("### Draft: {title}\n\n{DRAFT}\n");
-    w.lc(&["content", "note", &request, &note]);
+    w.session_note(&request, &note);
     let marks = [(
         bead::draft_key(bead::DraftMark::Held, title),
         follow.clone(),
@@ -619,7 +636,9 @@ fn held_review(w: &World, title: &str) -> (String, String) {
         call: bead::source_check::Call::Gaps(1),
         judged: vec![bead::source_check::Judged {
             title: title.into(),
-            digest: bead::steward::digest(&bead::source_check::body_of(&note, title).unwrap()),
+            digest: bead::steward::digest(
+                &bead::source_check::body_of(&drafted(&note), title).unwrap(),
+            ),
         }],
         ledger: serde_json::json!({}),
     };

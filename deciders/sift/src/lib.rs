@@ -732,7 +732,7 @@ impl Default for Decide {
 /// The bead whose evidence note `asked` is the store call for.
 fn noted_bead(asked: &Asked) -> Option<String> {
     match decider::store_argv(&asked.input)?.as_slice() {
-        [work, id, note, dash] if work == "work" && note == "note" && dash == "-" => {
+        [work, id, note, dash, _, _] if work == "work" && note == "note" && dash == "-" => {
             Some(id.clone())
         }
         _ => None,
@@ -754,7 +754,7 @@ fn request(act: &Act) -> Effect {
         NOTE => {
             return Effect::Request(Request::store_call_with_body(
                 &act.key,
-                &["work", &write.id, "note", "-"],
+                &["work", &write.id, "note", "-", "--writer", "sift"],
                 &write.text,
                 deadline_ms,
             ))

@@ -360,8 +360,11 @@ impl crate::callers::Bd for LiveBd {
     }
 }
 
+/// The writer this service records on the notes it writes itself.
+pub const WRITER: &str = "spira-lc";
+
 pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
-    run_write(&["note", bead_id, text])
+    run_write(&["note", bead_id, text, "--writer", WRITER])
 }
 
 /// What a filing says of its GitHub issue, as `bead.sh file`'s flags.
@@ -571,7 +574,7 @@ pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
     if already_noted(&show(id)?, text) {
         return Ok(());
     }
-    content_write(&["note", id, "--stdin"], text)
+    content_write(&["note", id, "--stdin", "--writer", WRITER], text)
 }
 
 /// Sets one metadata key on `id` through the content door.

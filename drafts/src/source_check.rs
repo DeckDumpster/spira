@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{draft_dispositions, last_note, listing, Disposition, Kind};
+use crate::{draft_dispositions, last_note, listing, Disposition, Kind, Session};
 
 pub const RUNE: &str = "source-check";
 
@@ -59,10 +59,10 @@ pub struct Judged {
 /// The drafts and replacements neither filed nor declined, and the amendments, of a request, by
 /// title and digest.
 pub fn judgeable(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<Judged> {
-    judgeable_texts(notes, metadata)
+    judgeable_texts(session, metadata)
         .into_iter()
         .map(|(j, _)| j)
         .collect()
@@ -70,19 +70,19 @@ pub fn judgeable(
 
 /// [`judgeable`], each with the text its digest is of.
 pub fn judgeable_texts(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(Judged, String)> {
-    let unfiled: Vec<String> = draft_dispositions(notes, metadata)
+    let unfiled: Vec<String> = draft_dispositions(session, metadata)
         .into_iter()
         .filter(|(_, d)| *d == Disposition::Unfiled)
         .map(|(t, _)| t)
         .collect();
-    listing(notes)
+    listing(session)
         .into_iter()
         .filter(|l| matches!(l.kind, Kind::Amend(_)) || unfiled.contains(&l.title))
         .filter_map(|l| {
-            let (_, note) = last_note(notes, &l.title)?;
+            let (.., note) = last_note(session, &l.title)?;
             let judged = Judged {
                 title: l.title,
                 digest: l.digest,
@@ -93,8 +93,8 @@ pub fn judgeable_texts(
 }
 
 /// The text a draft or amendment of `title` stands as, the one its digest is of.
-pub fn body_of(notes: &str, title: &str) -> Option<String> {
-    last_note(notes, title).map(|(_, d)| d.body)
+pub fn body_of(session: &Session, title: &str) -> Option<String> {
+    last_note(session, title).map(|(_, _, d)| d.body)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,10 +275,10 @@ pub fn overruled(
 
 /// The drafts and amendments with no match over them and no overrule: what the operator can admit.
 pub fn lacking_a_match(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<Judged> {
-    judgeable(notes, metadata)
+    judgeable(session, metadata)
         .into_iter()
         .filter(|j| {
             call_over(metadata, &j.title, &j.digest) != Some(Call::Match)
@@ -308,10 +308,10 @@ pub struct Gaps {
 
 /// The `gaps` verdict standing over the drafts and amendments no match or overrule covers.
 pub fn open_gaps(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<Gaps> {
-    let lacking = lacking_a_match(notes, metadata);
+    let lacking = lacking_a_match(session, metadata);
     records(metadata).into_iter().find_map(|r| match r.call {
         Call::Gaps(n) if r.judged.iter().any(|j| lacking.contains(j)) => Some(Gaps {
             n,
@@ -469,6 +469,11 @@ mod tests {
     const NOTES: &str =
         "### Draft: A\n\nfirst\n\n### Draft: B\n\nsecond\n\n### Amend sp-q: C\n\nevidence\n";
 
+    /// The session's notes: one note for the text it wrote.
+    fn of(text: &str) -> Session {
+        crate::notes::Notebook::session(&[text]).read()
+    }
+
     fn meta(pairs: &[(String, String)]) -> serde_json::Map<String, serde_json::Value> {
         pairs
             .iter()
@@ -494,7 +499,7 @@ mod tests {
             "sp-1".into(),
         );
         let titles = |m: &serde_json::Map<String, serde_json::Value>| {
-            judgeable(NOTES, m)
+            judgeable(&of(NOTES), m)
                 .into_iter()
                 .map(|j| j.title)
                 .collect::<Vec<_>>()
@@ -507,7 +512,7 @@ mod tests {
     #[test_id(t7a3dfa)]
     #[test]
     fn a_verdict_still_covers_a_draft_after_a_sibling_is_filed_or_declined() {
-        let all = judgeable(NOTES, &serde_json::Map::new());
+        let all = judgeable(&of(NOTES), &serde_json::Map::new());
         let (key, text) = verdict_over(&all, Call::Match);
         let mut md = meta(&[(key, text)]);
         md.insert(
@@ -520,13 +525,13 @@ mod tests {
         );
         let a = all.iter().find(|j| j.title == "A").unwrap();
         assert_eq!(call_over(&md, &a.title, &a.digest), Some(Call::Match));
-        assert!(uncovered(judgeable(NOTES, &md), &md).is_empty());
+        assert!(uncovered(judgeable(&of(NOTES), &md), &md).is_empty());
     }
 
     #[test_id(tbvxmyz)]
     #[test]
     fn an_overrule_covers_only_the_drafts_it_listed_as_they_stood() {
-        let all = judgeable(NOTES, &serde_json::Map::new());
+        let all = judgeable(&of(NOTES), &serde_json::Map::new());
         let a = all.iter().find(|j| j.title == "A").unwrap().clone();
         let o = Overruled {
             judged: vec![a.clone()],
@@ -538,7 +543,7 @@ mod tests {
         let md = meta(&[(o.key(), o.encode())]);
         assert!(overruled(&md, &a.title, &a.digest));
         assert!(!overruled(&md, &a.title, "other"));
-        let left: Vec<String> = lacking_a_match(NOTES, &md)
+        let left: Vec<String> = lacking_a_match(&of(NOTES), &md)
             .into_iter()
             .map(|j| j.title)
             .collect();
@@ -551,11 +556,11 @@ mod tests {
     #[test_id(tpp1pwi)]
     #[test]
     fn a_redrafted_draft_is_not_covered_by_the_verdict_over_its_earlier_text() {
-        let all = judgeable(NOTES, &serde_json::Map::new());
+        let all = judgeable(&of(NOTES), &serde_json::Map::new());
         let (key, text) = verdict_over(&all, Call::Gaps(2));
         let md = meta(&[(key, text)]);
         let redrafted = format!("{NOTES}\n### Draft: A\n\nsecond try\n");
-        let left: Vec<String> = uncovered(judgeable(&redrafted, &md), &md)
+        let left: Vec<String> = uncovered(judgeable(&of(&redrafted), &md), &md)
             .into_iter()
             .map(|j| j.title)
             .collect();
@@ -573,7 +578,7 @@ mod tests {
             drafts: "ff".into(),
         };
         assert_eq!(Pass::parse(&pass.body()), Some(pass));
-        let items = judgeable(NOTES, &serde_json::Map::new());
+        let items = judgeable(&of(NOTES), &serde_json::Map::new());
         let r = Record {
             call: Call::Gaps(3),
             judged: items,
@@ -600,10 +605,10 @@ mod tests {
                 "finding: f1"
             ]
         );
-        let all = judgeable(NOTES, &serde_json::Map::new());
+        let all = judgeable(&of(NOTES), &serde_json::Map::new());
         let (key, text) = verdict_over(&all, Call::Gaps(4));
         let mut md = meta(&[(key, text)]);
-        assert_eq!(open_gaps(NOTES, &md).map(|g| g.n), Some(4));
+        assert_eq!(open_gaps(&of(NOTES), &md).map(|g| g.n), Some(4));
         let o = Overruled {
             judged: all,
             why: "w".into(),
@@ -612,7 +617,7 @@ mod tests {
         };
         md.insert(o.key(), o.encode().into());
         assert_eq!(
-            open_gaps(NOTES, &md),
+            open_gaps(&of(NOTES), &md),
             None,
             "an overruled set holds no gaps"
         );

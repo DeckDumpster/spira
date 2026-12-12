@@ -223,7 +223,18 @@ impl overrule::Ports for Real {
     }
 
     fn note(&self, id: &str, text: &str) -> Result<(), String> {
-        store(&["content", "note", id, "--stdin"], Some(text)).map(drop)
+        store(
+            &[
+                "content",
+                "note",
+                id,
+                "--stdin",
+                "--writer",
+                "steward-overrule",
+            ],
+            Some(text),
+        )
+        .map(drop)
     }
 
     fn absolve(

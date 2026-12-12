@@ -74,9 +74,10 @@ pub fn door(args: &[String], stdin: Option<&str>) -> Result<Door, String> {
     match (words.as_slice(), stdin) {
         (["show" | "list", ..], None) => Ok(Door(args.to_vec(), None)),
         (["create", ..], body) => Ok(Door(args.to_vec(), body.map(str::to_string))),
-        (["note", id, text], None) if !id.starts_with('-') => {
-            Ok(Door(s(&["note", id, "--stdin"]), Some(text.to_string())))
-        }
+        (["note", id, text, "--writer", writer], None) if !id.starts_with('-') => Ok(Door(
+            s(&["note", id, "--stdin", "--writer", writer]),
+            Some(text.to_string()),
+        )),
         (["dep", "add" | "list", ..], None) => Ok(Door(args.to_vec(), None)),
         (["history", id, "--events", "--json"], None) => {
             Ok(Door(s(&["events", "--id", id, "--json"]), None))
@@ -432,7 +433,7 @@ pub fn close(bd: &dyn Bd, id: &str, reason: &str) -> Result<(), LcError> {
 }
 
 pub fn note(bd: &dyn Bd, id: &str, text: &str) -> Result<(), String> {
-    let out = bd.run(&a(&["note", id, text]), None);
+    let out = bd.run(&a(&["note", id, text, "--writer", "mail"]), None);
     if out.code == 0 {
         Ok(())
     } else {
@@ -878,7 +879,9 @@ mod tests {
             vec![
                 "note",
                 "sp-work1",
-                "Operator verdict on decision bead sp-dec1: Approve it."
+                "Operator verdict on decision bead sp-dec1: Approve it.",
+                "--writer",
+                "mail"
             ]
         );
         assert_eq!(
@@ -886,7 +889,9 @@ mod tests {
             vec![
                 "note",
                 "sp-work2",
-                "Operator verdict on decision bead sp-dec1: Approve it."
+                "Operator verdict on decision bead sp-dec1: Approve it.",
+                "--writer",
+                "mail"
             ]
         );
     }
@@ -1091,11 +1096,17 @@ mod door_tests {
         );
         assert_eq!(
             door(
-                &v(&["note", "sp-a", "-- a note that looks like a flag"]),
+                &v(&[
+                    "note",
+                    "sp-a",
+                    "-- a note that looks like a flag",
+                    "--writer",
+                    "mail"
+                ]),
                 None
             ),
             Ok(Door(
-                v(&["note", "sp-a", "--stdin"]),
+                v(&["note", "sp-a", "--stdin", "--writer", "mail"]),
                 Some("-- a note that looks like a flag".into())
             ))
         );

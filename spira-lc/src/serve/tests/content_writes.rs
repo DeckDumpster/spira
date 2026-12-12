@@ -36,12 +36,15 @@ fn a_stdin_note_is_one_mutation_carrying_its_body() {
     let r = rig(false, three_seconds());
     let ans = send_body(
         &r.door,
-        &["content", "note", "sp-a", "--stdin"],
+        &["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"],
         Some("the body"),
         None,
     );
     assert!(r.notes.writes().is_empty(), "{ans:?}");
-    assert_eq!(r.notes.mutations(), ["note sp-a --stdin <<the body"]);
+    assert_eq!(
+        r.notes.mutations(),
+        ["note sp-a --stdin --writer bead.sh <<the body"]
+    );
 }
 
 #[test_id(tsueqwc)]
@@ -141,13 +144,18 @@ fn a_content_close_is_refused_unless_overridden_and_then_its_row_is_terminal() {
 #[test_id(tgi7lqu)]
 #[test]
 fn content_note_is_written_by_the_server_with_its_text_or_the_request_body() {
-    written(&["note", "sp-a", "a note"], None, "note sp-a a note");
     written(
-        &["note", "sp-a", "--stdin"],
-        Some("line one\nline two\n"),
-        "note sp-a --stdin <<line one\nline two\n",
+        &["note", "sp-a", "a note", "--writer", "bead.sh"],
+        None,
+        "note sp-a a note --writer bead.sh",
     );
-    let ((code, _, err), wrote) = content_write(&["note", "sp-a", "--stdin"], None);
+    written(
+        &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
+        Some("line one\nline two\n"),
+        "note sp-a --stdin --writer bead.sh <<line one\nline two\n",
+    );
+    let ((code, _, err), wrote) =
+        content_write(&["note", "sp-a", "--stdin", "--writer", "bead.sh"], None);
     assert_eq!(
         (code, err.as_str()),
         (2, "spira-lc content: stdin: nothing was sent\n"),
@@ -224,7 +232,7 @@ fn content_writes_keep_the_configured_default_under_the_clients_five() {
     for argv in [
         &["label", "add", "sp-a", "x"][..],
         &["close", "sp-a"],
-        &["note", "sp-a", "--stdin"],
+        &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
         &["update", "sp-a", "--set-metadata", "k=v"],
         &["create", "T"],
     ] {

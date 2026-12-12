@@ -174,7 +174,7 @@ pub fn ask(agent: &str, argv: &[String], input: &str, cutoff: Duration) -> Resul
 impl record::Effects for Real {
     fn note(&self, bead: &str, text: &str) -> Result<(), String> {
         let mut child = bounded("spira-lc")
-            .args(["content", "note", bead, "--stdin"])
+            .args(["content", "note", bead, "--stdin", "--writer", "gate"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

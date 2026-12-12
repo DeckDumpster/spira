@@ -169,7 +169,7 @@ fn a_note_held_in_its_policy_load_is_named_by_the_cut_and_the_finished_line() {
     let _env = testkit::env_read();
     assert_names(
         "policy",
-        &["content", "note", "sp-a", "--stdin"],
+        &["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"],
         Some("a note"),
         "content note sp-a",
         &["content_guard", "policy_load"],

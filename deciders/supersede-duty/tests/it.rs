@@ -127,7 +127,7 @@ fn an_item_held_manual_whose_successor_landed_is_superseded_through_store_call_a
         [
             vec!["supersede", "sp-old", "sp-new", "supersede-duty"],
             vec!["bd-supersede", "sp-old", "sp-new"],
-            vec!["bd-note", "sp-old", note],
+            vec!["bd-note", "sp-old", note, "--writer", "supersede-duty"],
         ]
     );
     assert!(

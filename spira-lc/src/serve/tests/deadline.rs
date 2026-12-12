@@ -401,7 +401,7 @@ fn a_write_the_server_cut_at_its_deadline_is_resent_under_its_id_and_applied_onc
     let (code, out, err) = spira_config::process::with_fresh(|| {
         crate::client::forward_with(
             path.to_str().unwrap(),
-            &["content", "note", "sp-a", "x"].map(String::from),
+            &["content", "note", "sp-a", "x", "--writer", "bead.sh"].map(String::from),
             None,
         )
     })
@@ -629,7 +629,9 @@ fn a_slow_request_line_says_how_long_it_waited_before_its_work_began() {
 
 fn a_note(id: &str) -> super::Request {
     super::Request {
-        argv: ["content", "note", "sp-a", "x"].map(String::from).to_vec(),
+        argv: ["content", "note", "sp-a", "x", "--writer", "bead.sh"]
+            .map(String::from)
+            .to_vec(),
         stdin: None,
         caller: Default::default(),
         task: None,

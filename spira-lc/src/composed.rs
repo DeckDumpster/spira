@@ -29,6 +29,7 @@ const OWN: &[&str] = &[
     "reconcile-content",
     "backfill-repo",
     "backfill-claim-inputs",
+    "convert-note-writers",
     "drop-orphans",
     "close",
     "drop-bead",
@@ -49,6 +50,7 @@ pub const SWEEPS: &[&str] = &[
     "reconcile-content",
     "backfill-repo",
     "backfill-claim-inputs",
+    "convert-note-writers",
     "drop-orphans",
 ];
 
@@ -365,6 +367,16 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "reconcile-content" => callers::reconcile_content(rest, m, bd),
         "backfill-repo" => crate::backfill_repo::backfill_repo(rest, m),
         "backfill-claim-inputs" => crate::backfill_claim::backfill_claim_inputs(rest, m, bd),
+        "convert-note-writers" => match spira_config::process::cfg("SPIRA_SKULD_LABEL") {
+            Ok(label) => {
+                crate::convert_notes::run(rest, &label, m, &mut crate::convert_notes::Live)
+            }
+            Err(e) => Answer {
+                code: callers::CANNOT_TELL,
+                stderr: format!("spira-lc convert-note-writers: cannot tell: {e}\n"),
+                ..Default::default()
+            },
+        },
         "drop-orphans" => callers::drop_orphans(rest, m, bd),
         "close" => {
             let mut read = |f: &str| -> Result<String, String> {
@@ -912,7 +924,7 @@ mod tests {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut piped = || Ok::<String, String>("the body".into());
         for argv in [
-            v(&["content", "note", "sp-a", "--stdin"]),
+            v(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]),
             v(&[
                 "content",
                 "create",
@@ -934,7 +946,7 @@ mod tests {
             panic!("stdin is not read for a write that takes no body")
         };
         for argv in [
-            v(&["content", "note", "sp-a", "text"]),
+            v(&["content", "note", "sp-a", "text", "--writer", "bead.sh"]),
             v(&["content", "label", "add", "sp-a", "x"]),
             v(&["content", "show", "sp-a"]),
         ] {

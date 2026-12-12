@@ -428,7 +428,7 @@ impl Bd for RealBd {
             .unwrap_or_default()
     }
     fn note(&self, _db: &str, id: &str, text: &str) -> bool {
-        self.run_stdin(&["note", id, "--stdin"], text)
+        self.run_stdin(&["note", id, "--stdin", "--writer", "incident"], text)
             .map(|(rc, ..)| rc == 0)
             .unwrap_or(false)
     }
@@ -654,7 +654,10 @@ mod tests {
         assert_eq!(seen[0][1..], ["duplicate", "sp-a", "--of", "sp-b"]);
         assert_eq!(seen[1][1..], ["dep", "relate", "sp-a", "sp-b"]);
         assert_eq!(seen[2][1..], ["label", "add", "sp-a", "x"]);
-        assert_eq!(seen[3][1..], ["note", "sp-a", "--stdin"]);
+        assert_eq!(
+            seen[3][1..],
+            ["note", "sp-a", "--stdin", "--writer", "incident"]
+        );
         assert_eq!(seen[4][1], "create");
         assert!(
             seen[4].windows(2).any(|w| w == ["--body-file", "-"]),
