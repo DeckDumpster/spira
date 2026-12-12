@@ -883,7 +883,10 @@ mod tests {
                 rework.payload,
                 json!({"from": "SUBMITTED", "event": "GateRed", "reason": "suites-failed", "actor": "gate", "tip": "t1", "at": 200})
             );
-            let state = said.iter().find(|m| m.topic == "bead/sp-a/state").unwrap();
+            let state = said
+                .iter()
+                .find(|m| m.topic == topics::state("sp-a"))
+                .unwrap();
             assert_eq!(state.class(), Class::State);
             assert_eq!(
                 state.payload,
@@ -925,7 +928,7 @@ mod tests {
         ));
         let said = drain(&rx);
         assert!(
-            said.iter().any(|m| m.topic == "bead/sp-a/state"),
+            said.iter().any(|m| m.topic == topics::state("sp-a")),
             "{said:?}"
         );
         assert!(reworks(&said).is_empty(), "{said:?}");
@@ -940,7 +943,7 @@ mod tests {
         republish_state(&store, "sp-a").unwrap();
         again.extend(drain(&rx));
         assert!(
-            again.iter().any(|m| m.topic == "bead/sp-a/state"),
+            again.iter().any(|m| m.topic == topics::state("sp-a")),
             "{again:?}"
         );
         assert!(reworks(&again).is_empty(), "{again:?}");
