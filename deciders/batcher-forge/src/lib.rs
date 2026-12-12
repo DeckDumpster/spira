@@ -563,6 +563,7 @@ impl Machine<'_> {
             let n = self.rc.conflict_streaks.get(id).copied().unwrap_or(0) + 1;
             if n >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
+                self.rc.conflict_noted.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
                 self.acts.push(
                     Leg {
