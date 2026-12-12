@@ -471,6 +471,9 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     };
+    if let Some(done) = submit_steps::already_submitted(&crate::plane::call, &row, &tip) {
+        return done.work_answer();
+    }
     if let Some(refusal) = submit_preflight(bead_id, &row, &tip, &actor, true) {
         return refusal;
     }
@@ -7555,10 +7558,17 @@ mod tests {
                         .is_some_and(|r| super::state_in_flight(r.state))
                 },
                 known: &mut |ids| Ok(ids.to_vec()),
-                call: &|a| plane.read(a),
+                call: &|a| self.call(a),
             };
             let gated = |_: &submit_steps::Preparation| gate.map_or(Ok(Vec::new()), Err);
             submit_tip(ports, SIB_OWN, SUBMITTED_TIP, "dwarf-1", gated).0
+        }
+
+        fn call(&self, a: &[String]) -> (i32, String) {
+            match a.first().map(String::as_str) {
+                Some("history") => crate::control::verbs::run(&self.store, a),
+                _ => crate::plane::Plane(&self.store).read(a),
+            }
         }
 
         fn recorded(&self) -> (bead::BeadState, Vec<(String, String)>, u32) {
@@ -7572,6 +7582,83 @@ mod tests {
                 .iter()
                 .any(|c| c.iter().any(|w| w == "merge-tree"))
         }
+    }
+
+    #[test_id(tvhk3ze)]
+    #[test]
+    fn a_retried_submit_of_the_tip_a_submitted_row_holds_answers_as_applied() {
+        let w = Stacked::new(&[], &[]);
+        w.apply(
+            SIB_OWN,
+            BeadEventKind::Submit {
+                tip: SUBMITTED_TIP.into(),
+            },
+        );
+        let before = w.row(SIB_OWN);
+        let early = submit_steps::already_submitted(&|a| w.call(a), &before, SUBMITTED_TIP)
+            .expect("the preflight read sees the Submit");
+        let (code, text) = w.submit(&[], None);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(early.work_answer(), (0, text.clone()));
+        assert!(
+            text.contains(&format!(
+                "{SIB_OWN} is already SUBMITTED at {SUBMITTED_TIP}"
+            )) && text.contains("Submit seq "),
+            "{text}"
+        );
+        assert_eq!(w.row(SIB_OWN), before);
+    }
+
+    #[test_id(tvucuf0)]
+    #[test]
+    fn a_submit_of_another_tip_on_a_submitted_row_names_the_state_the_tip_and_the_exit() {
+        let w = Stacked::new(&[], &[]);
+        let held = tip_of('c');
+        w.apply(SIB_OWN, BeadEventKind::Submit { tip: held.clone() });
+        let before = w.row(SIB_OWN);
+        assert!(submit_steps::already_submitted(&|a| w.call(a), &before, SUBMITTED_TIP).is_none());
+        let (code, text) = w.submit(&[], None);
+        assert_eq!(code, REFUSED, "{text}");
+        assert!(
+            text.contains("SUBMITTED")
+                && text.contains(&held)
+                && text.contains("not the holder's to move")
+                && !text.contains("no live claim to prepare"),
+            "{text}"
+        );
+        assert_eq!(w.row(SIB_OWN), before);
+    }
+
+    #[test_id(tx0856x)]
+    #[test]
+    fn a_no_claim_answer_names_the_state_the_tip_and_the_exit_for_every_state() {
+        let tip = tip_of('d');
+        let mut row = bead::LifecycleRow::filed("sp-x");
+        for (state, exit, text) in [
+            (bead::BeadState::Ready, REFUSED, "claim it first"),
+            (bead::BeadState::Rework, REFUSED, "claim it first"),
+            (bead::BeadState::Working, CANNOT_TELL, "work show"),
+            (
+                bead::BeadState::Certified,
+                REFUSED,
+                "not the holder's to move",
+            ),
+        ] {
+            row.state = state;
+            row.tip = Some(tip_of('e'));
+            let (code, msg) =
+                submit_steps::no_claim_answer(&|_| (1, String::new()), &row, &tip).work_answer();
+            assert_eq!(code, exit, "{state:?}: {msg}");
+            assert!(
+                msg.contains(state.as_str()) && msg.contains(&tip) && msg.contains(text),
+                "{state:?}: {msg}"
+            );
+        }
+        row.state = bead::BeadState::Submitted;
+        row.tip = Some(tip.clone());
+        let (code, msg) =
+            submit_steps::no_claim_answer(&|_| (1, String::new()), &row, &tip).work_answer();
+        assert_eq!(code, CANNOT_TELL, "{msg}");
     }
 
     #[test_id(tz0esft)]
