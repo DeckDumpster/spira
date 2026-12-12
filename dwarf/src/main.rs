@@ -44,6 +44,24 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("capacity", run_capacity),
 ];
 
+enum Route {
+    PinExec,
+    Direct,
+    Sub(Subcommand),
+    Rune,
+}
+
+/// What a first word asks for, for [`main`] and [`parse`] alike.
+fn route(first: Option<&str>) -> Route {
+    match first {
+        Some(PIN_EXEC) => Route::PinExec,
+        Some(DIRECT) => Route::Direct,
+        first => first
+            .and_then(|v| spira_config::verbs::find(SUBCOMMANDS, v))
+            .map_or(Route::Rune, |serve| Route::Sub(*serve)),
+    }
+}
+
 /// Every top-level verb `dwarf` dispatches; a rune is not one.
 fn verbs() -> impl Iterator<Item = &'static str> {
     [PIN_EXEC, DIRECT]
@@ -105,7 +123,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             direct: None,
         });
     }
-    if a.first().map(String::as_str) == Some(DIRECT) {
+    if matches!(route(a.first().map(String::as_str)), Route::Direct) {
         let req = dwarf::direct::parse_request(&a[1..])?;
         return Ok(Cli {
             home,
@@ -284,7 +302,7 @@ fn main() {
     if spira_config::verbs::answered(verbs()) {
         return;
     }
-    if std::env::args().nth(1).as_deref() == Some(PIN_EXEC) {
+    if matches!(route(std::env::args().nth(1).as_deref()), Route::PinExec) {
         let args: Vec<String> = std::env::args().skip(2).collect();
         let Some((release, cmd)) = args.split_first() else {
             fatal("usage: dwarf pin-exec <release> <command> [args…]")
@@ -302,10 +320,7 @@ fn main() {
         &std::env::args().skip(1).collect::<Vec<_>>(),
     ));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let subcommand = args
-        .first()
-        .and_then(|v| spira_config::verbs::find(SUBCOMMANDS, v));
-    if let Some(serve) = subcommand {
+    if let Route::Sub(serve) = route(args.first().map(String::as_str)) {
         let code = serve(&args[1..]);
         spira_otel::metrics::process::finish(code);
         std::process::exit(code)
@@ -536,13 +551,10 @@ mod tests {
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
         for v in crate::verbs() {
-            let served = v == crate::PIN_EXEC
-                || v == crate::DIRECT
-                || spira_config::verbs::find(crate::SUBCOMMANDS, v).is_some();
-            assert!(served, "{v}");
+            assert!(!matches!(crate::route(Some(v)), crate::Route::Rune), "{v}");
         }
         let argv = ["no-such-verb".to_string()];
-        assert!(spira_config::verbs::find(crate::SUBCOMMANDS, &argv[0]).is_none());
+        assert!(matches!(crate::route(Some(&argv[0])), crate::Route::Rune));
         let cli = crate::parse(&argv).unwrap();
         assert_eq!(
             (cli.rune.as_str(), cli.direct.is_none()),

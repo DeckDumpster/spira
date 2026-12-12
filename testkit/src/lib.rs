@@ -571,6 +571,26 @@ pub fn bin_exe(name: &str) -> PathBuf {
     built_beside(&dir, &std::env::current_exe().expect("current_exe"), name)
 }
 
+/// Runs `<name> --verbs` with an empty environment and requires it to list every word of
+/// `dispatched`, saying nothing else and writing nothing.
+pub fn assert_states_verbs(name: &str, dispatched: &str) {
+    let dir = TempDir::new("states-verbs");
+    let o = std::process::Command::new(bin_exe(name))
+        .arg("--verbs")
+        .env_clear()
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!((o.status.code(), err.as_ref()), (Some(0), ""));
+    let said = String::from_utf8(o.stdout).unwrap();
+    let listed: Vec<&str> = said.lines().collect();
+    for verb in dispatched.split_whitespace() {
+        assert!(listed.contains(&verb), "{verb} is not listed:\n{said}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 fn read_manifest(dir: &Path, name: &str) -> Result<toml::Value, String> {
     let manifest = dir.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest)

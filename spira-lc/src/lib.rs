@@ -724,7 +724,7 @@ mod tests {
                 || find(CLI, v).is_some()
                 || composed::is_served(v)
                 || callers::is_verb(v)
-                || control::served::answers(v)
+                || control::served::route(v).is_some()
                 || find(SERVED, v).is_some()
         };
         for v in verbs() {

@@ -407,7 +407,7 @@ pub fn planning_watermark() -> Option<Result<Option<u64>, String>> {
     })
 }
 
-type Watermark = fn(&[String]) -> (i32, String);
+pub(crate) type Watermark = fn(&[String]) -> (i32, String);
 
 /// `planning-watermark`, `plane-watermarks` and `skew-check`, which answer with or without a
 /// control store.
@@ -432,24 +432,17 @@ const WATERMARK: &[(&str, Watermark)] = &[
     }),
 ];
 
-fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
-    spira_config::verbs::find(WATERMARK, &args[0]).map(|serve| serve(args))
-}
-
 /// The verb that says whether a rune is on this install's roster.
 pub const ROSTERED_VERB: &str = "rostered";
 
 /// `rostered <rune>`: `{"rune", "rostered"}` from the declared roster at this call, null with `why`
 /// when it cannot be read, so a reader's other facts are not lost with it.
-fn dispatch_rostered(args: &[String]) -> Option<(i32, String)> {
-    if args.first().map(String::as_str) != Some(ROSTERED_VERB) {
-        return None;
-    }
+fn rostered(args: &[String]) -> (i32, String) {
     let [_, rune] = args else {
-        return Some((
+        return (
             CANNOT_TELL,
             format!("usage: spira-lc {ROSTERED_VERB} <rune>"),
-        ));
+        );
     };
     let on = spira_config::resolve::locate_home_for_process().and_then(|home| {
         let roster = spira_config::process::cfg("SPIRA_RUNES")?;
@@ -459,7 +452,7 @@ fn dispatch_rostered(args: &[String]) -> Option<(i32, String)> {
                 .any(|r| r == rune),
         )
     });
-    Some(match on {
+    match on {
         Ok(on) => (
             0,
             serde_json::json!({ "rune": rune, "rostered": on }).to_string(),
@@ -468,7 +461,7 @@ fn dispatch_rostered(args: &[String]) -> Option<(i32, String)> {
             0,
             serde_json::json!({ "rune": rune, "rostered": null, "why": why }).to_string(),
         ),
-    })
+    }
 }
 
 /// How the control store serves a verb it serves from a store.
@@ -518,15 +511,6 @@ fn is_sections(verb: &str) -> bool {
     section_verbs().any(|v| v == verb)
 }
 
-/// Whether [`dispatch`] takes `verb`, asked without opening a store.
-#[cfg(test)]
-pub(crate) fn answers(verb: &str) -> bool {
-    spira_config::verbs::find(WATERMARK, verb).is_some()
-        || verb == ROSTERED_VERB
-        || is_sections(verb)
-        || kind_of(verb).is_some()
-}
-
 /// Every verb [`dispatch`] answers.
 pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
     spira_config::verbs::names(WATERMARK)
@@ -537,19 +521,35 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(spira_config::verbs::names(KINDS))
 }
 
+pub(crate) enum Route {
+    Watermark(Watermark),
+    Rostered,
+    Sections,
+    Store,
+}
+
+/// Which part of the control store takes `verb`, if any; nothing is opened to say so.
+pub(crate) fn route(verb: &str) -> Option<Route> {
+    if let Some(serve) = spira_config::verbs::find(WATERMARK, verb) {
+        Some(Route::Watermark(*serve))
+    } else if verb == ROSTERED_VERB {
+        Some(Route::Rostered)
+    } else if is_sections(verb) {
+        Some(Route::Sections)
+    } else {
+        kind_of(verb).map(|_| Route::Store)
+    }
+}
+
 /// The control store's answer to `args`, or `None` for a verb it does not serve.
 pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
     let verb = args.first()?;
-    if let Some(answer) = dispatch_watermark(args) {
-        return Some(answer);
+    match route(verb)? {
+        Route::Watermark(serve) => return Some(serve(args)),
+        Route::Rostered => return Some(rostered(args)),
+        Route::Sections => return Some(dispatch_sections(args)),
+        Route::Store => {}
     }
-    if let Some(answer) = dispatch_rostered(args) {
-        return Some(answer);
-    }
-    if is_sections(verb) {
-        return Some(dispatch_sections(args));
-    }
-    kind_of(verb)?;
     let path = match store_path() {
         Some(Ok(p)) => p,
         Some(Err(e)) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),

@@ -77,7 +77,7 @@ fn main() -> ExitCode {
     if spira_config::verbs::answered(verbs()) {
         return ExitCode::SUCCESS;
     }
-    if std::env::args().nth(1).as_deref() == Some(testenv::sandbox::SUPERVISE_ARG) {
+    if matches!(route(std::env::args().nth(1).as_deref()), Route::Supervise) {
         let argv: Vec<String> = std::env::args().skip(2).collect();
         return ExitCode::from(testenv::sandbox::supervise(&argv).clamp(0, 255) as u8);
     }
@@ -308,14 +308,27 @@ fn verbs() -> impl Iterator<Item = &'static str> {
     std::iter::once(testenv::sandbox::SUPERVISE_ARG).chain(spira_config::verbs::names(VERBS))
 }
 
+enum Route {
+    Supervise,
+    Serve(Verb),
+    Branch,
+}
+
+/// What a first argument asks for, for [`main`] and [`real_main`] alike.
+fn route(first: Option<&str>) -> Route {
+    match first {
+        Some(testenv::sandbox::SUPERVISE_ARG) => Route::Supervise,
+        first => first
+            .and_then(|v| spira_config::verbs::find(VERBS, v))
+            .map_or(Route::Branch, |serve| Route::Serve(*serve)),
+    }
+}
+
 fn real_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let serve = args
-        .first()
-        .and_then(|v| spira_config::verbs::find(VERBS, v));
-    match serve {
-        Some(serve) => serve(&args),
-        None => run_or_warm(&args),
+    match route(args.first().map(String::as_str)) {
+        Route::Serve(serve) => serve(&args),
+        Route::Supervise | Route::Branch => run_or_warm(&args),
     }
 }
 
@@ -488,13 +501,9 @@ mod tests {
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
         for v in verbs() {
-            assert!(
-                v == testenv::sandbox::SUPERVISE_ARG
-                    || spira_config::verbs::find(VERBS, v).is_some(),
-                "{v}"
-            );
+            assert!(!matches!(route(Some(v)), Route::Branch), "{v}");
         }
-        assert!(spira_config::verbs::find(VERBS, "no-such-verb").is_none());
+        assert!(matches!(route(Some("no-such-verb")), Route::Branch));
         let branch = cli::parse(&["no-such-verb".to_string()]);
         assert!(matches!(branch, Ok(cli::Invocation::Run(r)) if r.branch == "no-such-verb"));
     }

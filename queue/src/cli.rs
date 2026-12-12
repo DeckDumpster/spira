@@ -1740,9 +1740,15 @@ mod tests {
     #[test_id(tihpfma)]
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
-        for v in verbs() {
-            let served = v == CHECK_CONFIG || spira_config::verbs::find(VERBS, v).is_some();
-            assert!(served, "{v}");
+        let unknown = Err(Usage(USAGE.into()));
+        for v in verbs().filter(|v| *v != CHECK_CONFIG) {
+            // A bare `batch` or `round` is refused with the usage too, so each takes a sub-verb.
+            let argv: &[&str] = match v {
+                "batch" => &["batch", "show"],
+                "round" => &["round", "status"],
+                _ => &[v],
+            };
+            assert_ne!(p(argv), unknown, "{v}");
         }
         assert!(verbs().all(|v| v != "no-such-verb"));
         assert_eq!(p(&["no-such-verb"]), Err(Usage(USAGE.into())));
