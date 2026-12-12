@@ -15,7 +15,7 @@
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
 //!   --channel-plugin is standalone: unprivileged, installs the spira-sub channel plugin only;
-//!   exits 2 when the client refuses. `release activate` runs it. --dry-run (--dry) prints.
+//!   exits 2 when the client refuses or is absent. `release activate` runs it. --dry-run (--dry) prints.
 
 #[cfg(test)]
 #[macro_use]
@@ -644,6 +644,8 @@ struct ChannelPlugin<'a> {
     /// The client's program, when it is on `PATH`.
     claude: Option<&'a str>,
     managed: &'a Path,
+    /// The plugin is all the caller asked for, so an absent client fails rather than warns.
+    required: bool,
 }
 
 /// The channel plugin, then what root still has to write for the client to register it; the
@@ -659,11 +661,20 @@ fn channel_plugin_phase(it: ChannelPlugin, warn: &mut dyn FnMut(&str)) -> Result
     let mode = if it.dry {
         claude_channel::Mode::Dry
     } else {
-        info("installing the spira-sub channel plugin");
         claude_channel::Mode::Run {
             claude_on_path: it.claude.is_some(),
         }
     };
+    if let Some(warning) = claude_channel::absent_warning(mode) {
+        if it.required {
+            return Err(claude_channel::CLIENT_ABSENT.into());
+        }
+        warn(&warning);
+        return Ok(false);
+    }
+    if !it.dry {
+        info("installing the spira-sub channel plugin");
+    }
     let ran = claude_channel::phase(Path::new(it.releases), mode, &mut would, &mut |argv| {
         tool_status(
             it.claude.unwrap_or("claude"),
@@ -816,6 +827,7 @@ fn channel_plugin_or(
         releases: &host.releases,
         claude: claude.as_deref(),
         managed: host.managed,
+        required: true,
     };
     match channel_plugin_phase(it, warn) {
         Ok(_) => 0,
@@ -1526,6 +1538,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         releases: &releases,
         claude: claude.as_deref(),
         managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+        required: false,
     };
     match channel_plugin_phase(channel, &mut warn) {
         Ok(ran) => changes += u32::from(ran),
@@ -3702,6 +3715,7 @@ mod channel_plugin_tests {
             releases: "releases",
             claude: stub.to_str(),
             managed: &file,
+            required: false,
         };
         let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
         (
@@ -3745,6 +3759,40 @@ mod channel_plugin_tests {
             std::fs::read_to_string(calls).unwrap_or_default(),
             rest,
         )
+    }
+
+    /// The phase on a host with no client: its result and each warning.
+    fn clientless(required: bool) -> (Result<bool, String>, Vec<String>) {
+        let mut warned = Vec::new();
+        let it = ChannelPlugin {
+            ephemeral: false,
+            dry: false,
+            releases: "releases",
+            claude: None,
+            managed: Path::new("managed.json"),
+            required,
+        };
+        let result = channel_plugin_phase(it, &mut |line| warned.push(line.to_string()));
+        (result, warned)
+    }
+
+    #[test_id(td110qu)]
+    #[test]
+    fn an_install_with_no_client_succeeds_with_one_warning_naming_the_later_command() {
+        let (result, warned) = clientless(false);
+        assert_eq!(result, Ok(false));
+        assert!(
+            matches!(&warned[..], [one] if one.contains("spira-install --channel-plugin")),
+            "{warned:?}"
+        );
+    }
+
+    #[test_id(tr04b2s)]
+    #[test]
+    fn the_standalone_mode_fails_naming_the_absent_client() {
+        let (result, warned) = clientless(true);
+        assert!(result.unwrap_err().contains("claude is not on PATH"));
+        assert_eq!(warned, Vec::<String>::new());
     }
 
     #[test_id(tz52gji)]

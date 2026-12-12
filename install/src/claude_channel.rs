@@ -29,21 +29,35 @@ pub enum Mode {
     Run { claude_on_path: bool },
 }
 
+pub const CLIENT_ABSENT: &str =
+    "claude is not on PATH, so the spira-sub channel plugin cannot be installed";
+
+/// What an install says in place of the plugin, when `mode` has no client to give it to.
+pub fn absent_warning(mode: Mode) -> Option<String> {
+    matches!(
+        mode,
+        Mode::Run {
+            claude_on_path: false
+        }
+    )
+    .then(|| {
+        format!(
+            "{CLIENT_ABSENT}; it was not installed. Once the agent client is installed, run: \
+             spira-install --channel-plugin"
+        )
+    })
+}
+
 /// Runs [`commands`] through `claude`, which returns an exit code; whether anything ran. A dry
-/// run hands each to `would` instead.
+/// run hands each to `would` instead. With no client, nothing runs: see [`absent_warning`].
 pub fn phase(
     releases: &Path,
     mode: Mode,
     would: &mut dyn FnMut(&str),
     claude: &mut dyn FnMut(&[String]) -> i32,
 ) -> Result<bool, String> {
-    if let Mode::Run {
-        claude_on_path: false,
-    } = mode
-    {
-        return Err(
-            "claude is not on PATH, so the spira-sub channel plugin cannot be installed".into(),
-        );
+    if absent_warning(mode).is_some() {
+        return Ok(false);
     }
     for argv in commands(releases) {
         let line = format!("claude {}", argv.join(" "));
@@ -137,18 +151,23 @@ mod tests {
         );
     }
 
-    #[test_id(ths9mi8)]
+    #[test_id(tn2pr8b)]
     #[test]
-    fn without_claude_on_path_the_phase_fails_naming_it_and_runs_nothing() {
-        let why = phase(
+    fn without_claude_on_path_the_phase_succeeds_running_nothing_and_names_the_later_command() {
+        let mode = Mode::Run {
+            claude_on_path: false,
+        };
+        let changed = phase(
             Path::new("releases"),
-            Mode::Run {
-                claude_on_path: false,
-            },
-            &mut |_| {},
+            mode,
+            &mut |line| panic!("said {line}"),
             &mut |argv| panic!("ran {argv:?}"),
-        )
-        .unwrap_err();
-        assert!(why.contains("claude is not on PATH"), "{why}");
+        );
+        assert_eq!(changed, Ok(false));
+        let warning = absent_warning(mode).expect("a warning");
+        assert!(
+            warning.contains("spira-install --channel-plugin"),
+            "{warning}"
+        );
     }
 }

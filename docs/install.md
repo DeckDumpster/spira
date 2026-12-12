@@ -296,7 +296,7 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | Database | Starts a temporary database server and creates the beads database. Refuses a database inside a git checkout. |
 | Units | Creates the operator's mailbox, renders every unit template with values from the configuration, writes the unit files into the user's systemd directory, and enables and starts them. |
 | Stores | Starts the control store, seeds the shipped statutes, and enables lingering so units run without a login. |
-| Hooks | Installs the git hooks in the home repository, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. |
+| Hooks | Installs the git hooks in the home repository, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. Without the agent client (`claude`) it warns that the plugin was not installed and carries on; once the client is installed, run `spira-install --channel-plugin`. |
 | Cockpit | Brings the cockpit layout up. |
 | Verify | Runs `spira/ready.sh`. |
 
@@ -313,7 +313,7 @@ hook. Three flags do one thing each and nothing else. `--system-user`, run as ro
 system user and system unit for the lifecycle store. `--proc-starts`, run as root once per machine after
 the normal install, installs and starts the kernel process-start counter; it needs no environment, because
 it takes the release from the path it is run by and the configuration path from the installed scheduler
-unit. `--channel-plugin`, unprivileged, installs only the `spira-sub` channel plugin.
+unit. `--channel-plugin`, unprivileged, installs only the `spira-sub` channel plugin, and fails when `claude` is absent.
 
 A conflict (exit 5) names its remedy. When the other copy's units are meant to be taken over, re-running
 with `SPIRA_INSTALL_CONFLICT_CONSIDERED=1` repoints them. The database phase refuses a database directory
