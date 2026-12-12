@@ -1524,10 +1524,13 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
     phase("phase 5: hooks");
     let armed = sites::commit_hooks(&sites, opts.dry, &mut |tool, args| {
         let (rc, out) = tool_output(tool, args, &[]);
-        print!("{out}");
-        match rc {
-            0 => Ok(()),
-            _ => Err("exclude.sh install failed — core.hooksPath not set".into()),
+        // Any other exit's output travels in the skip or failure line.
+        if rc == 0 {
+            print!("{out}");
+        }
+        sites::Ran {
+            code: rc,
+            output: out,
         }
     });
     match armed {
