@@ -212,15 +212,16 @@ fn draft(
     }
     let row_keys: Vec<&str> = HOME_REPO_ROW.iter().map(|(k, _, _)| *k).collect();
     let mut doc = crate::SpiraToml::default();
+    let mut blank = Vec::new();
     for (k, v) in &a {
         if row_keys.contains(&k.as_str()) {
             continue;
         }
+        let bad = |e| format!("answer {k} = {v:?}: {e}");
         match crate::set_path(&doc, &format!("spira.{k}"), v) {
             Ok(d) => doc = d,
-            // A blank that no typed key can hold is no answer: it is named with the missing.
-            Err(_) if v.trim().is_empty() => {}
-            Err(e) => return Err(format!("answer {k} = {v:?}: {e}")),
+            Err(e) if v.trim().is_empty() => blank.push((k, bad(e))),
+            Err(e) => return Err(bad(e)),
         }
     }
     // The installed release's own tree is where every release-relative default points: the
@@ -279,6 +280,10 @@ fn draft(
         && answered(answers, DOCKER_HOST.0).is_none()
     {
         gone.push(DOCKER_HOST.0.into());
+    }
+    // A blank is no answer only where the missing list names its key.
+    if let Some((_, e)) = blank.into_iter().find(|(k, _)| !gone.contains(k)) {
+        return Err(e);
     }
     Ok(Draft {
         a,
@@ -983,6 +988,17 @@ mod tests {
             e.contains("missing required input(s): metrics_flush_minutes"),
             "{e}"
         );
+    }
+
+    #[test_id(tjfxiz1)]
+    #[test]
+    fn a_blank_answer_the_missing_list_would_not_name_is_refused_as_a_bad_value() {
+        for key in ["tailscale", "no_such_key"] {
+            let mut a = full();
+            a.insert(key.into(), " ".into());
+            let e = refusal(a);
+            assert!(e.contains(&format!("answer {key}")), "{e}");
+        }
     }
 
     #[test_id(tvru024)]
