@@ -151,11 +151,11 @@ where
             _ => break,
         }
     }
-    if last.is_err() {
-        converge_orphans(w);
-    }
     last
 }
+
+/// spira-lc's "refused" exit: it wrote nothing.
+pub const LC_REFUSED: i32 = 3;
 
 /// A batch write that did not settle may have left members IN_DELIVERY behind a batch that is
 /// gone or never readable; the sweep returns them whether or not the batch row exists.
@@ -207,7 +207,7 @@ pub fn lc_abandon_charging(
     if w.lc.available() && batch_abandoned(w, batch_id) {
         return Ok(());
     }
-    match lc_cas_settled(
+    let answer = lc_cas_settled(
         w,
         batch_id,
         |s, v| {
@@ -218,7 +218,9 @@ pub fn lc_abandon_charging(
             }
         },
         |w| batch_abandoned(w, batch_id),
-    ) {
+    )
+    .inspect_err(|_| converge_orphans(w));
+    match answer {
         Err(_) if batch_abandoned(w, batch_id) => Ok(()),
         r => r,
     }
@@ -237,6 +239,12 @@ pub fn lc_eject_member(
         |s, v| w.lc.eject_member(batch_id, bead, s, v, actor, reason),
         |w| matches!(w.lc.bead_row(bead), Some(r) if r.state != "IN_DELIVERY"),
     )
+    .inspect_err(|(rc, _)| {
+        // A refusal is left as it stands: a sweep would requeue members of a batch still running.
+        if *rc != LC_REFUSED {
+            converge_orphans(w);
+        }
+    })
 }
 
 /// The acting identity: SPIRA_QUEUE_ACTOR, BEADS_ACTOR, dwarf-$SPIRA_DWARF, USER, unknown.
