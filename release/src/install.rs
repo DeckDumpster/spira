@@ -228,6 +228,9 @@ pub fn install(
                 unpack_tmp.display()
             ));
         }
+        // Before the move, so a failure leaves no release that a re-run would skip.
+        spira_config::pin::create(&produced)
+            .map_err(|e| format!("{name}: cannot create the release's pin file: {e}"))?;
         // Move BEFORE marking read-only: renaming a directory across a different parent
         // (`.unpack-<pid>/` -> `cfg.releases/`) rewrites its own `..` entry, which needs
         // write permission on the directory being moved — a read-only `produced` would

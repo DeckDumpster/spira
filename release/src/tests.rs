@@ -2277,6 +2277,37 @@ fn install_tarball_makes_the_just_unpacked_release_live_over_a_stale_one_and_lea
     );
 }
 
+const EMPTY_SHA: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+#[test_id(tkz2llk)]
+#[test]
+fn install_tarball_release_can_be_pinned_and_still_matches_its_manifest() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let manifest: &'static str = Box::leak(format!("commit {A}\nbin/loom {EMPTY_SHA}\n").into());
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true), ("MANIFEST", manifest, false)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+    install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    let rel = cfg.releases.join("spira-20260101T000000Z");
+    let guard = spira_config::pin::pin(&rel).unwrap();
+    assert!(spira_config::pin::pinned(&rel).unwrap());
+    drop(guard);
+    assert_eq!(
+        Manifest::load(&rel).unwrap().check(&rel).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(fsutil::writable_paths(&rel).unwrap(), Vec::<String>::new());
+}
+
 #[test_id(tic9jq2)]
 #[test]
 fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_directory() {
