@@ -1,6 +1,6 @@
 //! What `duties` decides: which open duties are due, which are overdue, what each duty's topic
 //! holds, and when the nearest deadline falls. The open duties, the rounds, whether a session is
-//! working and the states of the items waited on are declared facts; the release the link names and
+//! working and the states of the items and asks waited on are declared facts; the release the link names and
 //! the commits it holds are the answer to [`RELEASE`]; the marks, the publishes and the mail are
 //! requests.
 
@@ -18,7 +18,7 @@ pub const STATE: &str = "duties.state";
 pub const RELEASE: &str = "duties.release";
 pub const MAIL: &str = "duties.mail";
 pub const EFFECTS: &[&str] = &[RELEASE, STORE_CALL, MAIL, PUBLISH];
-pub const READS: &[&str] = &["lifecycle/", "duties/", "batches/"];
+pub const READS: &[&str] = &["lifecycle/", "duties/", "batches/", "asks/"];
 pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
 /// The most recent commits of the active release read for the items it names: one `git log`.
 pub const ITEM_WINDOW: usize = 5_000;
@@ -34,7 +34,8 @@ pub const OPEN: &str = "open";
 pub const ROUNDS: &str = "rounds";
 pub const WORKING: &str = "working";
 pub const STATES: &str = "states";
-/// What the states read is asked with while no item is waited on.
+pub const ASKS: &str = "asks";
+/// What the states or asks read is asked with while nothing is waited on.
 pub const NO_IDS: &str = "none";
 /// What the open read is asked after while it reads from the first duty: it sorts before any id.
 pub const NO_CURSOR: &str = ".";
@@ -45,6 +46,7 @@ const PUBLISH_DEADLINE_MS: u64 = 10_000;
 const LIFECYCLE: &str = "lifecycle/";
 const DUTIES: &str = "duties/";
 const BATCHES: &str = "batches/";
+const ASKED: &str = "asks/";
 /// The most duties one read answers.
 const PAGE: &str = "500";
 /// The most duties one turn marks overdue; the rest follow on the next.
@@ -77,7 +79,24 @@ impl Duty {
         self.condition.as_deref()?.strip_prefix("item-state=")
     }
 
-    /// The condition of a duty waiting on one of the facts other than an item's state.
+    /// The argument of a WAITING duty's `name` condition.
+    fn waiting_arg(&self, name: &str) -> Option<&str> {
+        if self.state != "WAITING" {
+            return None;
+        }
+        self.condition.as_deref()?.strip_prefix(name)?.strip_prefix('=')
+    }
+
+    /// The items a duty waits on, and the state every one of them must be in.
+    fn awaited_items(&self) -> Option<(Vec<&str>, &str)> {
+        if let Some(want) = self.item_state() {
+            return Some((vec![self.item.as_deref()?], want));
+        }
+        let listed = self.waiting_arg("items-landed")?;
+        Some((listed.split(',').collect(), "LANDED"))
+    }
+
+    /// The condition of a duty waiting on one of the facts other than an item's or an ask's state.
     fn fact(&self) -> Option<Fact<'_>> {
         if self.state != "WAITING" {
             return None;
@@ -159,6 +178,8 @@ pub struct Moved {
     pub items: Vec<String>,
     /// Duties added or changed.
     pub duties: Vec<String>,
+    /// Asks whose record moved.
+    pub asks: Vec<String>,
     /// Repositories with a batch row that moved.
     pub rounds: Vec<String>,
     /// A lifecycle row moved.
@@ -171,13 +192,14 @@ impl Moved {
     fn is_empty(&self) -> bool {
         self.items.is_empty()
             && self.duties.is_empty()
+            && self.asks.is_empty()
             && self.rounds.is_empty()
             && !self.link
             && !self.sessions
     }
 }
 
-/// The items and duties the delivered keys name; a key of another shape names none.
+/// The items, duties and asks the delivered keys name; a key of another shape names none.
 pub fn moved_by(delivered: &[String]) -> Moved {
     let mut moved = Moved::default();
     for k in delivered
@@ -195,6 +217,11 @@ pub fn moved_by(delivered: &[String]) -> Moved {
             .filter(|i| !i.is_empty() && !i.contains('/'))
         {
             moved.duties.push(id.to_string());
+        } else if let Some(id) = k
+            .strip_prefix(ASKED)
+            .filter(|i| !i.is_empty() && !i.contains('/'))
+        {
+            moved.asks.push(id.to_string());
         } else if let Some(repo) = k
             .strip_prefix(BATCHES)
             .filter(|r| !r.ends_with("/progress"))
@@ -229,6 +256,8 @@ pub struct Carry {
     pub held: BTreeMap<String, Held>,
     /// The items the next turn's states read asks for, comma-joined; [`NO_IDS`] for none.
     pub ids: Option<String>,
+    /// The asks the next turn's asks read asks for, as [`Carry::ids`] is for items.
+    pub asks: Option<String>,
     /// The duty the next turn's open read is asked after; [`NO_CURSOR`] for the first page.
     pub after: String,
 }
@@ -238,6 +267,7 @@ impl Default for Carry {
         Carry {
             held: BTreeMap::new(),
             ids: None,
+            asks: None,
             after: NO_CURSOR.to_string(),
         }
     }
@@ -270,6 +300,15 @@ impl Default for Decide {
                 ),
                 read(ROUNDS, &["list", "--batches", "--window", "1"]),
                 read(WORKING, &["list", "--state", "WORKING", "--limit", "1"]),
+                Ask::read(
+                    ASKS,
+                    vec![
+                        Arg::text("list-asks"),
+                        Arg::text("--bare"),
+                        Arg::text("--ids"),
+                        Arg::carried("/asks", NO_IDS), // not a path: a JSON pointer into the carry
+                    ],
+                ),
                 Ask::read(
                     STATES,
                     vec![
@@ -316,14 +355,30 @@ fn working(facts: &Facts) -> Result<bool, String> {
     Ok(!rows.as_array().is_none_or(Vec::is_empty))
 }
 
-fn states(facts: &Facts) -> Result<BTreeMap<String, String>, String> {
-    let rows: Value = serde_json::from_str(facts.read(STATES)?).map_err(|e| format!("{STATES}: {e}"))?;
+/// The state of each row `fact` listed, by the id under `id`.
+fn states(facts: &Facts, fact: &str, id: &str) -> Result<BTreeMap<String, String>, String> {
+    let rows: Value = serde_json::from_str(facts.read(fact)?).map_err(|e| format!("{fact}: {e}"))?;
     Ok(rows
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string())))
+        .filter_map(|r| Some((r[id].as_str()?.to_string(), r["state"].as_str()?.to_string())))
         .collect())
+}
+
+/// The ids a fact was asked for by the carry that asked it.
+fn asked_ids(carried: &Option<String>) -> BTreeSet<&str> {
+    carried
+        .iter()
+        .flat_map(|ids| ids.split(','))
+        .filter(|s| !s.is_empty() && *s != NO_IDS)
+        .collect()
+}
+
+/// The ids the next turn asks for.
+fn carried_ids(wanted: &BTreeSet<&str>) -> Option<String> {
+    let joined = wanted.iter().copied().collect::<Vec<_>>().join(",");
+    Some(if joined.is_empty() { NO_IDS.to_string() } else { joined })
 }
 
 fn request(name: &str, key: String, input: &impl Serialize, deadline_ms: u64) -> Effect {
@@ -401,28 +456,36 @@ impl Decide {
         let Ok(facts) = input.facts else {
             return quiet(carry);
         };
-        let (Ok((open, after)), Ok(rounds), Ok(working), Ok(states)) =
-            (open_duties(facts), open_rounds(facts), working(facts), states(facts))
-        else {
+        let (Ok((open, after)), Ok(rounds), Ok(working), Ok(states), Ok(asks)) = (
+            open_duties(facts),
+            open_rounds(facts),
+            working(facts),
+            states(facts, STATES, "bead_id"),
+            states(facts, ASKS, "ask_id"),
+        ) else {
             return quiet(carry);
         };
         let (now_ms, now_s) = (input.now_ms, (input.now_ms / 1000) as i64);
-        let read: BTreeSet<&str> = carry
-            .ids
-            .iter()
-            .flat_map(|ids| ids.split(','))
-            .filter(|s| !s.is_empty() && *s != NO_IDS)
-            .collect();
+        let (read, asks_read) = (asked_ids(&carry.ids), asked_ids(&carry.asks));
         let mut plan = Plan::default();
         let mut next = carry.clone();
-        let (mut wanted, mut unread) = (BTreeSet::new(), false);
+        let (mut wanted, mut asks_wanted, mut unread) = (BTreeSet::new(), BTreeSet::new(), false);
         let (mut judge, mut window, mut named) = (vec![], false, vec![]);
         let release_moved = catch_up || moved.link;
         for d in open.iter().filter(|d| d.state == "WAITING") {
-            if let (Some(want), Some(item)) = (d.item_state(), d.item.as_deref()) {
-                wanted.insert(item.to_string());
-                if read.contains(item) {
-                    plan.due(d, states.get(item).map(String::as_str) == Some(want));
+            if let Some((items, want)) = d.awaited_items() {
+                wanted.extend(items.iter().copied());
+                if items.iter().all(|i| read.contains(i)) {
+                    plan.due(d, items.iter().all(|i| states.get(*i).map(String::as_str) == Some(want)));
+                } else {
+                    unread = true;
+                }
+                continue;
+            }
+            if let Some(ask) = d.waiting_arg("ask-answered") {
+                asks_wanted.insert(ask);
+                if asks_read.contains(ask) {
+                    plan.due(d, asks.get(ask).map(String::as_str) == Some("ANSWERED"));
                 } else {
                     unread = true;
                 }
@@ -450,8 +513,8 @@ impl Decide {
                 },
             );
         }
-        let want_ids = wanted.iter().cloned().collect::<Vec<_>>().join(",");
-        next.ids = Some(if want_ids.is_empty() { NO_IDS.to_string() } else { want_ids });
+        next.ids = carried_ids(&wanted);
+        next.asks = carried_ids(&asks_wanted);
         for d in &open {
             let want = d.open_topic();
             let known = next.held.get(&d.duty_id).map(|h| h.topic.clone());
@@ -601,7 +664,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
-    const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids"), Row::Field("after")];
+    const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids"), Row::Field("asks"), Row::Field("after")];
     const WATCHES: &'static [Watch] = &[Watch::PathUnder("SPIRA_RELEASES", "current")];
     const DELIVERS_KEYS: bool = true;
 

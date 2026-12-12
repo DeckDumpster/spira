@@ -38,7 +38,8 @@ pub const HELP: &str = "duty: what an agent owes, a row in the lifecycle store.
       Records a WAITING duty and prints the id the store assigned. --by is required: an RFC 3339
       instant with a zone (2026-12-05T09:00:00-08:00). --owner is a role name, default concierge.
       --when is one of item-state=<STATE> and item-live (both need --item), round-finished=<repo>,
-      fleet-idle, release-active=<release>.
+      fleet-idle, release-active=<release>, items-landed=<id,id,...> (DUE once every one is LANDED)
+      and ask-answered=<ask-id> (DUE once that ask is closed ANSWERED); the last two take no --item.
   duty list [--owner <role>] [--item <id>] [--state <STATE>] [--overdue] [--limit N] [--after <cursor>] [--json]
       One line per duty: id, owner, state, overdue, condition, deadline, item, text. With no
       --state, the open duties (WAITING and DUE). A line `more: --after <id>` follows a full page.

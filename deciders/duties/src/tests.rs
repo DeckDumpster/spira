@@ -32,6 +32,7 @@ struct World {
     items: Vec<(&'static str, &'static str)>,
     batches: Vec<(&'static str, &'static str)>,
     working: bool,
+    asks: Vec<(&'static str, &'static str)>,
 }
 
 fn world(open: Vec<Duty>) -> World {
@@ -41,6 +42,7 @@ fn world(open: Vec<Duty>) -> World {
         items: vec![],
         batches: vec![],
         working: false,
+        asks: vec![],
     }
 }
 
@@ -50,7 +52,7 @@ impl World {
             serde_json::to_string(
                 &pairs
                     .iter()
-                    .map(|(a, b)| json!({ id: a, "state": b, "repo": a, "bead_id": a }))
+                    .map(|(a, b)| json!({ id: a, "state": b, "repo": a, "bead_id": a, "ask_id": a }))
                     .collect::<Vec<_>>(),
             )
             .unwrap()
@@ -64,6 +66,7 @@ impl World {
                     if self.working { r#"[{"bead_id":"x"}]"#.into() } else { "[]".into() },
                 ),
                 (STATES.to_string(), rows(&self.items, "bead_id")),
+                (ASKS.to_string(), rows(&self.asks, "ask_id")),
             ]
             .into(),
             ..Facts::default()
@@ -75,6 +78,13 @@ fn carry(ids: &str) -> Carry {
     Carry {
         ids: Some(ids.into()),
         ..Carry::default()
+    }
+}
+
+fn waiting_for(id: &str, condition: &str) -> Duty {
+    Duty {
+        item: None,
+        ..duty(id, "WAITING", Some(condition))
     }
 }
 
@@ -310,6 +320,44 @@ fn an_item_not_yet_read_is_asked_for_by_the_next_turn_and_the_turn_asks_to_run_a
     assert_eq!(none.next_wake_ms, Some(NOW_MS + 1_000_000));
 }
 
+#[test_id(tmtht6l)]
+#[test]
+fn a_duty_on_listed_items_is_marked_due_once_on_the_turn_that_delivers_the_last_one_landing() {
+    let mut w = world(vec![waiting_for("d1", "items-landed=sp-a,sp-b")]);
+    w.items = vec![("sp-a", "LANDED"), ("sp-b", "SUBMITTED")];
+    let first = boot(&w, &Carry::default());
+    assert_eq!(first.carry.ids.as_deref(), Some("sp-a,sp-b"));
+    assert_eq!(first.next_wake_ms, Some(NOW_MS));
+    let part = turn(&w, Event::Woke, &["store:lifecycle/sp-a"], &first.carry, NOW_MS);
+    assert!(marks(&part).is_empty());
+    for never in ["SUPERSEDED", "DROPPED"] {
+        w.items = vec![("sp-a", "LANDED"), ("sp-b", never)];
+        assert!(marks(&boot(&w, &first.carry)).is_empty(), "{never}");
+    }
+    w.items = vec![("sp-a", "LANDED"), ("sp-b", "LANDED")];
+    let all = turn(&w, Event::Woke, &["store:lifecycle/sp-b"], &part.carry, NOW_MS);
+    assert_eq!(marks(&all), [("due".to_string(), "duties/d1/due/3".to_string())]);
+}
+
+#[test_id(tnhkg9z)]
+#[test]
+fn a_duty_on_an_ask_is_marked_due_once_only_when_the_ask_is_answered() {
+    let mut w = world(vec![waiting_for("d1", "ask-answered=sp-q")]);
+    let first = boot(&w, &Carry::default());
+    assert_eq!(first.carry.asks.as_deref(), Some("sp-q"));
+    assert_eq!(first.next_wake_ms, Some(NOW_MS));
+    for state in ["OPEN", "DEFAULT_TAKEN", "WITHDRAWN"] {
+        w.asks = vec![("sp-q", state)];
+        let d = turn(&w, Event::Woke, &["store:asks/sp-q"], &first.carry, NOW_MS);
+        assert!(marks(&d).is_empty(), "{state}");
+    }
+    w.asks = vec![("sp-q", "ANSWERED")];
+    let answered = turn(&w, Event::Woke, &["store:asks/sp-q"], &first.carry, NOW_MS);
+    assert_eq!(marks(&answered), [("due".to_string(), "duties/d1/due/3".to_string())]);
+    assert_eq!(marks(&boot(&w, &first.carry)).len(), 1, "a boot turn judges it");
+    assert_eq!(marks(&turn(&w, Event::Woke, &["store:*"], &first.carry, NOW_MS)).len(), 1);
+}
+
 #[test_id(t4g65bj)]
 #[test]
 fn a_duty_waiting_on_a_round_or_an_idle_fleet_is_marked_due_when_the_fleet_says_so() {
@@ -507,6 +555,7 @@ fn every_carry_field_survives_the_declared_rows() {
     let carry = Carry {
         held: [("d-1".to_string(), Held { owner: "o".into(), version: 4, topic: json!({"due": true}) })].into(),
         ids: Some("d-1,d-2".into()),
+        asks: Some("sp-q".into()),
         after: "d-9".into(),
     };
     let body = serde_json::to_string(&carry).unwrap();

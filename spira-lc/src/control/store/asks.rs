@@ -90,6 +90,25 @@ impl<B: Backend> Store<B> {
             .collect()
     }
 
+    /// The asks among `ids` the store holds, from one snapshot: a read by key.
+    pub fn asks_named(&self, ids: &[String]) -> Result<Vec<AskRecord>> {
+        let rev = self.contract().head()?;
+        let mut out = Vec::new();
+        for chunk in ids.chunks(200) {
+            let owned: Vec<String> = chunk.iter().map(|i| keys::ask(i)).collect();
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            for i in self
+                .contract()
+                .get_many_at(&refs, rev)?
+                .into_iter()
+                .flatten()
+            {
+                out.push(decode(&i.key, &i.value)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Every ask in `state`, from one snapshot, in id order: a read of the state index.
     pub fn asks_in(&self, state: AskState) -> Result<Vec<AskRecord>> {
         self.records_in_state(keys::ASKS, &state)

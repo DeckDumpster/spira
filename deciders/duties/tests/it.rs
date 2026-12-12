@@ -72,6 +72,32 @@ fn a_mark_the_store_refuses_is_answered_as_a_failure_and_asks_for_nothing_more()
     assert!(!names(&rig).contains(&duties::MAIL.to_string()), "{:?}", names(&rig));
 }
 
+#[test_id(tv707ml)]
+#[test]
+fn a_duty_on_an_ask_answered_before_it_was_added_is_marked_due_over_a_served_store() {
+    let store = LcStore::serving("duties-ask");
+    store.ok(&["create-ask", "sp-q"]);
+    store.ok(&["close-ask", "sp-q", "--exit", "answered", "--quote", "yes", "--channel", "pane", "--actor", "t"]);
+    let made = store.ok(&[
+        "create-duty", "--owner", "o", "--deadline", FAR, "--text", "follow through", "--when", "ask-answered=sp-q",
+    ]);
+    let id = serde_json::from_str::<serde_json::Value>(&made).unwrap()["duty_id"].as_str().unwrap().to_string();
+    let (mut rig, stream, tick) = served(&store, "releases-here");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the first turn learns which ask to read");
+    rig.advance(0).expect("the second turn judges it");
+    let shown = store.ok(&["show-duty", &id]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&shown).unwrap()["state"], "DUE", "{:?}", names(&rig));
+}
+
+#[test_id(t2s00tw)]
+#[test]
+fn the_registered_row_is_woken_by_every_store_key_the_decider_reads_a_move_from() {
+    let (declared, _) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here")]);
+    assert_eq!(declared.wakes, duties::READS);
+    assert_eq!(declared.reads, [duties::READS, duties::LOOKS].concat());
+}
+
 struct Pinned(std::collections::BTreeMap<String, String>);
 
 impl task_kernel::Settings for Pinned {

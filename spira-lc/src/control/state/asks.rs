@@ -81,14 +81,22 @@ fn show<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
     }
 }
 
-/// `list-asks [--state S]` (OPEN by default, `ALL` for every state), oldest first. An ask's
-/// title is its bead's, a planning field this plane does not keep.
+/// `list-asks [--bare] [--ids a,...] [--state S]` (OPEN by default, `ALL` for every state and the
+/// default with `--ids`, which reads those asks by id), oldest first. An ask's title is its
+/// bead's, a planning field this plane does not keep; `--bare` leaves it unjoined.
 fn list<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
-    let state = flag(args, "--state").unwrap_or_else(|| "OPEN".into());
-    let read = if state == "ALL" {
-        store.asks()
-    } else {
-        lifecycle::ask::AskState::from_str(&state).map_or(Ok(Vec::new()), |s| store.asks_in(s))
+    let ids = super::csv(flag(args, "--ids"));
+    let default = if ids.is_some() { "ALL" } else { "OPEN" };
+    let state = flag(args, "--state").unwrap_or_else(|| default.into());
+    let read = match &ids {
+        Some(ids) => store.asks_named(ids).map(|mut asks| {
+            asks.retain(|a| state == "ALL" || a.row.state.as_str() == state);
+            asks
+        }),
+        None if state == "ALL" => store.asks(),
+        None => {
+            lifecycle::ask::AskState::from_str(&state).map_or(Ok(Vec::new()), |s| store.asks_in(s))
+        }
     };
     let mut asks = match read {
         Ok(a) => a,

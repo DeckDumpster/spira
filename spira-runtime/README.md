@@ -246,7 +246,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `brain-dirty` | cadence | a wiki path uncommitted past `SPIRA_BRAIN_DIRTY_AGE` | `watch/brain-dirty/all` |
 | `writer-grants` | `serve/spira-lc`, activation lock, `serve/writer-grants` | the store's content writer lacks a grant, or grants are unreadable with no activation under way | `watch/writer-grants/all` |
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
-| `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
+| `duties` | `lifecycle/`, `duties/`, `batches/`, `asks/` | marks a WAITING duty DUE when the row its condition waits on says so, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
 | `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined, saying when drafts await a steward or are past its deadline; once the source check has no objection it files the drafts and applies the replacements (`work skuld-file`, `work skuld-amend`) | `watch/skuld-drafts/<request>`, `watch/skuld-drafts/event` |
 | `forge-hook` | `funnel.state` | holds `watch/forge-hook/funnel` while Funnel is not forwarding `/github` to the listener, and gives `forge.changed` its Funnel-returned cause | `watch/forge-hook/funnel` |

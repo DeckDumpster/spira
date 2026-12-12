@@ -63,6 +63,24 @@ fn add_passes_an_owner_an_item_and_a_condition_through() {
     assert_eq!(calls, [argv("create-duty|--owner|dwarf|--deadline|1796490000|--text|x|--item|sp-a|--when|item-state=LANDED")]);
 }
 
+#[test_id(tfiu4ns)]
+#[test]
+fn add_passes_a_condition_on_items_or_an_ask_through_without_an_item() {
+    for when in ["items-landed=sp-a,sp-b", "ask-answered=sp-q"] {
+        let (done, calls) = go(
+            &format!("add|--text|x|--by|2026-12-05T17:00:00Z|--when|{when}"),
+            (0, NEW),
+        );
+        assert_eq!(done.code, OK, "{done:?}");
+        assert_eq!(
+            calls,
+            [argv(&format!(
+                "create-duty|--owner|concierge|--deadline|1796490000|--text|x|--when|{when}"
+            ))]
+        );
+    }
+}
+
 #[test_id(t3de3m0)]
 #[test]
 fn add_without_by_names_the_flag_and_the_instant_it_takes() {
@@ -90,7 +108,7 @@ fn a_by_that_is_not_an_instant_with_a_zone_is_refused() {
 
 #[test_id(tsgfroy)]
 #[test]
-fn a_when_outside_the_closed_list_names_the_five() {
+fn a_when_outside_the_closed_list_names_every_condition() {
     let e = refused("add|--text|x|--by|2026-12-05T17:00:00Z|--when|whenever");
     for c in [
         "item-state",
@@ -98,6 +116,8 @@ fn a_when_outside_the_closed_list_names_the_five() {
         "round-finished",
         "fleet-idle",
         "release-active",
+        "items-landed",
+        "ask-answered",
     ] {
         assert!(e.contains(c), "{e}");
     }

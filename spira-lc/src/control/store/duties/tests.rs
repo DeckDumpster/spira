@@ -190,6 +190,44 @@ fn every_duty_verb_round_trips_through_the_store() {
     );
 }
 
+#[test_id(tu1aimd)]
+#[test]
+fn a_duty_on_listed_items_or_an_ask_is_stored_and_shown_verbatim() {
+    let r = Rig::new();
+    for when in ["items-landed=sp-a,sp-b", "ask-answered=sp-q"] {
+        let made = r.json(&[
+            "create-duty",
+            "--owner",
+            "o",
+            "--deadline",
+            "2000",
+            "--text",
+            "x",
+            "--when",
+            when,
+        ]);
+        let shown = r.json(&["show-duty", made["duty_id"].as_str().unwrap()]);
+        assert_eq!(shown, made);
+        assert_eq!(
+            (shown["condition"].as_str(), shown["item"].as_str()),
+            (Some(when), None)
+        );
+    }
+}
+
+#[test_id(t2zfob3)]
+#[test]
+fn a_duty_filed_on_an_item_cannot_change_to_a_condition_that_takes_none_and_is_told_the_way() {
+    let r = Rig::new();
+    let id = r.add("concierge", Some("sp-a"), "10", "a");
+    for when in ["items-landed=sp-b", "ask-answered=sp-q"] {
+        let (rc, out) = r.lc(&["change-duty", &id, "--when", when]);
+        assert_eq!(rc, 2, "{when}: {out}");
+        assert!(out.contains("withdraw") && out.contains("add"), "{out}");
+    }
+    assert_eq!(r.json(&["show-duty", &id])["condition"], Value::Null);
+}
+
 #[test_id(tn1022f)]
 #[test]
 fn the_store_assigns_each_duty_its_own_id_and_refuses_one_without_a_deadline() {
@@ -397,7 +435,9 @@ fn a_bad_when_on_change_is_refused_naming_the_conditions_and_empty_text_names_it
             "item-live",
             "round-finished",
             "fleet-idle",
-            "release-active"
+            "release-active",
+            "items-landed",
+            "ask-answered"
         ]
         .iter()
         .all(|c| out.contains(c)),

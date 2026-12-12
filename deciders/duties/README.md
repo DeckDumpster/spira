@@ -2,9 +2,9 @@
 
 Tells a duty's owner once when the fact the duty names becomes true, and publishes it retained on
 `duty/<owner>/<id>`. The open duties, the batches, whether a session is working and the states of
-the items the duties wait on arrive as declared facts; the items asked for are carried from the
-turn before. A duty whose item has reached its state, or whose round has finished, or whose fleet
-is idle, is marked due (`mark-duty`, a store call); one past its deadline is marked overdue
+the items and asks the duties wait on arrive as declared facts; the ids asked for are carried from
+the turn before. A duty whose item has reached its state, whose listed items have all landed, whose
+ask was answered, whose round has finished, or whose fleet is idle, is marked due (`mark-duty`, a store call); one past its deadline is marked overdue
 (the same call). A duty waiting on the active release or on an item its commits name needs
 the disk: the decider asks for the release link, its manifest and the commits' subjects
 (`duties.release`, a request the store worker answers) and judges those duties on the answer. A
