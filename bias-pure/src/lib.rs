@@ -24,6 +24,13 @@ pub struct Place {
     pub group: usize,
 }
 
+/// The configuration keys whose values are the labels that mark an item a repair.
+pub const REPAIR_LABEL_KEYS: [&str; 3] = [
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_RED_TRACKER_LABEL",
+    "SPIRA_MENDER_LABEL",
+];
+
 /// Parent and origin links followed before an item is taken to have none further; the claim's
 /// content read reaches as far.
 pub const LINEAGE_HOPS: usize = 8;

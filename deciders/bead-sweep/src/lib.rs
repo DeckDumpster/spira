@@ -37,12 +37,7 @@ pub const CERT_KEY: &str = "SPIRA_BEAD_SWEEP_CERT_MIN";
 pub const WAIT_KEY: &str = "SPIRA_BEAD_SWEEP_WAIT_MIN";
 pub const BATCH_KEY: &str = "SPIRA_BEAD_SWEEP_BATCH_MIN";
 pub const STOP_REVIEW_KEY: &str = "SPIRA_SCOPED_STOP_REVIEW_SECS";
-/// The labels that mark an item a repair: its incident, red-tracker and mender labels.
-pub const REPAIR_LABEL_KEYS: [&str; 3] = [
-    "SPIRA_INCIDENT_LABEL",
-    "SPIRA_RED_TRACKER_LABEL",
-    "SPIRA_MENDER_LABEL",
-];
+pub use bias_pure::REPAIR_LABEL_KEYS;
 /// The topics of the scoped stops, overload holds and capacity pauses.
 pub const STOPS_TOPIC: &str = "stop/#";
 
