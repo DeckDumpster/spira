@@ -160,8 +160,6 @@ fn read(
         Some(Err(why)) => (None, Some(why)),
         None => (None, None),
     };
-    let fetch_in_activation =
-        fetch_error.is_some() && fetch_began.is_some_and(|at| activating_since(run_dir, at));
     let trail = target
         .filter(|_| fetch_error.is_some())
         .map(|t| trail(dir, landref, t));
