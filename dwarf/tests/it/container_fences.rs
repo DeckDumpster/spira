@@ -521,10 +521,10 @@ fn grafana_load_stops_a_grafana_that_never_finishes_at_the_time_limit() {
     for b in BOTH {
         let rig = Rig::new(b);
         write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
-        let (rc, out) = rig.grafana(&["--force", "--timeout", "1"]);
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "5"]);
         assert_eq!(rc, 75, "{out}");
         assert!(
-            out.contains("could not run: Grafana") && out.contains("still starting after 1s"),
+            out.contains("could not run: Grafana") && out.contains("still starting after 5s"),
             "{out}"
         );
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
