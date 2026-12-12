@@ -486,8 +486,8 @@ fn present_on<O: RoundOps>(
         .collect()
 }
 
-/// A red naming more tests than this is not a flip: a flip is one or two flaky tests, not a broken package.
-const MAX_FLIP_TESTS: usize = 5;
+/// The most tests an `unreached` red is rerun for: more is a broken package, not a flip.
+const MAX_RERUN_TESTS: usize = 5;
 
 pub struct Mended {
     pub next: crate::mender::Next,
@@ -656,14 +656,19 @@ fn flips_with(ids: &[String], why: &str) -> Vec<(String, String)> {
 /// The registry id of each failing test line, `None` when one cannot be named: a line that is
 /// not `<STATUS> <binary> <test>`, or whose test name does not end in a test id.
 pub fn flip_ids(failed: &[String]) -> Option<Vec<String>> {
+    let all_named = failed.iter().all(|line| line_id(line).is_some());
+    Some(named_ids(failed)).filter(|ids| all_named && !ids.is_empty())
+}
+
+/// The registry ids of the lines that name one.
+fn named_ids(failed: &[String]) -> Vec<String> {
     let mut ids: Vec<String> = vec![];
-    for line in failed {
-        let id = line_id(line)?;
+    for id in failed.iter().filter_map(|line| line_id(line)) {
         if !ids.contains(&id) {
             ids.push(id);
         }
     }
-    (!ids.is_empty()).then_some(ids)
+    ids
 }
 
 fn line_id(line: &str) -> Option<String> {
@@ -716,8 +721,8 @@ fn mender_row(red: &str) -> &str {
     }
 }
 
-/// One red of a round, and the registry ids a `flaky` answer would disable; `None` when it
-/// names no test the registry can.
+/// One red of a round, and the registry ids of its tests; `None` when some of it names no test
+/// the registry can, and a `flaky` answer then disables only the lines that do.
 struct Red {
     name: String,
     tests: Option<Vec<String>>,
@@ -835,7 +840,7 @@ enum Unreached {
 fn rerunnable_ids(red: &Red) -> Option<Vec<String>> {
     red.tests
         .as_deref()
-        .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
+        .filter(|ids| ids.len() <= MAX_RERUN_TESTS)
         .map(<[String]>::to_vec)
 }
 
@@ -1104,20 +1109,19 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                     });
                 }
             }
-            Said::Flaky => match red
-                .tests
-                .as_deref()
-                .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
-            {
-                Some(ids) => flips.extend(flips_with(
-                    ids,
-                    &said.lapsed().filter(|_| settled).unwrap_or(said.diagnosis),
-                )),
-                None => unjudged.push(Unjudged::of(
-                    name,
-                    format!("{what}, with no test the registry can disable"),
-                )),
-            },
+            Said::Flaky => {
+                let why = said.lapsed().filter(|_| settled).unwrap_or(said.diagnosis);
+                match &red.tests {
+                    Some(ids) => flips.extend(flips_with(ids, &why)),
+                    None => {
+                        flips.extend(flips_with(&named_ids(&red.failed), &why));
+                        unjudged.push(Unjudged::of(
+                            name,
+                            format!("{what}, with no test the registry can disable"),
+                        ));
+                    }
+                }
+            }
             Said::Mended => mended = true,
             Said::Environment | Said::Unsure => unjudged.push(Unjudged::of(name, what)),
             Said::Unreached => unjudged.push(Unjudged::of(name, what)),
@@ -3076,16 +3080,66 @@ mod tests {
         );
     }
 
-    #[test_id(tgbmdkz)]
+    fn flaky_pass(failed: &[String], answer: Failure) -> (Fake, Ops, RoundEnd) {
+        let red_pass = Pass {
+            filter: Some(FilterRed {
+                name: "unit-tests".into(),
+                failed: failed.to_vec(),
+            }),
+            ..Pass::default()
+        };
+        let mut f = Fake::of(vec![red_pass, red(&[])]);
+        let mut ops = Ops::saying("unit-tests", answer);
+        let end = run(&mut f, &mut ops, three());
+        (f, ops, end)
+    }
+
+    fn six_flaky_lines() -> (Vec<String>, Vec<String>) {
+        (0..6)
+            .map(|i| {
+                (
+                    format!("FAIL loom::it t::t0flak{i}"),
+                    format!("test:t0flak{i}"),
+                )
+            })
+            .unzip()
+    }
+
+    #[test_id(tvvu3uo)]
     #[test]
-    fn a_red_naming_more_than_the_flip_limit_of_tests_is_not_a_flip() {
-        let lines: Vec<String> = (0..=MAX_FLIP_TESTS)
-            .map(|i| format!("FAIL loom t::t{i:06}"))
-            .collect();
-        let mut ops = Ops::default();
-        let end = flip_round(&lines, &mut ops);
-        assert!(ops.disabled.is_empty());
-        assert!(matches!(end, RoundEnd::Faulted(_)), "{end:?}");
+    fn a_flaky_answer_disables_every_named_test_however_many_and_the_next_green_pass_lands() {
+        let (lines, ids) = six_flaky_lines();
+        let (f, ops, end) = flaky_pass(&lines, said(Outcome::Flaky, &[], "host load"));
+        assert_eq!(ops.disabled, [ids]);
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+        assert_eq!(f.mains.len(), 2, "{:?}", f.mains);
+    }
+
+    #[test_id(tqj3q27)]
+    #[test]
+    fn a_provisional_flaky_settled_at_its_deadline_disables_every_named_test_however_many() {
+        let (lines, ids) = six_flaky_lines();
+        let (_, ops, end) = flaky_pass(&lines, settled(Outcome::Flaky, "flaky", &[]));
+        assert_eq!(ops.disabled, [ids]);
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+    }
+
+    #[test_id(tahssod)]
+    #[test]
+    fn a_flaky_red_with_an_id_less_line_disables_the_named_tests_and_holds_on_the_rest() {
+        let lines = [
+            "FAIL loom::it t::t0flaka".to_string(),
+            "FAIL test:it t".to_string(),
+            "FAIL loom::it t::t0flakb".to_string(),
+        ];
+        let (f, ops, end) = flaky_pass(&lines, said(Outcome::Flaky, &[], "host load"));
+        assert_eq!(
+            ops.disabled,
+            [vec!["test:t0flaka".to_string(), "test:t0flakb".to_string()]]
+        );
+        let why = held_why(end);
+        assert!(why.contains("no test the registry can disable"), "{why}");
+        assert_eq!(f.mains.len(), 1, "{:?}", f.mains);
     }
 
     #[test_id(tns2qtc)]

@@ -218,8 +218,6 @@ struct State {
 
 /// The most flips one gate acts on (law-a-detector-files-a-bounded-batch), counted separately by
 /// each filer: the rerun's rows and fix beads, and the cross-bead detector's deletion incidents.
-/// The round's own bound is `MAX_FLIP_TESTS` in
-/// `batcher/src/drive.rs`.
 pub const MAX_GATE_FLIPS: usize = 3;
 
 /// A deadline kill whose rerun passes in under this fraction of the deadline is the host's load:
