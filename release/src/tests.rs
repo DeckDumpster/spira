@@ -3042,7 +3042,7 @@ fn an_activation_that_adds_and_drops_one_key_writes_an_undo_a_rollback_reads() {
         post[0]["spira"].get("k").is_none(),
         "the retired key is dropped"
     );
-    config_delta::save_undo(tmp.path(), "abc", &undo).unwrap();
+    config_delta::save_undo(tmp.path(), "abc", &undo, &Default::default()).unwrap();
     let loaded = config_delta::load_undo(tmp.path(), "abc").unwrap().unwrap();
     let (_, back, _) = config_delta::apply(&post, &loaded, &[], false).unwrap();
     assert_eq!(
@@ -9287,6 +9287,123 @@ fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_t
     let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
     assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
     assert!(t["spira"].get("runtime_intake_gh_secs").is_none());
+}
+
+fn record_writers(layer: &Path, keys: &[(&str, spira_config::writers::Writer)]) {
+    let text = fs::read_to_string(layer).unwrap();
+    spira_config::writers::record(layer, &text, keys).unwrap();
+}
+
+#[test_id(t0ruvb1)]
+#[test]
+fn a_renamed_key_takes_its_old_keys_writer_and_a_dropped_key_loses_its_own() {
+    use spira_config::writers::{read, Writer};
+    let (w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    drop(txn);
+    record_writers(
+        &path,
+        &[
+            ("spira.max_dwarves", Writer::Operator),
+            ("spira.round_vm_disk_need_gib", Writer::Install),
+        ],
+    );
+    let delta = config_delta::Delta::parse(
+        "removed = [\"spira.round_vm_disk_need_gib\"]\n[renamed]\n\"spira.max_dwarves\" = \"spira.other_secs\"\n",
+    )
+    .unwrap();
+    let rel = w.cfg.releases.join("new");
+    let txn = config_delta::prepare(&w.cfg, &rel, &delta, false).unwrap();
+
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+
+    let after = read(&path).unwrap();
+    assert_eq!(
+        after.into_iter().collect::<Vec<_>>(),
+        vec![("spira.other_secs".to_string(), Writer::Operator)]
+    );
+
+    let mut back = config_delta::prepare(&w.cfg, &rel, &txn.undo, false).unwrap();
+    back.carry(txn.undo_writers.clone());
+    back.apply_pre().unwrap();
+    back.apply_post().unwrap();
+    let restored = read(&path).unwrap();
+    assert_eq!(restored.get("spira.max_dwarves"), Some(&Writer::Operator));
+    assert_eq!(
+        restored.get("spira.round_vm_disk_need_gib"),
+        Some(&Writer::Install)
+    );
+    assert_eq!(restored.get("spira.other_secs"), None);
+}
+
+#[test_id(tqx3e06)]
+#[test]
+fn an_activation_that_fails_after_dropping_a_key_puts_its_writer_back() {
+    use spira_config::writers::{read, Writer};
+    let (w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    drop(txn);
+    record_writers(&path, &[("spira.max_dwarves", Writer::Operator)]);
+    let delta = config_delta::Delta::parse("removed = [\"spira.max_dwarves\"]\n").unwrap();
+    let txn = config_delta::prepare(&w.cfg, &w.cfg.releases.join("new"), &delta, false).unwrap();
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    assert!(
+        read(&path).unwrap().is_empty(),
+        "control: dropped with its key"
+    );
+
+    assert!(txn.restore().is_empty());
+
+    assert_eq!(
+        read(&path).unwrap().get("spira.max_dwarves"),
+        Some(&Writer::Operator)
+    );
+}
+
+#[test_id(t68f69h)]
+#[test]
+fn a_rename_onto_a_blank_key_replaces_its_record_with_the_old_keys() {
+    use spira_config::writers::{read, Writer};
+    let layer = format!("{OPERATOR_LAYER}other_secs = \"\"\n");
+    let (w, txn, path) = prepared_layer(&layer, ADDS_A_KEY);
+    drop(txn);
+    record_writers(
+        &path,
+        &[
+            ("spira.max_dwarves", Writer::Operator),
+            ("spira.other_secs", Writer::Program),
+        ],
+    );
+    let delta =
+        config_delta::Delta::parse("[renamed]\n\"spira.max_dwarves\" = \"spira.other_secs\"\n")
+            .unwrap();
+    let txn = config_delta::prepare(&w.cfg, &w.cfg.releases.join("new"), &delta, false).unwrap();
+
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+
+    assert_eq!(
+        read(&path).unwrap().get("spira.other_secs"),
+        Some(&Writer::Operator)
+    );
+}
+
+#[test_id(txwv10y)]
+#[test]
+fn an_activation_that_changes_nothing_keeps_the_writers_an_earlier_one_saved() {
+    use spira_config::writers::{Records, Writer};
+    let t = testkit::TempDir::new("release-undo-writers");
+    let undo = config_delta::Delta::parse("[spira]\nk = 1\n").unwrap();
+    let writers = Records::from([("spira.k".to_string(), Writer::Operator)]);
+    config_delta::save_undo(t.path(), "abc", &undo, &writers).unwrap();
+
+    let nothing = config_delta::Delta::default();
+    config_delta::save_undo(t.path(), "abc", &nothing, &Records::new()).unwrap();
+
+    assert_eq!(
+        config_delta::load_undo_writers(t.path(), "abc").unwrap(),
+        writers
+    );
 }
 
 #[test_id(t8eludf)]

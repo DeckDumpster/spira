@@ -13,7 +13,12 @@ use std::path::Path;
 /// wrote something (`install: seeded <toml> with instance = <instance>`), `None` when it was
 /// already correct or the write failed (the failure itself already reported on stderr).
 pub fn seed_prod_instance(toml: &Path, instance: &str) -> Option<String> {
-    let current = spira_config::bounded::bounded("spira-config")
+    seed_prod_instance_with("spira-config", toml, instance)
+}
+
+/// [`seed_prod_instance`] with the `spira-config` at `program`.
+pub fn seed_prod_instance_with(program: &str, toml: &Path, instance: &str) -> Option<String> {
+    let current = spira_config::bounded::bounded(program)
         .args(["get", "spira.instance"])
         .arg(toml)
         .output()
@@ -23,8 +28,8 @@ pub fn seed_prod_instance(toml: &Path, instance: &str) -> Option<String> {
     if current.as_deref() == Some(instance) {
         return None;
     }
-    let ok = spira_config::bounded::bounded("spira-config")
-        .args(["set", "spira.instance", instance])
+    let ok = spira_config::bounded::bounded(program)
+        .args(["set", "--by", "install", "spira.instance", instance])
         .arg(toml)
         .status()
         .map(|s| s.success())

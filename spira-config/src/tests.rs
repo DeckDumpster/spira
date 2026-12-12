@@ -695,8 +695,12 @@ fn claude_config_dir_refuses_a_relative_path() {
     let file = dir.path().join("spira.toml");
     let text = "[persona.builder]\nmodel = \"m\"\n";
     std::fs::write(&file, text).unwrap();
-    let e =
-        set_paths_in_file(&file, &[("persona.builder.claude_config_dir", "rel/dir")]).unwrap_err();
+    let e = set_paths_in_file(
+        &file,
+        &[("persona.builder.claude_config_dir", "rel/dir")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap_err();
     assert!(e.contains("persona.builder.claude_config_dir"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
@@ -766,6 +770,7 @@ fn archivist_claude_config_dir_is_admitted_with_no_model_and_set_writes_it() {
     set_paths_in_file(
         &file,
         &[("persona.archivist.claude_config_dir", acct.as_str())],
+        crate::writers::Writer::Program,
     )
     .unwrap();
     assert!(std::fs::read_to_string(&file)
@@ -888,6 +893,7 @@ fn set_paths_in_file_writes_both_or_neither() {
             ("repo.r.mode", "queue.forge"),
             ("repo.r.base", "origin/main"),
         ],
+        crate::writers::Writer::Program,
     )
     .unwrap();
     let doc = load(&path).unwrap();
@@ -902,7 +908,8 @@ fn set_paths_in_file_writes_both_or_neither() {
     let before = std::fs::read_to_string(&path).unwrap();
     assert!(set_paths_in_file(
         &path,
-        &[("repo.r.base", "local/main"), ("repo.r.mode", "bogus")]
+        &[("repo.r.base", "local/main"), ("repo.r.mode", "bogus")],
+        crate::writers::Writer::Program
     )
     .is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
@@ -1121,7 +1128,12 @@ fn edit_behind_the_lock(before: &str, held: &str, edit: fn(&std::path::Path)) ->
 fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     let held = format!("{REPO_R}format = \"held\"\n");
     let after = edit_behind_the_lock(REPO_R, &held, |p| {
-        set_paths_in_file(p, &[("repo.r.base", "local/main")]).unwrap()
+        set_paths_in_file(
+            p,
+            &[("repo.r.base", "local/main")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap()
     });
     let doc = validate(&after).unwrap();
     assert_eq!(get_path(&doc, "repo.r.base").as_deref(), Some("local/main"));
@@ -1329,16 +1341,22 @@ fn a_launch_policy_set_through_the_cli_path_is_refused_and_left_unwritten_when_i
     let e = set_paths_in_file(
         &file,
         &[("persona.builder.launch_policy", "{\"A\":1,\"C\":2}")],
+        crate::writers::Writer::Program,
     )
     .unwrap_err();
     assert!(e.contains("persona.builder.launch_policy"), "{e}");
-    let e =
-        set_paths_in_file(&file, &[("persona.builder.launch_policy", "{\"A\":0}")]).unwrap_err();
+    let e = set_paths_in_file(
+        &file,
+        &[("persona.builder.launch_policy", "{\"A\":0}")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap_err();
     assert!(e.contains("persona.builder.launch_policy"), "{e}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), PROFILED);
     set_paths_in_file(
         &file,
         &[("persona.builder.launch_policy", "{\"A\":2,\"B\":1}")],
+        crate::writers::Writer::Program,
     )
     .unwrap();
     let doc = load(&file).unwrap();

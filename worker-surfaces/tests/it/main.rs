@@ -717,3 +717,23 @@ fn the_refusals_filing_is_answered_by_the_running_program_and_fails_naming_it_wh
         "{down}"
     );
 }
+
+#[test_id(tjis87w)]
+#[test]
+fn the_config_value_the_running_program_fills_in_is_recorded_as_a_programs_write() {
+    use spira_config::writers::{writer_of, Writer};
+    let w = world();
+    let input = r#"{"key":"spira.submission_cert","value":"box/cert.pem"}"#;
+
+    ask(
+        &effects_over(&w, true),
+        deciders::submission_provision::CONFIG_SET,
+        input,
+    )
+    .expect("the empty key is set");
+
+    assert_eq!(
+        writer_of(std::slice::from_ref(&w.toml), "spira.submission_cert").unwrap(),
+        Some(Writer::Program)
+    );
+}
