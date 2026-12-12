@@ -1,0 +1,6 @@
+[spira]
+source_check_label = "source-check"
+source_check_catchup_max = 2
+runes = ["spike", "builder", "groomer", "mimir", "ops", "czar", "warden", "mender", "skuld", "source-check"]
+[persona.source-check]
+model = "claude-opus-5-5"

@@ -7,6 +7,8 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod source_check;
+
 pub fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-")
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))

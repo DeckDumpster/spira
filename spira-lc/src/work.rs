@@ -46,6 +46,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
         "verdict" => cmd_verdict(bead_id, rest),
+        "source-verdict" => cmd_source_verdict(bead_id, rest),
         "superseded-by" => match crate::cutover::row_prefix() {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -1765,6 +1766,19 @@ fn cmd_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
     }
 }
 
+fn cmd_source_verdict(bead_id: &str, rest: &[String]) -> (i32, String) {
+    let call = split_reserved(rest);
+    match crate::source_check::verdict(
+        bead_id,
+        &call.args,
+        call.stdin.as_deref(),
+        &mut crate::source_check::Live,
+    ) {
+        Ok(text) => (0, text),
+        Err(refusal) => refusal,
+    }
+}
+
 /// Whether this Done will file a steward pass: a Skuld request for a repository, holding a draft
 /// the steward has not judged and no follow-up takes as its body.
 fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
@@ -1793,12 +1807,16 @@ fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
             l,
             spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
             spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,
+            spira_config::process::cfg("SPIRA_SOURCE_CHECK_LABEL")?,
         ))
     });
-    let (labels, skuld, steward) = match read {
+    let (labels, skuld, steward, source_check) = match read {
         Ok(r) => r,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
+    if labels.contains(&source_check) {
+        return crate::source_check::unjudged(bead_id, &crate::source_check::Live);
+    }
     if labels.contains(&skuld) {
         return crate::steward_pass::dispatch(bead_id, &mut crate::steward_pass::Live).err();
     }
@@ -3306,6 +3324,7 @@ const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -3339,7 +3358,7 @@ pub fn brokers_tool(verb: &str) -> bool {
         || LANE_VERBS.contains(&verb)
         || matches!(
             verb,
-            "file-followup" | "split" | "submit" | "ack" | "verdict"
+            "file-followup" | "split" | "submit" | "ack" | "verdict" | "source-verdict"
         )
 }
 
@@ -3573,6 +3592,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("logs", ANY),
     ("cite-check", ANY),
     ("verdict", &["steward"]),
+    ("source-verdict", &[::bead::source_check::RUNE]),
     // Reads and the operator mailbox.
     ("ask", ANY),
     ("read", ANY),
@@ -3613,6 +3633,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "strand",
             ::bead::steward::DISPATCHER,
             ::bead::steward::OVERRULER,
+            ::bead::source_check::DISPATCHER,
         ],
     ),
     // Tools.

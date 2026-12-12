@@ -1,0 +1,356 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use ::bead::source_check as sc;
+
+use super::*;
+
+const NOTES: &str = "### Draft: A\n\nfirst draft line\n\n### Draft: B\n\nsecond draft line\n\n";
+
+#[derive(Default)]
+struct Fake {
+    rows: BTreeMap<String, Row>,
+    designs: BTreeMap<String, String>,
+    paths: Vec<String>,
+    counted: RefCell<Vec<(String, i64)>>,
+}
+
+fn row(title: &str, description: &str, notes: &str) -> Row {
+    Row {
+        title: title.into(),
+        description: description.into(),
+        notes: notes.into(),
+        external_ref: String::new(),
+        metadata: serde_json::Map::new(),
+    }
+}
+
+impl Fake {
+    fn with(mut self, id: &str, r: Row) -> Fake {
+        self.rows.insert(id.into(), r);
+        self
+    }
+
+    /// A request `sp-req` holding `NOTES`, its source described by `description`, and the pass.
+    fn pass(description: &str) -> Fake {
+        let body = Pass {
+            request: "sp-req".into(),
+            repo: "spira".into(),
+            ready: 100,
+            catchup: false,
+            drafts: "ff".into(),
+        }
+        .body();
+        Fake::default()
+            .with("sp-req", row("Plan the work", description, NOTES))
+            .with("sp-pass", row("Source-check pass: sp-req", &body, ""))
+    }
+}
+
+impl World for Fake {
+    fn row(&self, id: &str) -> Result<Row, String> {
+        let r = self.rows.get(id).ok_or("no such row")?;
+        Ok(Row {
+            metadata: r.metadata.clone(),
+            title: r.title.clone(),
+            description: r.description.clone(),
+            notes: r.notes.clone(),
+            external_ref: r.external_ref.clone(),
+        })
+    }
+    fn design(&self, path: &str) -> Result<Option<String>, String> {
+        Ok(self.designs.get(path).cloned())
+    }
+    fn landing_ref(&self, _: &str) -> Result<String, String> {
+        Ok("local/main".into())
+    }
+    fn path_exists(&self, _: &str, path: &str) -> bool {
+        self.paths.iter().any(|p| p == path)
+    }
+    fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
+        self.rows
+            .get_mut(id)
+            .ok_or("no such row")?
+            .metadata
+            .insert(key.into(), value.into());
+        Ok(())
+    }
+    fn now(&self) -> i64 {
+        160
+    }
+    fn count(&mut self, c: &Counted) {
+        self.counted
+            .borrow_mut()
+            .push((c.verdict.into(), c.seconds));
+    }
+}
+
+fn shown(fake: &Fake) -> String {
+    show("sp-pass", fake).unwrap()
+}
+
+fn say(fake: &mut Fake, args: &[&str], ledger: &str) -> Result<String, (i32, String)> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    verdict("sp-pass", &args, Some(ledger), fake)
+}
+
+#[test_id(tx8dmhq)]
+#[test]
+fn show_prints_a_design_source_with_its_text_and_the_request_as_the_brief_under_review() {
+    let mut fake = Fake::pass("Source: design designs/x.md\n\nThe request.");
+    fake.designs
+        .insert("designs/x.md".into(), "DESIGN TEXT".into());
+    let out = shown(&fake);
+    assert!(
+        out.contains("Source: design designs/x.md\n\nDESIGN TEXT"),
+        "{out}"
+    );
+    assert!(
+        out.contains("# The brief under review") && out.contains("The request."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Repository: spira") && out.contains("Landing ref: local/main"),
+        "{out}"
+    );
+    assert!(
+        out.contains("# To judge: A (digest ") && out.contains("first draft line"),
+        "{out}"
+    );
+}
+
+#[test_id(tbwnlqh)]
+#[test]
+fn show_prints_the_operators_words_as_the_requests_intent_quotes_them() {
+    let fake =
+        Fake::pass("Source: words\n\n## Intent\n\"Move the check into spira.\"\n\n## Other\nx");
+    let out = shown(&fake);
+    assert!(
+        out.contains("Source: words\n\n\"Move the check into spira.\""),
+        "{out}"
+    );
+}
+
+#[test_id(tsay2pb)]
+#[test]
+fn show_prints_a_github_issue_requests_body_as_its_source() {
+    let mut fake = Fake::pass("The issue body.");
+    fake.rows.get_mut("sp-req").unwrap().external_ref = "github:o/r#7".into();
+    assert!(shown(&fake).contains("Source: the GitHub issue github:o/r#7\n\nThe issue body."));
+}
+
+#[test_id(tlbw198)]
+#[test]
+fn a_redraft_resolves_its_origins_source_not_its_own_body() {
+    let mut fake = Fake::pass("Redraft of: sp-orig\n\nThe steward's return.")
+        .with("sp-orig", row("Origin", "Source: design designs/o.md", ""));
+    fake.designs
+        .insert("designs/o.md".into(), "ORIGIN DESIGN".into());
+    let out = shown(&fake);
+    assert!(
+        out.contains("Source: design designs/o.md\n\nORIGIN DESIGN"),
+        "{out}"
+    );
+    assert!(
+        out.contains("The steward's return."),
+        "the brief under review is the request's own body: {out}"
+    );
+}
+
+#[test_id(tctlrv4)]
+#[test]
+fn a_review_of_a_follow_up_prints_the_item_as_its_filer_filed_it() {
+    let body = ::bead::review_request_body(
+        "file-followup",
+        "sp-fu",
+        "T",
+        "spira",
+        "builder",
+        "sp-bound",
+        "The follow-up as filed.",
+        (None, None),
+    );
+    let fake = Fake::pass(&body);
+    let out = shown(&fake);
+    assert!(out.contains("Source: the item sp-bound (filed by builder), as its filer filed it\n\nThe follow-up as filed."), "{out}");
+}
+
+#[test_id(tlbzbcd)]
+#[test]
+fn a_design_path_the_wiki_does_not_hold_is_printed_unresolved_and_so_is_a_path_outside_it() {
+    let out = shown(&Fake::pass("Source: design designs/gone.md"));
+    assert!(
+        out.contains(
+            "Source: design designs/gone.md — unresolved: the wiki checkout holds no such file"
+        ),
+        "{out}"
+    );
+    let out = shown(&Fake::pass("Source: design ../etc/passwd"));
+    assert!(
+        out.contains("unresolved: the path is not one under the wiki checkout"),
+        "{out}"
+    );
+}
+
+#[test_id(t8u9k6x)]
+#[test]
+fn a_request_that_names_no_source_is_printed_as_naming_none() {
+    assert!(shown(&Fake::pass("Just a request."))
+        .contains("Source: none — the request names no source"));
+}
+
+fn ledger(rows: &[&str]) -> String {
+    rows.join("\n")
+}
+
+fn designed() -> Fake {
+    let mut fake = Fake::pass("Source: design designs/x.md");
+    fake.designs.insert("designs/x.md".into(), "DESIGN".into());
+    fake.paths.push("spira-lc/src/work.rs".into());
+    fake
+}
+
+fn recorded(fake: &Fake) -> Vec<Record> {
+    sc::records(&fake.rows["sp-req"].metadata)
+}
+
+#[test_id(tghi2or)]
+#[test]
+fn a_match_over_a_missing_row_or_a_false_premise_is_refused_and_records_nothing() {
+    let mut fake = designed();
+    for bad in [
+        ledger(&["requirement: \"do it\" | missing"]),
+        ledger(&[
+            "requirement: \"do it\" | delivered | \"first draft line\"",
+            "premise: \"it exists\" | false",
+        ]),
+        ledger(&[
+            "requirement: \"do it\" | delivered | \"first draft line\"",
+            "acceptance: step one | fails",
+        ]),
+    ] {
+        let (code, why) = say(&mut fake, &["match"], &bad).unwrap_err();
+        assert_eq!(code, REFUSED, "{why}");
+        assert!(why.contains("match is refused"), "{why}");
+    }
+    assert!(recorded(&fake).is_empty());
+}
+
+#[test_id(tvg1v5j)]
+#[test]
+fn gaps_over_two_failing_rows_records_the_verdict_with_both_drafts_titles_and_digests() {
+    let mut fake = designed();
+    let rows = ledger(&[
+        "requirement: \"a\" | missing",
+        "requirement: \"b\" | weakened | \"second draft line\"",
+        "requirement: \"c\" | delivered | \"first draft line\"",
+    ]);
+    let (code, _) = say(&mut fake, &["gaps", "3"], &rows).unwrap_err();
+    assert_eq!(code, REFUSED, "gaps n must equal the count");
+    say(&mut fake, &["gaps", "2"], &rows).unwrap();
+    let got = recorded(&fake);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].call, Call::Gaps(2));
+    let titles: Vec<&str> = got[0].judged.iter().map(|j| j.title.as_str()).collect();
+    assert_eq!(titles, ["A", "B"]);
+    assert!(got[0].judged.iter().all(|j| j.digest.len() == 32));
+    assert_eq!(fake.counted.borrow().as_slice(), [("gaps".to_string(), 60)]);
+}
+
+#[test_id(tezf4kq)]
+#[test]
+fn a_second_verdict_over_the_same_digests_is_refused() {
+    let mut fake = designed();
+    let rows = ledger(&["requirement: \"a\" | delivered | \"first draft line\""]);
+    say(&mut fake, &["match"], &rows).unwrap();
+    let (code, why) = say(&mut fake, &["match"], &rows).unwrap_err();
+    assert_eq!(code, REFUSED);
+    assert!(why.contains("second verdict"), "{why}");
+    assert_eq!(recorded(&fake).len(), 1);
+}
+
+#[test_id(thcy5bv)]
+#[test]
+fn after_one_judged_draft_is_filed_and_the_other_declined_the_verdict_still_reads_match_for_the_filed_one(
+) {
+    let mut fake = designed();
+    say(
+        &mut fake,
+        &["match"],
+        "requirement: \"a\" | delivered | \"first draft line\"",
+    )
+    .unwrap();
+    let md = &mut fake.rows.get_mut("sp-req").unwrap().metadata;
+    md.insert(
+        ::bead::draft_key(::bead::DraftMark::Filed, "A"),
+        "sp-new".into(),
+    );
+    md.insert(
+        ::bead::draft_key(::bead::DraftMark::Declined, "B"),
+        "no".into(),
+    );
+    let a = sc::judgeable(NOTES, &serde_json::Map::new())
+        .into_iter()
+        .find(|j| j.title == "A")
+        .unwrap();
+    assert_eq!(sc::call_over(md, &a.title, &a.digest), Some(Call::Match));
+    assert!(unjudged("sp-pass", &fake).is_none(), "the pass may end");
+}
+
+#[test_id(tmh4evz)]
+#[test]
+fn a_request_with_no_source_is_judged_gaps_naming_it_and_never_match() {
+    let mut fake = Fake::pass("Just a request.");
+    let rows = ledger(&["requirement: \"a\" | delivered | \"first draft line\""]);
+    assert!(say(&mut fake, &["match"], &rows).is_err());
+    let (_, why) = say(&mut fake, &["gaps", "0"], &rows).unwrap_err();
+    assert!(why.contains("gaps 0"), "{why}");
+    let with = ledger(&["finding: the request names no source"]);
+    say(&mut fake, &["gaps", "1"], &with).unwrap();
+}
+
+#[test_id(tv10pvs)]
+#[test]
+fn a_ledger_row_it_cannot_read_a_quote_no_draft_holds_or_a_path_the_ref_lacks_refuses_the_verdict()
+{
+    let mut fake = designed();
+    for bad in [
+        "nonsense row",
+        "requirement: \"a\" | delivered",
+        "requirement: \"a\" | delivered | \"words no draft holds\"",
+        "premise: \"p\" | true | no/such/path",
+        "premise: \"p\" | true",
+        "acceptance: s | maybe",
+    ] {
+        let (code, why) = say(&mut fake, &["match"], bad).unwrap_err();
+        assert_eq!(code, REFUSED, "{bad}: {why}");
+    }
+    let good = ledger(&[
+        "requirement: \"a\" | delivered | \"first draft line\"",
+        "premise: \"p\" | true | spira-lc/src/work.rs",
+        "acceptance: s | passes",
+        "adds: nothing",
+        "identity: the thing | name: holds | place: holds | authority: holds",
+    ]);
+    say(&mut fake, &["match"], &good).unwrap();
+}
+
+#[test_id(td53wsk)]
+#[test]
+fn a_pass_does_not_end_while_a_draft_has_no_verdict_and_does_once_it_does() {
+    let mut fake = designed();
+    assert!(unjudged("sp-pass", &fake).is_some());
+    say(
+        &mut fake,
+        &["match"],
+        "requirement: \"a\" | delivered | \"first draft line\"",
+    )
+    .unwrap();
+    assert!(unjudged("sp-pass", &fake).is_none());
+}
+
+#[test_id(tqpe39p)]
+#[test]
+fn the_rune_the_roster_helpers_name_is_the_one_the_verdict_is_recorded_for() {
+    assert_eq!(spira_config::roster::SOURCE_CHECK, sc::RUNE);
+}

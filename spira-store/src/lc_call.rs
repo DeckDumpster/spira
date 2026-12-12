@@ -539,6 +539,7 @@ fn attempts(
 
 const BOUNDING: &[&str] = &[
     "--id",
+    "--label",
     "--external-ref",
     "--parent",
     "--updated-after",
@@ -548,7 +549,7 @@ const BOUNDING: &[&str] = &[
 ];
 
 /// Whether `argv` is a `content list` of every bead there is: `--all --limit 0` with nothing
-/// that bounds it to ids, one external reference, a parent or a time window (a label can match every bead). The store
+/// that bounds it to ids, one external reference, a parent or a time window or one label (a label-any can match every bead). The store
 /// refuses it from a scheduler task or the cockpit collector.
 pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
     let a: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
@@ -1777,6 +1778,7 @@ mod tests {
             &["--all", "--limit", "0", "--id", "sp-a"],
             &["--all", "--limit", "0", "--external-ref", "incident:x"],
             &["--all", "--limit", "0", "--parent", "e"],
+            &["--all", "--limit", "0", "--label", "skuld", "--json"],
             &["--all", "--limit=0", "--updated-after=2026-01-01"],
             &[
                 "--all",

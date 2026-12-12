@@ -19,6 +19,7 @@ pub mod identity;
 pub mod lc;
 pub mod statute;
 pub mod steward;
+pub use drafts::source_check;
 pub mod verdicts;
 
 use std::collections::{BTreeMap, HashMap};

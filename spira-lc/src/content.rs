@@ -820,6 +820,9 @@ mod tests {
             &["list", "--all", "--limit", "0", "--id", "sp-a"],
             &["list", "--all", "--limit", "0", "--parent", "sp-e"],
             &[
+                "list", "--all", "--limit", "0", "--label", "skuld", "--json",
+            ],
+            &[
                 "list",
                 "--all",
                 "--limit",
