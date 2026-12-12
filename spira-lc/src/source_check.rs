@@ -229,8 +229,8 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
 fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
     const USAGE: &str = "work source-verdict show | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
     match args {
-        [m] if m == "match" => Ok(Call::Match),
-        [g, n] if g == "gaps" => n
+        [m] | [m, _] if m == "match" && args.get(1).is_none_or(|d| d == "-") => Ok(Call::Match),
+        [g, n] | [g, n, _] if g == "gaps" && args.get(2).is_none_or(|d| d == "-") => n
             .parse()
             .map(Call::Gaps)
             .map_err(|_| refused(format!("gaps takes a count, got {n:?}; usage: {USAGE}"))),
@@ -263,6 +263,11 @@ pub fn verdict(
     }
     let source = source_of(&pass.request, &row, world)?;
     let text = stdin.ok_or_else(|| refused("the ledger arrives on stdin"))?;
+    if text.trim().is_empty() {
+        return Err(refused(
+            "the ledger is empty: pipe the ledger rows on stdin (requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)",
+        ));
+    }
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
         .map_err(refused)?;
