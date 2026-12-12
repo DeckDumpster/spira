@@ -675,6 +675,15 @@ fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
     let tailscale = answers.get("tailscale").map_or("true", String::as_str);
     let text = spira_config::init::render(&answers, &out, &reg).unwrap();
     assert!(text.contains(&format!("tailscale = {tailscale}")), "{text}");
+    let data = o.home.join(".local/share/spira/metrics");
+    assert!(
+        text.contains(&format!("metrics_data = \"{}\"", data.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("metrics_grafana_addr = \"127.0.0.1:3000\""),
+        "{text}"
+    );
 }
 
 #[test_id(tikhgy8)]

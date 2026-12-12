@@ -144,7 +144,7 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs 12 answers and derives the rest. No value stands in for one you leave out:
+`init` needs 14 answers and derives the rest. No value stands in for one you leave out:
 
 - `instance`: the installation's name, `prod` for the only one on a machine.
 - `id_prefix`: the prefix of bead ids, without the hyphen.
@@ -157,6 +157,9 @@ The commands you will use:
 - `cr_open_hour`: the local hour (0 to 23) the next scheduled review opens.
 - `gate_target_cap_mib`: the MiB the gate's build directories and warm pool may hold together.
 - `metrics_flush_minutes`: minutes between flushes of the metrics and logs stores to disk.
+- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack runs on `podman`.
+- `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
+  wildcard is refused.
 - `container_backend`: `podman` or `docker` (see the container backend above).
 
 With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
@@ -178,6 +181,8 @@ cr_tz = Etc/UTC
 cr_open_hour = 9
 gate_target_cap_mib = 81920
 metrics_flush_minutes = 60
+metrics_data = /srv/spira/metrics
+metrics_grafana_addr = 127.0.0.1:3000
 container_backend = podman
 ```
 

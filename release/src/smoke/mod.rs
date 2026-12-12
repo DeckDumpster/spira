@@ -340,6 +340,10 @@ impl<'h> Smoke<'h> {
         );
         c.push_str("operated = 0\nmetrics_flush_minutes = 60\ngate_target_cap_mib = 81920\n");
         c.push_str(&format!(
+            "metrics_data = {}\nmetrics_grafana_addr = 127.0.0.1:3000\n",
+            Self::s(&data.join("metrics"))
+        ));
+        c.push_str(&format!(
             "release_repo = {}\nagent = {}\n",
             Self::s(&o.tmp.join("release-source")),
             Self::s(&o.agent())

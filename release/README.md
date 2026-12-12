@@ -28,7 +28,7 @@ for a usage error.
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and removes the harness's retired status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
-| `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, lands one item with a stub agent, and prints PASS or FAIL. |
+| `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, lands one item with a stub agent, and prints PASS or FAIL. The install starts the metrics units, so the machine needs `podman` and access to the pinned images. |
 | `smoke-local <tree>` | Builds a tree's tarball, runs `smoke` in a container, and records the `smoke` local pass. |
 
 `round-recert --batch <id> --repo <repo>` runs one certify-then-land pass of an open round in a transient
