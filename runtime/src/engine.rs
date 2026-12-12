@@ -2827,7 +2827,6 @@ impl Engine {
                 && t.wake.period_ms.is_none()
                 && t.stream.is_some()
                 && t.signal_at.is_none()
-                && t.due_at.is_none()
                 && moved
                 && t.sweepable()
                 && !carried
@@ -6349,6 +6348,56 @@ mod tests {
             ),
             (1, 0, 1)
         );
+    }
+
+    #[test_id(t6m83sr)]
+    #[test]
+    fn a_lost_revision_sweeps_a_row_waiting_on_a_deadline_and_takes_the_deadline() {
+        let (clock, changes) = quiet();
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[3_600_000], false)],
+            &clock,
+            &changes,
+        );
+        let boot = (wake_runs(&e, "a", "sweep"), wake_runs(&e, "a", "timer"));
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "sweep"), boot.0, "nothing unheard");
+        changes.set(2);
+        changes.set(3);
+        changed_after(&mut e, "c3", 3, Some(2), &["b/x"], false);
+        e.run_until_idle().unwrap();
+        for _ in 0..2 {
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+        }
+        assert_eq!(wake_runs(&e, "a", "sweep"), boot.0 + 1);
+        clock.advance(3_600_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(
+            wake_runs(&e, "a", "timer"),
+            boot.1,
+            "the woken run took the deadline"
+        );
+    }
+
+    #[test_id(tfdjnuw)]
+    #[test]
+    fn a_revision_never_announced_sweeps_a_row_waiting_on_a_deadline_once() {
+        let (clock, changes) = quiet();
+        let mut e = started(
+            vec![woken("a", &["a/"], false, 0, &[3_600_000], false)],
+            &clock,
+            &changes,
+        );
+        let boot = wake_runs(&e, "a", "sweep");
+        changes.set(2);
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "sweep"), boot + 1);
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "sweep"), boot + 1);
     }
 
     #[test_id(tgsebew)]
