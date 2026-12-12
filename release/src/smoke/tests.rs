@@ -665,3 +665,17 @@ fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
     let text = spira_config::init::render(&answers, &out, &reg).unwrap();
     assert!(text.contains(&format!("tailscale = {tailscale}")), "{text}");
 }
+
+#[test_id(tzzzzzz)]
+#[test]
+fn a_fail_annotation_holds_the_whole_record_of_the_step() {
+    let log = "  ok    spira-install\n  FAIL  install-tarball: `release install-tarball --answers a` exit 1\nrelease: no registered default for typed key(s) — answer them: tailscale\n100% done\n\n  FAIL  doctor: not ready\n  FAIL  world: not reached — install-tarball failed\n  ok    other\n2 passed, 3 failed\nverdict: FAIL\n";
+    assert_eq!(
+        annotate::annotations(log),
+        vec![
+            "::error::  FAIL  install-tarball: `release install-tarball --answers a` exit 1%0Arelease: no registered default for typed key(s) — answer them: tailscale%0A100%25 done",
+            "::error::  FAIL  doctor: not ready",
+            "::error::  FAIL  world: not reached — install-tarball failed",
+        ]
+    );
+}

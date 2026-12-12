@@ -2,6 +2,7 @@
 //! scratch repository with the stub agent, and say PASS or FAIL. The external world is reached
 //! only through [`Host`], so the whole run is unit-tested against a fake host and clock.
 
+mod annotate;
 pub mod host;
 mod local;
 #[cfg(test)]
@@ -841,6 +842,8 @@ impl Smoke<'_> {
 }
 
 /// `release smoke <argv>`: 0 PASS, 1 FAIL, 2 usage or a missing prerequisite.
+pub use annotate::main as annotate_main;
+
 pub fn main(argv: &[String]) -> u8 {
     let (tarball, agent) = match parse_args(argv) {
         Ok(a) => a,
