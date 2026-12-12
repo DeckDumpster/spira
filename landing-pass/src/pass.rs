@@ -9,6 +9,7 @@ use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
 use crate::util::{first_line, tail_bytes, tail_lines};
+use spira_config::branch_key::branch_key;
 use spira_config::gate_death;
 use std::cell::{Cell, RefCell};
 
@@ -301,6 +302,7 @@ impl<'a> Pass<'a> {
         self.log(&format!("landing: starting a pass over [{listing}]"));
         self.deliver_retirement_answer();
         Files::prune_verdicts(&self.s.verdicts, self.s.verdict_ttl, self.clock.now());
+        self.prune_backoffs();
 
         let (seen_before, settled_before) = (self.out.branches(), self.settled_from_memory.get());
         for repo in self.rotated() {
@@ -361,6 +363,30 @@ impl<'a> Pass<'a> {
             self.out.branches(),
             self.out.moved()
         ));
+    }
+
+    /// Keeps a back-off only while a gate can still be asked of its bead: SUBMITTED, or REWORK,
+    /// whose red [`Pass::may_rejudge`] may take up.
+    fn prune_backoffs(&self) {
+        let live = self.files.expire_backoffs(self.clock.now());
+        if live.is_empty() {
+            return;
+        }
+        let keep: HashSet<String> = match self.lc.submitted_or_rework() {
+            Ok(ids) => ids
+                .iter()
+                .map(|id| branch_key(&format!("spira/{id}")))
+                .collect(),
+            Err(e) => {
+                self.log(&format!(
+                    "landing: cannot tell which beads the live back-offs hold ({e}) — all kept this pass"
+                ));
+                return;
+            }
+        };
+        for key in live.iter().filter(|k| !keep.contains(*k)) {
+            self.files.clear_backoff(key);
+        }
     }
 
     /// Start from the repository where the last pass cut its budget, so none is always last.

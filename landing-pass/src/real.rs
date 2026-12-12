@@ -2758,6 +2758,27 @@ mod store_tests {
         );
     }
 
+    #[test_id(tyhjdmu)]
+    #[test]
+    fn the_back_off_owners_are_one_read_of_submitted_and_rework() {
+        let (s, c) = store(|_| {
+            (
+                0,
+                r#"[{"bead_id":"sp-a","state":"SUBMITTED"},{"bead_id":"sp-b","state":"REWORK"}]"#
+                    .into(),
+            )
+        });
+        let lc = RealLc {
+            bin: None,
+            client: Some(c),
+        };
+        assert_eq!(
+            lc.submitted_or_rework(),
+            Ok(vec!["sp-a".to_string(), "sp-b".to_string()])
+        );
+        assert_eq!(s.seen.lock().unwrap()[0], "list --state SUBMITTED,REWORK");
+    }
+
     #[test_id(t3x0t45)]
     #[test]
     fn lifting_a_wait_is_the_stores_unhold_under_the_pass_as_actor() {

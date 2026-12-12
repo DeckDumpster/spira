@@ -39,8 +39,10 @@ pub trait Lc {
     fn resubmit(&self, id: &str, tip: &str) -> Result<String, String>;
     /// `spira-lc unhold <id> <kind> landing-pass`: lift one hold.
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String>;
-    /// `spira-lc list --state SUBMITTED,CERTIFIED`: each waiting row's `(repo, id, tip)`, every repo's in one read; a row with no tip is omitted. The pass's only `list`: its answer is also the proof the store is reachable.
+    /// `spira-lc list --state SUBMITTED,CERTIFIED`: each waiting row's `(repo, id, tip)`, every repo's in one read; a row with no tip is omitted. Its answer is also the proof the store is reachable.
     fn waiting(&self) -> Result<Vec<Waiting>, String>;
+    /// `spira-lc list --state SUBMITTED,REWORK`: the ids, every repo's in one read.
+    fn submitted_or_rework(&self) -> Result<Vec<String>, String>;
     /// `spira-lc fact list`: the steward's facts of `id`, oldest first.
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String>;
     /// `spira-lc fact add`.
@@ -168,6 +170,16 @@ impl Lc for RealLc {
                 })
             })
             .collect())
+    }
+
+    fn submitted_or_rework(&self) -> Result<Vec<String>, String> {
+        let c = client(self.client.as_ref(), self.bin.as_deref())?;
+        Ok(
+            spira_store::lc_state::list_state_on(&c, "SUBMITTED,REWORK")?
+                .into_iter()
+                .map(|r| r.bead_id)
+                .collect(),
+        )
     }
 
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String> {

@@ -34,7 +34,7 @@ fn lc_word(bd_word: &str) -> String {
 
 #[derive(Default)]
 struct FakeBeads {
-    rows: RefCell<HashMap<String, BeadRow>>,
+    rows: std::rc::Rc<RefCell<HashMap<String, BeadRow>>>,
     /// Lifecycle state seen by a re-read (`bead_lc_state`), when it differs from the scan.
     reread: std::rc::Rc<RefCell<HashMap<String, String>>>,
     fail: Cell<bool>,
@@ -736,6 +736,8 @@ struct FakeLc {
     /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
     states: std::rc::Rc<RefCell<HashMap<String, String>>>,
     rejudge_reds: RefCell<Vec<String>>,
+    /// The rows of [`FakeBeads`].
+    rows: std::rc::Rc<RefCell<HashMap<String, BeadRow>>>,
 }
 impl crate::lifecycle::Lc for FakeLc {
     fn answer_to(&self, subject: &str) -> Option<bool> {
@@ -755,6 +757,18 @@ impl crate::lifecycle::Lc for FakeLc {
                 id: id.clone(),
                 tip: tip.clone(),
             })
+            .collect())
+    }
+    fn submitted_or_rework(&self) -> Result<Vec<String>, String> {
+        if let Some(e) = self.down.borrow().clone() {
+            return Err(e);
+        }
+        Ok(self
+            .rows
+            .borrow()
+            .values()
+            .filter(|b| b.state == "SUBMITTED" || b.state == "REWORK")
+            .map(|b| b.id.clone())
             .collect())
     }
     fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
@@ -914,6 +928,7 @@ impl H {
         let beads = FakeBeads::default();
         let lc = FakeLc {
             states: beads.reread.clone(),
+            rows: beads.rows.clone(),
             ..Default::default()
         };
         H {
@@ -4940,6 +4955,57 @@ fn an_inline_gate_runs_past_a_back_off_from_another_release() {
     );
     h.run();
     assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+}
+
+fn back_off_record(h: &H, id: &str) -> Option<String> {
+    let key = spira_config::branch_key::branch_key(&format!("spira/{id}"));
+    std::fs::read_to_string(h.s.run.join("gate-backoff").join(key)).ok()
+}
+
+#[test_id(tzv1wkd)]
+#[test]
+fn a_pass_keeps_only_the_back_off_records_that_can_still_hold_a_gate() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-live", "t1");
+    h.bead("sp-old", "closed", &[]);
+    h.bead("sp-gone", "LANDED", &[]);
+    let files = Files::new(&h.s.run);
+    let later = h.clock.t.get() + 86_400;
+    files.back_off("spira/sp-old", "t1", h.clock.t.get());
+    files.back_off("spira/sp-live", "t1", later);
+    files.back_off("spira/sp-gone", "t1", later);
+    files.back_off("spira/sp-nobead", "t1", later);
+    let live = back_off_record(&h, "sp-live");
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-old"), None);
+    assert_eq!(back_off_record(&h, "sp-gone"), None);
+    assert_eq!(back_off_record(&h, "sp-nobead"), None);
+    assert_eq!(back_off_record(&h, "sp-live"), live);
+}
+
+#[test_id(tu2wa6x)]
+#[test]
+fn a_live_back_off_on_a_rework_bead_is_kept() {
+    let h = h_worker(LandMode::Queue);
+    h.bead("sp-red", "REWORK", &[]);
+    Files::new(&h.s.run).back_off("spira/sp-red", "t1", h.clock.t.get() + 86_400);
+    let live = back_off_record(&h, "sp-red");
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-red"), live);
+}
+
+#[test_id(t6nssci)]
+#[test]
+fn an_unreachable_machine_removes_expired_back_offs_and_no_live_one() {
+    let h = h_worker(LandMode::Queue);
+    let files = Files::new(&h.s.run);
+    files.back_off("spira/sp-old", "t1", h.clock.t.get());
+    files.back_off("spira/sp-live", "t1", h.clock.t.get() + 86_400);
+    let live = back_off_record(&h, "sp-live");
+    *h.lc.down.borrow_mut() = Some("down".into());
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-old"), None);
+    assert_eq!(back_off_record(&h, "sp-live"), live);
 }
 
 #[test_id(t8a4s61)]

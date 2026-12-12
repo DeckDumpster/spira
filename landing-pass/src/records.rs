@@ -609,6 +609,27 @@ impl Files {
         let _ = fs::remove_file(self.backoff_file(branch));
     }
 
+    /// Removes every back-off no reader can honour any more; returns the keys of the rest.
+    pub fn expire_backoffs(&self, now: u64) -> Vec<String> {
+        let Ok(dir) = fs::read_dir(self.run.join("gate-backoff")) else {
+            return Vec::new();
+        };
+        let mut live = Vec::new();
+        for e in dir.flatten() {
+            // An unreadable record is not known to be dead: it stays.
+            let Ok(text) = fs::read_to_string(e.path()) else {
+                continue;
+            };
+            if parse_backoff(&text).is_some_and(|(_, until)| now < until) {
+                live.push(e.file_name().to_string_lossy().into_owned());
+            } else {
+                drop(fs::remove_file(e.path()));
+            }
+        }
+        live.sort();
+        live
+    }
+
     /// A gate reached a verdict for `branch`: its run of dead gates is over.
     pub fn note_gate_judged(&self, branch: &str) {
         let _ = fs::remove_file(self.dead_file(branch));

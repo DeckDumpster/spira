@@ -75,7 +75,7 @@ All of it is under `<run>`.
 | `landing.cursor` | which repository the next pass starts with |
 | `landing.deferred/<branch>` | how many passes in a row put the branch off; removed when the branch is visited |
 | `landing-graph/<repo>` | remembered answers to "is this content on the base": the base commit, then one line per tip; read as empty when the base commit differs |
-| `gate-backoff/`, `gate-exhaust/`, `gate-dead/`, `gate-judged/`, `certifies-nothing/`, `pass-refused/`, `content-settled/`, `unrounded-since/` | per-branch files: back-off (tip, until, release), no-verdict reasons, dead-gate counts, marks for gated, refused and settled tips |
+| `gate-backoff/`, `gate-exhaust/`, `gate-dead/`, `gate-judged/`, `certifies-nothing/`, `pass-refused/`, `content-settled/`, `unrounded-since/` | per-branch files: back-off (tip, until, release), no-verdict reasons, dead-gate counts, marks for gated, refused and settled tips. A back-off is removed by a gate verdict, by a release that did not write it, and by every gated pass once its `until` has passed or its bead is neither SUBMITTED nor REWORK |
 | `worktree/.landing.<repo>` | the private worktree `push` mode merges in |
 
 The status, run, cursor and deferral files are each written to a temporary file and renamed into place.
