@@ -578,31 +578,18 @@ impl Inner {
         self.changed.notify_all();
     }
 
-    /// A session, and after a connection it held ends, one more on the loss alone. A rejoin
-    /// that fails, or ends before the broker took `publisher/<name>` = up, is the last: the next
-    /// dial then waits for a new cause.
+    /// A session, and after a connection it held ends, one more on the loss alone. Whatever
+    /// ends that rejoin, the next dial waits for a new cause.
     fn dial_and_rejoin(&self, watch: &mut SocketWatch, announced: bool) {
-        let mut held = self.session(watch, announced, false);
-        let mut rejoined = false;
-        while let Some(acked) = held {
-            if lock(&self.shared).closing || (rejoined && !acked) {
-                if !acked && rejoined {
-                    self.say(
-                        "the rejoined connection ended before the broker took publisher/<name> = up; \
-                         waiting for the next publish, connect or the broker's socket to appear",
-                    );
-                }
-                return;
-            }
-            held = self.session(watch, false, true);
-            rejoined = true;
+        if self.session(watch, announced, false) {
+            self.session(watch, false, true);
         }
     }
 
-    /// One connection, from the attempt to its end; `Some(acked)` when one was held, `acked`
-    /// saying the broker took a message on it. `announced` says the broker's socket has
+    /// One connection, from the attempt to its end; true when one was held and its owner did
+    /// not close it. `announced` says the broker's socket has
     /// just appeared, so a refusal is waited out until the deadline.
-    fn session(&self, watch: &mut SocketWatch, announced: bool, rejoin: bool) -> Option<bool> {
+    fn session(&self, watch: &mut SocketWatch, announced: bool, rejoin: bool) -> bool {
         lock(&self.shared).phase = Phase::Connecting;
         if let Err(why) = watch.arm() {
             self.say(&format!(
@@ -636,7 +623,7 @@ impl Inner {
                 s.failure = lost.why;
                 s.attempts += 1;
                 self.changed.notify_all();
-                return None;
+                return false;
             }
         };
         let greeting = self.greeting();
@@ -645,7 +632,7 @@ impl Inner {
             s.attempts += 1;
             if s.closing {
                 s.phase = Phase::Down;
-                return None;
+                return false;
             }
             s.phase = Phase::Up(client);
             for m in greeting {
@@ -655,7 +642,7 @@ impl Inner {
             }
         }
         self.changed.notify_all();
-        let (why, acked) = self.serve(&mut connection);
+        let why = self.serve(&mut connection);
         let mut s = lock(&self.shared);
         s.phase = Phase::Down;
         let dropped = std::mem::take(&mut s.pending);
@@ -675,7 +662,13 @@ impl Inner {
             });
         }
         self.changed.notify_all();
-        (!closing).then_some(acked)
+        if rejoin && !closing {
+            self.say(&format!(
+                "the rejoined connection ended ({why}); waiting for the next publish, connect or \
+                 the broker's socket to appear"
+            ));
+        }
+        !closing
     }
 
     /// `publisher/<name>` = up, then whatever the hook republishes.
@@ -709,28 +702,22 @@ impl Inner {
         out.0
     }
 
-    /// Drives the connection until it ends, and says why and whether the broker acknowledged
-    /// a message on it.
-    fn serve(&self, connection: &mut Connection) -> (String, bool) {
-        let mut acked = false;
+    /// Drives the connection until it ends, and says why.
+    fn serve(&self, connection: &mut Connection) -> String {
         loop {
             match connection.recv() {
                 Ok(Ok(
-                    ev @ (Event::Incoming(Packet::PubAck(_))
-                    | Event::Outgoing(Outgoing::Publish(0))),
+                    Event::Incoming(Packet::PubAck(_)) | Event::Outgoing(Outgoing::Publish(0)),
                 )) => {
-                    acked |= matches!(ev, Event::Incoming(Packet::PubAck(_)));
                     let mut s = lock(&self.shared);
                     s.pending = s.pending.saturating_sub(1);
                     drop(s);
                     self.changed.notify_all();
                 }
-                Ok(Ok(Event::Outgoing(Outgoing::Disconnect))) => {
-                    return ("disconnected".to_string(), acked)
-                }
+                Ok(Ok(Event::Outgoing(Outgoing::Disconnect))) => return "disconnected".to_string(),
                 Ok(Ok(_)) => {}
-                Ok(Err(e)) => return (e.to_string(), acked),
-                Err(_) => return ("the client closed".to_string(), acked),
+                Ok(Err(e)) => return e.to_string(),
+                Err(_) => return "the client closed".to_string(),
             }
         }
     }
@@ -1012,5 +999,49 @@ mod tests {
         broker.join().unwrap();
         waiting.extend(lines.try_iter().filter(|l| l.contains("next publish")));
         assert_eq!(waiting.len(), 1, "{waiting:?}");
+    }
+
+    #[test_id(tr3j03a)]
+    #[test]
+    fn a_rejoin_the_broker_ends_after_acknowledging_is_still_the_last_until_the_next_publish() {
+        let dir = testkit::TempDir::new("rejoin-acked");
+        let (listener, publisher, lines) = publisher_on(&dir);
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn({
+            let asked = asked.clone();
+            move || {
+                Wire::accept(&listener).take_until("first/value");
+                Wire::accept(&listener).take_until("kept/value");
+                let mut third = Wire::accept(&listener);
+                let caller_asked = asked.load(std::sync::atomic::Ordering::SeqCst);
+                third.relay(&seen);
+                caller_asked
+            }
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        loop {
+            let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
+            if line.contains("next publish") {
+                break;
+            }
+        }
+        asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        publisher
+            .publish(Class::State, "second/value", &json!(2))
+            .unwrap();
+        loop {
+            let (topic, _) = arrived.recv_timeout(HUNG).expect("a third connection");
+            if topic == "second/value" {
+                break;
+            }
+        }
+        drop(publisher);
+        assert!(
+            broker.join().unwrap(),
+            "a dial came with no publish to cause it"
+        );
     }
 }
