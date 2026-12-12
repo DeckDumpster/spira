@@ -3944,6 +3944,39 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
     VM_NO_OUTPUT
 }
 
+/// The `ROUND-FAULT:` line of a pass that faulted in its own setup: it names a setup phase and the
+/// pass left no suite or test phase result. `None` for any pass that ran something.
+fn setup_fault(results: &Path, ran_suites: bool) -> Option<String> {
+    if ran_suites
+        || TEST_PHASES
+            .iter()
+            .any(|(file, _)| results.join(file).exists())
+    {
+        return None;
+    }
+    let text = fs::read_to_string(results.join(ROUND_FAULT_FILE)).ok()?;
+    round_codes::setup_fault_line(&text).map(str::to_string)
+}
+
+/// A pass that faulted in its own setup holds no verdict and implicates no member: it is not
+/// counted toward any ejection and its identity is not remembered. certify exits [`SETUP_FAULT`],
+/// and the round is certified again by its driver.
+fn setup_fault_pass(w: &World, label: &str, batch: &str, line: &str, err: &str) -> i32 {
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(line)), false),
+    );
+    w.err(format!("queue {label}: certify rc={SETUP_FAULT}: INCOMPLETE {line}; the pass faulted in its setup before any suite or test phase ran, so the round is not judged and no member is implicated\n{}", tail(err, 20)));
+    w.out(format!("fault={SETUP_FAULT_KEY}"));
+    w.out(line.to_string());
+    SETUP_FAULT
+}
+
+const SETUP_FAULT_KEY: &str = "setup-fault";
+
 const EXECUTOR_UNAVAILABLE: &str = "runner.unavailable";
 
 fn executor_unavailable(results: &Path) -> bool {
@@ -5350,6 +5383,10 @@ fn certify_pass_run(
         } else if out.rc == VM_LOST {
             say_fault(w, "vm-lost: the round VM died under the pass");
             return lost_vm_pass(w, label, batch, &out.err);
+        } else if let Some(line) = setup_fault(&results, results.join("ci.started").exists())
+            .filter(|_| out.rc != 0 && !results.join("ci.result").exists())
+        {
+            return setup_fault_pass(w, label, batch, &line, &out.err);
         } else if out.rc != 0 {
             let why = round_fault(&results).map_or_else(
                 || format!("the repository's CI entry exited {}", out.rc),
@@ -5497,6 +5534,9 @@ fn certify_pass_run(
         }
         if let Some(holder) = &slot_holder {
             return host_slot_held_pass(w, label, batch, holder, &out.err);
+        }
+        if let Some(line) = setup_fault(&results, !found.is_empty()) {
+            return setup_fault_pass(w, label, batch, &line, &out.err);
         }
         // UNIT FIRST (sp-cddf76): each test phase's red is a record, not an exit code. A unit red
         // ends the pass before any suite, so a pass with no suite results is judged red on it,
@@ -7219,7 +7259,7 @@ fn abandon_with(
 
 pub use round_codes::{
     CERTIFY_BUSY, FAULT, HOST_SLOT_HELD, HOST_SLOT_HOLDER_PREFIX, MENDER_LIVE, PASS_RUNNING,
-    ROUND_FLIP_LIMIT, ROUND_UNJUDGED, VM_LOST, VM_NO_OUTPUT,
+    ROUND_FLIP_LIMIT, ROUND_UNJUDGED, SETUP_FAULT, VM_LOST, VM_NO_OUTPUT,
 };
 pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ROUND_FLIP_LIMIT, ROUND_UNJUDGED];
 

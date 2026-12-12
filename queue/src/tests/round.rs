@@ -11716,6 +11716,42 @@ fn fault_next_pass(t: &T) {
         vec![("fixture-fault.out".into(), INSTALL_FAULT.into())];
 }
 
+const BACKEND_DOWN: &str = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer (the probe was cut at its 20s deadline)";
+
+#[test_id(tqe6pv4)]
+#[test]
+fn a_pass_that_faulted_in_its_setup_twice_is_no_verdict_and_ejects_no_member() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: String::new(),
+    };
+    *t.scripts.round_vm_files.borrow_mut() = vec![
+        ("round-fault.out".into(), format!("{BACKEND_DOWN}\n")),
+        ("round-phase".into(), "phase=image rc=2\n".into()),
+    ];
+    for _ in 0..2 {
+        assert_eq!(
+            t.run(&["round", "certify", &batch]),
+            round_codes::SETUP_FAULT,
+            "{}",
+            t.err()
+        );
+        assert!(t.out().contains(BACKEND_DOWN), "{}", t.out());
+    }
+    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
+    assert!(!t.err().contains("the member is the cause"), "{}", t.err());
+    assert!(kv_of(&t, "round")["members"].contains("sp-a"));
+}
+
 #[test_id(t5mkdg8)]
 #[test]
 fn a_member_in_two_consecutive_faulted_passes_is_ejected_with_the_fault_text() {
