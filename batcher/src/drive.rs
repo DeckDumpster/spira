@@ -969,7 +969,12 @@ fn rerun_unreached<R: RoundRunner, O: RoundOps>(
                     serve_probe_requests(runner, dir, members, graph);
                 }
             };
-            Unreached::Red(ops.await_rerun_red_mender(&red.name, members, &record, &mut serve))
+            Unreached::Red(ops.await_rerun_red_mender(
+                mender_row(&red.name),
+                members,
+                &record,
+                &mut serve,
+            ))
         }
     })
 }
@@ -1789,6 +1794,7 @@ mod tests {
         filed: Vec<Vec<String>>,
         then_says: Option<Failure>,
         asked_again: Vec<UnreachedRerun>,
+        asked_again_rows: Vec<String>,
         /// What the round tree's change reaches; `None` is a reach that cannot be read.
         reach: Option<RoundReach>,
     }
@@ -1932,11 +1938,12 @@ mod tests {
         }
         fn await_rerun_red_mender(
             &mut self,
-            _: &str,
+            red: &str,
             _: &[Member],
             rerun: &UnreachedRerun,
             _: &mut dyn FnMut(),
         ) -> Result<Failure, String> {
+            self.asked_again_rows.push(red.into());
             self.asked_again.push(rerun.clone());
             self.then_says
                 .clone()
@@ -2125,6 +2132,18 @@ mod tests {
         let why = held_why(end);
         assert!(why.contains("already reran unit-tests once"), "{why}");
         assert!(ops.ejected.is_empty());
+    }
+
+    #[test_id(tmlqjfg)]
+    #[test]
+    fn an_integration_tests_red_re_asked_after_a_red_rerun_goes_to_the_shared_unit_tests_row() {
+        let (_, ops, end) = unreached_round(
+            three(),
+            false,
+            Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")),
+        );
+        assert_eq!(ops.asked_again_rows, ["unit-tests"]);
+        assert_eq!(landed(&end), ["m2", "m3"]);
     }
 
     fn reach_of(crates: Option<&[&str]>) -> Option<RoundReach> {
