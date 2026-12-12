@@ -2987,16 +2987,7 @@ fn a_fetch_that_brings_a_forge_merge_publishes_the_base_ref_retained() {
 
 #[cfg(feature = "integration")]
 pub(crate) fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
-    let socket = socket.to_path_buf();
-    spira_pub::refs::RefBus::with(move || {
-        let mut options = spira_pub::Options::new(
-            &socket,
-            std::sync::Arc::new(ports::VirtualClock::new(0)),
-            Box::new(ports::SeededRng::new(1)),
-        );
-        options.connect_deadline = std::time::Duration::from_secs(3600);
-        spira_pub::Publisher::with("landing-refs", options)
-    })
+    spira_pub::refs::RefBus::on_socket(socket, "landing-refs")
 }
 
 #[cfg(feature = "integration")]

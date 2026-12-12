@@ -17086,3 +17086,43 @@ fn a_member_mended_in_a_round_voided_with_its_parent_returns_submitted_at_its_br
         ("SUBMITTED".to_string(), Some(MENDED.to_string()))
     );
 }
+
+#[cfg(feature = "integration")]
+#[test_id(t6w4yi1)]
+#[test]
+fn discarding_a_staged_round_leaves_no_retained_ref_of_its_branch() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.git.ancestor("ta", "merged-ta");
+    t.git.ancestor("merged-ta", "merged-ts");
+    t.git
+        .trees
+        .borrow_mut()
+        .insert("merged-ts".into(), T_ROUND.into());
+    t.refs = refs_on(broker.socket());
+    assert_eq!(
+        t.run(&["round", "stage", "--members", "sp-s:ts"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(broker.retained("ref/spira/#").len(), 1, "positive control");
+
+    t.refs = refs_on(broker.socket());
+    assert_eq!(
+        t.run(&["round", "discard", "--reason", "x"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(broker.retained("ref/spira/#"), []);
+}

@@ -59,6 +59,8 @@ struct FGit {
     fetch_err: RefCell<Option<String>>,
     /// What a fetch brings in.
     arrives: RefCell<Option<(String, String)>>,
+    /// Where a ref stands from its second read on: a push that moved it.
+    after_read: RefCell<BTreeMap<String, String>>,
     /// Fetches that succeed before `fetch_err` applies.
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
@@ -141,11 +143,18 @@ impl Git for FGit {
             let sha = self.rev_parse(_repo, t)?;
             return self.trees.borrow().get(&sha).cloned();
         }
-        let refs = self.refs.borrow();
-        refs.get(rev)
-            .or_else(|| refs.get(&format!("refs/heads/{rev}")))
-            .cloned()
-            .or_else(|| self.commits.borrow().contains(rev).then(|| rev.to_string()))
+        let now = {
+            let refs = self.refs.borrow();
+            refs.get(rev)
+                .or_else(|| refs.get(&format!("refs/heads/{rev}")))
+                .cloned()
+                .or_else(|| self.commits.borrow().contains(rev).then(|| rev.to_string()))
+        };
+        let moved = self.after_read.borrow_mut().remove(rev);
+        if let Some(sha) = moved {
+            self.set(rev, &sha);
+        }
+        now
     }
     fn is_ancestor(&self, _: &Path, a: &str, b: &str) -> bool {
         a == b || self.anc.borrow().contains(&(a.to_string(), b.to_string()))
@@ -6325,16 +6334,7 @@ fn rollback_local_reactivates_the_previous_rounds_release_without_rebuilding() {
 /// A [`RefBus`](spira_pub::refs::RefBus) on the throwaway broker at `socket`, its connect waited for, not timed.
 #[cfg(feature = "integration")]
 fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
-    let socket = socket.to_path_buf();
-    spira_pub::refs::RefBus::with(move || {
-        let mut options = spira_pub::Options::new(
-            &socket,
-            std::sync::Arc::new(ports::VirtualClock::new(0)),
-            Box::new(ports::SeededRng::new(1)),
-        );
-        options.connect_deadline = std::time::Duration::from_secs(3600);
-        spira_pub::Publisher::with("queue-refs", options)
-    })
+    spira_pub::refs::RefBus::on_socket(socket, "queue-refs")
 }
 
 /// What the broker retains on `refname`'s topic once the verb's publisher is gone.

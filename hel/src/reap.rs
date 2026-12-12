@@ -1866,16 +1866,7 @@ mod tests {
     /// publisher is gone, and so flushed, when this returns.
     #[cfg(feature = "integration")]
     fn moving(broker: &testkit::broker::Broker, repo: &Path, refname: &str, act: impl FnOnce()) {
-        let socket = broker.socket().to_path_buf();
-        let refs = spira_pub::refs::RefBus::with(move || {
-            let mut options = spira_pub::Options::new(
-                &socket,
-                std::sync::Arc::new(runtime::ports::VirtualClock::new(0)),
-                Box::new(runtime::ports::SeededRng::new(1)),
-            );
-            options.connect_deadline = std::time::Duration::from_secs(3600); // clock-safe: caps the wait for the broker's connack
-            spira_pub::Publisher::with("hel-test-mover", options)
-        });
+        let refs = spira_pub::refs::RefBus::on_socket(broker.socket(), "hel-test-mover");
         refs.around(
             "planted",
             refname,
