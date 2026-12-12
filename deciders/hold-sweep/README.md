@@ -28,3 +28,14 @@ reads a bead's events; `acts` builds the steps of an act and the texts they send
 
 A failed `list-asks` read fails the whole pass: it cannot tell, acts on nothing and keeps the time
 last armed.
+
+## Delivered
+
+`delivered` is the one judgement, shared with `bead-sweep`, of what was delivered for an ask hold.
+An operator question is an open ask (`list-asks`). A Concierge question has no ask record: it is a
+`question` or `decision` mail naming the bead, in the Concierge's mailbox, read, unread or
+archived, which both sweeps' observes read (`worker-host`'s `concierge_mail`). It counts for a hold
+only if delivered no more than ten minutes before the hold was placed and not answered before it.
+A delivered question is waited for and reminded once after 24 hours, to the mailbox it went to; one
+already answered is left to the lift. An ask hold with none is raised as never delivered. When the
+asks or the mail cannot be read, the ask holds are skipped and the reason is logged.

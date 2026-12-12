@@ -1,4 +1,5 @@
 use super::*;
+use crate::hold_sweep::delivered::Question;
 use decider::Asked;
 use serde_json::json;
 
@@ -68,7 +69,7 @@ fn listed_row(r: &Row) -> Value {
         "bead_id": r.id, "state": r.state, "holds": r.holds, "since": r.since,
         "blocked_by": r.blocked_by, "reason": r.reason, "lease_until": r.lease_until,
         "holder": r.holder, "claim_view": view, "express": r.express,
-        "unheld_at": r.unheld_at,
+        "unheld_at": r.unheld_at, "ask_since": r.ask_since,
         "claimable_since": r.claimable_at.map(|t| iso(t as u64)),
         "claim": if r.claim_unset { Value::Null } else { json!({}) },
     });
@@ -106,6 +107,7 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
     Facts {
         reads: [
             (ROWS.to_string(), Value::from(rows).to_string()),
+            (ASKS.to_string(), "[]".to_string()),
             (CONTENT.to_string(), Value::from(content).to_string()),
             (TERMINAL.to_string(), Value::from(terminal).to_string()),
             (
@@ -132,6 +134,7 @@ fn files_of(s: &Snapshot) -> String {
         reserved: s.reserved.clone(),
         carried: s.carried.clone(),
         pr_repos: s.pr_repos.clone(),
+        concierge: Looked::default(),
     })
     .unwrap()
 }
@@ -1164,4 +1167,105 @@ fn the_declared_content_read_is_every_live_status_with_no_limit() {
         words,
         ["content", "list", "--status", "open,in_progress,blocked,deferred", "--json", "--limit", "0"]
     );
+}
+
+/// A WORKING row held on an ask placed an hour ago.
+fn ask_held() -> Snapshot {
+    let mut r = row("sp-a", "WORKING", 1.0);
+    r.holds = vec!["ask".into()];
+    r.reason = "which way?".into();
+    r.ask_since = Some(NOW as u64 - 3600);
+    snap(vec![r], vec![])
+}
+
+/// [`lines`] with the open asks and the Concierge's mail the sweep read.
+fn lines_asked(s: &Snapshot, asks: Result<&str, ()>, concierge: Looked) -> Vec<String> {
+    let mut facts = facts_of(s, None);
+    match asks {
+        Ok(a) => facts.reads.insert(ASKS.to_string(), a.to_string()),
+        Err(()) => facts.reads.remove(ASKS),
+    };
+    let files = Files {
+        concierge,
+        ..serde_json::from_str(&files_of(s)).unwrap()
+    };
+    let repaired = serde_json::to_string(&Repaired::default()).unwrap();
+    let body = serde_json::to_string(&files).unwrap();
+    held(&turn(
+        answered(OBSERVE, &repaired, Outcome::Succeeded(body)),
+        &asked_for(s),
+        Ok(&facts),
+        NOW_MS,
+    ))
+}
+
+fn mail_of(questions: Vec<Question>) -> Looked {
+    Looked {
+        questions,
+        unreadable: None,
+        at: Some(NOW as u64),
+    }
+}
+
+fn asked_at(at: u64) -> Question {
+    Question {
+        bead: "sp-a".into(),
+        at,
+        answered_at: None,
+    }
+}
+
+const UNANSWERED: &str = "SUSPECT sp-a WORKING ASK HOLD unanswered (which way?)";
+
+#[test_id(tvuya7o)]
+#[test]
+fn an_ask_hold_whose_question_was_delivered_to_either_mailbox_is_no_suspect() {
+    let at = NOW as u64 - 3600;
+    let concierge = mail_of(vec![asked_at(at)]);
+    assert_eq!(lines_asked(&ask_held(), Ok("[]"), concierge), Vec::<String>::new());
+    let operator = json!([{"ask_id": "a1", "work_bead": "sp-a", "opened_at": at.to_string()}]).to_string();
+    assert_eq!(lines_asked(&ask_held(), Ok(&operator), mail_of(vec![])), Vec::<String>::new());
+}
+
+#[test_id(tlua1s7)]
+#[test]
+fn an_older_question_on_the_item_does_not_make_a_later_ask_look_delivered() {
+    let old = NOW as u64 - 3 * 86_400;
+    let older = Question {
+        answered_at: Some(old + 60),
+        ..asked_at(old)
+    };
+    assert_eq!(lines_asked(&ask_held(), Ok("[]"), mail_of(vec![older])), [UNANSWERED]);
+}
+
+#[test_id(tui44b4)]
+#[test]
+fn delivery_that_cannot_be_read_is_said_once_and_no_hold_is_called_unanswered() {
+    let unreadable = Looked {
+        unreadable: Some("no mail root".into()),
+        ..mail_of(vec![])
+    };
+    assert_eq!(
+        lines_asked(&ask_held(), Ok("[]"), unreadable),
+        ["SUSPECT - ASK HOLDS cannot tell whether their questions were delivered: concierge questions: no mail root"]
+    );
+    let got = lines_asked(&ask_held(), Err(()), mail_of(vec![]));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].starts_with("SUSPECT - ASK HOLDS cannot tell"), "{got:?}");
+}
+
+#[test_id(tm1rofa)]
+#[test]
+fn an_ask_line_already_said_stands_while_delivery_cannot_be_read() {
+    let s = ask_held();
+    let mut carry = Carry::default();
+    let readable = Known::new(Ok(BTreeMap::new()), &mail_of(vec![]), Some(NOW as u64));
+    let unreadable = Known::new(Err("gone".into()), &mail_of(vec![]), Some(NOW as u64));
+    let mut seen = vec![];
+    for asks in [readable, unreadable] {
+        let snap = Snapshot { asks, ..s.clone() };
+        carry = pass(&sweep(), &carry, &snap, None, &Repaired::default(), NOW).0;
+        seen.push(carry.seen.contains(UNANSWERED));
+    }
+    assert_eq!(seen, [true, true], "{:?}", carry.seen);
 }

@@ -245,6 +245,7 @@ const LISTED: &[&str] = &[
     "carried_by",
     "manual_hold",
     "takeover",
+    "ask_since",
     "red_deny",
 ];
 
@@ -915,6 +916,15 @@ mod manual_hold_columns {
         let want = serde_json::json!({ "at": 7, "cause": "supersede-request", "detail": "sp-b" });
         assert_eq!(listed(&rec, None)["manual_hold"], want);
         assert_eq!(row(&rec, None, &Value::Null, SHOWN)["manual_hold"], want);
+    }
+
+    #[test_id(tktqtkz)]
+    #[test]
+    fn list_prints_when_the_ask_hold_was_placed() {
+        let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
+        rec.row.ask_since = Some(7);
+        assert_eq!(listed(&rec, None)["ask_since"], number(Some(7)));
+        assert_ne!(listed(&rec, None)["ask_since"], Value::Null);
     }
 
     #[test_id(tn9y8gy)]

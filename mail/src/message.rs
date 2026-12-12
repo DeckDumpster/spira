@@ -62,6 +62,15 @@ pub fn header_line_sed(text: &str, name: &str) -> String {
     String::new()
 }
 
+/// A question or decision mail about a work bead: the bead and the message id a reply threads to.
+pub fn ask_about(text: &str) -> Option<(String, String)> {
+    let header = |name| header_ci_before_blank(text, name);
+    let asks = matches!(header("x-spira-kind").as_str(), "question" | "decision");
+    let bead = header("x-spira-work-bead");
+    let id = header("message-id").trim_matches(['<', '>']).to_string();
+    (asks && !bead.is_empty() && !id.is_empty()).then_some((bead, id))
+}
+
 /// Headers-only (stops at the first empty line; a whitespace-only line is a fold, not the
 /// end), case-insensitive — `sendmail`'s reply-header reads.
 pub fn header_ci_before_blank(text: &str, name_lower: &str) -> String {

@@ -168,6 +168,7 @@ impl Hold<'_> {
             seed,
             mailboxes,
             cases,
+            concierge: crate::concierge_mail::looked(&self.lc_socket, &self.mail),
         })
         .map_err(|e| e.to_string())
     }

@@ -6,6 +6,7 @@
 //! heard before the next, so a step that fails stops the act it belongs to and nothing after it.
 
 mod acts;
+pub mod delivered;
 mod history;
 mod rule;
 
@@ -15,6 +16,8 @@ use decider::{
     Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch,
 };
 use serde::{Deserialize, Serialize};
+
+use delivered::{Delivery, Known, Looked};
 
 pub use acts::{
     case_of, stem, CaseCall, CaseOp, CaseRef, Diag, Filing, Mail, Start, Step, ACTOR,
@@ -98,6 +101,9 @@ pub struct Observed {
     pub mailboxes: Vec<String>,
     /// The diagnosis cases there are, by [`stem`].
     pub cases: BTreeMap<String, CaseView>,
+    /// The Concierge's mail about the beads held on an ask. Required: an answer without it is
+    /// not one that read no questions.
+    pub concierge: Looked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,7 +202,7 @@ pub struct Pass {
     /// The beads each kind of hold is listed for, in the order they are judged.
     pub listed: Vec<(Kind, String)>,
     pub pending: Vec<String>,
-    pub asks: Result<BTreeMap<String, AskMail>, String>,
+    pub asks: Known,
     pub observed: Observed,
     pub built: BTreeMap<String, Built>,
     pub held: Vec<Held>,
@@ -436,7 +442,7 @@ impl Pass {
             phase: Phase::Looking,
             listed: vec![],
             pending: vec![],
-            asks: Ok(BTreeMap::new()),
+            asks: Known::default(),
             observed: Observed::default(),
             built: BTreeMap::new(),
             held: vec![],
@@ -569,7 +575,7 @@ impl Decide {
                     }
                 }
                 pass.listed = listed;
-                pass.asks = asks;
+                pass.asks = Known::new(asks, &pass.observed.concierge, Some(pass.now_secs));
                 pass.pending = pending;
                 pass.phase = Phase::Reading;
                 if pass.pending.is_empty() {
@@ -846,14 +852,21 @@ impl Decide {
         let hold = &held.hold;
         let key = hold.key();
         let now = pass.now_secs;
-        let ask = match (hold.kind, &pass.asks) {
-            (Kind::Ask, Err(e)) => {
-                pass.report
-                    .skipped
-                    .push(format!("{key}: asks unreadable: {e}"));
-                return Visit::Skip;
-            }
-            (Kind::Ask, Ok(m)) => m.get(&hold.bead).cloned(),
+        let ask = match hold.kind {
+            Kind::Ask => match pass.asks.delivery(&hold.bead, hold.since) {
+                Err(e) => {
+                    let note = format!("{key}: asks unreadable: {e}");
+                    pass.report.skipped.push(note);
+                    return Visit::Skip;
+                }
+                Ok(Delivery::Waiting(m)) => Some(m),
+                Ok(Delivery::Answered) => return Visit::Skip,
+                Ok(Delivery::Unseen) => {
+                    pass.armed.push(hold.since.unwrap_or(now).max(now) + 1);
+                    return Visit::Skip;
+                }
+                Ok(Delivery::Nowhere) => None,
+            },
             _ => None,
         };
         let tripped = match (hold.kind, &cfg.breaker) {
@@ -1069,10 +1082,14 @@ impl Decide {
                 report.visited = pass.held.len();
                 armed.extend(pass.held.iter().filter_map(|h| {
                     let ask = match h.hold.kind {
-                        Kind::Ask => pass.asks.as_ref().ok()?.get(&h.hold.bead),
+                        Kind::Ask => match pass.asks.delivery(&h.hold.bead, h.hold.since).ok()? {
+                            Delivery::Waiting(m) => Some(m),
+                            Delivery::Nowhere => None,
+                            Delivery::Answered | Delivery::Unseen => return None,
+                        },
                         _ => None,
                     };
-                    next_act_at(now, &h.hold, ask, sweep.acted.get(&h.hold.key()).copied())
+                    next_act_at(now, &h.hold, ask.as_ref(), sweep.acted.get(&h.hold.key()).copied())
                 }));
             }
         }

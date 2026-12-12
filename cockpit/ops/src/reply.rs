@@ -11,8 +11,9 @@
 //! the agent's replies from the operator's own.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
+
+use mail::message;
 
 pub struct BdResult {
     pub success: bool,
@@ -160,37 +161,13 @@ pub fn find_open_ask(mail_root: &Path, id: &str) -> Option<AskMail> {
 }
 
 fn read_ask(path: &Path, id: &str) -> Option<AskMail> {
-    let f = fs::File::open(path).ok()?;
-    let (mut work, mut kind, mut message_id, mut subject, mut bead) = (
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-    );
-    for line in BufReader::new(f).lines() {
-        let line = line.ok()?;
-        if line.trim().is_empty() {
-            break;
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value.trim().to_string();
-        match name.to_ascii_lowercase().as_str() {
-            "x-spira-work-bead" => work = value,
-            "x-spira-kind" => kind = value,
-            "x-spira-bead" => bead = value,
-            "message-id" => message_id = value.trim_matches(|c| c == '<' || c == '>').to_string(),
-            "subject" => subject = value,
-            _ => {}
-        }
-    }
-    let asks = kind == "question" || kind == "decision";
-    (work == id && asks && !message_id.is_empty()).then_some(AskMail {
+    let bytes = fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (work, message_id) = message::ask_about(&text)?;
+    (work == id).then(|| AskMail {
         message_id,
-        subject,
-        bead,
+        subject: message::header_ci_before_blank(&text, "subject"),
+        bead: message::header_ci_before_blank(&text, "x-spira-bead"),
     })
 }
 

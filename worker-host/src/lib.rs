@@ -13,6 +13,7 @@ pub mod backup_age;
 pub mod bead_sweep;
 pub mod broker_exec;
 pub mod claim_fact;
+pub mod concierge_mail;
 pub mod content_close;
 pub mod design_pages;
 pub mod duties_release;
