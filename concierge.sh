@@ -866,7 +866,7 @@ _settings)       session_settings ;;  # internal: used by test suite
 _stray-holders)  concierge_stray_holders ;;  # internal: used by test suite and doctor.sh
 _write-tmux-shim) write_tmux_shim ;;         # internal: used by test suite
 
-free-scope) free_session_scope ;;
+free-scope) free_session_scope ;;  # internal: the launcher runs it before it starts claude
 
 # THE OPERATOR NAMES THE CONCIERGE'S SESSION BY HAND. Refused from inside any Claude client: the
 # ancestry is read by pid, never listed.
@@ -898,7 +898,7 @@ designate)
     concierge_record "$id" || { echo "concierge: cannot write the session record" >&2; exit 1; }
     printf 'concierge: recorded %s\n' "$id"
     sed 's/^/  /' "$SPIRA_RUN/concierge-session"
-    ;;  # internal: the launcher runs it before it starts claude
+    ;;
 
 *)       sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

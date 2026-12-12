@@ -528,6 +528,22 @@ fn a_start_of_a_session_the_record_does_not_name_leaves_it_and_reports_it_to_the
     }
 }
 
+#[test_id(tj1m5da)]
+#[test]
+fn a_start_with_no_record_at_all_is_refused_and_says_none_is_recorded() {
+    let mut hook = Hook::new(CONCIERGE, &started_as("B", "startup"));
+    hook.record = None;
+    let ran = hook.run();
+    assert_eq!(ran.record, "");
+    assert!(ran.out.contains("no session is recorded"), "{}", ran.out);
+    assert_eq!(ran.mail.len(), 1, "{:?}", ran.mail);
+    assert!(
+        ran.mail[0].contains("recorded Concierge session: no session is recorded"),
+        "{:?}",
+        ran.mail
+    );
+}
+
 #[test_id(tu7e1ck)]
 #[test]
 fn a_report_that_cannot_be_sent_is_said_so_and_the_session_still_starts() {

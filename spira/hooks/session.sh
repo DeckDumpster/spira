@@ -109,11 +109,12 @@ MAIL=mail
 
 _refuse() {
     local id="$1" src="$2" cwd="$3" rec="$4" rc err body
+    if [ "$rec" = - ]; then rec="no session is recorded"; else rec="the record names $rec"; fi
     body="A SessionStart of a session the Concierge record does not name was refused.
 session: $id
 source: $src
 cwd: $cwd
-recorded Concierge session: $rec
+recorded Concierge session: ${rec#the record names }
 The record is unchanged, so this session got no subscription or duty text and no hello.
 To make it the Concierge's session, run from your own terminal: concierge.sh designate $id"
     [ "$src" = clear ] && body="$body
@@ -122,9 +123,9 @@ An in-client clear of the Concierge's session is not recorded; \`ensure-cockpit 
         --subject "a session that is not the Concierge's started with SPIRA_CONCIERGE" --kind alert 2>&1 >/dev/null)"
     rc=$?
     if [ "$rc" -eq 0 ]; then
-        printf 'This session is not recorded as the Concierge session (the record names %s); the operator has been told.\n' "$rec"
+        printf 'This session is not recorded as the Concierge session (%s); the operator has been told.\n' "$rec"
     else
-        printf 'This session is not recorded as the Concierge session (the record names %s); the report to the operator could not be sent: %s\n' \
+        printf 'This session is not recorded as the Concierge session (%s); the report to the operator could not be sent: %s\n' \
             "$rec" "$(printf '%s' "$err" | head -1)"
     fi
 }
