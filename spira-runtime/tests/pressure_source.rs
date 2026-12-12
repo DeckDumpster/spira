@@ -17,7 +17,7 @@ use serde_json::json;
 use spira_pub::{Options, Publisher};
 use spira_runtime::Effects;
 use spira_sub::core::{Core, Mode, Saved, TopicRow};
-use testkit::broker::{Broker, Subscriber};
+use testkit::broker::{Broker, Delivered, Subscriber};
 use testkit::TempDir;
 
 const MARKER: &str = "zz/marker";
@@ -122,6 +122,25 @@ fn watcher(clock: &VirtualClock) -> Core {
     core
 }
 
+/// One delivery, fed to `core`: the lines it gave go to `lines`, a `publisher/` message to
+/// `presence`.
+fn hear(
+    d: &Delivered,
+    core: &mut Core,
+    lines: &mut Vec<String>,
+    presence: &mut Vec<serde_json::Value>,
+) {
+    if d.topic.starts_with("publisher/") {
+        presence.push(serde_json::from_slice(&d.payload).unwrap());
+    }
+    lines.extend(
+        core.message(&d.topic, &d.payload, d.retain, Mode::Spending)
+            .lines
+            .into_iter()
+            .filter(|l| l.starts_with("[publisher]")),
+    );
+}
+
 /// Everything the broker delivers up to a marker published after it, fed to `core`: the lines
 /// the core gave, and the `publisher/` messages heard.
 fn heard(
@@ -136,17 +155,22 @@ fn heard(
         if d.topic == MARKER {
             return (lines, presence);
         }
-        let payload: serde_json::Value = serde_json::from_slice(&d.payload).unwrap();
-        if d.topic.starts_with("publisher/") {
-            presence.push(payload);
-        }
-        lines.extend(
-            core.message(&d.topic, &d.payload, d.retain, Mode::Spending)
-                .lines
-                .into_iter()
-                .filter(|l| l.starts_with("[publisher]")),
-        );
+        hear(&d, core, &mut lines, &mut presence);
     }
+}
+
+/// Waits for the publisher to rejoin, which it does on its own thread: the `publisher/`
+/// messages and the band it says there, fed to `core`.
+fn rejoined(core: &mut Core, sub: &mut Subscriber) -> (Vec<serde_json::Value>, serde_json::Value) {
+    let (mut presence, mut band) = (vec![], None);
+    while presence.is_empty() || band.is_none() {
+        let d = sub.recv();
+        if d.topic == "host/pressure" {
+            band = Some(serde_json::from_slice(&d.payload).unwrap());
+        }
+        hear(&d, core, &mut vec![], &mut presence);
+    }
+    (presence, band.unwrap())
 }
 
 fn after_grace(core: &mut Core, clock: &VirtualClock) -> Vec<String> {
@@ -196,9 +220,11 @@ fn a_broker_restart_is_one_reconnect_one_up_and_the_band_held_again() {
     rig.turn(&scheduler, 90.0);
     broker.restart();
     let mut sub = Subscriber::to(broker.socket(), &["publisher/#", "host/pressure", MARKER]);
+    let (mut presence, band) = rejoined(&mut core, &mut sub);
+    assert_eq!(band["cpu_over"], json!(true), "held before any turn");
     rig.turn(&scheduler, 1.0);
     rig.turn(&scheduler, 90.0);
-    let (_, presence) = heard(broker.socket(), &mut core, &mut sub);
+    presence.extend(heard(broker.socket(), &mut core, &mut sub).1);
     assert_eq!(states(&presence), ["up"], "{presence:?}");
     let held = broker.retained("host/pressure");
     let [(_, band)] = held.as_slice() else {
