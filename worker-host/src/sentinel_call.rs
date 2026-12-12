@@ -187,6 +187,8 @@ pub struct Fleet {
     pub other_live: u32,
     /// The live units this task started, by name.
     pub live_units: Vec<String>,
+    /// Every unit counted, by name.
+    pub counted: std::collections::BTreeSet<String>,
 }
 
 impl Fleet {
@@ -238,6 +240,7 @@ pub fn fleet(
             }
         }
     }
+    fleet.counted = seen;
     Ok(fleet)
 }
 
@@ -460,6 +463,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     let fleet = fleet(unitp, &roster, &rune_name)?;
     (snap.live_by_rune, snap.other_live, snap.live_units) =
         (fleet.live_by_rune, fleet.other_live, fleet.live_units);
+    snap.counted_units = fleet.counted;
     let task: Vec<String> = roster
         .iter()
         .filter(|f| !snap.runes[*f].reactive)
@@ -759,42 +763,54 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
         else {
             continue;
         };
-        let Some((rune, unit)) = names
-            .iter()
-            .find(|(_, u)| stem.starts_with(&format!("{u}-")))
-        else {
-            continue;
-        };
-        let bead = stem[unit.len() + 1..].to_string();
         if !sentinel::dwarf_alive(&entry.path()) {
             continue;
         }
+        let start = read_start(&entry.path());
+        let (directed, record_unit) = match &start {
+            Some(r) => (
+                r.direction.clone().map_or(Directed::No, Directed::Yes),
+                r.unit.clone(),
+            ),
+            None => (Directed::Unrecorded, String::new()),
+        };
         let started_ms = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as u64);
-        let dwarf = LiveUnit {
+        let dwarf = |rune: String, bead: String| LiveUnit {
             unit: format!("dwarf-{stem}"),
-            rune: rune.clone(),
+            rune,
             bead,
             started_ms,
-            directed: read_start(&entry.path()),
+            directed,
+            record_unit,
         };
-        if dwarf.bead.starts_with("sweep-") {
-            snap.sweep_dwarves.push(LiveUnit {
-                bead: String::new(),
-                ..dwarf
-            });
+        let Some((rune, unit)) = names
+            .iter()
+            .find(|(_, u)| stem.starts_with(&format!("{u}-")))
+        else {
+            if let Some(r) = start {
+                snap.unplanned_dwarves
+                    .push(dwarf(r.rune, r.bead.unwrap_or_default()));
+            }
+            continue;
+        };
+        let bead = &stem[unit.len() + 1..];
+        if bead.starts_with("sweep-") {
+            snap.unplanned_dwarves
+                .push(dwarf(rune.clone(), String::new()));
             continue;
         }
+        let dwarf = dwarf(rune.clone(), bead.to_string());
         if snap.runes[rune].reactive {
             snap.reactive_dwarves.push(dwarf.clone());
         }
         snap.live_dwarves.push(dwarf);
     }
-    for dwarves in [&mut snap.live_dwarves, &mut snap.sweep_dwarves] {
+    for dwarves in [&mut snap.live_dwarves, &mut snap.unplanned_dwarves] {
         dwarves.sort_by(|a, b| {
             b.started_ms
                 .cmp(&a.started_ms)
@@ -803,24 +819,16 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
     }
 }
 
-/// How the dwarf whose pidfile is `pidfile` says it was started; a record that cannot be read
-/// says nothing.
-fn read_start(pidfile: &Path) -> Directed {
+/// The start record of the dwarf whose pidfile is `pidfile`; one that cannot be read says nothing.
+fn read_start(pidfile: &Path) -> Option<unit_model::fleet::StartRecord> {
     let path = unit_model::fleet::start_record(pidfile);
     let read = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Directed::Unrecorded,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => Err(e.to_string()),
-        Ok(body) => {
-            serde_json::from_str::<unit_model::fleet::StartRecord>(&body).map_err(|e| e.to_string())
-        }
+        Ok(body) => serde_json::from_str(&body).map_err(|e| e.to_string()),
     };
-    match read {
-        Ok(record) => record.direction.map_or(Directed::No, Directed::Yes),
-        Err(e) => {
-            eprintln!("{NAME}: start record {}: {e}", path.display());
-            Directed::Unrecorded
-        }
-    }
+    read.map_err(|e| eprintln!("{NAME}: start record {}: {e}", path.display()))
+        .ok()
 }
 
 /// The dwarf call's unit properties, and `stop_post`, the reap of its session's containers, when
@@ -1205,17 +1213,21 @@ mod tests {
         plant(
             "builder-sp-directed",
             Some(
-                r#"{"rune":"builder","bead":"sp-directed","direction":{"by":"concierge","reason":"r"}}"#,
+                r#"{"rune":"builder","unit":"u1","bead":"sp-directed","direction":{"by":"concierge","reason":"r"}}"#,
             ),
         );
         plant(
             "builder-sp-pool",
-            Some(r#"{"rune":"builder","bead":"sp-pool","direction":null}"#),
+            Some(r#"{"rune":"builder","unit":"u2","bead":"sp-pool","direction":null}"#),
         );
         plant("builder-sp-old", None);
         plant(
             "builder-sweep-7",
-            Some(r#"{"rune":"builder","bead":null,"direction":null}"#),
+            Some(r#"{"rune":"builder","unit":"u3","bead":null,"direction":null}"#),
+        );
+        plant(
+            "stranger-sp-x",
+            Some(r#"{"rune":"stranger","unit":"u4","bead":"sp-x","direction":null}"#),
         );
         let mut snap = Snapshot {
             roster: vec!["builder".into()],
@@ -1243,11 +1255,14 @@ mod tests {
             ]
             .into()
         );
-        let sweeps: Vec<(&str, &Directed)> = snap
-            .sweep_dwarves
+        let unplanned: BTreeMap<&str, (&str, &str)> = snap
+            .unplanned_dwarves
             .iter()
-            .map(|d| (d.bead.as_str(), &d.directed))
+            .map(|d| (d.record_unit.as_str(), (d.rune.as_str(), d.bead.as_str())))
             .collect();
-        assert_eq!(sweeps, [("", &Directed::No)]);
+        assert_eq!(
+            unplanned,
+            [("u3", ("builder", "")), ("u4", ("stranger", "sp-x"))].into()
+        );
     }
 }

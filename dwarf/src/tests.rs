@@ -1504,6 +1504,7 @@ pub(crate) mod verdict_run {
                 "",
                 |r| {
                     r.mode = mode;
+                    r.own_unit = "spira-dwarf-builder-1.service".into();
                     r.record_identity("sp-x");
                     r.f().to_string()
                 },
@@ -1519,6 +1520,7 @@ pub(crate) mod verdict_run {
                 serde_json::from_str::<unit_model::fleet::StartRecord>(&written).unwrap(),
                 unit_model::fleet::StartRecord {
                     rune,
+                    unit: "spira-dwarf-builder-1.service".into(),
                     bead: Some("sp-x".into()),
                     direction,
                 }
@@ -5492,6 +5494,76 @@ pub(crate) mod verdict_run {
             !lines.iter().any(|l| l.contains("at capacity")),
             "{lines:?}"
         );
+    }
+
+    /// Reads every start record under the run directory while the session runs.
+    struct Records(PathBuf, Mutex<Vec<unit_model::fleet::StartRecord>>);
+    impl Launcher for Records {
+        fn run(&self, _: &SessionSpec, _: &Stop) -> i32 {
+            for e in std::fs::read_dir(&self.0).unwrap().flatten() {
+                if e.path().extension().is_some_and(|x| x == "start") {
+                    let body = std::fs::read_to_string(e.path()).unwrap();
+                    self.1
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).unwrap());
+                }
+            }
+            0
+        }
+    }
+
+    #[test_id(tpdn51r)]
+    #[test]
+    fn a_sweep_records_its_start_with_no_bead_while_it_runs_and_takes_the_record_with_it() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-sweep-start-record");
+        let dir = signed_in_dir(root.path());
+        let run = root.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let launched = Records(run.clone(), Default::default());
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            spec_over(root.path(), &builder_names(Some(&dir))),
+        );
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Live(0),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.rune = Rune::from_vars("builder", &Default::default());
+                r.own_unit = "spira-ops.service".into();
+                r.resolve_sign_in()?;
+                Ok::<i32, String>(r.sweep(None))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        assert_eq!(
+            *launched.1.lock().unwrap(),
+            [unit_model::fleet::StartRecord {
+                rune: "builder".into(),
+                unit: "spira-ops.service".into(),
+                bead: None,
+                direction: None,
+            }]
+        );
+        let left = std::fs::read_dir(&run)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "start"))
+            .count();
+        assert_eq!(left, 0);
     }
 
     #[test_id(tizj5hw)]

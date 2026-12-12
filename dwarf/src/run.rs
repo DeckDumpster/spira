@@ -1889,6 +1889,7 @@ impl<'a> Run<'a> {
         };
         let record = unit_model::fleet::StartRecord {
             rune: self.f().to_string(),
+            unit: self.own_unit.clone(),
             bead: bead.map(str::to_string),
             direction,
         };

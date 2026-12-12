@@ -2,7 +2,7 @@
 //! which overload hold to lift, why it refuses, and when to look again. The reads outside the
 //! store are the observe probe's answer; the store's claim view is a declared fact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{
     Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values,
@@ -85,6 +85,8 @@ pub struct LiveUnit {
     pub bead: String,
     pub started_ms: u64,
     pub directed: Directed,
+    /// The unit the start record names; empty when unrecorded.
+    pub record_unit: String,
 }
 
 /// What a live dwarf's start record says of how it was started.
@@ -168,8 +170,10 @@ pub struct Snapshot {
     pub start_refusals: Vec<Refusal>,
     /// Every roster rune's live dwarf that a pidfile names, newest first.
     pub live_dwarves: Vec<LiveUnit>,
-    /// Every roster rune's live sweep, which holds no bead: counted in the split only.
-    pub sweep_dwarves: Vec<LiveUnit>,
+    /// Live dwarves the plan does not read, sweeps and those of no roster rune: for the split only.
+    pub unplanned_dwarves: Vec<LiveUnit>,
+    /// Every dwarf unit the fleet count counted, by name.
+    pub counted_units: BTreeSet<String>,
     /// The fleet ceiling `SPIRA_MAX_LIVE_DWARVES`.
     pub max_live: Option<u32>,
     /// The `build-disk` limit `SPIRA_MAX_DWARVES`.
@@ -395,15 +399,11 @@ fn roster(snap: &Snapshot) -> Vec<String> {
 }
 
 /// Every live dwarf the fleet ceiling counts, each in one class: directed by its record, else lane
-/// for a reactive rune, else pool. A rune's records past its live count are not counted, and the
-/// live count past its records is unrecorded.
+/// for a reactive rune, else pool. A record counts only when the unit listing counted its unit;
+/// a rune's live count past its counted records is unrecorded.
 pub fn fleet_split(snap: &Snapshot, at_ms: u64) -> Split {
     let mut split = Split {
         at_ms,
-        other: Class {
-            count: snap.other_live,
-            beads: vec![],
-        },
         ..Split::default()
     };
     let add = |class: &mut Class, d: &LiveUnit| {
@@ -412,16 +412,18 @@ pub fn fleet_split(snap: &Snapshot, at_ms: u64) -> Split {
             class.beads.push(d.bead.clone());
         }
     };
+    let dwarves = || snap.live_dwarves.iter().chain(&snap.unplanned_dwarves);
+    let counted = |d: &&LiveUnit| {
+        d.directed != Directed::Unrecorded && snap.counted_units.contains(&d.record_unit)
+    };
     for (rune, &live) in &snap.live_by_rune {
         let reactive = snap.runes.get(rune).is_some_and(|c| c.reactive);
-        let (recorded, unrecorded): (Vec<&LiveUnit>, Vec<&LiveUnit>) = snap
-            .live_dwarves
-            .iter()
-            .chain(&snap.sweep_dwarves)
-            .filter(|d| d.rune == *rune)
-            .partition(|d| d.directed != Directed::Unrecorded);
         let mut left = live;
-        for d in recorded.into_iter().take(live as usize) {
+        for d in dwarves()
+            .filter(|d| d.rune == *rune)
+            .filter(counted)
+            .take(live as usize)
+        {
             let class = match d.directed {
                 Directed::Yes(_) => &mut split.directed,
                 _ if reactive => &mut split.lane,
@@ -432,17 +434,27 @@ pub fn fleet_split(snap: &Snapshot, at_ms: u64) -> Split {
         }
         split.unrecorded.count += left;
         split.unrecorded.beads.extend(
-            unrecorded
-                .iter()
-                .take(left as usize)
+            dwarves()
+                .filter(|d| d.rune == *rune && d.directed == Directed::Unrecorded)
                 .filter(|d| !d.bead.is_empty())
+                .take(left as usize)
                 .map(|d| d.bead.clone()),
         );
     }
+    let roster = roster(snap);
+    split.other.count = snap.other_live;
+    split.other.beads = dwarves()
+        .filter(|d| !roster.contains(&d.rune))
+        .filter(counted)
+        .filter(|d| !d.bead.is_empty())
+        .take(snap.other_live as usize)
+        .map(|d| d.bead.clone())
+        .collect();
     for class in [
         &mut split.pool,
         &mut split.directed,
         &mut split.lane,
+        &mut split.other,
         &mut split.unrecorded,
     ] {
         class.beads.sort();

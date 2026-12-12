@@ -38,3 +38,35 @@ pub fn live_lines(split: Result<Split, String>, now_ms: u64) -> Vec<String> {
     }));
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tef1ulh)]
+    #[test]
+    fn unrecorded_dwarves_are_counted_and_named_under_their_own_label_so_the_classes_add_up() {
+        let split = Split {
+            at_ms: 1_000,
+            pool: Class {
+                count: 1,
+                beads: vec!["sp-a".into()],
+            },
+            unrecorded: Class {
+                count: 2,
+                beads: vec!["sp-old".into()],
+            },
+            ..Split::default()
+        };
+        let lines = live_lines(Ok(split), 6_000);
+        assert_eq!(
+            lines[0],
+            "  live now          3   (1 pool + 0 directed + 0 lane + 0 other + 2 unrecorded; counted 5s ago)"
+        );
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(
+            lines[5].split_whitespace().collect::<Vec<_>>(),
+            ["unrecorded", "sp-old"]
+        );
+    }
+}

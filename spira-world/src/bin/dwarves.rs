@@ -124,10 +124,12 @@ fn cmd_status() -> i32 {
 
     let lib_sh = spira_world::locate_home().map(|h| h.join("lib.sh"));
     let (lt, ld) = reactive_caps(lib_sh.as_deref());
+    let split = live_split();
+    // Read after the reply, so a pass is never aged from before it was served.
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    for line in fleet::live_lines(live_split(), now_ms) {
+    for line in fleet::live_lines(split, now_ms) {
         println!("{line}");
     }
     match (&limit_ceiling, file_ceiling) {

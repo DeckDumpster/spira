@@ -1061,6 +1061,10 @@ fn split_dwarf(rune: &str, bead: &str, directed: Directed) -> LiveUnit {
         unit: format!("dwarf-{rune}-{bead}"),
         rune: rune.into(),
         bead: bead.into(),
+        record_unit: match directed {
+            Directed::Unrecorded => String::new(),
+            _ => format!("unit-{bead}"),
+        },
         directed,
         ..LiveUnit::default()
     }
@@ -1098,6 +1102,10 @@ fn split_snap() -> Snapshot {
         split_dwarf("watcher", "d", Directed::No),
         split_dwarf("watcher", "e", directed_by_concierge()),
     ];
+    s.counted_units = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|b| format!("unit-{b}"))
+        .collect();
     s
 }
 
@@ -1119,16 +1127,14 @@ fn a_pass_puts_each_dwarf_the_ceiling_counted_into_one_class() {
 #[test]
 fn a_record_the_unit_listing_did_not_count_is_in_no_class() {
     let mut s = split_snap();
-    s.live_by_rune.remove("watcher");
     s.live_dwarves
-        .push(split_dwarf("builder", "stale", Directed::No));
-    s.live_by_rune.insert("builder".into(), 3);
+        .insert(0, split_dwarf("builder", "stale", Directed::No));
+    s.live_by_rune.insert("builder".into(), 4);
     let split = observed(&s, &observing(), NOW).carry.split.unwrap();
-    assert_eq!(split.lane, class(0, &[]));
-    assert_eq!(split.directed, class(1, &["c"]));
     assert_eq!(split.pool, class(2, &["a", "b"]));
-    assert_eq!(split.unrecorded, class(0, &[]));
-    assert_eq!(split.total(), 3 + 1);
+    assert_eq!(split.directed, class(2, &["c", "e"]));
+    assert_eq!(split.unrecorded, class(1, &[]));
+    assert_eq!(split.total(), 4 + 2 + 1);
 }
 
 #[test_id(tt7sh80)]
@@ -1137,8 +1143,12 @@ fn a_dwarf_with_no_bead_is_counted_and_not_named_and_an_unrecorded_one_is_named_
     let mut s = split_snap();
     s.live_by_rune = [("watcher".to_string(), 2), ("builder".to_string(), 1)].into();
     s.live_dwarves = vec![split_dwarf("builder", "old", Directed::Unrecorded)];
-    s.sweep_dwarves = vec![split_dwarf("watcher", "", Directed::No)];
+    let mut sweep = split_dwarf("watcher", "", Directed::No);
+    sweep.record_unit = "unit-sweep".into();
+    s.unplanned_dwarves = vec![sweep, split_dwarf("stranger", "x", Directed::No)];
+    s.counted_units = ["unit-sweep", "unit-x"].map(String::from).into();
     let split = observed(&s, &observing(), NOW).carry.split.unwrap();
     assert_eq!(split.lane, class(1, &[]));
+    assert_eq!(split.other, class(1, &["x"]));
     assert_eq!(split.unrecorded, class(2, &["old"]));
 }

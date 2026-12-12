@@ -17,6 +17,8 @@ pub struct Direction {
 #[serde(deny_unknown_fields)]
 pub struct StartRecord {
     pub rune: String,
+    /// The unit the dwarf runs under, as the unit listing names it; empty outside one.
+    pub unit: String,
     /// `None` for a sweep, which holds no bead.
     pub bead: Option<String>,
     /// `None` for a pool or lane call.
