@@ -1,5 +1,5 @@
-//! The statute audit: which tools and verbs does each statute name, and does the activated
-//! release have them. Pure but for [`release_file`] and [`release_ask`], which the caller passes
+//! The audit: which tools and verbs does each statute name, which tools, skills and paths does
+//! each persona prompt name, and does the activated release have them. Pure but for [`release_file`] and [`release_ask`], which the caller passes
 //! in as the [`Release`] the judgement reads.
 
 use spira_lint::tool_refs;
@@ -7,7 +7,7 @@ pub use spira_lint::tool_refs::{extract_refs, ToolRef};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use tool_refs::{base, missing_refs, shim_target};
+use tool_refs::{base, listed_plugins, marketplace_path, missing_refs, shim_target, skill_ships};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
@@ -31,10 +31,11 @@ pub struct Release<'a> {
     file: &'a dyn Fn(&str) -> Option<String>,
     ask: &'a dyn Fn(&str) -> Result<String, String>,
     asked: RefCell<BTreeMap<String, Verbs>>,
+    unread_marketplace: RefCell<Option<String>>,
 }
 
 impl<'a> Release<'a> {
-    /// `file` is the text of the release's file of that name; `ask` is what that tool printed
+    /// `file` is the text of the release's file of that name or release-relative path; `ask` is what that tool printed
     /// for `--verbs`, or why it could not be run.
     pub fn new(
         file: &'a dyn Fn(&str) -> Option<String>,
@@ -44,10 +45,11 @@ impl<'a> Release<'a> {
             file,
             ask,
             asked: RefCell::default(),
+            unread_marketplace: RefCell::default(),
         }
     }
 
-    /// One line for each tool this run asked and could not read; its refs were not judged.
+    /// One line for each thing this run asked and could not read; its refs were not judged.
     pub fn cannot_tell(&self) -> Vec<String> {
         self.asked
             .borrow()
@@ -57,7 +59,21 @@ impl<'a> Release<'a> {
                     format!("rule: audit cannot tell which verbs {tool} serves: {why} — its verbs are not judged")
                 })
             })
+            .chain(self.unread_marketplace.borrow().iter().map(|why| {
+                format!("rule: audit cannot tell which skills the release ships: {why} — skills are not judged")
+            }))
             .collect()
+    }
+
+    /// An unreadable marketplace judges nothing, and [`Release::cannot_tell`] says so.
+    fn ships_skill(&self, name: &str) -> bool {
+        match listed_plugins((self.file)(&marketplace_path()).as_deref()) {
+            Ok(plugins) => skill_ships(name, &plugins, |rel| (self.file)(rel).is_some()),
+            Err(why) => {
+                *self.unread_marketplace.borrow_mut() = Some(why);
+                true
+            }
+        }
     }
 
     fn missing(&self, refs: &[ToolRef]) -> Vec<String> {
@@ -115,10 +131,15 @@ pub fn prompt_findings(
     resolve_path: &dyn Fn(&str) -> bool,
     release: &Release,
 ) -> Vec<String> {
-    tool_refs::prompt_misses_with(text, resolve_path, &|refs| release.missing(refs))
-        .into_iter()
-        .map(|(line, token)| format!("runes/{name}:{line}: {token}"))
-        .collect()
+    tool_refs::prompt_misses_with(
+        text,
+        resolve_path,
+        &|refs| release.missing(refs),
+        &|skill| release.ships_skill(skill),
+    )
+    .into_iter()
+    .map(|(line, token)| format!("runes/{name}:{line}: {token}"))
+    .collect()
 }
 
 pub fn audit(memories: &BTreeMap<String, serde_json::Value>, release: &Release) -> Vec<Finding> {
@@ -191,7 +212,7 @@ pub fn report(
 pub fn finding_title(f: &Finding) -> String {
     if f.slug.starts_with("runes/") {
         return format!(
-            "Persona prompt {} names a tool or path that does not exist: {}",
+            "Persona prompt {} names a tool, skill or path that does not exist: {}",
             f.slug,
             f.missing.join(", ")
         );
@@ -281,7 +302,7 @@ pub fn to_file<'a>(
 /// The body of the bead filed for a finding titled `title`.
 pub fn bead_body(title: &str) -> String {
     if title.starts_with("Persona prompt ") {
-        return format!("{title}\n\nThe prompt names the above and the activated release has no such tool or path. Amend the prompt to name what exists.\n");
+        return format!("{title}\n\nThe prompt names the above and the activated release has no such tool, skill or path. Amend the prompt to name what exists.\n");
     }
     format!("{title}\n\nThe statute names the above and the activated release has no such tool or verb. Build it, or amend the statute to name what exists (rule.sh enact with --tool).\n")
 }
@@ -416,6 +437,34 @@ mod tests {
             prompt_findings("x.md", "run gone.sh now", &none, &release()),
             vec!["runes/x.md:1: gone.sh".to_string()]
         );
+    }
+
+    // covers: UC-safety-fences-37
+    #[test_id(ttth8pw)]
+    #[test]
+    fn a_skill_the_release_does_not_ship_is_flagged_on_its_line() {
+        const MARKET: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
+        const SKILL: &str = "spira/claude-plugins/p/skills/x/SKILL.md";
+        let judged = |shipped: &[(&str, &str)]| {
+            let file = |name: &str| {
+                shipped
+                    .iter()
+                    .find(|(path, _)| *path == name)
+                    .map(|(_, text)| text.to_string())
+            };
+            let release = Release::new(&file, &states);
+            let found = prompt_findings("x.md", "ok\nthe `x` skill", &|_| false, &release);
+            (found, release.cannot_tell())
+        };
+        let flagged = vec!["runes/x.md:2: skill x".to_string()];
+        let lists_p = r#"{"plugins": [{"name": "p"}]}"#;
+        let lists_q = r#"{"plugins": [{"name": "q"}]}"#;
+        assert_eq!(judged(&[]).0, flagged);
+        assert_eq!(judged(&[(MARKET, lists_q), (SKILL, "x")]).0, flagged);
+        assert_eq!(judged(&[(MARKET, lists_p), (SKILL, "x")]), (vec![], vec![]));
+        let (found, told) = judged(&[(MARKET, "not json"), (SKILL, "x")]);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(told.len() == 1 && told[0].contains("skills"), "{told:?}");
     }
 
     #[test_id(tlz1dbe)]

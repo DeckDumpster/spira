@@ -1,4 +1,5 @@
-//! `persona-prompt-refs` — a persona prompt names only tools, verbs and paths the tree ships.
+//! `persona-prompt-refs` — a persona prompt names only tools, verbs, skills and paths the tree
+//! ships.
 //! A bare tool name is ignored when nothing resolves it (`cargo build`), so one the branch
 //! stopped shipping is told apart by comparing the changed members with the base.
 
@@ -6,13 +7,17 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rules::script_callers::normalize_path;
-use crate::tool_refs::{follow_shim, placeholder_resolver, prompt_misses};
+use crate::tool_refs::{
+    follow_shim, listed_plugins, marketplace_path, placeholder_resolver, prompt_misses,
+    skill_ships, SKILL_TOKEN,
+};
 use crate::{direct_child, Entry, Finding, LintError, Rule, SyncCell, Tree};
 
 const NAME: &str = "persona-prompt-refs";
 const RUNES: &str = "spira/runes";
 const ROOT: &str = "Cargo.toml";
 const DEPS: &str = "spira/deps.toml";
+const ALLOW: &str = "spira-lint/persona-prompt-refs-allow";
 const MAIN: &str = "src/main.rs";
 
 #[derive(Default)]
@@ -152,6 +157,30 @@ impl Rule for PersonaPromptRefs {
         NAME
     }
 
+    fn allow_file(&self) -> Option<&'static str> {
+        Some(ALLOW)
+    }
+
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn counts_by_key(&self) -> bool {
+        true
+    }
+
+    fn allowance_key(&self, f: &Finding) -> String {
+        f.message
+            .strip_prefix(SKILL_TOKEN)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Only a skill is allowed for: a missing tool, verb or path never is.
+    fn counts_as_site(&self, f: &Finding) -> bool {
+        f.message.starts_with(SKILL_TOKEN)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         direct_child(&e.path, RUNES).is_some_and(|n| n.ends_with(".md"))
     }
@@ -194,9 +223,12 @@ impl Rule for PersonaPromptRefs {
                 .or_else(|| dropped.contains(name).then(String::new))
         };
         let resolve = placeholder_resolver(|rel: &str| exists(tree, rel), &names);
+        let plugins = listed_plugins(tree.text_of(&marketplace_path()).as_deref())
+            .map_err(LintError::Refused)?;
+        let ships = |name: &str| skill_ships(name, &plugins, |rel| tree.text_of(rel).is_some());
         let mut out = Vec::new();
         for (path, text) in &prompts {
-            for (line, token) in prompt_misses(text, &resolve, &lookup) {
+            for (line, token) in prompt_misses(text, &resolve, &lookup, &ships) {
                 out.push(Finding {
                     rule: NAME,
                     path: path.to_string(),
@@ -214,7 +246,7 @@ impl Rule for PersonaPromptRefs {
     }
 
     fn hint(&self) -> &'static str {
-        "A persona prompt names a tool, verb or {{…}} path the tree does not ship: edit the named spira/runes/*.md line to say what exists, or keep what it names."
+        "A persona prompt names a tool, verb, skill or {{…}} path the tree does not ship: edit the named spira/runes/*.md line to say what exists, or keep what it names."
     }
 }
 
@@ -323,6 +355,60 @@ mod tests {
             "[[compat]]\nname = \"gone\"\nalias = \"gone.sh\"\n",
         )];
         assert_eq!(found("run gone.sh now\n", &alias).len(), 1);
+    }
+
+    const SKILL: &str = "spira/claude-plugins/p/skills/x/SKILL.md";
+    const MARKET: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
+    const ALLOW: &str = "spira-lint/persona-prompt-refs-allow";
+    const LISTS_P: &str = r#"{"plugins": [{"name": "p", "source": "./p"}]}"#;
+    const UNSHIPPED: &str = "persona-prompt-refs: spira/runes/p.md:2: skill x";
+
+    // covers: UC-safety-fences-37
+    #[test_id(tn6loic)]
+    #[test]
+    fn a_skill_ships_only_from_a_plugin_the_marketplace_lists() {
+        let prompt = "intro\nuse the `x` skill\n";
+        assert_eq!(found(prompt, &[]), [UNSHIPPED]);
+        assert_eq!(found(prompt, &[(SKILL, "x\n")]), [UNSHIPPED]);
+        let other = r#"{"plugins": [{"name": "q", "source": "./q"}]}"#;
+        assert_eq!(
+            found(prompt, &[(SKILL, "x\n"), (MARKET, other)]),
+            [UNSHIPPED]
+        );
+        assert_eq!(
+            found(prompt, &[(SKILL, "x\n"), (MARKET, LISTS_P)]),
+            Vec::<String>::new()
+        );
+    }
+
+    // covers: UC-safety-fences-37
+    #[test_id(tu1euzo)]
+    #[test]
+    fn a_marketplace_that_cannot_be_read_is_refused() {
+        for bad in ["not json", r#"{"name": "spira"}"#] {
+            let (t, paths) = fixture("x\n", &[(MARKET, bad)]);
+            assert!(
+                matches!(outcome(&t, paths), Err(LintError::Refused(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    // covers: UC-safety-fences-37
+    #[test_id(tcsrj56)]
+    #[test]
+    fn the_allow_list_holds_exactly_the_unshipped_skills_and_only_skills() {
+        let prompt = "intro\nuse the `x` skill\n";
+        assert_eq!(found(prompt, &[(ALLOW, "1 x\n")]), Vec::<String>::new());
+        for (list, says) in [
+            ("2 x\n", "allows 2 sites of x, which now has 1"),
+            ("1 x\n1 y\n", "allows 1 sites of y, which now has 0"),
+        ] {
+            let got = found(prompt, &[(ALLOW, list)]);
+            assert!(got.len() == 1 && got[0].contains(says), "{list:?}: {got:?}");
+        }
+        let tool = "run no-such-tool.sh now\n";
+        assert_eq!(found(tool, &[(ALLOW, "1 no-such-tool.sh\n")]).len(), 2);
     }
 
     #[test_id(tfbyxn6)]

@@ -1,5 +1,7 @@
-//! Which tools, verbs and paths a text names, and whether a tree or release has them. Pure: the
-//! caller supplies the lookup. `persona-prompt-refs` asks it of the tree, `rule audit` of a release.
+//! Which tools, verbs, skills and paths a text names, and whether a tree or release has them.
+//! Pure: the caller supplies the lookup. `persona-prompt-refs` asks it of the tree, `rule audit` of a release.
+
+use spira_config::claude_channel::RELEASE_MARKETPLACE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolRef {
@@ -118,6 +120,58 @@ fn names_verb(content: &str, tool: &str, verb: &str) -> bool {
         || content.contains(&format!("{verb}|"))
 }
 
+/// The names a line cites as skills: a backticked word followed directly by the word `skill`,
+/// the one way a prompt names one.
+pub fn skill_refs(line: &str) -> Vec<&str> {
+    let spans: Vec<&str> = line.split('`').collect();
+    let mut out = Vec::new();
+    for i in (1..spans.len().saturating_sub(1)).step_by(2) {
+        let (name, after) = (spans[i], spans[i + 1]);
+        let follows = after
+            .strip_prefix(char::is_whitespace)
+            .and_then(|a| a.trim_start().strip_prefix("skill"))
+            .is_some_and(|a| !a.starts_with(|c: char| c.is_alphanumeric() || c == '-'));
+        if follows && !name.is_empty() && !name.contains(char::is_whitespace) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// The release-relative manifest of the plugins a release installs.
+pub fn marketplace_path() -> String {
+    format!("{RELEASE_MARKETPLACE}/.claude-plugin/marketplace.json")
+}
+
+/// The plugins the marketplace lists; none when there is no marketplace.
+pub fn listed_plugins(marketplace: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(text) = marketplace else {
+        return Ok(Vec::new());
+    };
+    let refused = |why: String| format!("{}: {why}", marketplace_path());
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| refused(e.to_string()))?;
+    value["plugins"]
+        .as_array()
+        .ok_or_else(|| refused("no `plugins` list".to_string()))?
+        .iter()
+        .map(|p| {
+            p["name"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| refused("a plugin with no `name`".to_string()))
+        })
+        .collect()
+}
+
+/// A skill ships when a listed plugin holds its `SKILL.md`; `exists` answers for a path
+/// relative to the release root.
+pub fn skill_ships(name: &str, plugins: &[String], exists: impl Fn(&str) -> bool) -> bool {
+    plugins
+        .iter()
+        .any(|p| exists(&format!("{RELEASE_MARKETPLACE}/{p}/skills/{name}/SKILL.md")))
+}
+
 const COCKPIT: &str = "{{COCKPIT}}/";
 const SPIRA_HOME: &str = "{{SPIRA_HOME}}/";
 const BIN_PREFIX: &str = "../bin/";
@@ -159,20 +213,30 @@ pub fn placeholder_resolver<'a>(
     }
 }
 
+pub const SKILL_TOKEN: &str = "skill ";
+
 /// What a persona prompt names that the release does not have, as (1-based line, token).
 pub fn prompt_misses(
     text: &str,
     resolve_path: &dyn Fn(&str) -> bool,
     lookup: &dyn Fn(&str) -> Option<String>,
+    ships: &dyn Fn(&str) -> bool,
 ) -> Vec<(usize, String)> {
-    prompt_misses_with(text, resolve_path, &|refs| missing_refs(refs, lookup))
+    prompt_misses_with(
+        text,
+        resolve_path,
+        &|refs| missing_refs(refs, lookup),
+        ships,
+    )
 }
 
-/// [`prompt_misses`] with the caller's own judgement of the tool refs on a line.
+/// [`prompt_misses`] with the caller's own judgement of the tool refs on a line. An unshipped
+/// skill is the token `skill <name>`.
 pub fn prompt_misses_with(
     text: &str,
     resolve_path: &dyn Fn(&str) -> bool,
     missing: &dyn Fn(&[ToolRef]) -> Vec<String>,
+    ships: &dyn Fn(&str) -> bool,
 ) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -187,6 +251,12 @@ pub fn prompt_misses_with(
                 .filter(|r| !r.tool.starts_with("{{"))
                 .collect::<Vec<_>>(),
         ));
+        miss.extend(
+            skill_refs(line)
+                .into_iter()
+                .filter(|name| !ships(name))
+                .map(|name| format!("{SKILL_TOKEN}{name}")),
+        );
         out.extend(miss.into_iter().map(|t| (i + 1, t)));
     }
     out
@@ -205,5 +275,32 @@ pub fn follow_shim(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Strin
     match shim_target(text).and_then(lookup) {
         Some(bin) => format!("{text}\n{bin}"),
         None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: UC-safety-fences-37
+    #[test_id(t5f485g)]
+    #[test]
+    fn only_a_backticked_name_followed_by_the_word_skill_is_a_skill_reference() {
+        assert_eq!(
+            skill_refs("use the `x` skill, or the `wiki-lint` skill."),
+            ["x", "wiki-lint"]
+        );
+        for not_one in [
+            "run `x` now",
+            "the `x` skills",
+            "the `x` skill-like thing",
+            "the `x`, skill",
+            "the x skill",
+            "`queue submit` skill",
+            "python3 {{WIKI_DIR}}/.claude/skills/x/y.py",
+            "```skill",
+        ] {
+            assert!(skill_refs(not_one).is_empty(), "{not_one}");
+        }
     }
 }
