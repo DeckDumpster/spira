@@ -1,9 +1,6 @@
 //! The review of a submitted tip: its four tools over git objects, its one session per tip, and the
 //! record each review leaves. The session, the item note and the OTLP record are faked.
 
-#[macro_use]
-extern crate spira_test_id;
-
 use gate::test_review::git::Git;
 use gate::test_review::record::{self, Effects, EndedBy, Ending, Record, State};
 use gate::test_review::submit::{run_session, start, Call, Started, CUT};
