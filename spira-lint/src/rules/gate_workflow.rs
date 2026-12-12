@@ -975,12 +975,26 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 .filter(|l| !l.trim_start().starts_with('#'))
                 .collect::<Vec<_>>()
                 .join("\n");
-            j.want(
-                ACCEPTANCE,
-                "acceptance provides podman from the host's packages",
-                "sudo apt-get install -yq podman",
-                &podman,
-            );
+            // sudo drops the caller's environment, and -y does not answer dpkg's conffile
+            // prompt: every part has to be on the install command itself.
+            let install = podman
+                .lines()
+                .find(|l| {
+                    l.contains("apt-get install") && l.split_whitespace().any(|w| w == "podman")
+                })
+                .unwrap_or("");
+            for needle in [
+                "sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq",
+                "-o Dpkg::Options::=--force-confdef",
+                "-o Dpkg::Options::=--force-confold",
+            ] {
+                j.want(
+                    ACCEPTANCE,
+                    "acceptance provides podman from the host's packages",
+                    needle,
+                    install,
+                );
+            }
             // 28. acceptance is the release gate: it fires on release tags and by hand, never on a branch push
             let on = on_block(a);
             j.located(ACCEPTANCE, "the on: block", &on);
@@ -1638,7 +1652,9 @@ mod tests {
             step(&a, "Install podman", true)
         );
         let commented: String = podman.lines().map(|l| format!("#{l}\n")).collect();
-        let line = "sudo apt-get update -q && sudo apt-get install -yq podman";
+        let line = "sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive \
+                    apt-get install -yq podman -o Dpkg::Options::=--force-confdef \
+                    -o Dpkg::Options::=--force-confold";
         let command_commented = podman.replacen(line, &format!("# {line}"), 1);
         for planted_step in ["", &commented, &command_commented] {
             let got = planted(acc, &podman, planted_step);
@@ -1646,6 +1662,43 @@ mod tests {
                 got.iter()
                     .any(|m| m.contains("acceptance provides podman from the host's packages")),
                 "{got:?}"
+            );
+        }
+    }
+
+    #[test_id(thf39el)]
+    #[test]
+    fn an_acceptance_podman_install_that_could_prompt_is_caught() {
+        let a = shipped().acceptance.unwrap();
+        let shipped_step = step(&a, "Install podman", true);
+        let frontend = "DEBIAN_FRONTEND=noninteractive ";
+        let confdef = " -o Dpkg::Options::=--force-confdef";
+        let confold = " -o Dpkg::Options::=--force-confold";
+        let command = format!(
+            "sudo apt-get update -q && sudo {frontend}apt-get install -yq podman{confdef}{confold}"
+        );
+        let step_running = |run: &str| format!("        run: |\n          {run}\n");
+        let comment_only = format!(
+            "# {frontend}{confdef}{confold}\n          {}",
+            command
+                .replace(frontend, "")
+                .replace(confdef, "")
+                .replace(confold, "")
+        );
+        for (run, missing) in [
+            (command.replace(frontend, ""), frontend),
+            (command.replace(confdef, ""), confdef),
+            (command.replace(confold, ""), confold),
+            (comment_only.clone(), frontend),
+            (comment_only.clone(), confdef),
+            (comment_only, confold),
+        ] {
+            let got = planted(acc, &shipped_step, &step_running(&run));
+            assert!(
+                got.iter().any(|m| m
+                    .contains("acceptance provides podman from the host's packages")
+                    && m.contains(missing.trim())),
+                "{missing}: {got:?}"
             );
         }
     }
