@@ -57,8 +57,8 @@ It arrives on stdin as sections, each row one line:
 
 {{OBSERVATION_RULE}}
 
-`match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise or a failed
-acceptance step; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
+`match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise, a failed
+acceptance step or a `finding`; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
 only when the count is zero.
 
 A verdict covers every draft and amendment `show` lists, and is recorded once; a second over the

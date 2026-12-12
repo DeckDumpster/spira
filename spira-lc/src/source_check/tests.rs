@@ -399,6 +399,34 @@ fn an_observation_of_a_line_no_judged_draft_holds_or_without_a_reason_is_refused
     assert!(recorded(&fake).is_empty());
 }
 
+#[test_id(ti5c1vy)]
+#[test]
+fn every_ledger_row_form_the_prompt_lists_is_one_the_verdict_accepts() {
+    let mut fake = designed();
+    let rows = [
+        ("<the source's words>", "a"),
+        ("<the draft line>", "first draft line"),
+        (
+            "<what the drafts add that the source does not ask for>",
+            "x",
+        ),
+        ("<the thing drafted>", "x"),
+        ("holds|differs", "holds"),
+        ("<the claim>", "c"),
+        ("<path at the landing ref>", "spira-lc/src/work.rs"),
+        ("<why it is stale and harmless>", "w"),
+        ("<step>", "s"),
+        ("passes|fails", "passes"),
+        ("<text>", "x"),
+    ]
+    .iter()
+    .fold(sc::LEDGER_FORMS.join("\n"), |rows, (slot, filled)| {
+        rows.replace(slot, filled)
+    });
+    assert!(!rows.contains('<'), "an unfilled slot: {rows}");
+    say(&mut fake, &["gaps", "5"], &rows).unwrap();
+}
+
 #[test_id(td53wsk)]
 #[test]
 fn a_pass_does_not_end_while_a_draft_has_no_verdict_and_does_once_it_does() {
