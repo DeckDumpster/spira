@@ -112,8 +112,18 @@ fn a_failed_fetch_says_when_it_began_and_which_runtime_ran_it_and_a_kept_read_re
 
 #[test_id(tpwp448)]
 #[test]
-fn a_fetch_that_fails_while_a_release_is_activating_says_so() {
+fn a_fetch_that_fails_while_a_release_is_activating_says_so_and_one_long_after_does_not() {
+    use release::machine::ReleaseState::{Accepted, Cut, Published};
     let w = unfetchable();
+    let mut old = release::machine::Release::new(&"b".repeat(40));
+    for to in [Cut, Accepted, Published] {
+        old.record(to, "test", 1).unwrap();
+    }
+    release::machine::save(&w.root.path().join("run/release"), &old).unwrap();
+    let seen = observe(&hosted(&w, true), true);
+    assert!(seen.fetch_error.is_some(), "{seen:?}");
+    assert!(!seen.fetch_in_activation, "{seen:?}");
+
     release::machine::enter(
         &w.root.path().join("run/release"),
         &"a".repeat(40),

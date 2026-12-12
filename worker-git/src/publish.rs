@@ -83,19 +83,11 @@ pub type Kept = std::sync::Mutex<BTreeMap<String, Seen>>;
 
 /// The runtime this program serves, by pid and start time. Not the program itself: the runtime
 /// starts another instance for a request that finds one busy, and keeps only one.
-fn runtime_process() -> String {
+fn runtime_process() -> Result<String, String> {
     let parent = std::os::unix::process::parent_id();
-    let started = round_vm::procs::start_time(parent).unwrap_or_default();
-    format!("{parent}.{started}")
-}
-
-/// Whether a release activation was running at or since `at`; an unreadable record or bound
-/// says not, so the failure still counts.
-fn activating_since(run_dir: &std::path::Path, at: u64) -> bool {
-    spira_config::process::cfg_parse("SPIRA_ACTIVATION_STORE_BOUND")
-        .ok()
-        .and_then(|bound| task_kernel::activation::activation_window(run_dir, at, bound))
-        .is_some()
+    let started = round_vm::procs::start_time(parent)
+        .ok_or_else(|| format!("cannot read when the runtime, pid {parent}, started"))?;
+    Ok(format!("{parent}.{started}"))
 }
 
 /// The publish task's fetch of one branch of a forge remote.
@@ -250,6 +242,8 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     if wanted {
         kept().clear();
     }
+    let activation_bound: u64 = spira_config::process::cfg_parse("SPIRA_ACTIVATION_STORE_BOUND")?;
+    let fetch_process = runtime_process()?;
     let reg = e.registry()?;
     let mut snap = Snapshot {
         world_running: !e.run_dir.join("world.halted").exists(),
@@ -302,8 +296,10 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                     publish_rec.as_ref(),
                 )?;
                 s.fetch_in_activation = s.fetch_error.is_some()
-                    && s.fetch_began
-                        .is_some_and(|at| activating_since(&e.run_dir, at));
+                    && s.fetch_began.is_some_and(|at| {
+                        task_kernel::activation::activation_window(&e.run_dir, at, activation_bound)
+                            .is_some()
+                    });
                 kept().insert(name.clone(), s.clone());
                 s
             }
@@ -350,7 +346,7 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 forge_sha,
                 fetch_error,
                 fetch_began,
-                fetch_process: runtime_process(),
+                fetch_process: fetch_process.clone(),
                 fetch_in_activation,
                 trail,
                 unfetched: at_forge,
