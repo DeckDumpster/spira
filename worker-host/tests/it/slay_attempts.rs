@@ -102,13 +102,37 @@ impl Procs for Bare {
     }
 }
 
+/// A dwarf whose stop gives its own claim back, as a slain session's teardown does.
+struct Releasing<'a> {
+    rig: &'a Rig,
+    attempt: &'a str,
+}
+
+impl Dwarf for Releasing<'_> {
+    fn stop(&self, id: &str, _: Option<&str>, _: &mut Vec<String>) -> Stopped {
+        held_open(self.rig, self.attempt, "CANCELLING");
+        self.rig.ok(&["holder-dead", id, "dwarf"]);
+        Stopped::default()
+    }
+    fn alive(&self, _: &str) -> bool {
+        false
+    }
+    fn pidfile_remains(&self, _: &str) -> bool {
+        false
+    }
+}
+
 fn slay_bead(rig: &Rig, flags: &[&str]) -> Report {
+    slay_with_dwarf(rig, &Bare, flags)
+}
+
+fn slay_with_dwarf(rig: &Rig, dwarf: &dyn Dwarf, flags: &[&str]) -> Report {
     let lc = LcLifecycle(Ok(LcClient::socket(rig.store.socket())));
     let ports = Ports {
         git: &Bare,
         beads: &Bare,
         lc: &lc,
-        dwarf: &Bare,
+        dwarf,
         containers: &Bare,
         procs: &Bare,
     };
@@ -337,4 +361,18 @@ fn a_claim_that_binds_no_attempt_is_slain_as_before_and_another_beads_attempt_ru
     assert_eq!(bead_row(&rig)["state"], "READY");
     assert_eq!(rig.show(&other), before);
     held_open(&rig, &other, "RUNNING");
+}
+
+#[test_id(t4rntvh)]
+#[test]
+fn a_dwarf_that_gives_its_own_claim_back_when_stopped_finds_the_cancel_already_recorded() {
+    let rig = rig();
+    let id = working_on_executor(&rig);
+    let dwarf = Releasing {
+        rig: &rig,
+        attempt: &id,
+    };
+    slain(&slay_with_dwarf(&rig, &dwarf, &["--keep-work"]));
+    assert_eq!(bead_row(&rig)["state"], "READY");
+    held_open(&rig, &id, "CANCELLING");
 }

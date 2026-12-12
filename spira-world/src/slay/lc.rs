@@ -16,21 +16,11 @@ impl LcLifecycle {
 
     /// The verb's stdout when it applied; otherwise the store's own reason.
     fn ask(&self, argv: &[&str]) -> Result<String, String> {
-        let r = self
-            .0
-            .as_ref()
-            .map_err(Clone::clone)?
+        let client = self.0.as_ref().map_err(Clone::clone)?;
+        client
             .call(argv)
-            .map_err(|e| e.to_string())?;
-        if r.code != 0 {
-            return Err(format!(
-                "spira-lc {} exited {}: {}",
-                argv[0],
-                r.code,
-                r.why()
-            ));
-        }
-        Ok(r.out)
+            .and_then(|r| r.into_answer())
+            .map_err(|e| format!("spira-lc {}: {e}", argv[0]))
     }
 }
 

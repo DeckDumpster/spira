@@ -1245,7 +1245,7 @@ fn an_overload_slay_publishes_the_hold_it_places() {
 
 #[test_id(tudvvt8)]
 #[test]
-fn the_bound_attempts_cancel_is_recorded_before_the_claim_is_released() {
+fn the_bound_attempts_cancel_is_recorded_before_the_dwarf_is_stopped_or_the_claim_released() {
     let mut f = Fake::new();
     f.bound = vec!["at-1".into()];
     let r = run(&f, &["--keep-work"]);
@@ -1257,21 +1257,11 @@ fn the_bound_attempts_cancel_is_recorded_before_the_claim_is_released() {
             .unwrap()
     };
     assert!(
-        at("cancel_attempt at-1") < at("holder_dead"),
+        at("cancel_attempt at-1") < at("stop ") && at("stop ") < at("holder_dead"),
         "{:?}",
         f.calls()
     );
     assert!(said(&r, "at-1 cancel recorded"), "{:?}", r.out);
-}
-
-#[test_id(tbx38y6)]
-#[test]
-fn a_holder_that_survives_the_stop_keeps_its_attempt_uncancelled() {
-    let mut f = holder_only(&[(7, 99)]);
-    f.survives_term = true;
-    f.bound = vec!["at-1".into()];
-    assert_eq!(run(&f, &["--keep-work"]).code, 1);
-    assert!(!f.called("cancel_attempt"), "{:?}", f.calls());
 }
 
 /// A store answering a WORKING bead, its attempt verbs refusing as `lookup` and `cancel` say.
@@ -1331,7 +1321,8 @@ fn slain_against(
     };
     let a = parsed(&["--bead", "sp-s1", "--keep-work"]);
     let r = slay(&ctx, &ports, &a);
-    let seen = door.seen.lock().unwrap().clone();
+    let mut seen = door.seen.lock().unwrap().clone();
+    seen.extend(f.calls());
     (r, seen)
 }
 
@@ -1345,7 +1336,9 @@ fn left_claimed(r: &Report, seen: &[String], why: &str) {
     );
     assert!(!said(r, "slain: sp-s1"), "{:?}", r.out);
     assert!(
-        !seen.iter().any(|v| v == "holder-dead" || v == "drop"),
+        !seen
+            .iter()
+            .any(|v| v == "holder-dead" || v == "drop" || v.starts_with("stop ")),
         "{seen:?}"
     );
 }

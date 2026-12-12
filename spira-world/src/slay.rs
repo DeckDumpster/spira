@@ -33,9 +33,9 @@ OPTIONAL
   -h, --help         This text.
 
 WHAT HAPPENS TO A WORKER ATTEMPT
-  The attempt bound to a WORKING bead's claim is cancelled before the claim is released. It
+  The attempt bound to a WORKING bead's claim is cancelled before the dwarf is stopped. It
   keeps its slot until its executor confirms it ended, however long it is unreachable. If the
-  store cannot answer or refuses, the claim is left in place: rerun the same slay.
+  store cannot answer or refuses, the dwarf and claim are left as they are: rerun the same slay.
 
 WHAT HAPPENS TO THE WORK WITHOUT --keep-work
   It is RETIRED, not lost. Uncommitted changes are salvaged to SPIRA_RUN/reaped as a
@@ -340,12 +340,23 @@ pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {
     p.lc.disposition(id, &a.why);
 
     let holder = p.lc.holder(id);
-    // Read before the stop: a dwarf that gives its own claim back on the way out would hide them.
-    let bound = p.lc.claim_attempts(id);
+    // Before the stop: a stopped dwarf gives its own claim back, and a READY bead must never
+    // have a RUNNING attempt. A failure leaves the dwarf running, so a rerun still finds the claim.
+    match cancel_bound(p, id) {
+        Ok(lines) => r.out.extend(lines),
+        Err(why) => {
+            r.out.push(format!(
+                "attempt: {why} — dwarf not stopped, claim left in place; rerun the same slay once the store answers"
+            ));
+            r.out.push(format!("slay: INCOMPLETE for {id} — see above"));
+            r.code = 1;
+            return r;
+        }
+    }
     let stopped = p.dwarf.stop(id, holder.as_deref(), &mut r.out);
     let mut fail = stopped.fail;
     fail |= reap_containers(p, id, stopped.fail, &mut r.out);
-    fail |= finish(ctx, p, a, &stopped, holder.as_deref(), bound, &mut r.out);
+    fail |= finish(ctx, p, a, &stopped, holder.as_deref(), &mut r.out);
 
     if !stopped.pid.is_empty() && p.dwarf.alive(&stopped.pid) {
         fail = true;
@@ -391,7 +402,6 @@ fn finish(
     a: &Args,
     s: &Stopped,
     holder: Option<&str>,
-    bound: Result<Vec<String>, String>,
     out: &mut Vec<String>,
 ) -> bool {
     let id = a.id.as_str();
@@ -421,16 +431,6 @@ fn finish(
                 .landref(rp)
                 .is_some_and(|base| p.git.names_bead_between(rp, &base, &br, id))
         });
-    // The cancel is recorded before the release, so a READY bead never has a RUNNING attempt.
-    match cancel_bound(p, id, working, bound) {
-        Ok(lines) => lines.into_iter().for_each(&mut say),
-        Err(why) => {
-            say(format!(
-                "attempt: {why} — claim left in place; rerun the same slay once the store answers"
-            ));
-            return true;
-        }
-    }
     if working {
         p.lc.holder_dead(id);
     }
@@ -629,19 +629,14 @@ fn finish(
     fail
 }
 
-/// Cancels each of `bound`; the reconciler stops it and holds its slot until its executor says
-/// it ended.
-fn cancel_bound(
-    p: &Ports,
-    id: &str,
-    working: bool,
-    bound: Result<Vec<String>, String>,
-) -> Result<Vec<String>, String> {
+/// Cancels the attempts bound to the claim on `id`; the reconciler stops each and holds its slot
+/// until its executor says it ended.
+fn cancel_bound(p: &Ports, id: &str) -> Result<Vec<String>, String> {
     let bound =
-        bound.map_err(|e| format!("could not read the attempt bound to {id}'s claim: {e}"))?;
+        p.lc.claim_attempts(id)
+            .map_err(|e| format!("could not read the attempt bound to {id}'s claim: {e}"))?;
     if bound.is_empty() {
-        let none = "attempt: none bound to this claim".to_string();
-        return Ok(working.then_some(none).into_iter().collect());
+        return Ok(vec!["attempt: none bound to this claim".into()]);
     }
     bound
         .iter()
