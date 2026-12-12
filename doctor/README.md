@@ -107,6 +107,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | concierge: channel admitted | The agent client's managed settings file. | `FAIL ... does not admit the spira-sub channel`, with how to admit it; `warn` during install or with no `claude` on `PATH`. |
 | concierge: plugin | The client's own plugin list, when the release ships a plugin directory. | `FAIL`: `<releases>/current/bin/spira-install --channel-plugin`; `warn` during install. With no `claude` on `PATH`, `warn`: install the agent client, then run that command. |
 | git hooks | `core.hooksPath` of the checkout against `<home>/hooks`. | `FAIL` when unset or different: `exclude.sh install`. |
+| metrics stack | Only when `spira.metrics_data` is set: `podman` on `PATH`. Section omitted otherwise. | `FAIL` when absent, during install too: install it, or set `spira.metrics_data` empty. |
 | mail submission | Key-value output of `spira-submission status`. Section omitted when the program is absent. | Not configured: `warn` when the tailnet is up or the user lacks operator rights. Configured: `FAIL` when not listening, firewalled, certificate unreadable or expired, or the password file is missing, too open or drifted; `warn` when the certificate has fewer than 21 days left. |
 
 The config-files check calls `spira-config`'s library directly rather than going through `World`, so it

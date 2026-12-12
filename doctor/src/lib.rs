@@ -226,6 +226,14 @@ pub fn run(w: &dyn World) -> i32 {
         });
     }
 
+    let metrics = check_metrics_stack(w);
+    if !metrics.is_empty() {
+        sections.push(Section {
+            title: "metrics stack",
+            lines: metrics,
+        });
+    }
+
     let funnel = check_funnel(w);
     if !funnel.is_empty() {
         sections.push(Section {
@@ -764,6 +772,25 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
             "duckdb is not on PATH",
             "tsd-query.sh refuses every query and every reconciler-flow invariant logs\n        unobservable until this is installed. See deps.toml's duckdb entry.",
         )]
+    }
+}
+
+// ============================================================================ metrics stack
+
+/// podman whatever the declared container backend: `metrics-stack.sh` runs nothing else.
+pub fn check_metrics_stack(w: &dyn World) -> Vec<Line> {
+    if w.env("SPIRA_METRICS_DATA").is_none_or(|v| v.is_empty()) {
+        return Vec::new();
+    }
+    match w.which("podman") {
+        Some(p) => vec![ok(format!(
+            "podman — {} (needed: spira.metrics_data is set)",
+            p.display()
+        ))],
+        None => vec![fail(
+            "podman is not on PATH, and spira.metrics_data is set",
+            "the metrics stack's units run it and fail without it. Install podman from the host's packages, or leave that key empty so the stack stays idle.",
+        )],
     }
 }
 

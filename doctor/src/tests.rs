@@ -1203,6 +1203,61 @@ fn build_base_check_names_an_unset_key_a_base_in_ram_and_a_good_one() {
     );
 }
 
+// -------------------------------------------------------- metrics stack
+
+/// The report's lines that name the metrics store key, and doctor's exit code.
+fn metrics_report(f: &Fake) -> (i32, Vec<String>) {
+    let rc = run(f);
+    let lines = f.stdout.borrow();
+    let named = lines
+        .iter()
+        .filter(|l| l.contains("spira.metrics_data"))
+        .cloned()
+        .collect();
+    (rc, named)
+}
+
+#[test_id(tl07awl)]
+#[test]
+fn a_configured_metrics_stack_without_its_container_client_is_fatal() {
+    let f = Fake::default();
+    f.set("SPIRA_METRICS_DATA", "srv/metrics");
+    let (rc, named) = metrics_report(&f);
+    assert_eq!(rc, 1);
+    assert!(
+        named.len() == 1 && named[0].contains("FAIL") && named[0].contains("podman"),
+        "{named:?}"
+    );
+}
+
+#[test_id(thfm13z)]
+#[test]
+fn a_configured_metrics_stack_with_its_container_client_passes() {
+    let f = Fake::default();
+    f.set("SPIRA_METRICS_DATA", "srv/metrics");
+    f.which
+        .borrow_mut()
+        .insert("podman".into(), "bin/podman".into());
+    let (_, named) = metrics_report(&f);
+    assert!(
+        named.len() == 1 && named[0].contains("ok") && named[0].contains("podman"),
+        "{named:?}"
+    );
+}
+
+#[test_id(t49193h)]
+#[test]
+fn an_idle_metrics_stack_says_nothing_about_its_container_client() {
+    for data in [None, Some("")] {
+        let f = Fake::default();
+        if let Some(v) = data {
+            f.set("SPIRA_METRICS_DATA", v);
+        }
+        let (_, named) = metrics_report(&f);
+        assert!(named.is_empty(), "{named:?}");
+    }
+}
+
 // -------------------------------------------------------- disk placement (sp-hpaak4)
 
 #[test_id(t9mcnfd)]

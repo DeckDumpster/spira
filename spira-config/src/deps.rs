@@ -449,7 +449,10 @@ version_probe = ""
         }
         let mut host = provided_by(&supplied, "host");
         host.sort();
-        assert_eq!(host, ["cargo", "claude", "journalctl", "systemd-analyze"]);
+        assert_eq!(
+            host,
+            ["cargo", "claude", "journalctl", "podman", "systemd-analyze"]
+        );
         let mut every_host_row = provided_by(&shipped(), "host");
         every_host_row.sort();
         assert_eq!(
