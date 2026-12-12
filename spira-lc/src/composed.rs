@@ -924,7 +924,7 @@ mod tests {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut piped = || Ok::<String, String>("the body".into());
         for argv in [
-            v(&["content", "note", "sp-a", "--stdin"]),
+            v(&["content", "note", "sp-a", "--stdin", "--writer", "bead.sh"]),
             v(&[
                 "content",
                 "create",
@@ -946,7 +946,7 @@ mod tests {
             panic!("stdin is not read for a write that takes no body")
         };
         for argv in [
-            v(&["content", "note", "sp-a", "text"]),
+            v(&["content", "note", "sp-a", "text", "--writer", "bead.sh"]),
             v(&["content", "label", "add", "sp-a", "x"]),
             v(&["content", "show", "sp-a"]),
         ] {

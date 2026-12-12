@@ -90,9 +90,13 @@ fn a_request_for_another_item_is_refused_at_the_door_and_the_session_own_item_an
     let door = door_for(&w, "sp-a");
     let show = line(&["work", "sp-a", "show"]);
     assert_eq!(raw(door.path(), &show), raw(&w.socket, &show));
-    let note = line(&["work", "sp-a", "note", "hello", "--actor", "builder"]);
+    let note = line(&[
+        "work", "sp-a", "note", "hello", "--writer", "session", "--actor", "builder",
+    ]);
     assert_eq!(raw(door.path(), &note), raw(&w.socket, &note));
-    let note_on_b = line(&["work", "sp-b", "note", "hello", "--actor", "builder"]);
+    let note_on_b = line(&[
+        "work", "sp-b", "note", "hello", "--writer", "session", "--actor", "builder",
+    ]);
     let at_door = raw(door.path(), &note_on_b);
     assert_eq!(code(&at_door), 3, "{at_door}");
     assert!(

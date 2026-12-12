@@ -65,17 +65,25 @@ pub fn note(
     args: &[String],
     bd: &dyn Fn(&[&str]) -> Result<String, String>,
 ) -> Answer {
-    let [id, text, flag, writer] = args else {
-        return refuse(
+    let unnamed = || {
+        refuse(
             "bd-note",
             "the note names no writer; usage: spira-lc bd-note <bead-id> <text> --writer <who>",
-        );
+        )
+    };
+    let (id, text, flag, writer) = match args {
+        [id, text, flag, writer] => (id, text, flag, writer),
+        [_, _] => return unnamed(),
+        _ => {
+            return Answer {
+                code: CANNOT_TELL,
+                stderr: "usage: spira-lc bd-note <bead-id> <text> --writer <who>\n".into(),
+                ..Default::default()
+            }
+        }
     };
     if flag != drafts::notes::WRITER_FLAG || !declarable(writer) {
-        return refuse(
-            "bd-note",
-            "the note names no writer; usage: spira-lc bd-note <bead-id> <text> --writer <who>",
-        );
+        return unnamed();
     }
     if !is_row_key(prefix, id) {
         return refuse("bd-note", "the first argument must be a bead id");
@@ -134,13 +142,18 @@ mod tests {
         let calls = RefCell::new(vec![]);
         let ans = note(
             "sp",
-            &v(&["sp-a", "supersede-request confirmed: sp-b is LANDED"]),
+            &v(&[
+                "sp-a",
+                "supersede-request confirmed: sp-b is LANDED",
+                "--writer",
+                "sift",
+            ]),
             &recording(&calls),
         );
         assert_eq!(ans.code, 0);
         assert_eq!(
             *calls.borrow(),
-            ["note sp-a supersede-request confirmed: sp-b is LANDED"]
+            ["note sp-a supersede-request confirmed: sp-b is LANDED --writer sift"]
         );
     }
 
@@ -148,8 +161,10 @@ mod tests {
     #[test]
     fn note_refuses_empty_text_and_option_ids_before_calling_bd() {
         let never = |_: &[&str]| -> Result<String, String> { panic!("bd must not run") };
-        assert_eq!(note("sp", &v(&["sp-a", "  "]), &never).code, REFUSED);
-        assert_eq!(note("sp", &v(&["--x", "t"]), &never).code, REFUSED);
+        let writer = ["--writer", "sift"];
+        let with = |a: &[&str]| v(&[a, &writer[..]].concat());
+        assert_eq!(note("sp", &with(&["sp-a", "  "]), &never).code, REFUSED);
+        assert_eq!(note("sp", &with(&["--x", "t"]), &never).code, REFUSED);
         assert_eq!(note("sp", &v(&["sp-a"]), &never).code, CANNOT_TELL);
     }
 
@@ -162,6 +177,9 @@ mod tests {
             (ans.code, ans.stderr.as_str()),
             (1, "spira-lc bd-supersede: bd down\n")
         );
-        assert_eq!(note("sp", &v(&["sp-a", "t"]), &down).code, 1);
+        assert_eq!(
+            note("sp", &v(&["sp-a", "t", "--writer", "sift"]), &down).code,
+            1
+        );
     }
 }

@@ -1969,7 +1969,7 @@ mod tests {
             &["update", "sp-a"],
             &["update", "sp-a", "--title", "x"],
             &["update", "sp-a", "--body-file", "-"],
-            &["note", "sp-a", "--stdin"],
+            &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
             &["create"],
             &["create", "--type", "task"],
             &["create", "T", "--force"],
@@ -1996,7 +1996,11 @@ mod tests {
             Mutation::of(&v(&["create", "T", "--body-file", "-"]), None),
             None
         );
-        assert!(Mutation::of(&v(&["note", "sp-a", "--stdin"]), Some("b")).is_some());
+        assert!(Mutation::of(
+            &v(&["note", "sp-a", "--stdin", "--writer", "bead.sh"]),
+            Some("b")
+        )
+        .is_some());
         assert!(Mutation::of(
             &v(&["update", "sp-a", "--add-label", "x", "--priority", "1"]),
             None
@@ -2147,7 +2151,7 @@ mod tests {
                 None,
             ),
             (&["update", "sp-a", "--body-file", "-"], Some("text")),
-            (&["note", "sp-a", "text"], None),
+            (&["note", "sp-a", "text", "--writer", "bead.sh"], None),
             (&["comments", "add", "sp-a", "text"], None),
             (&["label", "add", "sp-a", "l"], None),
             (&["label", "remove", "sp-a", "l"], None),
@@ -2924,8 +2928,9 @@ mod tests {
             body: None,
             id: "sp-a".into(),
             ops: vec![Op::DraftNote {
-                read: "r'1".into(),
-                merged: "m".into(),
+                read: ("r'1".into(), "0:3:session;".into()),
+                merged: ("m".into(), "0:1:session;".into()),
+                writer: "session".into(),
                 text: "t".into(),
             }],
             forced: false,
@@ -2940,7 +2945,8 @@ mod tests {
                 &[],
             )
             .join("\n");
-        assert!(q.contains("CASE WHEN COALESCE(notes, '') = 'r\\'1' THEN 'm' WHEN notes IS NULL OR notes = '' THEN 't' ELSE CONCAT(notes, CHAR(10), 't') END"), "{q}");
+        assert!(q.contains("SET @merge0 = (SELECT COALESCE(notes, '') = 'r\\'1' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.note_writers')), '') = '0:3:session;' FROM `beads`.issues WHERE id = 'sp-a')"), "{q}");
+        assert!(q.contains("CASE WHEN @merge0 THEN 'm' WHEN notes IS NULL OR notes = '' THEN 't' ELSE CONCAT(notes, CHAR(10), 't') END"), "{q}");
     }
 
     #[test_id(tr3f0ex)]
@@ -2966,8 +2972,16 @@ mod tests {
     #[test_id(toqnqfz)]
     #[test]
     fn a_note_appends_a_comment_inserts_metadata_merges_and_priority_sets() {
-        let n = script(&["note", "sp-a", "--stdin"], Some("body\n"));
-        assert!(n[3].contains("CONCAT(notes, CHAR(10), 'body')"), "{}", n[3]);
+        let n = script(
+            &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
+            Some("body\n"),
+        );
+        assert!(
+            n[3].contains("'$.note_writers'") && n[3].contains(":4:bead.sh"),
+            "{}",
+            n[3]
+        );
+        assert!(n[4].contains("CONCAT(notes, CHAR(10), 'body')"), "{}", n[4]);
         let c = script(&["comments", "add", "sp-a", "hi"], None);
         assert!(c[1].starts_with("INSERT INTO `beads`.comments (id, issue_id, author, text, created_at) VALUES (UUID(), 'sp-a', 'spira-lc', 'hi',"));
         assert_eq!(
@@ -2992,7 +3006,7 @@ mod tests {
     #[test]
     fn an_update_event_carries_the_issue_as_it_was_and_the_value_it_became() {
         for s in [
-            script(&["note", "sp-a", "t"], None),
+            script(&["note", "sp-a", "t", "--writer", "bead.sh"], None),
             script(&["update", "sp-a", "--set-metadata", "k=v"], None),
             script(&["update", "sp-a", "-p", "1"], None),
         ] {
@@ -3003,16 +3017,19 @@ mod tests {
                 "{}",
                 s[2]
             );
+            // A note is two row updates: its record, then its text.
+            let after = s.len() - 3;
             assert!(
-                s[4].starts_with("UPDATE `beads`.events SET new_value = (SELECT JSON_OBJECT(")
-                    && s[4].ends_with("WHERE id = @event0"),
+                s[after].starts_with("UPDATE `beads`.events SET new_value = (SELECT JSON_OBJECT(")
+                    && s[after].ends_with("WHERE id = @event0"),
                 "{}",
-                s[4]
+                s[after]
             );
             assert!(
-                s[5].contains("row_lock = CAST(") && s[5].contains("updated_at = UTC_TIMESTAMP()"),
+                s[after + 1].contains("row_lock = CAST(")
+                    && s[after + 1].contains("updated_at = UTC_TIMESTAMP()"),
                 "{}",
-                s[5]
+                s[after + 1]
             );
         }
     }
@@ -3041,11 +3058,11 @@ mod tests {
     #[test]
     fn a_quote_in_a_note_cannot_end_the_string() {
         let s = script(
-            &["note", "sp-a", "--stdin"],
+            &["note", "sp-a", "--stdin", "--writer", "bead.sh"],
             Some("x'; DROP TABLE issues; --"),
         );
-        assert!(s[3].contains(r"'x\'; DROP TABLE issues; --'"), "{}", s[3]);
-        assert!(!s[3].contains("x'; DROP"));
+        assert!(s[4].contains(r"'x\'; DROP TABLE issues; --'"), "{}", s[4]);
+        assert!(!s.join("\n").contains("x'; DROP"));
     }
 
     #[test_id(t2cevzq)]

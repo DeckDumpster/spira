@@ -6305,6 +6305,11 @@ mod tests {
         assert!(super::lane_requires_skuld_in(&home, "strict"));
     }
 
+    /// What the request's own session wrote, `text` as one `work note`.
+    fn of(text: &str) -> ::bead::Session {
+        drafts::notes::Notebook::session(&[text]).read()
+    }
+
     fn deps() -> Vec<(String, String)> {
         vec![("sp-f1".to_string(), "Fix x".to_string())]
     }
@@ -6316,7 +6321,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Other\n\nbody\n",
+            &of("### Draft: Other\n\nbody\n"),
             no_item,
             |_, _| panic!("no amend"),
             |_, _| panic!("no note"),
@@ -6344,7 +6349,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            notes,
+            &of(notes),
             no_item,
             |id, b| {
                 amended.borrow_mut().push((id.to_string(), b.to_string()));
@@ -6387,7 +6392,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Fix x\n\nb\n",
+            &of("### Draft: Fix x\n\nb\n"),
             no_item,
             |id, b| {
                 replaced.borrow_mut().push((id.to_string(), b.to_string()));
@@ -6416,7 +6421,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Draft: Fix x\n\nb\n",
+            &of("### Draft: Fix x\n\nb\n"),
             no_item,
             |_, _| Err("no".into()),
             |_, _| Ok(()),
@@ -6505,7 +6510,7 @@ mod tests {
     ) -> super::Review {
         super::Review {
             request: request.into(),
-            notes: notes.into(),
+            notes: of(notes),
             metadata: world.metadata.borrow().clone(),
             filed: Some(("builder".into(), "sp-b".into())),
             dependents: followups
@@ -6519,7 +6524,7 @@ mod tests {
     fn matching(world: &Held, notes: &str, call: ::bead::source_check::Call) {
         let record = ::bead::source_check::Record {
             call,
-            judged: ::bead::source_check::judgeable(notes, &world.metadata.borrow()),
+            judged: ::bead::source_check::judgeable(&of(notes), &world.metadata.borrow()),
             ledger: serde_json::json!({}),
         };
         world
@@ -6545,7 +6550,7 @@ mod tests {
         );
         assert!(world.held.borrow().contains("sp-f1"));
         assert_eq!(
-            ::bead::held(DRAFT, &world.metadata.borrow()),
+            ::bead::held(&of(DRAFT), &world.metadata.borrow()),
             [("Fix it".to_string(), "sp-f1".to_string())]
         );
         let unmatched = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world);
@@ -6593,7 +6598,7 @@ mod tests {
         assert_eq!(code, super::CANNOT_TELL, "{said}");
         assert!(world.held.borrow().contains("sp-f1"));
         assert_eq!(
-            ::bead::held(DRAFT, &world.metadata.borrow()).len(),
+            ::bead::held(&of(DRAFT), &world.metadata.borrow()).len(),
             1,
             "the mark stands until the release"
         );
@@ -6714,7 +6719,7 @@ mod tests {
             "Drafted by Skuld: sp-r1\n\nthe new body\n"
         );
         assert!(world.held.borrow().is_empty() && world.passes.borrow().is_empty());
-        assert!(::bead::held(DRAFT, &world.metadata.borrow()).is_empty());
+        assert!(::bead::held(&of(DRAFT), &world.metadata.borrow()).is_empty());
         assert_eq!(
             reviewing("sp-r2", AMEND, &world, &[]).on_done(false, &world),
             None
@@ -6770,7 +6775,7 @@ mod tests {
             "sp-r1",
             Some(&filed),
             &deps(),
-            AMEND,
+            &of(AMEND),
             item,
             |_, _| panic!("an amendment replaces no body"),
             |id, t| {
@@ -6848,7 +6853,7 @@ mod tests {
             "sp-r1",
             Some(&filed),
             &deps(),
-            AMEND,
+            &of(AMEND),
             plane(bead::BeadState::Ready, "spira"),
             |_, _| panic!("no replace"),
             |id, _| {
@@ -6938,9 +6943,11 @@ mod tests {
     #[test_id(tlkgx8o)]
     #[test]
     fn an_amendment_that_would_move_no_evidence_is_refused_at_done() {
-        let (code, out) =
-            super::skuld_draft_notes_refusal("sp-r1", "### Amend sp-x: Fix x\nno blank line\n")
-                .unwrap();
+        let (code, out) = super::skuld_draft_notes_refusal(
+            "sp-r1",
+            &of("### Amend sp-x: Fix x\nno blank line\n"),
+        )
+        .unwrap();
         assert_eq!(code, super::REFUSED);
         assert!(out.contains("Fix x") && out.contains("work note"), "{out}");
     }
@@ -6952,7 +6959,7 @@ mod tests {
             "sp-r1",
             None,
             &deps(),
-            "### Amend sp-f1: Fix x\n\ne\n",
+            &of("### Amend sp-f1: Fix x\n\ne\n"),
             no_item,
             |_, _| panic!("no replace"),
             |_, _| panic!("no note"),
@@ -6988,7 +6995,12 @@ mod tests {
             Ok(())
         };
         assert_eq!(
-            super::apply_amends("sp-r1", AMEND, plane(bead::BeadState::Ready, "spira"), note),
+            super::apply_amends(
+                "sp-r1",
+                &of(AMEND),
+                plane(bead::BeadState::Ready, "spira"),
+                note
+            ),
             None
         );
         assert_eq!(
@@ -6999,12 +7011,15 @@ mod tests {
             )]
         );
         assert_eq!(
-            super::apply_amends("sp-r1", "### Draft: New\n\nbody\n", no_item, |_, _| panic!(
-                "a draft files nothing"
-            )),
+            super::apply_amends(
+                "sp-r1",
+                &of("### Draft: New\n\nbody\n"),
+                no_item,
+                |_, _| panic!("a draft files nothing")
+            ),
             None
         );
-        assert_eq!(super::skuld_draft_notes_refusal("sp-r1", AMEND), None);
+        assert_eq!(super::skuld_draft_notes_refusal("sp-r1", &of(AMEND)), None);
     }
 
     #[test_id(ta56fwl)]
@@ -7013,7 +7028,7 @@ mod tests {
         let notes = "### Amend sp-y: One\n\ne\n### Amend sp-x: Two\n\ne\n";
         let (code, out) = super::apply_amends(
             "sp-r1",
-            notes,
+            &of(notes),
             plane(bead::BeadState::Landed, "spira"),
             |_, _| panic!("no note"),
         )
@@ -9450,23 +9465,24 @@ mod tests {
     #[test]
     fn a_skuld_draft_with_prose_on_its_depends_line_is_refused_at_done() {
         let prose = "### Draft: Fix it\n\nDepends: none. Related: sp-7gyqqy (rollback) and sp-0khlo0 (hotfix). Both touch `activate.rs`; sequence them, do not merge them.\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", prose).expect("refused");
+        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(prose)).expect("refused");
         assert_eq!(code, REFUSED);
         assert!(
             msg.contains("Fix it") && msg.contains("work note") && msg.contains("Context"),
             "{msg}"
         );
-        assert!(
-            skuld_draft_notes_refusal("sp-r", "### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
-                .is_none()
-        );
+        assert!(skuld_draft_notes_refusal(
+            "sp-r",
+            &of("### Draft: Fix it\n\nDepends: sp-a, draft 1\n")
+        )
+        .is_none());
     }
 
     #[test_id(t8lhrc6)]
     #[test]
     fn a_skuld_draft_with_a_paragraph_after_its_open_line_is_refused_at_done() {
         let notes = "### Draft: First\n\nbody\nOpen: q; default: d\nCorrection to \"First\": twelve, not eleven.\n### Draft: Second\n\nbody2\n";
-        let (code, msg) = skuld_draft_notes_refusal("sp-r", notes).expect("refused");
+        let (code, msg) = skuld_draft_notes_refusal("sp-r", &of(notes)).expect("refused");
         assert_eq!(code, REFUSED);
         assert!(
             msg.contains("draft \"First\"")
@@ -9482,17 +9498,13 @@ mod tests {
     fn an_information_note_after_a_draft_closes_at_done_and_prose_is_still_refused() {
         let draft = "### Draft: T\n\nbody\nOpen: q; default: d";
         let info = "### Request notes: x\n\nrow a\nrow b";
-        let first = format!("{draft}\n");
-        let notes = [info.to_string(), draft.replace("body", "corrected")]
-            .iter()
-            .fold(first, |held, text| {
-                ::bead::with_drafts(&held, text).unwrap_or_else(|| format!("{held}\n{text}"))
-            });
-        assert!(notes.ends_with(info), "{notes}");
-        assert_eq!(skuld_draft_notes_refusal("sp-r", &notes), None);
+        let corrected = draft.replace("body", "corrected");
+        let book = drafts::notes::Notebook::session(&[&format!("{draft}\n"), info, &corrected]);
+        assert!(book.notes.ends_with(info), "{}", book.notes);
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
         let (code, msg) = skuld_draft_notes_refusal(
             "sp-r",
-            &format!("{draft}\nCorrection: twelve, not eleven.\n"),
+            &of(&format!("{draft}\nCorrection: twelve, not eleven.\n")),
         )
         .expect("refused");
         assert_eq!(code, REFUSED);
@@ -9507,8 +9519,12 @@ mod tests {
     #[test_id(tn2wq8d)]
     #[test]
     fn a_resent_skuld_draft_followed_by_a_no_progress_note_closes_at_done() {
-        let notes = "### Draft: T\n\nbody\nOpen: q\nConcierge: a note\n\n### Draft: T\n\nbody\nOpen: q\n\nNo progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n";
-        assert_eq!(skuld_draft_notes_refusal("sp-r", notes), None);
+        let draft = "### Draft: T\n\nbody\nOpen: q\n";
+        let mut book = drafts::notes::Notebook::session(&[draft]);
+        book.write("bead.sh", "Concierge: a note")
+            .write(drafts::notes::SESSION, draft)
+            .write("dwarf", "No progress (no-commit): nothing moved\n\nHeld for 30m (no-progress streak 2, branch stuck at abc) — not re-claimed until 2026-11-24T10:00:00Z. No attempt charged.\n");
+        assert_eq!(skuld_draft_notes_refusal("sp-r", &book.read()), None);
     }
 
     #[test_id(td6fwh4)]
@@ -10884,7 +10900,7 @@ mod tests {
         assert_eq!(
             plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "hi"]),
+                args: v(&["note", "sp-x1", "hi", "--writer", "note-on:czar"]),
                 stdin: None
             }]
         );
@@ -10899,7 +10915,7 @@ mod tests {
         assert_eq!(
             plan("sp", "note-on", "-", &c).unwrap(),
             vec![Step::Bd {
-                args: v(&["note", "sp-x1", "--stdin"]),
+                args: v(&["note", "sp-x1", "--stdin", "--writer", "note-on:czar"]),
                 stdin: Some("long `prose`".into())
             }]
         );
@@ -11001,7 +11017,7 @@ mod tests {
                     stdin: None
                 },
                 Step::Bd {
-                    args: v(&["note", "sp-a1", "--stdin"]),
+                    args: v(&["note", "sp-a1", "--stdin", "--writer", "reopen:czar"]),
                     stdin: Some("reopened by czar: red on main".into())
                 },
             ]

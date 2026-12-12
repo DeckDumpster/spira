@@ -269,7 +269,9 @@ fn the_subverb_is_a_plain_second_word_and_never_an_id_or_free_text() {
     let _env = testkit::env_read();
     let argv = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        super::subverb_of(&argv(&["content", "note", "sp-a", "x"])),
+        super::subverb_of(&argv(&[
+            "content", "note", "sp-a", "x", "--writer", "bead.sh"
+        ])),
         Some("note")
     );
     assert_eq!(super::subverb_of(&argv(&["history", "sp-a1b2"])), None);
@@ -389,7 +391,7 @@ fn a_span_records_the_cutoff_only_for_a_call_the_cutoff_abandoned() {
     let cut = send_spanned(
         &parked.door,
         Some(&spans.sink),
-        &["content", "note", "sp-a", "x"],
+        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
         None,
         None,
     );
@@ -405,7 +407,7 @@ fn a_span_records_the_cutoff_only_for_a_call_the_cutoff_abandoned() {
     let cut = send_spanned(
         &ledgered.door,
         Some(&spans.sink),
-        &["content", "note", "sp-b", "y"],
+        &["content", "note", "sp-b", "y", "--writer", "bead.sh"],
         None,
         Some("req-cut"),
     );
@@ -442,7 +444,7 @@ fn a_span_cut_at_its_deadline_says_where_its_time_went() {
     let cut = send_spanned(
         &parked.door,
         Some(&sink.sink),
-        &["content", "note", "sp-a", "x"],
+        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
         None,
         None,
     );
@@ -452,7 +454,7 @@ fn a_span_cut_at_its_deadline_says_where_its_time_went() {
     let cut = send_spanned(
         &ledgered.door,
         Some(&sink.sink),
-        &["content", "note", "sp-b", "y"],
+        &["content", "note", "sp-b", "y", "--writer", "bead.sh"],
         None,
         Some("req-stages"),
     );
@@ -515,7 +517,7 @@ fn a_cut_spans_after_answer_steps_add_up_to_the_whole() {
     let cut = send_spanned(
         &parked.door,
         Some(&sink.sink),
-        &["content", "note", "sp-a", "x"],
+        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
         None,
         None,
     );
@@ -1028,7 +1030,7 @@ fn a_ledgered_writes_span_says_how_long_the_ledger_lock_and_its_disk_took() {
         deadlines: three_seconds(),
         task_reads: None,
     });
-    let argv = ["content", "note", "sp-a", "x"];
+    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"];
     let (code, out) = send_spanned(&door, Some(&sink.sink), &argv, None, Some("req-1"));
     assert_eq!(code, 0, "{out}");
     let spans = sink.received();

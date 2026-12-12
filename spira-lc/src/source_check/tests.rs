@@ -17,13 +17,23 @@ struct Fake {
 }
 
 fn row(title: &str, description: &str, notes: &str) -> Row {
-    Row {
+    let mut row = Row {
         title: title.into(),
         description: description.into(),
-        notes: notes.into(),
+        notes: String::new(),
         external_ref: String::new(),
         metadata: serde_json::Map::new(),
-    }
+    };
+    session_notes(&mut row, notes.into());
+    row
+}
+
+/// `notes` as the row's own session wrote them.
+fn session_notes(row: &mut Row, notes: String) {
+    let record = drafts::notes::entry(0, notes.len(), drafts::notes::SESSION);
+    row.metadata
+        .insert(drafts::notes::RECORD_KEY.into(), record.into());
+    row.notes = notes;
 }
 
 impl Fake {
@@ -290,10 +300,13 @@ fn after_one_judged_draft_is_filed_and_the_other_declined_the_verdict_still_read
         ::bead::draft_key(::bead::DraftMark::Declined, "B"),
         "no".into(),
     );
-    let a = sc::judgeable(NOTES, &serde_json::Map::new())
-        .into_iter()
-        .find(|j| j.title == "A")
-        .unwrap();
+    let a = sc::judgeable(
+        &drafts::notes::Notebook::session(&[NOTES]).read(),
+        &serde_json::Map::new(),
+    )
+    .into_iter()
+    .find(|j| j.title == "A")
+    .unwrap();
     assert_eq!(sc::call_over(md, &a.title, &a.digest), Some(Call::Match));
     assert!(unjudged("sp-pass", &fake).is_none(), "the pass may end");
 }
@@ -506,8 +519,10 @@ fn a_request_judged_twice_prints_both_verdicts() {
         "requirement: \"first round\" | missing",
     )
     .unwrap();
-    fake.rows.get_mut("sp-req").unwrap().notes =
-        format!("{NOTES}### Draft: C\n\nthird draft line\n\n");
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("{NOTES}### Draft: C\n\nthird draft line\n\n"),
+    );
     say(
         &mut fake,
         &["match"],
