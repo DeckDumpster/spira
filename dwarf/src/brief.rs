@@ -1510,20 +1510,7 @@ mod tests {
             .split(',')
             .filter(|r| r.ends_with("--help)"))
             .collect();
-        let bare = [
-            "work",
-            "testenv",
-            "spira-config",
-            "test-registry",
-            "spira-lint",
-            "release",
-            "landing-pass",
-            "queue",
-            "round-vm",
-            "rule",
-            "gate",
-            "doctor",
-        ];
+        let bare = ["work", "testenv", "test-registry"];
         let mut want: Vec<String> = bare.iter().map(|t| format!("Bash({t} --help)")).collect();
         want.push("Bash(work * --help)".into());
         assert_eq!(rows, want.iter().map(String::as_str).collect());

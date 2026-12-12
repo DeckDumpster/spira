@@ -311,7 +311,7 @@ it would let unreleased code run. `release_env::tool(name)` finds one of the har
 release, never by `PATH` search.
 
 `model-bin/` is a directory of relative symlinks to the few programs a dwarf's model is allowed to call
-(`work`, `testenv`, `repo-contract`, `test-registry`).
+(`work`, `testenv`, `repo-contract`, `test-registry`, `steward`).
 
 ### The config delta and key retirement
 
