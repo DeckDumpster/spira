@@ -47,13 +47,11 @@ pub fn check_collisions(instance: &str, host: &HostValues) -> Result<(), Vec<Str
 /// detached-HEAD tag checkout.
 pub fn check_landref(host: &HostValues) -> Result<(), String> {
     let exe = crate::bootstrap::argv0_path();
-    let registry = std::cell::LazyCell::new(|| registry_of(host));
     let unmeasured = currency(
-        &host.repo,
+        host,
         exe.as_deref(),
-        no_spira_units_installed(&crate::bootstrap::unit_dir()),
-        || registry.home_repo().to_string(),
-        || spira_config::repos::landref(&registry, &host.repo),
+        &crate::bootstrap::unit_dir(),
+        std::cell::LazyCell::new(|| registry_of(host)),
     )?;
     if let Some(line) = unmeasured {
         println!("{line}");
@@ -63,19 +61,21 @@ pub fn check_landref(host: &HostValues) -> Result<(), String> {
 
 /// `Ok(Some(line))`: the release was not judged, and the line says why.
 fn currency(
-    repo: &str,
+    host: &HostValues,
     exe: Option<&Path>,
-    fresh_install: bool,
-    home_repo: impl Fn() -> String,
-    landref: impl Fn() -> Option<String>,
+    unit_dir: &Path,
+    registry: impl std::ops::Deref<Target = spira_config::repos::Registry>,
 ) -> Result<Option<String>, String> {
     if let Some(built_from) = exe.and_then(release_of).and_then(built_from) {
-        let home = home_repo();
+        let home = registry.home_repo();
         if built_from != home {
             return Ok(Some(format!("install: release was built from repository {built_from}, the home repository is {home} — release currency not measured here")));
         }
     }
-    landref_currency(repo, exe, fresh_install, landref).map(|()| None)
+    landref_currency(&host.repo, exe, no_spira_units_installed(unit_dir), || {
+        spira_config::repos::landref(&registry, &host.repo)
+    })
+    .map(|()| None)
 }
 
 fn no_spira_units_installed(unit_dir: &Path) -> bool {
@@ -153,21 +153,13 @@ fn release_of(exe: &Path) -> Option<&Path> {
 
 /// The commit a release directory records in its `MANIFEST`; `None` for anything that is not one.
 fn release_commit(release: &Path) -> Option<String> {
-    manifest_header(release, "commit")
+    spira_config::resolve::read_manifest_field(release, "commit")
 }
 
 /// The repository a release says it was built from.
 fn built_from(release: &Path) -> Option<String> {
     release_commit(release)?;
-    manifest_header(release, "repo")
-}
-
-fn manifest_header(release: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(release.join("MANIFEST")).ok()?;
-    text.lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    spira_config::resolve::read_manifest_field(release, "repo")
 }
 
 /// A release is as current as its own commit, never the lagging checkout's HEAD.
@@ -427,12 +419,19 @@ mod tests {
         let (d, _) = repo_with_commits(1);
         let unknown = "0".repeat(40);
         let rel = release_dir_at(&format!("{unknown}\n{manifest_tail}"));
+        let units = testkit::TempDir::new("units");
+        std::fs::write(units.path().join("spira-watchdog-x.timer"), "").unwrap();
+        let host = HostValues {
+            repo: d.path().to_str().unwrap().into(),
+            ..Default::default()
+        };
+        let env = [("SPIRA_HOME_REPO".to_string(), home.to_string())].into();
+        let registry = spira_config::repos::Registry::new(None, &env, d.path());
         currency(
-            d.path().to_str().unwrap(),
+            &host,
             Some(&rel.path().join("bin/units-install")),
-            false,
-            || home.into(),
-            || Some("main".into()),
+            units.path(),
+            &registry,
         )
     }
 
