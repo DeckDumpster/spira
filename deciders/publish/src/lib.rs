@@ -206,6 +206,16 @@ pub struct Repo {
     /// Git's own message when the fetch of the forge branch, or the read of it, failed.
     #[serde(default)]
     pub fetch_error: Option<String>,
+    /// When the fetch this read ran (or, `kept`, repeats) began, on `observed_at`'s clock; a failed
+    /// fetch always carries it.
+    #[serde(default)]
+    pub fetch_began: Option<u64>,
+    /// The runtime process that ran that fetch.
+    #[serde(default)]
+    pub fetch_process: String,
+    /// A release activation was running during that fetch.
+    #[serde(default)]
+    pub fetch_in_activation: bool,
     /// Beside a `fetch_error`: how far the last forge tip read trails the land ref, or why that could
     /// not be counted.
     #[serde(default)]
@@ -247,7 +257,13 @@ pub struct FetchFailing {
     /// `observed_at` of the first failure.
     pub since: u64,
     pub first: String,
-    /// The message and count last mailed; a count of `None` could not be taken.
+    /// The process of the reference failure and its `observed_at`: only a fetch that process began
+    /// later shows the failure lasting.
+    #[serde(default)]
+    pub process: String,
+    #[serde(default)]
+    pub seen_at: u64,
+    /// The message and count mailed, set once an episode; a count of `None` could not be taken.
     #[serde(default)]
     pub noted: Option<(String, Option<u64>)>,
 }
@@ -765,9 +781,10 @@ impl Machine<'_> {
             .is_some_and(|f| !f.iter().any(|e| own.contains(&e.as_str())))
     }
 
-    /// Mails a fetch that has now failed twice running with commits left unpublished, once per
-    /// distinct message and count. A kept read repeats a fetch already counted. A count that cannot
-    /// be taken is mailed too: it is not a count of zero.
+    /// Mails, once an episode, a fetch that fails again after its failure was observed. A kept
+    /// read, a fetch already running by then and one an activation loads down prove nothing
+    /// lasts; nor does another process's first failure, which becomes the one to outlast. A count
+    /// that cannot be taken is mailed too: it is not a count of zero.
     fn fetch_episode(&mut self, r: &Repo) {
         if r.mode != "queue.local" || r.unpublished || r.stopped {
             return;
@@ -781,25 +798,41 @@ impl Machine<'_> {
         if r.kept {
             return;
         }
+        let Some(began) = r.fetch_began else {
+            eprintln!(
+                "{NAME}: {}: a failed fetch carries no begin stamp; the observe is defective",
+                self.repo
+            );
+            return;
+        };
         let why = clipped(why);
         let Some(episode) = &mut self.rc.fetch_failing else {
             self.rc.fetch_failing = Some(FetchFailing {
                 since: r.observed_at,
                 first: why,
+                process: r.fetch_process.clone(),
+                seen_at: r.observed_at,
                 noted: None,
             });
             return;
         };
+        if episode.process != r.fetch_process {
+            episode.process = r.fetch_process.clone();
+            episode.seen_at = r.observed_at;
+            return;
+        }
+        if began <= episode.seen_at || r.fetch_in_activation || episode.noted.is_some() {
+            return;
+        }
         let trail = r
             .trail
             .clone()
             .unwrap_or_else(|| Err("the probe did not count it".into()));
         let count = trail.as_ref().ok().map(|t| t.count);
-        let fact = (why.clone(), count);
-        if count == Some(0) || episode.noted.as_ref() == Some(&fact) {
+        if count == Some(0) {
             return;
         }
-        episode.noted = Some(fact);
+        episode.noted = Some((why.clone(), count));
         let behind = match trail {
             Ok(t) => format!(
                 "{} commit(s) on the land ref are not on the last forge tip read; the oldest arrived {}.",

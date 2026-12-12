@@ -66,6 +66,8 @@ pub struct Seen {
     rec_pr: Option<u64>,
     forge_sha: Option<String>,
     fetch_error: Option<String>,
+    fetch_began: Option<u64>,
+    fetch_in_activation: bool,
     trail: Option<Result<Trail, String>>,
     diverged: Option<bool>,
     pr: Pr,
@@ -78,6 +80,24 @@ pub struct Seen {
 
 /// The last read of each repo, in this process only: a restart reads again.
 pub type Kept = std::sync::Mutex<BTreeMap<String, Seen>>;
+
+/// This process's name, different for every start of the program.
+fn process_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let started = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        format!("{}.{}", std::process::id(), started.as_nanos())
+    })
+}
+
+/// Whether a release activation was running at or since `at`; an unreadable record or bound
+/// says not, so the failure still counts.
+fn activating_since(run_dir: &std::path::Path, at: u64) -> bool {
+    spira_config::process::cfg_parse("SPIRA_ACTIVATION_STORE_BOUND")
+        .ok()
+        .and_then(|bound| task_kernel::activation::activation_window(run_dir, at, bound))
+        .is_some()
+}
 
 /// The publish task's fetch of one branch of a forge remote.
 pub fn fetch_forge(
@@ -121,11 +141,14 @@ fn read(
     at_forge: bool,
     stopped: bool,
     rec: Option<&PublishRec>,
+    run_dir: &std::path::Path,
 ) -> Result<Seen, String> {
+    let mut fetch_began = None;
     let forged = target.map(|(remote, branch)| {
         if at_forge {
             return Ok(head_sha.to_string());
         }
+        fetch_began = Some(spira_config::vtime::now_epoch());
         fetch_forge((refs, name), dir, remote, branch, Duration::from_secs(30))?;
         git(
             dir,
@@ -138,6 +161,8 @@ fn read(
         Some(Err(why)) => (None, Some(why)),
         None => (None, None),
     };
+    let fetch_in_activation =
+        fetch_error.is_some() && fetch_began.is_some_and(|at| activating_since(run_dir, at));
     let trail = target
         .filter(|_| fetch_error.is_some())
         .map(|t| trail(dir, landref, t));
@@ -202,6 +227,8 @@ fn read(
         rec_pr: rec.map(|r| r.pr),
         forge_sha,
         fetch_error,
+        fetch_began,
+        fetch_in_activation,
         trail,
         diverged,
         pr,
@@ -277,6 +304,7 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                     at_forge,
                     stopped,
                     publish_rec.as_ref(),
+                    &e.run_dir,
                 )?;
                 kept().insert(name.clone(), s.clone());
                 s
@@ -289,6 +317,8 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let Seen {
             forge_sha,
             fetch_error,
+            fetch_began,
+            fetch_in_activation,
             trail,
             diverged,
             pr,
@@ -321,6 +351,9 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 open_publish_prs,
                 forge_sha,
                 fetch_error,
+                fetch_began,
+                fetch_process: process_id().into(),
+                fetch_in_activation,
                 trail,
                 unfetched: at_forge,
                 head_sha,
