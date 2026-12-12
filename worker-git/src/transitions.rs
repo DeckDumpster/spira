@@ -398,6 +398,7 @@ mod tests {
                 reason: String::new(),
                 at,
                 restarted: vec![],
+                cause: None,
                 ready: None,
                 previous: None,
             }],
@@ -430,6 +431,7 @@ mod tests {
                 reason: String::new(),
                 at: 700,
                 restarted: vec![],
+                cause: None,
                 ready: None,
                 previous: None,
             }],
@@ -544,6 +546,7 @@ mod unanswered {
             reason: String::new(),
             at: ACTIVATED_AT,
             restarted: vec![],
+            cause: None,
             ready: None,
             previous: None,
         };
