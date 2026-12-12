@@ -543,6 +543,23 @@ mod tests {
         );
     }
 
+    #[test_id(t9q1azr)]
+    #[test]
+    fn a_bound_session_reads_another_requests_source_check_ledger() {
+        let rig = rig(answered("", ""));
+        let read = argv_line(&[
+            "work",
+            "sp-a",
+            "source-verdict",
+            "show",
+            "sp-b",
+            "--actor",
+            "builder",
+        ]);
+        send(&rig.path, &read);
+        assert_eq!(rig.seen.recv().unwrap(), read);
+    }
+
     #[test_id(tyj0ada)]
     #[test]
     fn a_second_item_named_by_design_is_carried_and_one_named_elsewhere_is_not() {

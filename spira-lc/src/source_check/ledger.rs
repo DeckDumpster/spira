@@ -2,7 +2,69 @@
 //! separated by ` | `. A row it cannot read refuses the whole ledger, so no count rests on a
 //! guess about what a line meant.
 
+use ::bead::source_check::row_fails;
 use serde_json::{json, Value};
+
+/// A recorded ledger (the shape of [`Ledger::json`]), every row whole and on its own line; a row
+/// a gaps count includes opens with `FAIL`.
+pub fn printed(ledger: &Value) -> Vec<String> {
+    let each = |key: &str| ledger[key].as_array().into_iter().flatten();
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let quoted = |v: &Value| format!("\"{}\"", text(v));
+    let line = |key: &str, row: &Value, fields: Vec<String>| {
+        let mark = if row_fails(key, row) {
+            "FAIL "
+        } else {
+            "     "
+        };
+        format!("{mark}{}", fields.join(" | "))
+    };
+    let mut out = Vec::new();
+    for r in each("requirements") {
+        let mut fields = vec!["requirement".into(), text(&r["mark"]), quoted(&r["quote"])];
+        if r["draft_line"].is_string() {
+            fields.push(format!("draft line: {}", quoted(&r["draft_line"])));
+        }
+        out.push(line("requirements", r, fields));
+    }
+    for a in each("adds") {
+        out.push(line("adds", a, vec!["adds".into(), text(a)]));
+    }
+    for i in each("identity") {
+        let held = |k: &str| format!("{k}: {}", text(&i[k]));
+        out.push(line(
+            "identity",
+            i,
+            vec![
+                "identity".into(),
+                text(&i["thing"]),
+                held("name"),
+                held("place"),
+                held("authority"),
+            ],
+        ));
+    }
+    for p in each("premises") {
+        let mut fields = vec!["premise".into(), text(&p["mark"]), quoted(&p["claim"])];
+        if p["path"].is_string() {
+            fields.push(text(&p["path"]));
+        }
+        out.push(line("premises", p, fields));
+    }
+    for a in each("acceptance") {
+        let failed = row_fails("acceptance", a);
+        let mark = if failed { "fails" } else { "passes" };
+        out.push(line(
+            "acceptance",
+            a,
+            vec!["acceptance".into(), mark.into(), text(&a["step"])],
+        ));
+    }
+    for f in each("findings") {
+        out.push(line("findings", f, vec!["finding".into(), text(f)]));
+    }
+    out
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
