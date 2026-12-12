@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use deciders::gate_worker::{gate_timeout, lock_wait, KILLED};
 pub use deciders::gate_worker::{
-    leg_key, leg_paths, Carry, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
-    DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, RETURN, TIP, WITHDRAW,
+    leg_key, leg_paths, Carry, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CANCEL, CLAIM,
+    COMPLETE, DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, RETURN, TIP,
+    WITHDRAW,
 };
 
 /// `classify`'s answer: the verdict and the reason a non-verdict carries.
@@ -290,7 +291,10 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
         })?;
     let word = run.outcome.word();
     let cancelled = run.outcome == landing_pass::model::GateOutcome::NoVerdict
-        && run.reason.as_deref() == Some("cancelled");
+        && matches!(
+            run.reason.as_deref(),
+            Some("cancelled" | landing_pass::gateq::HOST_ROUND)
+        );
     let (repo, branch, tip, bead) = (
         job.repo.clone(),
         job.branch.clone(),
@@ -320,6 +324,7 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
     }
     if cancelled && matches!((p.bead_state)(&bead), Ok(Some(s)) if s == "REWORK") {
         drop(q.take_done(&repo, &branch, &tip));
+        q.withdraw(&repo, &branch, &tip);
         word = "cancelled, sent back: nothing kept".to_string();
     }
     let (out, rc) = leg_paths(&p.run_dir.display().to_string(), f.slot, "gate", &f.job);
@@ -357,6 +362,14 @@ pub fn return_claim(p: &Ports, input: &str) -> Result<String, String> {
         .release(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .map(|_| format!("slot {} returned {}", sj.slot, sj.job.key()))
         .ok_or_else(|| format!("{RETURN}: slot {} does not hold {}", sj.slot, sj.job.key()))
+}
+
+/// Ask a running gate to give the host to a round.
+pub fn cancel(p: &Ports, input: &str) -> Result<String, String> {
+    let sj = slot_job(input, CANCEL)?;
+    queue(p)
+        .yield_to_round(&sj.job.bead, &sj.job.branch)
+        .map_err(|why| format!("{CANCEL}: {why}"))
 }
 
 /// A sent-back bead's gate leaves the queue; one whose row is not in REWORK keeps its gate.
@@ -430,6 +443,18 @@ mod tests {
         crate::gate_worker::complete(&p, &serde_json::to_string(&filing).unwrap()).unwrap();
         let done = q.peek_done("spira", "spira/sp-a", "t1").unwrap();
         assert_eq!(done.run.merged_onto(), Some("b1"));
+    }
+
+    #[test_id(tb7ah14)]
+    #[test]
+    fn the_decider_watches_the_file_a_round_takes_the_host_with() {
+        use decider::{Decider, Watch};
+        assert!(
+            deciders::gate_worker::Decide::WATCHES.contains(&Watch::PathUnder(
+                "SPIRA_ROUND_VM_STATE_DIR",
+                round_vm::host::SLOT_FILE
+            ))
+        );
     }
 
     #[test_id(tm8vwec)]

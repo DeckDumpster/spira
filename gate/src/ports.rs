@@ -572,8 +572,8 @@ pub trait World {
     // ---- the gate machine (machine.rs)
     /// Persist the run's record. Err is a refusal: a gate that cannot record its moves judges nothing.
     fn machine_save(&self, run: &Path, r: &crate::machine::Run) -> Result<(), String>;
-    /// `gate cancel` left a request for `id`.
-    fn machine_cancelled(&self, run: &Path, id: &str) -> bool;
+    /// The reason a `gate cancel` request left for `id` ends the run with.
+    fn machine_cancelled(&self, run: &Path, id: &str) -> Option<&'static str>;
     fn machine_clear_cancel(&self, run: &Path, id: &str);
 
     // ---- time and signals

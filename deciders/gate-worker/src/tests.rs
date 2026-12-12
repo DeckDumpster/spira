@@ -1094,3 +1094,90 @@ fn the_admission_decision_counts_the_gates_started_in_the_same_pass() {
     let d = observed(&carry(vec![Slot::default(); 2]), &snap);
     assert_eq!(names(&d), [CLAIM]);
 }
+
+fn express(branch: &str) -> Job {
+    Job {
+        express: true,
+        ..job("r", branch, "2")
+    }
+}
+
+#[test_id(t291aqq)]
+#[test]
+fn a_round_taking_the_host_cancels_the_running_non_express_gate_and_leaves_the_express_one() {
+    let (plain, urgent) = (
+        Job {
+            fix: true,
+            ..job("r", "a", "1")
+        },
+        express("b"),
+    );
+    let carried = carry(vec![gating(&plain), gating(&urgent)]);
+    let running = Leg {
+        running: true,
+        ..Leg::default()
+    };
+    let mut snap = snapshot(vec![], 0);
+    snap.legs.insert(0, running.clone());
+    snap.legs.insert(1, running);
+    assert!(names(&observed(&carried, &snap)).is_empty());
+    snap.host_round_open = true;
+    let d = observed(&carried, &snap);
+    let [cancel] = requests(&d)[..] else {
+        panic!("{:?}", d.effects)
+    };
+    assert_eq!(
+        (cancel.name.as_str(), cancel.input.as_str()),
+        (CANCEL, slot_input(0, &plain).as_str())
+    );
+    assert_eq!(d.carry, carried);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+}
+
+#[test_id(tlkqjlh)]
+#[test]
+fn a_round_taking_the_host_returns_a_claimed_job_to_the_queue_before_its_leg_starts() {
+    let plain = job("r", "a", "1");
+    let carried = carry(vec![slot(State::Claimed, &plain)]);
+    let mut snap = snapshot(vec![], 1);
+    snap.host_round_open = true;
+    let d = observed(&carried, &snap);
+    let [back] = requests(&d)[..] else {
+        panic!("{:?}", d.effects)
+    };
+    assert_eq!(
+        (back.name.as_str(), back.input.as_str()),
+        (RETURN, slot_input(0, &plain).as_str())
+    );
+    let late = answer(&d.carry, TIP, &plain, 0, ok("1"));
+    assert!(late.effects.is_empty(), "{:?}", late.effects);
+
+    snap.host_round_open = false;
+    assert!(names(&observed(&carried, &snap)).is_empty());
+    let express_claim = carry(vec![slot(State::Claimed, &express("b"))]);
+    snap.host_round_open = true;
+    assert!(names(&observed(&express_claim, &snap)).is_empty());
+}
+
+#[test_id(t9c2pkb)]
+#[test]
+fn a_leg_asked_to_start_as_the_round_takes_the_host_is_cancelled_until_it_ends() {
+    let plain = job("r", "a", "1");
+    let carried = carry(vec![slot(State::Gating, &plain)]);
+    let mut snap = snapshot(vec![], 0);
+    assert!(names(&observed(&carried, &snap)).is_empty());
+    snap.host_round_open = true;
+    let d = observed(&carried, &snap);
+    assert_eq!(names(&d), [CANCEL]);
+    let up = started(&plain, ok("started"), &d.carry);
+    let running = Leg {
+        running: true,
+        ..Leg::default()
+    };
+    assert_eq!(
+        names(&observed(&up.carry, &with_leg(snap.clone(), running))),
+        [CANCEL]
+    );
+    let ended = observed(&up.carry, &with_leg(snap, leg(Some(75), "NO_VERDICT")));
+    assert_eq!(names(&ended), [RETAIN_OUTPUT, COMPLETE]);
+}

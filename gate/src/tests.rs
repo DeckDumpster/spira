@@ -267,6 +267,8 @@ struct Fake {
     machine_err: RefCell<Option<String>>,
     /// A cancel request appears once the record holds this many events.
     cancel_at: Cell<Option<usize>>,
+    /// The cancel request is one a round taking the host made.
+    cancel_for_host_round: Cell<bool>,
 }
 
 fn ctx() -> Ctx {
@@ -476,6 +478,7 @@ impl Fake {
             machine: RefCell::default(),
             machine_err: RefCell::default(),
             cancel_at: Cell::new(None),
+            cancel_for_host_round: Cell::new(false),
             published: RefCell::default(),
             publish_discards: Cell::new(false),
         }
@@ -1363,12 +1366,17 @@ impl World for Fake {
         self.machine.borrow_mut().push(r.clone());
         Ok(())
     }
-    fn machine_cancelled(&self, _: &Path, _: &str) -> bool {
-        self.cancel_at.get().is_some_and(|n| {
+    fn machine_cancelled(&self, _: &Path, _: &str) -> Option<&'static str> {
+        let asked = self.cancel_at.get().is_some_and(|n| {
             self.machine
                 .borrow()
                 .last()
                 .is_some_and(|r| r.events.len() >= n)
+        });
+        asked.then_some(if self.cancel_for_host_round.get() {
+            crate::machine::HOST_ROUND
+        } else {
+            "cancelled"
         })
     }
     fn machine_clear_cancel(&self, _: &Path, _: &str) {}
@@ -9669,6 +9677,41 @@ mod machine_events {
             "{}",
             last_reason(&f)
         );
+    }
+
+    #[test_id(t5qsy11)]
+    #[test]
+    fn a_run_cancelled_for_a_host_round_records_nothing_in_the_lifecycle() {
+        for (host_round, reason, recorded) in [(true, "host-round", 0), (false, "cancelled", 1)] {
+            let f = Fake::new();
+            f.put_var("SPIRA_GATE_BEAD", "sp-a");
+            f.cancel_at.set(Some(2));
+            f.cancel_for_host_round.set(host_round);
+            assert_eq!(f.run(), 75, "{}", f.stderr());
+            assert!(
+                f.verdict_line().contains(&format!("reason={reason}")),
+                "{}",
+                f.verdict_line()
+            );
+            assert_eq!(super::certified(&f, "infra"), recorded, "{reason}");
+        }
+    }
+
+    #[test_id(t3u5djp)]
+    #[test]
+    fn a_host_round_cancel_that_stops_a_waiting_run_is_not_read_as_died_or_charged() {
+        let f = Fake::new();
+        f.put_var("SPIRA_GATE_BEAD", "sp-a");
+        f.signal.set(true);
+        f.cancel_at.set(Some(4));
+        f.cancel_for_host_round.set(true);
+        assert_eq!(f.run(), 75);
+        assert!(
+            f.verdict_line().contains("reason=host-round"),
+            "{}",
+            f.verdict_line()
+        );
+        assert_eq!(super::certified(&f, "infra"), 0);
     }
 
     #[test_id(tj3mk9n)]

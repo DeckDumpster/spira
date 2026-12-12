@@ -19,6 +19,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_RUN", "run/x"),
     ("SPIRA_BUILD_CPU_WEIGHT", ""),
     ("SPIRA_GATE_IO_SOME_AVG10_MAX", "20"),
+    ("SPIRA_ROUND_VM_STATE_DIR", "round-vm"),
 ];
 
 fn job() -> gw::Job {

@@ -40,6 +40,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (gate_worker::RETURN, |env, input| {
         gate_worker::return_claim(&env.gate(), input)
     }),
+    (gate_worker::CANCEL, |env, input| {
+        gate_worker::cancel(&env.gate(), input)
+    }),
     (gate_worker::WITHDRAW, |env, input| {
         gate_worker::withdraw(&env.gate(), input)
     }),
@@ -1045,6 +1048,40 @@ pub(crate) mod tests {
             drop(q.take_done(REPO, "feature", "abc123"));
             assert!(q.enqueue(&job).unwrap());
         }
+    }
+
+    #[test_id(t7wxi2u)]
+    #[test]
+    fn a_gate_cancelled_for_a_host_round_is_queued_again_as_it_was_with_no_verdict_filed() {
+        let root = testkit::TempDir::new("git-gate-host-round");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let out = "gate: VERDICT=NO_VERDICT reason=host-round branch=feature repo=r suite=-\n";
+        let job = Job::new(REPO, "feature", "sp-red", "abc123", true).with_priority(1);
+        let q = GateQueue::new(dir);
+        assert!(q.enqueue(&job).unwrap());
+        for (state, queued) in [("SUBMITTED", vec![job.clone()]), ("REWORK", vec![])] {
+            let env = in_state(env(dir, &said), state);
+            run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+            run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
+            assert_eq!(q.peek_done(REPO, "feature", "abc123"), None, "{state}");
+            assert_eq!(q.queued(), queued, "{state}");
+            assert!(names(&dir.join("gate-worker/claimed/0")).is_empty());
+        }
+        assert!(!said.lock().unwrap().iter().any(|s| s.starts_with("hold ")));
+
+        assert!(run(
+            &in_state(env(dir, &said), "SUBMITTED"),
+            gate_worker::CANCEL,
+            &slot_job(&job)
+        )
+        .is_err());
+        gate_running(dir, "sp-red");
+        run(&env(dir, &said), gate_worker::CANCEL, &slot_job(&job)).unwrap();
+        assert_eq!(
+            gate::machine::cancel_cause(dir, "sp-red"),
+            Some(gate::machine::HOST_ROUND)
+        );
     }
 
     #[test_id(tx6x2pp)]

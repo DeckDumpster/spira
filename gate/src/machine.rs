@@ -237,6 +237,30 @@ pub fn clear_cancel(run: &Path, id: &str) {
     let _ = std::fs::remove_file(cancel_path(run, id));
 }
 
+/// The NO_VERDICT reason of a run cancelled because a round took the host: the lifecycle records
+/// nothing for it and its job is queued again.
+pub const HOST_ROUND: &str = "host-round";
+const HOST_ROUND_WHY: &str = "host-round: a round has taken this host";
+
+/// The reason a run cancelled by the request on file ends with; `None` when there is none.
+pub fn cancel_cause(run: &Path, id: &str) -> Option<&'static str> {
+    let why = std::fs::read_to_string(cancel_path(run, id)).ok()?;
+    Some(if why.trim_end() == HOST_ROUND_WHY {
+        HOST_ROUND
+    } else {
+        "cancelled"
+    })
+}
+
+/// [`request_cancel`] for a round taking the host. A request already on file stands: any other
+/// cause decides what becomes of the run.
+pub fn request_host_round_cancel(run: &Path, id: &str) -> Result<String, String> {
+    if cancel_requested(run, id) {
+        return Ok(format!("gate {id} is already asked to cancel"));
+    }
+    request_cancel(run, id, HOST_ROUND_WHY)
+}
+
 /// Records the cancel request. `Err` names the state that refuses it.
 pub fn request_cancel(run: &Path, id: &str, why: &str) -> Result<String, String> {
     let Some(r) = load(run, id)? else {
@@ -455,6 +479,21 @@ mod tests {
         assert!(cancel_requested(t.path(), "sp-2"));
         clear_cancel(t.path(), "sp-2");
         assert!(!cancel_requested(t.path(), "sp-2"));
+    }
+
+    #[test_id(twrvczr)]
+    #[test]
+    fn a_host_round_cancel_is_told_apart_and_never_replaces_another_cancel() {
+        let t = tmp("host-round");
+        let mut r = Run::new("sp-1", "b", "spira");
+        r.record(Queued, "q", 1).unwrap();
+        save(t.path(), &r).unwrap();
+        assert_eq!(cancel_cause(t.path(), "sp-1"), None);
+        request_host_round_cancel(t.path(), "sp-1").unwrap();
+        assert_eq!(cancel_cause(t.path(), "sp-1"), Some(HOST_ROUND));
+        request_cancel(t.path(), "sp-1", "a round holds sp-1").unwrap();
+        request_host_round_cancel(t.path(), "sp-1").unwrap();
+        assert_eq!(cancel_cause(t.path(), "sp-1"), Some("cancelled"));
     }
 
     #[test_id(tnutuch)]

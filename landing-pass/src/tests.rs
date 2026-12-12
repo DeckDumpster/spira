@@ -5527,6 +5527,44 @@ fn a_cancelled_gate_charges_its_round_held_member_nothing() {
     assert!(q.queued().is_empty());
 }
 
+#[test_id(txuwd4n)]
+#[test]
+fn a_gate_cancelled_for_a_host_round_charges_its_submitted_bead_nothing() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    let job = crate::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false).with_priority(1);
+    q.enqueue(&job).unwrap();
+    q.claim_job(0, "spira", "spira/sp-a", "t1").unwrap();
+    q.settle(
+        0,
+        &crate::gateq::Done {
+            job: job.clone(),
+            run: GateRun::parse(
+                75,
+                "gate: VERDICT=NO_VERDICT reason=host-round branch=b repo=spira suite=-\n".into(),
+            ),
+            started_ms: 1,
+            finished_ms: 2,
+            gate: String::new(),
+        },
+    )
+    .unwrap();
+    h.run();
+    assert!(h.logged("CHECK6 sp-a: spira/sp-a is already with gate-worker at t1"));
+    assert!(
+        h.lc.certified.borrow().is_empty(),
+        "{:?}",
+        h.lc.certified.borrow()
+    );
+    assert!(h.lc.holds.borrow().is_empty());
+    assert!(!h.lib.has("noverdict"), "{:?}", h.lib.calls.borrow());
+    assert_eq!(back_off_record(&h, "sp-a"), None);
+    assert!(!spira_config::gate_death::ledger_gate_runs(&h.s.run).exists());
+    assert_eq!(q.queued(), [job]);
+    assert!(q.claimed(0).is_empty());
+}
+
 #[test_id(tbaqu9n)]
 #[test]
 fn a_provisional_member_whose_gate_went_green_keeps_its_verdict_for_the_round() {

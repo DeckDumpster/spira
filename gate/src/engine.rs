@@ -3261,12 +3261,8 @@ impl<'w, W: World> Trial<'w, W> {
         w.machine_save(run, r).map_err(|e| {
             v(NOVERDICT, "machine-fault", format!("gate: cannot record the gate's move to {}: {e} — refusing to judge what it cannot record", to.as_str()))
         })?;
-        if w.machine_cancelled(run, &r.id) {
-            return Err(v(
-                NOVERDICT,
-                "cancelled",
-                "gate: cancelled by `gate cancel`",
-            ));
+        if let Some(cause) = w.machine_cancelled(run, &r.id) {
+            return Err(v(NOVERDICT, cause, "gate: cancelled by `gate cancel`"));
         }
         Ok(())
     }
@@ -3298,6 +3294,8 @@ impl<'w, W: World> Trial<'w, W> {
         let tip = self.s.branch_tip.clone();
         let rec = if let Some(r) = crate::recording::not_attempted(&self.s.bead, &tip) {
             r
+        } else if vd.reason == machine::HOST_ROUND {
+            crate::recording::Recording::not_attempted(&tip, "a round took the host")
         } else {
             let (o, d) = match vd.status {
                 PASS => ("pass", self.s.key.clone()),
@@ -3737,8 +3735,8 @@ impl<'w, W: World> Trial<'w, W> {
         let judged = w.now();
         if vd.reason == "died" {
             if let Some(r) = &self.s.machine {
-                if w.machine_cancelled(Path::new(&self.s.run), &r.id) {
-                    vd = v(NOVERDICT, "cancelled", "gate: cancelled by `gate cancel`");
+                if let Some(cause) = w.machine_cancelled(Path::new(&self.s.run), &r.id) {
+                    vd = v(NOVERDICT, cause, "gate: cancelled by `gate cancel`");
                 }
             }
         }

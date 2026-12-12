@@ -108,6 +108,7 @@ pub enum Settled {
 }
 
 pub const BUILD_STALL: &str = "build-stall";
+pub use gate::machine::HOST_ROUND;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Where {
@@ -580,11 +581,28 @@ impl GateQueue {
         Ok(path)
     }
 
-    /// File a finished run. A run that ended without a verdict (a death at the cap, a build
+    /// Ask a bead's running gate to give the host to a round; `Err` when it cannot be asked yet.
+    pub fn yield_to_round(&self, bead: &str, branch: &str) -> Result<String, String> {
+        let run = self.root.parent().unwrap_or(&self.root);
+        gate::machine::request_host_round_cancel(run, &gate::machine::id_for(bead, branch))
+    }
+
+    /// File a finished run. A run cancelled for a host round files nothing: its job goes back to
+    /// the inbox as it was claimed. A run that ended without a verdict (a death at the cap, a build
     /// stall) goes back to the inbox only while nothing else is gating; a second such run of
     /// the tip is filed and the bead held, so the same tip is never run blind a third time.
     pub fn settle(&self, slot: usize, d: &Done) -> std::io::Result<Settled> {
         let reason = d.run.reason_or("unspecified");
+        if d.run.outcome == crate::model::GateOutcome::NoVerdict && reason == HOST_ROUND {
+            let claimed = self.claimed_slot(slot).join(d.job.file());
+            if !self.return_to_inbox(&claimed, &d.job) {
+                return Err(std::io::Error::other(format!(
+                    "{} could not be queued again",
+                    d.job.tip
+                )));
+            }
+            return Ok(Settled::Requeued);
+        }
         let blind = d.run.cap_death()
             || (d.run.outcome == crate::model::GateOutcome::NoVerdict && reason == BUILD_STALL);
         if !blind {
