@@ -3,15 +3,16 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// The backtrace program exits, but what it leaves behind keeps its output open: the same shape as
-/// one that cannot be spawned or reaped in time, where only the capture's own bound ends the wait.
-#[test_id(tj5yo9t)]
-#[test]
-fn a_backtrace_program_that_never_delivers_is_reported_as_unfinished() {
+const UNFINISHED: &str = "stall-capture: backtrace: unavailable: eu-stack did not finish in 2s";
+
+/// Runs `stall-capture` over a hung test with `eu_stack` as the backtrace program, and returns
+/// its backtrace line with the pid that program recorded in `$pid`.
+fn capture_with(eu_stack: &str) -> (Option<String>, libc::pid_t) {
     let tmp = testkit::TempDir::new("stall-unbounded");
+    let pid = tmp.path().join("pid");
     testkit::write_exe(
-        tmp.path().join("eu-stack"),
-        "#!/bin/sh\necho frame\ntail -f /dev/null &\n",
+        &tmp.path().join("eu-stack"),
+        &format!("#!/bin/sh\npid={}\n{eu_stack}\n", pid.display()),
     );
     let wrapper = testkit::built_beside(
         &testkit::manifest_dir(),
@@ -46,8 +47,27 @@ fn a_backtrace_program_that_never_delivers_is_reported_as_unfinished() {
     // SAFETY: a negative pid names the group spawned above.
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     child.wait().unwrap();
-    assert_eq!(
-        line.ok().flatten().as_deref(),
-        Some("stall-capture: backtrace: unavailable: eu-stack did not finish in 2s")
-    );
+    let recorded = std::fs::read_to_string(pid).unwrap();
+    (line.ok().flatten(), recorded.trim().parse().unwrap())
+}
+
+/// The program exits, but what it leaves behind keeps its output open: the same shape as one
+/// that cannot be spawned or reaped in time, where only the capture's own wait ends it.
+#[test_id(tj5yo9t)]
+#[test]
+fn a_backtrace_program_that_never_delivers_is_reported_as_unfinished() {
+    let (line, holder) = capture_with("tail -f /dev/null &\necho $! >$pid");
+    // SAFETY: ends the holder this test's own script started.
+    unsafe { libc::kill(holder, libc::SIGKILL) };
+    assert_eq!(line.as_deref(), Some(UNFINISHED));
+}
+
+#[test_id(tune260)]
+#[test]
+fn a_backtrace_program_still_running_at_the_bound_is_killed() {
+    let (line, program) = capture_with("echo $$ >$pid\nexec tail -f /dev/null");
+    // SAFETY: signal 0 only asks whether the process exists.
+    let alive = unsafe { libc::kill(program, 0) } == 0;
+    assert_eq!(line.as_deref(), Some(UNFINISHED));
+    assert!(!alive, "eu-stack {program} outlived the capture");
 }

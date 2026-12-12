@@ -12,6 +12,7 @@
 //! A capture never decides a verdict: whatever cannot be read becomes one `stall-capture:` line
 //! saying why, the kill follows within [`BACKTRACE_WAIT`] either way, and the exit is the child's.
 
+use spira_config::bounded::{bounded_for, EXIT_DEADLINE};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 
 const TAG: &str = "stall-capture:";
 const BACKTRACE_WAIT: Duration = Duration::from_secs(2);
+const REAP_GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(100);
 const MAX_THREADS: usize = 64;
 const MAX_BACKTRACE_LINES: usize = 80;
@@ -105,51 +107,32 @@ fn program_on_path(name: &str, path: Option<std::ffi::OsString>) -> Option<PathB
         .find(|p| p.is_file())
 }
 
-enum Step {
-    Started(u32),
-    Done(std::io::Result<std::process::Output>),
-}
-
 /// `eu-stack -p <pid>`'s output, or why there is none; bounded by [`BACKTRACE_WAIT`].
 fn backtrace(pid: u32, path: Option<std::ffi::OsString>) -> Result<Vec<String>, String> {
     let program = program_on_path(BACKTRACE_PROGRAM, path)
         .ok_or_else(|| format!("{BACKTRACE_PROGRAM} is not on PATH"))?;
-    let (steps, seen) = std::sync::mpsc::channel();
-    // Spawn, reap and pipe reads can each block past the bound (a process in uninterruptible
-    // sleep, a descendant holding the pipe), so none of them runs on the capturing thread.
-    std::thread::spawn(move || {
-        let child = Command::new(&program)
-            .args(["-p", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let output = child.and_then(|c| {
-            let _ = steps.send(Step::Started(c.id()));
-            c.wait_with_output()
-        });
-        let _ = steps.send(Step::Done(output));
-    });
-    let deadline = Instant::now() + BACKTRACE_WAIT;
-    let mut started = None;
-    let output = loop {
-        match seen.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Step::Started(child)) => started = Some(child),
-            Ok(Step::Done(output)) => {
-                break output.map_err(|e| format!("cannot run {BACKTRACE_PROGRAM}: {}", why(&e)))?
-            }
-            Err(_) => {
-                if let Some(child) = started {
-                    // SAFETY: names the backtrace child, which has not been reported reaped.
-                    unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
-                }
-                return Err(format!(
-                    "{BACKTRACE_PROGRAM} did not finish in {}s",
-                    BACKTRACE_WAIT.as_secs()
-                ));
-            }
-        }
+    let unfinished = || {
+        format!(
+            "{BACKTRACE_PROGRAM} did not finish in {}s",
+            BACKTRACE_WAIT.as_secs()
+        )
     };
+    let (done, seen) = std::sync::mpsc::channel();
+    // `bounded` kills a program that overruns, but spawn, reap and pipe reads can each block
+    // past that (uninterruptible sleep, a descendant holding the pipe), so none runs here.
+    std::thread::spawn(move || {
+        let output = bounded_for(&program, &BACKTRACE_WAIT.as_secs().to_string())
+            .args(["-p", &pid.to_string()])
+            .output();
+        let _ = done.send(output);
+    });
+    let output = seen
+        .recv_timeout(BACKTRACE_WAIT + REAP_GRACE)
+        .map_err(|_| unfinished())?
+        .map_err(|e| format!("cannot run {BACKTRACE_PROGRAM}: {}", why(&e)))?;
+    if output.status.code() == Some(EXIT_DEADLINE) {
+        return Err(unfinished());
+    }
     let text = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() || text.trim().is_empty() {
         let err = String::from_utf8_lossy(&output.stderr);
