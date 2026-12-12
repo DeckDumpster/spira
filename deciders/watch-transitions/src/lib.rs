@@ -352,6 +352,13 @@ pub struct Snapshot {
     /// The gate-records read the observe gave up on: a SUBMITTED bead with no `gate` is then unplaced, not gateless.
     #[serde(default)]
     pub gate_unread: Option<String>,
+    /// Per repo, why git's ancestry was not read: its waiting beads are then not known to be unlanded.
+    #[serde(default)]
+    pub landed_unread: BTreeMap<String, String>,
+    /// Why the release repo's landings were not tested against the releases in effect: `landed_after`
+    /// then says nothing, and a LANDED→ACTIVATED stall neither rises nor clears.
+    #[serde(default)]
+    pub landings_unread: Option<String>,
     /// Per repo, the newest `Claim`, `Submit`, `Cut` and `Delivered`, epoch seconds.
     #[serde(default)]
     pub last: BTreeMap<String, BTreeMap<String, u64>>,
@@ -743,6 +750,7 @@ pub fn table_line(snap: &Snapshot, now: u64, cfg: &Config) -> String {
             .chain(pr_wait_clause(snap))
             .chain(host_hold_clause(snap, Some(now)))
             .chain(gate_unread_clause(snap))
+            .chain(landed_unread_clauses(snap))
             .chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}")))
             .map(|c| format!(" | {c}"))
             .collect::<String>()
@@ -807,6 +815,26 @@ fn gate_unread_clause(snap: &Snapshot) -> Option<String> {
     })
 }
 
+/// One clause per repo whose ancestry was not read, naming the beads it left waiting.
+fn landed_unread_clauses(snap: &Snapshot) -> Vec<String> {
+    let beads = snap.landed_unread.iter().map(|(repo, why)| {
+        let mut ids: Vec<&str> = snap
+            .beads
+            .iter()
+            .filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED"))
+            .filter(|b| b.repo == *repo)
+            .map(|b| b.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        format!("landed ancestry not read ({why}): {}", ids.join(" "))
+    });
+    let landings = snap
+        .landings_unread
+        .iter()
+        .map(|why| format!("release landings not read ({why})"));
+    beads.chain(landings).collect()
+}
+
 /// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
 /// has only left the dwell window.
 pub fn newest_events(
@@ -846,6 +874,7 @@ fn table_facts(
         pr_wait_clause(snap),
         host_hold_clause(snap, None),
         gate_unread_clause(snap),
+        landed_unread_clauses(snap),
         undated(snap),
         over,
         stalls
@@ -1283,6 +1312,8 @@ pub fn snapshot_of(
         beads,
         gate_slots_free: 0,
         gate_unread: None,
+        landed_unread: BTreeMap::new(),
+        landings_unread: None,
         last,
         activated_at,
         activation: None,
@@ -1683,7 +1714,12 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
                     .is_none_or(|b| now.saturating_sub(carry.resumed_at) >= b)
         })
         .collect();
-    let keys: BTreeSet<String> = found.iter().map(Stall::key).collect();
+    let mut keys: BTreeSet<String> = found.iter().map(Stall::key).collect();
+    let activation = format!("LANDED→ACTIVATED {}", cfg.release_repo);
+    let held = snap.landings_unread.is_some() && carry.stalled.contains(&activation);
+    if held {
+        keys.insert(activation.clone());
+    }
     next.events = newest_events(&carry.events, snap);
     let over_names: Vec<&str> = rows.iter().map(|r| r.0).collect();
     let facts = table_facts(snap, &next.events, &over_names, &keys);
@@ -1730,6 +1766,20 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         id: format!("gate-unread/{read}"),
         subject: subject(ALL),
         line: format!("gate placement of SUBMITTED beads not read ({read} had not answered)"),
+    }));
+    if held {
+        let id = format!("stall/{activation}");
+        standing.extend(carry.conditions.iter().find(|c| c.id == id).cloned());
+    }
+    standing.extend(snap.landings_unread.iter().map(|why| Standing {
+        id: "landings-unread".into(),
+        subject: subject(ALL),
+        line: format!("release landings not read ({why})"),
+    }));
+    standing.extend(snap.landed_unread.iter().map(|(repo, why)| Standing {
+        id: format!("landed-unread/{repo}"),
+        subject: subject(ALL),
+        line: format!("landed ancestry of repo {repo} not read ({why})"),
     }));
     next.conditions = conditions::keep(&carry.conditions, standing);
     next.stalled = keys;

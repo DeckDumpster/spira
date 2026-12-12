@@ -11,6 +11,7 @@ mod batcher_gate_red;
 mod ci_spill;
 mod conflict_note;
 mod gate_records;
+mod landed_ancestry;
 mod landing_published;
 mod pr_track;
 mod publish_fetch;

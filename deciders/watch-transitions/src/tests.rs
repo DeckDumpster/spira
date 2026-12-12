@@ -139,6 +139,53 @@ fn an_unread_gate_placement_is_said_to_be_unread_and_published_and_never_shown_a
     assert!(!said.contains("not read"), "{said}");
 }
 
+#[test_id(tfi9s3s)]
+#[test]
+fn an_unread_landed_ancestry_is_said_with_its_repo_and_beads_and_published() {
+    let mut snap = waiting();
+    let repo = snap.beads[0].repo.clone();
+    snap.landed_unread = BTreeMap::from([(repo.clone(), format!("git on repo {repo} had not answered"))]);
+    let d = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let (line, page) = (logged(&d), published(&d).join(" "));
+    let said = format!("landed ancestry not read (git on repo {repo} had not answered): s1");
+    assert!(line.contains(&said), "{line}");
+    assert!(page.contains(&format!("landed ancestry of repo {repo} not read")), "{page}");
+    assert!(!page.contains("BLIND"), "{page}");
+
+    snap.landed_unread.clear();
+    let d = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let said = logged(&d) + &published(&d).join(" ");
+    assert!(!said.contains("not read"), "{said}");
+}
+
+#[test_id(tovbimh)]
+#[test]
+fn unread_release_landings_neither_raise_nor_clear_the_activation_stall() {
+    let mut snap = Snapshot {
+        readable: true,
+        landed_after: BTreeMap::from([("rel".to_string(), NOW - 100_000)]),
+        last: BTreeMap::from([("rel".to_string(), BTreeMap::new())]),
+        ..Default::default()
+    };
+    let first = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let stall = "LANDED→ACTIVATED rel";
+    assert!(first.carry.stalled.contains(stall), "{:?}", first.carry.stalled);
+
+    snap.landed_after.clear();
+    snap.landings_unread = Some("git on repo rel had not answered".into());
+    let held = call(observed(&snap), &facts(), &first.carry, NOW_MS + 1_000);
+    assert!(held.carry.stalled.contains(stall), "{:?}", held.carry.stalled);
+    assert!(held.carry.conditions.iter().any(|c| c.line.contains("P0 STALL LANDED→ACTIVATED")));
+    assert!(logged(&held).contains("release landings not read (git on repo rel had not answered)"));
+
+    let none = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    assert!(!none.carry.stalled.contains(stall), "{:?}", none.carry.stalled);
+
+    snap.landings_unread = None;
+    let cleared = call(observed(&snap), &facts(), &held.carry, NOW_MS + 2_000);
+    assert!(!cleared.carry.stalled.contains(stall), "{:?}", cleared.carry.stalled);
+}
+
 #[test_id(t6iokql)]
 #[test]
 fn a_wake_asks_the_observe_for_the_audit_window_at_its_time_and_arms_no_wake_of_its_own() {
