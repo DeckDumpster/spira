@@ -37,7 +37,9 @@ fn world(fingerprint: &str) -> World {
         fingerprint: fingerprint.into(),
         due: vec![],
     }));
-    let row = registration::<deciders::inbox_mail::Decide>(MAIL_TOML, &[("SPIRA_MAIL", "/no-mail")]).1;
+    let mail = dir.path().join("no-mail");
+    let mail = mail.to_str().unwrap();
+    let row = registration::<deciders::inbox_mail::Decide>(MAIL_TOML, &[("SPIRA_MAIL", mail)]).1;
     let clock = VirtualClock::new(NOW_MS);
     let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![row], 1).unwrap();
     let mut driver = VirtualDriver::new(engine, clock, Arc::new(Doubles::default()))

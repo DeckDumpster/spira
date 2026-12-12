@@ -878,10 +878,11 @@ impl Decide {
                     }
                 }
             }
-            (OBSERVE, Answer::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
-                Ok(snap) => return self.observed(input, &snap),
-                Err(_) => {}
-            },
+            (OBSERVE, Answer::Succeeded(body)) => {
+                if let Ok(snap) = serde_json::from_str::<Snapshot>(body) {
+                    return self.observed(input, &snap);
+                }
+            }
             (FETCH_BASE, Answer::Succeeded(_)) => return self.observe(input),
             (RECORD_PASS, Answer::Succeeded(_)) => {
                 if let Some(w) = &write {
