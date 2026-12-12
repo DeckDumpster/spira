@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 pub mod notes;
 pub mod source_check;
 
-pub use notes::{Session, Unreadable};
+pub use notes::{Flaw, Session, Unreadable};
 
 pub fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-")

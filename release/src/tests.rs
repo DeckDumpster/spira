@@ -4350,8 +4350,7 @@ fn an_activation_reads_the_lifecycle_and_the_first_beads_content_through_the_new
             "content show sp-first".to_string(),
             "dwell".to_string(),
             "list --state READY".to_string(),
-            "admin-ensure-indexes".to_string(),
-            "convert-note-writers".to_string()
+            "admin-ensure-indexes".to_string()
         ]
     );
 }
@@ -4775,35 +4774,6 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     );
     let missing = activate::Reads::lc(&reads, &w.cfg.releases.join(B), &["list"]).unwrap_err();
     assert!(!missing.said.is_empty());
-}
-
-#[test_id(tbznazy)]
-#[test]
-fn a_refused_note_conversion_is_warned_of_and_the_activation_stands() {
-    let w = world_activating_a_changed_unit();
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let reads = FakeReads {
-        refuses: Some("convert-note-writers"),
-        ..FakeReads::serving()
-    };
-    let said = RefCell::new(Vec::new());
-    activate_reporting(
-        &w,
-        &sc,
-        &reads,
-        Duration::from_secs(60),
-        Duration::from_secs(60),
-        &|l| said.borrow_mut().push(l.to_string()),
-    )
-    .unwrap();
-    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
-    let said = said.into_inner();
-    let prefix = format!("release: WARN: {A} is active; not every note has a writer record");
-    assert!(
-        said.iter()
-            .any(|l| l.starts_with(&prefix) && l.contains("convert-note-writers (exit status: 2)")),
-        "{said:?}"
-    );
 }
 
 // Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the

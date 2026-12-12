@@ -10,7 +10,7 @@ use crate::{heading, heading_lines, Kind, AMEND_HEADING, DRAFT_HEADING, REPLACE_
 pub const RECORD_KEY: &str = "note_writers";
 /// The writer of a note the session bound to the bead wrote through `work note`.
 pub const SESSION: &str = "session";
-/// The writer of a bead's notes stored before the record existed and not converted.
+/// The writer of notes stored before the record existed, recorded as they were stored.
 pub const IMPORTED: &str = "imported";
 /// The flag every note write names its writer with.
 pub const WRITER_FLAG: &str = "--writer";
@@ -33,16 +33,27 @@ pub struct Note {
 /// Why the writers of a bead's notes cannot be read; both refuse with the cannot-tell code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unreadable {
-    NoRecord,
+    NoRecord(Flaw),
     Imported,
+}
+
+/// The first thing that keeps a record from describing its notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Flaw {
+    /// Bytes of the notes that no entry covers: a separating newline is one only when surplus.
+    Uncovered { start: usize, bytes: usize },
+    /// An entry, as written, that is malformed, overlaps, or names no whole note.
+    NoWholeNote(String),
 }
 
 impl Unreadable {
     pub fn why(&self, id: &str) -> String {
-        match self {
-            Unreadable::NoRecord => format!("cannot tell: {id} holds a note with no writer record, so no note on it is read as anyone's; run spira-lc convert-note-writers, and if it reports {id} not recorded, file a new Skuld request that names {id}"),
-            Unreadable::Imported => format!("cannot tell: the notes of {id} predate writer records and were imported as stored, so no draft is read from them; file a new Skuld request that names {id}"),
-        }
+        let flaw = match self {
+            Unreadable::Imported => return format!("cannot tell: the notes of {id} predate writer records and were imported as stored, so no draft is read from them; file a new Skuld request that names {id}"),
+            Unreadable::NoRecord(Flaw::Uncovered { start, bytes }) => format!("no entry of its writer record covers bytes {start} to {} of its notes (start {start}, length {bytes})", start + bytes),
+            Unreadable::NoRecord(Flaw::NoWholeNote(entry)) => format!("its writer record entry {entry:?} names no whole note"),
+        };
+        format!("cannot tell: {id} holds notes its writer record does not describe: {flaw}, so no note on it is read as anyone's; file a new Skuld request that names {id}")
     }
 }
 
@@ -59,71 +70,50 @@ pub fn entry(start: usize, bytes: usize, writer: &str) -> String {
     format!("{start}:{bytes}:{writer};")
 }
 
-/// The entries of `record` as written: each note's start, byte length and writer.
-fn entries(record: &str) -> Option<Vec<(usize, usize, &str)>> {
-    record
-        .split_terminator(';')
-        .map(|e| {
-            let mut parts = e.splitn(3, ':');
-            Some((
-                parts.next()?.parse().ok()?,
-                parts.next()?.parse().ok()?,
-                parts.next().filter(|w| is_writer_name(w))?,
-            ))
-        })
-        .collect()
+/// An entry's start, byte length and writer.
+fn parsed(entry: &str) -> Option<(usize, usize, &str)> {
+    let mut parts = entry.splitn(3, ':');
+    Some((
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next().filter(|w| is_writer_name(w))?,
+    ))
 }
 
-/// The entries of `record`, when each names a whole note of `notes`, in order and none
-/// overlapping. Text between, before or after them has no record. `None` when any names no note.
-pub fn spans<'a>(notes: &str, record: &'a str) -> Option<Vec<(usize, usize, &'a str)>> {
-    let entries = entries(record)?;
+/// `notes` cut into its notes. The record must name whole notes, in order and none overlapping,
+/// with no byte left over.
+pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
     let newline = |at: usize| notes.as_bytes().get(at) == Some(&b'\n');
-    let mut next = 0;
-    for &(start, bytes, _) in &entries {
-        let end = start.checked_add(bytes)?;
+    let (mut out, mut next) = (Vec::new(), 0);
+    for entry in record.split_terminator(';') {
+        let bad = || Flaw::NoWholeNote(entry.to_string());
+        let (start, bytes, writer) = parsed(entry).ok_or_else(bad)?;
+        let end = start.checked_add(bytes).ok_or_else(bad)?;
+        let text = notes.get(start..end).ok_or_else(bad)?;
         let whole = (start == 0 || newline(start - 1)) && (end == notes.len() || newline(end));
-        if start < next || notes.get(start..end).is_none() || !whole {
-            return None;
+        if start < next || !whole {
+            return Err(bad());
         }
+        if start > next {
+            return Err(Flaw::Uncovered {
+                start: next,
+                bytes: (start - 1 - next).max(1),
+            });
+        }
+        out.push(Note {
+            writer: writer.to_string(),
+            text: text.to_string(),
+        });
         next = end + 1;
     }
-    Some(entries)
-}
-
-/// Where the recorded notes start in `notes`: what precedes it has no record. `None` when the
-/// record does not describe the end of `notes` note by note.
-pub fn recorded_from(notes: &str, record: &str) -> Option<usize> {
-    let entries = entries(record)?;
-    let Some(&(first, ..)) = entries.first() else {
-        return Some(notes.len());
-    };
-    let mut next = first;
-    for (start, bytes, _) in &entries {
-        let end = start.checked_add(*bytes)?;
-        if *start != next || notes.get(*start..end).is_none() {
-            return None;
-        }
-        next = end + 1;
+    if !notes.is_empty() && next <= notes.len() {
+        let start = next.min(notes.len() - 1);
+        return Err(Flaw::Uncovered {
+            start,
+            bytes: notes.len() - start,
+        });
     }
-    let separated = first == 0 || notes.as_bytes().get(first - 1) == Some(&b'\n');
-    (separated && next == notes.len() + 1).then_some(first)
-}
-
-/// `notes` cut into its notes. `None` when any byte of it has no record.
-pub fn cut(notes: &str, record: &str) -> Option<Vec<Note>> {
-    if recorded_from(notes, record)? != 0 && !notes.is_empty() {
-        return None;
-    }
-    entries(record)?
-        .into_iter()
-        .map(|(start, bytes, writer)| {
-            Some(Note {
-                writer: writer.to_string(),
-                text: notes.get(start..start + bytes)?.to_string(),
-            })
-        })
-        .collect()
+    Ok(out)
 }
 
 /// The notes text and its record.
@@ -144,7 +134,7 @@ pub fn resend(notes: &str, record: &str, writer: &str, text: &str) -> Option<(St
     if writer != SESSION {
         return None;
     }
-    Some(join(&resent(cut(notes, record)?, text)?))
+    Some(join(&resent(cut(notes, record).ok()?, text)?))
 }
 
 /// `notes` and `record` after `writer` wrote `text`. A draft or amendment the session sends again
@@ -391,7 +381,7 @@ pub struct Session(Vec<String>);
 
 impl Session {
     pub fn read(notes: &str, metadata: &Map<String, Value>) -> Result<Session, Unreadable> {
-        let cut = cut(notes, record_of(metadata)).ok_or(Unreadable::NoRecord)?;
+        let cut = cut(notes, record_of(metadata)).map_err(Unreadable::NoRecord)?;
         if cut.iter().any(|n| n.writer == IMPORTED) {
             return Err(Unreadable::Imported);
         }
@@ -465,18 +455,21 @@ mod tests {
         let (notes, record) = written(&[("dwarf", "two")]);
         let older = format!("one\n{notes}");
         let shifted = entry(4, 3, "dwarf");
-        assert_eq!(cut(&older, &shifted), None);
-        assert_eq!(recorded_from(&older, &shifted), Some(4));
+        assert_eq!(
+            cut(&older, &shifted),
+            Err(Flaw::Uncovered { start: 0, bytes: 3 })
+        );
         for bad in [
             (notes.as_str(), ""),
             ("two\nmore", record.as_str()),
             ("tw", record.as_str()),
             ("two", "0:3:;"),
             ("two", "nonsense"),
+            ("abc", "0:1:dwarf;2:1:dwarf;"),
         ] {
-            assert_eq!(cut(bad.0, bad.1), None, "{bad:?}");
+            assert!(cut(bad.0, bad.1).is_err(), "{bad:?}");
         }
-        assert_eq!(cut("", ""), Some(vec![]));
+        assert_eq!(cut("", ""), Ok(vec![]));
     }
 
     #[test_id(t1gsvp3)]
@@ -527,9 +520,39 @@ mod tests {
         let mut metadata = Map::new();
         metadata.insert(RECORD_KEY.into(), entry(0, 1, IMPORTED).into());
         assert_eq!(Session::read("x", &metadata), Err(Unreadable::Imported));
-        assert_eq!(Session::read("x", &Map::new()), Err(Unreadable::NoRecord));
+        assert_eq!(
+            Session::read("x", &Map::new()),
+            Err(Unreadable::NoRecord(Flaw::Uncovered { start: 0, bytes: 1 }))
+        );
         assert!(Unreadable::Imported
             .why("sp-r")
             .contains("new Skuld request that names sp-r"));
+    }
+
+    #[test_id(th3i0nd)]
+    #[test]
+    fn an_unrecorded_refusal_names_what_the_record_misses_and_the_way_out() {
+        let why_of = |notes: &str, record: String| {
+            let mut metadata = Map::new();
+            metadata.insert(RECORD_KEY.into(), record.into());
+            Session::read(notes, &metadata).unwrap_err().why("sp-r")
+        };
+        let why = |record: String| why_of("one\ntwo", record);
+        let uncovered = why(entry(4, 3, SESSION));
+        assert!(uncovered.contains("bytes 0 to 3"), "{uncovered}");
+        assert!(
+            uncovered.ends_with("file a new Skuld request that names sp-r"),
+            "{uncovered}"
+        );
+        assert!(!uncovered.contains("convert"), "{uncovered}");
+        let past_the_end = why(entry(4, 9, SESSION));
+        assert!(past_the_end.contains("\"4:9:session\""), "{past_the_end}");
+        for (notes, record, range) in [
+            ("a\n", "0:1:session;", "(start 1, length 1)"),
+            ("a\n\nb", "0:1:session;3:1:session;", "(start 2, length 1)"),
+        ] {
+            let surplus = why_of(notes, record.into());
+            assert!(surplus.contains(range), "{surplus}");
+        }
     }
 }
