@@ -563,6 +563,7 @@ fn a_full_fleet_with_a_p0_express_bead_waiting_preempts_the_youngest_reactive_dw
         rune: "watcher".into(),
         bead: bead.into(),
         started_ms,
+        ..LiveUnit::default()
     };
     s.reactive_dwarves = vec![dwarf("sp-old", 1), dwarf("sp-young", 5)];
     s.urgent = Some(vec![UrgentBead {
@@ -1053,4 +1054,107 @@ fn a_repository_refusal_is_said_but_withholds_no_rune_for_the_claim_does() {
     }];
     let d = observed(&s, &observing(), NOW);
     assert!(called(&d).contains(&"builder".to_string()));
+}
+
+fn split_dwarf(rune: &str, bead: &str, directed: Directed) -> LiveUnit {
+    LiveUnit {
+        unit: format!("dwarf-{rune}-{bead}"),
+        rune: rune.into(),
+        bead: bead.into(),
+        record_unit: match directed {
+            Directed::Unrecorded => String::new(),
+            _ => format!("unit-{bead}"),
+        },
+        directed,
+        ..LiveUnit::default()
+    }
+}
+
+fn directed_by_concierge() -> Directed {
+    Directed::Yes(unit_model::fleet::Direction {
+        by: "concierge".into(),
+        reason: "r".into(),
+    })
+}
+
+fn class(count: u32, beads: &[&str]) -> unit_model::fleet::Class {
+    unit_model::fleet::Class {
+        count,
+        beads: beads.iter().map(|b| b.to_string()).collect(),
+    }
+}
+
+fn split_snap() -> Snapshot {
+    let mut s = snap(&[("builder", 0), ("watcher", 0)]);
+    s.runes.insert(
+        "watcher".into(),
+        RuneCfg {
+            reactive: true,
+            ..RuneCfg::default()
+        },
+    );
+    s.live_by_rune = [("builder".to_string(), 4), ("watcher".to_string(), 2)].into();
+    s.other_live = 1;
+    s.live_dwarves = vec![
+        split_dwarf("builder", "a", Directed::No),
+        split_dwarf("builder", "b", Directed::No),
+        split_dwarf("builder", "c", directed_by_concierge()),
+        split_dwarf("watcher", "d", Directed::No),
+        split_dwarf("watcher", "e", directed_by_concierge()),
+    ];
+    s.counted_units = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|b| format!("unit-{b}"))
+        .collect();
+    s
+}
+
+#[test_id(twyq4zz)]
+#[test]
+fn a_pass_puts_each_dwarf_the_ceiling_counted_into_one_class() {
+    let s = split_snap();
+    let split = observed(&s, &observing(), NOW).carry.split.unwrap();
+    assert_eq!(split.at_ms, NOW);
+    assert_eq!(split.pool, class(2, &["a", "b"]));
+    assert_eq!(split.directed, class(2, &["c", "e"]));
+    assert_eq!(split.lane, class(1, &["d"]));
+    assert_eq!(split.other, class(1, &[]));
+    assert_eq!(split.unrecorded, class(1, &[]));
+    assert_eq!(split.total(), s.live_by_rune.values().sum::<u32>() + 1);
+}
+
+#[test_id(tcendg4)]
+#[test]
+fn a_record_the_unit_listing_did_not_count_is_in_no_class() {
+    let mut s = split_snap();
+    s.live_dwarves
+        .insert(0, split_dwarf("builder", "stale", Directed::No));
+    s.live_by_rune.insert("builder".into(), 4);
+    let split = observed(&s, &observing(), NOW).carry.split.unwrap();
+    assert_eq!(split.pool, class(2, &["a", "b"]));
+    assert_eq!(split.directed, class(2, &["c", "e"]));
+    assert_eq!(split.unrecorded, class(1, &[]));
+    assert_eq!(split.total(), 4 + 2 + 1);
+}
+
+#[test_id(tt7sh80)]
+#[test]
+fn a_dwarf_with_no_bead_is_counted_and_not_named_and_an_unrecorded_one_is_named_from_its_pidfile() {
+    let mut s = split_snap();
+    s.live_by_rune = [("watcher".to_string(), 2), ("builder".to_string(), 1)].into();
+    s.live_dwarves = vec![split_dwarf("builder", "old", Directed::Unrecorded)];
+    let mut sweep = split_dwarf("watcher", "", Directed::No);
+    sweep.record_unit = "unit-sweep".into();
+    s.unplanned_dwarves = vec![
+        sweep,
+        split_dwarf("stranger", "x", Directed::No),
+        split_dwarf("stranger", "y", directed_by_concierge()),
+    ];
+    s.other_live = 3;
+    s.counted_units = ["unit-sweep", "unit-x", "unit-y"].map(String::from).into();
+    let split = observed(&s, &observing(), NOW).carry.split.unwrap();
+    assert_eq!(split.lane, class(1, &[]));
+    assert_eq!(split.other, class(2, &["x"]));
+    assert_eq!(split.directed, class(1, &["y"]));
+    assert_eq!(split.unrecorded, class(2, &["old"]));
 }

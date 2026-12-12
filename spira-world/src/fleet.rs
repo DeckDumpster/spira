@@ -1,91 +1,72 @@
-//! The live dwarf roster `dwarves.sh status` prints.
+//! The live dwarf lines `dwarves.sh status` prints: the split the scheduler's call pass counted.
 
-/// The live dwarves, split by how each was started: every one counts against the fleet
-/// ceiling, `directed` (`dwarf direct`) being the part started past it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Roster {
-    pub pooled: u32,
-    pub directed: u32,
-}
+use unit_model::fleet::{Class, Split};
 
-impl Roster {
-    pub fn of(units: &[String]) -> Roster {
-        let directed = units
-            .iter()
-            .filter(|u| runtime::units::is_directed(u))
-            .count() as u32;
-        Roster {
-            pooled: units.len() as u32 - directed,
-            directed,
-        }
+/// The total, each class's count and the pass age, then a line per class naming its beads; or,
+/// when the scheduler gave no split, why, with no count. `unrecorded` shows only when it is not 0.
+pub fn live_lines(split: Result<Split, String>, now_ms: u64) -> Vec<String> {
+    let split = match split {
+        Ok(split) => split,
+        Err(why) => return vec![format!("  live now          ?   ({why})")],
+    };
+    let mut classes: Vec<(&str, &Class)> = vec![
+        ("pool", &split.pool),
+        ("directed", &split.directed),
+        ("lane", &split.lane),
+        ("other", &split.other),
+    ];
+    if split.unrecorded.count > 0 {
+        classes.push(("unrecorded", &split.unrecorded));
     }
-
-    pub fn total(&self) -> u32 {
-        self.pooled + self.directed
-    }
-
-    /// The "live now" line: the total, with its breakdown.
-    pub fn live_lines(&self) -> Vec<String> {
-        vec![format!(
-            "  live now          {}   ({} pooled + {} directed)",
-            self.total(),
-            self.pooled,
-            self.directed
-        )]
-    }
+    let counts: Vec<String> = classes
+        .iter()
+        .map(|(label, c)| format!("{} {label}", c.count))
+        .collect();
+    let mut lines = vec![format!(
+        "  live now          {}   ({}; counted {}s ago)",
+        split.total(),
+        counts.join(" + "),
+        now_ms.saturating_sub(split.at_ms) / 1000
+    )];
+    lines.extend(classes.iter().map(|(label, c)| {
+        let beads = if c.beads.is_empty() {
+            "-".to_string()
+        } else {
+            c.beads.join(", ")
+        };
+        format!("      {label:<14}{beads}")
+    }));
+    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn units(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
-    }
-
-    #[test_id(tk5b1b9)]
+    #[test_id(tef1ulh)]
     #[test]
-    fn a_directed_dwarf_is_named_directed_within_the_total() {
-        let r = Roster::of(&units(&[
-            "spira-dwarf-builder-1.service",
-            "spira-dwarf-builder-2.service",
-            "spira-dwarf-builder-3.service",
-            "spira-dwarf-builder-4.service",
-            "spira-dwarf-builder-directed-1794009721.service",
-        ]));
+    fn unrecorded_dwarves_are_counted_and_named_under_their_own_label_so_the_classes_add_up() {
+        let split = Split {
+            at_ms: 1_000,
+            pool: Class {
+                count: 1,
+                beads: vec!["sp-a".into()],
+            },
+            unrecorded: Class {
+                count: 2,
+                beads: vec!["sp-old".into()],
+            },
+            ..Split::default()
+        };
+        let lines = live_lines(Ok(split), 6_000);
         assert_eq!(
-            r,
-            Roster {
-                pooled: 4,
-                directed: 1
-            }
+            lines[0],
+            "  live now          3   (1 pool + 0 directed + 0 lane + 0 other + 2 unrecorded; counted 5s ago)"
         );
-        let lines = r.live_lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].contains("5") && lines[0].contains("4 pooled + 1 directed"),
-            "{lines:?}"
-        );
-    }
-
-    #[test_id(tg7prhs)]
-    #[test]
-    fn six_dwarves_against_a_cap_of_four_read_as_four_pooled_and_two_directed() {
-        let mut all: Vec<&str> = vec![
-            "spira-dwarf-builder-1.service",
-            "spira-dwarf-builder-2.service",
-            "spira-dwarf-builder-3.service",
-            "spira-dwarf-builder-4.service",
-        ];
-        all.extend([
-            "spira-dwarf-builder-directed-1.service",
-            "spira-dwarf-czar-directed-2.service",
-        ]);
-        let r = Roster::of(&units(&all));
-        assert_eq!((r.pooled, r.directed, r.total()), (4, 2, 6));
+        assert_eq!(lines.len(), 6, "{lines:?}");
         assert_eq!(
-            r.live_lines(),
-            vec!["  live now          6   (4 pooled + 2 directed)".to_string()]
+            lines[5].split_whitespace().collect::<Vec<_>>(),
+            ["unrecorded", "sp-old"]
         );
     }
 }

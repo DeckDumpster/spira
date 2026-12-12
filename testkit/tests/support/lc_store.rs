@@ -15,7 +15,7 @@ pub struct LcStore {
     child: Option<Child>,
 }
 
-fn home() -> PathBuf {
+pub(super) fn home() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     match (var("SPIRA_HOME"), var("SPIRA_RELEASE")) {
         (Some(h), _) => PathBuf::from(h),
@@ -24,7 +24,7 @@ fn home() -> PathBuf {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 

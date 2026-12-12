@@ -44,8 +44,9 @@ reply is a head line with an exit code and a body length, then the body.
 | `scheduler bound` | JSON: each bound the dwarf-calling task enforced on its last pass |
 | `scheduler holds` | JSON: the overload holds still standing after its last pass (id, placed_by, placed_at_ms, bead) |
 | `scheduler uncalled` | JSON: the beads that task last declined to call a dwarf for |
+| `scheduler fleet` | JSON: the live dwarves the last pass counted, split into pool, directed, lane, other and unrecorded, each with its count and beads, and the pass time |
 | `scheduler state <task>` | the task's carried state body as stored; refused with `<task> carries no state yet` or `no task <task>` |
-| anything else | refused: `unknown request … (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|holds|uncalled|state <task>)` |
+| anything else | refused: `unknown request … (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|holds|uncalled|fleet|state <task>)` |
 
 A halt or resume reply means the event was queued, not that a turn has applied it; `status` shows `halted`
 once it has.
@@ -247,7 +248,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `duties` | `lifecycle/`, `duties/` | marks a WAITING `item-state` duty DUE when its item reaches the state, and any open duty overdue at its deadline | `duty/<owner>/<id>` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
-| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined, saying when drafts await a steward or are past its deadline | `watch/skuld-drafts/<request>` |
+| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined, saying when drafts await a steward or are past its deadline; once the source check has no objection it files the drafts and applies the replacements (`work skuld-file`, `work skuld-amend`) | `watch/skuld-drafts/<request>`, `watch/skuld-drafts/event` |
 | `forge-hook` | `funnel.state` | holds `watch/forge-hook/funnel` while Funnel is not forwarding `/github` to the listener, and gives `forge.changed` its Funnel-returned cause | `watch/forge-hook/funnel` |
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |

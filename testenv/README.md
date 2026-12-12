@@ -151,7 +151,8 @@ usage or a config value that does not resolve.
 | `<run>/verdicts/batch-<key>` | The cached verdict for a key: `key=value` lines with `verdict=green\|red\|partial`, when it was recorded and, for a red, the red suites. |
 | `<scratch>/.testenv-slot-<i>` | A scratch slot: a reused detached worktree with a `.lock` beside it. `SPIRA_TESTENV_SCRATCH_SLOTS` of them. |
 | `<scratch>/.testenv-warm-<i>` | A warm slot: a prepared worktree with a `.lock` and a `.spare` record naming the container booted on it. |
-| `<scratch>/image-build-<pid>-<time>` | A cold image build's context, log and buildah `TMPDIR`, removed when the build returns. Its `build.lock` is held while any process of the build lives, and on podman every working container it makes records the stage. The next cold build removes the stages whose lock is free, and their working containers. |
+| `<scratch>/image-build-<pid>-<time>` | A cold image build's context, log and buildah `TMPDIR`. Its `build.lock` is held while any process of the build lives, and on podman every working container it makes records the stage. Once the lock is free the stage and those containers are removed: by the build when it ends, by the detached reaper it starts (`testenv container reap`) when testenv is killed, and by the next cold build for whatever both missed. A container that will not go keeps its stage. |
+| `<scratch>/image-reclaim.log` | What the reapers said, restarted once it passes 64 KiB. |
 | `<tmp>/<container>.owner` | The pid that owns a container. One live run per key. |
 | `<run>/testdb-templates/template-<key>` | Test-database templates kept across runs, at most four. |
 | `<run>/lint-pass/<tip>` | A record that the lint tiers passed for a tip. |

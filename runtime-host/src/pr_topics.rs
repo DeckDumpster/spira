@@ -12,11 +12,11 @@ use crate::resident_topics::ResidentTopics;
 
 pub use task_kernel::pr_told::*;
 
-/// The name every task's `pr/#`, `host/pressure` and `issue/#` publishes go out under: the one resident
+/// The name every `pr/#`, `host/pressure`, `issue/#` and `run/#` publish goes out under: the one resident
 /// source of those families, connected for the life of the process.
 pub const SOURCE: &str = "spira-runtime";
 
-const FAMILIES: &[&str] = &["pr/+/+", "host/pressure", "issue/+/+"];
+const FAMILIES: &[&str] = &["pr/+/+", "host/pressure", "issue/+/+", "run/+/+"];
 
 /// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
 /// must announce the same families.
@@ -28,7 +28,10 @@ pub fn source_publisher(dial: &crate::dial::Dial) -> Result<Publisher, spira_pub
 }
 
 fn declare(publisher: &Publisher) {
-    publisher.ended_values(spira_pub::Ended::Keeps, &[topics::PRS, topics::ISSUES]);
+    publisher.ended_values(
+        spira_pub::Ended::Keeps,
+        &[topics::PRS, topics::ISSUES, topics::RUNS],
+    );
 }
 
 /// The task an observe is of and the open topics its input hands the publisher, when it carries
@@ -177,12 +180,12 @@ mod declared {
 
     #[test_id(t2i9tx4)]
     #[test]
-    fn the_source_declares_pull_requests_and_issues_kept() {
+    fn the_source_declares_pull_requests_issues_and_runs_kept() {
         let publisher = spira_pub::Publisher::offline("spira-runtime").unwrap();
         declare(&publisher);
         assert_eq!(
             publisher.up_record()["ended"],
-            serde_json::json!({"pr/+/+": "keeps", "issue/+/+": "keeps"}),
+            serde_json::json!({"pr/+/+": "keeps", "issue/+/+": "keeps", "run/+/+": "keeps"}),
         );
     }
 }

@@ -210,3 +210,8 @@ bead = "sp-q48ih9"
 id = "UC-dispatch-24"
 tier = "T0"
 statement = "ops tools are an allowlist of `Bash(pattern)` entries, never bare `Bash`"
+
+[[use_case]]
+id = "UC-dispatch-25"
+tier = "T1"
+statement = "`dwarves` prints the live fleet split into pool, directed, lane and other as the scheduler's last pass counted it, or the scheduler's reason when it cannot answer"

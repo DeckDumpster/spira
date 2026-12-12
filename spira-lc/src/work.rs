@@ -75,6 +75,8 @@ fn run(
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
         "fence" => cmd_fence(rest),
         COMPILE_VERB => cmd_compile(bead_id, rest),
+        "skuld-file" => cmd_skuld_file(rest),
+        "skuld-amend" => cmd_skuld_amend(rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -2606,6 +2608,186 @@ pub fn skuld_apply_verb(args: &[String]) -> (i32, String) {
     }
 }
 
+/// The item `request` records the draft titled `title` as filed as.
+fn filed_mark(request: &str, title: &str) -> Result<Option<String>, String> {
+    Ok(crate::bd::metadata(request)?
+        .get(&::bead::draft_key(::bead::DraftMark::Filed, title))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string))
+}
+
+/// `bead.sh <args>` as the Concierge's own filing runs it, so every guard of a hand filing holds.
+/// A `bead.sh` that cannot be found is no refusal of the draft.
+fn as_the_concierge(args: &[String]) -> (i32, String) {
+    if let Err(e) = spira_config::release_env::tool("bead.sh") {
+        return (CANNOT_TELL, format!("running bead.sh: {e}"));
+    }
+    crate::bd::tool_env(
+        "bead.sh",
+        args,
+        None,
+        drafts::FILER,
+        TOOL_SECS,
+        &[(::bead::CONCIERGE_ENV, "1")],
+    )
+}
+
+fn answer(filing: drafts::Filing) -> (i32, String) {
+    (0, filing.encode())
+}
+
+fn cannot_tell(what: &str, why: &str) -> (i32, String) {
+    (CANNOT_TELL, format!("cannot tell: {what}: {why}"))
+}
+
+/// Records on `request` that `title` became `item`, where `bead.sh` did not.
+fn mark_filed(request: &str, title: &str, item: &str) -> Result<(), String> {
+    let mark = format!(
+        "{}={item}",
+        ::bead::draft_key(::bead::DraftMark::Filed, title)
+    );
+    crate::bd::write(&["update", request, "--set-metadata", &mark]).map(drop)
+}
+
+/// The answer for a draft standing filed as `item`, once it has the lifecycle row and the express
+/// mark of its request: `bead.sh` records the draft before it writes either.
+fn stands_filed(request: &str, item: &str) -> (i32, String) {
+    let row = |id: &str| crate::plane::bead(id).map_err(|e| format!("{e:?}"));
+    let complete = || -> Result<(), String> {
+        if row(item)?.is_none() {
+            let repo = crate::bd::repo_label(item)?.ok_or("it names no repository")?;
+            let create = [s("create-bead"), s(item), s("--ready"), s("--repo"), repo];
+            let (code, why) = crate::plane::call(&create);
+            if code != 0 {
+                return Err(format!("it has no lifecycle row: {why}"));
+            }
+        }
+        if row(request)?.is_some_and(|r| r.express) && !row(item)?.is_some_and(|r| r.express) {
+            let (code, why) = as_the_concierge(&[s("amend"), s(item), s("--express")]);
+            if code != 0 {
+                return Err(format!("it is not marked express: {}", why.trim()));
+            }
+        }
+        Ok(())
+    };
+    match complete() {
+        Ok(()) => answer(drafts::Filing::Done(item.to_string())),
+        Err(e) => cannot_tell(item, &e),
+    }
+}
+
+/// What a `bead.sh` run over the draft `title` came to. `item` is the one it must be for an
+/// amend, else read from what it printed.
+fn filing_outcome(
+    request: &str,
+    title: &str,
+    item: Option<&str>,
+    (code, out): (i32, String),
+) -> (i32, String) {
+    match filed_mark(request, title) {
+        Ok(Some(id)) if item.is_some() => return answer(drafts::Filing::Done(id)),
+        Ok(Some(id)) => return stands_filed(request, &id),
+        Ok(None) => {}
+        Err(e) => return cannot_tell(request, &e),
+    }
+    match code {
+        0 => {
+            let printed = out.split_whitespace().rfind(|w| drafts::is_bead_token(w));
+            let Some(id) = item.or(printed) else {
+                return cannot_tell(request, "bead.sh printed no id");
+            };
+            match mark_filed(request, title, id) {
+                Ok(()) if item.is_some() => answer(drafts::Filing::Done(id.to_string())),
+                Ok(()) => stands_filed(request, id),
+                Err(e) => cannot_tell(request, &e),
+            }
+        }
+        2 => answer(drafts::Filing::Refused(out.trim().to_string())),
+        _ => cannot_tell(request, &format!("bead.sh exited {code}: {}", out.trim())),
+    }
+}
+
+/// `work - skuld-file <request> <title> [--depends-on <id>]...`: files the request's draft as
+/// `bead.sh file --drafted-by` does, or answers with the item it already stands filed as.
+fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
+    let args = split_reserved(rest).args;
+    let [request, title, depends @ ..] = args.as_slice() else {
+        return (
+            REFUSED,
+            "refused: usage: work skuld-file <request> <title> [--depends-on <id>]...".to_string(),
+        );
+    };
+    match filed_mark(request, title) {
+        Ok(Some(id)) => return stands_filed(request, &id),
+        Ok(None) => {}
+        Err(e) => return cannot_tell(request, &e),
+    }
+    let read = || -> Result<(String, i64, bool), String> {
+        let repo = crate::bd::repo_label(request)?.ok_or("it names no repository")?;
+        let express = crate::plane::bead(request)
+            .map_err(|e| format!("{e:?}"))?
+            .is_some_and(|r| r.express);
+        Ok((repo, crate::bd::priority(request)?, express))
+    };
+    let (repo, priority, express) = match read() {
+        Ok(r) => r,
+        Err(e) => return cannot_tell(request, &e),
+    };
+    let priority = priority.to_string();
+    let mut argv: Vec<String> = [
+        "file",
+        title,
+        "--for",
+        "builder",
+        "--repo",
+        &repo,
+        "--priority",
+        &priority,
+        "--drafted-by",
+        request,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    argv.extend(express.then(|| s("--express")));
+    argv.extend(depends.iter().cloned());
+    filing_outcome(request, title, None, as_the_concierge(&argv))
+}
+
+/// `work - skuld-amend <request> <item> <title>`: applies the request's replacement of `item` as
+/// `bead.sh amend --replace --drafted-by` does, while the item waits.
+fn cmd_skuld_amend(rest: &[String]) -> (i32, String) {
+    let args = split_reserved(rest).args;
+    let [request, item, title] = args.as_slice() else {
+        return (
+            REFUSED,
+            "refused: usage: work skuld-amend <request> <item> <title>".to_string(),
+        );
+    };
+    match filed_mark(request, title) {
+        Ok(Some(id)) => return answer(drafts::Filing::Done(id)),
+        Ok(None) => {}
+        Err(e) => return cannot_tell(request, &e),
+    }
+    let waiting = || match crate::plane::bead(item) {
+        Ok(row) => Ok(row
+            .is_some_and(|r| matches!(r.state, bead::BeadState::Ready | bead::BeadState::Rework))),
+        Err(e) => Err(format!("{e:?}")),
+    };
+    match waiting() {
+        Ok(true) => {}
+        Ok(false) => return answer(drafts::Filing::Waiting),
+        Err(e) => return cannot_tell(item, &e),
+    }
+    let argv = ["amend", item, "--replace", "--drafted-by", request].map(str::to_string);
+    let ran = as_the_concierge(&argv);
+    // A claim taken between the read and the write is a wait, not a refusal of the text.
+    if ran.0 == 2 && matches!(waiting(), Ok(false)) {
+        return answer(drafts::Filing::Waiting);
+    }
+    filing_outcome(request, title, Some(item), ran)
+}
+
 /// The request whose held notes `id` is, or that holds the follow-up `id`.
 fn held_request(id: &str) -> Result<Option<String>, String> {
     let skuld = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
@@ -4120,6 +4302,8 @@ pub const LANE_VERBS: &[&str] = &[
     "hel",
     "mender",
     "pass-done",
+    "skuld-file",
+    "skuld-amend",
 ];
 
 const BOUND_VERBS: &[&str] = &[
@@ -4466,6 +4650,8 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             ::bead::source_check::DISPATCHER,
         ],
     ),
+    ("skuld-file", &[drafts::FILER]),
+    ("skuld-amend", &[drafts::FILER]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),

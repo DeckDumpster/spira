@@ -199,7 +199,7 @@ fn turns_whose_program_instances_end_tell_the_pressure_subscribers_nothing_gone(
     assert_eq!(states(&presence), ["up"], "{presence:?}");
     assert_eq!(
         presence[0]["families"],
-        json!(["pr/+/+", "host/pressure", "issue/+/+"]),
+        json!(["pr/+/+", "host/pressure", "issue/+/+", "run/+/+"]),
         "the source announces every family it is the resident of"
     );
     assert_eq!(

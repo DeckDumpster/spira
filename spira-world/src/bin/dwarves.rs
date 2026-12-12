@@ -21,9 +21,9 @@
 use std::env;
 use std::path::PathBuf;
 
-use spira_config::scheduler_link::Limit;
+use spira_config::scheduler_link::{self, Limit};
 use spira_config::SpiraToml;
-use spira_world::{fleet, seam, sysctl};
+use spira_world::{fleet, seam};
 
 fn toml_path() -> Option<PathBuf> {
     env::var_os("SPIRA_TOML_FILE")
@@ -80,6 +80,19 @@ fn reactive_caps(lib_sh: Option<&std::path::Path>) -> (u32, String) {
     (total, detail)
 }
 
+/// The split the scheduler's last call pass counted, or why there is none.
+fn live_split() -> Result<unit_model::fleet::Split, String> {
+    let sock = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")?;
+    let sock = sock.trim();
+    if sock.is_empty() {
+        return Err("no scheduler control socket is configured".into());
+    }
+    let reply = scheduler_link::call(std::path::Path::new(sock), &["scheduler", "fleet"])?;
+    serde_json::from_str(&reply).map_err(|e| {
+        format!("the scheduler on {sock} answered `scheduler fleet` with an unreadable split: {e}")
+    })
+}
+
 fn die(msg: &str) -> ! {
     eprintln!("dwarves.sh: {msg}");
     spira_otel::metrics::process::finish_and_exit(1);
@@ -111,9 +124,12 @@ fn cmd_status() -> i32 {
 
     let lib_sh = spira_world::locate_home().map(|h| h.join("lib.sh"));
     let (lt, ld) = reactive_caps(lib_sh.as_deref());
-    let roster = fleet::Roster::of(&sysctl::live_dwarf_units());
-
-    for line in roster.live_lines() {
+    let split = live_split();
+    // Read after the reply, so a pass is never aged from before it was served.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    for line in fleet::live_lines(split, now_ms) {
         println!("{line}");
     }
     match (&limit_ceiling, file_ceiling) {

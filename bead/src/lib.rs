@@ -20,6 +20,8 @@ pub mod lc;
 pub mod statute;
 pub mod steward;
 pub use drafts::source_check;
+/// Set to `1` in the Concierge's session: its filings are held to the Skuld draft gates.
+pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
 pub mod verdicts;
 
 use std::collections::{BTreeMap, HashMap};
@@ -31,8 +33,9 @@ pub use drafts::{
     HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
-    drafts_run_on, headed, heading, heading_lines, information_note_start, is_bead_token,
-    last_drafts, last_headed, last_note, note_end, AMEND_HEADING, DRAFT_HEADING, REPLACE_HEADING,
+    depends_line, depends_raw, drafts_run_on, headed, heading, heading_lines,
+    information_note_start, is_bead_token, last_drafts, last_headed, last_note, note_end,
+    AMEND_HEADING, DRAFT_HEADING, REPLACE_HEADING,
 };
 
 use spira_config::convert::{repo_sections, ConvertWarnings};
@@ -145,10 +148,6 @@ pub fn with_contract_fix(labels: String, contract_fix: bool) -> String {
     }
 }
 
-fn depends_raw(body: &str) -> Option<&str> {
-    body.lines().find_map(|l| l.strip_prefix("Depends:"))
-}
-
 fn is_depends_token(t: &str) -> bool {
     let lower = t.to_ascii_lowercase();
     let draft = lower
@@ -193,18 +192,6 @@ pub fn draft_trailer_refusals(session: &Session) -> Vec<String> {
             Some(format!("draft \"{title}\": after its Open: line comes `{line}`; a correction is the whole draft again as a new note, never a paragraph after one; a note meant as information starts with a `### <name>` line"))
         })
         .collect()
-}
-
-/// The `Depends: <id>[, <id>…]` line of a body; `none` names no one, and `draft N` is a draft
-/// the filer has since given an id.
-fn depends_line(body: &str) -> Option<Vec<String>> {
-    let line = depends_raw(body)?;
-    Some(
-        line.split(',')
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none"))
-            .collect(),
-    )
 }
 
 /// Why a replacement's `Depends:` line names more than `item` waits on, or `None`. An amend files

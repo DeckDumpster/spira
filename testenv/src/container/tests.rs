@@ -223,6 +223,13 @@ impl Host for Fake {
         self.held.borrow_mut().insert(lock.to_path_buf());
         Ok(Lease::default())
     }
+    fn release(&self, lock: &Path, _: Lease) {
+        self.held.borrow_mut().remove(lock);
+    }
+    fn reap_after(&self, _: &str) -> Watch {
+        Watch::default()
+    }
+    fn await_build_end(&self, _: &Path) {}
     fn held(&self, lock: &Path) -> Option<bool> {
         self.is_file(lock)
             .then(|| self.held.borrow().contains(lock))
@@ -2974,4 +2981,23 @@ fn no_stage_is_removed_while_its_containers_cannot_be_listed() {
     let left = f.files_at_build.borrow();
     assert!(left.iter().any(|p| p.starts_with("s/image-build-900-1")));
     assert!(f.errs().contains("cannot list working containers"));
+}
+
+#[test_id(tud5blt)]
+#[test]
+fn a_build_that_ends_red_leaves_no_working_container_and_no_stage() {
+    let f = cold_host("own\nlivec\n");
+    staged(&f, "image-build-901-2", true);
+    working_container(&f, "own", Some(&mark_of("image-build-500-0")));
+    working_container(&f, "livec", Some(&mark_of("image-build-901-2")));
+    f.build_rc.set(1);
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
+
+    assert_eq!(removed_containers(&f), ["own"]);
+    assert!(f.called(&["rm", "-f", "own"]));
+    let calls = f.calls.borrow();
+    let at = |want: &str| calls.iter().position(|c| c[0] == want);
+    assert!(at("build") < at("rm"), "{calls:?}");
+    assert_eq!(f.subdirs(Path::new("s")), ["image-build-901-2"]);
 }

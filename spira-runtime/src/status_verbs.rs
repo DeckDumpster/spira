@@ -1,4 +1,4 @@
-//! The sentinel's verbs on the scheduler's control socket: `scheduler bound|holds|uncalled`,
+//! The sentinel's verbs on the scheduler's control socket: `scheduler bound|holds|uncalled|fleet`,
 //! read from the carry its call task left on the status board.
 
 use runtime::engine::StatusBoard;
@@ -23,6 +23,11 @@ pub fn answer(board: &StatusBoard, argv: &[&str]) -> Option<runtime::Result<Stri
         ["scheduler", "uncalled"] => Some(
             carry(board)
                 .and_then(|c| c.uncalled.ok_or_else(|| RuntimeError::new(NO_PASS)))
+                .and_then(json),
+        ),
+        ["scheduler", "fleet"] => Some(
+            carry(board)
+                .and_then(|c| c.split.ok_or_else(|| RuntimeError::new(NO_PASS)))
                 .and_then(json),
         ),
         _ => None,

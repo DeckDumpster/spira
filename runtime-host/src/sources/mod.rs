@@ -9,7 +9,7 @@
 //! | `unit.ran` | the unit manager's completions: systemd over D-Bus, or the host's `ProcessUnits` | [`units`] |
 //! | `store.changed` | the store's `watch` feed, a socket on the scheduler's loop that keeps the in-process store views current | [`store_changed`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
-//! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]) | [`forge_hook`] |
+//! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]); publishes a dispatched run's finish on `run/<repo>/<workflow>` ([`forge_runs`]) | [`forge_hook`] |
 //! | `funnel.state` | `tailscaled`'s LocalAPI notification stream, judged for whether Funnel forwards `/github` to the listener; dormant with the listener; a task holds the condition ([`funnel`]) | [`funnel`] |
 //! | `margin.changed` | a long-poll held open on the Margin reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | [`margin_changed`] |
 //! | `topic.changed` | one MQTT subscription to the broker for every filter a task row declares; dormant while none does | [`topic`] |
@@ -26,6 +26,7 @@ use self::mail::MailArrived;
 pub mod files;
 pub mod forge_catchup;
 pub mod forge_hook;
+pub mod forge_runs;
 pub mod funnel;
 pub mod mail;
 pub mod margin_changed;

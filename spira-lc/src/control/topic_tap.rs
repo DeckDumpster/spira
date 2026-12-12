@@ -1040,6 +1040,7 @@ mod tests {
             (spira_pub::round::FILTER, "round/spira/r-1"),
             (topics::PRS, "pr/spira/7"),
             (topics::ISSUES, "issue/spira/12"),
+            (topics::RUNS, "run/spira/deploy.yml"),
         ] {
             let p = spira_pub::Publisher::offline("w").unwrap();
             p.ended_values(topics::Ended::Clears, &[filter]);

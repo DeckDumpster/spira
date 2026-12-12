@@ -10,7 +10,7 @@ description = "deciders — what each scheduler decider decides, one subdirector
 
 [package.metadata.spira]
 decider-crate = true
-test-bins = ["spira-config", "spira-lc", "tsd", "work"]
+test-bins = ["bead", "spira-config", "spira-lc", "testenv", "tsd", "work"]
 
 [lib]
 name = "deciders"

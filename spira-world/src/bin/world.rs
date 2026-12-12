@@ -522,6 +522,7 @@ fn cmd_stop(args: &[String]) -> i32 {
                 .to_string();
             if !dwarf_lease_running(&pf) {
                 let _ = std::fs::remove_file(&pf);
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(&pf));
                 continue;
             }
             let bead = bead_of_pidfile(&pf);
@@ -862,6 +863,7 @@ fn drain(parsed: DrainArgs) -> i32 {
                         .to_string();
                     if !dwarf_lease_running(&pf) {
                         let _ = std::fs::remove_file(&pf);
+                        let _ = std::fs::remove_file(unit_model::fleet::start_record(&pf));
                         continue;
                     }
                     let bead = bead_of_pidfile(&pf);

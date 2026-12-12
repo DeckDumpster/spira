@@ -1,0 +1,280 @@
+//! A content store a test files work into: a private dolt, a control store and a product
+//! repository `demo`, empty and with no brief until the test writes one. Served, `spira-lc serve`
+//! runs over it and `spira-lc work-run` runs what it records as the scheduler's `work-exec` does.
+//! The test crate lists `bead`, `spira-config`, `spira-lc` and `testenv` among its `test-bins`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+use crate::TempDir;
+
+use super::lc_store::{home, text};
+
+pub struct FilingStore {
+    dir: TempDir,
+    toml: PathBuf,
+    socket: PathBuf,
+    fixture: String,
+    database: String,
+    port: String,
+    children: Vec<Child>,
+}
+
+/// The dolt a private store is run by; `None` where there is none.
+pub fn dolt() -> Option<String> {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    Some(var("TESTDB_DOLT"))
+        .filter(|d| !d.is_empty())
+        .or_else(|| {
+            format!("{}:{}/spira-env/bin", var("PATH"), var("HOME"))
+                .split(':')
+                .map(|d| Path::new(d).join("dolt"))
+                .find(|p| p.is_file())
+                .map(|p| p.display().to_string())
+        })
+}
+
+fn output(command: &mut Command) -> Output {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: no scheduler task starts it"
+    )]
+    let out = command.output().expect("the program runs");
+    out
+}
+
+/// Answers `scheduler status` as a scheduler that would run any request.
+fn answer_status(listener: UnixListener) {
+    for stream in listener.incoming().flatten() {
+        let mut head = String::new();
+        if BufReader::new(&stream).read_line(&mut head).is_err() {
+            continue;
+        }
+        let body = r#"{"halted":false,"tasks":[]}"#;
+        let _ = write!(
+            &stream,
+            "{{\"exit_code\":0,\"len\":{}}}\n{body}",
+            body.len()
+        );
+    }
+}
+
+impl FilingStore {
+    /// Served until the value drops, with `extra` config keys declared.
+    pub fn serving(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        let dir = TempDir::new(tag);
+        let scheduler = dir.join("scheduler.sock");
+        let listener = UnixListener::bind(&scheduler).expect("a socket");
+        std::thread::spawn(move || answer_status(listener));
+        let socket = dir.join("lc.sock");
+        let served = [
+            ("SPIRA_LC_SOCKET", socket.display().to_string()),
+            ("SPIRA_RUNTIME_SOCKET", scheduler.display().to_string()),
+        ];
+        let declared: Vec<(&str, &str)> = served
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(extra.iter().copied())
+            .collect();
+        let mut store = FilingStore::build(dir, tag, &declared);
+        store.socket = socket;
+        store.start("serve", Some(" ready after "));
+        store.start("work-run", None);
+        store
+    }
+
+    /// The store with nothing serving it: each `spira-lc` run opens it itself.
+    pub fn unserved(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        FilingStore::build(TempDir::new(tag), tag, extra)
+    }
+
+    fn build(dir: TempDir, tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        let up = output(
+            Command::new(crate::bin_exe("testenv"))
+                .args(["testdb", "up", "--tag", tag, "--dolt"])
+                .arg(dolt().expect("no dolt: set TESTDB_DOLT or put it on PATH"))
+                .arg("--schema")
+                .arg(crate::manifest_dir().join("../spira-lc/beads-schema.sql"))
+                .arg("--root")
+                .arg(dir.join("db")),
+        );
+        let said = text(&up.stdout);
+        assert!(up.status.success(), "testdb up: {said}{}", text(&up.stderr));
+        let value = |key: &str| {
+            said.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}=")))
+                .unwrap_or_default()
+                .to_string()
+        };
+        let fixture = value("TESTDB_FIXTURE");
+        for sub in ["run", "home", "release/bin", "repo"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        symlink(home(), dir.join("release/spira")).unwrap();
+        for bin in ["bead", "spira-lc", "spira-config"] {
+            symlink(crate::bin_exe(bin), dir.join("release/bin").join(bin)).unwrap();
+        }
+        let path = |p: &str| dir.join(p).display().to_string();
+        std::fs::write(
+            dir.join("repos"),
+            format!("demo|{}|push|local/main||true|self\n", path("repo")),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("guards"),
+            "law-fixture | refuse | forbidden phrase\n",
+        )
+        .unwrap();
+        let declared = [
+            ("SPIRA_DB", value("TESTDB_DIR")),
+            ("SPIRA_BEADS_SQL_HOST", "127.0.0.1".into()),
+            ("SPIRA_BEADS_SQL_PORT", value("TESTDB_SERVER_PORT")),
+            ("SPIRA_BEADS_SQL_USER", "spira_lc_ro".into()),
+            ("SPIRA_BEADS_SQL_PASSWORD_FILE", path("reader.credential")),
+            (
+                "SPIRA_BEADS_SQL_WRITER_PASSWORD_FILE",
+                path("writer.credential"),
+            ),
+            (
+                "SPIRA_RUNES_DIR",
+                home().join("runes").display().to_string(),
+            ),
+            ("SPIRA_STATUTE_GUARDS", path("guards")),
+            ("SPIRA_WORKSPACES", dir.path().display().to_string()),
+            ("SPIRA_RUN", path("run")),
+            ("SPIRA_LC_STORE_PATH", path("control.db")),
+            ("SPIRA_REPO_MAP", path("repos")),
+            ("SPIRA_HOME_REPO", "elsewhere".into()),
+            ("SPIRA_OPERATOR_ACTOR", "pat".into()),
+            ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9".into()),
+        ];
+        let declared: Vec<(&str, &str)> = declared
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(extra.iter().copied())
+            .collect();
+        let toml = crate::config_fixture::fixture(&home(), &dir, &declared);
+        let store = FilingStore {
+            socket: PathBuf::new(),
+            dir,
+            toml,
+            fixture,
+            database: value("TESTDB_DIR"),
+            port: value("TESTDB_SERVER_PORT"),
+            children: vec![],
+        };
+        for verb in [
+            "admin-create-store",
+            "admin-provision-reader",
+            "admin-provision-writer",
+        ] {
+            store.ok(&[verb]);
+        }
+        store
+    }
+
+    /// The fixture's own directory: `repo`, `repos`, `release`, `home` and `run` are under it.
+    pub fn dir(&self) -> &TempDir {
+        &self.dir
+    }
+
+    /// The beads database the store reads content from, and the port its server listens on.
+    pub fn database(&self) -> (&str, u16) {
+        (
+            &self.database,
+            self.port.parse().expect("testdb names its port"),
+        )
+    }
+
+    /// The socket the store is served on.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Starts `spira-lc <verb>`, returning once its stderr holds `ready`.
+    fn start(&mut self, verb: &str, ready: Option<&str>) {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
+        let mut child = self
+            .command(&crate::bin_exe("spira-lc"))
+            .arg(verb)
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spira-lc runs");
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let (mut said, mut line) = (String::new(), String::new());
+        while let Some(ready) = ready.filter(|r| !line.contains(r)) {
+            line.clear();
+            assert!(
+                stderr.read_line(&mut line).expect("stderr reads") > 0,
+                "{verb} ended before it said {ready:?}: {said}"
+            );
+            said.push_str(&line);
+        }
+        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::stderr()));
+        self.children.push(child);
+    }
+
+    /// `program` in the fixture's own environment and no other.
+    pub fn command(&self, program: &Path) -> Command {
+        let bins = crate::bin_exe("bead");
+        let mut c = Command::new(program);
+        c.env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bins.parent().expect("a bin dir").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("SPIRA_TOML", &self.toml)
+            .env("SPIRA_HOME", home())
+            .env("SPIRA_RELEASE", self.dir.join("release"))
+            .env("SPIRA_REPO_MAP", self.dir.join("repos"))
+            .env("SPIRA_LC_BIN", crate::bin_exe("spira-lc"))
+            .env("BEAD_CONTRACT_CONSIDERED", "a fixture repository")
+            .env("HOME", self.dir.join("home"))
+            .env("TMPDIR", self.dir.path());
+        c
+    }
+
+    /// What `spira-lc <args>` printed; it must have succeeded.
+    pub fn ok(&self, args: &[&str]) -> String {
+        let out = output(self.command(&crate::bin_exe("spira-lc")).args(args));
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        text(&out.stdout)
+    }
+
+    /// `bead.sh <args>` as the Concierge runs it by hand; it must have succeeded.
+    pub fn concierge(&self, args: &[&str]) {
+        let script = self.dir.join("release/spira/bead.sh");
+        let out = output(self.command(&script).env("SPIRA_CONCIERGE", "1").args(args));
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+    }
+}
+
+impl Drop for FilingStore {
+    fn drop(&mut self) {
+        for child in self.children.iter_mut().rev() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = output(Command::new(crate::bin_exe("testenv")).args([
+            "testdb",
+            "down",
+            "--fixture",
+            &self.fixture,
+        ]));
+    }
+}

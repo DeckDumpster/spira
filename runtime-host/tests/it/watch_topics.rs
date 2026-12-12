@@ -1,8 +1,5 @@
 //! The watch rows' carried conditions on a real broker: what a new process says of them, by
 //! what the broker already holds.
-#[macro_use]
-extern crate spira_test_id;
-
 use std::sync::Arc;
 use std::time::Duration;
 
