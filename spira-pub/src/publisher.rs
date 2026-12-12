@@ -1005,7 +1005,7 @@ mod tests {
         let mut waiting = Vec::new();
         while waiting.is_empty() {
             let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
-            if line.contains("next publish") {
+            if line.contains("waiting for the next publish") {
                 waiting.push(line);
             }
         }
@@ -1020,7 +1020,11 @@ mod tests {
         }
         drop(publisher);
         broker.join().unwrap();
-        waiting.extend(lines.try_iter().filter(|l| l.contains("next publish")));
+        waiting.extend(
+            lines
+                .try_iter()
+                .filter(|l| l.contains("waiting for the next publish")),
+        );
         assert_eq!(waiting.len(), 1, "{waiting:?}");
     }
 
@@ -1047,7 +1051,7 @@ mod tests {
             .unwrap();
         loop {
             let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
-            if line.contains("next publish") {
+            if line.contains("waiting for the next publish") {
                 break;
             }
         }
