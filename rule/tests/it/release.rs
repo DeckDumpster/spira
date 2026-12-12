@@ -12,13 +12,13 @@ fn a_release_on_disk_is_asked_through_its_tools_and_shims() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     testkit::write_exe(
-        &bin.join("fixture-tool"),
+        bin.join("fixture-tool"),
         "#!/bin/sh\n[ \"$*\" = --verbs ] && [ -z \"$HOME$SPIRA_HOME\" ] || exit 9\necho open-batch\n",
     );
-    testkit::write_exe(&bin.join("broken"), "#!/bin/sh\nexit 3\n");
-    testkit::write_exe(&bin.join("stuck"), "#!/bin/sh\nexec sleep 60\n");
+    testkit::write_exe(bin.join("broken"), "#!/bin/sh\nexit 3\n");
+    testkit::write_exe(bin.join("stuck"), "#!/bin/sh\nexec sleep 60\n");
     testkit::write_exe(
-        &home.join("shim.sh"),
+        home.join("shim.sh"),
         "#!/bin/sh\nexec -a \"$0\" fixture-tool \"$@\"\n",
     );
     let text = "`fixture-tool open-batch` `fixture-tool gone` shim.sh gone \
