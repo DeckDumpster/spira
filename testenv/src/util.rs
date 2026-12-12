@@ -189,6 +189,22 @@ pub fn close_inherited_fds(cmd: &mut std::process::Command) {
     }
 }
 
+/// Detach a child: own session, and no inherited fd past stderr, so it never holds a
+/// caller's `$(...)` pipe or a suite's lock fd.
+pub(crate) fn detach(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `detach_hook` makes only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(detach_hook);
+    }
+}
+
+pub(crate) fn detach_hook() -> std::io::Result<()> {
+    // SAFETY: setsid is async-signal-safe and touches only this process.
+    unsafe { libc::setsid() };
+    cloexec_above_stderr()
+}
+
 /// The pre-exec hook [`close_inherited_fds`] installs: only async-signal-safe calls.
 pub fn cloexec_above_stderr() -> std::io::Result<()> {
     const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;

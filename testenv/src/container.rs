@@ -2008,15 +2008,16 @@ impl Host for RealHost {
         drop(lease);
     }
     fn reap_after(&self, stage: &str) -> Watch {
-        let started = self
-            .current_exe()
-            .and_then(|exe| reclaim::start_reaper(&exe, &self.scratch_root, stage));
-        started.unwrap_or_else(|| {
-            self.err(
-                "testenv: cannot start the reaper — a killed build waits for the next cold build",
-            );
-            Watch::default()
-        })
+        let say = |line: &str| self.err(line);
+        self.current_exe()
+            .ok_or_else(|| "cannot find this executable".to_string())
+            .and_then(|exe| reclaim::start_reaper(&exe, &self.scratch_root, stage, &say))
+            .unwrap_or_else(|why| {
+                self.err(&format!(
+                    "testenv: cannot start the reaper ({why}) — a killed build waits for the next cold build"
+                ));
+                Watch::default()
+            })
     }
     fn await_build_end(&self, lock: &Path) {
         reclaim::await_build_end(lock);

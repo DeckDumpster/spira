@@ -25,57 +25,59 @@ const REAP_LOG_CAP: u64 = 64 * 1024;
 pub struct Watch(#[allow(dead_code, reason = "held for its drop")] Option<ChildStdin>);
 
 /// Starts a reaper no kill of this build reaches: not its process group, not its process
-/// tree, and, where there is a user bus, not its cgroup.
-pub(super) fn start_reaper(exe: &Path, scratch_root: &Path, stage: &str) -> Option<Watch> {
+/// tree, and, where there is a user bus, not its cgroup. A scope that cannot be had is an
+/// error, not a reason to start the reaper where a unit stop takes it too.
+pub(super) fn start_reaper(
+    exe: &Path,
+    scratch_root: &Path,
+    stage: &str,
+    say: &dyn Fn(&str),
+) -> Result<Watch, String> {
     let bus = crate::scope::BUS_VARS
         .iter()
         .all(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    let scoped = bus.then(|| {
+    let mut c = if bus {
         let mut c = spira_config::bounded::bounded_for("systemd-run", "5");
         c.args(["--user", "--scope", "--collect", "--quiet", "--"])
             .arg(exe);
         c
-    });
-    let plain = spira_config::bounded::bounded_for(exe, "5");
-    scoped.into_iter().chain([plain]).find_map(|mut c| {
-        let log = scratch_root.join(REAP_LOG);
-        let full = std::fs::metadata(&log).is_ok_and(|m| m.len() > REAP_LOG_CAP);
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(!full)
-            .truncate(full)
-            .open(log);
-        c.args(["container", DETACH_VERB, stage])
-            .current_dir(scratch_root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(log.map_or_else(|_| Stdio::null(), Stdio::from));
-        // SAFETY: only async-signal-safe calls. The reaper outlives the caller's locks.
-        unsafe { c.pre_exec(crate::util::cloexec_above_stderr) };
-        let mut child = c.spawn().ok()?;
-        let pipe = child.stdin.take();
-        child
-            .wait()
-            .is_ok_and(|s| s.success())
-            .then_some(Watch(pipe))
-    })
+    } else {
+        say("testenv: no user bus — the reaper shares this build's cgroup, so stopping that unit stops it too");
+        spira_config::bounded::bounded_for(exe, "5")
+    };
+    let log = scratch_root.join(REAP_LOG);
+    let full = std::fs::metadata(&log).is_ok_and(|m| m.len() > REAP_LOG_CAP);
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full)
+        .open(&log)
+        .map_err(|e| format!("{}: {e}", log.display()))?;
+    c.args(["container", DETACH_VERB, stage])
+        .current_dir(scratch_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log));
+    // SAFETY: only async-signal-safe calls. The reaper outlives the caller's locks.
+    unsafe { c.pre_exec(crate::util::cloexec_above_stderr) };
+    let launcher = c.get_program().to_string_lossy().into_owned();
+    let mut child = c.spawn().map_err(|e| format!("{launcher}: {e}"))?;
+    let pipe = child.stdin.take();
+    match child.wait() {
+        Ok(s) if s.success() => Ok(Watch(pipe)),
+        Ok(s) => Err(format!("{launcher}: {s} (see {REAP_LOG})")),
+        Err(e) => Err(format!("{launcher}: {e}")),
+    }
 }
 
 /// The first of the two processes: it starts the reaper in a session of its own and exits,
 /// so the reaper is no descendant of the build.
 pub(super) fn detach_reaper(exe: &Path, stage: &str) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
     // batch-job: the reaper lives as long as the build it watches
     let mut c = Command::new(exe);
     c.args(["container", REAP_VERB, stage]);
-    // SAFETY: setsid is async-signal-safe.
-    unsafe {
-        c.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::util::detach(&mut c);
     c.counted().spawn().map(drop)
 }
 
