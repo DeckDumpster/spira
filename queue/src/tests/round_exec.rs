@@ -3,6 +3,7 @@
 //! the pass again takes it up instead of judging it left open.
 
 use super::round::{batch_of, declare_own_testenv, events_of, kv_of, round_world};
+use super::round_policy::{certificate, digest_of, open, policy_world, register, Doc};
 use super::*;
 
 fn executor_world() -> (T, String) {
@@ -33,7 +34,11 @@ fn passes_named(t: &T) -> Vec<String> {
         .calls
         .borrow()
         .iter()
-        .filter(|c| c.starts_with("round-vm ") || c.starts_with("repo-round-vm "))
+        .filter(|c| {
+            c.starts_with("round-vm ")
+                || c.starts_with("repo-round-vm ")
+                || c.starts_with("policy-round-vm ")
+        })
         .filter_map(|c| c.split(" pass=").nth(1).map(str::to_string))
         .collect()
 }
@@ -327,4 +332,196 @@ fn a_changed_deny_row_state_bead_or_until_gives_a_new_pass() {
 #[test]
 fn a_deny_row_whose_until_has_passed_gives_a_new_pass() {
     assert_new_pass_for_changed_rows(&["deny\ttest-a\tsp-z\t1500"], &[]);
+}
+
+/// A repository with registered round checks (one fixture) and a round executor.
+fn policy_executor_world() -> (T, Doc, String) {
+    let (t, doc) = policy_world();
+    *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
+        driver: "release=1;contract=c1".into(),
+        policy: "none".into(),
+    });
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    let batch = open(&t, "sp-a:ta,sp-b:tb");
+    (t, doc, batch)
+}
+
+fn round_checks_identity(doc: &Doc) -> String {
+    spira_config::check_policy::read_in(&doc.toml, "spira")
+        .unwrap()
+        .unwrap()
+        .round_identity()
+}
+
+/// Whether the round's certificate was already written when the executor was told to release the pass.
+fn certified_at_ack(t: &T) -> std::rc::Rc<std::cell::Cell<Option<bool>>> {
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (cert, at) = (
+        gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap(),
+        seen.clone(),
+    );
+    *t.scripts.during_ack.borrow_mut() = Some(Box::new(move || at.set(Some(cert.exists()))));
+    seen
+}
+
+/// The executor was unreachable, so the pass is on the record and open, as after a lost reply.
+fn policy_pass_left_open() -> (T, Doc, String) {
+    let (t, doc, batch) = policy_executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    (t, doc, batch)
+}
+
+// Red on main: no exec-pass on the record and the policy run is given no pass id.
+#[test_id(t0ijaut)]
+#[test]
+fn a_round_check_pass_and_its_inputs_are_on_the_record_before_the_executor_is_asked_and_bind_the_evidence(
+) {
+    let (t, doc, batch) = policy_executor_world();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let (record, at) = (t.qfile("round"), seen.clone());
+    *t.scripts.during_vm.borrow_mut() = Some(Box::new(move || {
+        *at.borrow_mut() = fs::read_to_string(&record).unwrap_or_default();
+    }));
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    let seen = seen.borrow();
+    for want in [
+        format!("exec-pass={batch}.p1"),
+        format!("exec-in.round-checks={}", round_checks_identity(&doc)),
+        format!("exec-in.fixture.data={}", digest_of(&doc)),
+        "exec-in.member.sp-a=ta".to_string(),
+    ] {
+        assert!(seen.contains(&want), "{want}: {seen}");
+    }
+    assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
+    assert!(
+        t.scripts
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("policy-round-vm ") && c.ends_with(&format!(" pass={batch}.p1"))),
+        "{:?}",
+        t.scripts.calls.borrow()
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack")]
+    );
+    let cert = certificate(&t);
+    assert_eq!(cert.policy, round_checks_identity(&doc));
+    assert_eq!(cert.fixtures, vec![("data".to_string(), digest_of(&doc))]);
+    assert_eq!(cert.rev, "merged-tb");
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
+// Red on main: the next certify starts a second pass, named round-<pid>, and nothing is acknowledged.
+#[test_id(t2ey7vh)]
+#[test]
+fn a_round_check_pass_left_open_is_collected_under_its_id_and_acknowledged_after_its_verdict() {
+    let (t, _doc, batch) = policy_pass_left_open();
+    let started = events_of(&t, &batch).len();
+    let certified = certified_at_ack(&t);
+    t.io.err.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(
+        certified.get(),
+        Some(true),
+        "the ack came before the certificate"
+    );
+    assert!(!t.err().contains("unreachable"), "{}", t.err());
+    assert_eq!(
+        passes_named(&t),
+        [format!("{batch}.p1"), format!("{batch}.p1")]
+    );
+    let all = events_of(&t, &batch);
+    assert_eq!(
+        all.iter().filter(|e| e.contains("PassStarted")).count(),
+        1,
+        "{all:?}"
+    );
+    let after = &events_of(&t, &batch)[started..];
+    assert!(
+        !after
+            .iter()
+            .any(|e| e.contains("PassIncomplete") || e.contains("PassStarted")),
+        "{after:?}"
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack")]
+    );
+    assert!(after.iter().any(|e| e.contains("PassGreen")), "{after:?}");
+    certificate(&t);
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}
+
+// Red on main: the old pass is recovered or never recorded, so no new id and no input is named.
+#[test_id(t1qy2tz)]
+#[test]
+fn a_changed_fixture_digest_or_round_check_runs_a_new_pass_naming_it_and_ends_the_old_one_unacknowledged(
+) {
+    for (named, change) in [
+        (
+            "fixture.data (",
+            (|t: &T, doc: &Doc| {
+                fs::write(&doc.fixture, "corpus v2").unwrap();
+                register(t, doc, "true", "make-slow", &digest_of(doc));
+            }) as fn(&T, &Doc),
+        ),
+        ("round-checks (", |t, doc| {
+            register(t, doc, "true", "make-other", &digest_of(doc));
+        }),
+    ] {
+        let (t, doc, batch) = policy_pass_left_open();
+        change(&t, &doc);
+        assert_eq!(
+            t.run(&["round", "certify", &batch]),
+            0,
+            "{named}: {}",
+            t.err()
+        );
+        assert_eq!(
+            passes_named(&t),
+            [format!("{batch}.p1"), format!("{batch}.p2")],
+            "{named}"
+        );
+        let out = t.out();
+        assert!(
+            out.contains(named) && out.contains("its evidence is refused for this state"),
+            "{named}: {out}"
+        );
+        assert_eq!(
+            *t.scripts.ended_passes.borrow(),
+            [format!("{batch}.p1 stop"), format!("{batch}.p2 ack")],
+            "{named}"
+        );
+        assert_eq!(
+            kv_of(&t, "round").get("exec-pass"),
+            Some(&format!("{batch}.p2"))
+        );
+    }
+}
+
+// Red on main: the green round's re-certify under a changed fixture sends no pass, so names nothing.
+#[test_id(tjgxixe)]
+#[test]
+fn a_green_round_check_round_is_not_sent_again_until_a_registered_input_changes() {
+    let (t, doc, batch) = policy_executor_world();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
+    fs::write(&doc.fixture, "corpus v2").unwrap();
+    register(&t, &doc, "true", "make-slow", &digest_of(&doc));
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(
+        passes_named(&t),
+        [format!("{batch}.p1"), format!("{batch}.p2")]
+    );
+    assert!(t.out().contains("fixture.data ("), "{}", t.out());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack"), format!("{batch}.p2 ack")]
+    );
 }

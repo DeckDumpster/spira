@@ -4416,6 +4416,7 @@ pub(super) struct Ran {
 
 /// Runs every registered round check on `wt` on a round VM and reads each one's own result from
 /// `results`; the one run both a round's pass and a staged round's pass make.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_round_checks(
     w: &World,
     c: &Ctx,
@@ -4424,6 +4425,7 @@ pub(super) fn run_round_checks(
     p: &spira_config::check_policy::CheckPolicy,
     results: &Path,
     deny_path: &Path,
+    pass: Option<&str>,
 ) -> Ran {
     let began = w.clock.now();
     let out = w.scripts.policy_round_vm(
@@ -4434,6 +4436,7 @@ pub(super) fn run_round_checks(
         c.s.round_wall_secs,
         &handle_of(c, batch),
         deny_path,
+        pass,
     );
     let _ = fs::remove_file(handle_of(c, batch));
     let wall = w.clock.now().saturating_sub(began);
@@ -4517,6 +4520,7 @@ fn native_round_pass(
     policy: &PolicyRead,
     reuse: bool,
     over: &mut Option<Cut>,
+    sent: &mut Sent,
 ) -> Result<Native, i32> {
     let p = match policy {
         Ok(Some(p)) => p,
@@ -4573,7 +4577,24 @@ fn native_round_pass(
         reds,
         unjudged,
         wall,
-    } = run_round_checks(w, c, batch, wt, p, &results, &deny_path);
+    } = run_round_checks(
+        w,
+        c,
+        batch,
+        wt,
+        p,
+        &results,
+        &deny_path,
+        sent.pass.as_deref(),
+    );
+    if let Some(pass) = sent
+        .pass
+        .as_deref()
+        .filter(|_| executor_unavailable(&results))
+    {
+        sent.unavailable = true;
+        return Err(unavailable_pass(w, label, c, batch, pass));
+    }
     if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
         warn_unrecorded(
             w,
@@ -4718,6 +4739,7 @@ fn executor_inputs(
     host_only: bool,
     only: Option<&str>,
     ci: Option<&gate::own::CiEntry>,
+    round_checks: Option<&round_exec::RoundChecks>,
 ) -> (round_exec::Inputs, String) {
     let results = rounds_dir(c).join(format!("{batch}.results"));
     let kept = ci
@@ -4744,6 +4766,7 @@ fn executor_inputs(
             only,
             deny_list: &deny,
             ci,
+            round_checks,
         },
     );
     (inputs, deny)
@@ -4861,7 +4884,19 @@ fn certify_pass_run(
         // A round the lifecycle already holds GREEN was certified; what is missing (the
         // certificate, after a lost reply) is completed without running the pass again: a
         // verified result is never redone (law-a-lost-verified-result-is-data-loss; r-auto-22).
-        let context = (attest.is_none() && !native)
+        let round_checks = match &policy {
+            Ok(Some(p)) if attest.is_none() && !reuse => Some(round_exec::RoundChecks {
+                identity: p.round_identity(),
+                fixtures: p
+                    .round_run()
+                    .fixtures
+                    .into_iter()
+                    .map(|f| (f.name, f.sha256))
+                    .collect(),
+            }),
+            _ => None,
+        };
+        let context = (attest.is_none() && !reuse && (!native || round_checks.is_some()))
             .then(|| w.scripts.executor_context(&c.r.name))
             .flatten();
         if phase_of(w, batch) == "green" && !stale_green {
@@ -4879,6 +4914,7 @@ fn certify_pass_run(
                     host_only,
                     None,
                     ci.as_ref(),
+                    round_checks.as_ref(),
                 );
                 if let Some(why) = round_exec::stale_evidence(&kv, &now) {
                     w.err(format!("queue {label}: {why} — refused"));
@@ -4929,6 +4965,7 @@ fn certify_pass_run(
                 host_only,
                 None,
                 ci_decl.as_ref(),
+                round_checks.as_ref(),
             );
             let open = phase_of(w, batch) == "certifying" && !live;
             (round_exec::plan(&kv, batch, open, &inputs), deny)
@@ -5000,6 +5037,7 @@ fn certify_pass_run(
                     host_only,
                     only,
                     ci_decl.as_ref(),
+                    round_checks.as_ref(),
                 );
                 round_exec::record(&mut kv, &id, &inputs, ends.is_some());
                 exec = Some((id, ends, Some(deny)));
@@ -5050,7 +5088,7 @@ fn certify_pass_run(
     };
     let mut earned = None;
     if attest.is_none() && native {
-        let n = match native_round_pass(w, by, label, c, batch, &wt, &policy, reuse, over) {
+        let n = match native_round_pass(w, by, label, c, batch, &wt, &policy, reuse, over, sent) {
             Ok(n) => n,
             Err(rc) => return rc,
         };
