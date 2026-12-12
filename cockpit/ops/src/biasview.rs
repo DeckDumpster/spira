@@ -33,6 +33,9 @@ impl BiasRead {
         };
         let bias: Bias =
             serde_json::from_value(bias.clone()).map_err(|e| format!("claimable: bias: {e}"))?;
+        if let Some(why) = v["content_error"].as_str() {
+            return Err(format!("claimable: content unreadable: {why}"));
+        }
         let content: Vec<serde_json::Value> = v["beads"]
             .as_array()
             .map(|beads| {
@@ -101,5 +104,21 @@ impl BiasRead {
             "claim order: express, REWORK, then group ({}), then priority",
             self.order()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(trm6cb9)]
+    #[test]
+    fn an_unreadable_content_store_is_an_error_not_every_item_in_rest() {
+        let answer = serde_json::json!({
+            "bias": {"rules": ["label:a"], "set_by": "r", "set_at": 1},
+            "content_error": "dolt is down", "beads": [{"bead_id": "x", "content": null}],
+        });
+        let err = BiasRead::from_claimable(&answer.to_string()).unwrap_err();
+        assert!(err.contains("dolt is down"), "{err}");
     }
 }

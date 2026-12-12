@@ -1136,6 +1136,40 @@ mod tests {
             .map(|m| (m.ino(), m.len(), m.modified().ok()))
     }
 
+    fn gathered_bias(
+        bias_show: &'static str,
+    ) -> (Option<crate::biasview::BiasRead>, Vec<String>, usize) {
+        let calls = Mutex::new(0usize);
+        let lc = |a: &[&str]| -> Result<String, LcError> {
+            match a {
+                ["bias", "show"] => Ok(bias_show.into()),
+                ["claimable"] => {
+                    *calls.lock().unwrap() += 1;
+                    Ok(
+                        r#"{"bias":{"rules":["label:a"],"set_by":"r","set_at":1},"beads":[]}"#
+                            .into(),
+                    )
+                }
+                _ => Ok("[]".into()),
+            }
+        };
+        let dir = Path::new("/nonexistent");
+        let mut s = Snapshot::default();
+        gather_bias(&env(dir, &lc), &mut s);
+        let n = *calls.lock().unwrap();
+        (s.bias, s.errors, n)
+    }
+
+    #[test_id(tytf8ya)]
+    #[test]
+    fn a_set_bias_is_read_with_the_claim_views_content_and_none_costs_no_claimable_read() {
+        let (bias, errors, reads) = gathered_bias(r#"{"rules":["label:a"]}"#);
+        assert_eq!(bias.unwrap().bias.rules, ["label:a"]);
+        assert_eq!((errors.len(), reads), (0, 1));
+        let (bias, errors, reads) = gathered_bias("null");
+        assert_eq!((bias, errors.len(), reads), (None, 0, 0));
+    }
+
     fn answered(_: &[&str]) -> Result<String, LcError> {
         Ok("[]".into())
     }

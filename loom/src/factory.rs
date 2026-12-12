@@ -1921,6 +1921,19 @@ mod tests {
 
     #[test_id(tmsuo9u)]
     #[test]
+    fn an_unread_bias_is_named_in_the_errors_and_leaves_the_floor_as_it_was() {
+        let floor = build(&reads(Err("claimable: content unreadable".into())), 100).unwrap();
+        let errors = floor["meta"]["errors"].to_string();
+        assert!(
+            errors.contains("bias: claimable: content unreadable"),
+            "{errors}"
+        );
+        assert!(floor.get("bias").is_none());
+        assert_eq!(ids(&floor), ["sp-rest", "sp-b", "sp-a"]);
+    }
+
+    #[test_id(tyyfk0w)]
+    #[test]
     fn with_no_bias_the_floor_orders_by_priority_and_carries_no_bias_or_group() {
         let floor = build(&reads(Ok(None)), 100).unwrap();
         assert_eq!(ids(&floor), ["sp-rest", "sp-b", "sp-a"]);

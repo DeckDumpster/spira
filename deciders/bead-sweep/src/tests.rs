@@ -531,6 +531,24 @@ fn a_wait_for_a_slot_names_the_items_group_under_a_bias_and_keeps_its_key() {
     );
 }
 
+#[test_id(tlz7dga)]
+#[test]
+fn an_epic_and_a_request_rule_read_the_content_beads_parent_dependency_and_drafting_metadata() {
+    let printed = json!([
+        {"id": "sp-p", "status": "open", "priority": 0, "title": "t", "labels": [],
+         "dependencies": [{"depends_on_id": "sp-e", "type": "parent-child"}]},
+        {"id": "sp-q", "status": "open", "priority": 0, "title": "t", "labels": [],
+         "metadata": {drafts::DRAFTED_BY_KEY: "sp-r"}},
+    ])
+    .to_string();
+    let beads = live_beads(&printed).unwrap();
+    assert_eq!(beads[0].parent.as_deref(), Some("sp-e"));
+    assert_eq!(beads[1].drafted_by.as_deref(), Some("sp-r"));
+    let rules = ["request:sp-r".to_string(), "epic:sp-e".to_string()];
+    assert_eq!(group_note(&rules, &beads, "sp-p"), "; group epic:sp-e (2 of 2)");
+    assert_eq!(group_note(&rules, &beads, "sp-q"), "; group request:sp-r (1 of 2)");
+}
+
 #[test_id(tj0hg8h)]
 #[test]
 fn a_full_pool_names_the_limit_the_scheduler_judged_and_the_beads_holding_it() {
