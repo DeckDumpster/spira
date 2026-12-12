@@ -497,7 +497,8 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
         Some(returned) => Ok(returned),
         None => returned_draft(item, &content, request.draft),
     };
-    if !lacking.is_empty() {
+    let source_only = matches!(steward, Err(Failure::Refused(Refused::NoReturn(_))));
+    if !lacking.is_empty() && (steward.is_ok() || source_only) {
         let source = Overruled {
             judged: lacking,
             why: why.replace('"', "'"),
@@ -505,7 +506,7 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
             authority: authority.name.clone(),
         };
         record_source_overrule(p, item, &source).map_err(Failure::CannotTell)?;
-        if matches!(steward, Err(Failure::Refused(Refused::NoReturn(_)))) {
+        if source_only {
             return Ok(String::new());
         }
     }

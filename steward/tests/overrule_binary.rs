@@ -538,6 +538,8 @@ fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_wh
 
     let (code, said) = w.overrule(&[&request, "the source is the operator's own words"]);
     assert_eq!(code, Some(3), "{said}");
+    let held = w.lc(&["content", "show", &request, "--json"]);
+    assert!(!held.contains("source_check_overrule."), "{held}");
     let (code, said) = w.file_draft(&request, &body);
     assert_eq!(code, Some(2), "{said}");
 

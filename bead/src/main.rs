@@ -5287,9 +5287,13 @@ mod tests {
     fn a_replace_from_a_draft_of_an_item_no_skuld_bound_persona_claims_is_refused_and_leaves_its_body(
     ) {
         for roster in [true, false] {
-            if roster {
-                rostered();
-            }
+            TEST_RUNES.with(|r| {
+                r.set(if roster {
+                    "builder skuld source-check"
+                } else {
+                    "builder skuld"
+                })
+            });
             let dir = testkit::TempDir::new("bead-amend-unbound");
             let (rc, d) = amend_replace(
                 dir.path(),
