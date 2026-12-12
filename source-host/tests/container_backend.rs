@@ -252,15 +252,14 @@ fn an_info_still_running_is_answered_as_unanswered_and_taken_once_it_ends() {
     assert!(why.contains("has not answered yet"), "{why}");
 
     fs::write(&gate, "go\n").unwrap();
-    let cap = std::time::Instant::now(); // clock-safe: caps the wait for the info's answer
-    let seen: ImagesSeen = loop {
-        let r = ask(&host, "images.read", "");
-        if r.err.is_none() {
-            break answered(&r);
-        }
-        assert!(cap.elapsed().as_secs() < 30, "{:?}", r.err); // clock-safe: same
+    let cap = std::time::Instant::now() + std::time::Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
+    let mut r = ask(&host, "images.read", "");
+    while r.err.is_some() && std::time::Instant::now() < cap {
+        // clock-safe: the same cap
         std::thread::yield_now();
-    };
+        r = ask(&host, "images.read", "");
+    }
+    let seen: ImagesSeen = answered(&r);
     assert_eq!(
         seen.root,
         Some(dir.path().join("graph").to_string_lossy().into())
