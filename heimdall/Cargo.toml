@@ -14,13 +14,8 @@ name = "spira-heimdall"
 path = "src/main.rs"
 
 [[test]]
-name = "program"
-path = "tests/program.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

@@ -43,16 +43,6 @@ spira-lc = { path = "../spira-lc" }
 
 
 [[test]]
-name = "gate_sweep"
-path = "tests/gate_sweep.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "test_review"
-path = "tests/test_review.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "test_review_submit"
-path = "tests/test_review_submit.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]

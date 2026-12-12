@@ -32,11 +32,6 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
 [[test]]
-name = "cli"
-path = "tests/cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "test_wrapper"
-path = "tests/test_wrapper.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
