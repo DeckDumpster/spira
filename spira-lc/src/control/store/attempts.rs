@@ -75,13 +75,11 @@ pub struct NewAttempt<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reserved {
     Reserved(Box<AttemptRecord>),
-    /// A live attempt holds the slot and was not named as the one being succeeded.
+    /// A live attempt holds the slot and was not named as the one being succeeded. One awaiting
+    /// its executor's confirmation is freed only by `release-attempt`, never by a successor.
     Occupied {
         by: String,
-    },
-    /// The holder awaits its executor's confirmation: only `release-attempt` frees the slot.
-    Unconfirmed {
-        by: String,
+        awaiting: bool,
     },
 }
 
@@ -234,10 +232,16 @@ impl<B: Backend> Store<B> {
                 };
                 let mut old: AttemptRecord = decode(&hkey, &hitem.value)?;
                 if old.row.awaiting_since.is_some() {
-                    return Ok(Reserved::Unconfirmed { by: held });
+                    return Ok(Reserved::Occupied {
+                        by: held,
+                        awaiting: true,
+                    });
                 }
                 if new.succeeds != Some(held.as_str()) {
-                    return Ok(Reserved::Occupied { by: held });
+                    return Ok(Reserved::Occupied {
+                        by: held,
+                        awaiting: false,
+                    });
                 }
                 let from = old.row.state;
                 old.row.state = AttemptState::Superseded;
@@ -263,7 +267,10 @@ impl<B: Backend> Store<B> {
                     .put(&akey, Object::new(encode(&line)?))
                     .delete(&format!("{}{held}", keys::ATTEMPT_OPEN));
             } else if new.succeeds.is_some() {
-                return Ok(Reserved::Occupied { by: String::new() });
+                return Ok(Reserved::Occupied {
+                    by: String::new(),
+                    awaiting: false,
+                });
             }
             alloc.attempt = Some(id.clone());
             let rec = AttemptRecord {

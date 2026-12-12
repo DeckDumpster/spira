@@ -126,14 +126,14 @@ fn reserve<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     };
     match store.reserve_attempt(&new, call.now, &request(call)) {
         Ok(Reserved::Reserved(a)) => (0, view(&a).to_string()),
-        Ok(Reserved::Unconfirmed { by }) => (
+        Ok(Reserved::Occupied { by, awaiting: true }) => (
             REFUSED,
             format!(
                 "refused: {verb}: slot {slot} is held by {by}, whose executor has not confirmed its invocation ended; only `spira-lc release-attempt {by} --by <who> --why <text>` frees it{}",
                 if succeeds.is_some() { "" } else { " (--succeeds does not)" }
             ),
         ),
-        Ok(Reserved::Occupied { by }) => (
+        Ok(Reserved::Occupied { by, .. }) => (
             REFUSED,
             format!("refused: {verb}: slot {slot} is held by {by}; name it with --succeeds to take it over"),
         ),
