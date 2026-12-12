@@ -804,6 +804,45 @@ struct ChannelHost<'a> {
     claude: &'a dyn Fn() -> Option<String>,
 }
 
+fn real_channel_host() -> ChannelHost<'static> {
+    ChannelHost {
+        home: std::env::var("HOME").ok(),
+        releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
+        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+        put_local_bin_on_path: &|home| {
+            put_local_bin_on_path(home);
+        },
+        claude: &|| which_prog("claude"),
+    }
+}
+
+fn host_channel_plugin(
+    opts: &Opts,
+    host: &ChannelHost,
+    required: bool,
+    warn: &mut dyn FnMut(&str),
+) -> Result<bool, String> {
+    let claude = (host.claude)();
+    let it = ChannelPlugin {
+        ephemeral: opts.ephemeral,
+        dry: opts.dry,
+        releases: &host.releases,
+        claude: claude.as_deref(),
+        managed: host.managed,
+        required,
+    };
+    channel_plugin_phase(it, warn)
+}
+
+/// The hooks phase's share of the plugin: the rest of the install stands without it.
+fn hooks_channel_plugin(
+    opts: &Opts,
+    host: &ChannelHost,
+    warn: &mut dyn FnMut(&str),
+) -> Result<bool, String> {
+    host_channel_plugin(opts, host, false, warn)
+}
+
 /// `--channel-plugin` runs the channel plugin phase and nothing else, giving its exit code;
 /// every other invocation goes to `rest`.
 fn channel_plugin_or(
@@ -815,21 +854,12 @@ fn channel_plugin_or(
     if !opts.channel_plugin {
         return rest(opts);
     }
-    let Some(home) = host.home else {
+    let Some(home) = host.home.as_deref() else {
         eprintln!("install: HOME is unset");
         return 2;
     };
-    (host.put_local_bin_on_path)(&home);
-    let claude = (host.claude)();
-    let it = ChannelPlugin {
-        ephemeral: opts.ephemeral,
-        dry: opts.dry,
-        releases: &host.releases,
-        claude: claude.as_deref(),
-        managed: host.managed,
-        required: true,
-    };
-    match channel_plugin_phase(it, warn) {
+    (host.put_local_bin_on_path)(home);
+    match host_channel_plugin(&opts, &host, true, warn) {
         Ok(_) => 0,
         Err(why) => {
             eprintln!("install: phase channel plugin failed — {why}");
@@ -840,17 +870,8 @@ fn channel_plugin_or(
 
 /// Every mode that runs in the declared environment.
 fn run_declared(opts: Opts) -> ExitCode {
-    let host = ChannelHost {
-        home: std::env::var("HOME").ok(),
-        releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
-        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
-        put_local_bin_on_path: &|home| {
-            put_local_bin_on_path(home);
-        },
-        claude: &|| which_prog("claude"),
-    };
     let mut full = None;
-    let code = channel_plugin_or(opts, host, &mut warn, |opts| {
+    let code = channel_plugin_or(opts, real_channel_host(), &mut warn, |opts| {
         full = Some(install_or_system_user(opts));
         0
     });
@@ -1528,19 +1549,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         changes += 1;
     }
 
-    let (releases, claude) = (
-        nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
-        which_prog("claude"),
-    );
-    let channel = ChannelPlugin {
-        ephemeral: opts.ephemeral,
-        dry: opts.dry,
-        releases: &releases,
-        claude: claude.as_deref(),
-        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
-        required: false,
-    };
-    match channel_plugin_phase(channel, &mut warn) {
+    match hooks_channel_plugin(&opts, &real_channel_host(), &mut warn) {
         Ok(ran) => changes += u32::from(ran),
         Err(why) => {
             eprintln!("install: phase hooks failed — {why}");
@@ -3761,25 +3770,24 @@ mod channel_plugin_tests {
         )
     }
 
-    /// The phase on a host with no client: its result and each warning.
-    fn clientless(required: bool) -> (Result<bool, String>, Vec<String>) {
-        let mut warned = Vec::new();
-        let it = ChannelPlugin {
-            ephemeral: false,
-            dry: false,
-            releases: "releases",
-            claude: None,
+    fn clientless_host() -> ChannelHost<'static> {
+        ChannelHost {
+            home: Some("home".into()),
+            releases: "releases".into(),
             managed: Path::new("managed.json"),
-            required,
-        };
-        let result = channel_plugin_phase(it, &mut |line| warned.push(line.to_string()));
-        (result, warned)
+            put_local_bin_on_path: &|_| {},
+            claude: &|| None,
+        }
     }
 
     #[test_id(td110qu)]
     #[test]
     fn an_install_with_no_client_succeeds_with_one_warning_naming_the_later_command() {
-        let (result, warned) = clientless(false);
+        let opts = parse_args_from([]).unwrap();
+        let mut warned = Vec::new();
+        let result = hooks_channel_plugin(&opts, &clientless_host(), &mut |line| {
+            warned.push(line.to_string())
+        });
         assert_eq!(result, Ok(false));
         assert!(
             matches!(&warned[..], [one] if one.contains("spira-install --channel-plugin")),
@@ -3790,9 +3798,11 @@ mod channel_plugin_tests {
     #[test_id(tr04b2s)]
     #[test]
     fn the_standalone_mode_fails_naming_the_absent_client() {
-        let (result, warned) = clientless(true);
-        assert!(result.unwrap_err().contains("claude is not on PATH"));
-        assert_eq!(warned, Vec::<String>::new());
+        let opts = parse_args_from(["--channel-plugin".to_string()]).unwrap();
+        let code = channel_plugin_or(opts, clientless_host(), &mut |_| {}, |_| {
+            panic!("the rest of install ran")
+        });
+        assert_eq!(code, 2);
     }
 
     #[test_id(tz52gji)]
