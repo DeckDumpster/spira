@@ -34,12 +34,12 @@ A few terms recur across the six crates.
    `release install-tarball` unpacks a published tarball into the same shape.
 
 2. **A configuration exists.** `spira-config init` (called by the installer, or by `install-tarball` on a
-   fresh machine) writes the first `spira.toml` from a handful of answers plus the registered defaults. This
-   is the only moment a registered default is applied. From then on a key's value is what the document
-   declares: an environment variable of the same name does not override it, and an undeclared key is refused
-   rather than defaulted. The environment only says which document to read (`SPIRA_TOML`) and where the
-   harness is (`SPIRA_HOME` or `SPIRA_RELEASE`). The few computed exceptions are listed in the
-   [`spira-config` README](../../spira-config/README.md).
+   fresh machine) writes the first `spira.toml` from a handful of answers plus the registered defaults. A
+   key's value is what the document declares: an environment variable of the same name does not override
+   it, and an undeclared key is refused rather than defaulted. The environment only says which document to
+   read (`SPIRA_TOML`) and where the harness is (`SPIRA_HOME` or `SPIRA_RELEASE`). The few computed
+   exceptions are listed in the [`spira-config` README](../../spira-config/README.md). A later release
+   rewrites a declared value only for a key nobody set (see "Stage the configuration" below).
 
 3. **The installer runs.** `spira-install` requires `SPIRA_TOML` and `SPIRA_RELEASE`. It runs `doctor` as a
    preflight, checks for collisions with other installations, creates the database, and hands unit work to
@@ -61,6 +61,11 @@ A few terms recur across the six crates.
    delta (maintained with `spira-config retire` and hand-written fragments) and resolves configuration
    against the new release's registry with the delta applied in scratch layers. `release config-stage`
    exposes the same staged spec to gates and rounds that test a tree before it is released.
+
+   A shipped default follows the release for every key neither the operator nor install wrote: `activate`,
+   and `install-tarball` over an existing release, give such a key the new release's literal default, and
+   name each key they keep back whose default moved. Nothing in this refuses the change of release. The
+   rule is in the [`release` README](../../release/README.md#shipped-defaults).
 
 3. **Activate.** `release activate <sha>` hands over to the new release's own `release` program. Before
    `current` moves it applies the hotfix rule, writes added keys into `spira.toml`, checks the tree against

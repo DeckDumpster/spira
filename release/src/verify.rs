@@ -181,7 +181,8 @@ fn cannot_build(rel: &Path, path: &str, why: &str) -> Vec<String> {
 /// with, never the one in force. The delta is completed as activation completes it. `None`
 /// when the completed delta is empty.
 pub(crate) fn staged_config(cfg: &Config, rel: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let Some(delta) = crate::config_delta::complete_for(cfg, rel, crate::config_delta::load(rel)?)?
+    let (Some(delta), _) =
+        crate::config_delta::complete_for(cfg, rel, crate::config_delta::load(rel)?)?
     else {
         return Ok(None);
     };

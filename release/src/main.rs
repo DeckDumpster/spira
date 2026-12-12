@@ -590,7 +590,8 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
 
     // A fresh box has no config yet: install-tarball is the first step of an install, so it
     // PRODUCES the config from the operator's answers (per Ryan 2026-10-07) — before anything
-    // reads config. An existing file is validated and used, never overwritten.
+    // reads config. An existing file is validated and used; only the install's own convergence of
+    // shipped defaults rewrites a key in it.
     let mut _home = None;
     if cmd == "install-tarball" && !a.dry_run {
         let tb = rest
@@ -613,6 +614,11 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             let e = std::process::Command::new(&target).args(argv).exec();
             return Err(fail(format!("cannot exec {}: {e}", target.display())));
         }
+    }
+    // [`ensure_install_env`] names the config it found when `SPIRA_TOML` did not.
+    let mut env = env;
+    if let (true, Ok(toml)) = (cmd == "install-tarball", std::env::var("SPIRA_TOML")) {
+        env.insert("SPIRA_TOML".into(), toml);
     }
     let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
     let repo = || {
@@ -820,6 +826,9 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 r.pruned.len(),
                 r.pruned.join(" "),
             );
+            for notice in &r.notices {
+                println!("release: {notice}");
+            }
         }
         other => return Err(usage(format!("unknown subcommand {other}"))),
     }

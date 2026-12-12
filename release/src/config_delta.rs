@@ -9,7 +9,7 @@
 use crate::config::Config;
 use crate::fsutil;
 use spira_config::bounded::Counted as _;
-use spira_config::writers::{self, Records};
+use spira_config::writers::{self, Records, Writer};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ pub struct Delta {
     /// the entries naming a task the release does not declare dropped, and, in an undo record,
     /// the value such a drop replaced.
     pub replaced: BTreeMap<String, Value>,
+    /// Keys nobody set, moving to this release's default ([`converge`]). Never read from a
+    /// delta file, and unlike `replaced` a change made while the activation runs wins.
+    pub converged: BTreeMap<String, Value>,
 }
 
 const TASK_MODE_OVERRIDES: &str = "SPIRA_TASK_MODE_OVERRIDES";
@@ -61,6 +64,7 @@ impl Delta {
             && self.removed.is_empty()
             && self.renamed.is_empty()
             && self.replaced.is_empty()
+            && self.converged.is_empty()
     }
 
     pub fn parse(text: &str) -> Result<Delta, String> {
@@ -385,8 +389,8 @@ pub struct Txn {
     pub undo: Delta,
     /// Who had written the values `undo` puts back.
     pub undo_writers: Records,
-    /// Each layer's writer record as the activation found it.
-    records: Vec<Records>,
+    /// Each layer's writer record as the activation found it; `None` where it cannot be read.
+    records: Vec<Option<Records>>,
     /// Records that replace those of the keys the pre write gives a renamed key's value.
     moved: Records,
     /// Records for the keys this writes that another key, or an earlier activation, held.
@@ -437,6 +441,17 @@ pub(crate) fn apply(
             None => {
                 set(&mut pre[0], k, v.clone())?;
                 undo.removed.push(k.clone());
+            }
+        }
+    }
+    for (k, v) in &delta.converged {
+        let Some(i) = (0..pre.len()).rev().find(|&i| get(&pre[i], k).is_some()) else {
+            continue;
+        };
+        if let Some(old) = get(&pre[i], k).cloned() {
+            set(&mut pre[i], k, v.clone())?;
+            if !undo.removed.contains(k) {
+                undo.replaced.insert(k.clone(), old);
             }
         }
     }
@@ -810,21 +825,122 @@ pub fn must_resolve(cfg: &Config, rel: &Path) -> bool {
         && fsutil::is_executable(&rel.join("bin/spira-config"))
 }
 
-/// [`complete`] against the layers `cfg` names; `delta` as it stands when no layer is named.
+/// [`complete`] and [`converge`] against the layers `cfg` names, and a line for each key kept
+/// back; `delta` as it stands when no layer is named.
 pub fn complete_for(
     cfg: &Config,
     rel: &Path,
     delta: Option<Delta>,
-) -> Result<Option<Delta>, String> {
-    match cfg.toml_spec() {
-        Some(spec) if REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) => complete(
-            &read_layers(&spec)?.2,
-            rel,
-            Some(&cfg.releases.join(crate::activate::CURRENT)),
-            delta,
-        ),
-        _ => Ok(delta),
+) -> Result<(Option<Delta>, Vec<String>), String> {
+    let spec = match cfg.toml_spec() {
+        Some(spec) if REGISTRY_DIRS.iter().any(|d| rel.join(d).is_dir()) => spec,
+        _ => return Ok((delta, Vec::new())),
+    };
+    let (files, _, original) = read_layers(&spec)?;
+    let active = cfg.releases.join(crate::activate::CURRENT);
+    let mut d = complete(&original, rel, Some(&active), delta)?.unwrap_or_default();
+    let kept = converge(&files, &original, rel, &active, &mut d)?;
+    Ok(((!d.is_empty()).then_some(d), kept))
+}
+
+/// Gives `delta` the default `rel` ships for each key the config holds and neither the operator
+/// nor install wrote; a key with no writer record moves only off the default `replaced` shipped.
+/// Returns one line for each key kept whose shipped default moved, or that could not be judged.
+fn converge(
+    files: &[PathBuf],
+    original: &[Table],
+    rel: &Path,
+    replaced: &Path,
+    delta: &mut Delta,
+) -> Result<Vec<String>, String> {
+    let records: Vec<_> = files.iter().map(|f| writers::read(f)).collect();
+    let shipped_before: BTreeMap<String, Option<Value>> = registry_keys(replaced)?
+        .iter()
+        .map(|k| (key_path(&k.name), literal_default(k).ok()))
+        .collect();
+    let holding = |path: &str| {
+        (0..original.len())
+            .rev()
+            .find_map(|i| get(&original[i], path).map(|v| (i, v)))
+    };
+    let blank = |v: &Value| v.as_str() == Some("");
+    let mut kept = Vec::new();
+    for k in registry_keys(rel)? {
+        let Ok(new) = literal_default(&k) else {
+            continue;
+        };
+        let path = key_path(&k.name);
+        if delta.removed.contains(&path) || delta.replaced.contains_key(&path) {
+            continue;
+        }
+        let renamed_from = delta.renamed.iter().find_map(|(from, to)| {
+            (*to == path && is_spira_key(from) && holding(from).is_some()).then_some(from.as_str())
+        });
+        let held = match (holding(&path), renamed_from) {
+            (Some((_, v)), Some(from)) if blank(v) => Some(from),
+            (Some(_), _) => Some(path.as_str()),
+            (None, from) => from,
+        };
+        let Some((held, (layer, live))) = held.and_then(|h| Some((h, holding(h)?))) else {
+            continue;
+        };
+        if *live == new || (blank(live) && delta.added.contains_key(&path)) {
+            continue;
+        }
+        let before = shipped_before.get(held);
+        let moved = before.is_some_and(|b| b.as_ref() != Some(&new));
+        let at_old = before.is_some_and(|b| b.as_ref() == Some(live));
+        let keep = |why: String| format!("config: kept {path} = {live}; {why}");
+        let by = match &records[layer] {
+            Ok(r) => r.get(held).copied(),
+            Err(e) => {
+                kept.push(keep(format!("this release ships {new}, and {e}")));
+                continue;
+            }
+        };
+        if !at_old && std::mem::discriminant(live) != std::mem::discriminant(&new) {
+            kept.push(keep(format!(
+                "it cannot be compared with {new}, which this release ships, being of another type"
+            )));
+            continue;
+        }
+        let takes_new = match by {
+            Some(Writer::Operator | Writer::Install) => false,
+            Some(Writer::Program) => true,
+            None => at_old,
+        };
+        if takes_new {
+            delta.converged.insert(path.clone(), new);
+        } else if moved {
+            kept.push(keep(format!(
+                "this release ships {new} (writer record: {})",
+                by.map_or("none", Writer::as_str)
+            )));
+        }
     }
+    Ok(kept)
+}
+
+/// [`converge`] for an install, which applies no delta: writes the converged keys over the
+/// config in force and returns the lines to print. Nothing here stops the install.
+pub fn converge_in_place(cfg: &Config, rel: &Path, replaced: &Path) -> Vec<String> {
+    let Some(spec) = cfg.toml_spec() else {
+        return Vec::new();
+    };
+    let run = || {
+        let (files, _, original) = read_layers(&spec)?;
+        let mut delta = Delta::default();
+        let kept = converge(&files, &original, rel, replaced, &mut delta)?;
+        if !delta.converged.is_empty() {
+            assemble(cfg, rel, &delta, false)?.apply_pre()?;
+        }
+        Ok::<_, String>(kept)
+    };
+    run().unwrap_or_else(|e| {
+        vec![format!(
+            "config: not converged, so every key keeps its value: {e}"
+        )]
+    })
 }
 
 fn literal_default(k: &spira_config::registry::RegistryKey) -> Result<Value, String> {
@@ -903,6 +1019,13 @@ fn still_retired(retired: Vec<String>, rel: &Path) -> Result<Vec<String>, String
 /// `defer` leaves the delta's dropped keys in the config for one more activation; a rollback
 /// passes `false`, since the release it returns to rejects keys it does not know.
 pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<Txn, String> {
+    let txn = assemble(cfg, rel, delta, defer)?;
+    txn.validate(cfg, rel)?;
+    Ok(txn)
+}
+
+/// [`prepare`] without the release's own check of the result.
+fn assemble(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<Txn, String> {
     let spec = cfg.toml_spec().ok_or(
         "this release declares config changes but SPIRA_TOML names no file to apply them to",
     )?;
@@ -919,11 +1042,9 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
     if defer {
         refuse_empty_required(&post, rel)?;
     }
-    let records = files
-        .iter()
-        .map(|f| writers::read(f))
-        .collect::<Result<Vec<_>, _>>()?;
-    let in_force = writers::in_force(&files)?;
+    // An unreadable record stops nothing: its layer is written and the record left as found.
+    let records = files.iter().map(|f| writers::read(f).ok()).collect();
+    let in_force = writers::in_force(&files).unwrap_or_default();
     let (moved, carried) = renamed_records(delta, &original, &in_force);
     let undo_writers = in_force
         .into_iter()
@@ -945,7 +1066,7 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
             deferred.push(k);
         }
     }
-    let txn = Txn {
+    Ok(Txn {
         files,
         original_text,
         original,
@@ -958,9 +1079,7 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         carried,
         forced: forced_paths(delta),
         deferred,
-    };
-    txn.validate(cfg, rel)?;
-    Ok(txn)
+    })
 }
 
 fn forced_paths(delta: &Delta) -> Vec<String> {
@@ -1170,6 +1289,10 @@ impl Txn {
         }
     }
 
+    fn found(&self, i: usize) -> Records {
+        self.records[i].clone().unwrap_or_default()
+    }
+
     /// Writes layer `i`, then drops the records of the keys it removed, gives `moved` to its
     /// keys and `records` to those of its keys that have none.
     fn write_layer(
@@ -1181,7 +1304,10 @@ impl Txn {
     ) -> Result<(), String> {
         spira_config::write_atomic(&self.files[i], text)
             .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))?;
-        writers::follow(&self.files[i], moved, records)
+        match self.records[i] {
+            Some(_) => writers::follow(&self.files[i], moved, records),
+            None => Ok(()),
+        }
     }
 
     /// The layer as it stands; `None` when the file is absent. A layer that cannot be read or
@@ -1271,9 +1397,9 @@ impl Txn {
                     let m = merge(&self.post[i], &self.original[i], &current, &[])?;
                     let text =
                         toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
-                    self.write_layer(i, &text, &Records::new(), &self.records[i])
+                    self.write_layer(i, &text, &Records::new(), &self.found(i))
                 }
-                _ => self.write_layer(i, &self.original_text[i], &Records::new(), &self.records[i]),
+                _ => self.write_layer(i, &self.original_text[i], &Records::new(), &self.found(i)),
             });
             if let Err(e) = result {
                 errs.push(e);
@@ -1305,7 +1431,7 @@ mod retire_tests {
             post: vec!["new = 1".parse().unwrap()],
             undo: Delta::default(),
             undo_writers: Records::new(),
-            records: vec![Records::new()],
+            records: vec![Some(Records::new())],
             moved: Records::new(),
             carried: Records::new(),
             forced: Vec::new(),

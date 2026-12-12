@@ -3232,16 +3232,21 @@ fn activation_with_an_explicit_roster_that_lacks_source_check_says_so_in_one_lin
 #[test_id(tuijdjm)]
 #[test]
 fn completion_leaves_a_key_the_config_already_sets() {
-    let tmp = TempDir::new("complete");
+    let w = World::with_git(FakeGit::default());
     let new = tree_declaring(
-        &tmp.path().join("new"),
+        &w.cfg.releases.join("new"),
         &["SPIRA_ORPHAN_SECS", "SPIRA_OTHER_SECS"],
     );
-    let cfg: toml::Table = "[spira]\norphan_secs = 5\n".parse().unwrap();
-    let d = config_delta::complete(&[cfg], &new, Some(&new), None)
-        .unwrap()
-        .expect("a delta");
+    std::os::unix::fs::symlink("new", w.cfg.releases.join("current")).unwrap();
+    file(
+        Path::new(&w.cfg.toml_spec().unwrap()),
+        "[spira]\norphan_secs = 5\n",
+    );
+    let (d, kept) = config_delta::complete_for(&w.cfg, &new, None).unwrap();
+    let d = d.expect("a delta");
     assert!(!d.added.contains_key("spira.orphan_secs"));
+    assert!(d.converged.is_empty(), "{:?}", d.converged);
+    assert!(kept.is_empty(), "{kept:?}");
     assert_eq!(
         d.added.get("spira.other_secs"),
         Some(&toml::Value::Integer(600))
@@ -10265,4 +10270,277 @@ fn a_release_with_no_record_activates_and_is_backfilled() {
             "backfilled: the release predates its record".to_string()
         )
     );
+}
+
+// ---------------------------------------------------------------- config convergence
+
+use spira_config::writers::Writer;
+
+const TUNE: &str = "SPIRA_TUNE_SECS";
+const TUNE_600: &str = "TYPE=u32\nDOC=t\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TUNE_SECS:=600}\"\nSPIRA_CONF_DEFAULT_EOF\n";
+const TUNE_900: &str = "TYPE=u32\nDOC=t\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TUNE_SECS:=900}\"\nSPIRA_CONF_DEFAULT_EOF\n";
+
+fn tune_layer(path: &Path, live: u32, by: Option<Writer>) {
+    file(
+        path,
+        &format!("[spira]\nid_prefix = \"sp\"\ntune_secs = {live}\n"),
+    );
+    if let Some(by) = by {
+        record_writers(path, &[("spira.tune_secs", by)]);
+    }
+}
+
+fn tuned(path: &Path) -> i64 {
+    let t: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+    t["spira"]["tune_secs"].as_integer().unwrap()
+}
+
+fn about_tune(notices: &[String]) -> Vec<&String> {
+    notices
+        .iter()
+        .filter(|n| n.contains("spira.tune_secs"))
+        .collect()
+}
+
+fn assert_kept_and_named(notices: &[String], live: &str, record: &str) {
+    let lines = about_tune(notices);
+    assert_eq!(lines.len(), 1, "{notices:?}");
+    for want in [live, "900", record] {
+        assert!(lines[0].contains(want), "{want} is missing from {lines:?}");
+    }
+}
+
+/// `current` is A, which ships 600; B and C ship 900.
+fn converging_world(live: u32, by: Option<Writer>) -> (World, FakeSystemctl, PathBuf) {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    for (sha, default) in [(A, TUNE_600), (B, TUNE_900), (C, TUNE_900)] {
+        let rel = w.cfg.releases.join(sha);
+        file(&rel.join("spira/conf.d").join(TUNE), default);
+        exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+        let m = Manifest {
+            commit: sha.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    }
+    let path = PathBuf::from(w.cfg.toml_spec().unwrap());
+    tune_layer(&path, live, by);
+    let sc = broker_running(&w);
+    (w, sc, path)
+}
+
+#[test_id(tpkgoj6)]
+#[test]
+fn activation_moves_an_unrecorded_key_at_the_replaced_default_to_the_new_one() {
+    let (w, sc, path) = converging_world(600, None);
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 900);
+    assert!(about_tune(&out.notices).is_empty(), "{:?}", out.notices);
+}
+
+#[test_id(tqtmkip)]
+#[test]
+fn activation_moves_a_key_a_program_wrote_to_the_new_default() {
+    let (w, sc, path) = converging_world(42, Some(Writer::Program));
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 900);
+    assert!(about_tune(&out.notices).is_empty(), "{:?}", out.notices);
+    let by = spira_config::writers::writer_of(std::slice::from_ref(&path), "spira.tune_secs");
+    assert_ne!(by.unwrap(), Some(Writer::Operator));
+}
+
+#[test_id(t0jvz7l)]
+#[test]
+fn activation_keeps_an_operators_key_and_names_it_once_when_its_default_moves() {
+    let (w, sc, path) = converging_world(42, Some(Writer::Operator));
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 42);
+    assert_kept_and_named(&out.notices, "42", "operator");
+    let again = activate_sha(&w, &sc, C).unwrap();
+    assert_eq!(tuned(&path), 42);
+    assert!(about_tune(&again.notices).is_empty(), "{:?}", again.notices);
+}
+
+#[test_id(t6xvgcd)]
+#[test]
+fn activation_keeps_an_installs_key_and_names_it_when_its_default_moves() {
+    let (w, sc, path) = converging_world(600, Some(Writer::Install));
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 600);
+    assert_kept_and_named(&out.notices, "600", "install");
+}
+
+#[test_id(t9qa660)]
+#[test]
+fn activation_keeps_an_unrecorded_key_at_neither_default_and_names_it() {
+    let (w, sc, path) = converging_world(42, None);
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 42);
+    assert_kept_and_named(&out.notices, "42", "none");
+}
+
+#[test_id(t9cnw54)]
+#[test]
+fn rollback_after_a_converging_activation_restores_the_replaced_value() {
+    let (w, sc, path) = converging_world(42, Some(Writer::Program));
+    activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 900);
+    rollback_with(&w, &sc).unwrap();
+    assert_eq!(tuned(&path), 42);
+}
+
+#[test_id(tnh8qjk)]
+#[test]
+fn an_unreadable_writer_record_keeps_the_key_names_it_and_the_activation_completes() {
+    let (w, sc, path) = converging_world(600, None);
+    let record = spira_config::writers::record_path(&path);
+    file(&record, "{broken");
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 600);
+    let lines = about_tune(&out.notices);
+    assert_eq!(lines.len(), 1, "{:?}", out.notices);
+    assert!(lines[0].contains("writer record"), "{lines:?}");
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{broken");
+    assert_eq!(crate::activate::current(&w.cfg).as_deref(), Some(B));
+}
+
+#[test_id(t4meygi)]
+#[test]
+fn a_renamed_key_at_the_replaced_default_takes_the_new_default_and_rolls_back_to_its_old_name() {
+    let (w, sc, path) = converging_world(1, None);
+    let a = w.cfg.releases.join(A);
+    fs::remove_file(a.join("spira/conf.d").join(TUNE)).unwrap();
+    file(
+        &a.join("spira/conf.d/SPIRA_OLD_SECS"),
+        &TUNE_600.replace("TUNE_SECS", "OLD_SECS"),
+    );
+    let b = w.cfg.releases.join(B);
+    file(
+        &b.join("spira/config-delta.toml"),
+        "[renamed]\n\"spira.old_secs\" = \"spira.tune_secs\"\n",
+    );
+    for (sha, rel) in [(A, &a), (B, &b)] {
+        let _ = fs::remove_file(rel.join("MANIFEST"));
+        let m = Manifest {
+            commit: sha.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(rel).unwrap(),
+        };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    }
+    let before = "[spira]\nid_prefix = \"sp\"\nold_secs = 600\n";
+    file(&path, before);
+
+    activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 900);
+
+    rollback_with(&w, &sc).unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t, before.parse::<toml::Table>().unwrap());
+}
+
+const OLD_TARBALL: &str = "spira-20260101T000000Z";
+const NEW_TARBALL: &str = "spira-20260102T000000Z";
+const NEXT_TARBALL: &str = "spira-20260103T000000Z";
+
+/// An installed box: `current` ships 600, and the config is `tune_layer`'s.
+fn installed_box(live: u32, by: Option<Writer>) -> (Sandbox, Config, PathBuf) {
+    let sb = Sandbox::new();
+    let path = sb.p().join("cfg.toml");
+    let mut env = Env::new();
+    env.insert(
+        "SPIRA_UNIT_DIR".into(),
+        sb.p().join("units").display().to_string(),
+    );
+    env.insert("SPIRA_TOML".into(), path.display().to_string());
+    let flags = Flags {
+        releases: Some(sb.p().join("rel")),
+        run: None,
+        keep: Some(5),
+    };
+    let cfg = Config::resolve_with(&flags, &env, None, &Registered::default()).unwrap();
+    file(
+        &cfg.releases
+            .join(OLD_TARBALL)
+            .join("spira/conf.d")
+            .join(TUNE),
+        TUNE_600,
+    );
+    std::os::unix::fs::symlink(OLD_TARBALL, cfg.releases.join("current")).unwrap();
+    tune_layer(&path, live, by);
+    (sb, cfg, path)
+}
+
+fn install_shipping_900(sb: &Sandbox, cfg: &Config, name: &'static str) -> install::Installed {
+    let un = FakeUnpack {
+        name,
+        files: vec![("spira/conf.d/SPIRA_TUNE_SECS", TUNE_900, false)],
+        fails: false,
+    };
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+    install::install(cfg, &sc, &un, &touch_tarball(sb, name), &o).unwrap()
+}
+
+#[test_id(tcggurs)]
+#[test]
+fn install_over_a_release_moves_an_unrecorded_key_at_the_replaced_default_to_the_new_one() {
+    let (sb, cfg, path) = installed_box(600, None);
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 900);
+    assert!(about_tune(&r.notices).is_empty(), "{:?}", r.notices);
+}
+
+#[test_id(t3dktci)]
+#[test]
+fn install_over_a_release_moves_a_key_a_program_wrote_to_the_new_default() {
+    let (sb, cfg, path) = installed_box(42, Some(Writer::Program));
+    install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 900);
+}
+
+#[test_id(tf4ixe3)]
+#[test]
+fn install_over_a_release_keeps_an_operators_key_and_names_it_once_when_its_default_moves() {
+    let (sb, cfg, path) = installed_box(42, Some(Writer::Operator));
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 42);
+    assert_kept_and_named(&r.notices, "42", "operator");
+    let again = install_shipping_900(&sb, &cfg, NEXT_TARBALL);
+    assert_eq!(tuned(&path), 42);
+    assert!(about_tune(&again.notices).is_empty(), "{:?}", again.notices);
+}
+
+#[test_id(t9jsxdo)]
+#[test]
+fn install_over_a_release_keeps_an_installs_key_and_names_it_when_its_default_moves() {
+    let (sb, cfg, path) = installed_box(600, Some(Writer::Install));
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 600);
+    assert_kept_and_named(&r.notices, "600", "install");
+}
+
+#[test_id(t1q6ibx)]
+#[test]
+fn install_over_a_release_keeps_an_unrecorded_key_at_neither_default_and_names_it() {
+    let (sb, cfg, path) = installed_box(42, None);
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 42);
+    assert_kept_and_named(&r.notices, "42", "none");
+}
+
+#[test_id(ty6np55)]
+#[test]
+fn install_over_a_release_keeps_a_key_whose_writer_record_is_unreadable_and_names_it() {
+    let (sb, cfg, path) = installed_box(600, None);
+    file(&spira_config::writers::record_path(&path), "{broken");
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(tuned(&path), 600);
+    assert_eq!(about_tune(&r.notices).len(), 1, "{:?}", r.notices);
 }
