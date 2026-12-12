@@ -421,7 +421,6 @@ fn next_retry_ms(seen: &Seen, now_ms: u64) -> Option<u64> {
 }
 
 /// One reading: what each fault asks for, and the held alarms of faults no longer standing cleared.
-
 fn pass(seen: &Seen, was: &State, now_ms: u64) -> (Vec<Effect>, State) {
     let mut state = was.clone();
     let mut out = vec![];
