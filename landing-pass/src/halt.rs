@@ -37,6 +37,8 @@ pub struct HaltCtx<'a> {
     pub self_pid: u32,
     /// None when the context seam could not run: signal, but skip branch cleanup.
     pub repos: Option<&'a [RepoRow]>,
+    /// Where a deleted branch's `ref/` topic is cleared.
+    pub refs: &'a spira_pub::refs::RefBus,
 }
 
 /// Returns (exit code, stdout lines, stderr lines).
@@ -150,7 +152,7 @@ pub fn halt(
         }
     }
     if let Some(repos) = cx.repos {
-        cleanup_orphan_batch_branches(repos, ports, git, &mut out);
+        cleanup_orphan_batch_branches(repos, ports, git, cx.refs, &mut out);
     }
     out.push(format!(
         "landing: halted — interrupted at phase={} in {} ({el})",
@@ -166,6 +168,7 @@ fn cleanup_orphan_batch_branches(
     repos: &[RepoRow],
     ports: &dyn HaltPorts,
     git: &dyn Git,
+    refs: &spira_pub::refs::RefBus,
     out: &mut Vec<String>,
 ) {
     for r in repos
@@ -196,7 +199,8 @@ fn cleanup_orphan_batch_branches(
                 "landing halt: removing orphaned batch branch {br} in {}",
                 r.name
             ));
-            if !git.delete_branch(&r.path, &br) {
+            let refname = format!("refs/heads/{br}");
+            if !refs.deleting(&r.name, &refname, || git.delete_branch(&r.path, &br)) {
                 out.push(format!("landing halt: WARNING — could not remove {br}"));
             }
         }

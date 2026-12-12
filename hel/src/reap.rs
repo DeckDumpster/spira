@@ -1074,8 +1074,13 @@ fn destroy_branch_with_state(
     );
     // SPIRA_REF_SANCTIONED is what the reference-transaction hook reads, set ONLY on this
     // one command: every guard that makes this deletion safe has already run by this line.
-    let err = delete_branch_recovering(&g, br, reaplog_path, id, lock_stale_secs());
-    if g.branch_exists(br) {
+    let repo_name = registered_name(repo);
+    let mut err = String::new();
+    let gone = deleting(repo_name.as_deref(), &format!("refs/heads/{br}"), || {
+        err = delete_branch_recovering(&g, br, reaplog_path, id, lock_stale_secs());
+        !g.branch_exists(br)
+    });
+    if !gone {
         reaplog(
             reaplog_path,
             "FAILED",
@@ -1118,6 +1123,17 @@ fn has_lapse_record(run: &Path, id: &str) -> bool {
                 .is_some_and(|(bead, _)| bead == id)
         })
     })
+}
+
+/// `delete`, clearing the `ref/` topic of `refname` once it has removed it. A checkout the registry
+/// does not name has no topic.
+fn deleting(repo_name: Option<&str>, refname: &str, delete: impl FnOnce() -> bool) -> bool {
+    match repo_name {
+        Some(name) => {
+            spira_pub::refs::RefBus::configured("hel-refs").deleting(name, refname, delete)
+        }
+        None => delete(),
+    }
 }
 
 /// The name the registry gives the checkout at `repo`.
@@ -1285,7 +1301,12 @@ pub fn reap_landed_branch(
         Ok(()) => {}
     }
     if let Some(rem) = remote {
-        if g.verify(&format!("{rem}/{br}")).is_some() && g.push_delete(rem, br) {
+        let tracking = format!("refs/remotes/{rem}/{br}");
+        if g.verify(&format!("{rem}/{br}")).is_some()
+            && deleting(registered_name(repo).as_deref(), &tracking, || {
+                g.push_delete(rem, br)
+            })
+        {
             log(&format!("reap {id}: deleted {rem}/{br}"));
         }
     }
@@ -1818,6 +1839,114 @@ mod tests {
             ["claim/sp-other/lapsed"],
             "the destroyed branch's bead is cleared and no other"
         );
+    }
+
+    /// A throwaway broker, and a configuration naming it that registers `fixture_repo` as `planted`.
+    #[cfg(feature = "integration")]
+    fn ref_broker(run: &Path, repo: &Path) -> (testkit::broker::Broker, testkit::EnvGuard) {
+        let broker = testkit::broker::Broker::up();
+        let map = run.join("repos.map");
+        std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            run,
+            &[
+                ("SPIRA_RUN", run.to_str().unwrap()),
+                ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
+                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ],
+        );
+        let env = testkit::env(&[
+            ("SPIRA_TOML", toml.to_str()),
+            ("SPIRA_REPO_MAP", map.to_str()),
+        ]);
+        (broker, env)
+    }
+
+    /// Says on `ref/` whatever `act` does to `refname`, as the components that move refs do; the
+    /// publisher is gone, and so flushed, when this returns.
+    #[cfg(feature = "integration")]
+    fn moving(broker: &testkit::broker::Broker, repo: &Path, refname: &str, act: impl FnOnce()) {
+        let refs = spira_pub::refs::RefBus::on_socket(broker.socket(), "hel-test-mover");
+        refs.around(
+            "planted",
+            refname,
+            || {
+                Git(repo)
+                    .verify(refname)
+                    .map(|_| testkit::git(repo, &["rev-parse", refname]))
+            },
+            act,
+        );
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(tnqw6e1)]
+    #[test]
+    fn destroying_a_branch_clears_its_retained_ref_topic() {
+        let run = tempdir();
+        let repo = fixture_repo(&run);
+        let (broker, _env) = ref_broker(&run, &repo);
+        moving(&broker, &repo, "refs/heads/spira/sp-gone", || {
+            testkit::git(&repo, &["checkout", "-q", "spira/sp-gone"]);
+            testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "work"]);
+            testkit::git(&repo, &["checkout", "-q", "main"]);
+        });
+        let topic = "ref/planted/refs/heads/spira/sp-gone";
+        assert_eq!(broker.retained(topic).len(), 1, "positive control");
+
+        destroy_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            &open(),
+        )
+        .unwrap();
+
+        assert_eq!(broker.retained(topic), []);
+    }
+
+    #[cfg(feature = "integration")]
+    #[test_id(tt4o6av)]
+    #[test]
+    fn reaping_a_landed_branch_clears_the_topics_of_its_local_and_forge_refs() {
+        let run = tempdir();
+        let repo = fixture_repo(&run);
+        let (broker, _env) = ref_broker(&run, &repo);
+        let origin = run.join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        testkit::git(&origin, &["init", "-q", "--bare"]);
+        testkit::git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        moving(&broker, &repo, "refs/remotes/origin/spira/sp-gone", || {
+            testkit::git(&repo, &["push", "-q", "origin", "spira/sp-gone"]);
+        });
+        let tracking = "ref/planted/refs/remotes/origin/spira/sp-gone";
+        assert_eq!(broker.retained(tracking).len(), 1, "positive control");
+
+        let out = reap_landed_branch(
+            &run,
+            &run.join("reap.log"),
+            "sp-gone",
+            "spira/sp-gone",
+            &repo,
+            "test",
+            "hel",
+            None,
+            Some("origin"),
+            &open(),
+            &|_| {},
+            &|_, _| {},
+        );
+
+        assert!(matches!(out, ReapOutcome::Done));
+        assert_eq!(broker.retained(tracking), []);
     }
 
     #[test_id(twjh0nr)]

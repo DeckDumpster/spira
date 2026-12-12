@@ -1,5 +1,5 @@
 //! The retained `ref/<repo>/<refname>` topic: where a ref of a registered repository stands, said
-//! by the component that moved it. `<refname>` is the full one (`refs/heads/local/main`), so a
+//! by the component that moved it and cleared by the one that deletes it. `<refname>` is the full one (`refs/heads/local/main`), so a
 //! branch and a remote-tracking ref of one name are two topics.
 
 use std::sync::{Arc, OnceLock};
@@ -20,8 +20,8 @@ pub fn payload(repo: &str, refname: &str, old: Option<&str>, new: &str) -> Value
 
 type Make = Arc<dyn Fn() -> Result<Publisher, PubError> + Send + Sync>;
 
-/// One process's ref publisher, made at its first move. A publish that fails is logged by the
-/// publisher and changes nothing about the move.
+/// One process's ref publisher, made at its first move or delete. A publish or clear that fails is
+/// logged by the publisher and changes nothing about the act.
 #[derive(Default)]
 pub struct RefBus {
     make: Option<Make>,
@@ -86,25 +86,39 @@ impl RefBus {
 
     /// Says `refname` of `repo` stands at `new`. A move to where it already stood says nothing.
     pub fn moved(&self, repo: &str, refname: &str, old: Option<&str>, new: &str) {
-        let Some(make) = self
-            .make
-            .as_ref()
-            .filter(|_| old != Some(new) && !new.is_empty())
-        else {
+        if old == Some(new) || new.is_empty() {
             return;
-        };
-        let publisher = self.publisher.get_or_init(|| {
-            make()
-                .map_err(|e| eprintln!("no ref move is published: {e}"))
-                .ok()
-        });
-        if let Some(p) = publisher {
+        }
+        if let Some(p) = self.publisher() {
             let _ = p.publish(
                 Class::State,
                 &topic(repo, refname),
                 &payload(repo, refname, old, new),
             );
         }
+    }
+
+    /// `delete`, which answers whether it removed `refname` of `repo`: a removed ref's retained
+    /// value is cleared.
+    pub fn deleting(&self, repo: &str, refname: &str, delete: impl FnOnce() -> bool) -> bool {
+        let gone = delete();
+        if gone {
+            if let Some(p) = self.publisher() {
+                let _ = p.clear(&topic(repo, refname));
+            }
+        }
+        gone
+    }
+
+    fn publisher(&self) -> Option<&Publisher> {
+        let make = self.make.as_ref()?;
+        self.publisher
+            .get_or_init(|| {
+                make()
+                    .map_err(|e| eprintln!("no ref topic is published or cleared: {e}"))
+                    .ok()
+            })
+            .as_ref()
     }
 }
 

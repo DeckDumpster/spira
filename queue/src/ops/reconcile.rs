@@ -339,7 +339,9 @@ fn retire_branch(w: &World, c: &Ctx, path: &Path, kv: &Kv) {
         return;
     }
     if let Some(remote) = c.r.landref.as_deref().and_then(|b| c.r.ref_remote(b)) {
-        w.lib.push(path, &remote, &format!(":refs/heads/{branch}"));
+        super::delete_remote(w, &c.r.name, path, &remote, branch);
     }
-    w.git.branch_delete_sanctioned(path, branch);
+    super::deleting(w, &c.r.name, branch, || {
+        w.git.branch_delete_sanctioned(path, branch)
+    });
 }

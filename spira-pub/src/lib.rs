@@ -16,6 +16,9 @@ pub mod noverdict;
 pub mod persona;
 mod publisher;
 pub mod refs;
+#[cfg(feature = "integration")]
+#[path = "../tests/support/ref_bus.rs"]
+mod refs_on_socket;
 pub mod report;
 mod retained;
 pub mod review;
