@@ -2,8 +2,8 @@
 //! 2026-10-07: install PRODUCES spira.toml from user-provided inputs when none exists).
 //!
 //! What is asked for is [`missing`]'s one set: [`REQUIRED`], every typed key the registry gives
-//! no default, the container backend, and Docker's endpoint when the backend is `docker`. Every
-//! other key keeps its registered default. Every path is pinned explicitly in the file, so
+//! no default, [`METRICS_STACK`], the container backend, and Docker's endpoint when the backend is
+//! `docker`. Every other key keeps its registered default. Every path is pinned explicitly in the file, so
 //! nothing silently falls back to a default store. An existing file is validated and used,
 //! never overwritten. With an input missing and nobody to ask, the refusal names exactly
 //! which inputs are missing.
@@ -31,6 +31,9 @@ pub const REQUIRED: &[(&str, &str)] = &[
     ("dolt_data", "the Dolt server's data directory"),
 ];
 
+/// Asked of a fresh install only: an existing config may leave these empty, so the registry
+/// does not require them.
+const METRICS_STACK: [&str; 2] = ["metrics_data", "metrics_grafana_addr"];
 /// Strings, so an empty registry default would be written silently; asked by name.
 const BACKEND: (&str, &str) = (
     "container_backend",
@@ -273,6 +276,12 @@ fn draft(
             .into_iter()
             .filter(|k| !REQUIRED.iter().any(|(r, _)| r == k)),
     );
+    gone.extend(
+        METRICS_STACK
+            .iter()
+            .filter(|k| answered(answers, k).is_none())
+            .map(|k| k.to_string()),
+    );
     if answered(answers, BACKEND.0).is_none() {
         gone.push(BACKEND.0.into());
     }
@@ -290,6 +299,15 @@ fn draft(
         doc,
         gone,
         unset,
+    })
+}
+
+/// What `metrics-stack.sh` will publish Grafana on; it refuses the rest at unit start.
+fn listenable(addr: &str) -> bool {
+    addr.rsplit_once(':').is_some_and(|(host, port)| {
+        !["", "0.0.0.0", "::", "[::]", "*"].contains(&host)
+            && !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
     })
 }
 
@@ -335,6 +353,20 @@ pub fn render(
         &a[BACKEND.0],
         a.get(DOCKER_HOST.0).map_or("", String::as_str),
     )?;
+    let data = &a[METRICS_STACK[0]];
+    if !Path::new(data).is_absolute() {
+        return Err(format!(
+            "answer {} = {data:?}: must be an absolute directory",
+            METRICS_STACK[0]
+        ));
+    }
+    let addr = &a[METRICS_STACK[1]];
+    if !listenable(addr) {
+        return Err(format!(
+            "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
+            METRICS_STACK[1]
+        ));
+    }
     let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
 
@@ -610,6 +642,7 @@ mod tests {
             concat!(
                 "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
                 "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\ncontainer_backend = podman\n",
+                "metrics_data = /b/metrics\nmetrics_grafana_addr = 127.0.0.1:3000\n",
             ),
         )
         .unwrap()
@@ -935,7 +968,7 @@ mod tests {
     }
 
     /// The answers a fresh install needs on podman: docker adds `docker_host`.
-    const NEEDED: [&str; 12] = [
+    const NEEDED: [&str; 14] = [
         "instance",
         "id_prefix",
         "home_repo",
@@ -947,6 +980,8 @@ mod tests {
         "dolt_data",
         "gate_target_cap_mib",
         "metrics_flush_minutes",
+        "metrics_data",
+        "metrics_grafana_addr",
         "container_backend",
     ];
 
@@ -972,10 +1007,50 @@ mod tests {
         let mut a = full();
         a.retain(|k, _| REQUIRED.iter().any(|(r, _)| r == k));
         let e = refusal(a);
+        assert!(e.contains(&NEEDED[REQUIRED.len()..].join(", ")), "{e}");
+    }
+
+    #[test_id(t6iwobz)]
+    #[test]
+    fn an_install_that_leaves_out_the_metrics_store_and_grafana_address_is_refused_naming_both() {
+        let mut a = full();
+        a.retain(|k, _| NEEDED.contains(&k.as_str()));
+        a.remove("metrics_data");
+        a.remove("metrics_grafana_addr");
+        let e = refusal(a);
         assert!(
-            e.contains("gate_target_cap_mib, metrics_flush_minutes, container_backend"),
+            e.contains("missing required input(s): metrics_data, metrics_grafana_addr"),
             "{e}"
         );
+    }
+
+    #[test_id(tht98k9)]
+    #[test]
+    fn a_metrics_store_that_is_not_an_absolute_directory_is_refused_at_install() {
+        let mut a = full();
+        a.insert("metrics_data".into(), "b/metrics".into());
+        let e = refusal(a);
+        assert!(e.contains("metrics_data") && e.contains("absolute"), "{e}");
+    }
+
+    #[test_id(te28wth)]
+    #[test]
+    fn a_grafana_address_the_metrics_stack_would_refuse_is_refused_at_install() {
+        for addr in [
+            "0.0.0.0:3000",
+            "[::]:3000",
+            ":::3000",
+            "*:3000",
+            ":3000",
+            "127.0.0.1",
+            "127.0.0.1:",
+            "127.0.0.1:http",
+        ] {
+            let mut a = full();
+            a.insert("metrics_grafana_addr".into(), addr.into());
+            let e = refusal(a);
+            assert!(e.contains("metrics_grafana_addr"), "{addr}: {e}");
+        }
     }
 
     #[test_id(t8lsizc)]
@@ -1065,7 +1140,12 @@ mod tests {
     #[test]
     fn the_install_guides_answers_file_renders_a_fresh_config() {
         let answers = parse_answers(&guide().1).unwrap();
-        render(&answers, Path::new("x/spira.toml"), &reg()).unwrap();
+        let text = render(&answers, Path::new("x/spira.toml"), &reg()).unwrap();
+        let doc = crate::validate(&text).unwrap();
+        for key in ["spira.metrics_data", "spira.metrics_grafana_addr"] {
+            let declared = crate::get_path(&doc, key).unwrap_or_default();
+            assert!(!declared.is_empty(), "{key} is declared empty");
+        }
     }
 
     #[test_id(t2i4ay5)]

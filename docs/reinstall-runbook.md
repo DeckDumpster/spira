@@ -126,6 +126,8 @@ cr_tz          = <tz database name>
 cr_open_hour   = <0 to 23>
 gate_target_cap_mib   = <MiB>
 metrics_flush_minutes = <minutes>
+metrics_data          = /abs/path/metrics
+metrics_grafana_addr  = <ip:port, never a wildcard>
 container_backend     = <podman or docker; docker also needs docker_host>
 ```
 
