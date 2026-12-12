@@ -61,6 +61,9 @@ pub enum Outcome {
     Unavailable {
         message: String,
     },
+    AlreadySubmitted {
+        message: String,
+    },
 }
 
 impl Outcome {
@@ -97,7 +100,7 @@ impl Outcome {
     /// The exit code and the answer as JSON, for the verbs.
     pub fn verb_answer(&self) -> (i32, String) {
         let code = match self {
-            Outcome::Applied { .. } => 0,
+            Outcome::Applied { .. } | Outcome::AlreadySubmitted { .. } => 0,
             Outcome::Rejected { .. } => REFUSED,
             Outcome::Invalidated { .. } => INVALIDATED,
             Outcome::Unavailable { .. } => CANNOT_TELL,
@@ -111,6 +114,7 @@ impl Outcome {
     pub fn work_answer(&self) -> (i32, String) {
         match self {
             Outcome::Applied { .. } => (0, String::new()),
+            Outcome::AlreadySubmitted { message } => (0, message.clone()),
             Outcome::Rejected { message, .. } => (REFUSED, message.clone()),
             Outcome::Invalidated { moved, message } => (
                 REFUSED,
@@ -198,6 +202,70 @@ fn base_of(c: &SubmitCheckout) -> Result<String, String> {
     rev_parse(c, &c.base_fq)
 }
 
+/// The seq and time of the newest applied Submit of `tip` in the bead's history.
+fn applied_submit(call: Call<'_>, id: &str, tip: &str) -> Option<(u64, i64)> {
+    let (0, out) = call(&argv(&["history", id, "--machine", "bead"])) else {
+        return None;
+    };
+    let found: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
+    found
+        .iter()
+        .filter(|r| {
+            r["applied"].as_bool() == Some(true)
+                && r["event"].as_str() == Some("Submit")
+                && [&r["evidence"]["Submit"]["tip"], &r["evidence"]["tip"]]
+                    .iter()
+                    .any(|t| t.as_str() == Some(tip))
+        })
+        .filter_map(|r| Some((r["seq"].as_u64()?, r["at"].as_i64()?)))
+        .max()
+}
+
+/// A submit of the tip the row already holds as SUBMITTED, answered as applied.
+pub(super) fn already_submitted(
+    call: Call<'_>,
+    row: &lifecycle::bead::LifecycleRow,
+    tip: &str,
+) -> Option<Outcome> {
+    if row.state != lifecycle::bead::BeadState::Submitted || row.tip.as_deref() != Some(tip) {
+        return None;
+    }
+    let id = &row.bead_id;
+    let message = match applied_submit(call, id, tip) {
+        Some((seq, at)) => {
+            format!("{id} is already SUBMITTED at {tip} (Submit seq {seq}, at epoch {at})")
+        }
+        None => format!("{id} is already SUBMITTED at {tip}"),
+    };
+    Some(Outcome::AlreadySubmitted { message })
+}
+
+/// What a submit answers when the row has no claim to prepare under: the row's state and tip,
+/// and the exit.
+fn no_claim_answer(call: Call<'_>, row: &lifecycle::bead::LifecycleRow, tip: &str) -> Outcome {
+    use lifecycle::bead::BeadState;
+    if let Some(done) = already_submitted(call, row, tip) {
+        return done;
+    }
+    let id = &row.bead_id;
+    let state = row.state.as_str();
+    let at = row
+        .tip
+        .as_deref()
+        .map_or(String::new(), |t| format!(" at {t}"));
+    match row.state {
+        BeadState::Ready | BeadState::Rework => Outcome::rejected(format!(
+            "refused: {id} is {state}{at}, with no live claim to submit {tip} under — claim it first"
+        )),
+        BeadState::Working => Outcome::unavailable(format!(
+            "cannot tell: {id} is WORKING{at} but holds no live claim to prepare a submit of {tip} under; read `work show`"
+        )),
+        _ => Outcome::rejected(format!(
+            "refused: {id} is {state}{at}, not WORKING, so a submit of {tip} has no claim to prepare under — {state} is not the holder's to move"
+        )),
+    }
+}
+
 /// Judges the branch rules and stack of `tip` and binds the result to the store's observation.
 pub(super) fn prepare(
     ports: &mut SubmitPorts<'_>,
@@ -226,9 +294,7 @@ pub(super) fn prepare(
         return Err(Outcome::of_refusal(refusal));
     }
     let Some(fence) = observed.fence else {
-        return Err(Outcome::unavailable(format!(
-            "cannot tell: {bead_id} has no live claim to prepare a submit under"
-        )));
+        return Err(no_claim_answer(ports.call, row, tip));
     };
     let mut kept = BTreeMap::new();
     for (id, recorded) in &judged.stack {
