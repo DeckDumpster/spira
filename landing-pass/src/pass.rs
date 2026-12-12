@@ -301,6 +301,7 @@ impl<'a> Pass<'a> {
         self.log(&format!("landing: starting a pass over [{listing}]"));
         self.deliver_retirement_answer();
         Files::prune_verdicts(&self.s.verdicts, self.s.verdict_ttl, self.clock.now());
+        self.prune_backoffs();
 
         let (seen_before, settled_before) = (self.out.branches(), self.settled_from_memory.get());
         for repo in self.rotated() {
@@ -361,6 +362,32 @@ impl<'a> Pass<'a> {
             self.out.branches(),
             self.out.moved()
         ));
+    }
+
+    /// Keeps a back-off only while a gate can still be asked of its bead: SUBMITTED, or a red
+    /// that [`Pass::may_rejudge`] may take up.
+    fn prune_backoffs(&self) {
+        let live = self.files.expire_backoffs(self.clock.now());
+        if live.is_empty() {
+            return;
+        }
+        let rows = match self.beads.show(&live) {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.log(&format!(
+                    "landing: cannot read the beads of the live back-offs ({e}) — all kept this pass"
+                ));
+                return;
+            }
+        };
+        for id in live {
+            let gateable = rows.iter().any(|b| {
+                b.id == id && (b.state == "SUBMITTED" || (b.state == "REWORK" && b.red.is_some()))
+            });
+            if !gateable {
+                self.files.clear_backoff(&format!("spira/{id}"));
+            }
+        }
     }
 
     /// Start from the repository where the last pass cut its budget, so none is always last.

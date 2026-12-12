@@ -4942,6 +4942,62 @@ fn an_inline_gate_runs_past_a_back_off_from_another_release() {
     assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
 }
 
+fn back_off_record(h: &H, id: &str) -> Option<String> {
+    let key = spira_config::branch_key::branch_key(&format!("spira/{id}"));
+    std::fs::read_to_string(h.s.run.join("gate-backoff").join(key)).ok()
+}
+
+#[test_id(tzv1wkd)]
+#[test]
+fn a_pass_keeps_only_the_back_off_records_that_can_still_hold_a_gate() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-live", "t1");
+    h.bead("sp-old", "closed", &[]);
+    h.bead("sp-gone", "LANDED", &[]);
+    let files = Files::new(&h.s.run);
+    let later = h.clock.t.get() + 86_400;
+    files.back_off("spira/sp-old", "t1", h.clock.t.get());
+    files.back_off("spira/sp-live", "t1", later);
+    files.back_off("spira/sp-gone", "t1", later);
+    files.back_off("spira/sp-nobead", "t1", later);
+    let live = back_off_record(&h, "sp-live");
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-old"), None);
+    assert_eq!(back_off_record(&h, "sp-gone"), None);
+    assert_eq!(back_off_record(&h, "sp-nobead"), None);
+    assert_eq!(back_off_record(&h, "sp-live"), live);
+}
+
+#[test_id(tu2wa6x)]
+#[test]
+fn a_live_back_off_on_a_red_awaiting_re_judge_is_kept() {
+    let h = h_worker(LandMode::Queue);
+    let mut row = h.bead("sp-red", "REWORK", &[]);
+    row.red = Some(crate::model::JudgedRed {
+        tip: "t1".into(),
+        deny: "d1".into(),
+    });
+    h.beads.rows.borrow_mut().insert("sp-red".into(), row);
+    Files::new(&h.s.run).back_off("spira/sp-red", "t1", h.clock.t.get() + 86_400);
+    let live = back_off_record(&h, "sp-red");
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-red"), live);
+}
+
+#[test_id(t6nssci)]
+#[test]
+fn an_unreadable_bead_store_removes_expired_back_offs_and_no_live_one() {
+    let h = h_worker(LandMode::Queue);
+    let files = Files::new(&h.s.run);
+    files.back_off("spira/sp-old", "t1", h.clock.t.get());
+    files.back_off("spira/sp-live", "t1", h.clock.t.get() + 86_400);
+    let live = back_off_record(&h, "sp-live");
+    h.beads.fail.set(true);
+    h.run();
+    assert_eq!(back_off_record(&h, "sp-old"), None);
+    assert_eq!(back_off_record(&h, "sp-live"), live);
+}
+
 #[test_id(t8a4s61)]
 #[test]
 fn a_cleared_back_off_is_queued_on_the_next_pass() {
