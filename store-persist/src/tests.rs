@@ -1302,3 +1302,152 @@ fn the_daemon_pushes_a_lag_that_grows_while_its_passes_fail() {
     let lags: Vec<f64> = pushed.0.borrow().iter().map(|p| p.1).collect();
     assert_eq!(lags, [0.0, 7.0, 14.0]);
 }
+
+mod ready {
+    use crate::ready::{prepare, socket_of, verdict, watched_socket, Outcome, SocketWatch};
+    use std::fs;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixListener;
+    use testkit::TempDir;
+
+    fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` holds the two descriptors pipe(2) fills in.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        use std::os::fd::FromRawFd;
+        // SAFETY: both descriptors are fresh and owned by nobody else.
+        unsafe {
+            (
+                std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+                std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+            )
+        }
+    }
+
+    fn stop_now(w: &std::os::fd::OwnedFd) {
+        // SAFETY: writes one byte from a live buffer to a descriptor this test owns.
+        assert_eq!(
+            unsafe { libc::write(std::os::fd::AsRawFd::as_raw_fd(w), b"x".as_ptr().cast(), 1) },
+            1
+        );
+    }
+
+    #[test_id(tx7q2m4)]
+    #[test]
+    fn the_store_is_ready_when_the_socket_is_created_after_the_watch_is_armed() {
+        let dir = TempDir::new("ready-created");
+        let sock = dir.path().join("dolt.sock");
+        let (rd, _wr) = pipe();
+        let mut watch = SocketWatch::arm(&sock).unwrap();
+        let _bound = UnixListener::bind(&sock).unwrap();
+        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Ready);
+    }
+
+    #[test_id(tn3v8k1)]
+    #[test]
+    fn the_store_is_ready_when_the_socket_already_exists_at_arming() {
+        let dir = TempDir::new("ready-existing");
+        let sock = dir.path().join("dolt.sock");
+        let _bound = UnixListener::bind(&sock).unwrap();
+        let (rd, _wr) = pipe();
+        let mut watch = SocketWatch::arm(&sock).unwrap();
+        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Ready);
+    }
+
+    #[test_id(tw5d9b6)]
+    #[test]
+    fn another_file_created_beside_the_socket_does_not_make_the_store_ready() {
+        let dir = TempDir::new("ready-other");
+        let sock = dir.path().join("dolt.sock");
+        let (rd, wr) = pipe();
+        let mut watch = SocketWatch::arm(&sock).unwrap();
+        fs::write(dir.path().join("dolt.sock.lock"), "").unwrap();
+        fs::write(dir.path().join("other.sock"), "").unwrap();
+        stop_now(&wr);
+        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Stopped);
+    }
+
+    #[test_id(tj2h6p0)]
+    #[test]
+    fn a_stale_socket_is_cleared_and_the_served_config_names_the_unit_socket_when_the_operator_set_none(
+    ) {
+        let dir = TempDir::new("ready-prepare");
+        let (from, to, sock) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+            dir.path().join("dolt.sock"),
+        );
+        let operator = "log_level: warning\nlistener:\n  port: 3307\n";
+        fs::write(&from, operator).unwrap();
+        drop(UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        prepare(&from, &to, &sock).unwrap();
+        assert!(!sock.exists());
+        assert_eq!(watched_socket(&to).unwrap(), sock);
+        assert_eq!(
+            fs::read_to_string(&from).unwrap(),
+            operator,
+            "his file is only read"
+        );
+        let served: serde_yaml::Value =
+            serde_yaml::from_str(&fs::read_to_string(&to).unwrap()).unwrap();
+        assert_eq!(served["listener"]["port"].as_u64(), Some(3307));
+    }
+
+    #[test_id(tb8c4r5)]
+    #[test]
+    fn a_socket_the_operator_set_is_the_one_served_cleared_and_watched() {
+        let dir = TempDir::new("ready-his");
+        let (from, to) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+        );
+        let (his, ours) = (dir.path().join("his.sock"), dir.path().join("ours.sock"));
+        fs::write(
+            &from,
+            format!("listener:\n  port: 3307\n  socket: {}\n", his.display()),
+        )
+        .unwrap();
+        drop(UnixListener::bind(&his).unwrap());
+        prepare(&from, &to, &ours).unwrap();
+        assert!(!his.exists(), "a stale file at his path is cleared");
+        assert_eq!(watched_socket(&to).unwrap(), his);
+    }
+
+    #[test_id(tm6y1d3)]
+    #[test]
+    fn a_file_that_is_not_a_socket_at_the_path_is_refused_not_removed() {
+        let dir = TempDir::new("ready-notsock");
+        let (from, to, sock) = (
+            dir.path().join("operator.yaml"),
+            dir.path().join("served.yaml"),
+            dir.path().join("dolt.sock"),
+        );
+        fs::write(&from, "listener:\n  port: 3307\n").unwrap();
+        fs::write(&sock, "mine").unwrap();
+        assert!(prepare(&from, &to, &sock).is_err());
+        assert!(sock.exists());
+    }
+
+    #[test_id(tz9k3f8)]
+    #[test]
+    fn a_socket_key_outside_the_listener_is_not_the_listeners() {
+        assert_eq!(
+            socket_of("other:\n  socket: /x\nlistener:\n  port: 1\n").unwrap(),
+            None
+        );
+        assert_eq!(socket_of("listener:\n  socket: \"\"\n").unwrap(), None);
+    }
+
+    #[test_id(tr4w7n2)]
+    #[test]
+    fn a_wait_that_ends_unbound_fails_the_start_saying_the_store_did_not_bind() {
+        assert!(verdict(Ok(Outcome::Ready)).is_ok());
+        assert!(verdict(Ok(Outcome::Stopped))
+            .unwrap_err()
+            .contains("did not bind its listeners"));
+        assert!(verdict(Err("poll: x".into()))
+            .unwrap_err()
+            .contains("did not bind its listeners"));
+    }
+}
