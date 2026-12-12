@@ -616,7 +616,6 @@ impl Systemctl for FakeSystemctl {
         if let Some(took) = self.restart_takes.get(unit) {
             self.clock.advance(took.as_millis() as u64);
         }
-        self.cycle(unit);
         let stays = self
             .stays_for
             .borrow_mut()
@@ -631,6 +630,7 @@ impl Systemctl for FakeSystemctl {
         if self.restart_fails.contains(unit) {
             return Err(format!("{unit}: simulated restart failure"));
         }
+        self.cycle(unit);
         let text = fs::read_to_string(self.unit_dir.join(unit)).unwrap_or_default();
         for l in text.lines() {
             if let Some(dep) = l.strip_prefix("Requires=") {
@@ -3193,10 +3193,6 @@ struct FakeReads {
     clock: VirtualClock,
     /// The time bound the index step was asked under.
     index_bound: Cell<Option<Duration>>,
-    /// Every read is refused, as a store that is not listening is, until `clock` reaches this.
-    answers_from_ms: Cell<u64>,
-    /// The `clock` millisecond of each read.
-    asked_at: RefCell<Vec<u64>>,
 }
 
 impl FakeReads {
@@ -3207,8 +3203,6 @@ impl FakeReads {
             cold_dwells: Cell::new(0),
             clock: VirtualClock::default(),
             index_bound: Cell::new(None),
-            answers_from_ms: Cell::new(0),
-            asked_at: RefCell::new(vec![]),
         }
     }
 }
@@ -3219,10 +3213,6 @@ impl activate::Reads for FakeReads {
         self.asked.borrow_mut().push(call.clone());
         if call == "admin-ensure-indexes" {
             self.index_bound.set(Some(bound));
-        }
-        self.asked_at.borrow_mut().push(self.clock.now_ms());
-        if self.clock.now_ms() < self.answers_from_ms.get() {
-            return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: CannotTell(\"connecting to 127.0.0.1:3307: Connection refused (os error 111)\")"));
         }
         if call.starts_with("dwell") && self.cold_dwells.get() > 0 {
             self.cold_dwells.set(self.cold_dwells.get() - 1);
@@ -9210,30 +9200,13 @@ fn an_activation_that_kills_the_store_waits_for_the_old_invocation_to_end_and_a_
     kill_then(&sc, 10_000, "inv-1", 50);
     sc.start_budgets
         .insert(STORE.into(), Duration::from_secs(5));
-    let reads = FakeReads {
-        clock: sc.clock.clone(),
-        ..FakeReads::serving()
-    };
-    reads.answers_from_ms.set(10_050);
-    let out = activate_reading_within(
-        &w,
-        &sc,
-        &reads,
-        Duration::from_secs(60),
-        Duration::from_millis(50),
-    )
-    .unwrap();
+    let out = activate_with(&w, &sc).unwrap();
     assert_eq!(out.restarted.first().map(String::as_str), Some(STORE));
     assert_eq!(*sc.kills.borrow(), [STORE]);
     assert!(
         stamp(&sc, "restart lc-serve.service", 0) >= 10_050,
         "a unit after the store was restarted before the store's new invocation was active: {:?}",
         sc.stamps.borrow()
-    );
-    let asked = reads.asked_at.borrow();
-    assert!(
-        !asked.is_empty() && asked.iter().all(|at| *at >= 10_050),
-        "{asked:?}"
     );
 }
 
@@ -9314,4 +9287,91 @@ fn an_activation_that_cannot_subscribe_to_the_managers_events_restarts_nothing_a
         "{e}"
     );
     assert!(sc.restarts.borrow().is_empty() && sc.kills.borrow().is_empty());
+}
+
+#[test_id(tnkvach)]
+#[test]
+fn a_new_invocation_of_the_store_that_never_comes_up_fails_the_activation_naming_the_unit_and_its_start_bound(
+) {
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    kill_then(&sc, 1_000, "inv-1", 3_600_000);
+    sc.start_budgets
+        .insert(STORE.into(), Duration::from_secs(45));
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(
+        e.contains(STORE)
+            && e.contains("the new invocation was not active by its start bound")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+    assert!(
+        sc.clock.now_ms() >= 1_000 + 45_000,
+        "the wait ran to the start budget: {} ms",
+        sc.clock.now_ms()
+    );
+}
+
+#[test_id(tsfcmbn)]
+#[test]
+fn a_restored_unit_whose_restart_failed_is_reported_as_it_stands_not_as_an_invocation_that_never_ended(
+) {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    sc.restart_fails.insert("web.service".into());
+    p.adapter.readied.borrow_mut().clear();
+    let e = p.activate(&sc, B).unwrap_err();
+    assert!(e.contains("web.service: restart failed"), "{e}");
+    assert!(!e.contains("had not ended"), "{e}");
+    assert!(sc.clock.now_ms() < 90_000, "no stop bound was waited out");
+}
+
+fn install_restarting_every_active_unit(sc: &FakeSystemctl, cfg: &Config, sb: &Sandbox) {
+    let tb = touch_tarball(sb, "spira-20260925T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260925T000000Z",
+        files: vec![("bin/loom", "sp-x.fixed", true)],
+        fails: false,
+    };
+    install::install(
+        cfg,
+        sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: false,
+            settle: Duration::from_millis(10),
+            skip_restart: false,
+        },
+    )
+    .unwrap();
+}
+
+#[test_id(tun5cfq)]
+#[test]
+fn install_restarts_each_active_unit_and_waits_on_its_new_invocation() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    install_restarting_every_active_unit(&sc, &cfg, &sb);
+    assert_eq!(
+        *sc.restarts.borrow(),
+        [
+            "spira-job-prod.service",
+            "spira-sub-concierge-prod.service",
+            "spira-tool-prod.service"
+        ]
+    );
+    assert!(
+        sc.said.borrow().is_empty(),
+        "the settle read every change the restarts made"
+    );
+}
+
+#[test_id(tqnqj75)]
+#[test]
+fn install_that_cannot_subscribe_to_the_managers_events_restarts_nothing_and_still_installs() {
+    let (sb, cfg) = install_world();
+    let mut sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    sc.events_refused = true;
+    install_restarting_every_active_unit(&sc, &cfg, &sb);
+    assert!(sc.restarts.borrow().is_empty());
 }

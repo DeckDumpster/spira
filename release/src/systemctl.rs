@@ -127,6 +127,11 @@ impl<'a> Watch<'a> {
         Ok(())
     }
 
+    /// Drops the mark of a unit whose cycle never began: there is no invocation to wait out.
+    pub fn forget(&mut self, unit: &str) {
+        self.cycles.remove(unit);
+    }
+
     fn take(&mut self, c: &UnitChange) {
         let at = (self.now)();
         if let Some(cycle) = self.cycles.get_mut(&c.unit) {
@@ -217,8 +222,7 @@ impl<'a> Watch<'a> {
                 };
                 let state = match (&broken, cycle) {
                     (Some(e), _) => Err(format!("the manager's events broke: {e}")),
-                    (None, None) => Err("was never marked before its cycle".to_string()),
-                    (None, Some(_)) => sc.state(u),
+                    (None, _) => sc.state(u),
                 };
                 Settled {
                     unit: u.clone(),

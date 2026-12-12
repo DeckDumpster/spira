@@ -883,6 +883,7 @@ fn switch(
             .and_then(|()| ctx.sc.reset_failed(u))
             .and_then(|()| restart_unit(ctx.sc, u))
         {
+            watch.forget(u);
             let bound = (u == STORE_SERVER)
                 .then(|| ctx.sc.start_budget(u))
                 .flatten()
@@ -1318,6 +1319,7 @@ fn heal_stale_executables(
             .and_then(|()| ctx.sc.reset_failed(unit))
             .and_then(|()| restart_unit(ctx.sc, unit))
         {
+            watch.forget(unit);
             failed.push(format!(
                 "{unit}: still executes a superseded release and restarting it failed: {e}"
             ));
@@ -1687,6 +1689,9 @@ fn undo(
         };
         if let Err(e) = restart_unit(ctx.sc, u) {
             errs.push(format!("restart {u} on the previous release: {e}"));
+            if let Some(c) = cycling.as_mut() {
+                c.watch.forget(u);
+            }
             continue;
         }
         if let (true, Some(c)) = (marked, cycling.as_mut()) {
