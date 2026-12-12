@@ -743,7 +743,7 @@ mod tests {
         moved: RefCell<Vec<String>>,
     }
     impl crate::lifecycle::Lc for FFacts {
-        fn submitted_or_rework(&self) -> Result<Vec<crate::lifecycle::Returnable>, String> {
+        fn submitted_or_rework(&self) -> Result<Vec<String>, String> {
             Ok(Vec::new())
         }
         fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {

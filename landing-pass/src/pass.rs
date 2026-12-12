@@ -365,18 +365,17 @@ impl<'a> Pass<'a> {
         ));
     }
 
-    /// Keeps a back-off only while a gate can still be asked of its bead: SUBMITTED, or a red
-    /// that [`Pass::may_rejudge`] may take up.
+    /// Keeps a back-off only while a gate can still be asked of its bead: SUBMITTED, or REWORK,
+    /// whose red [`Pass::may_rejudge`] may take up.
     fn prune_backoffs(&self) {
         let live = self.files.expire_backoffs(self.clock.now());
         if live.is_empty() {
             return;
         }
         let keep: HashSet<String> = match self.lc.submitted_or_rework() {
-            Ok(rows) => rows
+            Ok(ids) => ids
                 .iter()
-                .filter(|r| r.state == "SUBMITTED" || r.judged_red)
-                .map(|r| branch_key(&format!("spira/{}", r.id)))
+                .map(|id| branch_key(&format!("spira/{id}")))
                 .collect(),
             Err(e) => {
                 self.log(&format!(

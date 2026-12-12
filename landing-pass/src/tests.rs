@@ -759,7 +759,7 @@ impl crate::lifecycle::Lc for FakeLc {
             })
             .collect())
     }
-    fn submitted_or_rework(&self) -> Result<Vec<crate::lifecycle::Returnable>, String> {
+    fn submitted_or_rework(&self) -> Result<Vec<String>, String> {
         if let Some(e) = self.down.borrow().clone() {
             return Err(e);
         }
@@ -768,11 +768,7 @@ impl crate::lifecycle::Lc for FakeLc {
             .borrow()
             .values()
             .filter(|b| b.state == "SUBMITTED" || b.state == "REWORK")
-            .map(|b| crate::lifecycle::Returnable {
-                id: b.id.clone(),
-                state: b.state.clone(),
-                judged_red: b.state == "REWORK" && b.red.is_some(),
-            })
+            .map(|b| b.id.clone())
             .collect())
     }
     fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
@@ -4989,14 +4985,9 @@ fn a_pass_keeps_only_the_back_off_records_that_can_still_hold_a_gate() {
 
 #[test_id(tu2wa6x)]
 #[test]
-fn a_live_back_off_on_a_red_awaiting_re_judge_is_kept() {
+fn a_live_back_off_on_a_rework_bead_is_kept() {
     let h = h_worker(LandMode::Queue);
-    let mut row = h.bead("sp-red", "REWORK", &[]);
-    row.red = Some(crate::model::JudgedRed {
-        tip: "t1".into(),
-        deny: "d1".into(),
-    });
-    h.beads.rows.borrow_mut().insert("sp-red".into(), row);
+    h.bead("sp-red", "REWORK", &[]);
     Files::new(&h.s.run).back_off("spira/sp-red", "t1", h.clock.t.get() + 86_400);
     let live = back_off_record(&h, "sp-red");
     h.run();

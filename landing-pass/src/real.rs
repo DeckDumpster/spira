@@ -2760,18 +2760,22 @@ mod store_tests {
 
     #[test_id(tyhjdmu)]
     #[test]
-    fn the_returnable_read_marks_only_a_rework_red_under_a_deny_list() {
+    fn the_back_off_owners_are_one_read_of_submitted_and_rework() {
         let (s, c) = store(|_| {
-            (0, r#"[{"bead_id":"sp-a","state":"SUBMITTED","tip":"t1"},{"bead_id":"sp-b","state":"REWORK","tip":"t2","red_deny":"d"},{"bead_id":"sp-c","state":"REWORK","tip":"t3"}]"#.into())
+            (
+                0,
+                r#"[{"bead_id":"sp-a","state":"SUBMITTED"},{"bead_id":"sp-b","state":"REWORK"}]"#
+                    .into(),
+            )
         });
         let lc = RealLc {
             bin: None,
             client: Some(c),
         };
-        let rows = lc.submitted_or_rework().unwrap();
-        let judged: Vec<(&str, bool)> =
-            rows.iter().map(|r| (r.id.as_str(), r.judged_red)).collect();
-        assert_eq!(judged, [("sp-a", false), ("sp-b", true), ("sp-c", false)]);
+        assert_eq!(
+            lc.submitted_or_rework(),
+            Ok(vec!["sp-a".to_string(), "sp-b".to_string()])
+        );
         assert_eq!(s.seen.lock().unwrap()[0], "list --state SUBMITTED,REWORK");
     }
 
