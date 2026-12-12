@@ -4,6 +4,10 @@
 # the worktree. The worker's own clone lives beside this script. `ready` answers what the file
 # `ready-answer` beside it holds (`open` when absent): `open`, `unavailable <why>`, `fail`, `silent`
 # or `hang`; a file `without-ready` makes the verb unknown, as for an adapter that lacks it.
+# `status` answers what the file `status-answer` holds (`running` when absent): `ended`,
+# `ended:<attempt>` (ended for that attempt only), `fail`, `twice` or `silent`; a file
+# `without-status` makes the verb unknown. A file `fail-stop` makes `stop` exit non-zero; each
+# `stop` appends the attempt its request names to `stops`.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -73,7 +77,35 @@ compiling)
     ;;
 procs)
     ;;
+status)
+    if [ -e "$here/without-status" ]; then
+        echo "executor-adapter: unknown verb $verb" >&2
+        exit 2
+    fi
+    answer=running
+    [ -e "$here/status-answer" ] && answer=$(cat "$here/status-answer")
+    case "$answer" in
+    fail)
+        echo "worker unreachable" >&2
+        exit 3
+        ;;
+    twice)
+        echo ended
+        echo ended
+        ;;
+    silent) ;;
+    ended:*)
+        if [ "$(f .attempt)" = "${answer#ended:}" ]; then echo ended; else echo running; fi
+        ;;
+    *) echo "$answer" ;;
+    esac
+    ;;
 stop)
+    echo "$(f .attempt)" >> "$here/stops"
+    if [ -e "$here/fail-stop" ]; then
+        echo "worker unreachable" >&2
+        exit 3
+    fi
     touch "$here/stopped"
     ;;
 *)

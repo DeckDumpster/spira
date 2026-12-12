@@ -78,11 +78,40 @@ pub struct Placement {
     pub run_dir: PathBuf,
     pub system_prompt: String,
     pub task: String,
+    /// The attempt this session runs under, and the control store that records its executor.
+    pub attempt: Option<AttemptLink>,
+}
+
+/// The attempt the dwarf was started under, with the store address that holds it.
+pub struct AttemptLink {
+    pub id: String,
+    pub lc: spira_store::lc_call::LcClient,
+}
+
+impl AttemptLink {
+    /// Records `executor` on the attempt, so the controller can ask that adapter whether the
+    /// invocation ended. A store that refuses or does not answer is an `Err`.
+    pub fn record(&self, executor: &str) -> Result<(), String> {
+        let r = self
+            .lc
+            .call(&["executor-attempt", &self.id, "--executor", executor])
+            .map_err(|e| e.to_string())?;
+        if r.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "attempt {} could not record executor {executor}: spira-lc exited {}: {}",
+            self.id,
+            r.code,
+            r.why()
+        ))
+    }
 }
 
 #[derive(Serialize)]
 struct Request<'a> {
     executor: &'a str,
+    attempt: Option<&'a str>,
     bead: &'a str,
     persona: &'a str,
     repo: &'a Path,
@@ -119,7 +148,11 @@ impl Registered {
     }
 
     fn step(&self, verb: &str, request: &Path) -> Result<(), String> {
-        let out = self.verb(verb, request, STEP_DEADLINE_SECS)?;
+        self.step_within(verb, request, STEP_DEADLINE_SECS)
+    }
+
+    fn step_within(&self, verb: &str, request: &Path, secs: &str) -> Result<(), String> {
+        let out = self.verb(verb, request, secs)?;
         if out.status.success() {
             return Ok(());
         }
@@ -156,6 +189,82 @@ impl Registered {
                 })
             })
             .collect()
+    }
+}
+
+/// The verb that reports whether one attempt's invocation has ended.
+pub const STATUS_VERB: &str = "status";
+
+/// An adapter's answer to [`STATUS_VERB`]. Only `Ended` confirms; `Unanswered` is anything the
+/// adapter did not say plainly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invocation {
+    Ended,
+    Running,
+    Unanswered(String),
+}
+
+#[derive(Serialize)]
+struct AttemptFile<'a> {
+    executor: &'a str,
+    attempt: &'a str,
+}
+
+/// Where the request that holds only an executor and an attempt is written.
+pub fn attempt_request_path(run_dir: &Path, attempt: &str) -> PathBuf {
+    run_dir.join(format!("{attempt}.status.json"))
+}
+
+impl Registered {
+    /// Writes the attempt-only request (owner-only) that `status` and `stop` are asked with.
+    pub fn write_attempt_request(&self, run_dir: &Path, attempt: &str) -> Result<PathBuf, String> {
+        let path = attempt_request_path(run_dir, attempt);
+        let body = serde_json::to_vec_pretty(&AttemptFile {
+            executor: &self.name,
+            attempt,
+        })
+        .map_err(|e| e.to_string())?;
+        write_private(&path, &body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    /// Asks `status` with `request`, cut at five seconds.
+    pub fn status(&self, request: &Path) -> Invocation {
+        let unanswered = |what: String, tail: &str| {
+            let tail = tail.trim();
+            Invocation::Unanswered(format!(
+                "executor {} did not answer the `{STATUS_VERB}` verb ({what}){}{tail}",
+                self.name,
+                if tail.is_empty() { "" } else { ": " }
+            ))
+        };
+        let out = match self.verb(STATUS_VERB, request, PROBE_DEADLINE_SECS) {
+            Ok(o) => o,
+            Err(e) => return Invocation::Unanswered(e),
+        };
+        let said = String::from_utf8_lossy(&out.stderr);
+        match out.status.code() {
+            Some(0) => {}
+            Some(124 | 137) => return unanswered("cut at its deadline".into(), &said),
+            Some(c) => return unanswered(format!("exit {c}"), &said),
+            None => return unanswered("a signal".into(), &said),
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        match lines.as_slice() {
+            ["ended"] => Invocation::Ended,
+            ["running"] => Invocation::Running,
+            [line] => unanswered(
+                format!("answered {line:?}, not `ended` or `running`"),
+                &said,
+            ),
+            _ => unanswered(format!("{} stdout lines, not one", lines.len()), &said),
+        }
+    }
+
+    /// Asks `stop` with the attempt-only `request`, cut at five seconds.
+    pub fn stop_attempt(&self, request: &Path) -> Result<(), String> {
+        self.step_within("stop", request, PROBE_DEADLINE_SECS)
     }
 }
 
@@ -341,6 +450,7 @@ impl AdapterLauncher {
         }
         let request = Request {
             executor: &self.exec.name,
+            attempt: self.place.attempt.as_ref().map(|a| a.id.as_str()),
             bead: &self.place.bead,
             persona: &self.place.persona,
             repo: &self.place.repo,
@@ -364,13 +474,15 @@ impl AdapterLauncher {
     }
 
     fn lost(&self, stop: &Stop, request: &Path, why: &str) -> i32 {
-        stop.fail_executor(why);
-        let _ = self.exec.step("stop", request);
+        match self.exec.step("stop", request) {
+            Ok(()) => stop.fail_executor(why),
+            Err(e) => stop.fail_executor(&format!("{why}; the remote stop was not confirmed: {e}")),
+        }
         1
     }
 }
 
-pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
@@ -392,6 +504,12 @@ impl AdapterLauncher {
     /// [`Launcher::run`] with the cap measured on `base`.
     pub fn run_on(&self, spec: &SessionSpec, stop: &Stop, base: &dyn SessionClock) -> i32 {
         use std::os::unix::process::CommandExt;
+        if let Some(a) = &self.place.attempt {
+            if let Err(e) = a.record(&self.exec.name) {
+                stop.fail_executor(&e);
+                return 1;
+            }
+        }
         let (request, failure) = match self.write_request(spec) {
             Ok(r) => r,
             Err(e) => {

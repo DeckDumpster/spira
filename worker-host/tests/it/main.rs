@@ -8,6 +8,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod attempts;
 mod backup_age;
 mod bead_sweep;
 mod flow_watch;
