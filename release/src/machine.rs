@@ -113,9 +113,29 @@ impl Previous {
     }
 }
 
+/// Why an activation was rolled back, when the reason is one the caller can act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// A read through the new release could not reach the store.
+    StoreCannotTell,
+}
+
+impl Cause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Cause::StoreCannotTell => "store_cannot_tell",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Cause> {
+        (s == Cause::StoreCannotTell.as_str()).then_some(Cause::StoreCannotTell)
+    }
+}
+
 /// What a move records besides its reason.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Detail {
+    pub cause: Option<Cause>,
     pub restarted: Vec<String>,
     /// The release's own probe outcome; `None` when none was asked.
     pub ready: Option<Ready>,
@@ -128,6 +148,7 @@ pub struct ReleaseEvent {
     pub to: ReleaseState,
     pub reason: String,
     pub at: u64,
+    pub cause: Option<Cause>,
     pub restarted: Vec<String>,
     pub ready: Option<Ready>,
     pub previous: Option<Previous>,
@@ -141,6 +162,9 @@ pub struct Release {
 
 fn event_json(e: &ReleaseEvent) -> Value {
     let mut v = json!({"to": e.to.as_str(), "reason": e.reason, "at": e.at});
+    if let Some(c) = e.cause {
+        v["cause"] = json!(c.as_str());
+    }
     if !e.restarted.is_empty() {
         v["restarted"] = json!(e.restarted);
     }
@@ -193,6 +217,7 @@ impl Release {
             to,
             reason: reason.into(),
             at,
+            cause: detail.cause,
             restarted: detail.restarted.clone(),
             ready: detail.ready.clone(),
             previous: detail.previous.clone(),
@@ -235,6 +260,10 @@ impl Release {
                     .unwrap_or_default()
                     .to_string(),
                 at: e.get("at").and_then(Value::as_u64).unwrap_or(0),
+                cause: e
+                    .get("cause")
+                    .and_then(Value::as_str)
+                    .and_then(Cause::parse),
                 restarted: e
                     .get("restarted")
                     .and_then(Value::as_array)
@@ -259,6 +288,7 @@ impl Release {
             "sha": self.sha,
             "state": self.state().map_or("unrecorded", ReleaseState::as_str),
             "reason": last.map(|e| e.reason.as_str()).unwrap_or(""),
+            "cause": last.and_then(|e| e.cause).map(Cause::as_str),
             "since": last.map_or(0, |e| e.at),
             "age_s": last.map_or(0, |e| now.saturating_sub(e.at)),
             "events": self.events_json(),
@@ -428,6 +458,7 @@ mod tests {
             to: state,
             reason: "fixture".into(),
             at: 0,
+            cause: None,
             restarted: Vec::new(),
             ready: None,
             previous: None,

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use deciders::deploy_fault_check::{host_failed_units, Fault, Marker, Repo, Seen, Standing};
+use deciders::deploy_fault_check::{host_failed_units, Cause, Fault, Marker, Repo, Seen, Standing};
 use runtime::units::{UnitHandle, UnitState, Units};
 use spira_config::bounded::Counted as _;
 use spira_config::input_hash::sha256_hex;
@@ -64,7 +64,10 @@ fn attempt_identity(release_bin: &str, spec: &str, runs: &str, head: &str) -> St
 }
 
 /// What `release status --json` says: the release in force, and the head's machine state.
-fn release_status(release_bin: &str, head: &str) -> Result<(String, String), String> {
+fn release_status(
+    release_bin: &str,
+    head: &str,
+) -> Result<(String, String, Option<Cause>), String> {
     let o = Command::new("timeout")
         .arg("5")
         .arg(release_bin)
@@ -85,35 +88,48 @@ fn release_status(release_bin: &str, head: &str) -> Result<(String, String), Str
     let v: serde_json::Value =
         serde_json::from_slice(&o.stdout).map_err(|e| format!("release status --json: {e}"))?;
     let current = v["current"].as_str().unwrap_or("").to_string();
-    let state = v["releases"]
+    let release = v["releases"]
         .as_array()
-        .and_then(|rs| rs.iter().find(|r| r["sha"] == head))
+        .and_then(|rs| rs.iter().find(|r| r["sha"] == head));
+    let state = release
         .and_then(|r| r["state"].as_str())
         .unwrap_or("unrecorded")
         .to_string();
-    Ok((current, state))
+    let cause = release
+        .and_then(|r| r["cause"].as_str())
+        .and_then(Cause::parse);
+    Ok((current, state, cause))
 }
 
 fn standing_of(
     checkout: &Result<String, String>,
-    status: Result<(String, String), String>,
+    status: Result<(String, String, Option<Cause>), String>,
     head: &str,
-) -> Result<Standing, String> {
-    let (current, state) = status?;
+) -> Result<(Standing, Option<Cause>), String> {
+    let (current, state, cause) = status?;
     if current == head {
-        return Ok(Standing::Carried(format!("{head} is already current")));
+        return Ok((
+            Standing::Carried(format!("{head} is already current")),
+            cause,
+        ));
     }
     let repo = checkout.clone()?;
     if !current.is_empty() && is_ancestor(&repo, head, &current)? {
-        return Ok(Standing::Carried(format!(
-            "current {current} contains {head}; a later release is in force"
-        )));
+        return Ok((
+            Standing::Carried(format!(
+                "current {current} contains {head}; a later release is in force"
+            )),
+            cause,
+        ));
     }
-    Ok(Standing::Behind {
-        current,
-        state,
-        repo,
-    })
+    Ok((
+        Standing::Behind {
+            current,
+            state,
+            repo,
+        },
+        cause,
+    ))
 }
 
 /// The first of `units` that is not active, with the state it is in.
@@ -145,8 +161,8 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
         .map_or_else(|| ctx.release_bin.clone(), |b| b.display().to_string());
     let identity = attempt_identity(&ctx.release_bin, &ctx.spec, &runs, &head);
     let checkout = ctx.env.repos.checkout(name);
-    let standing = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
-        .unwrap_or_else(Standing::Cannot);
+    let (standing, cause) = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
+        .map_or_else(|e| (Standing::Cannot(e), None), |(s, c)| (s, c));
     let (waiting, live) = match &standing {
         Standing::Behind { state, .. } => (
             (state == "rolled_back")
@@ -167,6 +183,7 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
         standing,
         waiting,
         live,
+        cause,
         head,
         why,
     }

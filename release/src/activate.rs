@@ -8,13 +8,13 @@ use crate::deploy;
 use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
-use crate::machine::{self, Detail, Previous, Ready, ReleaseState};
+use crate::machine::{self, Cause, Detail, Previous, Ready, ReleaseState};
 use crate::spira_env;
 use crate::systemctl::{Settled, Systemctl, Watch};
 use crate::units;
 use crate::verify;
 use spira_config::bounded::Counted as _;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,11 +36,36 @@ const INDEX_BOUND: Duration = Duration::from_secs(120);
 /// The calls activation makes through the new release's own `spira-lc`, once its units are up.
 pub trait Reads {
     /// `spira-lc <args>` from the release at `rel`, cut at `bound`: its stdout, or the refusal in its words.
-    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String>;
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, ReadError>;
 
     /// [`Reads::lc_within`] bounded as a read.
-    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String> {
+    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, ReadError> {
         self.lc_within(rel, READ_BOUND, args)
+    }
+}
+
+/// A read that did not answer: what it said, and the exit status of `spira-lc` when it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadError {
+    pub said: String,
+    pub status: Option<i32>,
+}
+
+impl ReadError {
+    pub fn unrun(said: String) -> ReadError {
+        ReadError { said, status: None }
+    }
+
+    fn cause(&self) -> Option<Cause> {
+        self.status
+            .is_some_and(spira_store::lc_call::cannot_tell)
+            .then_some(Cause::StoreCannotTell)
+    }
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
     }
 }
 
@@ -48,7 +73,7 @@ pub trait Reads {
 pub struct RealReads<'a>(pub &'a Config);
 
 impl Reads for RealReads<'_> {
-    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, ReadError> {
         let bin = rel.join("bin/spira-lc");
         // batch-job: one call through the new release, bounded by timeout(1)
         let mut cmd = Command::new("timeout");
@@ -56,46 +81,48 @@ impl Reads for RealReads<'_> {
             .arg(&bin)
             .args(args)
             .env_remove("SPIRA_REPO");
-        for (k, v) in verify::pre_activate_env(self.0, rel)? {
+        for (k, v) in verify::pre_activate_env(self.0, rel).map_err(ReadError::unrun)? {
             cmd.env(k, v);
         }
         let out = cmd
             .counted()
             .output()
-            .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+            .map_err(|e| ReadError::unrun(format!("cannot run {}: {e}", bin.display())))?;
         let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
         if out.status.success() {
             return Ok(text(&out.stdout));
         }
         let said = [text(&out.stderr), text(&out.stdout)].join(" ");
-        Err(format!(
-            "{} ({}): {}",
-            args.join(" "),
-            out.status,
-            one_line(&said)
-        ))
+        Err(ReadError {
+            said: format!("{} ({}): {}", args.join(" "), out.status, one_line(&said)),
+            status: out.status.code(),
+        })
     }
 }
 
 /// One lifecycle read and one content read through the release that was just started: a
 /// release whose store layout or client cannot answer them serves no caller. An empty
 /// listing passes; there is nothing to show.
-fn serves_reads(reads: &dyn Reads, rel: &Path) -> Result<(), String> {
+fn serves_reads(reads: &dyn Reads, rel: &Path) -> Result<(), (String, Option<Cause>)> {
     let listed = reads
         .lc(rel, &["list", "--state", "READY"])
-        .map_err(|e| format!("lifecycle read refused: spira-lc {e}"))?;
+        .map_err(|e| (format!("lifecycle read refused: spira-lc {e}"), e.cause()))?;
     eprintln!(
         "release: read through {}: spira-lc list --state READY",
         rel.display()
     );
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&listed)
-        .map_err(|e| format!("lifecycle read unreadable: spira-lc list --state READY: {e}"))?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&listed).map_err(|e| {
+        (
+            format!("lifecycle read unreadable: spira-lc list --state READY: {e}"),
+            None,
+        )
+    })?;
     let Some(id) = rows.first().and_then(|r| r["bead_id"].as_str()) else {
         return Ok(());
     };
     reads
         .lc(rel, &["content", "show", id])
-        .map_err(|e| format!("content read refused: spira-lc {e}"))?;
+        .map_err(|e| (format!("content read refused: spira-lc {e}"), e.cause()))?;
     eprintln!(
         "release: read through {}: spira-lc content show {id}",
         rel.display()
@@ -160,8 +187,10 @@ fn warmed(ctx: &Ctx, rel: &Path, spent: Duration) -> Result<(), String> {
                     args.join(" "),
                     ctx.steady.as_millis(),
                     ctx.warm_wait.as_secs(),
-                    said.err()
-                        .unwrap_or_else(|| format!("took {} ms", took.as_millis()))
+                    said.err().map_or_else(
+                        || format!("took {} ms", took.as_millis()),
+                        |e| e.to_string()
+                    )
                 ));
             }
             std::thread::sleep(ctx.warm_pause);
@@ -951,7 +980,10 @@ fn switch(
     // A rollback returns to a release that served before; refusing it would strand the box.
     if let (true, Some(spent)) = (failed.is_empty(), store_wait) {
         match serves_reads(ctx.reads, &rel) {
-            Err(e) => failed.push(e),
+            Err((e, cause)) => {
+                failed.push(e);
+                judged.cause.set(judged.cause.get().or(cause));
+            }
             Ok(()) => {
                 if let Err(e) = warmed(ctx, &rel, spent) {
                     eprintln!("release: WARN: the store server is still cold: {e}");
@@ -1748,6 +1780,7 @@ struct Probe {
 /// when the switch fails.
 #[derive(Default)]
 struct Judged {
+    cause: Cell<Option<Cause>>,
     ready: RefCell<Option<Ready>>,
     previous: RefCell<Option<Previous>>,
     why: RefCell<String>,
@@ -2165,6 +2198,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
             restarted: restarted.to_vec(),
             ready: ready.cloned(),
             previous: None,
+            cause: None,
         };
         if let Err(e) = machine::enter_detailed(
             &state,
@@ -2288,6 +2322,7 @@ fn undone_in_record(state: &Path, sha: &str, judged: &Judged) -> Result<(), Stri
                 ),
             };
             let detail = Detail {
+                cause: judged.cause.get(),
                 restarted: Vec::new(),
                 ready: judged.ready.borrow().clone(),
                 previous: judged.previous.borrow().clone(),

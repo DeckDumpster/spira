@@ -109,7 +109,8 @@ enum Run<'a> {
 /// Activate the head's built release from its own binary, under the activation lock land-local
 /// takes (`<queue dir>/<repo>/lock.activate`), and only when the release machine has it
 /// accepted (or published: an activation started and did not finish; or rolled back, when
-/// `host_fault` says the rollback's undo failed the same way) and the head is newer
+/// `redrive` says its rollback's cause is one an activation clears: the undo failed the same way,
+/// or the store could not be reached) and the head is newer
 /// than `current`: a hand activation of a later release does not clear the marker, and
 /// activating the head over it would roll back.
 fn retry_activate(
@@ -118,9 +119,9 @@ fn retry_activate(
     repo_dir: &Path,
     head: &str,
     (current, state, repo): (&str, &str, &str),
-    (host_fault, run): (bool, Run),
+    (redrive, run): (bool, Run),
 ) -> Retry {
-    if !(matches!(state, "accepted" | "published") || (host_fault && state == "rolled_back")) {
+    if !(matches!(state, "accepted" | "published") || (redrive && state == "rolled_back")) {
         return Retry::Not(format!(
             "not activated: release {head} is {state}, not accepted"
         ));
@@ -258,8 +259,9 @@ pub struct Attempt<'a> {
     pub built: Option<&'a Path>,
     /// The release in force, the head's state, and the checkout.
     pub behind: (&'a str, &'a str, &'a str),
-    /// Whether the units the activation failed on failed again on the previous release.
-    pub host_fault: bool,
+    /// Whether the rolled-back release is activated again in a unit of its own: its units failed
+    /// again on the previous release, or the store could not be reached.
+    pub redrive: bool,
 }
 
 /// One retry: the attempt stamped (`<head> <epoch>`) before it runs, an activation of the built
@@ -270,7 +272,7 @@ pub fn retry(cfg: &Cfg, repo_dir: &Path, stamp: &Path, a: Attempt) -> Retry {
         identity,
         built,
         behind,
-        host_fault,
+        redrive,
         ..
     } = a;
     let at = format!("{head} {}", a.at);
@@ -282,7 +284,7 @@ pub fn retry(cfg: &Cfg, repo_dir: &Path, stamp: &Path, a: Attempt) -> Retry {
             repo_dir,
             head,
             behind,
-            if host_fault {
+            if redrive {
                 (
                     true,
                     Run::OwnUnit {
@@ -323,5 +325,58 @@ pub fn clear(repo_dir: &Path, run_dir: &Path, name: &str, head: &str) -> Result<
         Ok(format!("{name} {head}: marker cleared"))
     } else {
         Ok(format!("{name} {head}: no marker names {head}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::ports::VirtualClock;
+    use runtime::units::ScriptedUnits;
+
+    const HEAD: &str = "ae22e0018f8c0000000000000000000000000000";
+
+    fn redriven(state: &str, redrive: bool) -> Retry {
+        let units = Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))));
+        units.script(ACTIVATION_TASK, 1000, runtime::units::Exit::Code(0));
+        let dir = testkit::TempDir::new("deploy-fault-redrive");
+        let cfg = Cfg {
+            release_bin: "release".into(),
+            build_timeout_secs: 60,
+            releases: None,
+            units,
+        };
+        let stamp = dir.path().join("stamp");
+        retry_activate(
+            &cfg,
+            dir.path(),
+            dir.path(),
+            HEAD,
+            ("", state, "checkout"),
+            (
+                redrive,
+                Run::OwnUnit {
+                    stamp: &stamp,
+                    at: "at",
+                    identity: "id",
+                },
+            ),
+        )
+    }
+
+    #[test_id(ttofvv4)]
+    #[test]
+    fn a_rolled_back_release_is_activated_in_its_own_unit_only_when_a_redrive_is_asked() {
+        let Retry::Not(started) = redriven("rolled_back", true) else {
+            panic!("not a refusal to wait")
+        };
+        assert!(started.contains("started in its own unit"), "{started}");
+        let Retry::Not(refused) = redriven("rolled_back", false) else {
+            panic!("not refused")
+        };
+        assert_eq!(
+            refused,
+            format!("not activated: release {HEAD} is rolled_back, not accepted")
+        );
     }
 }
