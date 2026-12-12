@@ -6,7 +6,8 @@
 //!
 //! Under a gate (`GATE_IMAGE_RECORD` names a file) a cold build is started apart, to run
 //! alongside the tests, and the engine settles its record once they end ([`settle`]): a build
-//! still running then is left to the batcher. With no record (`work checks`) the step waits.
+//! still running then is left to the batcher. Under `work checks`' fence run ([`LEFT_TO_GATE_ENV`])
+//! no build is started and it is deferred to the round. Otherwise the step waits.
 
 use serde::{Deserialize, Serialize};
 use spira_config::bounded::Counted as _;
@@ -16,6 +17,8 @@ use std::time::Duration;
 
 pub const FENCE: &str = "testenv-image";
 pub const RECORD_ENV: &str = "GATE_IMAGE_RECORD";
+/// Set to `1` by `gate fence-run --left-to-gate` on the steps it runs.
+pub const LEFT_TO_GATE_ENV: &str = "GATE_LEFT_TO_GATE";
 /// The reason a gate red for a build that failed on the tree carries.
 pub const RED_REASON: &str = "image-build";
 const EVIDENCE_LINES: usize = 60;
@@ -71,6 +74,8 @@ pub struct Ask<'a> {
     pub base: &'a str,
     /// Set under a gate: where the engine reads what the build left.
     pub record: Option<&'a Path>,
+    /// Set under `work checks`, whose budget is shorter than a cold build.
+    pub left_to_gate: bool,
     pub log: &'a Path,
 }
 
@@ -131,6 +136,7 @@ pub fn run(host: &dyn Host, ask: &Ask) -> Verdict {
         Probe::Unreachable(why) => could_not_run(&why),
         Probe::Unknown(why) => could_not_run(&why),
         Probe::Unhashable(why) => unbuildable(host, ask, why),
+        Probe::Absent if ask.left_to_gate => deferred(),
         Probe::Absent => match ask.record {
             Some(record) => start_apart(host, ask, record),
             None => wait_for_build(host, ask),
@@ -152,6 +158,16 @@ fn unbuildable(host: &dyn Host, ask: &Ask, evidence: String) -> Verdict {
         ),
         Err(e) => could_not_run(&format!("cannot record the unbuildable image: {e}")),
     }
+}
+
+fn deferred() -> Verdict {
+    said(
+        0,
+        &[
+            format!("{FENCE}: the image is absent; its build is deferred to the round"),
+            format!("fence: {FENCE} checked 1 image (build deferred)"),
+        ],
+    )
 }
 
 fn start_apart(host: &dyn Host, ask: &Ask, record: &Path) -> Verdict {
@@ -449,6 +465,7 @@ pub fn main(args: &[String]) -> i32 {
             tree,
             base,
             record,
+            left_to_gate: std::env::var_os(LEFT_TO_GATE_ENV).is_some_and(|v| v == "1"),
             log: &log,
         },
     );

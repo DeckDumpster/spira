@@ -72,6 +72,7 @@ fn ask<'a>(record: Option<&'a Path>) -> Ask<'a> {
         tree: Path::new("."),
         base: "local/main",
         record,
+        left_to_gate: false,
         log: Path::new("build.log"),
     }
 }
@@ -151,6 +152,39 @@ fn under_a_gate_a_cold_build_is_started_apart_and_the_step_does_not_wait() {
     assert_eq!(v.rc, 0, "{v:?}");
     assert_eq!((f.detached.get(), f.builds.get()), (1, 0));
     assert!(matches!(f.saved.borrow()[..], [Record::Building { .. }]));
+}
+
+#[test_id(tkfec5j)]
+#[test]
+fn under_work_checks_an_absent_image_is_deferred_to_the_round_and_starts_no_build() {
+    let f = Fake::new(&["spira/deps.toml"], Probe::Absent);
+    let v = run(
+        &f,
+        &Ask {
+            left_to_gate: true,
+            ..ask(None)
+        },
+    );
+    assert_eq!(v.rc, 0, "{v:?}");
+    assert_eq!((f.builds.get(), f.detached.get()), (0, 0));
+    assert!(f.saved.borrow().is_empty());
+    assert!(
+        v.lines.iter().any(|l| l.contains("deferred to the round")),
+        "{v:?}"
+    );
+    assert!(v
+        .lines
+        .iter()
+        .any(|l| l.starts_with("fence: testenv-image checked 1 image (")));
+}
+
+#[test_id(th82quu)]
+#[test]
+fn without_work_checks_or_a_gate_record_the_build_is_waited_for_and_is_the_verdict() {
+    let f = Fake::new(&["spira/deps.toml"], Probe::Absent).builds_to(1, DOCTOR_RED);
+    let v = run(&f, &ask(None));
+    assert_eq!((f.builds.get(), f.detached.get()), (1, 0));
+    assert_eq!(v.rc, 1, "{v:?}");
 }
 
 #[test_id(tkqdtso)]
