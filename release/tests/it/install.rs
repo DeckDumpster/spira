@@ -47,7 +47,7 @@ fn install_tarball_over_a_release_converges_the_config_it_located_and_prints_wha
     }
     ship(&new.join("conf.d"), MOVED, 600, 700);
     ship(&new.join("conf.d"), KEPT, 60, 70);
-    let tarball = dir.join(&format!("{NAME}.tar.gz"));
+    let tarball = dir.join(format!("{NAME}.tar.gz"));
     ran(Command::new("tar")
         .arg("-czf")
         .arg(&tarball)
