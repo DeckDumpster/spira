@@ -2369,6 +2369,28 @@ fn run_block(text: &str, stage_from: &str, needle: &str) -> String {
     panic!("no block with {needle:?} in stage {stage_from:?}");
 }
 
+#[test_id(tue3udg)]
+#[test]
+fn the_image_takes_cargo_nextest_from_the_nixpkgs_rev_the_flake_pins() {
+    let flake = testkit::manifest_dir().join("../flake.nix");
+    let flake = std::fs::read_to_string(&flake).unwrap_or_else(|e| panic!("{e}"));
+    let rev = flake
+        .split_once("inputs.nixpkgs.url = \"github:NixOS/nixpkgs/")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(rev, _)| rev)
+        .expect("flake.nix pins nixpkgs by rev");
+    let text = shipped_containerfile();
+    assert!(
+        text.lines().any(|l| l == format!("ARG NIXPKGS_REV={rev}")),
+        "the Containerfile's NIXPKGS_REV is not flake.nix's {rev}"
+    );
+    let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
+    assert!(
+        nix.contains("\"github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest\""),
+        "{nix}"
+    );
+}
+
 #[test_id(t3yvppt)]
 #[test]
 fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {

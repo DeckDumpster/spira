@@ -221,6 +221,9 @@ impl ResultRecord {
             (Status::Fault, "fault:podman-exec-lost".to_string())
         } else if is_docker_exec_lost(rc, output) {
             (Status::Fault, "fault:docker-exec-lost".to_string())
+        } else if suite == crate::unit::SCRIPT && rc == gate::compose::NO_NEXTEST_RC {
+            // Its test step judged no test: neither a run nor a red.
+            (Status::Unreached, "fault:unit-no-nextest".to_string())
         } else {
             match rc {
                 0 => (Status::Ok, "-".to_string()),

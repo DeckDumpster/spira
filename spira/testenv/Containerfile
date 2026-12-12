@@ -79,7 +79,7 @@ FROM docker.io/library/rust:${RUST_VERSION}-slim AS rust-builder
 
 # ── Stage 2b: habit-hook tools and the broker from the flake's pinned nixpkgs ────────────────
 # util-linux links only flock: its mount, su and login must stay Ubuntu's setuid ones.
-# NIXPKGS_REV must equal the nixpkgs input in flake.nix (spira-env); test-testenv-nixpkgs-pin.sh checks it.
+# NIXPKGS_REV must equal the nixpkgs input in flake.nix (spira-env).
 FROM docker.io/nixos/nix:2.24.10 AS nix-tools
 ARG NIXPKGS_REV=7fd4004d0511991fff3a0524856a9be09e28c5f0
 RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
@@ -92,7 +92,8 @@ RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --pri
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#tmux" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#util-linux" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#gnutar" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gzip" > /tmp/outs && \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gzip" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest" > /tmp/outs && \
     mkdir -p /out/nix/store /out/bin && \
     for p in $(nix-store -qR $(cat /tmp/outs)); do cp -a "$p" /out/nix/store/; done && \
     for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -s "$b" "/out/bin/$n"; fi; done; done
@@ -124,7 +125,8 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 
 # ── Base: system init, session bus, core tools ─────────────────────────────
 # All from the distro archive; no external download scripts.
-# git, python3, tmux, flock, tar and gunzip come from nix-tools (the flake's nixpkgs), not apt.
+# git, python3, tmux, flock, tar, gunzip and cargo-nextest come from nix-tools (the flake's
+# nixpkgs), not apt.
 # jq: suites read the JSON that spira-lc prints with it (test-ops-read-model.sh).
 # Rust is provided above via rustup; cargo and rustc are NOT installed from apt
 #   so that only one compiler exists on PATH.

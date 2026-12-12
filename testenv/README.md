@@ -308,10 +308,9 @@ or in the sandbox, which has a read-only root, a temporary home, no network and 
 tests run with no release, config file or declared harness home, so a test that depends on the fixture's
 installed harness fails here.
 
-A sandbox run gives each test what a round gives it: the gate's two nextest tiers, one process per test,
+Either runner gives each test what a round gives it: the gate's two nextest tiers, one process per test,
 under the `SPIRA_UNIT_TEST_DEADLINE_*` and `SPIRA_INTEGRATION_TEST_DEADLINE_*` per-test deadlines, with no
-doctests. A sandbox that cannot start nextest ends `reason=unit-no-nextest`. The container runs
-`cargo test`, where the tests of one binary share a process, so its verdict can differ from a round's.
+doctests. A sandbox or container that cannot start nextest ends `reason=unit-no-nextest`.
 
 The sandbox is used only when the unit tier is the whole selection and the runner setting or `--runner` asks
 for it. The file `testenv/container-tests.txt` lists the tests that need a running system: an unfiltered

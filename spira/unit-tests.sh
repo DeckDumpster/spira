@@ -76,7 +76,7 @@ build=()
 while IFS= read -r w; do [ -n "$w" ] && build+=("$w"); done < "$BUILD"
 env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" CARGO_BUILD_JOBS="$jobs" \
     "${build[@]}" || { stamp; exit 1; }
-# A sandbox run leaves its test step here, the round's: testenv/src/unit.rs write_sandbox_run.
+# testenv leaves the round's test step here: testenv/src/unit.rs write_test_step.
 RUN="$ROOT/target/unit-tests.run"
 if [ -f "$RUN" ]; then
   wrapper=()

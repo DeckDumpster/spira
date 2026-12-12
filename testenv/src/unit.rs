@@ -25,7 +25,7 @@ pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";
 pub const SKIP_REL: &str = "target/unit-tests.skip";
 pub const DENY_REL: &str = "target/unit-tests.deny";
-/// The sandbox run's test step; when present the script `exec`s it in place of `cargo test`.
+/// The round's test step; when present the script `exec`s it in place of `cargo test`.
 pub const RUN_REL: &str = "target/unit-tests.run";
 /// The build of nextest's per-test wrapper, one word per line, run among the compile steps.
 pub const WRAPPER_REL: &str = "target/unit-tests.wrapper";
@@ -509,7 +509,7 @@ pub fn write_crates(
 /// process per test under nextest and its per-test deadlines. The script's filters and skips
 /// arrive as its arguments. It replaces the script's process, so no test has a script for an
 /// ancestor, and therefore stamps the target itself.
-pub fn write_sandbox_run(
+pub fn write_test_step(
     tree: &Path,
     metadata_json: &str,
     unit_deadline: (u64, u64),
@@ -963,7 +963,7 @@ mod tests {
         }
         write_named(tree, &["a".to_string()], None).unwrap();
         let meta = workspace_metadata(tree).unwrap();
-        write_sandbox_run(tree, &meta, (1, 1), (1, 1), 1).unwrap();
+        write_test_step(tree, &meta, (1, 1), (1, 1), 1).unwrap();
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         assert_eq!(read(crates_path(tree)), format!("a\n{u}\n"));
         assert_eq!(read(bins_path(tree)), format!("b\n{u}\n"));
