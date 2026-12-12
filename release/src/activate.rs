@@ -685,7 +685,6 @@ fn switch(
                 &changes,
                 None,
                 prev.as_deref(),
-                &[],
                 Some(snap),
                 None,
             );
@@ -699,7 +698,6 @@ fn switch(
             &changes,
             None,
             prev.as_deref(),
-            &[],
             snap.as_ref(),
             None,
         );
@@ -719,7 +717,6 @@ fn switch(
                     &changes,
                     None,
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
                     None,
                 );
@@ -741,7 +738,6 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     Some(snap),
                     None,
                 );
@@ -761,7 +757,6 @@ fn switch(
                 &changes,
                 conf.as_ref(),
                 prev.as_deref(),
-                &[],
                 snap.as_ref(),
                 None,
             );
@@ -810,7 +805,6 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
                     None,
                 );
@@ -846,7 +840,6 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
                     None,
                 );
@@ -863,7 +856,6 @@ fn switch(
                 &changes,
                 conf.as_ref(),
                 prev.as_deref(),
-                &[],
                 snap.as_ref(),
                 None,
             );
@@ -949,9 +941,8 @@ fn switch(
             &rel,
             &mut out,
             &mut attempted,
-            &mut timings,
+            (&mut timings, &mut watch),
             &mut store_wait,
-            &mut watch,
         ));
     }
     // A rollback returns to a release that served before; refusing it would strand the box.
@@ -1003,9 +994,9 @@ fn switch(
             &changes,
             conf.as_ref(),
             prev.as_deref(),
-            &attempted,
             snap.as_ref(),
             Some(Cycling {
+                restarted: &attempted,
                 watch: &mut watch,
                 waited_on: &waited_on,
             }),
@@ -1308,9 +1299,8 @@ fn heal_stale_executables(
     new: &Path,
     out: &mut Switched,
     attempted: &mut Vec<String>,
-    timings: &mut Timings,
+    (timings, watch): (&mut Timings, &mut Watch),
     store_wait: &mut Option<Duration>,
-    watch: &mut Watch,
 ) -> Vec<String> {
     let first = stale_executables(ctx, rendered, new);
     let mut failed = Vec::new();
@@ -1626,6 +1616,7 @@ fn follow_broker_conf(
 
 /// The cycle in progress: its events, and the units whose dependants wait on them.
 struct Cycling<'w, 'a> {
+    restarted: &'w [String],
     watch: &'w mut Watch<'a>,
     waited_on: &'w BTreeSet<String>,
 }
@@ -1653,7 +1644,6 @@ fn undo(
     changes: &[Change],
     conf: Option<&ReplacedConf>,
     prev: Option<&str>,
-    restarted: &[String],
     snap: Option<&deploy::Snapshot>,
     mut cycling: Option<Cycling>,
 ) -> String {
@@ -1682,7 +1672,7 @@ fn undo(
     if let Err(e) = ctx.sc.daemon_reload() {
         errs.push(format!("daemon-reload: {e}"));
     }
-    for u in restarted {
+    for u in cycling.as_ref().map_or(&[][..], |c| c.restarted) {
         let marked = match cycling.as_mut() {
             Some(c) => match c.watch.mark(u) {
                 Ok(()) => true,

@@ -272,7 +272,7 @@ struct FakeSystemctl {
     /// Each unit's current invocation, as the manager would name it; `inv-0` until one is cycled.
     invocations: RefCell<BTreeMap<String, String>>,
     /// What `kill` leaves to be said of a unit, as offsets from the kill; none says it at once.
-    kill_says: RefCell<BTreeMap<String, VecDeque<Vec<(u64, UnitChange)>>>>,
+    kill_says: RefCell<BTreeMap<String, VecDeque<Script>>>,
     /// Each kill and restart with the virtual-clock millisecond it was issued at, in order.
     stamps: RefCell<Vec<(String, u64)>>,
     stop_bounds: BTreeMap<String, Duration>,
@@ -344,6 +344,9 @@ impl FakeSystemctl {
         }
     }
 }
+
+/// What a kill leaves the manager to say: each change at an offset from the kill, in ms.
+type Script = Vec<(u64, UnitChange)>;
 
 /// What the manager says of a unit at a virtual-clock millisecond. A change that `sets_state`
 /// also moves the unit's state when it is said.
