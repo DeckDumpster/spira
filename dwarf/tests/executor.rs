@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dwarf::executor::{
-    request_path, AdapterLauncher, Placement, Readiness, ReadyRequest, Registered,
+    request_path, AdapterLauncher, AttemptLink, Placement, Readiness, ReadyRequest, Registered,
 };
 use dwarf::ports::{Env, RealExec};
 use dwarf::session::{RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
@@ -46,6 +46,10 @@ enum Where {
 struct Seen {
     lines: Vec<String>,
     tip_at_submit: Option<String>,
+    /// The adapter verbs already run when the attempt's executor was recorded.
+    verbs_at_record: Option<Vec<String>>,
+    /// The store refuses to record an executor: the attempt is terminal.
+    refuse_record: bool,
 }
 
 struct Rig {
@@ -57,6 +61,7 @@ struct Rig {
     base: String,
     upstream: PathBuf,
     seen: Arc<Mutex<Seen>>,
+    attempt: Option<&'static str>,
 }
 
 impl Rig {
@@ -93,9 +98,10 @@ impl Rig {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let listener = UnixListener::bind(&upstream).unwrap();
         let (s, r) = (Arc::clone(&seen), repo.clone());
+        let adapter_dir = adapter.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream, &s, &r);
+                answer(stream, &s, &r, &adapter_dir);
             }
         });
         Rig {
@@ -107,7 +113,13 @@ impl Rig {
             base,
             upstream,
             seen,
+            attempt: None,
         }
+    }
+
+    fn under_attempt(mut self, id: &'static str) -> Rig {
+        self.attempt = Some(id);
+        self
     }
 
     fn flag(&self, name: &str) {
@@ -202,6 +214,10 @@ impl Rig {
                     run_dir: self.run.clone(),
                     system_prompt: SYSTEM.into(),
                     task: TASK.into(),
+                    attempt: self.attempt.map(|id| AttemptLink {
+                        id: id.into(),
+                        lc: spira_store::lc_call::LcClient::socket(&self.upstream),
+                    }),
                 },
             }),
         }
@@ -235,7 +251,7 @@ impl LaunchOn for AdapterLauncher {
     }
 }
 
-fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path) {
+fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path, adapter: &Path) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -246,6 +262,21 @@ fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path) {
         s.tip_at_submit = Some(git(repo, &["rev-parse", BRANCH]));
     }
     s.lines.push(line.trim().to_string());
+    if line.contains("executor-attempt") {
+        s.verbs_at_record = Some(
+            std::fs::read_to_string(adapter.join("verbs"))
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .collect(),
+        );
+        if s.refuse_record {
+            let why = "refused: executor-attempt: attempt at-1: Terminal { state: \"FAILED\" }";
+            let _ = (&stream)
+                .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
+            return;
+        }
+    }
     let _ = (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok");
 }
 
@@ -579,4 +610,61 @@ fn the_fixture_exits_non_zero_saying_so_on_a_verb_it_does_not_know() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown verb"));
+}
+
+#[test_id(tz4n7ra)]
+#[test]
+fn a_session_records_its_executor_on_its_attempt_before_any_adapter_verb_and_tells_the_adapter_the_attempt(
+) {
+    let rig = Rig::new().under_attempt("at-00000007");
+    let (_, log) = rig.run(Where::Registered, "work", &Stop::default());
+    let seen = rig.seen.lock().unwrap();
+    let recorded = seen
+        .lines
+        .iter()
+        .find(|l| l.contains("executor-attempt"))
+        .unwrap_or_else(|| panic!("no executor was recorded: {:?}: {log}", seen.lines));
+    assert!(
+        recorded.contains("at-00000007") && recorded.contains("\"far\""),
+        "{recorded}"
+    );
+    assert_eq!(seen.verbs_at_record, Some(Vec::new()));
+    assert!(!rig.verbs().is_empty());
+    let request: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(request_path(&rig.run, ITEM)).unwrap())
+            .unwrap();
+    assert_eq!(request["attempt"], "at-00000007");
+}
+
+#[test_id(tb6k2wm)]
+#[test]
+fn a_session_whose_attempt_cannot_record_its_executor_runs_no_adapter_verb_and_fails_as_the_executors(
+) {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.seen.lock().unwrap().refuse_record = true;
+    let stop = Stop::default();
+    let (rc, log) = rig.run(Where::Registered, "work", &stop);
+    assert_ne!(rc, 0, "{log}");
+    assert_eq!(rig.verbs(), Vec::<String>::new());
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(
+        why.contains("at-00000007") && why.contains("FAILED"),
+        "{why}"
+    );
+    assert_eq!(log, "", "no session ran");
+}
+
+#[test_id(tm3p8vd)]
+#[test]
+fn a_stop_the_adapter_fails_is_named_unconfirmed_in_the_recorded_failure_with_its_own_words() {
+    let rig = Rig::new();
+    rig.flag("lose-midway");
+    rig.flag("fail-stop");
+    let stop = Stop::default();
+    let (rc, _) = rig.run(Where::Registered, "hang", &stop);
+    assert_ne!(rc, 0);
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(why.contains("worker vanished"), "{why}");
+    assert!(why.contains("remote stop was not confirmed"), "{why}");
+    assert!(why.contains("worker unreachable"), "{why}");
 }

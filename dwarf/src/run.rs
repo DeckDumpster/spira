@@ -2961,6 +2961,7 @@ impl<'a> Run<'a> {
                         run_dir: self.run_dir().to_path_buf(),
                         system_prompt: read(&sys_file),
                         task: read(&spec.stdin_file),
+                        attempt: self.attempt_link(),
                     },
                 }
                 .run(&spec, &self.stop)
@@ -2983,6 +2984,21 @@ impl<'a> Run<'a> {
         self.s.session_rc = rc;
         self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
         Ok(())
+    }
+
+    /// The attempt this dwarf was started under, with the store that holds it.
+    fn attempt_link(&self) -> Option<crate::executor::AttemptLink> {
+        let child = self.d.env.child();
+        let id = child.get("DWARF_ATTEMPT").filter(|a| !a.is_empty())?;
+        let socket = child
+            .get("SPIRA_LC_SOCKET")
+            .or_else(|| self.conf.v.get("SPIRA_LC_SOCKET"))
+            .filter(|s| !s.is_empty())?;
+        Some(crate::executor::AttemptLink {
+            id: id.clone(),
+            lc: spira_store::lc_call::LcClient::socket(socket)
+                .within(std::time::Duration::from_secs(2)),
+        })
     }
 
     /// The session's own address for the lifecycle service: it carries this item's requests as this

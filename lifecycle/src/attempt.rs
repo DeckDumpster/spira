@@ -82,6 +82,14 @@ pub struct AttemptRow {
     pub state: AttemptState,
     /// What ended it, once terminal.
     pub outcome: Option<String>,
+    /// The registered executor whose adapter places this attempt's session; `None` is `local`.
+    #[serde(default)]
+    pub executor: Option<String>,
+    /// When a pass first left the attempt unsettled for want of the adapter's confirmation.
+    #[serde(default)]
+    pub awaiting_since: Option<i64>,
+    #[serde(default)]
+    pub awaiting_why: Option<String>,
 }
 
 impl AttemptRow {
@@ -100,6 +108,9 @@ impl AttemptRow {
             fence: None,
             state: AttemptState::Reserved,
             outcome: None,
+            executor: None,
+            awaiting_since: None,
+            awaiting_why: None,
         }
     }
 }
@@ -118,6 +129,12 @@ pub enum AttemptEvent {
     Settle { to: AttemptState, why: String },
     /// A later attempt now holds the slot.
     Supersede,
+    /// The session runs on registered executor `name`; recorded before any adapter verb runs.
+    Executor { name: String },
+    /// A pass left the attempt unsettled: the adapter has not confirmed the invocation ended.
+    Await { at: i64, why: String },
+    /// An operator released an attempt awaiting confirmation, settling it `Cancelled`.
+    Release { by: String, why: String },
 }
 
 impl AttemptEvent {
@@ -129,6 +146,9 @@ impl AttemptEvent {
             AttemptEvent::Cancel => "Cancel",
             AttemptEvent::Settle { .. } => "Settle",
             AttemptEvent::Supersede => "Supersede",
+            AttemptEvent::Executor { .. } => "Executor",
+            AttemptEvent::Await { .. } => "Await",
+            AttemptEvent::Release { .. } => "Release",
         }
     }
 }
@@ -146,6 +166,12 @@ pub enum AttemptRefusal {
         given: Option<FenceToken>,
         held_by: Option<String>,
     },
+    /// The attempt already records another executor.
+    ExecutorBound { held: String },
+    /// The attempt records no executor, so no adapter's confirmation is awaited.
+    NoExecutor,
+    /// A release of an attempt that is not awaiting its executor's confirmation.
+    NotAwaiting { state: String },
 }
 
 pub struct Applied {
@@ -163,6 +189,15 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
         }
         AttemptEvent::Cancel => row.state >= AttemptState::Cancelling,
         AttemptEvent::Settle { .. } | AttemptEvent::Supersede => row.state.is_terminal(),
+        AttemptEvent::Executor { name } => {
+            !row.state.is_terminal() && row.executor.as_deref() == Some(name)
+        }
+        AttemptEvent::Await { why, .. } => {
+            !row.state.is_terminal()
+                && row.awaiting_since.is_some()
+                && row.awaiting_why.as_deref() == Some(why)
+        }
+        AttemptEvent::Release { .. } => row.state.is_terminal() && row.awaiting_since.is_some(),
     }
 }
 
@@ -179,6 +214,33 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
             refuse_terminal(row)?;
             next.state = *to;
             next.outcome = Some(why.clone());
+        }
+        AttemptEvent::Executor { name } => {
+            refuse_terminal(row)?;
+            if let Some(held) = &row.executor {
+                return Err(AttemptRefusal::ExecutorBound { held: held.clone() });
+            }
+            next.executor = Some(name.clone());
+        }
+        AttemptEvent::Await { at, why } => {
+            refuse_terminal(row)?;
+            if row.executor.is_none() {
+                return Err(AttemptRefusal::NoExecutor);
+            }
+            next.awaiting_since.get_or_insert(*at);
+            next.awaiting_why = Some(why.clone());
+        }
+        AttemptEvent::Release { by, why } => {
+            refuse_terminal(row)?;
+            let (Some(_), Some(executor)) = (row.awaiting_since, &row.executor) else {
+                return Err(AttemptRefusal::NotAwaiting {
+                    state: row.state.as_str().into(),
+                });
+            };
+            next.state = AttemptState::Cancelled;
+            next.outcome = Some(format!(
+                "released by {by}: {why}; executor {executor} never confirmed the invocation ended"
+            ));
         }
         AttemptEvent::Supersede => {
             refuse_terminal(row)?;
