@@ -12,6 +12,13 @@ use std::process::Stdio;
 
 pub struct Git<'a>(pub &'a Path);
 
+pub struct WorktreeEntry {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
 impl Git<'_> {
     fn cmd(&self, args: &[&str]) -> Bounded {
         let mut c = bounded_for("git", "0");
@@ -39,18 +46,7 @@ impl Git<'_> {
 
     /// `refs/heads/spira/*`, short names, in git's own order.
     pub fn spira_branches(&self) -> Vec<String> {
-        self.out(&[
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "refs/heads/spira/*",
-        ])
-        .map(|s| {
-            s.lines()
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+        self.branches_matching("refs/heads/spira/*")
     }
     /// `rev-list --count base..br`; None is the shell's `?`.
     pub fn ahead(&self, base: &str, br: &str) -> Option<u64> {
@@ -454,19 +450,72 @@ impl Git<'_> {
     }
 
     pub fn try_worktrees(&self) -> Option<Vec<(PathBuf, Option<String>)>> {
+        Some(
+            self.worktree_entries()?
+                .into_iter()
+                .map(|e| (e.path, e.branch))
+                .collect(),
+        )
+    }
+    /// Every registered worktree with its branch, git's own lock record and whether it is
+    /// prunable (directory gone).
+    pub fn worktree_entries(&self) -> Option<Vec<WorktreeEntry>> {
         let out = self.out(&["worktree", "list", "--porcelain"])?;
-        let mut v: Vec<(PathBuf, Option<String>)> = Vec::new();
+        let mut v: Vec<WorktreeEntry> = Vec::new();
         for line in out.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
-                v.push((PathBuf::from(p), None));
-            } else if let Some(b) = line.strip_prefix("branch ") {
-                if let Some(last) = v.last_mut() {
-                    last.1 = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+                v.push(WorktreeEntry {
+                    path: PathBuf::from(p),
+                    branch: None,
+                    locked: false,
+                    prunable: false,
+                });
+            } else if let Some(last) = v.last_mut() {
+                if let Some(b) = line.strip_prefix("branch ") {
+                    last.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+                } else if line == "locked" || line.starts_with("locked ") {
+                    last.locked = true;
+                } else if line == "prunable" || line.starts_with("prunable ") {
+                    last.prunable = true;
                 }
             }
         }
         Some(v)
     }
+
+    /// Short names of the local branches matching `pattern` (a `for-each-ref` ref pattern).
+    pub fn branches_matching(&self, pattern: &str) -> Vec<String> {
+        self.out(&["for-each-ref", "--format=%(refname:short)", pattern])
+            .map(|s| {
+                s.lines()
+                    .filter(|l| !l.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The commits of <br> with no patch-equivalent on <base> (`git cherry`'s `+` lines).
+    pub fn cherry_unapplied_commits(&self, base: &str, br: &str) -> Option<Vec<String>> {
+        self.out(&["cherry", base, br]).map(|s| {
+            s.lines()
+                .filter_map(|l| l.strip_prefix("+ "))
+                .map(|c| c.trim().to_string())
+                .collect()
+        })
+    }
+
+    pub fn subject_of(&self, commit: &str) -> String {
+        self.out(&["log", "-1", "--format=%s", commit])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// `worktree remove <path>` without `--force`: git itself refuses a dirty or locked tree.
+    pub fn worktree_remove(&self, path: &Path) -> bool {
+        self.ok(&["worktree", "remove", &path.to_string_lossy()])
+    }
+
     /// lib.sh worktree_of: the registered worktree holding <br>.
     pub fn worktree_of(&self, br: &str) -> Option<PathBuf> {
         self.worktrees()

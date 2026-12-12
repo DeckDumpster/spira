@@ -665,3 +665,39 @@ fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
     let text = spira_config::init::render(&answers, &out, &reg).unwrap();
     assert!(text.contains(&format!("tailscale = {tailscale}")), "{text}");
 }
+
+#[test_id(tikhgy8)]
+#[test]
+fn a_fail_annotation_holds_the_whole_record_of_the_step() {
+    let log = "  ok    spira-install\n  FAIL  install-tarball: `release install-tarball --answers a` exit 1\nrelease: no registered default for typed key(s) — answer them: tailscale\n100% done\n\n  FAIL  doctor: not ready\n  FAIL  world: not reached — install-tarball failed\n  ok    other\n2 passed, 3 failed\nverdict: FAIL\n";
+    assert_eq!(
+        annotate::annotations(log),
+        vec![
+            "::error::  FAIL  install-tarball: `release install-tarball --answers a` exit 1%0Arelease: no registered default for typed key(s) — answer them: tailscale%0A100%25 done",
+            "::error::  FAIL  doctor: not ready",
+            "::error::  FAIL  world: not reached — install-tarball failed",
+        ]
+    );
+}
+
+#[test_id(ts7nw4w)]
+#[test]
+fn a_record_ends_at_the_next_ok_line() {
+    let log = "  FAIL  a: exit 1\nwhy a\n  ok    b\nnot a record line\n1 passed, 1 failed\n";
+    assert_eq!(
+        annotate::annotations(log),
+        vec!["::error::  FAIL  a: exit 1%0Awhy a"]
+    );
+}
+
+#[test_id(to1gjlx)]
+#[test]
+fn smoke_annotate_reads_the_log_and_refuses_a_missing_path_or_no_path() {
+    let root = TempDir::new("smoke-annotate");
+    let log = root.path().join("smoke.log");
+    fs::write(&log, "  FAIL  a: exit 1\nwhy\n0 passed, 1 failed\n").unwrap();
+    let arg = |p: &Path| vec![p.display().to_string()];
+    assert_eq!(annotate::main(&arg(&log)), 0);
+    assert_eq!(annotate::main(&arg(&root.path().join("absent.log"))), 2);
+    assert_eq!(annotate::main(&[]), 2);
+}

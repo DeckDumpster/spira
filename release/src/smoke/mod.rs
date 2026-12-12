@@ -2,6 +2,8 @@
 //! scratch repository with the stub agent, and say PASS or FAIL. The external world is reached
 //! only through [`Host`], so the whole run is unit-tested against a fake host and clock.
 
+pub use annotate::main as annotate_main;
+mod annotate;
 pub mod host;
 mod local;
 #[cfg(test)]

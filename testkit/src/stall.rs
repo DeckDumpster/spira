@@ -8,16 +8,6 @@ pub const BLOCKED_FN: &str = "blocked_on_a_pipe_nobody_writes";
 /// A unit test blocked in `BLOCKED_FN`, reading a pipe whose write end this process holds.
 pub const HUNG_LIB: &str = "#[cfg(test)]\nmod t {\n    use std::io::Read;\n    #[inline(never)]\n    fn blocked_on_a_pipe_nobody_writes() {\n        let (mut r, _w) = std::io::pipe().unwrap();\n        let _ = r.read(&mut [0u8; 1]);\n    }\n    #[test]\n    fn hangs() { blocked_on_a_pipe_nobody_writes(); }\n}\n";
 
-/// The (seconds per period, periods) deadline a run of [`HUNG_LIB`] is given. The wrapper and the
-/// test must both be up and blocked before it, so it is far past what a loaded host needs for that.
-pub const SLOW_TIMEOUT: (u64, u64) = (10, 2);
-
-/// The shell command that lets a capture in the config at `config` take as long as it needs:
-/// nextest otherwise kills the wrapper, capture unprinted, a grace period after its SIGTERM.
-pub fn outwait_a_slow_capture(config: &str) -> String {
-    format!("sed -i '0,/terminate-after = [0-9]*/s//&, grace-period = \"60s\"/' {config} && grep -q grace-period {config}")
-}
-
 /// The built wrapper, beside the running test executable; the calling crate declares `spira-config` in its `test-bins`.
 fn built() -> PathBuf {
     crate::built_beside(
