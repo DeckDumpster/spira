@@ -82,6 +82,8 @@ pub struct Fault {
     pub waiting: Option<(String, String)>,
     /// A live unit carrying an activation of the head.
     pub live: Option<String>,
+    /// The release an activation or rollback is running for now, the head or another.
+    pub activating: Option<String>,
 }
 
 /// Where a fault stands against the release in force.
@@ -355,13 +357,17 @@ fn fault(
     let cause = f.cause.filter(|_| fault_state == "rolled_back");
     let waiting = f.waiting.as_ref().filter(|_| !host_units.is_empty());
     let last = last_attempt(&f.stamp, head);
+    let due = !host_units.is_empty() || cause.is_some() || retry_due(last, now, seen.retry_secs);
+    let busy = f.activating.as_ref().filter(|_| due && f.built);
     let retried = if let Some(failure) = failed_under(&f.stamp, head, &f.identity) {
         refused(&seen.release_bin, &f.spec, &f.runs, failure)
     } else if let Some(unit) = &f.live {
         format!("`release activate {head}` is still running in {unit}")
     } else if let Some((unit, unit_state)) = waiting {
         format!("not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's")
-    } else if !host_units.is_empty() || cause.is_some() || retry_due(last, now, seen.retry_secs) {
+    } else if let Some(sha) = busy {
+        format!("not activated: another activation is running; retrying next pass (an activation of {sha} is running)")
+    } else if due {
         let retry = Retry {
             name: name.clone(),
             dir: repo.dir.clone(),
@@ -577,6 +583,7 @@ mod tests {
             standing,
             waiting: None,
             live: None,
+            activating: None,
             cause: None,
         }
     }
@@ -930,6 +937,59 @@ mod tests {
         assert!(deploys(&other).is_empty());
         assert!(body(&alarms(&other)[0]).contains("retry not yet due"));
         assert!(deploys(&retried(&format!("{HEAD} {}", NOW_S - 1), cause, "accepted")).is_empty());
+    }
+
+    const REFUSED: &str = "The retry is refused until an input changes";
+
+    #[test_id(trbgmxr)]
+    #[test]
+    fn a_retry_refused_for_a_running_activation_is_asked_again_on_the_next_reading() {
+        let first = turn(
+            &reading(&seen(faulted(behind("rolled_back"), ""), &[])),
+            &State::default(),
+        );
+        let (_, input, _) = the_retry(&first);
+        let busy = serde_json::to_string(&Answer::Not(
+            "not activated: another activation is running; retrying next pass".into(),
+        ))
+        .unwrap();
+        let answered = turn(
+            &answered(DEPLOY, &input, Outcome::Succeeded(busy)),
+            &first.carry,
+        );
+        assert!(!body(&alarms(&answered)[0]).contains(REFUSED));
+        let next = turn(
+            &reading(&seen(faulted(behind("rolled_back"), ""), &[])),
+            &answered.carry,
+        );
+        assert!(alarms(&next).is_empty(), "{:?}", next.effects);
+        the_retry(&next);
+    }
+
+    #[test_id(tye4qgf)]
+    #[test]
+    fn a_due_retry_waits_while_an_activation_runs_and_says_which() {
+        let running = |stamp: &str, built: bool| {
+            let mut f = fault(behind("rolled_back"), stamp);
+            f.cause = Some(Cause::StoreCannotTell);
+            f.activating = Some("beef".into());
+            f.built = built;
+            turn(
+                &reading(&seen(Marker::Fault(Box::new(f)), &[])),
+                &State::default(),
+            )
+        };
+        let waits = running("", true);
+        assert!(deploys(&waits).is_empty(), "{:?}", waits.effects);
+        let said = body(&alarms(&waits)[0]).to_string();
+        assert!(
+            said.contains("not activated: another activation is running; retrying next pass (an activation of beef is running)"),
+            "{said}"
+        );
+        assert!(!said.contains(REFUSED), "{said}");
+        the_retry(&running("", false));
+        let failed = format!("{HEAD} 1\nid-1\nretry failed");
+        assert!(body(&alarms(&running(&failed, true))[0]).contains(REFUSED));
     }
 
     #[test_id(tx4he3i)]

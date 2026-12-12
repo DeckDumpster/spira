@@ -147,6 +147,15 @@ fn not_active(units: &dyn Units, names: &[String]) -> Option<(String, String)> {
     )
 }
 
+/// The release `release activating` names. An unreadable record is not one: the activation
+/// takes the exclusion itself and refuses.
+fn running_activation(run: &Path) -> Option<String> {
+    release::waiting::activating(&release::deploy::state_dir(run))
+        .ok()
+        .flatten()
+        .map(|w| w.sha)
+}
+
 fn activation_live(units: &dyn Units, head: &str) -> Option<String> {
     let name = runtime::units::unit_name(ACTIVATION_TASK, head).ok()?;
     let state = units.facts(&UnitHandle::named(&name)).ok()?.state;
@@ -167,14 +176,15 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
     let checkout = ctx.env.repos.checkout(name);
     let (standing, cause) = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
         .unwrap_or_else(|e| (Standing::Cannot(e), None));
-    let (waiting, live) = match &standing {
+    let (waiting, live, activating) = match &standing {
         Standing::Behind { state, .. } => (
             (state == "rolled_back")
                 .then(|| not_active(ctx.units.as_ref(), &host_failed_units(&why)))
                 .flatten(),
             activation_live(ctx.units.as_ref(), &head),
+            running_activation(&ctx.run),
         ),
-        _ => (None, None),
+        _ => (None, None, None),
     };
     Fault {
         path: path.display().to_string(),
@@ -187,6 +197,7 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
         standing,
         waiting,
         live,
+        activating,
         cause,
         head,
         why,
@@ -270,6 +281,18 @@ mod tests {
             Cause::parse(release::machine::Cause::StoreCannotTell.as_str()),
             Some(Cause::StoreCannotTell)
         );
+    }
+
+    #[test_id(tqti0gt)]
+    #[test]
+    fn a_running_activation_is_named_and_an_ended_one_is_not() {
+        let dir = testkit::TempDir::new("source-deploy-activating");
+        assert_eq!(running_activation(dir.path()), None);
+        let running =
+            release::waiting::begin_run(&release::deploy::state_dir(dir.path()), "beef").unwrap();
+        assert_eq!(running_activation(dir.path()), Some("beef".into()));
+        drop(running);
+        assert_eq!(running_activation(dir.path()), None);
     }
 
     #[test_id(tp344o5)]

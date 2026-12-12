@@ -3,10 +3,11 @@
 //! release from its own `bin/release`, or rebuilds one not built yet, and stamps a failure so it
 //! is not repeated on unchanged inputs; a marker the release in force carries is cleared.
 
+use release::activate::BUSY_STATUS;
 use runtime::units::{UnitSpec, Units};
 use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::Arc;
 
 pub struct Cfg {
@@ -17,12 +18,25 @@ pub struct Cfg {
     pub releases: Option<PathBuf>,
     /// The unit manager an activation that restarts the caller's own unit is started through.
     pub units: Arc<dyn Units>,
+    /// Runs the activation that is a child of this process.
+    pub exec: Exec,
+}
+
+pub type Exec = fn(&mut Command) -> std::io::Result<Output>;
+
+pub fn exec(command: &mut Command) -> std::io::Result<Output> {
+    command.counted().output()
 }
 
 pub fn parse(marker: &str) -> Option<(&str, &str)> {
     let line = marker.lines().next()?.trim();
     let (head, why) = line.split_once(' ').unwrap_or((line, ""));
     (!head.is_empty() && head.bytes().all(|b| b.is_ascii_hexdigit())).then_some((head, why.trim()))
+}
+
+fn last_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    text.lines().last().unwrap_or("").to_string()
 }
 
 fn retry_build(cfg: &Cfg, repo: &str, head: &str) -> Retry {
@@ -39,10 +53,7 @@ fn retry_build(cfg: &Cfg, repo: &str, head: &str) -> Retry {
         Ok(o) => Retry::Failed(format!(
             "retry `release build {head}` failed ({}): {}",
             o.status,
-            String::from_utf8_lossy(&o.stderr)
-                .lines()
-                .last()
-                .unwrap_or("")
+            last_line(&o.stderr)
         )),
         Err(e) => Retry::Not(format!("retry could not run {}: {e}", cfg.release_bin)),
     }
@@ -84,11 +95,12 @@ pub const ACTIVATION_TASK: &str = "release-activate";
 /// Runs in the unit that carries a retried activation: takes the activation lock, and on a
 /// failed activation records it as the retry's failure, since the checking process that
 /// started it may be the unit the activation restarts.
-const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; head=$6; shift 6
+const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; head=$6; busy=$7; shift 7
 exec 9>>"$lock"
 flock -n 9 || exit 0
 err=$(timeout "$secs" "$@" 2>&1 >/dev/null); rc=$?
 [ "$rc" -eq 0 ] && exit 0
+[ "$rc" -eq "$busy" ] && { rm -f "$stamp"; exit 0; }
 last=$(printf '%s\n' "$err" | awk 'NF { l = $0 } END { print l }')
 printf '%s\n%s\nretry `release activate %s` failed (exit status: %s): %s' "$at" "$identity" "$head" "$rc" "$last" > "$stamp.new" && mv "$stamp.new" "$stamp"
 exit "$rc"
@@ -97,7 +109,7 @@ exit "$rc"
 /// Where an activation runs.
 enum Run<'a> {
     /// A child of this process, waited on.
-    Child,
+    Child { stamp: &'a Path },
     /// A unit of its own that survives this process; its failure is recorded in `stamp`.
     OwnUnit {
         stamp: &'a Path,
@@ -160,40 +172,46 @@ fn retry_activate(
         );
     }
     let bin = releases.join(head).join("bin/release");
-    if let Run::OwnUnit {
-        stamp,
-        at,
-        identity,
-    } = run
-    {
-        drop(lock);
-        return start_in_own_unit(
-            cfg,
-            &repo_dir.join("lock.activate"),
-            &bin,
-            head,
-            repo,
-            (stamp, at, identity),
-        );
-    }
+    let stamp = match run {
+        Run::Child { stamp } => stamp,
+        Run::OwnUnit {
+            stamp,
+            at,
+            identity,
+        } => {
+            drop(lock);
+            return start_in_own_unit(
+                cfg,
+                &repo_dir.join("lock.activate"),
+                &bin,
+                head,
+                repo,
+                (stamp, at, identity),
+            );
+        }
+    };
     // batch-job: release activation restarts units and drains oneshots, bounded by timeout(1)
-    let out = Command::new("timeout")
-        .arg(cfg.build_timeout_secs.to_string())
-        .arg(&bin)
-        .args(["activate", head, "--repo", repo])
-        .counted()
-        .output();
+    let out = (cfg.exec)(
+        Command::new("timeout")
+            .arg(cfg.build_timeout_secs.to_string())
+            .arg(&bin)
+            .args(["activate", head, "--repo", repo]),
+    );
     match out {
         Ok(o) if o.status.success() => {
             Retry::Activated(format!("retry `release activate {head}` succeeded"))
         }
+        Ok(o) if o.status.code() == Some(BUSY_STATUS.into()) => {
+            let _ = std::fs::remove_file(stamp);
+            Retry::Not(format!(
+                "not activated: another activation is running; retrying next pass ({})",
+                last_line(&o.stderr)
+            ))
+        }
         Ok(o) => Retry::Failed(format!(
             "retry `release activate {head}` failed ({}): {}",
             o.status,
-            String::from_utf8_lossy(&o.stderr)
-                .lines()
-                .last()
-                .unwrap_or("")
+            last_line(&o.stderr)
         )),
         Err(e) => Retry::Not(format!("retry could not run {}: {e}", bin.display())),
     }
@@ -217,6 +235,7 @@ fn start_in_own_unit(
         identity.to_string(),
         cfg.build_timeout_secs.to_string(),
         head.to_string(),
+        BUSY_STATUS.to_string(),
         bin.display().to_string(),
         "activate".to_string(),
         head.to_string(),
@@ -294,7 +313,7 @@ pub fn retry(cfg: &Cfg, repo_dir: &Path, stamp: &Path, a: Attempt) -> Retry {
                     },
                 )
             } else {
-                (false, Run::Child)
+                (false, Run::Child { stamp })
             },
         ),
         None => retry_build(cfg, behind.2, head),
@@ -345,6 +364,7 @@ mod tests {
             build_timeout_secs: 60,
             releases: None,
             units,
+            exec,
         };
         let stamp = dir.path().join("stamp");
         retry_activate(
@@ -378,5 +398,64 @@ mod tests {
             refused,
             format!("not activated: release {HEAD} is rolled_back, not accepted")
         );
+    }
+
+    fn activation_ending(exec: Exec) -> (Retry, Option<String>) {
+        let dir = testkit::TempDir::new("deploy-fault-child");
+        let cfg = Cfg {
+            release_bin: "release".into(),
+            build_timeout_secs: 60,
+            releases: None,
+            units: Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0)))),
+            exec,
+        };
+        let stamp = dir.path().join("stamp");
+        let tried = retry(
+            &cfg,
+            dir.path(),
+            &stamp,
+            Attempt {
+                head: HEAD,
+                at: 7,
+                identity: "id",
+                built: Some(dir.path()),
+                behind: ("", "accepted", "checkout"),
+                redrive: false,
+            },
+        );
+        (tried, std::fs::read_to_string(&stamp).ok())
+    }
+
+    fn ended(code: i32, stderr: &str) -> std::io::Result<Output> {
+        Ok(Output {
+            status: std::os::unix::process::ExitStatusExt::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        })
+    }
+
+    #[test_id(tcq5yqd)]
+    #[test]
+    fn an_activation_refused_for_a_running_one_is_no_attempt_and_names_it() {
+        let (tried, stamp) = activation_ending(|_| {
+            ended(
+                BUSY_STATUS.into(),
+                "release: an activation of beef is running; nothing changed\n",
+            )
+        });
+        assert_eq!(
+            tried,
+            Retry::Not("not activated: another activation is running; retrying next pass (release: an activation of beef is running; nothing changed)".into())
+        );
+        assert_eq!(stamp, None);
+    }
+
+    #[test_id(trrmzl5)]
+    #[test]
+    fn an_activation_that_fails_otherwise_is_stamped_as_a_failure() {
+        let (tried, stamp) = activation_ending(|_| ended(1, "boom\n"));
+        let failure = format!("retry `release activate {HEAD}` failed (exit status: 1): boom");
+        assert_eq!(tried, Retry::Failed(failure.clone()));
+        assert_eq!(stamp, Some(format!("{HEAD} 7\nid\n{failure}")));
     }
 }
