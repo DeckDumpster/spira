@@ -1038,6 +1038,33 @@ mod tests {
         );
     }
 
+    #[test_id(tx25phb)]
+    #[test]
+    fn a_bounded_call_waits_for_its_reply_no_longer_than_the_shared_bound() {
+        let (mine, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(&encode_empty_return(1, 1)).unwrap();
+        let mut c = Conn::over(mine);
+        c.call_deadline = Duration::from_secs(3600);
+        c.bound_until(Some(Instant::now() + Duration::from_secs(60)));
+        c.call("d", "/p", "i", "GetAll", None).unwrap(); // not a path: a D-Bus object path
+        let waits = c.sock.read_timeout().unwrap().unwrap();
+        assert!(waits <= Duration::from_secs(60), "{waits:?}");
+    }
+
+    #[test_id(tqju3t2)]
+    #[test]
+    fn a_signal_read_past_the_shared_bound_ends_the_wait_with_the_reply_still_queued() {
+        let (mine, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(&signal("/p", "", &[])).unwrap(); // not a path: a D-Bus object path
+        peer.write_all(&encode_empty_return(2, 1)).unwrap();
+        let mut c = Conn::over(mine);
+        c.bound_until(Some(Instant::now()));
+        assert_eq!(
+            c.await_reply("GetAll", 1),
+            Err("GetAll: no reply within 5s".into())
+        );
+    }
+
     #[test_id(tlc5235)]
     #[test]
     fn a_signal_already_on_the_socket_is_returned_by_a_zero_wait() {

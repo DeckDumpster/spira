@@ -840,7 +840,11 @@ impl Snapshot {
             removed.push(UnitPrior {
                 enabled: sc.is_enabled(&unit)?,
                 up: matches!(
-                    watch.state(&unit)?.active.as_str(),
+                    watch
+                        .state(&unit)
+                        .map_err(|e| format!("cannot read the state of {unit}: {e}"))?
+                        .active
+                        .as_str(),
                     "active" | "activating" | "reloading"
                 ),
                 unit,
