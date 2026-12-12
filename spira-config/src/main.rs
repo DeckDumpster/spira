@@ -33,6 +33,10 @@
 //!   spira-config writer <path>|--all [file]
 //!                                       who last wrote a key: operator, install, program,
 //!                                       or none
+//!   spira-config unmarked               each key with no writer record whose value differs
+//!                                       from the literal shipped default
+//!   spira-config mark <path> mine|stale the operator's ruling on one: recorded as his, or set
+//!                                       to the shipped value and recorded program
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
@@ -73,6 +77,7 @@ fn env_nonempty(key: &str) -> Option<String> {
 }
 
 use spira_config::locate::locate;
+use spira_config::mark::Ruling;
 use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{
@@ -1427,6 +1432,59 @@ fn split_flags(args: &[String]) -> Result<(WriteFlags, &[String]), String> {
     }
 }
 
+/// The layers a `:`-separated spec names, base first.
+fn layers_of(spec: &Path) -> Vec<PathBuf> {
+    spec.to_string_lossy()
+        .split(':')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// `unmarked` — one line per key awaiting the operator's ruling.
+fn cmd_unmarked() -> ExitCode {
+    let answer = named_config().and_then(|spec| {
+        let reg = spira_config::registry::for_process()?;
+        spira_config::mark::unmarked(&layers_of(&spec), reg)?
+            .iter()
+            .map(|u| {
+                let json = |v| serde_json::to_string(v).map_err(|e| e.to_string());
+                Ok(format!(
+                    "{} live={} shipped={}\n",
+                    u.key,
+                    json(&u.live)?,
+                    json(&u.shipped)?
+                ))
+            })
+            .collect::<Result<String, String>>()
+    });
+    match answer {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("spira-config unmarked: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `mark <dotted.path> mine|stale` — the operator's verb.
+fn cmd_mark(path: &str, ruling: Ruling) -> ExitCode {
+    let done = named_config().and_then(|spec| {
+        let reg = spira_config::registry::for_process()?;
+        spira_config::mark::mark(&layers_of(&spec), reg, path, ruling)
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("spira-config mark: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `writer <dotted.path> [file]` and `writer --all [file]`.
 fn cmd_writer(what: &str, file: Option<&str>) -> ExitCode {
     let spec = match locate(file.map(PathBuf::from)) {
@@ -1436,12 +1494,7 @@ fn cmd_writer(what: &str, file: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let layers: Vec<PathBuf> = spec
-        .to_string_lossy()
-        .split(':')
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .collect();
+    let layers = layers_of(&spec);
     let answer = if what == "--all" {
         writers::in_force(&layers).map(|all| {
             all.iter()
@@ -1923,6 +1976,26 @@ const VERBS: &[(&str, Verb)] = &[
             ExitCode::FAILURE
         }
     }),
+    ("unmarked", |args| match &args[1..] {
+        [] => cmd_unmarked(),
+        _ => {
+            eprintln!("usage: spira-config unmarked");
+            ExitCode::FAILURE
+        }
+    }),
+    ("mark", |args| {
+        let ([path, _], Some(ruling)) = (&args[1..], args.get(2).and_then(|w| Ruling::parse(w)))
+        else {
+            eprintln!("usage: spira-config mark <dotted.path> mine|stale");
+            return ExitCode::FAILURE;
+        };
+        let code = cmd_mark(path, ruling);
+        // Only a stale ruling changes a value a scheduler may hold.
+        match ruling {
+            Ruling::Stale => tell_scheduler(code, true, path),
+            Ruling::Mine => code,
+        }
+    }),
     ("link-model-bin", |args| match args.get(1) {
         Some(release) => cmd_link_model_bin(release),
         None => {
@@ -1955,7 +2028,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       set|unset|writer|schema|rune|unit|deps|repo> ...\n\
+                 \x20       set|unset|writer|unmarked|mark|schema|rune|unit|deps|repo> ...\n\
                  \n\
                  \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -1966,6 +2039,8 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 set [--release DIR] [--by operator|install|program] <dotted.path> <value> <file>\n\
                  \x20 unset [--release DIR] [--by operator|install|program] <dotted.path> <file>\n\
                  \x20 writer <dotted.path>|--all [file]\n\
+                 \x20 unmarked\n\
+                 \x20 mark <dotted.path> mine|stale\n\
                  \x20 link-model-bin <release>\n\
                  \x20 registry-index <home>\n\
                  \x20 schema\n\

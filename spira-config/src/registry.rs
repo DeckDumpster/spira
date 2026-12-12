@@ -73,6 +73,40 @@ impl RegistryKey {
     }
 }
 
+/// The value a release ships for `k`, when its default is a literal; a procedural or computed
+/// default is refused, naming which.
+pub fn literal_default(k: &RegistryKey) -> Result<toml::Value, String> {
+    use toml::Value;
+    let expr = k
+        .default_expr()
+        .ok_or("the registry gives it no default")?
+        .trim();
+    let bare = ["\"", "'"]
+        .iter()
+        .find_map(|q| expr.strip_prefix(q).and_then(|e| e.strip_suffix(q)))
+        .unwrap_or(expr);
+    if bare.contains(['$', '`', '\\']) {
+        return Err("its default is computed on the box".into());
+    }
+    match k.ty.as_str() {
+        "u32" | "u64" => bare
+            .parse::<i64>()
+            .map(Value::Integer)
+            .map_err(|_| format!("default {bare:?} is not a number")),
+        "bool" => match bare {
+            "1" | "true" => Ok(Value::Boolean(true)),
+            "0" | "false" => Ok(Value::Boolean(false)),
+            o => Err(format!("default {o:?} is not a boolean")),
+        },
+        "list" => Ok(Value::Array(
+            bare.split_whitespace()
+                .map(|w| Value::String(w.into()))
+                .collect(),
+        )),
+        _ => Ok(Value::String(bare.into())),
+    }
+}
+
 /// Scans forward from `start` (the byte offset right after an already-consumed, unmatched
 /// `{`) for the matching `}`, tracking brace depth so a nested `${...}` inside a default
 /// (`${SPIRA_WIKI:-$SPIRA_REPO}`'s own braces notwithstanding — none of today's registry
