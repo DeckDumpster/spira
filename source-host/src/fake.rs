@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use deciders::host_wire::Activation;
 
@@ -22,6 +24,11 @@ pub struct Fake {
     pub podman_out: BTreeMap<String, String>,
     /// What docker prints, by its first argument after `-H <endpoint>`; a missing one failed.
     pub docker_out: BTreeMap<String, String>,
+    /// An `info` asked now does not answer until [`Fake::finish_info`].
+    pub info_hangs: bool,
+    pub info_waiting: Mutex<Vec<Sender<Option<String>>>>,
+    /// Programs that are not installed.
+    pub absent: Vec<String>,
     /// Why the seams cannot be resolved.
     pub seams_refused: Option<String>,
     pub server: Option<String>,
@@ -47,6 +54,9 @@ impl Default for Fake {
             free: BTreeMap::new(),
             podman_out: BTreeMap::new(),
             docker_out: BTreeMap::new(),
+            info_hangs: false,
+            info_waiting: Mutex::default(),
+            absent: vec![],
             seams_refused: None,
             server: None,
             sessions: vec![],
@@ -92,6 +102,13 @@ impl Fake {
         let mut calls = self.with("podman ");
         calls.extend(self.with("docker "));
         calls
+    }
+
+    /// Ends every `info` left hanging.
+    pub fn finish_info(&self, root: Option<&str>) {
+        for waiting in self.info_waiting.lock().unwrap().drain(..) {
+            let _ = waiting.send(root.map(String::from));
+        }
     }
 
     /// A fake that declares `backend` with its endpoint.
@@ -165,6 +182,30 @@ impl Host for Fake {
             _ => self.podman_out.get(args[0]),
         }
         .cloned()
+    }
+
+    fn container_later(
+        &self,
+        program: &str,
+        args: &[&str],
+        scrub: &'static [&'static str],
+    ) -> Receiver<Option<String>> {
+        let answer = self.container(program, args, scrub);
+        let (tx, rx) = mpsc::channel();
+        if self.info_hangs {
+            self.info_waiting.lock().unwrap().push(tx);
+        } else {
+            let _ = tx.send(answer);
+        }
+        rx
+    }
+
+    fn info_wait(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn installed(&self, program: &str) -> bool {
+        !self.absent.iter().any(|a| a == program)
     }
 
     fn tmux_ok(&self, args: &[&str]) -> bool {

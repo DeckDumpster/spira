@@ -109,8 +109,9 @@ pub struct PathSeen {
 pub struct DiskSeen {
     pub held: Option<String>,
     pub paths: Vec<PathSeen>,
-    /// Why the container backend's root was not asked: the declaration was refused or its client
-    /// could not be named. Absent when the backend answered or failed as a client.
+    /// Why the container backend's root is unknown: the declaration was refused, its client could
+    /// not be named, or its `info` failed or has not answered. Absent when it answered, or when
+    /// its client is not installed.
     pub backend_refused: Option<String>,
 }
 
@@ -153,7 +154,8 @@ pub struct ReleaseSeen {
 #[serde(default)]
 pub struct ImagesSeen {
     pub held: Option<String>,
-    /// The declared container backend's storage root; none when it is absent or did not say.
+    /// The declared container backend's storage root; none when it is absent. A backend that did
+    /// not say is an unanswered reading, unless the world is held.
     pub root: Option<String>,
     /// Dangling images; none when the backend could not list them.
     pub dangling: Option<u64>,

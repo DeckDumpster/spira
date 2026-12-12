@@ -50,15 +50,14 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
             request.fact, request.deadline_ms
         ));
     }
-    let now_s = clock.now_ms() / 1000;
     let fact = request.fact.as_str();
     let text = request.input.as_str();
     match fact {
         "units.read" => said(&read::units(host)),
-        "disk.read" => said(&read::disk(host, &input(fact, text)?, now_s)),
+        "disk.read" => said(&read::disk(host, &input(fact, text)?)),
         "cockpit.read" => said(&read::cockpit(host, &input(fact, text)?)),
         "release.read" => said(&read::release(host)),
-        "images.read" => said(&read::images(host, now_s)?),
+        "images.read" => said(&read::images(host)?),
         "queue-locks.read" => said(&read::locks(host)),
         wire::UNIT_START
         | wire::UNIT_ENABLE
@@ -146,7 +145,8 @@ mod tests {
     #[test_id(t42y07y)]
     #[test]
     fn each_fact_the_declaration_names_is_answered_under_its_message_id_and_another_is_an_error() {
-        let host = Fake::declaring("podman", "");
+        let mut host = Fake::declaring("podman", "");
+        host.podman_out.insert("info".into(), "graph".into());
         let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
         for fact in &ours.facts {
