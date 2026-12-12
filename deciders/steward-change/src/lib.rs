@@ -2,7 +2,8 @@
 //! and beside the gate. A tip with no verdict by the pass's deadline is one retained condition on
 //! `watch/steward-change/<item>`; it stays out of landing, which the landing paths hold. An
 //! express or hand-landed item is read after it lands, and every selected landing is recorded
-//! with whether it had captures.
+//! with whether it had captures. A tip that could not be read is said only once every read of it
+//! has failed for the reconciler grace and its deadline has passed.
 //!
 //! A woken turn is given the in-flight rows, what moved in the store since the revision it read
 //! through, and the states of the ids it carried from its last turn. It asks the observe
@@ -11,13 +12,15 @@
 //! the landed ones; the answer decides the passes to file and the landings to record
 //! (`steward-change.act`) and what is held.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{resend, Change, Standing, Watching};
 use decider::{
     Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values, PUBLISH,
 };
 use serde::{Deserialize, Serialize};
+
+pub use crate::row_hysteresis::GRACE_KEY;
 
 pub const NAME: &str = "steward-change";
 pub const STREAM: &str = "watch.steward-change";
@@ -42,7 +45,10 @@ const STATES: &str = "states";
 
 /// `SPIRA_STEWARD_DEADLINE_SECS` is read by the observe, which dates each item's deadline.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Config;
+pub struct Config {
+    /// How long every read of a tip must have failed before the row says so.
+    pub grace_ms: u64,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +60,8 @@ pub struct Carry {
     /// Landed items still owed a pass or a record.
     pub owing: Vec<String>,
     pub watch: Watching,
+    /// When the first of the unbroken run of failed reads of each `<item> <tip>` was answered.
+    pub unread_since: BTreeMap<String, u64>,
     /// Ids that moved since the revision read through whose state is not read yet.
     pub moved: Vec<String>,
     /// The next turn's reads as the scheduler takes them: what moved from `since` to `until`,
@@ -163,6 +171,19 @@ pub struct Blind {
     pub error: String,
 }
 
+impl Blind {
+    fn pair(&self) -> String {
+        format!("{} {}", self.id, self.tip)
+    }
+
+    /// When the failing read may first be said: its deadline passed and its grace run out.
+    fn say_ms(&self, unread_since: &BTreeMap<String, u64>, grace_ms: u64) -> u64 {
+        unread_since.get(&self.pair()).map_or(self.due_ms, |since| {
+            self.due_ms.max(since.saturating_add(grace_ms))
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Dispatch(Item),
@@ -202,9 +223,23 @@ fn unread(b: &Blind) -> String {
 }
 
 /// The carry after `snap`, what is to be done about it, and the condition effect if one moved.
-fn judged(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Action>, Option<Change>) {
+fn judged(
+    carry: &Carry,
+    snap: &Snapshot,
+    now_ms: u64,
+    grace_ms: u64,
+) -> (Carry, Vec<Action>, Option<Change>) {
     let mut next = carry.clone();
     next.unselected = snap.unselected.clone();
+    next.unread_since = snap
+        .blind
+        .iter()
+        .map(|b| {
+            let pair = b.pair();
+            let since = carry.unread_since.get(&pair).copied().unwrap_or(now_ms);
+            (pair, since)
+        })
+        .collect();
     let mut actions = Vec::new();
     let mut owing: Vec<String> = Vec::new();
     for item in &snap.items {
@@ -241,7 +276,7 @@ fn judged(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Action>, O
     held.extend(snap.unreadable.iter().filter_map(|id| {
         carry.watch.find(id, id).cloned().or_else(|| {
             let b = snap.blind.iter().find(|b| &b.id == id)?;
-            (now_ms >= b.due_ms).then(|| Standing {
+            (now_ms >= b.say_ms(&next.unread_since, grace_ms)).then(|| Standing {
                 id: id.clone(),
                 subject: id.clone(),
                 line: unread(b),
@@ -425,17 +460,23 @@ impl Decide {
 
     fn looked(&self, input: &Input<'_, Carry, Config>, snap: &Snapshot) -> Decision<Carry> {
         let (carry, now) = (input.carried, input.now_ms);
-        let (next, actions, change) = judged(carry, snap, now);
+        let grace_ms = input.config.grace_ms;
+        let (next, actions, change) = judged(carry, snap, now, grace_ms);
         let next = next.with_reads();
         let mut effects: Vec<Effect> = actions.iter().map(Action::effect).collect();
         effects.extend(change.map(Effect::Publish));
-        // A steward that never runs changes nothing in the store, so the deadline is its own wake.
+        // Neither a steward that never runs nor a store that stays down changes anything in the
+        // store, so the deadline and the grace's end are their own wakes.
         let due = snap
             .items
             .iter()
             .filter(|i| i.held())
             .map(|i| i.due_ms)
-            .chain(snap.blind.iter().map(|b| b.due_ms))
+            .chain(
+                snap.blind
+                    .iter()
+                    .map(|b| b.say_ms(&next.unread_since, grace_ms)),
+            )
             .filter(|due| *due > now)
             .chain((!next.moved.is_empty()).then_some(now))
             .min();
@@ -466,6 +507,7 @@ impl Decider for Decide {
         decider::Row::Field("unselected"),
         decider::Row::Field("owing"),
         decider::Row::Field("watch"),
+        decider::Row::Map("unread_since"),
         decider::Row::Field("moved"),
         decider::Row::Field("since"),
         decider::Row::Field("until"),
@@ -476,8 +518,12 @@ impl Decider for Decide {
         CADENCE_MS
     }
 
-    fn configure(_: &Values) -> Result<Config, String> {
-        Ok(Config)
+    fn configure(values: &Values) -> Result<Config, String> {
+        let grace_ms = values
+            .positive::<u64>(GRACE_KEY)?
+            .checked_mul(1000)
+            .ok_or_else(|| format!("{GRACE_KEY} is too large"))?;
+        Ok(Config { grace_ms })
     }
 
     fn declares(&self) -> &[Ask] {

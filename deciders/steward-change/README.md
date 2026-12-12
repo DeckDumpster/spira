@@ -9,5 +9,7 @@ brief at each tip, the item's content and steward facts, and the captures on dis
 in flight and the landed ones. From the answer it asks for each owed pass or landing record
 (`steward-change.act`, which files the pass, writes the fact and pushes the landing metric), holds
 a tip with no verdict by its pass's deadline on `watch/steward-change/<item>`, and wakes at the
-next deadline. Ids that moved but are not read yet wake it at once; a changed carry is journaled
+next deadline. An in-flight tip that cannot be read is read again on the next pass, and reported
+there once it has stood unreadable past `SPIRA_RECONCILER_GRACE_SECS` and its deadline has passed;
+a good read starts that grace over. The row wakes when the grace runs out. Ids that moved but are not read yet wake it at once; a changed carry is journaled
 only when what is owed or held changed, since any other write moves the head it reads.

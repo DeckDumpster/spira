@@ -27,13 +27,23 @@ fn quiet(head: u64) -> Facts {
 }
 
 fn turn(event: Event, carry: &Carry, facts: Result<&Facts, &str>, now_ms: u64) -> Decision<Carry> {
+    turn_under(&Config::default(), event, carry, facts, now_ms)
+}
+
+fn turn_under(
+    config: &Config,
+    event: Event,
+    carry: &Carry,
+    facts: Result<&Facts, &str>,
+    now_ms: u64,
+) -> Decision<Carry> {
     Decide::default().decide(&Input {
         event: &event,
         now_ms,
         facts,
         delivered: &[],
         carried: carry,
-        config: &Config,
+        config,
     })
 }
 
@@ -51,10 +61,16 @@ fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
     }
 }
 
+/// A turn answered by `snap`, with no grace for a failed read.
 fn looked(snap: &Snapshot, carry: &Carry, now_ms: u64) -> Decision<Carry> {
+    looked_under(&Config::default(), snap, carry, now_ms)
+}
+
+fn looked_under(config: &Config, snap: &Snapshot, carry: &Carry, now_ms: u64) -> Decision<Carry> {
     let body = serde_json::to_string(snap).unwrap();
     let facts = Facts::default();
-    turn(
+    turn_under(
+        config,
         answered(OBSERVE, "", Outcome::Succeeded(body)),
         carry,
         Ok(&facts),
@@ -334,14 +350,18 @@ fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_
         due_ms: 500,
         error: "refused".into(),
     }];
-    let early = looked(&s, &carried(7), 100);
+    let grace = Config { grace_ms: 1_000 };
+    let early = looked_under(&grace, &s, &carried(7), 100);
     assert!(published(&early).is_empty());
     assert_eq!(early.carry.owing, ["u"]);
-    assert_eq!(early.next_wake_ms, Some(500));
-    let late = looked(&s, &carried(7), 500);
+    assert_eq!(early.next_wake_ms, Some(1_100));
+    let due = looked_under(&grace, &s, &early.carry, 500);
+    assert!(published(&due).is_empty(), "the grace still runs");
+    assert_eq!(due.next_wake_ms, Some(1_100));
+    let late = looked_under(&grace, &s, &due.carry, 1_100);
     assert!(late.carry.watch.held[0].line.contains("could not be read"));
     assert_eq!(published(&late).len(), 1);
-    let kept = looked(&s, &late.carry, 100);
+    let kept = looked_under(&grace, &s, &late.carry, 1_200);
     assert_eq!(kept.carry.watch.held.len(), 1);
     assert!(kept.carry.owing.is_empty());
 }

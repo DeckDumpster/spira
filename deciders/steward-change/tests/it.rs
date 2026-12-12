@@ -2,6 +2,7 @@
 //! composes one, the engine fetching the lifecycle reads it declares from a served `spira-lc`
 //! store under the task's name, and its git read answered by a double of the observe.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use decider::{Ask, Facts};
@@ -13,10 +14,13 @@ use testkit::lc_store::LcStore;
 
 const TIP: &str = "0123456789abcdef";
 
-use super::registration;
+use super::{registration, Given};
 
 const DECLARATION: &str = include_str!("../task.toml");
-const CONFIG: &[(&str, &str)] = &[(sc::DEADLINE_KEY, "7200")];
+const GRACE: &str = "SPIRA_RECONCILER_GRACE_SECS";
+/// Not the shipped grace, so a constant standing in for the key would not pass.
+const GRACE_MS: u64 = 600_000;
+const CONFIG: &[(&str, &str)] = &[(sc::DEADLINE_KEY, "7200"), (GRACE, "600")];
 
 /// The store's facts, its row of the owed item marked LANDED at a tip: the served fixture cannot
 /// take an item into LANDED, which asks a content store it does not have.
@@ -138,7 +142,7 @@ fn the_directory_alone_declares_the_two_requests_the_wakes_the_reads_and_no_peri
     assert_eq!(declared.effects, [sc::OBSERVE, sc::ACT]);
     assert_eq!(declared.wakes, ["lifecycle/", "planning/", "facts/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/"]);
-    assert_eq!(declared.keys, [sc::DEADLINE_KEY]);
+    assert_eq!(declared.keys, [sc::DEADLINE_KEY, GRACE]);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
 }
 
@@ -209,4 +213,170 @@ fn the_state_the_earlier_release_journaled_is_resumed_so_an_owed_landing_is_aske
         landed_asked(&landing_rig(None)).is_empty(),
         "with nothing journaled the same row is not owed"
     );
+}
+
+const REFUSED: &str = r#"spira-lc content: cannot tell: CannotTell("connecting to 127.0.0.1:3307: Connection refused (os error 111)")"#;
+
+/// A row with one in-flight tip, over an observe whose content store is up or refusing.
+struct Refusing {
+    rig: TaskRig,
+    stream: &'static str,
+    tick: runtime::EventKind,
+    up: Arc<AtomicBool>,
+}
+
+impl Refusing {
+    /// The store starts refusing, and the tip's steward deadline is `due_ms`.
+    fn due(due_ms: u64) -> Refusing {
+        let up = Arc::new(AtomicBool::new(false));
+        let store = up.clone();
+        let observe = move |_: &str| {
+            let snap = if store.load(Ordering::SeqCst) {
+                sc::Snapshot {
+                    items: vec![sc::Item {
+                        id: "sp-a".into(),
+                        tip: TIP.into(),
+                        pass: Some("sp-pass".into()),
+                        judged: true,
+                        due_ms,
+                        ..sc::Item::default()
+                    }],
+                    ..sc::Snapshot::default()
+                }
+            } else {
+                sc::Snapshot {
+                    unreadable: vec!["sp-a".into()],
+                    blind: vec![sc::Blind {
+                        id: "sp-a".into(),
+                        tip: TIP.into(),
+                        due_ms,
+                        error: REFUSED.into(),
+                    }],
+                    ..sc::Snapshot::default()
+                }
+            };
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        };
+        let flying = format!(r#"[{{"bead_id":"sp-a","state":"SUBMITTED","tip":"{TIP}"}}]"#);
+        let (declared, reg) = registration::<sc::Decide>(DECLARATION, CONFIG);
+        let rig = TaskRig::new(1, reg)
+            .expect("the row boots")
+            .with_facts(Arc::new(Given::of(&[
+                ("head", r#"{"seq":5,"keys":[]}"#),
+                ("moved", r#"{"seq":5,"keys":[]}"#),
+                ("flying", &flying),
+                ("states", "[]"),
+            ])))
+            .double(sc::OBSERVE, observe)
+            .double("watch.publish", |_| Ok(String::new()));
+        let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+        Refusing {
+            rig,
+            stream,
+            tick,
+            up,
+        }
+    }
+
+    /// Moves the clock to `at_ms`, running whatever wakes the row asked for on the way.
+    fn until(&mut self, at_ms: u64) {
+        let by = at_ms - self.rig.now();
+        self.rig.advance(by).expect("the clock moves");
+    }
+
+    /// Something else wakes the row at `at_ms`, the store up or refusing.
+    fn woken(&mut self, at_ms: u64, up: bool) {
+        self.until(at_ms);
+        self.up.store(up, Ordering::SeqCst);
+        self.rig
+            .tick(self.stream, self.tick.clone())
+            .expect("the turn runs");
+    }
+
+    fn observes(&self) -> usize {
+        self.rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == sc::OBSERVE)
+            .count()
+    }
+
+    /// Each publish on the row's topics: when, and what it said.
+    fn published(&self) -> Vec<(u64, String)> {
+        self.rig
+            .requested()
+            .iter()
+            .filter(|q| q.input.contains("watch/steward-change"))
+            .filter(|q| q.name == "watch.publish")
+            .map(|q| (q.at, q.input.clone()))
+            .collect()
+    }
+
+    /// Exactly one publish, at `at_ms`, saying the tip could not be read.
+    fn assert_published_once_at(&self, at_ms: u64) {
+        let published = self.published();
+        assert_eq!(published.len(), 1, "{published:?}");
+        assert_eq!(published[0].0, at_ms, "{published:?}");
+        let line = format!(
+            "Item sp-a — whether it owes a steward verdict is not known: tip {TIP} could not be read: {REFUSED}"
+        );
+        let quoted = serde_json::to_string(&line).expect("a line is json");
+        assert!(published[0].1.contains(&quoted), "{published:?}");
+    }
+}
+
+#[test_id(ts67sww)]
+#[test]
+fn a_tip_read_again_inside_the_grace_is_never_published() {
+    let mut row = Refusing::due(0);
+    row.woken(0, false);
+    assert_eq!(row.published(), []);
+    row.woken(GRACE_MS / 10, true);
+    assert_eq!(row.observes(), 2);
+    row.until(3 * GRACE_MS);
+    assert_eq!(row.published(), []);
+}
+
+#[test_id(t5dltvu)]
+#[test]
+fn a_tip_refused_on_every_observe_for_the_grace_is_published_once_on_the_wake_at_its_end() {
+    let mut row = Refusing::due(0);
+    row.woken(0, false);
+    row.woken(GRACE_MS / 3, false);
+    row.woken(GRACE_MS / 2, false);
+    row.until(GRACE_MS - 1);
+    assert_eq!(row.published(), []);
+    assert_eq!(row.observes(), 3);
+    row.until(GRACE_MS);
+    assert_eq!(row.observes(), 4, "nothing moved: the grace's end woke the row");
+    row.woken(2 * GRACE_MS, false);
+    row.assert_published_once_at(GRACE_MS);
+}
+
+#[test_id(tadpxe2)]
+#[test]
+fn a_good_read_starts_the_grace_over_from_the_next_refused_one() {
+    let mut row = Refusing::due(0);
+    row.woken(0, false);
+    row.woken(GRACE_MS / 6, true);
+    row.woken(GRACE_MS / 2, false);
+    row.woken(GRACE_MS, false);
+    let second_ends = GRACE_MS / 2 + GRACE_MS;
+    row.until(second_ends - 1);
+    assert_eq!(row.published(), []);
+    row.until(second_ends);
+    row.assert_published_once_at(second_ends);
+}
+
+#[test_id(tqb0vag)]
+#[test]
+fn a_tip_refused_past_the_grace_waits_for_its_steward_deadline() {
+    let due = 2 * GRACE_MS;
+    let mut row = Refusing::due(due);
+    row.woken(0, false);
+    row.woken(GRACE_MS + 1, false);
+    row.until(due - 1);
+    assert_eq!(row.published(), []);
+    row.until(due);
+    row.assert_published_once_at(due);
 }
