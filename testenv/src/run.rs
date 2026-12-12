@@ -3354,10 +3354,6 @@ struct CleanLabels<'a> {
     repo: &'a str,
 }
 
-/// Regenerate `spira/conf.d.keys.generated.sh` on the host, as the worktree's owner, before the
-/// container mounts it for its unprivileged user: conf.sh refuses a stale file and cannot
-/// rewrite one there. Runs on the prebuilt-artifacts path too, which skips [`build`].
-// batch-job: a local registry regeneration, bounded by the host rather than a remote
 /// Leaves the unit script the round's test step; the answer is the test threads it was given.
 fn plan_test_step(deps: &Deps, s: &Settings, tree: &Path) -> Result<u64, Finish> {
     let threads = (deps.env)("RUST_TEST_THREADS")
@@ -3592,6 +3588,9 @@ fn sandbox_red(script: &str, ran: &crate::sandbox::Ran) -> Finish {
     }
 }
 
+/// Regenerate `spira/conf.d.keys.generated.sh` on the host, as the worktree's owner, before the
+/// container mounts it for its unprivileged user: conf.sh refuses a stale file and cannot
+/// rewrite one there. Runs on the prebuilt-artifacts path too, which skips [`build`].
 fn warm_conf_gen(wt: &Path) -> Option<Finish> {
     let conf_gen = wt.join("spira/conf-gen.sh");
     if conf_gen.exists() {
