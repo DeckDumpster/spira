@@ -1,7 +1,7 @@
 //! The source program for the host: it reads what the reconciler's host rows decide on and runs
 //! the steps they take. The scheduler sends one message per line on the socket it started this
-//! program with; each is answered with one line, and the program exits when the scheduler closes
-//! its end.
+//! program with; each is answered with one line carrying its id, in the order the answers are
+//! ready, and the program exits when the scheduler closes its end.
 
 #[cfg(test)]
 #[macro_use]
@@ -11,12 +11,21 @@ mod read;
 mod steps;
 
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use deciders::host_wire as wire;
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
 
 pub use read::{Host, Real};
+
+/// A request or a client command that takes longer than this is said on stderr.
+const SLOW: Duration = Duration::from_secs(1);
+
+fn slow(what: &str, took: Duration) -> Option<String> {
+    (took > SLOW).then(|| format!("{NAME}: {what} took {} ms", took.as_millis()))
+}
 
 pub const NAME: &str = "source-host";
 
@@ -69,42 +78,51 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
     }
 }
 
-/// Answers each line of `from` on `to` until `from` ends.
+fn respond(clock: &dyn Clock, host: &dyn Host, line: &str) -> Response {
+    let (id, answered) = match serde_json::from_str::<Request>(line) {
+        Ok(request) => {
+            let began = Instant::now();
+            let answered = answer(clock, host, &request);
+            if let Some(said) = slow(&request.fact, began.elapsed()) {
+                eprintln!("{said}"); // loop-safe: no event loop here
+            }
+            (request.id, answered)
+        }
+        Err(e) => (0, Err(format!("{NAME}: unreadable message: {e}"))),
+    };
+    let (ok, err) = match answered {
+        Ok(ok) => (Some(ok), None),
+        Err(err) => (None, Some(err)),
+    };
+    Response { id, ok, err }
+}
+
+/// Answers each line of `from` on `to` until `from` ends. Each is answered on its own thread, so
+/// none waits behind another's slow reading or step.
 pub fn serve(
     from: impl BufRead,
-    mut to: impl Write,
+    to: impl Write + Send,
     clock: &dyn Clock,
     host: &dyn Host,
 ) -> std::io::Result<()> {
-    for line in from.lines() {
-        let line = line?;
-        let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match answer(clock, host, &request) {
-                Ok(ok) => Response {
-                    id: request.id,
-                    ok: Some(ok),
-                    err: None,
-                },
-                Err(err) => Response {
-                    id: request.id,
-                    ok: None,
-                    err: Some(err),
-                },
-            },
-            Err(e) => Response {
-                id: 0,
-                ok: None,
-                err: Some(format!("{NAME}: unreadable message: {e}")),
-            },
-        };
-        writeln!(
-            to,
-            "{}",
-            serde_json::to_string(&response).unwrap_or_default()
-        )?;
-        to.flush()?;
-    }
-    Ok(())
+    let to = Mutex::new((to, Ok(())));
+    std::thread::scope(|scope| {
+        for line in from.lines() {
+            let line = line?;
+            let to = &to;
+            scope.spawn(move || {
+                let response = respond(clock, host, &line);
+                let said = serde_json::to_string(&response).unwrap_or_default();
+                let mut to = to.lock().unwrap_or_else(|p| p.into_inner());
+                let wrote = writeln!(to.0, "{said}").and_then(|()| to.0.flush());
+                if wrote.is_err() {
+                    to.1 = wrote;
+                }
+            });
+        }
+        std::io::Result::Ok(())
+    })?;
+    to.into_inner().unwrap_or_else(|p| p.into_inner()).1
 }
 
 #[cfg(test)]
@@ -112,6 +130,11 @@ pub(crate) mod fake;
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufReader;
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
     use super::*;
     use crate::fake::Fake;
 
@@ -207,6 +230,86 @@ mod tests {
         serve(line.as_bytes(), &mut out, &At(1_000), &Fake::default()).unwrap();
         let r: Response = serde_json::from_slice(&out).unwrap();
         assert!(r.ok.is_none() && r.err.unwrap().contains("deadline"));
+    }
+
+    /// Sends each of `asks` to one serving loop and takes the first reply, with every hang still
+    /// standing; then ends the hangs.
+    fn first_reply(host: &Fake, asks: &[(u64, &str, &str)]) -> Response {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(5))) // clock-safe: caps the wait for a reply
+            .unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let from = BufReader::new(theirs.try_clone().unwrap());
+                serve(from, &theirs, &At(1_000), host).unwrap();
+            });
+            for (id, fact, input) in asks {
+                let request = Request {
+                    id: *id,
+                    fact: (*fact).into(),
+                    input: (*input).into(),
+                    now_ms: 1_000,
+                    deadline_ms: 5_000,
+                };
+                writeln!(&ours, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+            }
+            let mut line = String::new();
+            let read = BufReader::new(&ours).read_line(&mut line);
+            host.release();
+            ours.shutdown(Shutdown::Write).unwrap();
+            read.expect("a reply while the hang stands");
+            serde_json::from_str(&line).unwrap()
+        })
+    }
+
+    fn podman_with_one_dangling_image() -> Fake {
+        let mut host = Fake::declaring("podman", "");
+        host.podman_out.insert("info".into(), "graph".into());
+        host.podman_out.insert("images".into(), "a\n".into());
+        host
+    }
+
+    #[test_id(tp91045)]
+    #[test]
+    fn the_images_are_read_while_an_earlier_fact_is_still_blocked() {
+        let mut host = podman_with_one_dangling_image();
+        host.free_hangs = true;
+        let r = first_reply(
+            &host,
+            &[
+                (1, "disk.read", r#"{"paths":["var"]}"#),
+                (2, "images.read", ""),
+            ],
+        );
+        assert_eq!(r.id, 2, "{r:?}");
+        assert!(r.ok.unwrap().contains(r#""dangling":1"#));
+    }
+
+    #[test_id(t8ra27l)]
+    #[test]
+    fn a_count_still_running_is_answered_as_unanswered_and_not_waited_for() {
+        let mut host = podman_with_one_dangling_image();
+        host.images_hang = true;
+        let r = first_reply(&host, &[(1, "images.read", "")]);
+        let why = r.err.expect("no count yet");
+        assert!(why.contains("podman images has not answered yet"), "{why}");
+    }
+
+    #[test_id(tcuts38)]
+    #[test]
+    fn one_instance_is_kept_so_what_it_has_read_is_there_for_the_next_message() {
+        let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = found.iter().find(|d| d.program == NAME).unwrap();
+        let start = ours.resident.as_deref().expect("resident");
+        assert!(ours.facts.iter().any(|f| f == start), "{start}");
+    }
+
+    #[test_id(t7j2vb5)]
+    #[test]
+    fn only_work_that_outlasts_a_second_is_said_to_be_slow() {
+        assert_eq!(slow("images.read", Duration::from_millis(900)), None);
+        let said = slow("images.read", Duration::from_millis(3_200)).unwrap();
+        assert_eq!(said, "source-host: images.read took 3200 ms");
     }
 
     #[test_id(t9jdbr0)]

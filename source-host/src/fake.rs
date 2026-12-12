@@ -2,13 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use deciders::host_wire::Activation;
 
-use crate::read::{Host, Listing, Memo};
+use crate::read::{Host, Later, Listing, Memo};
 
 pub struct Fake {
     pub config: BTreeMap<String, String>,
@@ -26,7 +25,13 @@ pub struct Fake {
     pub docker_out: BTreeMap<String, String>,
     /// An `info` asked now does not answer until [`Fake::finish_info`].
     pub info_hangs: bool,
-    pub info_waiting: Mutex<Vec<Sender<Result<String, String>>>>,
+    pub info_waiting: Mutex<Vec<Arc<Later>>>,
+    /// An `images` asked now does not answer until [`Fake::finish_images`].
+    pub images_hang: bool,
+    pub images_waiting: Mutex<Vec<Arc<Later>>>,
+    /// A free-space reading blocks until [`Fake::release`].
+    pub free_hangs: bool,
+    pub released: (Mutex<bool>, Condvar),
     /// Programs that are not installed.
     pub absent: Vec<String>,
     /// Why the seams cannot be resolved.
@@ -56,6 +61,10 @@ impl Default for Fake {
             docker_out: BTreeMap::new(),
             info_hangs: false,
             info_waiting: Mutex::default(),
+            images_hang: false,
+            images_waiting: Mutex::default(),
+            free_hangs: false,
+            released: Default::default(),
             absent: vec![],
             seams_refused: None,
             server: None,
@@ -107,8 +116,26 @@ impl Fake {
     /// Ends every `info` left hanging.
     pub fn finish_info(&self, root: Option<&str>) {
         for waiting in self.info_waiting.lock().unwrap().drain(..) {
-            let _ = waiting.send(root.map(String::from).ok_or_else(|| "exit 1".into()));
+            waiting.say(root.map(String::from).ok_or_else(|| "exit 1".into()));
         }
+    }
+
+    /// Ends every `images` left hanging.
+    pub fn finish_images(&self, listed: Option<&str>) {
+        for waiting in self.images_waiting.lock().unwrap().drain(..) {
+            waiting.say(listed.map(String::from).ok_or_else(|| "exit 1".into()));
+        }
+    }
+
+    /// Ends every blocked free-space reading.
+    pub fn release(&self) {
+        *self.released.0.lock().unwrap() = true;
+        self.released.1.notify_all();
+    }
+
+    fn block_until_released(&self) {
+        let held = self.released.0.lock().unwrap();
+        drop(self.released.1.wait_while(held, |r| !*r).unwrap());
     }
 
     /// A fake that declares `backend` with its endpoint.
@@ -172,37 +199,33 @@ impl Host for Fake {
     }
 
     fn free_pct(&self, path: &str) -> Option<i64> {
-        self.free.get(path).copied()
-    }
-
-    fn container(&self, program: &str, args: &[&str], _: &[&str]) -> Option<String> {
-        self.call(format!("{program} {}", args.join(" ")));
-        match program {
-            "docker" => self.docker_out.get(*args.get(2)?),
-            _ => self.podman_out.get(args[0]),
+        if self.free_hangs {
+            self.block_until_released();
         }
-        .cloned()
+        self.free.get(path).copied()
     }
 
     fn container_later(
         &self,
         program: &str,
         args: &[&str],
-        scrub: &'static [&'static str],
-    ) -> Receiver<Result<String, String>> {
-        let answer = self
-            .container(program, args, scrub)
-            .ok_or_else(|| "exit 1".to_string());
-        let (tx, rx) = mpsc::channel();
-        if self.info_hangs {
-            self.info_waiting.lock().unwrap().push(tx);
-        } else {
-            let _ = tx.send(answer);
+        _: &'static [&'static str],
+    ) -> Arc<Later> {
+        self.call(format!("{program} {}", args.join(" ")));
+        let (out, verb) = match program {
+            "docker" => (&self.docker_out, args[2]),
+            _ => (&self.podman_out, args[0]),
+        };
+        let later = Arc::new(Later::default());
+        match verb {
+            "info" if self.info_hangs => self.info_waiting.lock().unwrap().push(later.clone()),
+            "images" if self.images_hang => self.images_waiting.lock().unwrap().push(later.clone()),
+            _ => later.say(out.get(verb).cloned().ok_or_else(|| "exit 1".to_string())),
         }
-        rx
+        later
     }
 
-    fn info_wait(&self) -> Duration {
+    fn client_wait(&self) -> Duration {
         Duration::ZERO
     }
 

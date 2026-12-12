@@ -1,5 +1,6 @@
 {
   "program": "source-host",
+  "resident": "images.read",
   "facts": [
     "units.read",
     "disk.read",

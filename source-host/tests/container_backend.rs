@@ -273,3 +273,21 @@ fn an_info_that_failed_once_is_asked_again_before_the_reading_is_answered() {
     let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
     assert!(seen.root.is_some());
 }
+
+#[test_id(tn3krs8)]
+#[test]
+fn a_config_changed_under_a_running_instance_is_read_by_the_next_message() {
+    let (dir, _env, host) = podman_host(":");
+    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    assert_eq!(seen.backend.as_deref(), Some("podman"));
+    spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &dir.path().join("run").to_string_lossy()),
+            ("SPIRA_CONTAINER_BACKEND", "docker"),
+            ("SPIRA_DOCKER_HOST", ENDPOINT),
+        ],
+    );
+    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    assert_eq!(seen.backend.as_deref(), Some("docker"));
+}
