@@ -8233,11 +8233,8 @@ mod tests {
                     if !is_verb {
                         continue;
                     }
-                    let sub: Vec<String> = words
-                        .clone()
-                        .next()
-                        .map(|x| vec![x.to_string()])
-                        .unwrap_or_default();
+                    // Two words: `source-verdict show <request>` is another operation than `show`.
+                    let sub: Vec<String> = words.clone().take(2).map(str::to_string).collect();
                     let op = super::op_key(verb, &sub);
                     let op = if ALLOW.iter().any(|(k, _)| *k == op) {
                         op
