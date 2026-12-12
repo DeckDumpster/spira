@@ -37,7 +37,8 @@ while [ $# -gt 0 ]; do
 done
 if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
-    GATE=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
+    # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
+    GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
 INPUTS=(spira/metrics/grafana/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh)
 PROV="spira/metrics/grafana/provisioning" DASH="spira/metrics/grafana/dashboards"
@@ -84,13 +85,14 @@ log="$(mktemp)" || exit 2
 
 prov="$(cd "$TREE/$PROV" && pwd -P)" dash="$(cd "$TREE/$DASH" && pwd -P)"
 started=1
-timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never \
+timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never --log-driver json-file \
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
     -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false \
     -e SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured \
     ${plugins:+-v "$plugins:/var/lib/grafana/plugins:ro"} -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
     "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: could not run: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 75; }
 
+# json-file: following the journal has ended early, status 0, under a running container on a loaded host
 # batch-job: follows Grafana's log until it exits; $LIMIT is the fence's cutoff
 exec 3< <(exec timeout "$LIMIT" "${CTR[@]}" logs -f "$name" 2>&1)
 follow=$!
@@ -108,8 +110,11 @@ case "$verdict" in
     3)
         wait "$follow"; ended=$?
         follow=""
-        state="exited during start"
-        [ "$ended" != 124 ] || state="still starting after ${LIMIT}s"
+        if [ "$ended" = 124 ]; then state="still starting after ${LIMIT}s"
+        elif [ "$(timeout 5 "${CTR[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; then
+            state="is running but its log follow ended (status $ended)"
+        else state="exited during start"
+        fi
         echo "grafana-load: could not run: Grafana $GRAFANA_IMAGE $state without refusing the tree's files; last 40 lines:" >&2
         tail -n 40 "$log" >&2
         exit 75 ;;
