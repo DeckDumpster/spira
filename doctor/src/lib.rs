@@ -1261,6 +1261,11 @@ pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
     )]
 }
 
+/// The agent client is optional (deps.toml), so a host without one is a choice, not a fault.
+fn no_agent_client(w: &dyn World) -> bool {
+    w.which("claude").is_none()
+}
+
 /// A channel the client has not registered drops every delivery silently.
 pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
     let path = system_paths::CLAUDE_MANAGED_SETTINGS;
@@ -1274,7 +1279,7 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
             let msg = format!("{path} does not admit the spira-sub channel: {why}");
             let detail = spira_config::claude_channel::how_to_admit(path);
             // The install preflight must pass: the phase after it installs the plugin the file admits.
-            vec![if installing(w) {
+            vec![if installing(w) || no_agent_client(w) {
                 warn(msg, detail)
             } else {
                 fail(msg, detail)
@@ -1308,6 +1313,16 @@ pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
     if !w.dir_exists(&marketplace) {
         return Vec::new();
     }
+    let install = format!(
+        "{} --channel-plugin",
+        releases.join("current/bin/spira-install").display()
+    );
+    if no_agent_client(w) {
+        return vec![warn(
+            "the spira-sub channel plugin is not installed: claude is not on PATH",
+            format!("Install the agent client, then run: {install}"),
+        )];
+    }
     match w
         .claude_plugin_list()
         .and_then(|list| spira_config::claude_channel::installed_from_current(&list, &releases))
@@ -1318,11 +1333,7 @@ pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
         ))],
         Err(why) => {
             let msg = format!("the client does not have the spira-sub channel plugin: {why}");
-            let detail = format!(
-                "Install it: {} --channel-plugin",
-                releases.join("current/bin/spira-install").display()
-            );
-            judged(msg, detail)
+            judged(msg, format!("Install it: {install}"))
         }
     }
 }
