@@ -1,5 +1,5 @@
 const DISPATCHED: &str = "\
-    bash-stdin capacity direct dwarf-named fast-tier pin-exec search-fence stop";
+    bash-stdin capacity direct dwarf-named fast-tier pin-exec search-fence stop transcript";
 
 #[test_id(tcj44rq)]
 #[test]

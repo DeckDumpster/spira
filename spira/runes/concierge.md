@@ -115,7 +115,7 @@ ask/#               an ask opening (state, work bead, time), read it for its que
 mail/concierge/#    an unread message to you: sender, subject, kind
 alarm/#             a firing alert
 round/#             an open landing round's latest event
-session/+/age/#     a builder's session reached 15, 30 or 60 minutes
+session/+/age/#     a builder's session reached 15, 30 or 60 minutes; read it: `dwarf transcript --bead <bead>` (`--all`: the whole session)
 test/+/red          a test went red in a gate run (not retained)
 duty/concierge/#    a promise of yours came DUE or OVERDUE (id, state, condition, deadline, item, text)
 review/#            a review put in front of him: opened (surface, link, ask), each comment (author, anchor, comment, reply), published, approved, closed

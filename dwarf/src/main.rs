@@ -42,6 +42,7 @@ const SUBCOMMANDS: &[(&str, Subcommand)] = &[
     ("bash-stdin", |_| run_bash_stdin()),
     ("stop", run_stop),
     ("capacity", run_capacity),
+    ("transcript", run_transcript),
 ];
 
 enum Route {
@@ -189,6 +190,21 @@ fn run_stop(args: &[String]) -> i32 {
     }
     let conf = Conf::new(&snap, &home);
     dwarf::stop::run(&conf.run, args, util::now_epoch())
+}
+
+/// Run directory and trace mark as `cockpit-collect` resolves them.
+fn run_transcript(args: &[String]) -> i32 {
+    let host = || {
+        Ok(dwarf::transcript::Host {
+            run: spira_config::process::run_dir()?,
+            mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
+            prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
+        })
+    };
+    dwarf::transcript::run(args, host, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 fn run_capacity(args: &[String]) -> i32 {
@@ -615,6 +631,78 @@ mod tests {
         assert_eq!(
             parse(&a(&["ops", "--sweep"])).unwrap().mode,
             Mode::Sweep { prompt: None }
+        );
+    }
+
+    fn transcript(run: &Path, args: &[&str]) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let host = || {
+            Ok(dwarf::transcript::Host {
+                run: run.to_path_buf(),
+                mark: "=== spira attempt".into(),
+                prefix: "sp".into(),
+            })
+        };
+        let code = dwarf::transcript::run(&a(args), host, &mut out, &mut err);
+        let text = |b| String::from_utf8(b).unwrap();
+        (code, text(out), text(err))
+    }
+
+    #[test_id(tnoujcl)]
+    #[test]
+    fn transcript_grammar_refuses_what_it_cannot_read() {
+        let d = testkit::TempDir::new("dwarf-transcript-grammar");
+        for bad in [
+            &["sp-x"][..],
+            &["--bead", "../x"],
+            &["--bead", "sp-a/b"],
+            &["--bead", "zz-x"],
+            &["--bead"],
+            &[],
+            &["--bead", "sp-x", "--last", "0"],
+            &["--bead", "sp-x", "--last", "many"],
+            &["--bead", "sp-x", "--all", "--last", "2"],
+        ] {
+            let (code, out, err) = transcript(d.path(), bad);
+            assert_eq!((code, out.as_str()), (2, ""), "{bad:?}: {err}");
+            assert!(err.contains("usage:"), "{bad:?}: {err}");
+        }
+        let (_, _, err) = transcript(d.path(), &["sp-x"]);
+        assert!(err.contains("--bead"), "{err}");
+    }
+
+    #[test_id(ta3mft1)]
+    #[test]
+    fn transcript_names_the_path_of_a_log_that_is_not_there() {
+        let d = testkit::TempDir::new("dwarf-transcript-nolog");
+        let (code, out, err) = transcript(d.path(), &["--bead", "sp-x"]);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert!(
+            err.contains(&d.join("sp-x.log").display().to_string()),
+            "{err}"
+        );
+    }
+
+    #[test_id(ttwlsle)]
+    #[test]
+    fn transcript_reads_the_beads_log_and_documents_itself() {
+        let d = testkit::TempDir::new("dwarf-transcript-read");
+        std::fs::write(
+            d.join("sp-x.log"),
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n",
+        )
+        .unwrap();
+        let (code, out, err) = transcript(d.path(), &["--bead", "sp-x"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "  hello\n", ""));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        let (code, out, _) = transcript(d.path(), &["-h"]);
+        assert_eq!(code, 0);
+        for word in ["--bead", "--last", "--all", "Exit 0", "1 ", "2 "] {
+            assert!(out.contains(word), "{word}: {out}");
+        }
+        assert_eq!(
+            operation_of(&a(&["transcript", "--bead", "sp-x"])),
+            "transcript"
         );
     }
 
