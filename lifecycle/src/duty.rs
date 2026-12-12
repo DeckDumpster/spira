@@ -83,7 +83,9 @@ impl Condition {
             return Err(format!("--when {name} needs --item <id>"));
         }
         if names_its_rows && item.is_some() {
-            return Err(format!("--when {name} takes no --item"));
+            return Err(format!(
+                "--when {name} takes no --item; a duty already on an item: withdraw it and add it again without one"
+            ));
         }
         let needs_argument = || {
             format!(

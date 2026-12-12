@@ -90,6 +90,14 @@ fn a_duty_on_an_ask_answered_before_it_was_added_is_marked_due_over_a_served_sto
     assert_eq!(serde_json::from_str::<serde_json::Value>(&shown).unwrap()["state"], "DUE", "{:?}", names(&rig));
 }
 
+#[test_id(t2s00tw)]
+#[test]
+fn the_registered_row_is_woken_by_every_store_key_the_decider_reads_a_move_from() {
+    let (declared, _) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here")]);
+    assert_eq!(declared.wakes, duties::READS);
+    assert_eq!(declared.reads, [duties::READS, duties::LOOKS].concat());
+}
+
 struct Pinned(std::collections::BTreeMap<String, String>);
 
 impl task_kernel::Settings for Pinned {

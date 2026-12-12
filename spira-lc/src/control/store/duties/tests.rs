@@ -215,6 +215,19 @@ fn a_duty_on_listed_items_or_an_ask_is_stored_and_shown_verbatim() {
     }
 }
 
+#[test_id(t2zfob3)]
+#[test]
+fn a_duty_filed_on_an_item_cannot_change_to_a_condition_that_takes_none_and_is_told_the_way() {
+    let r = Rig::new();
+    let id = r.add("concierge", Some("sp-a"), "10", "a");
+    for when in ["items-landed=sp-b", "ask-answered=sp-q"] {
+        let (rc, out) = r.lc(&["change-duty", &id, "--when", when]);
+        assert_eq!(rc, 2, "{when}: {out}");
+        assert!(out.contains("withdraw") && out.contains("add"), "{out}");
+    }
+    assert_eq!(r.json(&["show-duty", &id])["condition"], Value::Null);
+}
+
 #[test_id(tn1022f)]
 #[test]
 fn the_store_assigns_each_duty_its_own_id_and_refuses_one_without_a_deadline() {
