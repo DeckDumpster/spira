@@ -190,6 +190,31 @@ fn every_duty_verb_round_trips_through_the_store() {
     );
 }
 
+#[test_id(tu1aimd)]
+#[test]
+fn a_duty_on_listed_items_or_an_ask_is_stored_and_shown_verbatim() {
+    let r = Rig::new();
+    for when in ["items-landed=sp-a,sp-b", "ask-answered=sp-q"] {
+        let made = r.json(&[
+            "create-duty",
+            "--owner",
+            "o",
+            "--deadline",
+            "2000",
+            "--text",
+            "x",
+            "--when",
+            when,
+        ]);
+        let shown = r.json(&["show-duty", made["duty_id"].as_str().unwrap()]);
+        assert_eq!(shown, made);
+        assert_eq!(
+            (shown["condition"].as_str(), shown["item"].as_str()),
+            (Some(when), None)
+        );
+    }
+}
+
 #[test_id(tn1022f)]
 #[test]
 fn the_store_assigns_each_duty_its_own_id_and_refuses_one_without_a_deadline() {
@@ -397,7 +422,9 @@ fn a_bad_when_on_change_is_refused_naming_the_conditions_and_empty_text_names_it
             "item-live",
             "round-finished",
             "fleet-idle",
-            "release-active"
+            "release-active",
+            "items-landed",
+            "ask-answered"
         ]
         .iter()
         .all(|c| out.contains(c)),

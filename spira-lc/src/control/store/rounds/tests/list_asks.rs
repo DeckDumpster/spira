@@ -94,6 +94,54 @@ fn list_asks_reads_only_the_open_asks_and_all_reads_every_one() {
     );
 }
 
+/// `list-asks --ids` reads the named asks by key, in any state, and ranges nothing.
+#[test_id(twtb9r4)]
+#[test]
+fn list_asks_by_id_reads_the_named_asks_and_ranges_no_other() {
+    use lifecycle::ask::AskState;
+    let r = Rig::on(Counting::default(), &clock());
+    for (id, state) in [
+        ("a-1", AskState::Open),
+        ("a-2", AskState::Answered),
+        ("a-3", AskState::Answered),
+    ] {
+        seed(&r, &keys::ask(id), &ask_rec(id, state, 1_000));
+    }
+    reads_of(&r);
+    let named = |argv: &[&str]| -> Vec<(String, String)> {
+        let (rc, out) = r.lc(argv);
+        assert_eq!(rc, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let field = |k: &str| a[k].as_str().unwrap().to_string();
+                (field("ask_id"), field("state"))
+            })
+            .collect()
+    };
+    let got = named(&["list-asks", "--bare", "--ids", "a-2,a-1,a-9"]);
+    assert_eq!(
+        got,
+        [
+            ("a-1".to_string(), "OPEN".to_string()),
+            ("a-2".to_string(), "ANSWERED".to_string())
+        ]
+    );
+    let reads = reads_of(&r);
+    assert!(
+        !reads.iter().any(|(k, _)| k.starts_with("range")),
+        "{reads:?}"
+    );
+    assert!(named(&["list-asks", "--ids", "none"]).is_empty());
+    assert_eq!(
+        named(&["list-asks", "--ids", "a-1,a-2", "--state", "OPEN"]).len(),
+        1
+    );
+}
+
 /// law: a list reads the live set. `mending list --live` over many returned rows ranges the
 /// WAITING and MENDING state indexes only, and reads no ask.
 #[test_id(tz3xcw0)]

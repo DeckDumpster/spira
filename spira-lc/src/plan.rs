@@ -426,7 +426,7 @@ pub fn joins_planning(args: &[String]) -> bool {
 pub fn join_answer(args: &[String], answer: (i32, String), lookup: &TitleLookup) -> (i32, String) {
     match args.first().map(String::as_str) {
         Some("list") if joins_planning(args) => join_planning(answer, lookup),
-        Some("list-asks") => with_ask_titles(answer),
+        Some("list-asks") if !args.iter().any(|a| a == "--bare") => with_ask_titles(answer),
         Some("watch") if args.iter().any(|a| a == "--rows") => join_watch_rows(answer, lookup),
         _ => answer,
     }

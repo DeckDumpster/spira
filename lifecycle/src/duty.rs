@@ -44,12 +44,14 @@ impl DutyState {
 }
 
 /// The closed list of condition names.
-pub const CONDITIONS: [&str; 5] = [
+pub const CONDITIONS: [&str; 7] = [
     "item-state",
     "item-live",
     "round-finished",
     "fleet-idle",
     "release-active",
+    "items-landed",
+    "ask-answered",
 ];
 
 /// One condition name from [`CONDITIONS`] with the argument it takes, if any.
@@ -74,15 +76,27 @@ impl Condition {
             ));
         }
         let needs_item = matches!(name, "item-state" | "item-live");
-        let takes_arg = matches!(name, "item-state" | "round-finished" | "release-active");
+        let names_its_rows = matches!(name, "items-landed" | "ask-answered");
+        let takes_arg =
+            names_its_rows || matches!(name, "item-state" | "round-finished" | "release-active");
         if needs_item && item.is_none() {
             return Err(format!("--when {name} needs --item <id>"));
         }
-        match (takes_arg, arg.as_deref()) {
-            (true, None | Some("")) => Err(format!(
+        if names_its_rows && item.is_some() {
+            return Err(format!("--when {name} takes no --item"));
+        }
+        let needs_argument = || {
+            format!(
                 "--when {name} needs its argument: --when {name}=<{}>",
                 arg_name(name)
-            )),
+            )
+        };
+        match (takes_arg, arg.as_deref()) {
+            (true, None | Some("")) => Err(needs_argument()),
+            (true, Some(a)) if name == "items-landed" && !a.split(',').all(is_id) => {
+                Err(needs_argument())
+            }
+            (true, Some(a)) if name == "ask-answered" && !is_id(a) => Err(needs_argument()),
             (false, Some(_)) => Err(format!("--when {name} takes no argument")),
             (true, Some(a)) if name == "item-state" && BeadState::from_str(a).is_none() => {
                 Err(format!("--when item-state={a} is not a bead state"))
@@ -102,10 +116,17 @@ impl Condition {
     }
 }
 
+/// One element of an id list: a separator or a space in it would name a row that never moves.
+fn is_id(s: &str) -> bool {
+    !s.is_empty() && !s.contains(|c: char| c == ',' || c.is_whitespace())
+}
+
 fn arg_name(name: &str) -> &'static str {
     match name {
         "item-state" => "STATE",
         "round-finished" => "repo",
+        "items-landed" => "id,id,...",
+        "ask-answered" => "ask-id",
         _ => "release",
     }
 }
@@ -434,6 +455,33 @@ mod tests {
         assert!(Condition::parse("item-state=NOPE", Some("sp-a")).is_err());
         let e = Condition::parse("when-ever", None).unwrap_err();
         assert!(CONDITIONS.iter().all(|c| e.contains(c)), "{e}");
+    }
+
+    #[test_id(tlvvalb)]
+    #[test]
+    fn a_condition_on_listed_items_or_an_ask_needs_its_ids_and_takes_no_item() {
+        for spec in [
+            "items-landed=sp-a,sp-b",
+            "items-landed=sp-a",
+            "ask-answered=sp-q",
+        ] {
+            assert_eq!(Condition::parse(spec, None).unwrap().spec(), spec);
+            let e = Condition::parse(spec, Some("sp-x")).unwrap_err();
+            assert!(e.contains("takes no --item"), "{e}");
+        }
+        for (spec, takes) in [
+            ("items-landed", "items-landed=<id,id,...>"),
+            ("items-landed=", "items-landed=<id,id,...>"),
+            ("items-landed=sp-a,,sp-b", "items-landed=<id,id,...>"),
+            ("items-landed=sp-a,", "items-landed=<id,id,...>"),
+            ("items-landed=sp-a, sp-b", "items-landed=<id,id,...>"),
+            ("ask-answered", "ask-answered=<ask-id>"),
+            ("ask-answered=", "ask-answered=<ask-id>"),
+            ("ask-answered=sp-q,sp-r", "ask-answered=<ask-id>"),
+        ] {
+            let e = Condition::parse(spec, None).unwrap_err();
+            assert!(e.contains(takes), "{spec}: {e}");
+        }
     }
 
     #[test_id(t9yqv68)]
