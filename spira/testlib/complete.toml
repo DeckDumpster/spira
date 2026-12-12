@@ -368,6 +368,7 @@ runes = [
     "skuld",
     "steward",
     "source-check",
+    "root-cause",
 ]
 flow_baseline_hours = "24"
 flow_grace_secs = "1800"
@@ -535,6 +536,7 @@ skuld_label = "draft"
 steward_label = "steward"
 steward_deadline_secs = 1800
 source_check_label = "source-check"
+root_cause_label = "root-cause"
 source_check_catchup_max = 2
 source_check_deadline_secs = 900
 plan_label = "plan"
@@ -1033,6 +1035,21 @@ labels = ["source-check"]
 system_prompt = "replace"
 
 [persona.source-check.lease]
+minutes = 35
+heartbeat_seconds = 30
+
+[persona.root-cause]
+model = "claude-opus-5-5"
+tools = [
+    "Bash(spira-lc events*)",
+    "Read",
+    "Glob",
+    "Grep",
+]
+labels = ["root-cause"]
+system_prompt = "replace"
+
+[persona.root-cause.lease]
 minutes = 35
 heartbeat_seconds = 30
 

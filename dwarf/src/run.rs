@@ -2867,6 +2867,20 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            if !self.rune.bins.is_empty() {
+                let dir = self.run_dir().join(format!("{bead}.bin"));
+                restrict::link_rune_bins(
+                    &self.rune.name,
+                    &self.rune.bins,
+                    &model_bin,
+                    &dir,
+                    is_executable,
+                )
+                .map_err(Abort::Die)?;
+                model_env
+                    .entry("PATH".to_string())
+                    .and_modify(|p| *p = format!("{p}:{}", dir.display()));
+            }
             let resolved: std::collections::BTreeMap<String, String> = self
                 .rune
                 .env

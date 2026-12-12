@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=root-cause
+DOC=THE ROOT-CAUSE PARTITION LABEL — the label on a bead that calls the root-cause persona to find the cause of one production fault; its body is the brief.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Read by root-cause.rune's predicate and stamped by `bead.sh file --for root-cause`. Disjoint
+    # from every other persona's label: only a root-cause session may claim the brief.
+    : "${SPIRA_ROOT_CAUSE_LABEL:=root-cause}"
+SPIRA_CONF_DEFAULT_EOF

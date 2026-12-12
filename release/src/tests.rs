@@ -3182,6 +3182,49 @@ fn a_release_shipping_source_check_over_one_that_does_not_rosters_it_and_gives_i
     spira_config::load(&out).expect("the strict load of the activated config passes");
 }
 
+#[test_id(t3g74g0)]
+#[test]
+fn a_release_shipping_root_cause_over_one_that_does_not_rosters_it_and_gives_it_a_model() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let tmp = TempDir::new("complete-root-cause");
+    let active = tree_declaring(&tmp.path().join("old"), &[]);
+    fs::create_dir_all(active.join("spira/runes")).unwrap();
+    file(&active.join("spira/runes/builder.rune"), "");
+    let shipped = config_delta::load(&root).unwrap();
+    let cfg: toml::Table = "[spira]\nrunes = [\"builder\"]\n".parse().unwrap();
+    let d = config_delta::complete(&[cfg], &root, Some(&active), shipped)
+        .unwrap()
+        .expect("a delta");
+    let roster = d.replaced.get("spira.runes").expect("a roster").to_string();
+    assert!(
+        roster.contains("root-cause") && roster.contains("builder"),
+        "{roster}"
+    );
+    assert!(
+        d.added.contains_key("persona.root-cause.model")
+            || d.replaced.contains_key("persona.root-cause.model"),
+        "{d:?}"
+    );
+    let text = fs::read_to_string(root.join("spira/testlib/complete.toml")).unwrap();
+    let mut doc: toml::Table = text.parse().unwrap();
+    doc["persona"].as_table_mut().unwrap().remove("root-cause");
+    for (key, value) in d.added.iter().chain(d.replaced.iter()) {
+        let mut at = &mut doc;
+        let parts: Vec<&str> = key.split('.').collect();
+        for part in &parts[..parts.len() - 1] {
+            at = at
+                .entry(part.to_string())
+                .or_insert_with(|| toml::Value::Table(Default::default()))
+                .as_table_mut()
+                .unwrap();
+        }
+        at.insert(parts[parts.len() - 1].to_string(), value.clone());
+    }
+    let out = tmp.path().join("activated.toml");
+    fs::write(&out, doc.to_string()).unwrap();
+    spira_config::load(&out).expect("the strict load of the activated config passes");
+}
+
 #[test_id(t9tj0m4)]
 #[test]
 fn activation_with_an_explicit_roster_that_lacks_source_check_says_so_in_one_line_and_still_succeeds(

@@ -2371,6 +2371,15 @@ pub(crate) mod verdict_run {
         over: &str,
         exported: Option<&str>,
     ) -> BTreeMap<String, String> {
+        session_env_declaring(root, rune, over, exported, &Default::default())
+    }
+    fn session_env_declaring(
+        root: &Path,
+        rune: &str,
+        over: &str,
+        exported: Option<&str>,
+        declared: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let cap = Capture(Default::default());
         let mut vars = super::complete_vars();
@@ -2389,7 +2398,7 @@ pub(crate) mod verdict_run {
             "",
             |r| {
                 r.s.logf = Some(root.join("log"));
-                r.rune = Rune::from_vars(rune, &Default::default());
+                r.rune = Rune::from_vars(rune, declared);
                 if let Some(e) = exported {
                     r.d.env.set("CLAUDE_CONFIG_DIR", e);
                 }
@@ -3566,6 +3575,40 @@ pub(crate) mod verdict_run {
             !root.join("run/sp-x.door.sock").exists(),
             "the door closes with the session"
         );
+    }
+
+    #[test_id(tx8027e)]
+    #[test]
+    fn a_rune_that_declares_binaries_finds_them_on_its_path_and_no_other_rune_does() {
+        let root = testkit::TempDir::new("dwarf-rune-bins");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        testkit::write_exe(root.join("bin/spira-lc"), "#!/bin/sh\n");
+        testkit::write_exe(root.join("bin/queue"), "#!/bin/sh\n");
+        let declared: BTreeMap<String, String> =
+            [("RUNE_BINS".to_string(), "spira-lc".to_string())].into();
+        let env = session_env_declaring(
+            root.path(),
+            "builder",
+            &builder_names(None),
+            None,
+            &declared,
+        );
+        let extra = root.join("run/sp-x.bin");
+        assert!(
+            env["PATH"]
+                .split(':')
+                .any(|d| d == extra.display().to_string()),
+            "{}",
+            env["PATH"]
+        );
+        assert_eq!(
+            std::fs::canonicalize(extra.join("spira-lc")).unwrap(),
+            std::fs::canonicalize(root.join("bin/spira-lc")).unwrap()
+        );
+        assert!(!extra.join("queue").exists(), "only what the rune declares");
+
+        let plain = session_env_signed(root.path(), "builder", &builder_names(None), None);
+        assert!(!plain["PATH"].contains("sp-x.bin"), "{}", plain["PATH"]);
     }
 
     #[test_id(t9kj8q5)]

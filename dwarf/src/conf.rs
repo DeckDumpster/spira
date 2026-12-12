@@ -36,6 +36,8 @@ pub struct Rune {
     pub reactive: bool,
     /// RUNE_ENV: the extra variables this rune's model environment carries.
     pub env: Vec<String>,
+    /// RUNE_BINS: release binaries this rune's model has on PATH beside `model-bin/`.
+    pub bins: Vec<String>,
     pub requires_build_spec: bool,
     pub habits: bool,
     pub static_prompt: bool,
@@ -47,6 +49,18 @@ fn get<'a>(m: &'a BTreeMap<String, String>, k: &str) -> Option<&'a str> {
 
 fn num<T: std::str::FromStr>(m: &BTreeMap<String, String>, k: &str) -> Option<T> {
     get(m, k).and_then(|s| s.trim().parse().ok())
+}
+
+/// A comma-separated field, empty items dropped.
+fn list(m: &BTreeMap<String, String>, k: &str) -> Vec<String> {
+    get(m, k)
+        .map(|v| {
+            v.split(',')
+                .map(|i| i.trim().to_string())
+                .filter(|i| !i.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Rune {
@@ -77,14 +91,8 @@ impl Rune {
             graph_only: get(v, "RUNE_GRAPH_ONLY") == Some("1"),
             builds: get(v, "RUNE_BUILDS") == Some("1"),
             reactive: get(v, "RUNE_REACTIVE") == Some("1"),
-            env: get(v, "RUNE_ENV")
-                .map(|e| {
-                    e.split(',')
-                        .map(|k| k.trim().to_string())
-                        .filter(|k| !k.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            env: list(v, "RUNE_ENV"),
+            bins: list(v, "RUNE_BINS"),
             requires_build_spec: get(v, "RUNE_REQUIRES_BUILD_SPEC") == Some("1"),
             habits: get(v, "RUNE_HABITS") == Some("1"),
             static_prompt: get(v, "RUNE_STATIC_PROMPT") == Some("1"),

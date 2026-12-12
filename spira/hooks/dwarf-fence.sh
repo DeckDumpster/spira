@@ -124,7 +124,7 @@ except Exception: print("")' 2>/dev/null)"
 # Returns "1" if $1 is executed in $2 — by bare name (the release's tools are invoked by
 # name on PATH, sp-gypjk) or by a path ending /$1, directly or through bash/sh/source; ""
 # if it only appears as an argument (a git file operation, a cat). Splits compound commands
-# on shell separators and newlines; a heredoc body is inert unless a shell reads it. An optional $3 names the one verb that stays allowed (queue stats).
+# on shell separators and newlines; a heredoc body is inert unless a shell reads it. An optional $3 names the verbs that stay allowed, comma-separated, each one word or more (stats,round status).
 # An optional $4 (comma-separated) inverts that to a deny-list: only a subcommand named in
 # it counts as a hit, so e.g. "release build"/"release status" pass while "release
 # activate" does not (used for the release crate's own mutating subcommands, sp-jsnbm).
@@ -165,7 +165,7 @@ def hit(text, depth=0):
             while toks and (toks[0].startswith("-") or toks[0].isdigit() or "=" in toks[0]):
                 toks = toks[1:]
         if toks and is_script(toks[0]):
-            if allow and len(toks) > 1 and toks[1] in allow.split(","):
+            if any(toks[1:1 + len(a.split())] == a.split() for a in allow.split(",") if a):
                 continue
             if deny is not None:
                 if len(toks) > 1 and toks[1] in deny:
@@ -211,11 +211,11 @@ fi
 
 if [ -z "$reason" ]; then
     # queue.sh is the queue binary now (queue/DESIGN.md §7.2 row 18), invoked by name:
-    # match either, bare or by path; `stats` is the read-only verb.
+    # match either, bare or by path; `stats` and `round status` are the read-only verbs.
     case "$cmd" in
         *queue*)
-            { [ "$(_exec_ctx "queue.sh" "$cmd" stats)" = "1" ] || [ "$(_exec_ctx "queue" "$cmd" stats)" = "1" ]; } && \
-                reason="dwarves may not operate the queue (sp-kz8ob: queue stats is the only read-only subcommand; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+            { [ "$(_exec_ctx "queue.sh" "$cmd" "stats,round status")" = "1" ] || [ "$(_exec_ctx "queue" "$cmd" "stats,round status")" = "1" ]; } && \
+                reason="dwarves may not operate the queue (sp-kz8ob: queue stats and queue round status are the read-only subcommands; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
     esac
 fi
 

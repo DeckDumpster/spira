@@ -297,6 +297,10 @@ fn a_dwarf_may_not_operate_the_queue_or_the_landing_but_may_name_them_as_argumen
         refused("queue verdict spira"),
         refused("git add spira/landing.sh && bash spira/landing.sh push"),
         allowed("/opt/spira/bin/queue stats"), // not a path: a shell command the fence reads
+        allowed("queue round status"),
+        allowed("queue round status spira | head -c 2000"),
+        refused("queue round open --members sp-a"),
+        refused("queue round status && queue flush spira"),
         allowed("/opt/spira/bin/testenv --suites test-verdict.sh spira/sp-x"), // not a path: a shell command the fence reads
         allowed("git add spira/landing.sh"),
     ];
