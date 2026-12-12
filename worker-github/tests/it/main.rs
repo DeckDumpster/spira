@@ -208,6 +208,10 @@ fn once_over(w: &World, started: AtomicBool) -> Once {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
             ),
@@ -228,7 +232,9 @@ fn run_rows(w: &World, running: bool) -> Said {
     let once = once_over(w, AtomicBool::new(!running));
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(WORKER, ours.effects);
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),

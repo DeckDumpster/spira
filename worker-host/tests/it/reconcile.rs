@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use runtime::ports::VirtualClock;
 use runtime::programs::declared;
 use runtime::EffectSpec;
 use runtime_host::programs::Hosted;
@@ -36,6 +37,10 @@ pub(crate) fn world(up: bool) -> World {
     let program = Program {
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 toml.to_string_lossy().into_owned(),
             ),
@@ -50,7 +55,9 @@ pub(crate) fn world(up: bool) -> World {
         .find(|d| d.program == PROGRAM)
         .map(|d| d.effects)
         .unwrap_or_default();
-    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(program)).running(PROGRAM, effects);
+    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(program))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(PROGRAM, effects);
     let world = task_kernel::world::World {
         lc_socket: store.socket().to_path_buf(),
         run_dir: run.clone(),

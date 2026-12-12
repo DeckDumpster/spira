@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use runtime::host::EffectRunner;
+use runtime::ports::VirtualClock;
 use runtime::EffectSpec;
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
@@ -27,7 +28,9 @@ pub(crate) fn effects(running: bool) -> (Effects, super::World) {
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
     let once = once_over(&w, AtomicBool::new(!running));
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(WORKER, ours.effects);
     let e = Effects {
         programs: Some(Arc::new(programs)),
         ..Effects::default()
