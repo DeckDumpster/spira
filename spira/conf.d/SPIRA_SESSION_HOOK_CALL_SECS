@@ -1,7 +1,8 @@
 TYPE=u32
+MAX=5
 GROUP=sessions
 DOC=SPIRA_SESSION_HOOK_CALL_SECS — seconds the SessionStart hook waits for each call it bounds before it says the call failed.
-SCHEMA=Seconds the SessionStart hook waits for each of spira-sub session-start, mail send, duty list and spira-sub hello; a session-start cut off decides nothing and reports nothing, so a loaded host may need more (default 5).
+SCHEMA=Seconds the SessionStart hook waits for each of spira-sub session-start, mail send, duty list and spira-sub hello, 1 to 5; a session-start cut off decides nothing and reports nothing.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_SESSION_HOOK_CALL_SECS:=5}"
 SPIRA_CONF_DEFAULT_EOF

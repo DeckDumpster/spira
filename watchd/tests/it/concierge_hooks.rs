@@ -694,31 +694,41 @@ fn a_payload_with_no_session_id_is_told_nothing_and_reports_nothing() {
     }
 }
 
-#[test_id(ti4joft)]
+#[test_id(tjfax4n)]
 #[test]
-fn every_call_the_hook_bounds_takes_the_configured_limit_and_five_seconds_without_one() {
-    for (set, limit) in [(Some("7"), "7"), (None, "5")] {
-        let limits = |record: &str| {
-            let mut hook = Hook::new(CONCIERGE, &started_by("compact"));
-            hook.record = Some(record.to_string());
-            hook.call_secs = set.map(str::to_string);
-            hook.duty = Some("exit 0".to_string());
-            // Records the limit, then runs the command unbounded: no verdict rides on the clock.
-            hook.timeout =
-                Some("echo \"$1 $2 $3\" >> \"$0.called\"; shift; exec \"$@\"".to_string());
-            let ran = hook.run();
-            std::fs::read_to_string(ran.dir.path().join("bin/timeout.called"))
-                .unwrap_or_else(|e| panic!("nothing was bounded ({e}): {}", ran.out))
-        };
-        assert_eq!(
-            limits(RECORD_S1),
-            format!(
-                "{limit} spira-sub session-start\n{limit} duty list\n{limit} spira-sub hello\n"
-            )
-        );
-        assert_eq!(
-            limits(A_RECORD),
-            format!("{limit} spira-sub session-start\n{limit} mail send\n")
+fn every_call_the_hook_bounds_takes_the_configured_limit_and_none_is_made_without_one() {
+    let start = |record: &str, call_secs: Option<&str>| {
+        let mut hook = Hook::new(CONCIERGE, &started_by("compact"));
+        hook.record = Some(record.to_string());
+        hook.call_secs = call_secs.map(str::to_string);
+        hook.duty = Some("exit 0".to_string());
+        // Records the limit, then runs the command unbounded: no verdict rides on the clock.
+        hook.timeout = Some("echo \"$1 $2 $3\" >> \"$0.called\"; shift; exec \"$@\"".to_string());
+        let ran = hook.run();
+        let bounded = std::fs::read_to_string(ran.dir.path().join("bin/timeout.called"));
+        (bounded.unwrap_or_default(), ran)
+    };
+    let (bounded, ran) = start(RECORD_S1, Some("2"));
+    assert_eq!(
+        bounded, "2 spira-sub session-start\n2 duty list\n2 spira-sub hello\n",
+        "{}",
+        ran.out
+    );
+    let (bounded, ran) = start(A_RECORD, Some("2"));
+    assert_eq!(
+        bounded, "2 spira-sub session-start\n2 mail send\n",
+        "{}",
+        ran.out
+    );
+
+    for unusable in [None, Some(""), Some("0")] {
+        let (bounded, ran) = start(A_RECORD, unusable);
+        assert_eq!(bounded, "", "{unusable:?}");
+        assert_eq!(ran.mail.len(), 0, "{unusable:?}");
+        assert!(
+            ran.out.contains("SPIRA_SESSION_HOOK_CALL_SECS is missing"),
+            "{unusable:?}: {}",
+            ran.out
         );
     }
 }
