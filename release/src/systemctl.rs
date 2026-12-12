@@ -103,15 +103,12 @@ impl<'a> Watch<'a> {
         })
     }
 
-    /// The unit's state; a unit the manager does not have is a failed read.
+    /// The unit's state. A unit the manager does not have is not running, so it reads inactive.
     pub fn state(&mut self, unit: &str) -> Result<UnitState, String> {
-        self.state_if_loaded(unit)?
-            .ok_or_else(|| format!("{unit}: the manager states no such unit"))
-    }
-
-    /// [`Watch::state`] for a unit that may rightly not exist.
-    pub fn state_if_loaded(&mut self, unit: &str) -> Result<Option<UnitState>, String> {
-        self.events.state(unit)
+        Ok(self.events.state(unit)?.unwrap_or_else(|| UnitState {
+            active: "inactive".into(),
+            ..UnitState::default()
+        }))
     }
 
     /// Takes the unit's current invocation, before it is cycled.

@@ -2094,8 +2094,8 @@ fn restart_unit(sc: &dyn Systemctl, watch: &mut Watch, unit: &str) -> Result<(),
 /// returned warning.
 pub(crate) fn cycle_cache_server(sc: &dyn Systemctl, watch: &mut Watch) -> Option<String> {
     let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
-    let cycled = watch.state_if_loaded(&unit).and_then(|s| match s {
-        Some(s) if s.active == "active" => sc.restart(&unit),
+    let cycled = watch.state(&unit).and_then(|s| match s.active.as_str() {
+        "active" => sc.restart(&unit),
         _ => Ok(()),
     });
     cycled

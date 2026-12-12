@@ -2694,7 +2694,12 @@ mod systemd {
         /// such unit.
         pub fn state(&mut self, unit: &str) -> std::result::Result<Option<ShownState>, String> {
             self.bounded(|bus| {
-                let path = Self::path_of(bus, unit)?;
+                let path = match Self::path_of(bus, unit) {
+                    Err(e) if e.ends_with("org.freedesktop.systemd1.NoSuchUnit") => {
+                        return Ok(None)
+                    }
+                    path => path?,
+                };
                 let of_unit = try_get_all(bus, &path, UNIT_IFACE)?;
                 let text = |d: &[(String, Val)], k: &str| {
                     find(d, k)
@@ -5237,6 +5242,11 @@ mod tests {
                 props(&[("LoadState", "not-found"), ("ActiveState", "inactive")]),
             );
             let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+            assert_eq!(w.state("gone.service"), Ok(None));
+            f.errors.lock().unwrap().insert(
+                "LoadUnit /org/freedesktop/systemd1 gone.service".into(),
+                "LoadUnit: org.freedesktop.systemd1.NoSuchUnit".into(),
+            );
             assert_eq!(w.state("gone.service"), Ok(None));
         }
 

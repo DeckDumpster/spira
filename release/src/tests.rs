@@ -9797,23 +9797,23 @@ fn a_failed_read_of_a_removed_unit_refuses_the_activation_before_anything_change
     assert!(sc.restarts.borrow().is_empty());
 }
 
-#[test_id(t2l48b5)]
+#[test_id(thc3qoa)]
 #[test]
-fn a_unit_the_manager_does_not_have_rolls_the_activation_back() {
-    let w = world_activating_a_changed_unit();
-    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.absent.insert("spira-tool-prod.service".into());
+fn a_removed_unit_the_manager_does_not_have_is_not_running_and_the_activation_goes_through() {
+    let (p, mut sc) = planned_a_then_one_fewer_unit();
+    sc.absent.insert("dropped.service".into());
 
-    let e = activate_with(&w, &sc).unwrap_err();
+    let out = p.activate(&sc, B).unwrap();
 
-    assert!(
-        e.contains(
-            "cannot read the state of spira-tool-prod.service: spira-tool-prod.service: \
-             the manager states no such unit; rolled back"
-        ),
-        "{e}"
+    assert_eq!(
+        out.removed,
+        [p.unit("dropped.service").display().to_string()]
     );
-    assert!(sc.restarts.borrow().is_empty());
+    let state = p.w.cfg.state_dir().unwrap();
+    let record = crate::machine::load(&state, B).unwrap().unwrap();
+    assert_eq!(record.state(), Some(ReleaseState::Activated));
+    assert!(sc.reads_of("dropped.service") > 0);
+    assert_eq!(*sc.spawned_reads.borrow(), Vec::<String>::new());
 }
 
 #[test_id(t0vnx1a)]

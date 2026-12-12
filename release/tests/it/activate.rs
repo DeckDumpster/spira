@@ -66,7 +66,7 @@ impl Install {
         testkit::write_exe(
             dir.join("systemctl"),
             &format!(
-                "#!/bin/sh\nshift\ncase \"$1\" in\nshow) case \"$*\" in *--value*) ;; *) printf 'ActiveState=active\\nResult=success\\nType=simple\\n' ;; esac ;;\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
+                "#!/bin/sh\nshift\ncase \"$1\" in\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
                 dir.path().display()
             ),
         );
@@ -290,6 +290,8 @@ fn answer(mut s: UnixStream) {
             Some("GetAll") => {
                 let mut body = Vec::new();
                 array(&mut body, 8, |b| {
+                    entry(b, "Result", "s", |b| str_(b, "success"));
+                    entry(b, "Type", "s", |b| str_(b, "simple"));
                     entry(b, "TimeoutStopUSec", "t", |b| {
                         pad(b, 8);
                         b.extend(5_000_000u64.to_le_bytes());
