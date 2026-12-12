@@ -802,7 +802,10 @@ fn a_serving_broker_answers_a_passs_show_of_a_large_request_itself_in_parts_that
     }
     let packet: String = answers.iter().map(|a| packet_text(a)).collect();
     assert!(packet.len() > 300 * 1024, "{}", packet.len());
-    assert_eq!(packet, super::packet("sp-pass", &fake).unwrap());
+    assert_eq!(
+        Shown::Packet(packet.clone()),
+        super::packet("sp-pass", &fake).unwrap()
+    );
     assert!(packet
         .contains("# The source\n\nSource: design designs/x.md\n\nFIRST LINE OF THE DESIGN\n"));
     assert!(packet.contains("# The brief under review"));
@@ -911,5 +914,64 @@ fn a_line_longer_than_a_part_is_split_and_the_packet_still_reassembles() {
     assert!(answers.iter().all(|a| a.len() <= PART_CAP));
     let packet: String = answers.iter().map(|a| packet_text(a)).collect();
     assert!(packet.contains(&long));
-    assert_eq!(packet, super::packet("sp-pass", &fake).unwrap());
+    assert_eq!(
+        Shown::Packet(packet.clone()),
+        super::packet("sp-pass", &fake).unwrap()
+    );
+}
+
+/// A pass whose request's only draft was declined after the pass was filed.
+fn declined() -> Fake {
+    let mut fake = designed();
+    let req = fake.rows.get_mut("sp-req").unwrap();
+    session_notes(req, "### Draft: A\n\nfirst draft line\n\n".into());
+    req.metadata.insert(
+        ::bead::draft_key(::bead::DraftMark::Declined, "A"),
+        "no".into(),
+    );
+    fake
+}
+
+const MOOT_EXIT: &str = "work done --delivers \"moot: sp-req owes no verdict\"";
+
+#[test_id(ts2qnky)]
+#[test]
+fn show_over_a_request_that_owes_no_verdict_says_the_pass_is_moot_and_names_its_exit() {
+    let fake = declined();
+    let out = shown(&fake);
+    assert!(out.contains(MOOT_EXIT), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(
+        unjudged("sp-pass", &fake).is_none(),
+        "work done is accepted"
+    );
+}
+
+#[test_id(tmnofqg)]
+#[test]
+fn a_later_part_asked_of_a_request_that_no_longer_owes_a_verdict_is_answered_moot() {
+    let mut fake = declined();
+    let asked = ["--part", "2", "--packet", "0123456789abcdef"].map(String::from);
+    let (code, out) = serve_show(&mut fake, &asked);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(MOOT_EXIT), "{out}");
+}
+
+#[test_id(td6ucbn)]
+#[test]
+fn a_verdict_on_a_request_that_owes_none_is_refused_with_the_moot_exit_and_records_nothing() {
+    let rows = ledger(&["requirement: \"a\" | missing"]);
+    for args in [&["match"][..], &["gaps", "1"][..]] {
+        let mut fake = declined();
+        let (code, why) = say(&mut fake, args, &rows).unwrap_err();
+        assert_eq!(code, REFUSED, "{why}");
+        assert!(why.contains("owes no verdict"), "{why}");
+        assert!(why.contains(MOOT_EXIT), "{why}");
+        assert!(
+            !metadata_of(&fake)
+                .keys()
+                .any(|k| k.starts_with(sc::VERDICT_PREFIX)),
+            "{why}"
+        );
+    }
 }
