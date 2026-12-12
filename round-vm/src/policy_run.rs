@@ -57,16 +57,7 @@ pub fn stage(run: &RoundRun, into: &Path) -> Result<(), String> {
         let copy = into.join(&f.name);
         copy_tree(Path::new(&f.path), &copy)
             .map_err(|e| format!("fixture {}: cannot be read: {e}", f.name))?;
-        match spira_config::check_policy::digest_path(&copy) {
-            Ok(d) if d == f.sha256 => {}
-            Ok(d) => {
-                return Err(format!(
-                    "fixture {}: registered digest {} but {} holds {d}",
-                    f.name, f.sha256, f.path
-                ))
-            }
-            Err(e) => return Err(format!("fixture {}: {e}", f.name)),
-        }
+        check_fixture(&f.name, &copy.to_string_lossy(), &f.sha256)?;
     }
     Ok(())
 }
@@ -162,10 +153,10 @@ pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String>
     match spira_config::check_policy::digest_path(Path::new(path)) {
         Ok(d) if d == sha256 => Ok(()),
         Ok(d) => Err(format!(
-            "fixture {name}: registered digest {sha256} but the executor holds {d}"
+            "fixture {name}: registered digest {sha256} but {path} holds {d}"
         )),
         Err(_) if fs::symlink_metadata(path).is_err() => Err(format!(
-            "fixture {name}: absent on the executor (registered digest {sha256})"
+            "fixture {name}: absent at {path} (registered digest {sha256})"
         )),
         Err(e) => Err(format!("fixture {name}: {e}")),
     }

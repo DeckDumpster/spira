@@ -20,7 +20,7 @@ run_entry() {
   [ -n "$entry" ] || return 0
   mkdir -p "$EX/bin" "$EX/work/round-work/.runtime/spira/batch-results"
   printf '%s\n' "$entry" > "$EX/entry.sh"
-  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:@ROUND_VM_DIR@:/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1
+  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:$([ -e "$EX/no-round-vm" ] || echo @ROUND_VM_DIR@):/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1
   rc=$?
   r="$EX/work/round-work/.runtime/spira/batch-results"
   if [ $rc -eq 0 ]; then st=ok; else st=red; fi
@@ -75,7 +75,7 @@ start)
 status)
   p="$EX/passes/$a_round"
   [ -e "$p/started" ] || { echo unknown; exit 0; }
-  [ "$(cat "$p/state")" = running ] && [ -e "$EX/finish-pass" ] && finish_pass
+  [ "$(cat "$p/state")" = running ] && [ -e "$EX/finish-pass" ] && mkdir "$p/finishing" 2>/dev/null && finish_pass
   cat "$p/state" ;;
 ack)
   touch "$EX/acked-$a_round"
@@ -979,7 +979,13 @@ fn a_pass_the_controller_ended_with_a_signal_is_left_running_on_the_executor() {
 }
 
 fn assert_check_read(f: &Fixture, out: &Output, bytes: &str) {
-    assert_eq!(out.status.code(), Some(0), "{}", said(out));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        said(out),
+        std::fs::read_to_string(f.executor().join("entry.out")).unwrap_or_default()
+    );
     let result = std::fs::read_to_string(f.results().join("check.slow.result")).unwrap();
     assert!(result.starts_with("ok "), "{result}");
     let read = std::fs::read_to_string(f.results().join("check.slow.out")).unwrap();
@@ -1029,9 +1035,7 @@ fn a_fixture_whose_bytes_on_the_executor_differ_from_its_digest_runs_no_check_an
     let said = said(&out);
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(
-        said.contains("fixture data")
-            && said.contains(&digest)
-            && said.contains("but the executor holds"),
+        said.contains("fixture data") && said.contains(&digest) && said.contains("holds"),
         "{said}"
     );
     assert_eq!(f.check_runs(), 0, "a check ran: {said}");
@@ -1048,10 +1052,7 @@ fn a_fixture_the_executor_does_not_hold_runs_no_check_and_ends_with_no_verdict()
     let out = f.policy_run(&spec, &[]);
     let said = said(&out);
     assert_eq!(out.status.code(), Some(2), "{said}");
-    assert!(
-        said.contains("fixture data: absent on the executor"),
-        "{said}"
-    );
+    assert!(said.contains("fixture data: absent at"), "{said}");
     assert_eq!(f.check_runs(), 0, "{said}");
 }
 
@@ -1101,4 +1102,41 @@ fn a_restarted_policy_pass_the_executor_holds_running_is_attached_with_nothing_s
     );
     assert_eq!(f.pass_calls("start", "pass-held"), 1);
     assert_eq!(f.suite_invocations(), 1);
+}
+
+#[test_id(th1s2kk)]
+#[test]
+fn a_policy_run_against_a_driver_that_predates_the_fixture_check_is_refused_before_fixtures_or_start(
+) {
+    let f = Fixture::new("exec-fixture-old-driver");
+    f.present_image();
+    f.forget_calls();
+    f.install_driver(&format!("release=0.0.1-old\ncontract={OLD_CONTRACT}\n"));
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &["--pass-id", "pass-old-driver"]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("DRIVER-INCOMPATIBLE") && text.contains("install a round driver"),
+        "{text}"
+    );
+    assert_eq!(f.pass_calls("fixtures", "pass-old-driver"), 0);
+    assert_eq!(f.pass_calls("start", "pass-old-driver"), 0);
+}
+
+#[test_id(trapmsq)]
+#[test]
+fn a_pass_that_finds_no_round_vm_to_check_the_fixtures_with_runs_no_check() {
+    let f = Fixture::new("exec-fixture-no-round-vm");
+    f.present_image();
+    put(&f.executor(), "no-round-vm");
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &[]);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("finds no round-vm to check the fixtures with"),
+        "{text}"
+    );
+    assert_eq!(f.check_runs(), 0, "{text}");
 }

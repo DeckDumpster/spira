@@ -275,7 +275,12 @@ impl Executor {
         let dir = staged.to_string_lossy();
         self.call("fixtures", &["--dir", &dir], None, None)
             .map(drop)
-            .map_err(|f| self.said("fixtures", f))
+            .map_err(|f| {
+                format!(
+                    "{}; the adapter must implement the fixtures verb of the round executor contract (round-vm/README.md)",
+                    self.said("fixtures", f)
+                )
+            })
     }
 
     pub fn clear(&self) -> Result<(), String> {
