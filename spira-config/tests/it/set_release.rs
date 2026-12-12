@@ -293,7 +293,7 @@ fn outwaiting_the_capture(config: &str) -> String {
         .lines()
         .map(|l| match l.strip_suffix(" }") {
             Some(head) if l.starts_with("slow-timeout") => {
-                format!("{head}, grace-period = \"120s\" }}\n")
+                format!("{head}, grace-period = \"60s\" }}\n")
             }
             _ => format!("{l}\n"),
         })
