@@ -412,6 +412,7 @@ pub struct Conn {
     on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
     call_deadline: Duration,
     start: Option<Start>,
+    until: Option<Instant>,
 }
 
 /// `x.service` -> `/org/freedesktop/systemd1/unit/x_2eservice`: systemd's object path for a unit,
@@ -503,7 +504,14 @@ impl Conn {
             on_pending: None,
             call_deadline: CALL_DEADLINE,
             start: None,
+            until: None,
         }
+    }
+
+    /// Every call until the next `bound_until` also ends by `until`, so several calls share one
+    /// deadline.
+    pub fn bound_until(&mut self, until: Option<Instant>) {
+        self.until = until;
     }
 
     /// Leaves the start's wait: every call after this keeps the call deadline.
@@ -668,11 +676,24 @@ impl Conn {
         }
         self.serial += 1;
         let serial = self.serial;
-        self.sock
-            .write_all(&encode_call_with(
-                serial, dest, path, iface, member, sig, body,
-            ))
-            .map_err(|e| format!("{member}: {e}"))?;
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(self.no_reply(member));
+            }
+            self.sock
+                .set_write_timeout(Some(left))
+                .map_err(|e| format!("{member}: {e}"))?;
+        }
+        let sent = self.sock.write_all(&encode_call_with(
+            serial, dest, path, iface, member, sig, body,
+        ));
+        if self.until.is_some() {
+            self.sock
+                .set_write_timeout(Some(self.call_deadline))
+                .map_err(|e| format!("{member}: {e}"))?;
+        }
+        sent.map_err(|e| format!("{member}: {e}"))?;
         let reply = self.await_reply(member, serial);
         if self.buffered_message() {
             self.announce();
@@ -680,19 +701,27 @@ impl Conn {
         reply
     }
 
+    fn no_reply(&self, member: &str) -> String {
+        format!(
+            "{member}: no reply within {}s",
+            self.call_deadline.as_secs()
+        )
+    }
+
     fn await_reply(&mut self, member: &str, serial: u32) -> Result<Vec<Val>, String> {
-        let deadline = self
-            .start
-            .map_or_else(|| Instant::now() + self.call_deadline, |s| s.until);
+        let deadline = self.start.map_or_else(
+            || {
+                let own = Instant::now() + self.call_deadline;
+                self.until.map_or(own, |u| own.min(u))
+            },
+            |s| s.until,
+        );
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let Some(m) = self.read_msg(left)? else {
                 return Err(match self.start {
                     Some(_) => self.waited(member),
-                    None => format!(
-                        "{member}: no reply within {}s",
-                        self.call_deadline.as_secs()
-                    ),
+                    None => self.no_reply(member),
                 });
             };
             match (m.kind, m.reply_serial) {
@@ -703,6 +732,10 @@ impl Conn {
                 (SIGNAL, _) => {
                     self.pending.push_back(m);
                     self.announce();
+                    // A stream of signals must not carry a shared deadline past its end.
+                    if self.until.is_some_and(|u| Instant::now() >= u) {
+                        return Err(self.no_reply(member));
+                    }
                 }
                 _ => {}
             }
@@ -991,6 +1024,18 @@ mod tests {
                 .contains("255"),
             "refused before anything is sent"
         ); // not a path: a D-Bus object path
+    }
+
+    #[test_id(tnkrj8n)]
+    #[test]
+    fn a_call_past_the_shared_bound_is_refused_without_waiting_for_the_bus() {
+        let (mine, _peer) = UnixStream::pair().unwrap();
+        let mut c = Conn::over(mine);
+        c.bound_until(Some(Instant::now()));
+        assert_eq!(
+            c.call("d", "/p", "i", "GetAll", None),
+            Err("GetAll: no reply within 5s".into())
+        );
     }
 
     #[test_id(tlc5235)]

@@ -1,16 +1,7 @@
 //! systemd, behind a trait: the real one runs `systemctl --user` (or `$SPIRA_SYSTEMCTL`);
 //! unit tests use a fake.
 
-/// What `systemctl show` says about a unit.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct UnitState {
-    /// `ActiveState`: active, inactive, activating, failed, ...
-    pub active: String,
-    /// `Result`: success, exit-code, ...
-    pub result: String,
-    /// `Type`: simple, oneshot, notify, ...
-    pub kind: String,
-}
+pub use runtime::units::ShownState as UnitState;
 
 /// Hard ceiling on one unit's wait when systemd reports no finite start budget.
 pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
@@ -23,6 +14,8 @@ type Now<'a> = &'a dyn Fn() -> std::time::Instant;
 pub trait Events {
     /// The unit's invocation and `ActiveState` now.
     fn read(&mut self, unit: &str) -> Result<UnitChange, String>;
+    /// `ActiveState`, `Result` and `Type` now; `None` when the manager states no such unit.
+    fn state(&mut self, unit: &str) -> Result<Option<UnitState>, String>;
     /// `TimeoutStopSec`; `None` for infinity.
     fn stop_bound(&mut self, unit: &str) -> Result<Option<std::time::Duration>, String>;
     /// The next change to a unit's invocation or state, waiting up to `wait`.
@@ -32,6 +25,9 @@ pub trait Events {
 impl Events for runtime::units::UnitWatch {
     fn read(&mut self, unit: &str) -> Result<UnitChange, String> {
         runtime::units::UnitWatch::read(self, unit)
+    }
+    fn state(&mut self, unit: &str) -> Result<Option<UnitState>, String> {
+        runtime::units::UnitWatch::state(self, unit)
     }
     fn stop_bound(&mut self, unit: &str) -> Result<Option<std::time::Duration>, String> {
         runtime::units::UnitWatch::stop_bound(self, unit)
@@ -87,7 +83,8 @@ pub struct Settled {
     pub stuck: Option<String>,
 }
 
-/// The wait on restarted units: systemd's own events, each unit's stop and start bounds as the
+/// The activation's one connection to the user manager: every state read goes over it, and the
+/// wait on restarted units is its events, each unit's stop and start bounds as the
 /// deadlines. A unit is [`mark`](Watch::mark)ed before it is cycled, so what it was running is
 /// known when its end is waited for.
 pub struct Watch<'a> {
@@ -104,6 +101,17 @@ impl<'a> Watch<'a> {
             now,
             cycles: Default::default(),
         })
+    }
+
+    /// The unit's state; a unit the manager does not have is a failed read.
+    pub fn state(&mut self, unit: &str) -> Result<UnitState, String> {
+        self.state_if_loaded(unit)?
+            .ok_or_else(|| format!("{unit}: the manager states no such unit"))
+    }
+
+    /// [`Watch::state`] for a unit that may rightly not exist.
+    pub fn state_if_loaded(&mut self, unit: &str) -> Result<Option<UnitState>, String> {
+        self.events.state(unit)
     }
 
     /// Takes the unit's current invocation, before it is cycled.
@@ -214,15 +222,15 @@ impl<'a> Watch<'a> {
             .iter()
             .enumerate()
             .map(|(i, u)| {
-                let cycle = self.cycles.get(u);
-                let (at, stuck) = match (&gave_up[i], cycle.and_then(|c| c.out)) {
+                let out = self.cycles.get(u).and_then(|c| c.out);
+                let (at, stuck) = match (&gave_up[i], out) {
                     (_, Some((_, at))) => (at, None),
                     (Some((at, why)), None) => (*at, why.clone()),
                     (None, None) => ((self.now)(), None),
                 };
-                let state = match (&broken, cycle) {
-                    (Some(e), _) => Err(format!("the manager's events broke: {e}")),
-                    (None, _) => sc.state(u),
+                let state = match &broken {
+                    Some(e) => Err(format!("the manager's events broke: {e}")),
+                    None => self.state(u),
                 };
                 Settled {
                     unit: u.clone(),
@@ -246,6 +254,8 @@ pub fn exes_of(pids: &[u32]) -> Vec<std::path::PathBuf> {
 
 pub trait Systemctl {
     fn daemon_reload(&self) -> Result<(), String>;
+    /// A state read by a spawned `systemctl`. Activation never makes one: it reads over
+    /// [`Events::state`], and its tests count the calls here to hold that.
     fn state(&self, unit: &str) -> Result<UnitState, String>;
     /// Subscribes to the user manager's property changes: what a restarted unit is waited on by.
     fn open_events(&self) -> Result<Box<dyn Events + '_>, String>;

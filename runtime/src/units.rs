@@ -1839,7 +1839,7 @@ impl UnitCompletions for ScriptedUnits {
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
+    Arg, Bus, ShownState, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2132,6 +2132,8 @@ mod systemd {
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String>;
         fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>);
         fn end_start(&mut self) {}
+        /// Every call until the next `bound_until` ends by `until`.
+        fn bound_until(&mut self, until: Option<std::time::Instant>);
     }
 
     impl Bus for Conn {
@@ -2157,6 +2159,10 @@ mod systemd {
 
         fn end_start(&mut self) {
             Conn::end_start(self)
+        }
+
+        fn bound_until(&mut self, until: Option<std::time::Instant>) {
+            Conn::bound_until(self, until)
         }
 
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
@@ -2482,10 +2488,16 @@ mod systemd {
     }
 
     fn get_all(bus: &mut impl Bus, path: &str, iface: &str) -> Vec<(String, Val)> {
+        try_get_all(bus, path, iface).unwrap_or_default()
+    }
+
+    fn try_get_all(
+        bus: &mut impl Bus,
+        path: &str,
+        iface: &str,
+    ) -> std::result::Result<Vec<(String, Val)>, String> {
         bus.call(MANAGER, path, PROPS, "GetAll", &[Arg::S(iface.into())])
-            .ok()
-            .and_then(|b| b.first().map(Val::dict))
-            .unwrap_or_default()
+            .map(|b| b.first().map(Val::dict).unwrap_or_default())
     }
 
     fn find<'a>(d: &'a [(String, Val)], k: &str) -> Option<&'a Val> {
@@ -2607,6 +2619,15 @@ mod systemd {
         }
     }
 
+    /// A unit's `ActiveState`, `Result` and `Type` as the manager states them; `result` and
+    /// `kind` are empty for a unit type that has no such property.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct ShownState {
+        pub active: String,
+        pub result: String,
+        pub kind: String,
+    }
+
     /// The user manager's property changes, for a caller that waits on one unit's invocation:
     /// opened once, so every change after it is read in order.
     pub struct UnitWatch<B: Bus = Conn> {
@@ -2640,23 +2661,73 @@ mod systemd {
             Ok(UnitWatch { bus })
         }
 
+        /// Runs one read of a unit under a single call deadline, however many calls it makes.
+        fn bounded<T>(
+            &mut self,
+            read: impl FnOnce(&mut B) -> std::result::Result<T, String>,
+        ) -> std::result::Result<T, String> {
+            self.bus.bound_until(Some(
+                std::time::Instant::now() + unit_run::dbus::CALL_DEADLINE,
+            ));
+            let got = read(&mut self.bus);
+            self.bus.bound_until(None);
+            got
+        }
+
+        fn path_of(bus: &mut B, unit: &str) -> std::result::Result<String, String> {
+            SystemdUnits::<B>::unit_path(bus, unit).map_err(|e| e.to_string())
+        }
+
         /// The unit's invocation and `ActiveState` now.
         pub fn read(&mut self, unit: &str) -> std::result::Result<UnitChange, String> {
-            let path =
-                SystemdUnits::<B>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
-            let seen = change_of(unit, &get_all(&mut self.bus, &path, UNIT_IFACE));
-            match seen.active {
-                Some(_) => Ok(seen),
-                None => Err(format!("{unit}: the manager states no ActiveState")),
-            }
+            self.bounded(|bus| {
+                let path = Self::path_of(bus, unit)?;
+                let seen = change_of(unit, &try_get_all(bus, &path, UNIT_IFACE)?);
+                match seen.active {
+                    Some(_) => Ok(seen),
+                    None => Err(format!("{unit}: the manager states no ActiveState")),
+                }
+            })
+        }
+
+        /// The unit's `ActiveState`, `Result` and `Type` now; `None` when the manager states no
+        /// such unit.
+        pub fn state(&mut self, unit: &str) -> std::result::Result<Option<ShownState>, String> {
+            self.bounded(|bus| {
+                let path = Self::path_of(bus, unit)?;
+                let of_unit = try_get_all(bus, &path, UNIT_IFACE)?;
+                let text = |d: &[(String, Val)], k: &str| {
+                    find(d, k)
+                        .and_then(Val::as_str)
+                        .map(String::from)
+                        .ok_or_else(|| format!("{unit}: the manager states no {k}"))
+                };
+                if find(&of_unit, "LoadState").and_then(Val::as_str) == Some("not-found") {
+                    return Ok(None);
+                }
+                let active = text(&of_unit, "ActiveState")?;
+                let of_type = try_get_all(bus, &path, &type_iface(unit))?;
+                let (result, kind) = if unit.ends_with(".service") {
+                    (text(&of_type, "Result")?, text(&of_type, "Type")?)
+                } else {
+                    let stated = |k: &str| text(&of_type, k).unwrap_or_default();
+                    (stated("Result"), stated("Type"))
+                };
+                Ok(Some(ShownState {
+                    active,
+                    result,
+                    kind,
+                }))
+            })
         }
 
         /// `TimeoutStopUSec`; `None` for infinity.
         pub fn stop_bound(&mut self, unit: &str) -> std::result::Result<Option<Duration>, String> {
-            let path =
-                SystemdUnits::<B>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
-            stop_bound_of(&get_all(&mut self.bus, &path, SERVICE_IFACE))
-                .map_err(|e| format!("{unit}: {e}"))
+            self.bounded(|bus| {
+                let path = Self::path_of(bus, unit)?;
+                stop_bound_of(&try_get_all(bus, &path, SERVICE_IFACE)?)
+                    .map_err(|e| format!("{unit}: {e}"))
+            })
         }
 
         /// The next change to a unit's state or invocation, waiting up to `wait`.
@@ -4854,6 +4925,7 @@ mod tests {
             calls: Arc<Mutex<Vec<String>>>,
             sent: Arc<Mutex<Vec<Sent>>>,
             answers: Arc<Mutex<BTreeMap<String, Vec<Val>>>>,
+            errors: Arc<Mutex<BTreeMap<String, String>>>,
             signals: Arc<Mutex<VecDeque<Msg>>>,
             wire: Arc<
                 std::sync::OnceLock<(
@@ -4918,6 +4990,9 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((member.into(), args.to_vec()));
+                if let Some(e) = self.0.errors.lock().unwrap().get(&key) {
+                    return Err(e.clone());
+                }
                 if let Some(v) = self.0.answers.lock().unwrap().get(&key) {
                     return Ok(v.clone());
                 }
@@ -4948,6 +5023,10 @@ mod tests {
             }
             fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>) {
                 *self.0.on_pending.lock().unwrap() = Some(f);
+            }
+            fn bound_until(&mut self, until: Option<std::time::Instant>) {
+                let bound = if until.is_some() { "bound" } else { "unbound" };
+                self.0.calls.lock().unwrap().push(bound.into());
             }
         }
 
@@ -5062,6 +5141,103 @@ mod tests {
                 ("dolt-beads.service", Some(""), Some("deactivating")),
                 "a signal that states neither is skipped; an all-zero id is none"
             );
+        }
+
+        fn props(entries: &[(&str, &str)]) -> Vec<Val> {
+            vec![Val::Arr(
+                entries
+                    .iter()
+                    .map(|(k, v)| {
+                        Val::Struct(vec![
+                            Val::S((*k).into()),
+                            Val::Var(Box::new(Val::S((*v).into()))),
+                        ])
+                    })
+                    .collect(),
+            )]
+        }
+
+        const PATH_X: &str = "/org/freedesktop/systemd1/unit/x";
+
+        #[test_id(tfwyt8g)]
+        #[test]
+        fn a_watch_reads_active_state_result_and_type_as_the_manager_states_them_under_one_bound() {
+            let f = Fake::default();
+            f.answer(
+                &format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit"),
+                props(&[("LoadState", "loaded"), ("ActiveState", "failed")]),
+            );
+            f.answer(
+                &format!("GetAll {PATH_X} org.freedesktop.systemd1.Service"),
+                props(&[("Result", "exit-code"), ("Type", "oneshot")]),
+            );
+            let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+            let before = f.calls().len();
+            assert_eq!(
+                w.state("job.service"),
+                Ok(Some(ShownState {
+                    active: "failed".into(),
+                    result: "exit-code".into(),
+                    kind: "oneshot".into(),
+                }))
+            );
+            assert_eq!(
+                f.calls()[before..],
+                [
+                    "bound".to_string(),
+                    "LoadUnit /org/freedesktop/systemd1 job.service".into(),
+                    format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit"),
+                    format!("GetAll {PATH_X} org.freedesktop.systemd1.Service"),
+                    "unbound".into(),
+                ]
+            );
+        }
+
+        #[test_id(t8p4y68)]
+        #[test]
+        fn a_watch_read_fails_with_the_bus_error_of_the_call_that_failed() {
+            let unit = format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit");
+            let service = format!("GetAll {PATH_X} org.freedesktop.systemd1.Service");
+            for broken in [&unit, &service] {
+                let f = Fake::default();
+                f.answer(
+                    &unit,
+                    props(&[("LoadState", "loaded"), ("ActiveState", "active")]),
+                );
+                f.errors
+                    .lock()
+                    .unwrap()
+                    .insert(broken.clone(), "GetAll: no reply within 5s".into());
+                let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+                assert_eq!(
+                    w.state("web.service"),
+                    Err("GetAll: no reply within 5s".into()),
+                    "{broken}"
+                );
+                if broken == &unit {
+                    assert_eq!(
+                        w.read("web.service"),
+                        Err("GetAll: no reply within 5s".into())
+                    );
+                } else {
+                    assert_eq!(
+                        w.stop_bound("web.service"),
+                        Err("GetAll: no reply within 5s".into())
+                    );
+                }
+            }
+        }
+
+        #[test_id(tvtqxb7)]
+        #[test]
+        fn a_watch_states_no_state_for_a_unit_the_manager_does_not_have() {
+            let f = Fake::default();
+            f.answer(
+                &format!("GetAll {PATH_X} org.freedesktop.systemd1.Unit"),
+                props(&[("LoadState", "not-found"), ("ActiveState", "inactive")]),
+            );
+            let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+            assert_eq!(w.state("gone.service"), Ok(None));
         }
 
         #[test_id(tuo6dtt)]
