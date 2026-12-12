@@ -59,6 +59,9 @@ pub const REWORKS: &str = "rework/#";
 /// The families that keep a finished thing's last state retained.
 pub const PRS: &str = "pr/+/+";
 pub const ISSUES: &str = "issue/+/+";
+/// Each workflow's latest finished `workflow_dispatch` run, on `run/<repo>/<workflow>`, retained:
+/// `{run, workflow, conclusion, url, branch, sha, actor, at}`.
+pub const RUNS: &str = "run/+/+";
 
 /// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
 pub const DENY_LIST: &str = "registry/denylist";

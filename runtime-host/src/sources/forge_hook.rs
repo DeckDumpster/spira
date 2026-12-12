@@ -1,6 +1,7 @@
 //! The `forge.changed` source: an HTTP listener on a loopback port that takes GitHub App webhook
 //! deliveries on `/github`, reduces each verified one to `{repository, kind, number}` and submits it
 //! as one journaled event. A delivery is a wake, never a message: the rest of the payload is dropped.
+//! A dispatched run's finish is instead read from the forge and published ([`forge_runs`](super::forge_runs)).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -22,16 +23,19 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX_PAGES};
+use super::forge_runs::{GithubRuns, Owed, Runs, DELIVERY, DISPATCH};
+use crate::dial::Dial;
 
 pub const NAME: &str = "forge.changed";
 pub const ROUTE: &str = "github";
-/// The GitHub events [`reduce`] turns into a change.
+/// The GitHub events [`reduce`] does not drop by name.
 pub const EVENTS: &[&str] = &[
     "issues",
     "pull_request",
     "check_suite",
     "push",
     "workflow_job",
+    DELIVERY,
 ];
 pub const KEYS: &[&str] = &[
     "SPIRA_FORGE_HOOK_PORT",
@@ -66,6 +70,7 @@ pub enum Reason {
     Duplicate,
     InFlight,
     Ping,
+    RunUnread,
 }
 
 impl Reason {
@@ -86,6 +91,7 @@ impl Reason {
             Reason::Duplicate => "duplicate",
             Reason::InFlight => "in_flight",
             Reason::Ping => "ping",
+            Reason::RunUnread => "run_unread",
         }
     }
 
@@ -103,7 +109,8 @@ impl Reason {
             | Reason::Kind
             | Reason::Duplicate
             | Reason::Ping
-            | Reason::Record => 200,
+            | Reason::Record
+            | Reason::RunUnread => 200,
         }
     }
 }
@@ -222,6 +229,11 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reduced {
     Change(ForgeChanged),
+    /// A dispatched run of `repository` finished.
+    Run {
+        repository: String,
+        run: u64,
+    },
     Dropped(Reason),
 }
 
@@ -231,6 +243,22 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
         return Ok(Reduced::Dropped(Reason::Ping));
     }
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Reason::Malformed)?;
+    let repository = || {
+        v["repository"]["full_name"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .map(str::to_ascii_lowercase)
+            .ok_or(Reason::Malformed)
+    };
+    if event == DELIVERY {
+        if v["action"] != "completed" || v["workflow_run"]["event"] != DISPATCH {
+            return Ok(Reduced::Dropped(Reason::Kind));
+        }
+        return Ok(Reduced::Run {
+            repository: repository()?,
+            run: v["workflow_run"]["id"].as_u64().ok_or(Reason::Malformed)?,
+        });
+    }
     let (kind, number) = match event {
         "issues" => (ForgeKind::Issue, v["issue"]["number"].as_u64()),
         "pull_request" => (
@@ -267,13 +295,8 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
     {
         return Err(Reason::Malformed);
     }
-    let repository = v["repository"]["full_name"]
-        .as_str()
-        .filter(|r| !r.is_empty())
-        .ok_or(Reason::Malformed)?
-        .to_ascii_lowercase();
     Ok(Reduced::Change(ForgeChanged {
-        repository,
+        repository: repository()?,
         kind,
         number,
     }))
@@ -467,27 +490,39 @@ pub struct Admit {
     pub kinds: BTreeSet<ForgeKind>,
     pub catchup: Handles,
     pub counts: Arc<Counts>,
+    /// Slug to registered name, of the repositories whose runs are published.
+    pub names: BTreeMap<String, String>,
+    /// How the `run/` topics reach the broker; none publishes nothing.
+    pub dial: Option<Dial>,
+}
+
+/// The repositories a delivery may be about.
+#[derive(Clone, Debug, Default)]
+pub struct Repositories {
+    /// Every slug the source admits.
+    pub slugs: BTreeSet<String>,
+    /// Slug to name, of those that are registered.
+    pub names: BTreeMap<String, String>,
 }
 
 /// Every registered repository with a forge remote, and `SPIRA_GH_INTAKE_REPO`, as lowercase `owner/name` slugs. Reads git config: blocking.
-pub fn repositories(
-    cfg: &dyn Fn(&str) -> Result<String, String>,
-) -> Result<BTreeSet<String>, String> {
+pub fn repositories(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Repositories, String> {
     use gh_intake::ports::Repo;
     let home = spira_config::resolve::locate_home_for_process()?;
     let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
     let repo = gh_intake::real::RealRepo::over(home.to_string_lossy().into_owned(), registry);
-    let mut slugs: BTreeSet<String> = repo
-        .all_names()
-        .iter()
-        .filter_map(|n| repo.forge_slug(n))
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let mut names = BTreeMap::new();
+    for name in repo.all_names() {
+        if let Some(slug) = repo.forge_slug(&name) {
+            names.entry(slug.to_ascii_lowercase()).or_insert(name);
+        }
+    }
+    let mut slugs: BTreeSet<String> = names.keys().cloned().collect();
     let explicit = cfg("SPIRA_GH_INTAKE_REPO")?.trim().to_ascii_lowercase();
     if !explicit.is_empty() {
         slugs.insert(explicit);
     }
-    Ok(slugs)
+    Ok(Repositories { slugs, names })
 }
 
 /// A claimed delivery id: remembered once journaled, released on any other end, a cancelled one included.
@@ -520,6 +555,7 @@ struct Ctx {
     counts: Arc<Counts>,
     dedupe: Mutex<Dedupe>,
     catchup: Arc<CatchUp>,
+    runs: Arc<Runs>,
     reading: tokio::sync::Mutex<()>,
 }
 
@@ -571,12 +607,14 @@ impl Ctx {
         };
         self.journal(id, event, body, at).await?;
         held.done = true;
+        self.runs.kick();
         Ok(())
     }
 
     async fn journal(&self, id: &str, event: &str, body: &[u8], at: u64) -> Result<(), Reason> {
         let change = match reduce(event, body)? {
             Reduced::Dropped(r) => return Err(r),
+            Reduced::Run { repository, run } => return self.owe(id, repository, run, at).await,
             Reduced::Change(c) => c,
         };
         if !self.repos.contains(&change.repository) {
@@ -595,6 +633,30 @@ impl Ctx {
             Ok(Ok(())) => {}
             _ => return Err(Reason::Journal),
         }
+        self.delivered(id, at).await;
+        Ok(())
+    }
+
+    /// Keeps a finished run until it is published: the durable record its delivery needs.
+    async fn owe(&self, id: &str, repository: String, run: u64, at: u64) -> Result<(), Reason> {
+        if !self.runs.names.contains_key(&repository) {
+            return Err(Reason::Repository);
+        }
+        let owed = Owed {
+            repository,
+            run,
+            delivery: id.to_string(),
+        };
+        let runs = self.runs.clone();
+        let kept = on_pool("forge run owed", Arc::new(move || runs.owe(owed.clone()))).await;
+        if !matches!(kept, Ok(Ok(()))) {
+            return Err(Reason::Journal);
+        }
+        self.delivered(id, at).await;
+        Ok(())
+    }
+
+    async fn delivered(&self, id: &str, at: u64) {
         let (run, owned, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
         let recorded = on_pool(
             "forge hook delivered",
@@ -619,7 +681,6 @@ impl Ctx {
         if record.is_some() {
             self.counts.note(Reason::Record).await;
         }
-        Ok(())
     }
 }
 
@@ -826,6 +887,7 @@ pub struct ForgeHook {
     pub max_conns: usize,
     pub counts: Arc<Counts>,
     pub catchup: Arc<CatchUp>,
+    pub runs: Arc<Runs>,
 }
 
 impl ForgeHook {
@@ -839,6 +901,8 @@ impl ForgeHook {
             kinds,
             catchup: handles,
             counts,
+            names,
+            dial,
         } = admit;
         let num = |k: &str| -> Result<u64, String> {
             cfg(k)?
@@ -856,8 +920,15 @@ impl ForgeHook {
         let secret_file = cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?.trim().to_string();
         let io = Duration::from_secs(num("SPIRA_FORGE_HOOK_IO_SECS")?.max(1));
         let run_dir = PathBuf::from(cfg("SPIRA_RUN")?);
+        let api = cfg("SPIRA_GH_API")?;
+        let runs = Arc::new(Runs::new(
+            Arc::new(GithubRuns { api: api.clone() }),
+            dial,
+            names,
+            run_dir.clone(),
+        ));
         let log = GithubLog {
-            api: cfg("SPIRA_GH_API")?,
+            api,
             app_id: cfg("SPIRA_GH_APP_ID")?.trim().to_string(),
             key_file: cfg("SPIRA_GH_APP_KEY")?.trim().into(),
             io,
@@ -881,6 +952,7 @@ impl ForgeHook {
             max_conns: (num("SPIRA_FORGE_HOOK_MAX_CONNS")? as usize).max(1),
             counts,
             catchup,
+            runs,
         })
     }
 
@@ -896,6 +968,7 @@ impl ForgeHook {
             counts: self.counts.clone(),
             dedupe: Mutex::new(dedupe),
             catchup: self.catchup.clone(),
+            runs: self.runs.clone(),
             reading: Default::default(),
         })
     }
@@ -940,11 +1013,16 @@ impl ForgeHook {
         let mut conns: JoinSet<()> = JoinSet::new();
         let mut reads: JoinSet<()> = JoinSet::new();
         reads.spawn(catch_up(ctx.clone()));
+        let mut publishing: JoinSet<()> = JoinSet::new();
+        publishing.spawn(ctx.runs.clone().serve(ctx.counts.clone()));
         loop {
             tokio::select! {
                 _ = &mut stop => return,
                 _ = tx.closed() => return,
-                _ = self.catchup.handles.returned() => { reads.spawn(catch_up(ctx.clone())); }
+                _ = self.catchup.handles.returned() => {
+                    ctx.runs.kick();
+                    reads.spawn(catch_up(ctx.clone()));
+                }
                 Some(_) = reads.join_next(), if !reads.is_empty() => {}
                 accepted = listener.accept() => {
                     let Ok((mut tcp, _)) = accepted else { continue };

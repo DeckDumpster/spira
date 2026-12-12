@@ -1,0 +1,389 @@
+//! The `run/<repo>/<workflow>` topics: each workflow's latest finished `workflow_dispatch` run,
+//! read from the forge after its delivery and retained. Read on demand; nothing is woken by it.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use runtime::sources::on_pool;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+use tokio::time::timeout;
+
+use super::forge_hook::{Counts, Reason, NAME};
+use crate::dial::Dial;
+use crate::resident_topics::ResidentTopics;
+
+/// The GitHub event announcing a run, and the run's own triggering event that is published.
+pub const DELIVERY: &str = "workflow_run";
+pub const DISPATCH: &str = "workflow_dispatch";
+
+/// Finished runs owed to the broker that are kept; the oldest goes first.
+const OWED_CAP: usize = 32;
+const DEADLINE: Duration = Duration::from_secs(5);
+
+/// One run of a repository, as the forge's REST API answers it. Blocking.
+pub trait RunReader: Send + Sync {
+    fn run(&self, slug: &str, run: u64) -> Result<Value, String>;
+}
+
+/// The forge's REST API under the App installation token.
+pub struct GithubRuns {
+    pub api: String,
+}
+
+impl RunReader for GithubRuns {
+    fn run(&self, slug: &str, run: u64) -> Result<Value, String> {
+        use gh_intake::ports::Http;
+        let url = format!(
+            "{}/repos/{slug}/actions/runs/{run}", // not a path: a GitHub API route
+            self.api.trim_end_matches('/')
+        );
+        let (status, body) =
+            gh_intake::real::RealHttp::from_broker().get(&url, DEADLINE.as_secs())?;
+        if status != 200 {
+            return Err(format!("{url}: status code {status}"));
+        }
+        serde_json::from_slice(&body).map_err(|e| format!("{url}: {e}"))
+    }
+}
+
+/// A finished run a delivery announced and the broker has not yet been given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owed {
+    pub repository: String,
+    pub run: u64,
+    pub delivery: String,
+}
+
+/// The value a topic holds, ordered by when its run finished.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    at: u64,
+    run: u64,
+    value: Value,
+}
+
+/// What survives a restart: the runs still owed, and what each topic holds.
+#[derive(Default, Serialize, Deserialize)]
+struct Ledger {
+    owed: VecDeque<Owed>,
+    latest: BTreeMap<String, Kept>,
+}
+
+struct Finish {
+    workflow: String,
+    at: u64,
+    run: u64,
+    value: Value,
+}
+
+/// `run`'s finish, `None` when it was not dispatched, and an error when the answer does not show a
+/// finished run whole.
+fn finish(run: &Value) -> Result<Option<Finish>, String> {
+    let text = |v: &Value, what: &str| {
+        v.as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("the run has no {what}"))
+    };
+    if text(&run["event"], "event")? != DISPATCH {
+        return Ok(None);
+    }
+    if run["status"] != "completed" {
+        return Err("the run is not completed".into());
+    }
+    let id = run["id"].as_u64().ok_or("the run has no id")?;
+    let path = text(&run["path"], "workflow path")?;
+    let file = path.split('@').next().unwrap_or_default();
+    let workflow = file.rsplit('/').next().unwrap_or_default().to_string();
+    let at = text(&run["updated_at"], "finish time")?;
+    let at = reconciler_pure::clock::epoch_of_iso(&at).ok_or("the run's time does not parse")?;
+    let value = json!({
+        "run": id,
+        "workflow": workflow,
+        "conclusion": text(&run["conclusion"], "conclusion")?,
+        "url": text(&run["html_url"], "url")?,
+        "branch": run["head_branch"],
+        "sha": text(&run["head_sha"], "sha")?,
+        "actor": text(&run["actor"]["login"], "actor")?,
+        "at": at,
+    });
+    Ok(Some(Finish {
+        workflow,
+        at,
+        run: id,
+        value,
+    }))
+}
+
+pub struct Runs {
+    pub reader: Arc<dyn RunReader>,
+    /// `None`: nothing is published.
+    pub dial: Option<Dial>,
+    /// Lowercase forge slug to the registered repository's name.
+    pub names: BTreeMap<String, String>,
+    run_dir: PathBuf,
+    writing: Mutex<()>,
+    publisher: Mutex<Option<ResidentTopics>>,
+    kick: Notify,
+}
+
+impl Runs {
+    pub fn new(
+        reader: Arc<dyn RunReader>,
+        dial: Option<Dial>,
+        names: BTreeMap<String, String>,
+        run_dir: PathBuf,
+    ) -> Self {
+        Runs {
+            reader,
+            dial,
+            names,
+            run_dir,
+            writing: Mutex::new(()),
+            publisher: Mutex::new(None),
+            kick: Notify::new(),
+        }
+    }
+
+    /// A cause to try what is owed again.
+    pub(crate) fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    fn held(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: taken only on the pool
+    }
+
+    fn read_ledger(&self) -> std::io::Result<Ledger> {
+        match std::fs::read(self.run_dir.join("forge-hook").join("runs.json")) {
+            Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn edit_ledger(&self, edit: impl FnOnce(&mut Ledger)) -> std::io::Result<()> {
+        let _held = self.held();
+        let mut ledger = self.read_ledger()?;
+        edit(&mut ledger);
+        let dir = self.run_dir.join("forge-hook");
+        std::fs::create_dir_all(&dir)?;
+        let staged = dir.join("runs.tmp");
+        std::fs::write(&staged, serde_json::to_vec(&ledger)?)?;
+        std::fs::rename(staged, dir.join("runs.json"))
+    }
+
+    /// Keeps `owed` until the broker has it. Blocking.
+    pub(crate) fn owe(&self, owed: Owed) -> std::io::Result<()> {
+        self.edit_ledger(|l| {
+            l.owed
+                .retain(|o| (&o.repository, o.run) != (&owed.repository, owed.run));
+            l.owed.push_back(owed);
+            while l.owed.len() > OWED_CAP {
+                l.owed.pop_front();
+            }
+        })
+    }
+
+    fn settle(&self, done: &Owed) -> std::io::Result<()> {
+        self.edit_ledger(|l| l.owed.retain(|o| o != done))
+    }
+
+    /// Runs `with` on the publisher, built at first use holding every kept value, which each
+    /// connect then says again. Blocking.
+    fn on_publisher<T>(
+        &self,
+        dial: &Dial,
+        with: impl FnOnce(&ResidentTopics) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut publisher = self.publisher.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: taken only on the pool
+        let topics = match publisher.take() {
+            Some(t) => t,
+            None => {
+                let source = crate::pr_topics::source_publisher(dial).map_err(|e| e.to_string())?;
+                let topics = ResidentTopics::new(source);
+                let kept = {
+                    let _held = self.held();
+                    self.read_ledger().map_err(|e| e.to_string())?.latest
+                };
+                topics.hold(kept.into_iter().map(|(t, k)| (t, k.value)).collect());
+                topics.connect();
+                topics
+            }
+        };
+        with(publisher.insert(topics))
+    }
+
+    /// Says what the last process kept, to a broker that may have lost it. Blocking.
+    fn restore(&self) -> Result<(), String> {
+        let Some(dial) = &self.dial else {
+            return Ok(());
+        };
+        let any = {
+            let _held = self.held();
+            !self
+                .read_ledger()
+                .map_err(|e| e.to_string())?
+                .latest
+                .is_empty()
+        };
+        if any {
+            self.on_publisher(dial, |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    /// Retains `finish` on its topic unless that topic already holds one as late. Blocking.
+    fn publish(&self, name: &str, finish: &Finish) -> Result<(), String> {
+        let Some(dial) = &self.dial else {
+            return Ok(());
+        };
+        let topic = format!(
+            "run/{}/{}",
+            spira_pub::segment(name),
+            spira_pub::segment(&finish.workflow)
+        );
+        let later = {
+            let _held = self.held();
+            let ledger = self.read_ledger().map_err(|e| e.to_string())?;
+            ledger
+                .latest
+                .get(&topic)
+                .is_some_and(|k| (k.at, k.run) >= (finish.at, finish.run))
+        };
+        if later {
+            return Ok(());
+        }
+        self.on_publisher(dial, |t| t.publish_one(&topic, &finish.value))?;
+        let kept = Kept {
+            at: finish.at,
+            run: finish.run,
+            value: finish.value.clone(),
+        };
+        self.edit_ledger(|l| {
+            l.latest.insert(topic, kept);
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Tries each owed run once. What cannot be read or published stays owed and is counted.
+    async fn pass(self: &Arc<Self>, counts: &Counts) {
+        let runs = self.clone();
+        let owed = on_pool(
+            "forge runs owed",
+            Arc::new(move || {
+                let _held = runs.held();
+                runs.read_ledger().map(|l| l.owed)
+            }),
+        )
+        .await;
+        let owed = match owed {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return say(format!("owed runs not read: {e}")).await,
+            Err(e) => return say(format!("owed runs not read: {e}")).await,
+        };
+        for o in owed {
+            if let Err(why) = self.one(&o, counts).await {
+                counts.note(Reason::RunUnread).await;
+                say(format!("run {} of {}: {why}", o.run, o.repository)).await;
+            }
+        }
+    }
+
+    async fn one(self: &Arc<Self>, owed: &Owed, counts: &Counts) -> Result<(), String> {
+        let finished = match self.names.get(&owed.repository) {
+            None => Some(Reason::Repository),
+            Some(name) => {
+                let (runs, slug, id) = (self.clone(), owed.repository.clone(), owed.run);
+                let read = on_pool("forge run", Arc::new(move || runs.reader.run(&slug, id)));
+                let run = timeout(DEADLINE, read)
+                    .await
+                    .map_err(|_| "the forge did not answer within its deadline".to_string())?
+                    .map_err(|e| e.to_string())??;
+                match finish(&run)? {
+                    None => Some(Reason::Kind),
+                    Some(f) => {
+                        let (runs, name, f) = (self.clone(), name.clone(), Arc::new(f));
+                        on_pool(
+                            "forge run publish",
+                            Arc::new(move || runs.publish(&name, &f)),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())??;
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(dropped) = finished {
+            counts.note(dropped).await;
+        }
+        let (runs, done) = (self.clone(), owed.clone());
+        on_pool("forge run settled", Arc::new(move || runs.settle(&done)))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Restores what was kept, then one pass at the start and one after each kick.
+    pub(crate) async fn serve(self: Arc<Self>, counts: Arc<Counts>) {
+        let runs = self.clone();
+        match on_pool("forge runs restored", Arc::new(move || runs.restore())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => say(format!("kept runs not restored: {why}")).await,
+            Err(e) => say(format!("kept runs not restored: {e}")).await,
+        }
+        loop {
+            self.pass(&counts).await;
+            self.kick.notified().await;
+        }
+    }
+}
+
+async fn say(what: String) {
+    let line = crate::stamped(&format!("spira-runtime: source {NAME}: {what}"));
+    let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({
+            "id": 7, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+            "html_url": "https://forge.test/o/r/actions/runs/7", "head_branch": "main",
+            "head_sha": "abc", "actor": {"login": "someone"},
+            "path": ".github/workflows/deploy.yml@refs/heads/main",
+            "updated_at": "1970-01-01T00:01:00Z",
+        });
+        edit(&mut v);
+        v
+    }
+
+    #[test_id(tnx5iia)]
+    #[test]
+    fn a_finish_is_named_by_its_workflows_file_and_carries_the_forges_own_words() {
+        let f = finish(&run(|_| {})).unwrap().unwrap();
+        assert_eq!(f.workflow, "deploy.yml");
+        assert_eq!((f.at, f.run), (60, 7));
+        assert_eq!(f.value["conclusion"], "failure");
+    }
+
+    #[test_id(tvv4tia)]
+    #[test]
+    fn a_run_not_dispatched_is_not_a_finish_and_one_read_in_part_is_an_error() {
+        for event in ["pull_request", "push", "schedule"] {
+            assert!(finish(&run(|v| v["event"] = json!(event)))
+                .unwrap()
+                .is_none());
+        }
+        assert!(finish(&run(|v| v["conclusion"] = Value::Null)).is_err());
+        assert!(finish(&run(|v| v["status"] = json!("in_progress"))).is_err());
+        assert!(finish(&json!({"message": "Not Found"})).is_err());
+    }
+}

@@ -10,6 +10,12 @@ type Dialer = Arc<dyn Fn(&str) -> Result<Publisher, PubError> + Send + Sync>;
 #[derive(Clone)]
 pub struct Dial(Dialer);
 
+impl std::fmt::Debug for Dial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Dial")
+    }
+}
+
 impl Dial {
     pub fn new(dial: impl Fn(&str) -> Result<Publisher, PubError> + Send + Sync + 'static) -> Dial {
         Dial(Arc::new(dial))
