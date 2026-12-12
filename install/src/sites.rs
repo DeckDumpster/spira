@@ -247,8 +247,14 @@ pub fn dolt_port(
     )
 }
 
+/// How a release tool ended, and everything it printed.
+pub struct Ran {
+    pub code: i32,
+    pub output: String,
+}
+
 /// Runs a release tool by name.
-pub type Run<'a> = &'a mut dyn FnMut(&str, &[&str]) -> Result<(), String>;
+pub type Run<'a> = &'a mut dyn FnMut(&str, &[&str]) -> Ran;
 
 /// The hooks phase's commit hooks, armed in the registered checkout. `run` runs a release tool;
 /// `Ok(Some(line))` is the skip line.
@@ -257,10 +263,17 @@ pub fn commit_hooks(sites: &Sites, dry: bool, run: Run) -> Result<Option<String>
         Ok(c) => c,
         Err(why) => return Ok(Some(format!("{why} — no commit hooks to arm"))),
     };
-    if !dry {
-        run("exclude.sh", &["install", checkout])?;
+    if dry {
+        return Ok(None);
     }
-    Ok(None)
+    let ran = run("exclude.sh", &["install", checkout]);
+    let said = ran.output.trim_end();
+    match ran.code {
+        0 => Ok(None),
+        // exclude.sh's "no harness tree": a product-only checkout has nothing to guard.
+        3 => Ok(Some(said.to_string())),
+        code => Err(format!("exclude.sh install exit {code}: {said}")),
+    }
 }
 
 /// The release's default desired state, then the operator's fragments.
@@ -426,7 +439,10 @@ mod tests {
         let mut ran = Vec::new();
         let said = commit_hooks(&b.sites(), false, &mut |tool, args| {
             ran.push(format!("{tool} {}", args.join(" ")));
-            Ok(())
+            Ran {
+                code: 0,
+                output: String::new(),
+            }
         });
         assert_eq!(said, Ok(None));
         assert_eq!(
@@ -444,6 +460,35 @@ mod tests {
             .expect("a skip line");
         assert!(line.contains("home_repo 'spira'"), "{line}");
         assert!(!line.contains("  "), "an empty path: {line}");
+    }
+
+    fn hooks_after_exit(code: i32, output: &str) -> Result<Option<String>, String> {
+        let b = Box_::new("checkout");
+        b.mkdir("checkout/.git");
+        commit_hooks(&b.sites(), false, &mut |_, _| Ran {
+            code,
+            output: output.to_string(),
+        })
+    }
+
+    #[test_id(trh1y3d)]
+    #[test]
+    fn a_checkout_with_no_harness_tree_is_a_skip_in_the_tools_own_words() {
+        let said = "exclude: no harness tree in r/smoke-repo — nothing to guard here";
+        assert_eq!(
+            hooks_after_exit(3, &format!("{said}\n")),
+            Ok(Some(said.to_string()))
+        );
+    }
+
+    #[test_id(t1tybt8)]
+    #[test]
+    fn a_failed_arming_names_the_exit_code_and_everything_the_tool_printed() {
+        let said = "exclude: appended the ignore stanza\n\
+                    exclude: no executable hook at X/hooks/pre-commit — hook NOT armed";
+        let e = hooks_after_exit(1, &format!("{said}\n")).unwrap_err();
+        // The whole line: no cause the tool did not print.
+        assert_eq!(e, format!("exclude.sh install exit 1: {said}"));
     }
 
     #[test_id(thlkfj7)]
