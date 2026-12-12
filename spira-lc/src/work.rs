@@ -2722,14 +2722,14 @@ fn judge_reviews(
             if retire && !folded && !ordered.is_empty() {
                 return Err((REFUSED, format!("refused: work done: {dep} waits on {}, an order {} would not keep; draft {dep} instead", ordered.join(" "), a.survivor)));
             }
-            match survivor {
-                Ok(s) => Verdict::Amend {
+            {
+                let s = survivor?;
+                Verdict::Amend {
                     evidence: a.evidence.clone(),
                     survivor: a.survivor.clone(),
                     survivor_title: s.title,
                     retire,
-                },
-                Err(refusal) => return Err(refusal),
+                }
             }
         } else if let Some(d) = ::bead::draft_body(notes, title) {
             Verdict::Draft(d, title.clone())
