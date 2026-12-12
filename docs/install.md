@@ -267,7 +267,9 @@ landing ref carries `.github/workflows/deploy.yml` while its publish remote is `
 of the candidate's own `gate.steps`, `.spira/testenv.toml` and gate column. Write the policy on stdin:
 `spira-config repo policy set <name> < policy.toml`, with one `[[check]]` per gate check (`name`, `argv`,
 `image`, and optionally `env`, `timeout`, `needs`, `fixtures`) and one `[[fixture]]` per read-only host path
-(`name`, `path`, `sha256` from `spira-config repo policy digest <path>`). `repo policy show|list|rm` read and
+(`name`, `path`, `sha256` from `spira-config repo policy digest <path>`). A top-level `isolation = "offline"`
+runs those checks with no network or capability, on a digest-pinned image already on a rootless runtime
+(see `spira-config`'s README). `repo policy show|list|rm` read and
 remove it. The gate then runs every registered check on the candidate merged onto its landing ref, refuses to
 judge (`NO_VERDICT`) when a fixture no longer matches its digest or the policy cannot be read, and records the
 policy's identity in each verdict. `testenv <branch> <name>` runs the same checks before a submit. A policy is

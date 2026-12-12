@@ -259,6 +259,20 @@ pub(crate) fn prepare_slot(repo: &Path, slot: &Path, commit: &str) -> Result<(),
     }
 }
 
+/// A self-contained checkout of `commit` at `dir`, which must not exist: its object store holds
+/// that commit alone and borrows nothing from `repo`, so it is whole inside a container.
+pub fn private_checkout(repo: &Path, dir: &Path, commit: &str) -> Result<(), String> {
+    let from = fs::canonicalize(repo).map_err(|e| format!("{}: {e}", repo.display()))?;
+    let from = from.display().to_string();
+    git(repo, &["init", "-q", &dir.display().to_string()])?;
+    git(
+        dir,
+        &["fetch", "-q", "--depth=1", "--no-tags", &from, commit],
+    )?;
+    git(dir, &["checkout", "-q", "--detach", commit])?;
+    Ok(())
+}
+
 pub struct Request<'a> {
     pub repo: &'a Path,
     pub rev: &'a str,

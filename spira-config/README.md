@@ -100,6 +100,7 @@ prints every repository that has one; `rm <name>` removes it and keeps the regis
 prints the digest to register for a file or a directory. `repo rm` removes the policy with the registration.
 
 ```
+isolation = "offline"         # optional, policy-wide; see below
 [[check]]
 name = "lint"                 # a plain word
 argv = ["cargo", "clippy"]    # not empty
@@ -121,6 +122,13 @@ and on the home repository; changing a repository's mode to a refused one while 
 is refused too, and the refusal names `repo policy rm`. A policy that cannot be read is an error for every
 reader; none falls back to the tree's declaration. A directory's digest covers every relative path and every
 file's content; a symlink is refused.
+
+`isolation = "offline"` runs every gate check in an isolated container: a runtime verified rootless, an image
+already on it under its digest and never pulled, no network, no capabilities, no new privileges, and no mounts
+but a private checkout of the commit under test and the check's fixtures, read-only. It is refused, naming the
+field, with an image that is not `<ref>@sha256:<64 lowercase hex>`, with a check that sets `needs`, and with
+round checks, which no round isolates yet (so a `queue.local` repository cannot have it). Both identities
+cover it; a policy without it keeps the identities it had.
 
 A `queue.local` repository's policy has two independent lists: `[[check]]`, the fast gate checks each
 candidate passes, and `[[round_check]]`, the full round checks of the combined round, of the same shape and
