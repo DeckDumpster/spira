@@ -437,7 +437,7 @@ fn door_create_writes(
         }
     }
     if through_bead {
-        if let Err(why) = set_request_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
+        if let Err(why) = set_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
             complain(&format!("bead: file: {new_id} filed but not recorded as filed through bead ({why}), so it has no lifecycle row and cannot be claimed. Once the content door answers: spira-lc content update {new_id} --set-metadata {}=true, then spira-lc create-bead {new_id} --ready", bead::FILED_THROUGH_BEAD_KEY));
             return 1;
         }
