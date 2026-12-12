@@ -9,7 +9,7 @@ use spira_config::fact_kind;
 use super::{
     actor, converge_orphans, czar_ok, idents, landing_log, lc_abandon, lc_eject_member,
     owner_refused, read_text, repo_path, require_lc, resolve, statute_gate, take_lock, title_line,
-    World, FAIL, OK, USAGE,
+    Ctx, World, FAIL, OK, USAGE,
 };
 use crate::cli::Text;
 use crate::ident::bounded_text;
@@ -733,12 +733,16 @@ fn abandon_locked(
 }
 
 /// The first prerequisite in `row`'s recorded stack, transitively, that is held, ejected at its
-/// current tip, or whose row cannot be read; its dependent would carry that prerequisite's
-/// commits into a batch.
-fn barred_prereq(w: &World, row: &crate::model::LcBeadRow) -> Option<String> {
+/// current tip, batch-red at its current or recorded tip, or whose row cannot be read; its
+/// dependent would carry that prerequisite's commits into a batch.
+fn barred_prereq(w: &World, c: &Ctx, row: &crate::model::LcBeadRow) -> Option<String> {
+    let red = |id: &str, tip: &str| super::round::batch_red_at(c, id, tip);
     let mut seen = std::collections::HashSet::new();
-    let mut todo: Vec<String> = row.stack.keys().cloned().collect();
-    while let Some(p) = todo.pop() {
+    let mut todo: Vec<(String, String)> = row.stack.clone().into_iter().collect();
+    while let Some((p, at)) = todo.pop() {
+        if red(&p, &at) {
+            return Some(p);
+        }
         if !seen.insert(p.clone()) {
             continue;
         }
@@ -746,11 +750,15 @@ fn barred_prereq(w: &World, row: &crate::model::LcBeadRow) -> Option<String> {
             None => return Some(p),
             Some(pr)
                 if !pr.holds.is_empty()
-                    || (pr.ejected_red_tip.is_some() && pr.ejected_red_tip == pr.tip) =>
+                    || (pr.ejected_red_tip.is_some() && pr.ejected_red_tip == pr.tip)
+                    || pr
+                        .tip
+                        .as_deref()
+                        .is_some_and(|t| !t.is_empty() && red(&p, t)) =>
             {
                 return Some(p)
             }
-            Some(pr) => todo.extend(pr.stack.into_keys()),
+            Some(pr) => todo.extend(pr.stack),
         }
     }
     None
@@ -1016,7 +1024,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             ));
         } else if !r.holds.is_empty() {
             skips.push(format!("{id}: held ({}) — not admitted", r.holds.join(",")));
-        } else if let Some(p) = barred_prereq(w, &r) {
+        } else if let Some(p) = barred_prereq(w, &c, &r) {
             skips.push(format!("{id}: stacked on held {p} — not admitted"));
         } else if let Err(why) = super::steward::admit(w, &c, &path, &id, &tip, None) {
             skips.push(why);
@@ -1032,8 +1040,9 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     if let Some(given) = a.head {
         // The caller's head carries every member it names: one left out is a head that is not
         // the batch's, so nothing is cut.
+        // With the `no cut` line, so the reasons reach the log it does.
         for s in &skips {
-            w.out(format!("queue open-batch: skip — {s}"));
+            w.err(format!("queue open-batch: skip — {s}"));
         }
         if !skips.is_empty() || admitted.is_empty() {
             w.err(format!("queue open-batch: no cut — {given} is the head of every member named, and {} of them {} not admitted for {name}", skips.len().max(1), if skips.len() > 1 { "were" } else { "was" }));

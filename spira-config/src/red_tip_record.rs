@@ -1,8 +1,22 @@
-//! The batcher's record of the tip a red was attributed to: `<run>/batcher-red-tips/<repo>/<id>`,
-//! first word the tip. The cut and the doors that withdraw a red name it through here.
+//! The two records of a red tip. The batcher's, of the tip a red was attributed to:
+//! `<run>/batcher-red-tips/<repo>/<id>`, first word the tip. The queue's, of the tips a batch
+//! turned red: `<queue_dir>/<repo>/red-tips`, a `<id> <tip>` line each. The cut and the queue's
+//! admission read the second through [`batch_red_at`], so neither names what the other refuses.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub const BATCH_RED_FILE: &str = "red-tips";
+
+/// Whether `id` at `tip`, or an abbreviation of it either way round, went red in a batch.
+pub fn batch_red_at(queue_dir: &Path, repo: &str, id: &str, tip: &str) -> bool {
+    let text = fs::read_to_string(queue_dir.join(repo).join(BATCH_RED_FILE)).unwrap_or_default();
+    text.lines().any(|l| {
+        l.split_once(' ').is_some_and(|(i, t)| {
+            i == id && !t.is_empty() && (tip.starts_with(t) || t.starts_with(tip))
+        })
+    })
+}
 
 pub fn path(run: &Path, repo: &str, id: &str) -> PathBuf {
     run.join("batcher-red-tips").join(repo).join(id)

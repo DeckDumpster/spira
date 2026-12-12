@@ -184,6 +184,9 @@ Every owner ejection first records the member's tip under `<run>/batcher-red-tip
 eject is then accepted. A later cut leaves out a member whose tip equals the recorded one; a new commit
 changes the tip and readmits it.
 
+A cut also leaves out a member at a tip the queue records as red in a batch (`red-tips` under the repo's
+queue directory), and every member stacked on such a tip: the same predicate `batch open` admits by.
+
 The end of the corpus run is typed from the exit code of `round-vm`:
 
 | Exit | Read as |

@@ -5093,6 +5093,45 @@ fn open_batch_does_not_admit_when_the_lifecycle_row_cannot_be_read() {
     assert!(t.out().contains("no cut — nothing admissible for spira"));
 }
 
+#[test_id(tx5hrt1)]
+#[test]
+fn open_batch_at_a_given_head_says_why_it_cuts_nothing_where_it_says_no_cut() {
+    let t = T::new(LandMode::Queue);
+    t.git.set("origin/main", "b0");
+    *t.git.branches.borrow_mut() = vec![("spira/sp-a".into(), "ta".into())];
+    t.lc_row("sp-a", "CERTIFIED", "ta", 1);
+    fs::create_dir_all(t.qfile("red-tips").parent().unwrap()).unwrap();
+    fs::write(t.qfile("red-tips"), "sp-a ta\n").unwrap();
+    let args = ["open-batch", "--members", "sp-a", "--head", "h1"];
+    assert_eq!(t.run(&args), 1);
+    let err = t.err();
+    assert!(
+        err.contains("skip — sp-a: ta already went red in a batch"),
+        "{err}"
+    );
+    assert!(err.contains("no cut — h1"), "{err}");
+}
+
+#[test_id(tvq1m6p)]
+#[test]
+fn open_batch_does_not_admit_a_member_stacked_on_a_tip_that_went_red_in_a_batch() {
+    let t = T::new(LandMode::Queue);
+    t.git.set("origin/main", "b0");
+    *t.git.branches.borrow_mut() = vec![
+        ("spira/sp-a".into(), "ta2".into()),
+        ("spira/sp-b".into(), "tb".into()),
+    ];
+    t.lc_row("sp-a", "REWORK", "ta2", 1);
+    t.lc_row("sp-b", "CERTIFIED", "tb", 2);
+    t.lc.rows.borrow_mut().as_mut().unwrap()[1].stack =
+        [("sp-a".to_string(), "ta".to_string())].into();
+    fs::create_dir_all(t.qfile("red-tips").parent().unwrap()).unwrap();
+    fs::write(t.qfile("red-tips"), "sp-a ta\n").unwrap();
+    assert_eq!(t.run(&["open-batch", "--members", "sp-b"]), 1);
+    let out = t.out();
+    assert!(out.contains("sp-b: stacked on held sp-a"), "{out}");
+}
+
 // -------------------------------------------------------------------------- land-local
 
 /// h1's tree, and a tree nothing certified (the pre-merge branch's, in the incident).

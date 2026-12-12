@@ -14,6 +14,8 @@ pub enum Cause {
         unread: Option<String>,
     },
     EjectedRed,
+    /// The queue's record says this tip went red in a batch.
+    BatchRed,
     RoundRed {
         cause: String,
     },
@@ -94,6 +96,7 @@ impl LeftOut {
             Cause::Held(kinds) => format!("held-{}", kinds.join(",")),
             Cause::Steward { .. } => "steward".into(),
             Cause::EjectedRed => "ejected-red".into(),
+            Cause::BatchRed => "batch-red".into(),
             Cause::RoundRed { .. } => "round-red".into(),
             Cause::TipMoved { .. } => "tip-moved".into(),
             Cause::Blocked { .. } => "blocked".into(),
@@ -151,6 +154,10 @@ impl LeftOut {
             Cause::EjectedRed => (
                 format!("its tip {tip} is a recorded ejected-red tip"),
                 format!("a new commit, or queue absolve {id} --evidence-tip {tip} (or an evidence resubmit at it) for a red that was not the tree's fault, readmits it"),
+            ),
+            Cause::BatchRed => (
+                format!("its tip {tip} already went red in a batch"),
+                format!("a new commit, or queue absolve {id} --evidence-tip {tip} for a red that was not the tree's fault, readmits it"),
             ),
             Cause::RoundRed { cause } => (
                 format!("its tip {tip} carries a red from {cause}, which no member was ejected for"),
