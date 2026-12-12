@@ -198,9 +198,16 @@ impl Keep {
         }
     }
 
-    /// The next wake the row asks for: its judgement or backoff. The engine runs the backstop.
-    pub fn next_wake_ms(&self, now: u64) -> Option<u64> {
-        self.due_ms().map(|due| due.max(now))
+    /// The next wake the row asks for: its judgement or backoff, or the end of the grace an
+    /// unanswered reading still has. The engine runs the backstop.
+    pub fn next_wake_ms(&self, now: u64, limits: &Limits) -> Option<u64> {
+        let grace_ends = self
+            .unreadable
+            .filter(|(_, raised)| !raised)
+            .map(|(since, _)| since.saturating_add(limits.grace_ms))
+            .filter(|at| *at > now);
+        let due = self.due_ms().map(|due| due.max(now));
+        due.into_iter().chain(grace_ends).min()
     }
 
     /// An incident request that failed: the gap is not handed on yet, and the next turn raises it again.
@@ -383,7 +390,7 @@ pub fn advance(
         keep.stepped(now, gap, row, limits);
         looked.effects.push(effect);
     }
-    (looked.effects, keep.next_wake_ms(now))
+    (looked.effects, keep.next_wake_ms(now, limits))
 }
 
 /// What a decider's tests are given: the limits every row reads, and what its turns asked for.
@@ -560,7 +567,8 @@ mod tests {
     fn a_reading_that_stays_unreadable_past_the_grace_is_handed_on_once() {
         let mut keep = Keep::default();
         let why = || Reading::Unreadable("no answer".into());
-        assert!(turn(&mut keep, 0, why()).0.is_empty());
+        let (first, wake) = turn(&mut keep, 0, why());
+        assert_eq!((first.len(), wake), (0, Some(GRACE_MS)), "the grace end is armed");
         assert!(turn(&mut keep, GRACE_MS - 1, why()).0.is_empty());
         let (effects, _) = turn(&mut keep, GRACE_MS, why());
         assert_eq!(

@@ -105,7 +105,7 @@ impl Decide {
                 deadline_ms: LIVE_DEADLINE_MS,
             })],
             carry: input.carried.clone(),
-            next_wake_ms: input.carried.keep.next_wake_ms(now),
+            next_wake_ms: input.carried.keep.next_wake_ms(now, &input.config.limits),
         }
     }
 

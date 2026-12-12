@@ -330,10 +330,11 @@ pub fn turn<C>(
         }
         Event::Heard { .. } => {}
     }
+    let next_wake_ms = keep.next_wake_ms(input.now_ms, limits);
     decider::Decision {
         effects,
         carry: Carry { keep, asked_ms },
-        next_wake_ms: None,
+        next_wake_ms,
     }
 }
 

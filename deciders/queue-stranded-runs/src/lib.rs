@@ -147,9 +147,9 @@ fn judge(outcome: &Outcome, now: u64, cancel_wait_secs: u64) -> (Reading, Option
 }
 
 /// The earlier of the row's own wake and the next deadline still ahead.
-fn wake_at(carry: &Carry, now: u64) -> Option<u64> {
+fn wake_at(carry: &Carry, now: u64, limits: &Limits) -> Option<u64> {
     let ahead = carry.stranded.values().copied().filter(|d| *d > now);
-    carry.keep.next_wake_ms(now).into_iter().chain(ahead).min()
+    carry.keep.next_wake_ms(now, limits).into_iter().chain(ahead).min()
 }
 
 impl Decider for Decide {
@@ -228,7 +228,7 @@ impl Decider for Decide {
                 }
             }
         }
-        let next_wake_ms = wake_at(&carry, now);
+        let next_wake_ms = wake_at(&carry, now, &cfg.limits);
         Decision {
             effects,
             carry,

@@ -273,11 +273,11 @@ impl Decider for Decide {
             Event::Woke => {
                 effects.push(read(wire::STATES_READ, &()));
                 carry.asked_ms = input.now_ms;
-                next_wake_ms = carry.keep.next_wake_ms(input.now_ms);
+                next_wake_ms = carry.keep.next_wake_ms(input.now_ms, input.config);
             }
             Event::Answered { asked, outcome } if asked.name == wire::STATES_READ => {
                 effects = answered(input, &mut carry, outcome);
-                next_wake_ms = carry.keep.next_wake_ms(input.now_ms);
+                next_wake_ms = carry.keep.next_wake_ms(input.now_ms, input.config);
             }
             Event::Answered { asked, outcome } => {
                 if hysteresis::is_raise(&asked.input) && !matches!(outcome, Outcome::Succeeded(_)) {

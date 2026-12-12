@@ -269,7 +269,7 @@ impl Decide {
                         sweep: None,
                         cursor: NO_BEAD.to_string(),
                     },
-                    next_wake_ms: input.carried.keep.next_wake_ms(now),
+                    next_wake_ms: input.carried.keep.next_wake_ms(now, limits),
                 }
             }
         };
