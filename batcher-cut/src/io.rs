@@ -221,8 +221,11 @@ pub fn lcq(env: &Env, args: &[&str]) -> Result<String, String> {
         .lc_bin
         .as_ref()
         .ok_or_else(|| "no spira-lc program".to_string())?;
-    let client = spira_store::lc_call::LcClient::for_bin(&bin.to_string_lossy())?
-        .within(std::time::Duration::from_secs(env.lc_timeout));
+    let client = match crate::gitport::fake_lc(bin) {
+        Some(fake) => fake,
+        None => spira_store::lc_call::LcClient::for_bin(&bin.to_string_lossy())?,
+    }
+    .within(std::time::Duration::from_secs(env.lc_timeout));
     lc_answer(client.call(args))
 }
 
@@ -2457,8 +2460,15 @@ fn withdraw_row(
     if state != "IN_DELIVERY" {
         return;
     }
-    let v = version.to_string();
-    if let Err(e) = lcq(
+    if let Err(e) = lc_returned(env, id, &version.to_string(), returned) {
+        fail(format!("Returned: {e}"));
+    }
+}
+
+/// `Returned{reason}` on an IN_DELIVERY row at `version`: it goes back to REWORK.
+fn lc_returned(env: &Env, id: &str, version: &str, reason: ReturnedReason) -> Result<(), String> {
+    let kind = serde_json::json!({"Returned": {"reason": reason.as_str()}}).to_string();
+    lcq(
         env,
         &[
             "event",
@@ -2467,15 +2477,14 @@ fn withdraw_row(
             "--expect",
             "IN_DELIVERY",
             "--version",
-            &v,
+            version,
             "--actor",
             "batcher",
             "--kind",
-            &serde_json::json!({"Returned": {"reason": returned.as_str()}}).to_string(),
+            &kind,
         ],
-    ) {
-        fail(format!("Returned: {e}"));
-    }
+    )
+    .map(|_| ())
 }
 
 /// `id`'s state on the machine.
@@ -4491,8 +4500,17 @@ pub fn shown_state(reply: &str) -> Result<String, String> {
 }
 
 /// Sends `id` back for a rebase and reads the state to see it is in rework before it leaves the round.
+/// A round's member is IN_DELIVERY, where only `Returned` leads back to rework.
 pub fn send_back_unmerged(env: &Env, id: &str, tip: &str) -> Result<(), String> {
-    lc_gate_red(env, id, tip, "no-rebase")?;
+    let row = spira_store::lc_state::parse_show(&lcq(env, &["show", id])?)?
+        .ok_or_else(|| format!("show: {id} has no row"))?;
+    let in_round = matches!(BeadState::from_str(&row.state), Some(BeadState::InDelivery));
+    if in_round && row.tip.as_deref() == Some(tip) {
+        let version = row.version.ok_or("show: no version")?;
+        lc_returned(env, id, &version, ReturnedReason::BatchConflict)?;
+    } else {
+        lc_gate_red(env, id, tip, "no-rebase")?;
+    }
     match shown_state(&lcq(env, &["show", id])?)?.as_str() {
         "REWORK" => Ok(()),
         other => Err(format!(

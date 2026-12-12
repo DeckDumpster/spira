@@ -12,8 +12,10 @@ use std::process::{Command, ExitStatus, Output};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use spira_config::bounded::{Bounded, BoundedChild, Counted, Runnable};
+use spira_store::lc_call::{LcClient, Reply, Transport};
 
 /// A command whose words the port can read, and which it can start.
 pub trait Argv: Runnable {
@@ -327,6 +329,35 @@ fn parse(argv: &[String]) -> Option<Call> {
         args: rest.to_vec(),
         ..Call::default()
     })
+}
+
+/// A lifecycle client whose calls the installed fake answers, as calls of `bin`; `None` when no
+/// fake is installed. The real client starts its program itself, not through this port.
+pub fn fake_lc(bin: &Path) -> Option<LcClient> {
+    FAKE.with(|f| f.borrow().is_some()).then(|| {
+        let bin = bin.to_path_buf();
+        LcClient::over(Arc::new(FakeLc(bin)), false)
+    })
+}
+
+struct FakeLc(PathBuf);
+
+impl Transport for FakeLc {
+    fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+        let mut cmd = Command::new(&self.0);
+        cmd.args(argv);
+        let (_, answer) = faked(&cmd, b"").ok_or("the fake was dropped")?;
+        let (code, out, err) = match answer {
+            Ok(out) => (0, out, String::new()),
+            Err(err) => (1, String::new(), err),
+        };
+        Ok(Reply {
+            code,
+            out,
+            err,
+            read_ended: false,
+        })
+    }
 }
 
 /// The installed fake's answer to `cmd`, recorded with what it was fed; `None` when no fake is

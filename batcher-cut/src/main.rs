@@ -35,6 +35,8 @@ use batcher_cut::judge::{self, failed_attribution};
 use batcher_cut::opts::{parse, Opts};
 use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm, watchdog};
 mod telemetry;
+#[cfg(test)]
+mod unmerged_eject_tests;
 
 use spira_otel::exit::ExitCode;
 use std::collections::BTreeMap;
@@ -640,7 +642,7 @@ impl drive::RoundOps for LiveOps<'_> {
         let batch = self
             .batch
             .ok_or_else(|| format!("{} has no round to leave", member.id))?;
-        let note = format!("{} leaves round {batch} before its first pass: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
+        let note = format!("{} leaves round {batch}: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
         io::bead_note(self.env, &member.id, &note)?;
         io::send_back_unmerged(self.env, &member.id, &member.tip)?;
         io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
