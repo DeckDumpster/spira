@@ -146,9 +146,7 @@ fn main() {
             };
         }
     };
-    let actor = std::env::var("SPIRA_RUNE")
-        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
-        .unwrap_or_else(|_| "dwarf".to_string());
+    let actor = spira_store::lc_call::session_actor();
     // A lane verb never consults the prefix, so it never reads it and never fails on it.
     let prefix = if work::needs_binding(&verb) {
         match id_prefix() {
@@ -318,7 +316,7 @@ fn main() {
     let runs_tool = work::LANE_VERBS.contains(&verb.as_str())
         || matches!(
             verb.as_str(),
-            "file-followup" | "split" | "submit" | "ack" | "verdict"
+            "file-followup" | "split" | "submit" | "ack" | "verdict" | "source-verdict"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let answer = answered(&send, &req, wait);
@@ -585,9 +583,7 @@ fn statute_check(args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    let actor = std::env::var("SPIRA_RUNE")
-        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
-        .unwrap_or_else(|_| "dwarf".to_string());
+    let actor = spira_store::lc_call::session_actor();
     let prefix = match id_prefix() {
         Ok(p) => p,
         Err(code) => return code,
@@ -1032,9 +1028,7 @@ fn review(args: &[String]) -> i32 {
             return CANNOT_TELL;
         }
     };
-    let actor = std::env::var("SPIRA_RUNE")
-        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
-        .unwrap_or_else(|_| "dwarf".to_string());
+    let actor = spira_store::lc_call::session_actor();
     let prefix = match id_prefix() {
         Ok(p) => p,
         Err(code) => return code,

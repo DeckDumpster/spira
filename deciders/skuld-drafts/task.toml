@@ -3,4 +3,4 @@ mode = "act"
 wakes = ["lifecycle/", "planning/"]
 reads = ["locks/lifecycle/"]
 effects = ["store.call", "watch.publish"]
-keys = ["SPIRA_SKULD_LABEL", "SPIRA_STEWARD_DEADLINE_SECS"]
+keys = ["SPIRA_SKULD_LABEL", "SPIRA_STEWARD_DEADLINE_SECS", "SPIRA_SOURCE_CHECK_CATCHUP_MAX"]

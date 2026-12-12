@@ -11,7 +11,7 @@ gives the operator the verbs to stop, start, drain and resume it. The work the l
 | Crate | What it is | Document |
 |---|---|---|
 | `runtime` | the contract: events, handlers, commands, the journal, the engine, the host loop, the unit manager port | [README](../../runtime/README.md) |
-| `spira-runtime` | the scheduler service's `main` and the composition of its task groups over `runtime-host`, the host machinery: settings, registration, effect runner, sources, sink, control socket | [README](../../spira-runtime/README.md) |
+| `spira-runtime` | the scheduler service's `main` and the composition of its deciders over `runtime-host`, the host machinery: settings, registration, effect runner, sources, sink, control socket | [README](../../spira-runtime/README.md) |
 | `watchdog` | the one check outside the loop; restarts the scheduler and raises an alarm | [README](../../watchdog/README.md) |
 | `spira-ctrl` | the record of what an operator has suspended on purpose | [README](../../spira-ctrl/README.md) |
 | `spira-world` | `world`, `dwarves` and `slay`: stop, start, drain, limit, and stop one dwarf | [README](../../spira-world/README.md) |

@@ -481,13 +481,85 @@ fn a_batch_owed_a_verdict_flip_is_reconciled_once_per_cadence() {
 
 #[test_id(tbijq4t)]
 #[test]
-fn a_judged_batch_is_not_acted_on_again_while_its_pull_request_is_open() {
+fn a_judged_batch_is_not_acted_on_again_while_its_judgement_is_live() {
     assert_eq!(names(&red().look(&Carry::default(), NOW)), [JUDGEMENT]);
     let d = red()
         .round(&[("judgement", "red")])
         .look(&Carry::default(), NOW);
     assert!(names(&d).is_empty(), "{:?}", d.effects);
     assert_eq!(state_of(&d.carry), State::Idle);
+}
+
+/// A red forge batch whose record names judgement `j1`, with `ended` read terminal on its row.
+fn judged(ended: &str) -> World {
+    let mut w = World::new("queue")
+        .round(&[("judgement", "j1")])
+        .said("OPEN", Some("red"));
+    w.repo_mut().judgement_ended = ended.into();
+    w
+}
+
+#[test_id(t48k43r)]
+#[test]
+fn a_red_batch_whose_judgement_row_is_terminal_is_driven_through_the_judgement_leg() {
+    let d = judged("j1").look(&Carry::default(), NOW);
+    assert_eq!(names(&d), [JUDGEMENT]);
+    assert_eq!(state_of(&d.carry), State::Judging);
+    for (what, w) in [
+        ("a live row", judged("")),
+        ("another judgement's row", judged("j0")),
+    ] {
+        let d = w.look(&Carry::default(), NOW);
+        assert!(names(&d).is_empty(), "{what}: {:?}", d.effects);
+        assert_eq!(state_of(&d.carry), State::Idle, "{what}");
+    }
+}
+
+#[test_id(t9hm32s)]
+#[test]
+fn the_wake_that_ends_a_judgement_asks_for_its_row_and_drives_the_leg_within_a_cadence_of_the_last() {
+    let w = judged("j1");
+    let carried = Carry {
+        repos: [(
+            "r".to_string(),
+            RepoCarry {
+                leg_batch: Some("b1:3".into()),
+                leg_at_ms: NOW - 1_000,
+                ..RepoCarry::default()
+            },
+        )]
+        .into(),
+        ..Carry::default()
+    };
+    let woke = w.turn(Event::Woke, &carried, NOW);
+    let ask: ObserveIn = serde_json::from_str(&only(&woke, OBSERVE).input).unwrap();
+    assert_eq!(ask.judgements.get("r").map(String::as_str), Some("j1"));
+    let d = w.look(&carried, NOW);
+    assert_eq!(names(&d), [JUDGEMENT]);
+}
+
+#[test_id(tj8m7qo)]
+#[test]
+fn a_failed_ended_judgement_leg_is_reported_once_and_not_run_again_until_an_input_changes() {
+    let w = judged("j1");
+    let first = w.look(&Carry::default(), NOW);
+    let leg = only(&first, JUDGEMENT).key.clone();
+    let failed = w.ran(NAME, &leg, Exit::Code(1), &first.carry, NOW + 1_000);
+    assert_eq!(names(&failed), [NOTIFY]);
+    let said = step_in(only(&failed, NOTIFY));
+    assert!(said.subject.contains("b1"), "{}", said.subject);
+    for word in ["b1", "j1", "queue verdict r"] {
+        assert!(said.body.contains(word), "{word}: {}", said.body);
+    }
+    let later = NOW + 2 * CADENCE_MS;
+    let again = w.look(&failed.carry, later);
+    assert!(again.effects.is_empty(), "{:?}", again.effects);
+    let next = judged("j2").round(&[("judgement", "j2")]);
+    let mut next = next;
+    next.repo_mut().judgement_ended = "j2".into();
+    assert_eq!(names(&next.look(&failed.carry, later)), [JUDGEMENT]);
+    let versioned = w.clone().round(&[("judgement", "j1"), ("version", "4")]);
+    assert_eq!(names(&versioned.look(&failed.carry, later)), [JUDGEMENT]);
 }
 
 #[test_id(tw76ds3)]

@@ -388,17 +388,15 @@ pub fn gate_silent(d: &SweepData, who: &Who) -> Vec<Finding> {
     let Some(s) = &d.gate_silence else {
         return vec![];
     };
-    let last = s
-        .last_gate
-        .as_deref()
-        .unwrap_or("none (gate.log has no timestamped line)");
+    let newest = s.last_gate.as_deref().unwrap_or("none");
     let waiting: Vec<String> = s
         .waiting
         .iter()
-        .map(|(bead, repo, w)| format!("{bead} ({repo}, {w}s)"))
+        .map(|(bead, repo, w)| format!("{bead} ({repo}, queued {w}s ago)"))
         .collect();
+    let slot = if s.host_round_open { "held" } else { "free" };
     let body = format!(
-        "{} gate job(s) have waited unclaimed in the gate queue for over {}m: {}\n\nLast gate.log timestamp: {last}\n\nNothing is claiming them. Check that gate.worker is claiming: the run/gate-admission slots and the spira-run-gate.worker-* units.\n",
+        "{} gate job(s) the gate worker could start have waited in the gate queue's inbox for over {}m: {}\n\nLast claim: none in the window.\nLast finished gate: none in the window (newest gate.log row: {newest}).\nHost round slot: {slot}.\n",
         s.waiting.len(),
         d.limits.gate_silence_window_s / 60,
         waiting.join(", ")

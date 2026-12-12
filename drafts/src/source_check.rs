@@ -1,0 +1,357 @@
+//! The source-check verdict on a request's drafts: what is recorded on the request, what a pass
+//! is called for, and which drafts and amendments no recorded verdict yet lists. A verdict lists
+//! each draft it judged by title and digest, so filing or declining one draft moves none of them.
+
+use sha2::{Digest, Sha256};
+
+use crate::{digest, draft_dispositions, last_headed, last_note, Disposition};
+
+pub const RUNE: &str = "source-check";
+/// The actor the decider files a pass as.
+pub const DISPATCHER: &str = "source-check-dispatch";
+/// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.
+pub const VERDICT_PREFIX: &str = "source_check.";
+
+/// A draft or amendment as a verdict lists it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Judged {
+    pub title: String,
+    pub digest: String,
+}
+
+/// The drafts neither filed nor declined, and the amendments, of a request, by title and digest.
+pub fn judgeable(
+    notes: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<Judged> {
+    let unfiled: Vec<String> = draft_dispositions(notes, metadata)
+        .into_iter()
+        .filter(|(_, d)| *d == Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    last_headed(notes)
+        .into_iter()
+        .filter(|(h, _)| h.survivor.is_some() || unfiled.contains(&h.title))
+        .filter_map(|(h, _)| {
+            let (_, note) = last_note(notes, &h.title)?;
+            Some(Judged {
+                digest: digest(&note.body),
+                title: h.title,
+            })
+        })
+        .collect()
+}
+
+/// The text a draft or amendment of `title` stands as, the one its digest is of.
+pub fn body_of(notes: &str, title: &str) -> Option<String> {
+    last_note(notes, title).map(|(_, d)| d.body)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    Match,
+    Gaps(u32),
+}
+
+impl Call {
+    pub fn text(self) -> String {
+        match self {
+            Call::Match => "match".into(),
+            Call::Gaps(n) => format!("gaps {n}"),
+        }
+    }
+
+    fn parse(s: &str) -> Option<Call> {
+        match s.split_once(' ') {
+            None if s == "match" => Some(Call::Match),
+            Some(("gaps", n)) => n.parse().ok().map(Call::Gaps),
+            _ => None,
+        }
+    }
+}
+
+/// One recorded verdict: the call, the drafts it judged and the ledger behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub call: Call,
+    pub judged: Vec<Judged>,
+    pub ledger: serde_json::Value,
+}
+
+/// The identity of a set of drafts: what a pass is called for, and what a verdict judged.
+pub fn fingerprint(items: &[Judged]) -> String {
+    let mut each: Vec<String> = items
+        .iter()
+        .map(|j| format!("{}\n{}", j.title, j.digest))
+        .collect();
+    each.sort();
+    Sha256::digest(each.join("\n").as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Record {
+    /// The metadata key this verdict is kept under: one per set of drafts judged.
+    pub fn key(&self) -> String {
+        format!("{VERDICT_PREFIX}{}", fingerprint(&self.judged))
+    }
+
+    pub fn encode(&self) -> String {
+        let judged: Vec<_> = self
+            .judged
+            .iter()
+            .map(|j| serde_json::json!({ "title": j.title, "digest": j.digest }))
+            .collect();
+        serde_json::json!({ "verdict": self.call.text(), "judged": judged, "ledger": self.ledger })
+            .to_string()
+    }
+
+    pub fn decode(s: &str) -> Option<Record> {
+        let v: serde_json::Value = serde_json::from_str(s).ok()?;
+        let judged = v["judged"]
+            .as_array()?
+            .iter()
+            .map(|j| {
+                Some(Judged {
+                    title: j["title"].as_str()?.to_string(),
+                    digest: j["digest"].as_str()?.to_string(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Record {
+            call: Call::parse(v["verdict"].as_str()?)?,
+            judged,
+            ledger: v["ledger"].clone(),
+        })
+    }
+}
+
+/// Every verdict recorded on a request.
+pub fn records(metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<Record> {
+    metadata
+        .iter()
+        .filter(|(k, _)| k.starts_with(VERDICT_PREFIX))
+        .filter_map(|(_, v)| Record::decode(v.as_str()?))
+        .collect()
+}
+
+/// What the verdict over `title` at `digest` says, whatever became of its drafts since.
+pub fn call_over(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    title: &str,
+    digest: &str,
+) -> Option<Call> {
+    records(metadata)
+        .into_iter()
+        .find(|r| {
+            r.judged
+                .iter()
+                .any(|j| j.title == title && j.digest == digest)
+        })
+        .map(|r| r.call)
+}
+
+/// The items no recorded verdict lists, each by its own title and digest.
+pub fn uncovered(
+    items: Vec<Judged>,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<Judged> {
+    let recorded = records(metadata);
+    items
+        .into_iter()
+        .filter(|i| !recorded.iter().any(|r| r.judged.contains(i)))
+        .collect()
+}
+
+/// The body of a pass bead: the request it reads, the drafts it is called for, and whether it
+/// belongs to the catch-up of requests that were DONE before the check was in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass {
+    pub request: String,
+    pub repo: String,
+    pub ready: i64,
+    pub catchup: bool,
+    pub drafts: String,
+}
+
+impl Pass {
+    pub fn body(&self) -> String {
+        format!(
+            "Request: {}\nRepo: {}\nReady: {}\nCatch-up: {}\nDrafts: {}\n\nRead it with `work source-verdict show`, record one verdict with `work source-verdict match|gaps <n>`, then `work done`.\n",
+            self.request,
+            self.repo,
+            self.ready,
+            if self.catchup { "yes" } else { "no" },
+            self.drafts
+        )
+    }
+
+    pub fn parse(description: &str) -> Option<Pass> {
+        let field = |name: &str| {
+            description
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "))
+                .map(str::trim)
+                .map(str::to_string)
+        };
+        Some(Pass {
+            request: field("Request")?,
+            repo: field("Repo")?,
+            ready: field("Ready")?.parse().ok()?,
+            catchup: field("Catch-up")? == "yes",
+            drafts: field("Drafts")?,
+        })
+    }
+}
+
+const REDRAFT_OF: &str = "Redraft of: ";
+
+pub fn redraft_line(origin: &str) -> String {
+    format!("{REDRAFT_OF}{origin}")
+}
+
+/// The request a redraft request descends from, as the operator filed it: its own body is the
+/// steward's return, so everything that means "the request" reads the origin.
+pub fn redraft_of(description: &str) -> Option<&str> {
+    description
+        .lines()
+        .find_map(|l| l.strip_prefix(REDRAFT_OF))
+        .map(str::trim)
+}
+
+/// The request-metadata key naming the pass called for a request ([`Called`]).
+pub const PASS_KEY: &str = "source_check_pass";
+
+/// What [`PASS_KEY`] records: the pass, when it was filed, the drafts it was called for and
+/// whether it is one of the catch-up's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Called {
+    pub pass: String,
+    pub ready: i64,
+    pub drafts: String,
+    pub catchup: bool,
+}
+
+impl Called {
+    pub fn encode(&self) -> String {
+        format!(
+            "{}@{}@{}@{}",
+            self.pass,
+            self.ready,
+            self.drafts,
+            if self.catchup { "yes" } else { "no" }
+        )
+    }
+
+    pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
+        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(4, '@');
+        Some(Called {
+            pass: parts.next()?.to_string(),
+            ready: parts.next()?.parse().ok()?,
+            drafts: parts.next()?.to_string(),
+            catchup: parts.next()? == "yes",
+        })
+    }
+}
+
+pub fn pass_title(request: &str) -> String {
+    format!("Source-check pass: {request}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOTES: &str =
+        "### Draft: A\n\nfirst\n\n### Draft: B\n\nsecond\n\n### Amend sp-q: C\n\nevidence\n";
+
+    fn meta(pairs: &[(String, String)]) -> serde_json::Map<String, serde_json::Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone().into()))
+            .collect()
+    }
+
+    fn verdict_over(items: &[Judged], call: Call) -> (String, String) {
+        let r = Record {
+            call,
+            judged: items.to_vec(),
+            ledger: serde_json::json!({}),
+        };
+        (r.key(), r.encode())
+    }
+
+    #[test_id(thtfstq)]
+    #[test]
+    fn judgeable_lists_each_unfiled_draft_and_each_amendment_by_title_and_digest() {
+        let mut filed = serde_json::Map::new();
+        filed.insert(
+            crate::draft_key(crate::DraftMark::Filed, "A"),
+            "sp-1".into(),
+        );
+        let titles = |m: &serde_json::Map<String, serde_json::Value>| {
+            judgeable(NOTES, m)
+                .into_iter()
+                .map(|j| j.title)
+                .collect::<Vec<_>>()
+        };
+        let none = serde_json::Map::new();
+        assert_eq!(titles(&none), ["A", "B", "C"]);
+        assert_eq!(titles(&filed), ["B", "C"]);
+    }
+
+    #[test_id(t7a3dfa)]
+    #[test]
+    fn a_verdict_still_covers_a_draft_after_a_sibling_is_filed_or_declined() {
+        let all = judgeable(NOTES, &serde_json::Map::new());
+        let (key, text) = verdict_over(&all, Call::Match);
+        let mut md = meta(&[(key, text)]);
+        md.insert(
+            crate::draft_key(crate::DraftMark::Filed, "A"),
+            "sp-1".into(),
+        );
+        md.insert(
+            crate::draft_key(crate::DraftMark::Declined, "B"),
+            "no".into(),
+        );
+        let a = all.iter().find(|j| j.title == "A").unwrap();
+        assert_eq!(call_over(&md, &a.title, &a.digest), Some(Call::Match));
+        assert!(uncovered(judgeable(NOTES, &md), &md).is_empty());
+    }
+
+    #[test_id(tpp1pwi)]
+    #[test]
+    fn a_redrafted_draft_is_not_covered_by_the_verdict_over_its_earlier_text() {
+        let all = judgeable(NOTES, &serde_json::Map::new());
+        let (key, text) = verdict_over(&all, Call::Gaps(2));
+        let md = meta(&[(key, text)]);
+        let redrafted = format!("{NOTES}\n### Draft: A\n\nsecond try\n");
+        let left: Vec<String> = uncovered(judgeable(&redrafted, &md), &md)
+            .into_iter()
+            .map(|j| j.title)
+            .collect();
+        assert_eq!(left, ["A"]);
+    }
+
+    #[test_id(t7lkix3)]
+    #[test]
+    fn a_pass_body_reads_back_and_a_record_round_trips() {
+        let pass = Pass {
+            request: "sp-r".into(),
+            repo: "spira".into(),
+            ready: 7,
+            catchup: true,
+            drafts: "ff".into(),
+        };
+        assert_eq!(Pass::parse(&pass.body()), Some(pass));
+        let items = judgeable(NOTES, &serde_json::Map::new());
+        let r = Record {
+            call: Call::Gaps(3),
+            judged: items,
+            ledger: serde_json::json!({"k": 1}),
+        };
+        assert_eq!(Record::decode(&r.encode()), Some(r));
+    }
+}

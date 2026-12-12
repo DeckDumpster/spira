@@ -45,6 +45,20 @@ pub trait Lc {
     fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String>;
     /// `spira-lc fact add`.
     fn fact(&self, id: &str, kind: FactKind, cause: &str) -> Result<(), String>;
+    /// What the operator answered the ask titled `subject`: Some(true) retire, Some(false) keep, None while it is unanswered or no ask has that title.
+    fn answer_to(&self, _subject: &str) -> Option<bool> {
+        None
+    }
+}
+
+/// His answer in his words: `retire` or `keep`, and not both.
+pub fn retire_or_keep(quote: &str) -> Option<bool> {
+    let q = quote.to_ascii_lowercase();
+    match (q.contains("retire"), q.contains("keep")) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
 }
 
 /// The store's client: `pinned` (a test's scripted one) when given, else the route the
@@ -194,6 +208,18 @@ impl Lc for RealLc {
                 se.lines().next().unwrap_or("")
             )),
         }
+    }
+
+    fn answer_to(&self, subject: &str) -> Option<bool> {
+        let c = client(self.client.as_ref(), self.bin.as_deref()).ok()?;
+        let (rc, so, _) = run(&c, &["list-asks", "--state", "ANSWERED"]);
+        if rc != 0 {
+            return None;
+        }
+        let asks: Vec<serde_json::Value> = serde_json::from_str(so.trim()).ok()?;
+        asks.iter()
+            .find(|a| a["title"].as_str() == Some(subject))
+            .and_then(|a| retire_or_keep(a["quote"].as_str()?))
     }
 
     fn unhold(&self, id: &str, kind: &str) -> Result<String, String> {

@@ -7,11 +7,9 @@ use std::path::{Path, PathBuf};
 use reconciler_engine::lc::Socket;
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
-use crate::pressure_topic::Pressure;
 
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
-const DEFAULT_PSI_DIR: &str = system_paths::PROC_PRESSURE;
 
 /// The config as it is on disk now.
 pub struct SpiraConfig;
@@ -76,7 +74,7 @@ pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> R
             .to_string_lossy()
             .into_owned(),
         root: ROOT_PATH.to_string(),
-        psi_dir: psi_dir.unwrap_or_else(|| DEFAULT_PSI_DIR.to_string()),
+        psi_dir: psi_dir.unwrap_or_else(pressure_topic::psi_dir),
     })
 }
 
@@ -116,30 +114,10 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
 /// One pass over the host section, as the sentinel's conditions check ran it after its probes.
 pub fn section(run: &Path, now: u64) -> Result<String, String> {
     let getenv = crate::process::getenv;
-    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir()).and_then(|c| pass(now, &c))
-}
-
-fn psi_dir() -> Option<String> {
-    crate::process::getenv("SPIRA_PSI_DIR")
-}
-
-/// The cgroup root the pressure band's consumers are read under.
-pub fn cgroup_root() -> String {
-    crate::process::getenv("SPIRA_CGROUP_ROOT")
-        .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string())
-}
-
-/// One pressure pass on `pressure`, its log line written. Run by the process that holds the
-/// publisher: the one whose life is the band's.
-pub fn pressure_pass(pressure: Result<&Pressure, &String>, now: u64) {
-    let psi_dir = psi_dir().unwrap_or_else(|| DEFAULT_PSI_DIR.to_string());
-    let said = crate::pressure_topic::run_pass(
-        pressure,
-        Path::new(&psi_dir),
-        &spira_config::process::cfg,
-        now,
-    );
-    if let Some(line) = said {
-        crate::log::log(&line);
-    }
+    cfg_of(
+        run,
+        getenv("SPIRA_TMP_PROBE_PATH"),
+        Some(pressure_topic::psi_dir()),
+    )
+    .and_then(|c| pass(now, &c))
 }

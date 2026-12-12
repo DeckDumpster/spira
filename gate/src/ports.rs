@@ -187,6 +187,42 @@ pub struct FlipAsk<'a> {
     pub rerun: &'a dyn Fn(Side) -> String,
 }
 
+/// What the gate judge rules on a builder's refutation of a test code reviewer's send-back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefuteCall {
+    /// The send-back was wrong.
+    Agree,
+    /// The send-back stands.
+    Disagree,
+}
+
+impl RefuteCall {
+    pub fn parse(word: &str) -> Option<RefuteCall> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "agree" => Some(RefuteCall::Agree),
+            "disagree" => Some(RefuteCall::Disagree),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refuted {
+    pub call: RefuteCall,
+    pub evidence: String,
+}
+
+/// What the gate judge is handed for one refutation: the send-back, the refutation and the test at the tip.
+pub struct RefuteAsk<'a> {
+    pub bead: &'a str,
+    pub tip: &'a str,
+    pub repo: &'a Path,
+    pub send_back: &'a str,
+    pub refutation: &'a str,
+    pub test: &'a str,
+    pub deadline_secs: u64,
+}
+
 /// Another item that showed one of the failing tests on a diff sharing no file with the branch's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherRed {
@@ -318,8 +354,8 @@ pub trait World {
     }
     /// Sends one finished operation to the log store; a world with none sends nothing.
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
-    /// `spira-lc certify <bead> <tip> <outcome> <detail> gate` (the machine reads its switch).
-    /// Returns spira-lc's stderr when it refused (a tip the row does not hold), else empty.
+    /// `spira-lc certify <bead> <tip> <outcome> <detail> gate ...`: its exit code and stdout, or why
+    /// it returned none (spawn failure, signal, deadline).
     #[allow(clippy::too_many_arguments)]
     fn lc_certify(
         &self,
@@ -330,7 +366,9 @@ pub trait World {
         step: &str,
         message: &str,
         deny: &str,
-    ) -> String;
+    ) -> crate::recording::Called;
+    /// `spira-lc show <bead>`: its exit code and stdout, or why it returned none.
+    fn lc_row(&self, bead: &str) -> crate::recording::Called;
     /// Records the red's failing tests and output tail as the bead's `eject-failure` fact, before its certify.
     fn lc_failure(&self, _bead: &str, _tip: &str, _files: &[String], _output: &str) {}
     /// Keeps `files` as one send-back log entry and references it from each bead's facts.

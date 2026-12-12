@@ -1119,6 +1119,19 @@ impl Core {
         }
     }
 
+    /// Counts every delivered digest as given to `session`: nothing is taken back, so the
+    /// reader of that session is replayed nothing.
+    pub fn adopt_session(&mut self, session: &str) -> Out {
+        if self.session.as_deref() == Some(session) {
+            return Out::default();
+        }
+        self.session = Some(session.to_string());
+        Out {
+            changed: true,
+            ..Out::default()
+        }
+    }
+
     /// What a newly attached reader is told first: each subscribed state value not yet
     /// delivered and every batch already due.
     pub fn attach(&mut self, mode: Mode) -> Out {
@@ -2392,6 +2405,23 @@ mod tests {
 
         assert_eq!(c.saved(), before);
         assert!(c.attach(Mode::Acking).lines.is_empty());
+    }
+
+    #[test_id(t7onvwn)]
+    #[test]
+    fn adopting_a_session_keeps_every_digest_and_replays_its_reader_nothing() {
+        let (mut c, _) = given_to(Some("x"));
+        let digests = c.saved().subs;
+        assert!(digests.iter().all(|s| s.delivered.len() == 1));
+
+        let out = c.adopt_session("y");
+
+        assert!(out.changed && out.lines.is_empty());
+        assert_eq!(c.saved().subs, digests);
+        assert_eq!(c.saved().session.as_deref(), Some("y"));
+        assert_eq!(c.reader_session(Some("y".to_string())), Out::default());
+        assert!(c.attach(Mode::Acking).lines.is_empty());
+        assert_eq!(c.adopt_session("y"), Out::default());
     }
 
     #[test_id(t5bwg2y)]

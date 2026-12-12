@@ -437,6 +437,41 @@ fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
     }
 }
 
+/// The verb that says whether a rune is on this install's roster.
+pub const ROSTERED_VERB: &str = "rostered";
+
+/// `rostered <rune>`: `{"rune", "rostered"}` from the declared roster at this call, null with `why`
+/// when it cannot be read, so a reader's other facts are not lost with it.
+fn dispatch_rostered(args: &[String]) -> Option<(i32, String)> {
+    if args.first().map(String::as_str) != Some(ROSTERED_VERB) {
+        return None;
+    }
+    let [_, rune] = args else {
+        return Some((
+            CANNOT_TELL,
+            format!("usage: spira-lc {ROSTERED_VERB} <rune>"),
+        ));
+    };
+    let on = spira_config::resolve::locate_home_for_process().and_then(|home| {
+        let roster = spira_config::process::cfg("SPIRA_RUNES")?;
+        Ok(
+            spira_config::runes::spira_runes(&home, Some(roster.as_str()))
+                .split_whitespace()
+                .any(|r| r == rune),
+        )
+    });
+    Some(match on {
+        Ok(on) => (
+            0,
+            serde_json::json!({ "rune": rune, "rostered": on }).to_string(),
+        ),
+        Err(why) => (
+            0,
+            serde_json::json!({ "rune": rune, "rostered": null, "why": why }).to_string(),
+        ),
+    })
+}
+
 /// How the control store serves a verb it serves from a store.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -474,6 +509,9 @@ fn is_sections(verb: &str) -> bool {
 pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
     let verb = args.first()?;
     if let Some(answer) = dispatch_watermark(args) {
+        return Some(answer);
+    }
+    if let Some(answer) = dispatch_rostered(args) {
         return Some(answer);
     }
     if is_sections(verb) {

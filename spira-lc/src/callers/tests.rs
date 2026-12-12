@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use lifecycle::bead::{BeadEvent, BeadState, HoldKind, LifecycleRow};
+use lifecycle::certify_answer::{CertifyAnswer, CertifyCause, CertifyResult};
 use lifecycle::delivery::{DeliveryEvent, DeliveryRow, DeliveryState};
 use lifecycle::reason::HoldCause;
 use serde_json::{json, Value};
@@ -49,6 +50,8 @@ struct Fake {
     garble_holds: bool,
     /// `history` answers "cannot tell".
     history_down: bool,
+    /// `event` answers "cannot tell": the store took no write.
+    event_fails: bool,
 }
 
 fn opt(v: &Option<String>) -> Value {
@@ -96,6 +99,7 @@ impl Machine for Fake {
             "show" if self.show_fails_after.is_some_and(|n| self.shows >= n) => {
                 (CANNOT_TELL, "cannot tell: deadline".into())
             }
+            "event" if self.event_fails => (CANNOT_TELL, "cannot tell: store down".into()),
             "history" if self.history_down => (CANNOT_TELL, "cannot tell: deadline".into()),
             "show" if self.garble_holds && self.beads.contains_key(&args[1]) => {
                 let mut row = Self::row_json(&self.beads[&args[1]]);
@@ -1240,6 +1244,110 @@ fn certify_refuses_a_late_gate_red_for_a_tip_a_certified_row_replaced() {
 fn certify_refuses_a_late_gate_non_verdict_for_a_tip_a_certified_row_replaced() {
     assert_late_gate_verdict_changes_nothing("infra", "timeout");
     assert_late_gate_verdict_changes_nothing("nothing", "certifies-nothing");
+}
+
+fn answer_of(a: &Answer) -> CertifyAnswer {
+    CertifyAnswer::read(a.code, &a.stdout)
+        .unwrap_or_else(|| panic!("an answer its exit code agrees with: {a:?}"))
+}
+
+#[test_id(tj1fkzz)]
+#[test]
+fn certify_answers_applied_and_already_apart_on_stdout_with_exit_zero() {
+    let mut f = Fake::default();
+    f.bead("sp-t", BeadState::Submitted).tip = Some("t1".into());
+    let a = go(&mut f, "certify", &["sp-t", "t1", "pass", "keyA", "gate"]);
+    assert_eq!(a.code, APPLIED);
+    assert_eq!(answer_of(&a), CertifyAnswer::new(CertifyResult::Applied));
+    let a = go(&mut f, "certify", &["sp-t", "t1", "pass", "keyA", "gate"]);
+    assert_eq!(a.code, APPLIED);
+    assert_eq!(answer_of(&a), CertifyAnswer::new(CertifyResult::Already));
+    assert_eq!(f.events.len(), 1, "the repeat wrote nothing");
+}
+
+#[test_id(txd71vw)]
+#[test]
+fn certify_answers_the_held_tip_for_a_certified_row_and_for_a_submitted_one_that_moved() {
+    for (state, key) in [
+        (BeadState::Certified, Some("keyB")),
+        (BeadState::Submitted, None),
+    ] {
+        let mut f = Fake::default();
+        let r = f.bead("sp-h", state);
+        r.tip = Some(HELD_TIP.into());
+        r.gate_key = key.map(Into::into);
+        let a = go(
+            &mut f,
+            "certify",
+            &["sp-h", REPLACED_TIP, "pass", "keyA", "gate"],
+        );
+        assert_eq!(a.code, REFUSED, "{state:?}");
+        let got = answer_of(&a);
+        assert_eq!(got.result, CertifyResult::Refused, "{state:?}");
+        assert_eq!(got.cause, Some(CertifyCause::Stale), "{state:?}");
+        assert_eq!(got.held.as_deref(), Some(HELD_TIP), "{state:?}");
+        assert!(got.evidence.unwrap().contains(HELD_TIP), "{state:?}");
+    }
+}
+
+#[test_id(tkd35p0)]
+#[test]
+fn certify_tells_an_absent_row_from_one_it_could_not_read_and_both_are_exit_two() {
+    let mut f = Fake::default();
+    let a = go(
+        &mut f,
+        "certify",
+        &["sp-none", "t1", "pass", "keyA", "gate"],
+    );
+    assert_eq!(a.code, CANNOT_TELL);
+    assert_eq!(answer_of(&a).cause, Some(CertifyCause::NoRow));
+    assert_eq!(answer_of(&a).result, CertifyResult::Refused);
+
+    let mut f = Fake {
+        show_fails_after: Some(0),
+        ..Default::default()
+    };
+    f.bead("sp-u", BeadState::Submitted).tip = Some("t1".into());
+    let a = go(&mut f, "certify", &["sp-u", "t1", "pass", "keyA", "gate"]);
+    assert_eq!(a.code, CANNOT_TELL);
+    let got = answer_of(&a);
+    assert_eq!(
+        (got.result, got.cause),
+        (
+            CertifyResult::Unavailable,
+            Some(CertifyCause::RowUnreadable)
+        )
+    );
+    assert!(got.evidence.unwrap().contains("deadline"));
+    assert!(f.events.is_empty());
+}
+
+#[test_id(tmadrr1)]
+#[test]
+fn certify_answers_a_failed_write_as_unavailable_with_the_stores_line_never_as_a_refusal() {
+    let mut f = Fake {
+        event_fails: true,
+        ..Default::default()
+    };
+    f.bead("sp-w", BeadState::Submitted).tip = Some("t1".into());
+    let a = go(&mut f, "certify", &["sp-w", "t1", "pass", "keyA", "gate"]);
+    assert_eq!(a.code, CANNOT_TELL);
+    let got = answer_of(&a);
+    assert_eq!(
+        (got.result, got.cause),
+        (CertifyResult::Unavailable, Some(CertifyCause::WriteFailed))
+    );
+    assert_eq!(got.evidence.as_deref(), Some("cannot tell: store down"));
+}
+
+#[test_id(tg8xtdv)]
+#[test]
+fn certify_answers_an_unknown_outcome_as_a_refusal_with_exit_two() {
+    let mut f = Fake::default();
+    f.bead("sp-x", BeadState::Submitted).tip = Some("t1".into());
+    let a = go(&mut f, "certify", &["sp-x", "t1", "bogus", "d", "gate"]);
+    assert_eq!(a.code, CANNOT_TELL);
+    assert_eq!(answer_of(&a).cause, Some(CertifyCause::UnknownOutcome));
 }
 
 #[test_id(tjjesjz)]

@@ -238,6 +238,13 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         text_only: crate::text_only::parse_allow(&spira_config::process::cfg(
             "SPIRA_QUEUE_TEXT_ONLY",
         )?),
+        test_review_armed: spira_config::process::cfg(gate::test_review::ARMED_KEY)?.trim() == "1",
+        gate_judge_deadline_secs: {
+            let v = spira_config::process::cfg("SPIRA_GATE_JUDGE_DEADLINE_SECS")?;
+            v.trim().parse().map_err(|_| {
+                format!("SPIRA_GATE_JUDGE_DEADLINE_SECS is not a number of seconds: {v:?}")
+            })?
+        },
     };
     Ok((s, repos))
 }
@@ -471,6 +478,19 @@ fn mail_send(
     bead: &str,
     body: &str,
 ) -> Result<(), String> {
+    mail_send_classed(to, from, (subject, kind), default, bead, body, "")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mail_send_classed(
+    to: &str,
+    from: &str,
+    (subject, kind): (&str, &str),
+    default: Option<&str>,
+    bead: &str,
+    body: &str,
+    class: &str,
+) -> Result<(), String> {
     let env = mail::env::Env::load()?;
     mail::maildir::mailbox_valid(to).map_err(|e| format!("send: {e}"))?;
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
@@ -480,7 +500,7 @@ fn mail_send(
         subject,
         kind,
         default: default.unwrap_or(""),
-        class: "",
+        class,
         bead,
         urgent: false,
         digest: false,
@@ -619,6 +639,62 @@ impl<'a> Lib for RealLib<'a> {
     fn file_incident(&self, f: &IncidentFiling) -> Result<String, String> {
         match incident::intake::file_payload_with_id(&f.title, f.body.as_bytes(), |e| {
             incident_tune(f, e)
+        })? {
+            Some(id) => Ok(id),
+            None => Err("the intake filed nothing".into()),
+        }
+    }
+    fn ask_retire_reviewer(
+        &self,
+        bead: &str,
+        subject: &str,
+        default: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        mail_send_classed(
+            "operator",
+            "Landing gate <gate@spira>",
+            (subject, "question"),
+            Some(default),
+            bead,
+            body,
+            "design",
+        )
+    }
+    fn disarm_reviewer(&self) -> Result<(), String> {
+        let spec = spira_config::process::spec()?;
+        let file = spec.rsplit(':').next().unwrap_or_default().to_string();
+        let program = spira_config::release_env::tool("spira-config")?;
+        let out = spira_config::bounded::bounded_for(&program, "30")
+            .args(["set", "spira.test_review_armed", "false", &file])
+            .output()
+            .map_err(|e| format!("cannot run {program}: {e}"))?;
+        out.status.success().then_some(()).ok_or_else(|| {
+            format!(
+                "spira-config set exited {}: {}",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )
+        })
+    }
+    fn file_reviewer_removal(&self, subject: &str) -> Result<String, String> {
+        let (title, body) = crate::refute::removal_item(subject);
+        let repo = self.s.home_repo.clone();
+        let labels = if self.s.scope_label.is_empty() {
+            format!("repo:{repo}")
+        } else {
+            format!("{},repo:{repo}", self.s.scope_label)
+        };
+        let reference = format!("test-review-retire:{subject}");
+        match incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
+            e.reference = Some(reference.clone());
+            e.cause = "test-review-retire".into();
+            e.repo = Some(repo.clone());
+            e.actor = Some("landing".into());
+            e.kind = "task".into();
+            e.priority = "2".into();
+            e.labels = labels.clone();
+            e.clear = incident::clear::no_clear();
         })? {
             Some(id) => Ok(id),
             None => Err("the intake filed nothing".into()),
@@ -1805,6 +1881,40 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn review_start(&self, repo: &str, bead: &str, tip: &str) {
+        if let Err(e) = crate::review::start(repo, bead, tip) {
+            eprintln!("landing-pass: no test review started for {bead} at {tip}: {e}");
+        }
+    }
+    fn review_look(&self, bead: &str, tip: &str) -> Option<gate::test_review::record::Record> {
+        crate::review::look(bead, tip)
+    }
+    fn review_wait(
+        &self,
+        bead: &str,
+        tip: &str,
+        until: u64,
+    ) -> Option<gate::test_review::record::Record> {
+        crate::review::wait(bead, tip, until)
+    }
+    fn review_end(&self, bead: &str, tip: &str, by: gate::test_review::record::EndedBy) {
+        crate::review::end(bead, tip, by)
+    }
+    fn review_gate_passed(&self, bead: &str, tip: &str) {
+        crate::review::gate_passed(bead, tip)
+    }
+    fn review_keep(&self, rec: &gate::test_review::record::Record) {
+        crate::review::keep(rec)
+    }
+    fn judge_refutation(
+        &self,
+        ask: &gate::ports::RefuteAsk,
+    ) -> Result<gate::ports::Refuted, String> {
+        crate::review::judge(ask)
+    }
+    fn wrong_send_back_counted(&self) {
+        crate::telemetry::wrong_send_back(&crate::telemetry::sink());
+    }
     fn deny_list(&self) -> Result<String, String> {
         spira_config::unit_tier::registry_deny_list(unix_now())
     }

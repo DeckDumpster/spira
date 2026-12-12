@@ -109,6 +109,24 @@ pub trait Lib {
     fn ask_red_recurring(&self, id: &str, branch: &str, repo: &str, class: &str, first_at: &str);
     fn ask_rebase_refused(&self, id: &str, branch: &str, repo: &str, reason: &str);
     fn ask_budget_deferred(&self, branch: &str, repo: &str, n: u32);
+    /// Asks the operator whether to retire the test code reviewer; `subject` names the ask, `body` carries each wrong send-back.
+    fn ask_retire_reviewer(
+        &self,
+        _bead: &str,
+        _subject: &str,
+        _default: &str,
+        _body: &str,
+    ) -> Result<(), String> {
+        Err("this pass cannot raise the ask".into())
+    }
+    /// Sets `test_review_armed` off.
+    fn disarm_reviewer(&self) -> Result<(), String> {
+        Err("this pass cannot set the key".into())
+    }
+    /// Files the test code reviewer's removal as its own item, citing the operator's answer to the ask `subject`; Ok(its id).
+    fn file_reviewer_removal(&self, _subject: &str) -> Result<String, String> {
+        Err("this pass cannot file the removal".into())
+    }
     fn ask_repo_unreadable(&self, repo: &str, path: &Path);
     fn rebase(&self, branch: &str, onto: &str, repo: &Path, name: &str) -> Rebase;
     fn recut(&self, branch: &str, onto: &str, repo: &Path, name: &str) -> Recut;
@@ -172,6 +190,36 @@ pub enum ImageCheck {
 
 /// The harness programs the pass runs as subprocesses (DESIGN.md §2.5).
 pub trait Tools {
+    /// Starts the test code reviewer's session for `bead`'s tip beside the gate run, when it is due.
+    fn review_start(&self, _repo: &str, _bead: &str, _tip: &str) {}
+    /// The review of `bead` at `tip`; None when it has none.
+    fn review_look(&self, _bead: &str, _tip: &str) -> Option<gate::test_review::record::Record> {
+        None
+    }
+    /// The review once it ends or `until` (unix seconds) passes, whichever is first.
+    fn review_wait(
+        &self,
+        bead: &str,
+        tip: &str,
+        _until: u64,
+    ) -> Option<gate::test_review::record::Record> {
+        self.review_look(bead, tip)
+    }
+    /// Keeps that the gate passed `tip` while its review's send-backs stood.
+    fn review_gate_passed(&self, _bead: &str, _tip: &str) {}
+    /// The gate judge's ruling on one refutation of a send-back; Err is no ruling.
+    fn judge_refutation(
+        &self,
+        _ask: &gate::ports::RefuteAsk,
+    ) -> Result<gate::ports::Refuted, String> {
+        Err("no judge".into())
+    }
+    /// Keeps `rec` as the review of its tip.
+    fn review_keep(&self, _rec: &gate::test_review::record::Record) {}
+    /// Counts one send-back the gate judge found wrong (`test_review_wrong_sendbacks`).
+    fn wrong_send_back_counted(&self) {}
+    /// Ends a running review with no verdict, recording who ended it.
+    fn review_end(&self, _bead: &str, _tip: &str, _by: gate::test_review::record::EndedBy) {}
     /// The test registry's deny list in force now, as `test-registry deny-list` prints it.
     fn deny_list(&self) -> Result<String, String>;
     /// The host's pressure readings now: one `cpu|memory|io <psi line>` per line.

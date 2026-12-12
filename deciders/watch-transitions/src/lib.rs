@@ -738,7 +738,7 @@ pub fn table_line(snap: &Snapshot, now: u64, cfg: &Config) -> String {
         dependency_clause(snap, ALL)
             .into_iter()
             .chain(pr_wait_clause(snap))
-            .chain(host_hold_clause(snap))
+            .chain(host_hold_clause(snap, Some(now)))
             .chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}")))
             .map(|c| format!(" | {c}"))
             .collect::<String>()
@@ -762,16 +762,23 @@ fn pr_wait_clause(snap: &Snapshot) -> Option<String> {
     })
 }
 
-/// `gate held behind host round: sp-a sp-b` while a host round holds back queued gate jobs.
-fn host_hold_clause(snap: &Snapshot) -> Option<String> {
-    let mut ids: Vec<&str> = snap
+/// `gate held behind host round: sp-a 3h05m sp-b 12m` while a host round holds back queued gate
+/// jobs; each item carries its time in SUBMITTED when `now` is given.
+fn host_hold_clause(snap: &Snapshot, now: Option<u64>) -> Option<String> {
+    let mut held: Vec<&Bead> = snap
         .beads
         .iter()
         .filter(|b| b.state == "SUBMITTED" && b.gate == Some(Gating::HeldByHostRound))
-        .map(|b| b.id.as_str())
         .collect();
-    ids.sort_unstable();
-    (!ids.is_empty()).then(|| format!("gate held behind host round: {}", ids.join(" ")))
+    held.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let items: Vec<String> = held
+        .iter()
+        .map(|b| match now {
+            Some(now) => format!("{} {}", b.id, dur(now.saturating_sub(b.since))),
+            None => b.id.clone(),
+        })
+        .collect();
+    (!items.is_empty()).then(|| format!("gate held behind host round: {}", items.join(" ")))
 }
 
 /// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
@@ -811,7 +818,7 @@ fn table_facts(
         snap.activated_at,
         dependency_clause(snap, ALL),
         pr_wait_clause(snap),
-        host_hold_clause(snap),
+        host_hold_clause(snap, None),
         undated(snap),
         over,
         stalls

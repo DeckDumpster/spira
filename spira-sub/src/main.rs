@@ -67,6 +67,7 @@ fn dispatch(name: String, command: Command) -> u8 {
         }
         Command::Channel { resumed } => return channel(name, socket, resumed),
         Command::Hello => Request::Hello,
+        Command::Adopt { session } => Request::Adopt { session },
         // Judged before the client is looked for, so a bad filter is refused with it down.
         Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => {
             return fail(REFUSED, &spira_sub::core::malformed(&filter))
@@ -166,6 +167,10 @@ fn serve(name: String, control_dir: PathBuf) -> u8 {
         Ok(broker) => PathBuf::from(broker),
         Err(why) => return fail(REFUSED, &why),
     };
+    let run = match cfg("SPIRA_RUN") {
+        Ok(run) => PathBuf::from(run),
+        Err(why) => return fail(REFUSED, &why),
+    };
     let seen = match seen() {
         Ok(seen) => seen,
         Err(why) => return fail(REFUSED, &why),
@@ -185,6 +190,7 @@ fn serve(name: String, control_dir: PathBuf) -> u8 {
         name,
         broker,
         control_dir,
+        run,
         clock,
         metrics,
         seen,

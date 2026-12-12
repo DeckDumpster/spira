@@ -3,6 +3,7 @@
 //! fence that reaches for it shows in the log.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use testkit::{git, TempDir};
@@ -54,9 +55,28 @@ info)
     *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
     esac ;;
 run)
+    all=("$@")
     name="" detached=0 stdin=0
     while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
     [ "$stdin" = 0 ] || cat >/dev/null
+    if [ -n "${STUB_RUNS:-}" ]; then
+        mkdir -p "$STUB_RUNS"
+        printf '%s\0' "${all[@]}" > "$STUB_RUNS/$name.args"
+        set -- "${all[@]}" ""
+        while [ $# -gt 1 ]; do
+            if [ "$1" = -v ]; then
+                src="${2%%:*}"; rest="${2#*:}"; dst="${rest%%:*}"; opts=""; [ "$rest" = "$dst" ] || opts="${rest#*:}"
+                if [ -e "$src" ]; then
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$src" "$dst" "$opts" "$(stat -c %a "$src")" "$(stat -c %a "$(dirname "$src")")" >> "$STUB_RUNS/$name.mounts"
+                    [ ! -f "$src" ] || cp "$src" "$STUB_RUNS/$name.bytes.$(basename "$dst")"
+                    if [ "$me" = docker ] && [ -d "$src" ] && [ "$opts" != ro ]; then
+                        mkdir "$src/remapped" && echo data > "$src/remapped/file" && chmod 0555 "$src/remapped"
+                    fi
+                fi
+            fi
+            shift
+        done
+    fi
     echo running > "$state/$name"
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
@@ -89,6 +109,23 @@ struct Rig {
     system_path: String,
 }
 
+fn make_writable(p: &Path) {
+    let Ok(m) = p.symlink_metadata() else { return };
+    if m.is_dir() {
+        let mode = m.permissions().mode() | 0o200;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            make_writable(&e.path());
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        make_writable(&self.dir);
+    }
+}
+
 fn write(path: impl AsRef<Path>, text: &str) {
     let p = path.as_ref();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -99,6 +136,10 @@ const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"
 
 impl Rig {
     fn new(backend: Backend) -> Rig {
+        Rig::with_metrics_data(backend, true)
+    }
+
+    fn with_metrics_data(backend: Backend, set: bool) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
@@ -110,6 +151,14 @@ impl Rig {
             &[
                 ("SPIRA_CONTAINER_BACKEND", name),
                 ("SPIRA_DOCKER_HOST", host),
+                (
+                    "SPIRA_METRICS_DATA",
+                    &if set {
+                        dir.join("metrics-data").display().to_string()
+                    } else {
+                        String::new()
+                    },
+                ),
                 (
                     "SPIRA_PREFLIGHT_CACHE_ROOT",
                     &dir.join("cache-root").display().to_string(),
@@ -133,6 +182,9 @@ impl Rig {
         for d in ["bin", "state", "cache-root"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(dir.join("tmp"))
+            .unwrap();
         let (live, other) = match backend {
             Backend::Docker => ("docker", "podman"),
             Backend::Podman => ("podman", "docker"),
@@ -176,6 +228,10 @@ impl Rig {
         git(&tree, &c);
         write(dir.join("logs"), "");
         write(
+            dir.join("metrics-data/grafana/plugins/victoriametrics-logs-datasource/plugin.json"),
+            "{\n  \"info\": {\n    \"version\": \"0.33.1\"\n  }\n}\n",
+        );
+        write(
             dir.join("plan"),
             "plan=setup\nnpaths=3\ntouched=flake.nix\n",
         );
@@ -203,6 +259,49 @@ impl Rig {
         std::fs::read_to_string(self.dir.join("calls"))
             .unwrap_or_default()
             .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn scratch(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.dir.join("tmp"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn assert_nothing_left(&self) {
+        assert!(
+            self.scratch().is_empty(),
+            "scratch left: {:?}",
+            self.scratch()
+        );
+        assert!(
+            self.state().is_empty(),
+            "container left: {:?}",
+            self.state()
+        );
+    }
+
+    fn run_files(&self, suffix: &str) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(self.dir.join("runs"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(suffix))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn run_args(&self, unit: &str) -> Vec<String> {
+        let f = self.run_files(&format!("-{unit}.args"));
+        assert_eq!(f.len(), 1, "no recorded run for {unit}");
+        std::fs::read_to_string(&f[0])
+            .unwrap()
+            .split_terminator('\0')
             .map(str::to_string)
             .collect()
     }
@@ -261,7 +360,8 @@ impl Rig {
                 ),
             )
             .env("HOME", &*self.dir)
-            .env("TMPDIR", &*self.dir)
+            .env("TMPDIR", self.dir.join("tmp"))
+            .env("STUB_RUNS", self.dir.join("runs"))
             .env("SPIRA_TOML", &self.toml)
             .env("DOCKER_HOST", "unix:///nowhere.sock")
             .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
@@ -357,10 +457,20 @@ fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
         assert!(out.contains("fence: grafana-load checked"), "{out}");
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
-        assert!(rig
-            .calls()
+        let calls = rig.calls();
+        let run = calls
             .iter()
-            .any(|c| c.contains(" run -d --name spira-grafana-load-")));
+            .find(|c| c.contains(" run -d --name spira-grafana-load-"))
+            .unwrap_or_else(|| panic!("no run: {calls:?}"));
+        let plugins = format!(
+            "{}:/var/lib/grafana/plugins:ro",
+            rig.dir.join("metrics-data/grafana/plugins").display()
+        );
+        assert!(run.contains("--network none"), "{run}");
+        assert!(run.contains("--pull never"), "{run}");
+        assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
+        assert!(run.contains(&plugins), "{run}");
+        assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
     }
 }
 
@@ -392,8 +502,11 @@ fn grafana_load_stops_a_grafana_that_never_finishes_at_the_time_limit() {
         let rig = Rig::new(b);
         write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
         let (rc, out) = rig.grafana(&["--force", "--timeout", "1"]);
-        assert_eq!(rc, 1, "{out}");
-        assert!(out.contains("still starting after 1s"), "{out}");
+        assert_eq!(rc, 75, "{out}");
+        assert!(
+            out.contains("could not run: Grafana") && out.contains("still starting after 1s"),
+            "{out}"
+        );
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
     }
@@ -435,14 +548,109 @@ fn grafana_load_removes_its_container_when_interrupted() {
 // covers: UC-safety-fences-36
 #[test_id(tw6c0jb)]
 #[test]
-fn grafana_load_with_a_health_endpoint_that_is_down_is_a_red() {
+fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
     let mut rig = Rig::new(Backend::Docker);
     write(rig.dir.join("logs"), PROVISIONED);
     rig.set("STUB_HEALTH_DOWN", "1");
     let (rc, out) = rig.grafana(&["--force"]);
-    assert_eq!(rc, 1, "{out}");
+    assert_eq!(rc, 75, "{out}");
+    assert!(out.contains("could not run: Grafana"), "{out}");
     assert!(out.contains("health endpoint did not answer"), "{out}");
     assert!(rig.state().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t2rq0hi)]
+#[test]
+fn a_host_with_no_installed_plugin_copy_still_gives_a_verdict_and_mounts_no_plugin() {
+    for fence in ["grafana", "metrics"] {
+        let rig = Rig::with_metrics_data(Backend::Podman, false);
+        write(rig.dir.join("logs"), PROVISIONED);
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+        );
+        let (rc, out) = if fence == "grafana" {
+            rig.grafana(&["--force"])
+        } else {
+            rig.metrics(&["--force"])
+        };
+        assert_eq!(rc, 0, "{fence}: {out}");
+        assert!(
+            out.contains(
+                "no installed copy of the Grafana plugin victoriametrics-logs-datasource 0.33.1"
+            ),
+            "{fence}: {out}"
+        );
+        let calls = rig.calls();
+        assert!(calls.iter().any(|c| c.contains(" run ")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.contains("lib/grafana/plugins")),
+            "{calls:?}"
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tqkdaz9)]
+#[test]
+fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing() {
+    for fence in ["grafana", "metrics"] {
+        let mut rig = Rig::new(Backend::Podman);
+        write(rig.dir.join("logs"), PROVISIONED);
+        rig.set("STUB_IMAGE_ABSENT", "1");
+        let (rc, out) = if fence == "grafana" {
+            rig.grafana(&["--force"])
+        } else {
+            rig.metrics(&["--force"])
+        };
+        assert_eq!(rc, 75, "{fence}: {out}");
+        assert!(
+            out.contains(": could not run: podman has no docker.io/")
+                && out.contains("pulls nothing"),
+            "{fence}: {out}"
+        );
+        assert!(
+            !rig.calls()
+                .iter()
+                .any(|c| c.contains(" pull ") || c.contains(" run ")),
+            "{:?}",
+            rig.calls()
+        );
+    }
+    for fence in ["grafana", "metrics"] {
+        let rig = Rig::new(Backend::Podman);
+        write(rig.dir.join("logs"), PROVISIONED);
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+        );
+        write(
+            rig.dir
+                .join("metrics-data/grafana/plugins/victoriametrics-logs-datasource/plugin.json"),
+            "{\"info\": {\"version\": \"0.1.0\"}}\n",
+        );
+        let (rc, out) = if fence == "grafana" {
+            rig.grafana(&["--force"])
+        } else {
+            rig.metrics(&["--force"])
+        };
+        assert_eq!(rc, 75, "{fence}: {out}");
+        assert!(
+            out.contains(": could not run: ")
+                && out.contains(
+                    "holds version 0.1.0, not the pinned victoriametrics-logs-datasource 0.33.1"
+                ),
+            "{fence}: {out}"
+        );
+        assert!(
+            !rig.calls()
+                .iter()
+                .any(|c| c.contains(" pull ") || c.contains(" run -d")),
+            "{:?}",
+            rig.calls()
+        );
+    }
 }
 
 // covers: UC-safety-fences-36
@@ -461,14 +669,14 @@ fn metrics_ready_passes_on_the_ready_text_and_is_red_without_it_leaving_no_conta
             out.contains("fence: metrics-ready checked 4 services"),
             "{out}"
         );
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
 
         write(rig.dir.join("run-out"), "nothing useful\n");
         let (rc, out) = rig.metrics(&["--force"]);
         assert_eq!(rc, 1, "{out}");
         assert!(out.contains("never printed"), "{out}");
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
     }
 }
@@ -719,6 +927,9 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
     assert!(started(), "the fence never started its container");
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     child.wait().unwrap();
+    if script == "metrics-ready.sh" {
+        rig.assert_nothing_left();
+    }
     assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
 }
 
@@ -766,7 +977,7 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limi
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         let (rc, out) = rig.metrics(&["--force", "--timeout", "1"]);
         assert_eq!(rc, 1, "{out}");
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
     }
 }
@@ -787,4 +998,105 @@ fn round_image_preflight_refuses_a_daemon_that_reports_no_storage_directory() {
         "{out}"
     );
     assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tp7m3xw)]
+#[test]
+fn metrics_ready_on_docker_reads_a_world_readable_config_copy_and_keeps_service_data_off_the_host()
+{
+    let rig = Rig::new(Backend::Docker);
+    let cfg = rig.tree.join("spira/metrics/collector.yaml");
+    std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let bytes = std::fs::read(&cfg).unwrap();
+    write(
+        rig.dir.join("run-out"),
+        "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+    );
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(
+        out.contains("fence: metrics-ready checked 4 services"),
+        "{out}"
+    );
+
+    let mounts = &rig.run_files("-otel-collector.mounts");
+    let line = std::fs::read_to_string(&mounts[0]).unwrap();
+    let cols: Vec<&str> = line
+        .lines()
+        .find(|l| l.contains("\t/etc/otelcol/config.yaml\t"))
+        .unwrap()
+        .split('\t')
+        .collect();
+    assert_ne!(
+        Path::new(cols[0]),
+        cfg.as_path(),
+        "the tree's own file was bound"
+    );
+    assert_eq!((cols[3], cols[4]), ("644", "700"), "{line}");
+    let copy = &rig.run_files("-otel-collector.bytes.config.yaml")[0];
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
+
+    for (unit, target) in [
+        ("victoria-metrics", "storage"),
+        ("victoria-logs", "storage"),
+        ("grafana", "var/lib/grafana"),
+    ] {
+        let a = rig.run_args(unit);
+        assert!(
+            a.windows(2)
+                .any(|w| w[0] == "--tmpfs" && w[1].trim_start_matches('/') == target),
+            "{unit}: {a:?}"
+        );
+        for w in a
+            .windows(2)
+            .filter(|w| matches!(w[0].as_str(), "-v" | "--volume" | "--mount"))
+        {
+            let to = w[1].split(':').nth(1).unwrap_or("");
+            assert_ne!(
+                to.trim_start_matches('/'),
+                target,
+                "{unit} binds its data dir: {a:?}"
+            );
+        }
+    }
+    assert_eq!(
+        std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read(&cfg).unwrap(), bytes);
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tq4n8zr)]
+#[test]
+fn metrics_ready_on_podman_binds_the_trees_config_and_scratch_data_as_before() {
+    let rig = Rig::new(Backend::Podman);
+    write(
+        rig.dir.join("run-out"),
+        "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+    );
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    let cfg = rig.tree.join("spira/metrics/collector.yaml");
+    let a = rig.run_args("otel-collector").join(" ");
+    assert!(
+        a.contains(&format!("-v {}:/etc/otelcol/config.yaml:ro", cfg.display())),
+        "{a}"
+    );
+    for (unit, target) in [
+        ("victoria-metrics", ":/storage"),
+        ("victoria-logs", ":/storage"),
+        ("grafana", ":/var/lib/grafana"),
+    ] {
+        let a = rig.run_args(unit);
+        assert!(!a.iter().any(|x| x == "--tmpfs"), "{unit}: {a:?}");
+        assert!(
+            a.windows(2)
+                .any(|w| w[0] == "-v" && w[1].ends_with(target) && w[1].contains("/data/")),
+            "{unit} lost its scratch data bind: {a:?}"
+        );
+    }
+    rig.assert_nothing_left();
 }

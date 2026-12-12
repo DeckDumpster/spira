@@ -1415,6 +1415,44 @@ mod tests {
         }
     }
 
+    #[test_id(t7sc1pz)]
+    #[test]
+    fn the_product_stewards_row_charts_source_check_verdicts_and_pass_minutes_over_the_series_the_broker_sends(
+    ) {
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/product-stewards.json"
+        ))
+        .unwrap();
+        let panels = dash["panels"].as_array().unwrap();
+        for (title, series) in [
+            (
+                "source-check passes by verdict",
+                "spira_source_check_verdicts",
+            ),
+            (
+                "minutes a source-check pass added to a request",
+                "spira_source_check_pass_seconds",
+            ),
+        ] {
+            let panel = panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title:?}"));
+            let expr = panel["targets"][0]["expr"].as_str().unwrap();
+            assert!(
+                expr.contains(series) && expr.contains("by (verdict)"),
+                "{title}: {expr}"
+            );
+        }
+        let broker = include_str!("../../spira-lc/src/source_check.rs");
+        for series in [
+            "spira_source_check_verdicts",
+            "spira_source_check_pass_seconds",
+        ] {
+            assert!(broker.contains(series), "the broker sends {series}");
+        }
+    }
+
     #[test_id(t5ua9wd)]
     #[test]
     fn the_product_stewards_row_charts_open_amendments_their_age_and_broken_pointers_by_product() {

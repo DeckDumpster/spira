@@ -365,6 +365,7 @@ runes = [
     "pilgrim",
     "skuld",
     "steward",
+    "source-check",
 ]
 flow_baseline_hours = "24"
 flow_grace_secs = "1800"
@@ -385,6 +386,7 @@ gate_judge_deadline_secs = 45
 gate_judge_model = "claude-fixture-judge"
 test_review_model = "claude-fixture-reviewer"
 test_review_cutoff_secs = 33
+test_review_armed = true
 lc_request_ledger_secs = 120
 lc_request_deadline_ms = 3000
 lc_answer_ms = 100
@@ -530,6 +532,8 @@ pilgrim_label = "pilgrimage"
 skuld_label = "draft"
 steward_label = "steward"
 steward_deadline_secs = 1800
+source_check_label = "source-check"
+source_check_catchup_max = 2
 plan_label = "plan"
 preflight_wall_secs = "240"
 prod = "/fixture/userhome/spira/spira-releases/current/spira"
@@ -1009,6 +1013,21 @@ labels = ["steward"]
 system_prompt = "replace"
 
 [persona.steward.lease]
+minutes = 35
+heartbeat_seconds = 30
+
+[persona.source-check]
+model = "claude-opus-5-5"
+tools = [
+    "Bash(work source-verdict*)",
+    "Read",
+    "Glob",
+    "Grep",
+]
+labels = ["source-check"]
+system_prompt = "replace"
+
+[persona.source-check.lease]
 minutes = 35
 heartbeat_seconds = 30
 

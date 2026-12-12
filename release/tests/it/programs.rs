@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use release::programs::{problems, Limits};
+use release::programs::{problems, Limits, HUNG};
 
 const LIMITS: Limits = Limits {
     answer: Duration::from_millis(400),
@@ -64,7 +64,7 @@ fn a_release_whose_programs_all_answer_and_exit_when_their_socket_closes_has_no_
     let rel = testkit::TempDir::new("programs-ok");
     ship(rel.path(), "source-a", ANSWERS);
     ship(rel.path(), "worker-b", ANSWERS);
-    assert_eq!(problems(rel.path(), &[], LIMITS), Vec::<String>::new());
+    assert_eq!(problems(rel.path(), &[], HUNG), Vec::<String>::new());
 }
 
 #[test_id(tp2none)]
@@ -136,7 +136,13 @@ fn a_program_that_stays_after_its_socket_closes_is_refused_by_name_and_left_no_p
             &format!("{ANSWERS}sleep 30 &\nwait\n"),
         ),
     );
-    let why = one(rel.path());
+    let limits = Limits {
+        answer: HUNG.answer,
+        exit: LIMITS.exit,
+    };
+    let found = problems(rel.path(), &[], limits);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let why = &found[0];
     assert!(
         why.contains("source-stays") && why.contains("after its socket closed"),
         "{why}"
@@ -157,11 +163,7 @@ fn programs_are_asked_at_the_same_time_each_waiting_for_the_others_to_be_running
         );
         ship(rel.path(), &format!("worker-{n}"), &body);
     }
-    let limits = Limits {
-        answer: Duration::from_secs(5),
-        exit: Duration::from_secs(5),
-    };
-    assert_eq!(problems(rel.path(), &[], limits), Vec::<String>::new());
+    assert_eq!(problems(rel.path(), &[], HUNG), Vec::<String>::new());
 }
 
 #[test_id(tp8real)]
@@ -209,9 +211,34 @@ fn every_program_the_tree_declares_starts_from_a_release_of_its_built_binaries_a
             std::env::var("PATH").unwrap_or_default(),
         ),
     ];
-    let limits = Limits {
-        answer: Duration::from_secs(5),
-        exit: Duration::from_secs(5),
-    };
-    assert_eq!(problems(rel.path(), &env, limits), Vec::<String>::new());
+    assert_eq!(problems(rel.path(), &env, HUNG), Vec::<String>::new());
+}
+
+#[test_id(tp9late)]
+#[test]
+fn a_program_that_answers_after_the_old_five_second_budget_is_accepted_once_it_answers() {
+    let rel = testkit::TempDir::new("programs-late");
+    let release = rel.path().join("released");
+    let body = recording(
+        rel.path(),
+        "worker-late",
+        &format!(
+            "# waits-on: the test's release file; cap the program's answer limit\nwhile [ ! -e {} ]; do sleep 0.05; done\n{ANSWERS}",
+            release.display()
+        ),
+    );
+    ship(rel.path(), "worker-late", &body);
+    let found = std::thread::scope(|s| {
+        let check = s.spawn(|| problems(rel.path(), &[], HUNG));
+        testkit::polled("the program started", || {
+            pid_file(rel.path(), "worker-late").exists().then_some(())
+        });
+        let started = std::time::Instant::now(); // clock-safe: stands past the old 5 s answer budget
+        while started.elapsed() <= Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50)); // clock-safe: stands past the old 5 s budget, capped at 5 s
+        }
+        std::fs::write(&release, "").unwrap();
+        check.join().unwrap()
+    });
+    assert_eq!(found, Vec::<String>::new());
 }

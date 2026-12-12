@@ -7,6 +7,8 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod source_check;
+
 pub fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-")
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
@@ -120,11 +122,15 @@ pub const HARNESS_NO_PROGRESS_NOTE: &str = "No progress (";
 /// The start of the note an overrule writes, on a request whose drafts it must not move.
 pub const HARNESS_OVERRULE_NOTE: &str = "Steward return overruled by ";
 
+/// The start of the note `bead.sh decline-draft` writes; a draft before it ends there.
+pub const DECLINE_NOTE_PREFIX: &str = "Draft declined: ";
+
 pub fn is_harness_note(line: &str) -> bool {
     [
         HARNESS_SUBMIT_NOTE,
         HARNESS_NO_PROGRESS_NOTE,
         HARNESS_OVERRULE_NOTE,
+        DECLINE_NOTE_PREFIX,
     ]
     .iter()
     .any(|mark| line.starts_with(mark))
@@ -236,6 +242,9 @@ pub fn draft_dispositions(
         })
         .collect()
 }
+
+/// The item-metadata key naming the Skuld request an item was drafted from.
+pub const DRAFTED_BY_KEY: &str = "drafted_by";
 
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";

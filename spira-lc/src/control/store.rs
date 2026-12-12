@@ -1336,6 +1336,7 @@ fn born_submit_audit(id: &str, tip: &str, at: i64, actor: &str) -> Audit {
 
 mod asks;
 mod attempts;
+mod bias;
 #[cfg(test)]
 pub(crate) mod counting;
 mod direct;

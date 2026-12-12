@@ -25,6 +25,10 @@ impl Git {
         }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn run(&self, args: &[&str]) -> Result<String, String> {
         // batch-job: a diff or a grep over the whole tree outlasts the default call bound
         let o = bounded_for("git", READ_SECS)
@@ -128,6 +132,18 @@ impl Git {
             .map(|s| {
                 s.lines()
                     .filter_map(|l| l.split_once(':').map(|(_, p)| p.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `path:line:text` for each line at `rev` holding the fixed string `needle`.
+    pub fn grep_lines(&self, rev: &str, needle: &str) -> Vec<String> {
+        self.run(&["grep", "-n", "-I", "-F", "-e", needle, rev, "--", "."])
+            .map(|s| {
+                let prefix = format!("{rev}:");
+                s.lines()
+                    .map(|l| l.strip_prefix(&prefix).unwrap_or(l).to_string())
                     .collect()
             })
             .unwrap_or_default()

@@ -197,8 +197,12 @@ state it died in with a growing `age_s`.
 9. Attribution. On a red, the gate decides whose it is (see "Whose red it is").
 10. Finish. The verdict is printed, cached, logged, published and, when a bead is named and the branch tip
     resolved, recorded on the bead through `spira-lc certify` as `pass`, `red` or `infra` (no verdict, or a
-    red landing ref). When the store answers that its row holds another tip, the gate log gains a
-    `tip-mismatch` line and the result certifies nothing. A PASS writes the tree certificate and keeps the
+    red landing ref). What the lifecycle came to hold is the run's `recording` (`applied`, `already-applied`,
+    `refused`, `unavailable` or `not-attempted`), read from `spira-lc certify`'s exit code and typed answer
+    and saved in `gate status` and the `gate/<repo>/<bead>` payload beside the verdict, which it never
+    changes; a call that returned no answer reads the bead's row once, and writes once more only when the
+    row is still SUBMITTED at the tested tip. A refusal for a tip the row has left adds `tip-mismatch` to
+    the run's `recording` line in the gate log. A PASS writes the tree certificate and keeps the
     worktree for its build fingerprints; any other verdict removes the worktree.
 
 ### What a branch touches decides what runs

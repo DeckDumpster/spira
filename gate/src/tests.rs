@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 const REPO: &str = "r/spira";
 const RUN: &str = "run";
+mod recording_trials;
+
 const BASE: &str = "local/main";
 const BR: &str = "spira/sp-a";
 const MERGE_SHA: &str = "m3rg3";
@@ -124,7 +126,8 @@ struct Fake {
     /// The line a gate's own warm directory adds, when one was adopted.
     warm_line: RefCell<Option<String>>,
     builders: RefCell<Vec<Option<crate::ports::Builder>>>,
-    lc_refusal: RefCell<String>,
+    /// The lifecycle the world's certify and row-read calls reach; none answers each certify as applied.
+    lifecycle: RefCell<Option<crate::lc_fixture::LcFixture>>,
     removed_trees: Cell<u32>,
     /// Every (profile directory, seconds) `note_first_build` was handed.
     first_builds: RefCell<Vec<(PathBuf, u64)>>,
@@ -395,7 +398,7 @@ impl Fake {
             pool_miss: Cell::new(crate::telemetry::PoolMiss::Empty),
             warm_line: RefCell::new(None),
             builders: RefCell::new(Vec::new()),
-            lc_refusal: RefCell::new(String::new()),
+            lifecycle: RefCell::new(None),
             removed_trees: Cell::new(0),
             first_builds: RefCell::new(Vec::new()),
             err: RefCell::new(Vec::new()),
@@ -1028,7 +1031,7 @@ impl World for Fake {
         step: &str,
         message: &str,
         deny: &str,
-    ) -> String {
+    ) -> crate::recording::Called {
         self.lc_denies.borrow_mut().push(deny.to_string());
         self.lc.borrow_mut().push(
             [bead, tip, outcome, detail, step, message]
@@ -1036,7 +1039,22 @@ impl World for Fake {
                 .map(|s| s.to_string())
                 .collect(),
         );
-        self.lc_refusal.borrow().clone()
+        match self.lifecycle.borrow().as_ref() {
+            Some(lc) => lc.certify(&[bead, tip, outcome, detail, "gate", step, message, deny]),
+            None => Ok((
+                0,
+                lifecycle::certify_answer::CertifyAnswer::new(
+                    lifecycle::certify_answer::CertifyResult::Applied,
+                )
+                .to_line(),
+            )),
+        }
+    }
+    fn lc_row(&self, bead: &str) -> crate::recording::Called {
+        match self.lifecycle.borrow().as_ref() {
+            Some(lc) => lc.row(bead),
+            None => Err("this world has no lifecycle".into()),
+        }
     }
     fn lc_gate_start(&self, bead: &str) {
         self.gate_starts.borrow_mut().push(bead.to_string());
@@ -3104,13 +3122,17 @@ fn a_pass_the_row_refuses_for_its_tip_says_so_in_gate_log() {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
-    *f.lc_refusal.borrow_mut() =
-        "spira-lc certify: sp-a refused: tip mismatch: held 9b8e, gated 30f5".into();
+    *f.lifecycle.borrow_mut() = Some(crate::lc_fixture::LcFixture::with_row(
+        "sp-a",
+        lifecycle::bead::BeadState::Submitted,
+        "9b8e",
+    ));
     f.run();
     let rows = f.appended.borrow().clone();
     assert!(
-        rows.iter()
-            .any(|r| r.contains("tip-mismatch bead=sp-a") && r.contains("held 9b8e")),
+        rows.iter().any(|r| r.contains("tip-mismatch")
+            && r.contains("tested=spira/sp-a")
+            && r.contains("held=9b8e")),
         "{rows:?}"
     );
 
@@ -11155,7 +11177,7 @@ fn a_red_trial_publishes_its_result_and_its_red_test() {
 
     assert_eq!(
         published(&f, "gate/spira/sp-a"),
-        serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null})
+        serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null, "recording": {"outcome": "applied", "tip": "spira/sp-a"}})
     );
     let red = published(&f, "test/t0aaaaa/red");
     assert_eq!(
@@ -11955,4 +11977,47 @@ fn the_definition_of_a_policy_repository_names_the_policy_and_needs_no_declarati
     assert!(crate::engine::definition_answer(&f, Some("spira"))
         .unwrap_err()
         .contains("surprise"));
+}
+
+#[test_id(te4zg0u)]
+#[test]
+fn a_fence_that_could_not_run_for_a_cause_outside_the_tree_is_a_no_verdict_naming_it() {
+    let f = fences_fake(&["spira/metrics/grafana/dashboards/x.json"]);
+    let out = "grafana-load: could not run: the Grafana plugin victoriametrics-logs-datasource 0.33.1 is not installed under /m/grafana/plugins\ngrafana-load: the live unit installs it on its first start";
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (75, out.into()));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    let vl = f.full_verdict_line();
+    assert!(
+        !vl.contains("branch-red") && !f.stderr().contains("branch-red"),
+        "{vl}"
+    );
+    let said = f.stderr();
+    assert!(said.contains("the grafana-load fence could not run — the Grafana plugin victoriametrics-logs-datasource 0.33.1 is not installed"), "{said}");
+    assert!(
+        said.contains("the live unit installs it on its first start"),
+        "{said}"
+    );
+    assert!(
+        !meter(&f).contains("base-fences"),
+        "no base trial: {}",
+        meter(&f)
+    );
+
+    let g = fences_fake(&["spira/metrics-stack.sh"]);
+    g.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            75,
+            "metrics-ready: could not run: podman has no docker.io/x for grafana and the fence pulls nothing".into(),
+        ),
+    );
+    assert_eq!(g.run(), NOVERDICT, "{}", g.stderr());
+    assert!(
+        g.stderr()
+            .contains("the metrics-ready fence could not run — podman has no docker.io/x"),
+        "{}",
+        g.stderr()
+    );
 }

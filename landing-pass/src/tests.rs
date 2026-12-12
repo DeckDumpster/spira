@@ -319,6 +319,26 @@ impl Lib for FakeLib {
             .clone()
             .unwrap_or_else(|| Ok("sp-mend1".into()))
     }
+    fn ask_retire_reviewer(
+        &self,
+        bead: &str,
+        subject: &str,
+        default: &str,
+        body: &str,
+    ) -> Result<(), String> {
+        self.rec(format!(
+            "retire-ask [{bead}] {subject} | {default} | {body}"
+        ));
+        Ok(())
+    }
+    fn disarm_reviewer(&self) -> Result<(), String> {
+        self.rec("disarm".into());
+        Ok(())
+    }
+    fn file_reviewer_removal(&self, subject: &str) -> Result<String, String> {
+        self.rec(format!("removal {subject}"));
+        Ok("sp-removal".into())
+    }
     fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
         self.rec(format!("close_incident {id} {evidence}"));
         match self.close_err.borrow().clone() {
@@ -461,6 +481,17 @@ struct FakeTools {
     /// tip → what `lint` answers (default: passed), and the tips it was asked about.
     lints: RefCell<HashMap<String, (i32, String)>>,
     lint_calls: RefCell<Vec<String>>,
+    /// The test review: sessions started (`bead tip`), the review a tip has, what `review_wait` ends
+    /// it with (None: it is still running at the cutoff), and who ended it.
+    review_starts: RefCell<Vec<String>>,
+    reviews: RefCell<HashMap<String, gate::test_review::record::Record>>,
+    review_ends_with: RefCell<Option<gate::test_review::record::Record>>,
+    review_ended: RefCell<Vec<(String, gate::test_review::record::EndedBy)>>,
+    review_waits: RefCell<Vec<u64>>,
+    /// The refutation question: what the judge was asked (`send-back | refutation | test`) and its scripted ruling (none: no ruling).
+    ruling_asks: RefCell<Vec<String>>,
+    ruling: RefCell<Option<gate::ports::Refuted>>,
+    wrong_counted: Cell<u32>,
 }
 
 impl FakeTools {
@@ -476,6 +507,62 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn review_gate_passed(&self, bead: &str, tip: &str) {
+        if let Some(r) = self.reviews.borrow_mut().get_mut(&format!("{bead} {tip}")) {
+            r.gate_passed = true;
+        }
+    }
+    fn review_keep(&self, rec: &gate::test_review::record::Record) {
+        self.reviews
+            .borrow_mut()
+            .insert(format!("{} {}", rec.bead, rec.tip), rec.clone());
+    }
+    fn judge_refutation(
+        &self,
+        ask: &gate::ports::RefuteAsk,
+    ) -> Result<gate::ports::Refuted, String> {
+        self.ruling_asks.borrow_mut().push(format!(
+            "{} | {} | {}",
+            ask.send_back, ask.refutation, ask.test
+        ));
+        self.ruling
+            .borrow()
+            .clone()
+            .ok_or_else(|| "the judge missed its deadline".to_string())
+    }
+    fn wrong_send_back_counted(&self) {
+        self.wrong_counted.set(self.wrong_counted.get() + 1);
+    }
+    fn review_start(&self, _: &str, bead: &str, tip: &str) {
+        self.review_starts
+            .borrow_mut()
+            .push(format!("{bead} {tip}"));
+    }
+    fn review_look(&self, bead: &str, tip: &str) -> Option<gate::test_review::record::Record> {
+        self.reviews.borrow().get(&format!("{bead} {tip}")).cloned()
+    }
+    fn review_wait(
+        &self,
+        bead: &str,
+        tip: &str,
+        until: u64,
+    ) -> Option<gate::test_review::record::Record> {
+        self.review_waits.borrow_mut().push(until);
+        if let Some(done) = self.review_ends_with.borrow_mut().take() {
+            self.reviews
+                .borrow_mut()
+                .insert(format!("{bead} {tip}"), done);
+        }
+        self.review_look(bead, tip)
+    }
+    fn review_end(&self, bead: &str, tip: &str, by: gate::test_review::record::EndedBy) {
+        self.review_ended.borrow_mut().push((bead.into(), by));
+        if let Some(r) = self.reviews.borrow_mut().get_mut(&format!("{bead} {tip}")) {
+            r.state = gate::test_review::record::State::Ended;
+            r.verdict = "none".into();
+            r.ended_by = Some(by);
+        }
+    }
     fn deny_list(&self) -> Result<String, String> {
         let now = self.clock.borrow().as_ref().map_or(0, |c| c.t.get());
         Ok(self
@@ -632,6 +719,7 @@ impl Procs for FakeProcs {
 
 #[derive(Default)]
 struct FakeLc {
+    answers: RefCell<HashMap<String, bool>>,
     probes: Cell<u32>,
     down: RefCell<Option<String>>,
     certified: RefCell<Vec<String>>,
@@ -650,6 +738,9 @@ struct FakeLc {
     rejudge_reds: RefCell<Vec<String>>,
 }
 impl crate::lifecycle::Lc for FakeLc {
+    fn answer_to(&self, subject: &str) -> Option<bool> {
+        self.answers.borrow().get(subject).copied()
+    }
     fn waiting(&self) -> Result<Vec<crate::lifecycle::Waiting>, String> {
         self.probes.set(self.probes.get() + 1);
         if let Some(e) = self.down.borrow().clone() {
@@ -6526,4 +6617,622 @@ fn a_gate_owned_no_verdict_leaves_the_item_submitted_and_a_merge_base_git_cannot
     nv.run();
     assert!(!nv.lc.certified.borrow().iter().any(|c| c.ends_with("pass")));
     assert!(!nv.lib.has("reopen"));
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// The test code reviewer beside the gate
+// ──────────────────────────────────────────────────────────────────────────────
+
+mod review {
+    use super::*;
+    use gate::test_review::pack::Reviewed;
+    use gate::test_review::record::{Back, EndedBy, Record, State};
+
+    const RED: &str = "gate: VERDICT=FAIL reason=suite-red branch=b repo=spira suite=test-x.sh\n";
+
+    fn armed() -> H {
+        let mut h = H::new(LandMode::Queue);
+        h.s.gate_worker = false;
+        h.s.test_review_armed = true;
+        h.closed("sp-a", "t1");
+        h
+    }
+
+    fn rec(state: State, sent_back: bool) -> Record {
+        let mut r = Record::running(
+            "sp-a",
+            "t1",
+            1000,
+            90,
+            vec![Reviewed {
+                id: "tnew0001".into(),
+                file: "krate/tests/it.rs".into(),
+                new: true,
+            }],
+        );
+        if state == State::Ended {
+            r.state = State::Ended;
+            r.ended_by = Some(EndedBy::Session);
+            r.verdict = if sent_back { "send-back" } else { "clean" }.into();
+        }
+        if sent_back {
+            r.send_backs = vec![Back {
+                file: "krate/tests/it.rs".into(),
+                line: 10,
+                test_id: "tnew0001".into(),
+                question: 3,
+                evidence: "reads the real clock where krate has a Clock port".into(),
+            }];
+        }
+        r
+    }
+
+    fn review_is(h: &H, r: Record) {
+        h.tools.reviews.borrow_mut().insert("sp-a t1".into(), r);
+    }
+
+    fn gate_says(h: &H, rc: i32, out: &str) {
+        h.tools
+            .gates
+            .borrow_mut()
+            .insert("spira/sp-a".into(), (rc, out.into()));
+    }
+
+    fn reopens(h: &H) -> Vec<String> {
+        h.lib
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("reopen "))
+            .cloned()
+            .collect()
+    }
+
+    #[test_id(t5nq0za)]
+    #[test]
+    fn a_fail_after_the_review_ended_returns_the_item_once_at_once_with_the_red_and_the_send_back()
+    {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        gate_says(&h, 1, RED);
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].starts_with("reopen sp-a cert-gate-red "), "{}", r[0]);
+        assert!(
+            r[0].contains("Failed step")
+                || r[0].contains("suite-red")
+                || r[0].contains("test-x.sh"),
+            "{}",
+            r[0]
+        );
+        assert!(
+            r[0].contains(
+                "Send-back: krate/tests/it.rs:10 test tnew0001 question 3 — reads the real clock"
+            ),
+            "{}",
+            r[0]
+        );
+        assert!(
+            h.tools.review_waits.borrow().is_empty(),
+            "an ended review is not waited for"
+        );
+        assert!(!h.lc.certified.borrow().iter().any(|c| c.ends_with(" pass")));
+    }
+
+    #[test_id(tzdc8wb)]
+    #[test]
+    fn a_pass_with_a_send_back_ended_before_it_returns_the_item_with_the_send_back_alone() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].starts_with("reopen sp-a cert-test-review-red "),
+            "{}",
+            r[0]
+        );
+        assert!(
+            r[0].contains("Send-back: krate/tests/it.rs:10 test tnew0001 question 3"),
+            "{}",
+            r[0]
+        );
+        assert!(!r[0].contains("Failed step"), "{}", r[0]);
+        assert!(
+            h.lc.certified.borrow().is_empty(),
+            "{:?}",
+            h.lc.certified.borrow()
+        );
+    }
+
+    #[test_id(t9yk3md)]
+    #[test]
+    fn a_pass_with_a_clean_review_certifies_as_it_does_with_the_reviewer_off() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, false));
+        h.run();
+        let off = {
+            let mut o = H::new(LandMode::Queue);
+            o.s.gate_worker = false;
+            o.closed("sp-a", "t1");
+            o.run();
+            o
+        };
+        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
+        assert_eq!(*h.lc.certified.borrow(), *off.lc.certified.borrow());
+        assert!(reopens(&h).is_empty());
+        assert_eq!(h.clock.t.get(), off.clock.t.get());
+    }
+
+    #[test_id(t1wlu5r)]
+    #[test]
+    fn a_pass_while_the_review_runs_certifies_without_waiting_and_records_it_as_ended_by_the_pass()
+    {
+        let h = armed();
+        review_is(&h, rec(State::Running, false));
+        h.run();
+        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
+        assert!(h.tools.review_waits.borrow().is_empty());
+        assert_eq!(
+            *h.tools.review_ended.borrow(),
+            vec![("sp-a".to_string(), EndedBy::Pass)]
+        );
+    }
+
+    #[test_id(tefr47x)]
+    #[test]
+    fn a_fail_while_the_review_runs_waits_and_returns_once_with_both_when_the_review_ends() {
+        let h = armed();
+        review_is(&h, rec(State::Running, false));
+        *h.tools.review_ends_with.borrow_mut() = Some(rec(State::Ended, true));
+        gate_says(&h, 1, RED);
+        h.run();
+        assert_eq!(
+            *h.tools.review_waits.borrow(),
+            vec![1090],
+            "waits to the cutoff from the review's start"
+        );
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].contains("Send-back: krate/tests/it.rs:10") && r[0].contains("suite-red"),
+            "{}",
+            r[0]
+        );
+        assert!(h.tools.review_ended.borrow().is_empty());
+    }
+
+    #[test_id(tfm2a96)]
+    #[test]
+    fn a_fail_while_a_review_that_never_answers_runs_returns_at_the_cutoff_with_the_red_alone() {
+        let h = armed();
+        review_is(&h, rec(State::Running, false));
+        gate_says(&h, 1, RED);
+        h.run();
+        assert_eq!(*h.tools.review_waits.borrow(), vec![1090]);
+        assert_eq!(
+            *h.tools.review_ended.borrow(),
+            vec![("sp-a".to_string(), EndedBy::Cut)]
+        );
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(!r[0].contains("Send-back"), "{}", r[0]);
+    }
+
+    #[test_id(tq6hs0n)]
+    #[test]
+    fn a_no_verdict_keeps_the_review_and_the_fail_after_it_on_the_same_tip_joins_it() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        gate_says(
+            &h,
+            75,
+            "gate: VERDICT=NO_VERDICT reason=deadline branch=b repo=spira suite=-\n",
+        );
+        h.run();
+        assert!(
+            reopens(&h).is_empty(),
+            "a no-verdict returns nothing: {:?}",
+            reopens(&h)
+        );
+        assert!(h.tools.review_look("sp-a", "t1").is_some());
+        h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+        gate_says(&h, 1, RED);
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("Send-back: krate/tests/it.rs:10"), "{}", r[0]);
+        assert_eq!(
+            h.tools.review_starts.borrow().len(),
+            2,
+            "each gate run offers a start; the review keeps one session per tip"
+        );
+    }
+
+    #[test_id(tj0cx8e)]
+    #[test]
+    fn with_the_reviewer_off_no_session_starts_and_a_stored_review_changes_nothing() {
+        let mut h = armed();
+        h.s.test_review_armed = false;
+        review_is(&h, rec(State::Ended, true));
+        h.run();
+        assert!(h.tools.review_starts.borrow().is_empty());
+        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
+        assert!(reopens(&h).is_empty());
+    }
+
+    #[test_id(tr9ve3k)]
+    #[test]
+    fn the_session_starts_with_the_gate_run_of_the_tip() {
+        let h = armed();
+        h.run();
+        assert_eq!(*h.tools.review_starts.borrow(), vec!["sp-a t1".to_string()]);
+        assert_eq!(h.tools.gate_calls.borrow().len(), 1);
+    }
+
+    #[test_id(tn4sy7q)]
+    #[test]
+    fn a_fail_filed_by_gate_worker_is_kept_while_the_review_runs_and_applied_after_it_ends() {
+        let mut h = H::new(LandMode::Queue);
+        h.s.test_review_armed = true;
+        h.s.gate_worker = true;
+        h.closed("sp-a", "t1");
+        review_is(&h, rec(State::Running, false));
+        file_verdict(&h, "sp-a", "t1", 1, RED);
+        h.run();
+        assert!(reopens(&h).is_empty(), "{:?}", reopens(&h));
+        assert!(crate::gateq::GateQueue::new(&h.s.run)
+            .peek_done("spira", "spira/sp-a", "t1")
+            .is_some());
+        review_is(&h, rec(State::Ended, true));
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("Send-back: krate/tests/it.rs:10"), "{}", r[0]);
+    }
+
+    #[test_id(tx1ap5u)]
+    #[test]
+    fn a_fail_filed_by_gate_worker_past_the_review_cutoff_is_applied_and_the_review_cut() {
+        let mut h = H::new(LandMode::Queue);
+        h.s.test_review_armed = true;
+        h.s.gate_worker = true;
+        h.closed("sp-a", "t1");
+        review_is(&h, rec(State::Running, false));
+        h.clock.t.set(1090);
+        file_verdict(&h, "sp-a", "t1", 1, RED);
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(!r[0].contains("Send-back"));
+        assert_eq!(
+            *h.tools.review_ended.borrow(),
+            vec![("sp-a".to_string(), EndedBy::Cut)]
+        );
+    }
+
+    use gate::ports::{RefuteCall, Refuted};
+    use spira_config::test_review_ledger as ledger;
+
+    fn refutes(h: &H, tip: &str) {
+        ledger::put_refutation(
+            &h.s.run,
+            &ledger::Refutation {
+                bead: "sp-a".into(),
+                test_id: "tnew0001".into(),
+                question: 3,
+                text: "the port is injected, see line 4".into(),
+                tip: tip.into(),
+                at: 1,
+            },
+        )
+        .unwrap();
+    }
+
+    fn rules(h: &H, call: RefuteCall) {
+        *h.tools.ruling.borrow_mut() = Some(Refuted {
+            call,
+            evidence: "line 4 takes the clock as a parameter".into(),
+        });
+    }
+
+    fn passed_with_send_back() -> Record {
+        let mut r = rec(State::Ended, true);
+        r.gate_passed = true;
+        r
+    }
+
+    #[test_id(t4njqz3)]
+    #[test]
+    fn a_refutation_at_a_new_tip_asks_the_judge_once_with_the_send_back_and_the_refutation() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Disagree);
+        h.run();
+        let asks = h.tools.ruling_asks.borrow();
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert!(
+            asks[0].contains("reads the real clock where krate has a Clock port")
+                && asks[0].contains("the port is injected, see line 4"),
+            "{}",
+            asks[0]
+        );
+    }
+
+    #[test_id(tbcazj8)]
+    #[test]
+    fn at_a_new_tip_agree_turns_the_repeated_send_back_into_a_note_and_the_gate_pass_certifies() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
+        assert!(reopens(&h).is_empty(), "{:?}", reopens(&h));
+        assert_eq!(h.tools.wrong_counted.get(), 1);
+        assert!(h.lib.has("note sp-a The gate judge agreed"));
+        assert_eq!(
+            ledger::refutation(&h.s.run, "sp-a"),
+            None,
+            "the refutation is spent"
+        );
+    }
+
+    #[test_id(t4itchx)]
+    #[test]
+    fn at_a_new_tip_disagree_returns_the_item_with_the_send_back_and_the_judges_evidence() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Disagree);
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].contains("Send-back: krate/tests/it.rs:10")
+                && r[0].contains("the gate judge disagreed — line 4 takes the clock"),
+            "{}",
+            r[0]
+        );
+        assert_eq!(h.tools.wrong_counted.get(), 0);
+        assert!(h.lc.certified.borrow().is_empty());
+    }
+
+    #[test_id(thg1x2h)]
+    #[test]
+    fn a_judge_that_misses_its_deadline_is_no_ruling_the_send_back_stands_and_nothing_is_counted_wrong(
+    ) {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        h.run();
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("Refutation: no ruling"), "{}", r[0]);
+        assert_eq!(h.tools.wrong_counted.get(), 0);
+        assert!(ledger::standing(&h.s.run).wrong_in_window.is_empty());
+    }
+
+    #[test_id(tdym8in)]
+    #[test]
+    fn a_refutation_of_another_test_leaves_the_review_to_the_ordinary_join_and_asks_nothing() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        ledger::put_refutation(
+            &h.s.run,
+            &ledger::Refutation {
+                bead: "sp-a".into(),
+                test_id: "tother01".into(),
+                question: 1,
+                text: "x".into(),
+                tip: "t0".into(),
+                at: 1,
+            },
+        )
+        .unwrap();
+        h.run();
+        assert!(h.tools.ruling_asks.borrow().is_empty());
+        assert_eq!(reopens(&h).len(), 1);
+    }
+
+    #[test_id(tn2sypz)]
+    #[test]
+    fn a_same_tip_refutation_after_a_gate_pass_runs_no_gate_and_no_review_and_asks_the_judge() {
+        let h = armed();
+        review_is(&h, passed_with_send_back());
+        refutes(&h, "t1");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        assert!(h.tools.gate_calls.borrow().is_empty(), "no gate run");
+        assert!(
+            h.tools.review_starts.borrow().is_empty(),
+            "no review session"
+        );
+        assert_eq!(h.tools.ruling_asks.borrow().len(), 1);
+        assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass".to_string()]);
+        assert_eq!(h.tools.wrong_counted.get(), 1);
+        assert_eq!(ledger::standing(&h.s.run).send_backs, 0);
+    }
+
+    #[test_id(t7mfhuj)]
+    #[test]
+    fn a_same_tip_refutation_the_judge_disagrees_with_returns_the_item_at_that_tip_with_the_evidence(
+    ) {
+        let h = armed();
+        review_is(&h, passed_with_send_back());
+        refutes(&h, "t1");
+        rules(&h, RefuteCall::Disagree);
+        h.run();
+        assert!(h.tools.gate_calls.borrow().is_empty());
+        let r = reopens(&h);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].contains("the gate judge disagreed — line 4") && r[0].contains("Send-back:"),
+            "{}",
+            r[0]
+        );
+        assert!(h.lc.certified.borrow().is_empty());
+    }
+
+    #[test_id(t3jqfq2)]
+    #[test]
+    fn a_same_tip_refutation_with_no_recorded_gate_pass_takes_the_gate_as_before() {
+        let h = armed();
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t1");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        assert_eq!(
+            h.tools.gate_calls.borrow().len(),
+            1,
+            "the gate runs the tip"
+        );
+    }
+
+    fn near_the_line(h: &H) {
+        let mut all: Vec<ledger::SentBack> = (1..=49)
+            .map(|n| ledger::SentBack {
+                bead: "sp-old".into(),
+                tip: "t0".into(),
+                file: "k/tests/it.rs".into(),
+                line: n,
+                test_id: format!("told{n:04}"),
+                question: 3,
+            })
+            .collect();
+        all.push(ledger::SentBack {
+            bead: "sp-a".into(),
+            tip: "t1".into(),
+            file: "krate/tests/it.rs".into(),
+            line: 10,
+            test_id: "tnew0001".into(),
+            question: 3,
+        });
+        ledger::note_send_backs(&h.s.run, &all).unwrap();
+        for n in 1..=10 {
+            ledger::note_wrong(
+                &h.s.run,
+                &ledger::Wrong {
+                    bead: "sp-old".into(),
+                    file: "k/tests/it.rs".into(),
+                    line: n,
+                    test_id: format!("told{n:04}"),
+                    question: 3,
+                    refutation: format!("refutation {n}"),
+                    evidence: format!("evidence {n}"),
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    #[test_id(thtfxre)]
+    #[test]
+    fn the_eleventh_wrong_send_back_of_the_first_fifty_raises_one_ask_and_leaves_the_key_alone() {
+        let h = armed();
+        near_the_line(&h);
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        assert_eq!(h.lib.count("retire-ask"), 1, "{:?}", h.lib.calls.borrow());
+        let ask = h.lib.find("retire-ask");
+        assert!(
+            ask.contains("| retire |")
+                && ask.contains("evidence 10")
+                && ask.contains("sp-a krate/tests/it.rs:10 test tnew0001 question 3")
+                && ask.contains("the port is injected, see line 4")
+                && ask.contains("line 4 takes the clock as a parameter"),
+            "{ask}"
+        );
+        assert_eq!(ask.matches("\n- sp-").count(), 11, "{ask}");
+        assert!(h.s.test_review_armed);
+        assert!(!h.lib.has("disarm") && !h.lib.has("removal"));
+    }
+
+    #[test_id(tej7b3s)]
+    #[test]
+    fn a_further_agree_raises_no_second_ask() {
+        let h = armed();
+        near_the_line(&h);
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        let mut again = rec(State::Ended, true);
+        again.tip = "t2".into();
+        h.tools.reviews.borrow_mut().insert("sp-a t2".into(), again);
+        ledger::note_send_backs(
+            &h.s.run,
+            &[ledger::SentBack {
+                bead: "sp-a".into(),
+                tip: "t2".into(),
+                file: "krate/tests/it.rs".into(),
+                line: 10,
+                test_id: "tnew0001".into(),
+                question: 3,
+            }],
+        )
+        .unwrap();
+        let wrong = ledger::Wrong {
+            bead: "sp-a".into(),
+            file: "krate/tests/it.rs".into(),
+            line: 10,
+            test_id: "tnew0001".into(),
+            question: 3,
+            refutation: "again".into(),
+            evidence: "again".into(),
+        };
+        assert_eq!(ledger::note_wrong(&h.s.run, &wrong).unwrap(), None);
+        assert_eq!(h.lib.count("retire-ask"), 1);
+    }
+
+    fn asked_and_answered(answer: bool) -> H {
+        let h = armed();
+        near_the_line(&h);
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        h.lc.answers
+            .borrow_mut()
+            .insert(crate::refute::SUBJECT.into(), answer);
+        h.run();
+        h
+    }
+
+    #[test_id(tdxwr3z)]
+    #[test]
+    fn his_answer_retire_sets_the_key_off_and_files_one_removal_citing_it() {
+        let h = asked_and_answered(true);
+        assert_eq!(h.lib.count("disarm"), 1);
+        assert_eq!(h.lib.count("removal"), 1);
+        assert!(h.lib.find("removal").contains(crate::refute::SUBJECT));
+        h.run();
+        assert_eq!((h.lib.count("disarm"), h.lib.count("removal")), (1, 1));
+    }
+
+    #[test_id(trlgilh)]
+    #[test]
+    fn his_answer_keep_changes_nothing_and_no_second_ask_follows() {
+        let h = asked_and_answered(false);
+        assert!(!h.lib.has("disarm") && !h.lib.has("removal"));
+        assert_eq!(ledger::standing(&h.s.run).answered, Some(false));
+        assert_eq!(h.lib.count("retire-ask"), 1);
+    }
+
+    #[test_id(t0e59cn)]
+    #[test]
+    fn before_his_answer_the_key_stays_and_nothing_is_filed() {
+        let h = armed();
+        near_the_line(&h);
+        review_is(&h, rec(State::Ended, true));
+        refutes(&h, "t0");
+        rules(&h, RefuteCall::Agree);
+        h.run();
+        h.run();
+        assert!(!h.lib.has("disarm") && !h.lib.has("removal"));
+    }
 }

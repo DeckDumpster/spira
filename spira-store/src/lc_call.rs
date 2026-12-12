@@ -270,6 +270,7 @@ pub fn is_read(argv: &[String]) -> bool {
             | ["fact", "list", ..]
             | ["gh-closeout", "pending" | "show", ..]
             | ["git-fact", "get", ..]
+            | ["bias", "show" | "groups"]
             | ["incoming-hold", "show", ..]
             | ["journal", "has-done", ..]
             | ["task-reads"]
@@ -538,6 +539,7 @@ fn attempts(
 
 const BOUNDING: &[&str] = &[
     "--id",
+    "--label",
     "--external-ref",
     "--parent",
     "--updated-after",
@@ -547,7 +549,7 @@ const BOUNDING: &[&str] = &[
 ];
 
 /// Whether `argv` is a `content list` of every bead there is: `--all --limit 0` with nothing
-/// that bounds it to ids, one external reference, a parent or a time window (a label can match every bead). The store
+/// that bounds it to ids, one external reference, a parent or a time window or one label (a label-any can match every bead). The store
 /// refuses it from a scheduler task or the cockpit collector.
 pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
     let a: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
@@ -576,6 +578,12 @@ pub const GUARD_VARS: &[&str] = &[
     "BEAD_STATUTE_CONSIDERED",
     "BEAD_CONTRACT_CONSIDERED",
 ];
+/// The identity of the session running this process, as the `work` client names the actor it sends.
+pub fn session_actor() -> String {
+    std::env::var("SPIRA_RUNE")
+        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
+        .unwrap_or_else(|_| "dwarf".to_string())
+}
 /// Every `SPIRA_CZAR_STAGE_<CLASS>` is a guard variable.
 pub const GUARD_PREFIX: &str = "SPIRA_CZAR_STAGE_";
 
@@ -1770,6 +1778,7 @@ mod tests {
             &["--all", "--limit", "0", "--id", "sp-a"],
             &["--all", "--limit", "0", "--external-ref", "incident:x"],
             &["--all", "--limit", "0", "--parent", "e"],
+            &["--all", "--limit", "0", "--label", "skuld", "--json"],
             &["--all", "--limit=0", "--updated-after=2026-01-01"],
             &[
                 "--all",

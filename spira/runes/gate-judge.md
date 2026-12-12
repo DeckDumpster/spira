@@ -35,3 +35,16 @@ Your answer's last line is `VERDICT: branch`, `VERDICT: base` or `VERDICT: flaky
 above it is the evidence, and it must quote what you ran and what you read: the commands, their
 exit status, the assertion that failed and the line it names. A ruling with no such evidence is
 not accepted. If you cannot decide, end with `VERDICT: branch`: an undecided red is the branch's.
+
+## A refutation of a send-back
+
+Sometimes you are asked a different question: a test code reviewer sent a test back, and the
+builder answers that the send-back is wrong. Your input then begins `## The refutation question`
+and gives the send-back, the refutation and the test at the tip. Read the test with
+`git -C <repo> show <tip>:<path>`; the other rulings and the rerun tool do not apply.
+
+Rule `agree` when the refutation shows the send-back is wrong: the question it names does not
+hold of that test as the tip has it. Rule `disagree` when the send-back stands, or the refutation
+does not meet what the send-back says. Your answer's last line is `VERDICT: agree` or
+`VERDICT: disagree`, and above it the evidence: the lines of the test and the claim of the
+refutation you compared. With no such evidence the ruling is not accepted, and the send-back stands.

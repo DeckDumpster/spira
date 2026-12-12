@@ -207,7 +207,7 @@ pub fn incident_event(input: &str) -> Result<String, String> {
 }
 
 /// The binary that hosts CHECK 8's inference leg.
-pub const REFLECT_BIN: &str = "spira-runtime";
+pub const REFLECT_BIN: &str = crate::NAME;
 
 pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
     let mut argv = vec![
@@ -218,7 +218,7 @@ pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
     argv
 }
 
-/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
+/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`worker-host reflect <ids>`),
 /// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
 pub fn reflect(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, REFLECT)?;
@@ -567,6 +567,20 @@ pub fn host_section(site: &Site) -> Result<String, String> {
 mod tests {
     use super::*;
     use task_kernel::shape::LANDING_RUN_UNIT;
+
+    #[test_id(t76fgkp)]
+    #[test]
+    fn the_reflect_leg_is_started_as_this_program_with_the_sentinels_verb_and_the_bead_ids() {
+        let argv = reflect_argv(
+            std::path::Path::new("r/bin/worker-host"),
+            &["a".into(), "b".into()],
+        );
+        assert_eq!(REFLECT_BIN, crate::NAME);
+        assert_eq!(
+            argv,
+            ["r/bin/worker-host", sentinel::reflect::VERB, "a", "b"]
+        );
+    }
 
     fn engage() -> String {
         r#"{"engage":{"since":"2026-01-01T00:00:00Z","depth":9,"since_land_m":4}}"#.into()
