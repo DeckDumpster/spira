@@ -1783,16 +1783,26 @@ pub fn conflict_note(
     noted: &mut BTreeMap<String, (String, String)>,
     conflicts: &[(String, String)],
     details: &BTreeMap<String, cut::MergeConflict>,
+    below: &[(String, String)],
+    per_tip: bool,
 ) -> Option<Leg> {
     let left: Vec<cut::LeftOut> = conflicts
         .iter()
         .map(|(id, tip)| {
             let mut conflict = details.get(id).cloned().unwrap_or_default();
             conflict.tip.clone_from(tip);
+            let stacked = conflict
+                .ahead
+                .iter()
+                .any(|a| below.iter().any(|(id, _)| id == a));
             cut::LeftOut {
                 id: id.clone(),
                 tip: tip.clone(),
-                cause: cut::Cause::Conflicted { conflict },
+                cause: cut::Cause::Conflicted {
+                    conflict,
+                    stacked,
+                    per_tip,
+                },
             }
         })
         .filter(|l| noted.get(&l.id) != Some(&(l.key(), l.tip.clone())))
@@ -1810,6 +1820,14 @@ pub fn conflict_note(
         append: true,
         ..Leg::on(repo)
     })
+}
+
+/// Forgets the notes a failed leg was to leave, so a later cut tries them again.
+pub fn forget_notes(noted: &mut BTreeMap<String, (String, String)>, why: &str) {
+    let left: Vec<cut::LeftOut> = serde_json::from_str(why).unwrap_or_default();
+    for l in left {
+        noted.remove(&l.id);
+    }
 }
 
 pub fn assemble_failed_why(err: &str, n: u32) -> String {
@@ -4547,15 +4565,7 @@ impl Machine<'_> {
         if !a.base.is_empty() && self.rc.base_moved.as_ref().map(|b| &b.0) != Some(&a.base) {
             self.rc.base_moved = Some((a.base.clone(), self.now_ms));
         }
-        self.acts.extend(
-            conflict_note(
-                self.repo,
-                &mut self.rc.conflict_noted,
-                &a.conflicts,
-                &a.details,
-            )
-            .map(|leg| leg.act(NOTE_LEFT_OUT)),
-        );
+        let mut kept = Vec::new();
         for (id, tip) in &a.conflicts {
             let prev = self
                 .rc
@@ -4583,8 +4593,20 @@ impl Machine<'_> {
                 self.rc
                     .conflict_streaks
                     .insert(id.clone(), (tip.clone(), streak));
+                kept.push((id.clone(), tip.clone()));
             }
         }
+        self.acts.extend(
+            conflict_note(
+                self.repo,
+                &mut self.rc.conflict_noted,
+                &kept,
+                &a.details,
+                &leg.below,
+                true,
+            )
+            .map(|leg| leg.act(NOTE_LEFT_OUT)),
+        );
         for id in a.merged.iter().map(|(id, _)| id) {
             self.rc.conflict_streaks.remove(id);
             self.rc.conflict_noted.remove(id);
@@ -4853,7 +4875,7 @@ pub fn on_outcome(
         if !ok {
             let rc = next.repos.entry(leg.repo.clone()).or_default();
             if leg.append {
-                rc.conflict_noted.clear();
+                forget_notes(&mut rc.conflict_noted, &leg.why);
             } else {
                 rc.left_noted.clear();
             }

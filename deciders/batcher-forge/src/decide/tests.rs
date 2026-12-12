@@ -568,6 +568,13 @@ fn a_conflict_is_noted_on_the_member_once_with_the_members_and_files_it_conflict
     assert_eq!((left[0].id.as_str(), left[0].tip.as_str()), ("b2", "tip-b2"));
     let line = left[0].line(R);
     assert!(line.contains("b1") && line.contains("worker-git/Cargo.toml"), "{line}");
+    assert!(line.ends_with("its next conflict, at this tip or a new one, returns it to REWORK"), "{line}");
+    let lost = turn(
+        answer(&first, NOTE_LEFT_OUT, Outcome::Failed("no".into())),
+        &first.carry,
+        &none(),
+    );
+    assert!(lost.carry.carry.repos[R].conflict_noted.is_empty());
     let mut again = first.carry.clone();
     again.carry.repos.get_mut(R).unwrap().state = State::Assembling;
     let second = turn(answer(&cut, ASSEMBLE, conflicted), &again, &none());

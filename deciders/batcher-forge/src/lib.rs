@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use task_names::{Act, EventKindTag};
 
 use crate::batcher_local::{
-    blocked_of, conflict_note, digest, left_out_note, select_split, table_step, Assembled, Leg, Policy,
+    blocked_of, conflict_note, digest, forget_notes, left_out_note, select_split, table_step, Assembled, Leg, Policy,
     CONFLICT_EJECT_ROUNDS, HELD_KEYS,
 };
 
@@ -550,16 +550,8 @@ impl Machine<'_> {
         if !a.base.is_empty() && self.rc.base_moved.as_ref().map(|b| &b.0) != Some(&a.base) {
             self.rc.base_moved = Some((a.base.clone(), self.now_ms));
         }
-        self.acts.extend(
-            conflict_note(
-                self.repo,
-                &mut self.rc.conflict_noted,
-                &a.conflicts,
-                &a.details,
-            )
-            .map(|leg| leg.act(NOTE_LEFT_OUT)),
-        );
-        for (id, _) in &a.conflicts {
+        let mut kept = Vec::new();
+        for (id, tip) in &a.conflicts {
             let n = self.rc.conflict_streaks.get(id).copied().unwrap_or(0) + 1;
             if n >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
@@ -578,8 +570,20 @@ impl Machine<'_> {
                 );
             } else {
                 self.rc.conflict_streaks.insert(id.clone(), n);
+                kept.push((id.clone(), tip.clone()));
             }
         }
+        self.acts.extend(
+            conflict_note(
+                self.repo,
+                &mut self.rc.conflict_noted,
+                &kept,
+                &a.details,
+                &leg.below,
+                false,
+            )
+            .map(|leg| leg.act(NOTE_LEFT_OUT)),
+        );
         for (id, _) in &a.merged {
             self.rc.conflict_noted.remove(id);
         }
@@ -663,7 +667,7 @@ fn on_outcome(
         if !ok {
             let rc = next.repos.entry(leg.repo.clone()).or_default();
             if leg.append {
-                rc.conflict_noted.clear();
+                forget_notes(&mut rc.conflict_noted, &leg.why);
             } else {
                 rc.left_noted.clear();
             }

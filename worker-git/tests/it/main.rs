@@ -9,6 +9,7 @@ extern crate spira_test_id;
 mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;
+mod conflict_note;
 mod landing_published;
 mod pr_track;
 mod publish_push;

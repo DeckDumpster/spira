@@ -76,6 +76,10 @@ pub enum Cause {
     /// The member's tip did not merge into the round, as git answered it.
     Conflicted {
         conflict: MergeConflict,
+        /// Some of the members ahead are of an open round below this one.
+        stacked: bool,
+        /// The batcher counts consecutive conflicts at one tip; otherwise any two.
+        per_tip: bool,
     },
 }
 
@@ -121,7 +125,7 @@ impl LeftOut {
                 deps.extend(also.iter().map(String::as_str));
                 format!("{}:{}", self.tag(), deps.join(","))
             }
-            Cause::Conflicted { conflict } => format!(
+            Cause::Conflicted { conflict, .. } => format!(
                 "{}:{}:{}:{}",
                 self.tag(),
                 conflict.ahead.join(","),
@@ -234,7 +238,14 @@ impl LeftOut {
                 format!("round {round} kept it with {} as suspects a faulted pass could not tell apart, and no cut takes two of them together", others.join(", ")),
                 format!("one of {} ejected, landed, gone from the queue, or in a pass that ends with a verdict readmits it", others.join(", ")),
             ),
-            Cause::Conflicted { conflict } => (conflict.left_out_why(), conflict.left_out_exit()),
+            Cause::Conflicted {
+                conflict,
+                stacked,
+                per_tip,
+            } => (
+                conflict.left_out_why(*stacked),
+                conflict.left_out_exit(*per_tip),
+            ),
         };
         format!("batcher {repo}: {id} left out of the cut: {why} — {exit}")
     }
@@ -256,7 +267,7 @@ pub struct MergeConflict {
 }
 
 impl MergeConflict {
-    fn left_out_why(&self) -> String {
+    fn left_out_why(&self, stacked: bool) -> String {
         let mut parts = Vec::new();
         if !self.base_files.is_empty() {
             parts.push(format!(
@@ -278,8 +289,13 @@ impl MergeConflict {
             } else {
                 self.ahead.join(", ")
             };
+            let below = if stacked {
+                " or in an open round below it"
+            } else {
+                ""
+            };
             parts.push(format!(
-                "it does not merge with {ahead} taken in this cut, in {}",
+                "it does not merge with {ahead} taken in this cut{below}, in {}",
                 with_round.join(", ")
             ));
         }
@@ -290,7 +306,7 @@ impl MergeConflict {
         parts.join("; and ")
     }
 
-    fn left_out_exit(&self) -> String {
+    fn left_out_exit(&self, per_tip: bool) -> String {
         let rebase = if self.base_files.is_empty() {
             String::new()
         } else {
@@ -299,10 +315,15 @@ impl MergeConflict {
                 self.landing_ref
             )
         };
-        format!(
-            "the next cut tries it again, a second consecutive conflict at tip {} returns it to REWORK, and a new tip readmits it{rebase}",
-            self.tip
-        )
+        let returns = if per_tip {
+            format!(
+                "a second consecutive conflict at tip {} returns it to REWORK, and a new tip readmits it",
+                self.tip
+            )
+        } else {
+            "its next conflict, at this tip or a new one, returns it to REWORK".to_string()
+        };
+        format!("the next cut tries it again, {returns}{rebase}")
     }
 
     /// The send-back text; `why` says how long the member has conflicted.
@@ -402,7 +423,11 @@ mod tests {
         LeftOut {
             id: "b2".into(),
             tip: conflict.tip.clone(),
-            cause: Cause::Conflicted { conflict },
+            cause: Cause::Conflicted {
+                conflict,
+                stacked: false,
+                per_tip: true,
+            },
         }
     }
 

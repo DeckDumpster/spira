@@ -316,3 +316,47 @@ fn a_conflict_is_noted_on_the_member_once_with_the_members_and_files_it_conflict
     );
     assert!(!names(&again).contains(&NOTE_LEFT_OUT.to_string()), "{:?}", names(&again));
 }
+
+#[test_id(tc5flg3)]
+#[test]
+fn the_cut_that_withdraws_a_member_sends_no_conflict_note_even_over_other_members() {
+    let first = reply(
+        &observed(&Kept::default(), versioned(&["b1", "b2"])),
+        ASSEMBLE,
+        conflicting_with_b1("tip-b2"),
+    );
+    let Outcome::Succeeded(body) = conflicting_with_b1("tip-b2") else {
+        unreachable!()
+    };
+    let mut other: Assembled = serde_json::from_str(&body).unwrap();
+    other.details.get_mut("b2").unwrap().ahead = vec!["b3".into()];
+    let second = reply(
+        &observed(&first.carry, versioned(&["b1", "b2", "b3"])),
+        ASSEMBLE,
+        ok(&other),
+    );
+    assert!(names(&second).contains(&WITHDRAW.to_string()), "{:?}", names(&second));
+    assert!(!names(&second).contains(&NOTE_LEFT_OUT.to_string()), "{:?}", names(&second));
+}
+
+#[test_id(t1o151n)]
+#[test]
+fn a_failed_conflict_note_is_forgotten_and_one_noted_earlier_is_not() {
+    let mut kept = Kept::default();
+    kept.carry
+        .repos
+        .entry(R.into())
+        .or_default()
+        .conflict_noted
+        .insert("b9".into(), ("key".into(), "tip-b9".into()));
+    let first = reply(
+        &observed(&kept, versioned(&["b1", "b2"])),
+        ASSEMBLE,
+        conflicting_with_b1("tip-b2"),
+    );
+    let lost = reply(&first, NOTE_LEFT_OUT, failed("no"));
+    assert_eq!(
+        rc(&lost.carry).conflict_noted.keys().collect::<Vec<_>>(),
+        ["b9"]
+    );
+}
