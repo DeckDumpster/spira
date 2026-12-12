@@ -19,13 +19,21 @@ pub(crate) fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// A git command's exit code and stdout, whatever the exit; `-1` and the error text when git did not run.
+/// A git command's exit code and stdout, whatever the exit; a failure that printed nothing
+/// answers its stderr, and `-1` and the error text when git did not run.
 pub(crate) fn git_code_output(repo: &Path, args: &[&str]) -> (i32, String) {
     match state_store::phases::child("git", || git_in(repo)?.args(args).output()) {
-        Ok(out) => (
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).to_string(),
-        ),
+        Ok(out) => {
+            let said = if !out.status.success() && out.stdout.is_empty() {
+                out.stderr
+            } else {
+                out.stdout
+            };
+            (
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&said).to_string(),
+            )
+        }
         Err(e) => (-1, e.to_string()),
     }
 }
