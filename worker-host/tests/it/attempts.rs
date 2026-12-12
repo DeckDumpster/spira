@@ -1,0 +1,378 @@
+// A registered executor's attempt is settled only on its adapter's own answer: the reconciler
+// reads the attempt's executor from a real control store, asks the fixture adapter, and takes
+// only `ended` as the end. The units are scripted; the store and the adapter are real.
+
+use std::sync::Arc;
+
+use runtime::ports::VirtualClock;
+use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
+use serde_json::Value;
+use testkit::lc_store::LcStore;
+use worker_host::attempts::{self, Adapters, Attempts, LcAttempts, Reconciled};
+
+const SLOT: &str = "spira-dwarf-builder-1.service";
+const OTHER_SLOT: &str = "spira-dwarf-builder-2.service";
+
+struct Rig {
+    store: LcStore,
+    attempts: LcAttempts,
+    units: ScriptedUnits,
+    root: testkit::TempDir,
+    adapter: std::path::PathBuf,
+}
+
+fn rig() -> Rig {
+    let store = LcStore::serving("host-attempts");
+    let root = testkit::TempDir::new("host-attempts-rig");
+    let adapter = root.join("adapter");
+    std::fs::create_dir_all(&adapter).unwrap();
+    testkit::write_exe(
+        adapter.join("adapter"),
+        include_str!("../../../dwarf/tests/fixtures/executor-adapter.sh"),
+    );
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    std::fs::write(
+        root.join("executors.toml"),
+        format!(
+            "[executor.far]\ncommand = [\"{}\"]\n",
+            adapter.join("adapter").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(root.join("bare.toml"), "[persona.builder]\nmodel = \"m\"\n").unwrap();
+    Rig {
+        attempts: LcAttempts::socket(store.socket()),
+        units: ScriptedUnits::new(Arc::new(VirtualClock::new(1_000_000))),
+        store,
+        root,
+        adapter,
+    }
+}
+
+impl Rig {
+    fn adapters(&self, doc: &str) -> Adapters {
+        Adapters {
+            spec: self.root.join(doc).display().to_string(),
+            run_dir: self.root.join("run"),
+        }
+    }
+
+    fn lc(&self, args: &[&str]) -> (i32, String) {
+        let r = self.attempts.0.call(args).expect("the store answers");
+        let text = if r.code == 0 { r.out.clone() } else { r.why() };
+        (r.code, text)
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let (code, text) = self.lc(args);
+        assert_eq!(code, 0, "{args:?}: {text}");
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    fn show(&self, id: &str) -> Value {
+        self.ok(&["show-attempt", id])
+    }
+
+    fn reserve(&self, slot: &str) -> String {
+        self.attempts.reserve("builder", "local", slot).unwrap()
+    }
+
+    fn on_executor(&self, slot: &str, state: &str) -> String {
+        let id = self.reserve(slot);
+        self.ok(&["executor-attempt", &id, "--executor", "far"]);
+        self.ok(&["start-attempt", &id]);
+        self.ok(&["run-attempt", &id]);
+        if state == "CANCELLING" {
+            self.ok(&["cancel-attempt", &id]);
+        }
+        id
+    }
+
+    fn adapter_says(&self, status: &str) {
+        std::fs::write(self.adapter.join("status-answer"), status).unwrap();
+    }
+
+    fn flag(&self, name: &str) {
+        std::fs::write(self.adapter.join(name), "").unwrap();
+    }
+
+    fn stops(&self) -> String {
+        std::fs::read_to_string(self.adapter.join("stops")).unwrap_or_default()
+    }
+
+    fn pass(&self) -> Reconciled {
+        self.pass_with("executors.toml", 0)
+    }
+
+    fn pass_with(&self, doc: &str, now: i64) -> Reconciled {
+        let fresh = LcAttempts::socket(self.store.socket());
+        attempts::reconcile(&fresh, &self.units, &self.adapters(doc), now).expect("a pass runs")
+    }
+
+    fn restart(&self) {
+        let _ = std::fs::remove_dir_all(self.root.join("run"));
+        std::fs::create_dir_all(self.root.join("run")).unwrap();
+    }
+
+    fn unit_ended(&self, slot: &str, code: i32) {
+        self.units.install(
+            slot,
+            UnitFacts {
+                state: UnitState::Inactive,
+                exit: Some(Exit::Code(code)),
+                ..UnitFacts::absent()
+            },
+        );
+    }
+
+    fn unit_live(&self, slot: &str) {
+        self.units.install(
+            slot,
+            UnitFacts {
+                state: UnitState::Active,
+                ..UnitFacts::absent()
+            },
+        );
+    }
+}
+
+fn held_open(rig: &Rig, id: &str, state: &str) -> Value {
+    let shown = rig.show(id);
+    assert_eq!(shown["state"], state, "{shown}");
+    assert_eq!(shown["holds_slot"], true, "{shown}");
+    shown
+}
+
+fn unanswered_why(done: &Reconciled, id: &str) -> String {
+    done.unanswered
+        .iter()
+        .find(|(a, _)| a == id)
+        .unwrap_or_else(|| panic!("{id} is not unanswered: {done:?}"))
+        .1
+        .clone()
+}
+
+fn cancelling_and_lost(rig: &Rig) -> String {
+    let id = rig.on_executor(SLOT, "CANCELLING");
+    rig.flag("fail-stop");
+    rig.adapter_says("running");
+    rig.restart();
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    id
+}
+
+#[test_id(td1rtsy)]
+#[test]
+fn a_cancelling_attempt_whose_unit_is_gone_stays_held_until_its_adapter_confirms_and_the_pass_asks_it_to_stop(
+) {
+    let rig = rig();
+    let id = cancelling_and_lost(&rig);
+    let shown = held_open(&rig, &id, "CANCELLING");
+    assert_eq!(shown["executor"], "far");
+    assert!(shown["awaiting_since"].is_i64(), "{shown}");
+    let why = shown["awaiting_why"].as_str().unwrap();
+    assert!(why.contains("running"), "{why}");
+    let done = rig.pass();
+    assert!(unanswered_why(&done, &id).contains("running"));
+    assert!(rig.stops().contains(&id), "{:?}", rig.stops());
+    for succeeds in [None, Some(id.as_str())] {
+        let mut args = vec![
+            "reserve-attempt",
+            "--rune",
+            "builder",
+            "--worker",
+            "local",
+            "--slot",
+            SLOT,
+        ];
+        if let Some(s) = succeeds {
+            args.extend(["--succeeds", s]);
+        }
+        let (code, text) = rig.lc(&args);
+        assert_eq!(code, 3, "{text}");
+        assert!(text.contains("release-attempt"), "{text}");
+    }
+}
+
+#[test_id(thclszf)]
+#[test]
+fn a_running_attempt_whose_unit_is_gone_stays_held_until_its_adapter_confirms() {
+    let rig = rig();
+    let id = rig.on_executor(SLOT, "RUNNING");
+    rig.adapter_says("running");
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    unanswered_why(&done, &id);
+    held_open(&rig, &id, "RUNNING");
+}
+
+#[test_id(t1qjcb8)]
+#[test]
+fn a_confirmed_end_settles_the_attempt_once_frees_the_slot_and_leaves_a_successor_alone() {
+    let rig = rig();
+    let id = cancelling_and_lost(&rig);
+    rig.adapter_says(&format!("ended:{id}"));
+    let first = rig.pass();
+    assert_eq!(first.steps, [(id.clone(), "cancelled".to_string())]);
+    let second = rig.pass();
+    assert_eq!(second, Reconciled::default());
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "CANCELLED", "{shown}");
+    assert_eq!(shown["holds_slot"], false, "{shown}");
+    let next = rig.reserve(SLOT);
+    for args in [
+        vec![
+            "settle-attempt",
+            &id,
+            "--to",
+            "COMPLETED",
+            "--why",
+            "late",
+            "--fence",
+            "1.0",
+        ],
+        vec!["attempt-output", &id, "--text", "late", "--fence", "1.0"],
+    ] {
+        let (code, text) = rig.lc(&args);
+        assert_eq!(code, 3, "{args:?}: {text}");
+    }
+    let successor = rig.show(&next);
+    assert_eq!(successor["state"], "RESERVED", "{successor}");
+    assert_eq!(successor["holds_slot"], true, "{successor}");
+}
+
+#[test_id(t6cyib3)]
+#[test]
+fn an_answer_about_another_attempt_or_no_answer_is_no_confirmation() {
+    let rig = rig();
+    let id = rig.on_executor(SLOT, "CANCELLING");
+    rig.restart();
+    let other = format!("ended:{id}-other");
+    for (answer, without_status) in [
+        (other.as_str(), false),
+        ("fail", false),
+        ("twice", false),
+        ("silent", false),
+        ("ended", true),
+    ] {
+        rig.adapter_says(answer);
+        if without_status {
+            rig.flag("without-status");
+        }
+        let done = rig.pass();
+        assert!(done.steps.is_empty(), "{answer}: {done:?}");
+        unanswered_why(&done, &id);
+        held_open(&rig, &id, "CANCELLING");
+    }
+    assert!(rig.adapter.join("stopped").exists(), "its stop exited 0");
+}
+
+#[test_id(td7cfyl)]
+#[test]
+fn an_executor_the_config_no_longer_registers_leaves_the_attempt_open_and_says_so() {
+    let rig = rig();
+    let id = rig.on_executor(SLOT, "RUNNING");
+    rig.adapter_says(&format!("ended:{id}"));
+    let done = rig.pass_with("bare.toml", 0);
+    assert!(done.steps.is_empty(), "{done:?}");
+    let why = unanswered_why(&done, &id);
+    assert!(why.contains("not registered"), "{why}");
+    let shown = held_open(&rig, &id, "RUNNING");
+    assert!(shown["awaiting_why"]
+        .as_str()
+        .unwrap()
+        .contains("not registered"));
+}
+
+#[test_id(twrnr9c)]
+#[test]
+fn a_reserved_attempt_that_records_an_executor_is_not_settled_by_the_grace_and_one_that_records_none_is(
+) {
+    let rig = rig();
+    let held = rig.reserve(SLOT);
+    rig.ok(&["executor-attempt", &held, "--executor", "far"]);
+    let bare = rig.reserve(OTHER_SLOT);
+    let late = rig.show(&held)["reserved_at"].as_i64().unwrap() + attempts::RESERVED_GRACE_S + 1;
+    let done = rig.pass_with("executors.toml", late);
+    assert_eq!(done.steps, [(bare.clone(), "failed".to_string())]);
+    unanswered_why(&done, &held);
+    held_open(&rig, &held, "RESERVED");
+    let settled = rig.show(&bare);
+    assert_eq!(settled["state"], "FAILED", "{settled}");
+    assert!(settled["outcome"]
+        .as_str()
+        .unwrap()
+        .contains("never started"));
+}
+
+#[test_id(txa8p6k)]
+#[test]
+fn a_local_attempt_settles_from_its_units_facts_as_before() {
+    let rig = rig();
+    let cancelling = rig.reserve(SLOT);
+    rig.ok(&["start-attempt", &cancelling]);
+    rig.ok(&["cancel-attempt", &cancelling]);
+    let running = rig.reserve(OTHER_SLOT);
+    rig.ok(&["run-attempt", &running]);
+    rig.unit_ended(OTHER_SLOT, 3);
+    let done = rig.pass();
+    let mut steps = done.steps.clone();
+    steps.sort();
+    assert_eq!(
+        steps,
+        [
+            (cancelling.clone(), "cancelled".to_string()),
+            (running.clone(), "failed".to_string())
+        ]
+    );
+    assert_eq!(rig.show(&cancelling)["state"], "CANCELLED");
+    assert_eq!(rig.show(&running)["state"], "FAILED");
+}
+
+#[test_id(t86tcqc)]
+#[test]
+fn an_operator_release_settles_an_awaiting_attempt_once_names_who_and_why_and_refuses_the_rest() {
+    let rig = rig();
+    let id = cancelling_and_lost(&rig);
+    let live = rig.on_executor(OTHER_SLOT, "RUNNING");
+    rig.unit_live(OTHER_SLOT);
+    rig.pass();
+    let args = [
+        "release-attempt",
+        &id,
+        "--by",
+        "ryan",
+        "--why",
+        "worker zone gone",
+    ];
+    let first = rig.ok(&args);
+    assert_eq!(first["state"], "CANCELLED", "{first}");
+    let outcome = first["outcome"].as_str().unwrap();
+    for needle in ["ryan", "worker zone gone", "far"] {
+        assert!(outcome.contains(needle), "{outcome}");
+    }
+    let shown = rig.show(&id);
+    assert_eq!(shown["holds_slot"], false, "{shown}");
+    let again = rig.ok(&args);
+    assert_eq!(again["outcome"], first["outcome"]);
+    let audit = rig.ok(&["attempt-audit", &id]);
+    assert!(
+        audit["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["actor"] == "ryan" && l["release"] == true),
+        "{audit}"
+    );
+    let (code, text) = rig.lc(&["release-attempt", &live, "--by", "ryan", "--why", "x"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("RUNNING"), "{text}");
+    for missing in [
+        vec!["release-attempt", &live, "--why", "x"],
+        vec!["release-attempt", &live, "--by", "ryan"],
+    ] {
+        let (code, text) = rig.lc(&missing);
+        assert_eq!(code, 3, "{missing:?}: {text}");
+    }
+}

@@ -302,7 +302,11 @@ fn release<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
             flag(args, "--by").filter(|b| !b.is_empty()),
             flag(args, "--why").filter(|w| !w.is_empty()),
         ) else {
-            return usage("release-attempt", "--by and --why are required");
+            return (
+                REFUSED,
+                "refused: release-attempt: --by and --why are required: a release names who and why"
+                    .into(),
+            );
         };
         let req = Request::new(call.request, &by, "lc.attempt");
         let ev = AttemptEvent::Release { by, why };

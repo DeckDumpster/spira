@@ -19,3 +19,17 @@ builder's start up.
 
 A unit it starts is a transient unit of the user manager, not a child of this program: the
 scheduler restarts the program at every activation and the unit runs on.
+
+## Attempts on a registered executor
+
+`sentinel-call.observe` reconciles each open attempt (`attempts::reconcile`). An attempt that records a
+registered executor (`spira-lc show-attempt` reports it as `executor`) is settled only when that executor's
+adapter answers `status` with `ended` for the attempt: the controller unit missing, a `stop` that exits 0, a
+restart or an executor the config no longer resolves leave it open with its slot held. The pass reads the
+executor from the store and resolves its adapter from the config it reads then, so it needs nothing the dwarf
+left behind. A live controller unit is not asked: a `RESERVED` or `STARTED` attempt moves to `RUNNING`, a
+`RUNNING` one waits for the unit's exit, and `ended` settles from that exit once the unit is gone
+(`COMPLETED` on 0, else `FAILED`; `CANCELLING` becomes `CANCELLED`). An unconfirmed attempt is listed as
+unanswered with its reason, recorded as `awaiting_since` and `awaiting_why`, and asked again on the next pass;
+a `CANCELLING` one is also asked to `stop`. No timer frees it. The way past an adapter that never answers is
+`spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who released it and why.

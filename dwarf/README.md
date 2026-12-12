@@ -261,7 +261,7 @@ trace, judges and tears down the same way for both. The adapter is run as `<comm
 the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `executor`, `bead`, `persona`,
 `repo`, `branch`, `commit` (the branch tip the session starts from), `worktree`, `run_dir`, `store_address`
 (the session's own door to the lifecycle service), `log`, `failure_file`, `compile_marks`, `system_prompt`,
-`task`, `prog`, `args` and `env`. It holds no forge credential and no agent sign-in secret; signing in on the
+`task`, `prog`, `args`, `env` and `attempt` (the controller's attempt id for the session, null when it has none; the adapter identifies its invocation by it). It holds no forge credential and no agent sign-in secret; signing in on the
 worker is the adapter's setup. Every path in it must be valid inside the session's environment, so the brief is
 byte-identical on every executor.
 
@@ -273,14 +273,17 @@ byte-identical on every executor.
 | `sync` | Every commit the session made is on `branch` in `repo`, and the item's worktree follows it. Only that branch is written. Run before a `work submit` of the session is relayed and when the session ends. |
 | `procs` | One JSON object per line for each process under the agent: `pid`, `start` (epoch seconds), `wchar` or null, `argv`. The heartbeat's stillness reading. |
 | `compiling` | Exit 0 while a compile the session started runs, else 1. Compile time is left out of the session cap. |
-| `stop` | Ends the session tree if it still runs. |
+| `stop` | Ends the session tree if it still runs. It may also be asked, by the controller, with the attempt-only request below. An exit 0 says only that the stop was accepted; it never releases a slot. |
+| `status` | Whether one attempt's invocation has ended. Asked by the controller's reconciler, with no bead and after the dwarf may be gone: the request is `<run>/<attempt>.status.json` (owner-only) holding only `executor` and `attempt`. Answer with exit 0 and exactly one stdout line, `ended` when that attempt's own invocation has terminated, `running` when it has not. Only `ended` confirms; a non-zero exit, a signal, the five-second cut, no line or several, any other word, or an adapter that does not know the verb is no confirmation. An answer about another attempt id never settles this one. |
 
 An adapter must answer every verb it is given, and exit non-zero on one it does not know: a verb it ignores reads as success. For a launch on a registered executor dwarf consults nothing on the controller before the claim: not the agent, the sign-in, the capacity pause nor the probe; the answer to `ready` stands in for them, and the session's environment carries no sign-in directory chosen here. A step other than `run` is cut at `STEP_DEADLINE_SECS`; `ready` at `SPIRA_CAPACITY_PROBE_TIMEOUT`; `procs` and `compiling` at five seconds. An adapter
 that cannot prepare, start or keep the session writes why to `failure_file`. A non-empty file is the executor's
 failure whatever the adapter exits with: dwarf asks the adapter to `stop`, closes the session's door, ends the
 run as a harness failure carrying the adapter's message, and the item is released with no attempt charged.
 A failed `sync` is the same failure. The cap (124) and a stop (128 plus the signal) are reported by dwarf
-itself from the adapter's process. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
+itself from the adapter's process. When `stop` fails there, the recorded failure says the remote stop was not confirmed and quotes the adapter. Before any adapter verb for its bead, dwarf records the executor's name on its attempt (`DWARF_ATTEMPT`, through `spira-lc executor-attempt`); if the store refuses or does not answer, no verb runs and the item is released as for any executor failure.
+
+**Slots.** An attempt on a registered executor keeps its slot until `status` answers `ended` for it: the controller unit going away, a `stop` that exits 0, a restart and an executor that no longer resolves are not that answer, and no timer frees the slot. The one way past an adapter that never answers is an operator act, `spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who and why. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
 `dwarf/tests/executor.rs`; it places the session in its own namespaces when the host allows them.
 
 **Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
