@@ -8425,6 +8425,27 @@ mod tests {
         row
     }
 
+    #[test_id(tvnuzh1)]
+    #[test]
+    fn a_return_whose_only_cause_was_a_send_back_is_admitted_at_its_tip_and_a_red_tip_is_not() {
+        let tip = "abc";
+        let mut row = working_row("builder");
+        assert_eq!(
+            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            None,
+            "no red recorded at the tip: the send-back was the only cause"
+        );
+        row.ejected_red_tip = Some(tip.to_string());
+        let (code, _) = super::submit_preflight("sp-x", &row, tip, "builder", false).unwrap();
+        assert_eq!(code, REFUSED);
+        row.ejected_red_tip = Some("another".to_string());
+        assert_eq!(
+            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            None,
+            "a red at an older tip does not stop a resubmit of this one"
+        );
+    }
+
     #[test_id(t99l63s)]
     #[test]
     fn the_shipped_runes_send_a_spike_to_done_and_a_builder_to_submitted() {
