@@ -21,7 +21,7 @@ statute check on outgoing text, and `tsd` to record alarm attempts.
 | `count <mailbox>` | number of unread messages |
 | `done <mailbox> <message> [<note>]` | mark seen and replied, appending the note |
 | `archive <mailbox> <message> --why <text>` | move a message to the archive |
-| `sendmail [--to <mailbox>] [--check]` | deliver an RFC 5322 message from standard input, routed by its headers |
+| `sendmail [--to <mailbox>] [--from <address>] [--in-reply-to <msgid>] [--check]` | deliver an RFC 5322 message, or a bare body, from standard input, routed by its headers |
 | `ensure <mailbox>` | create a mailbox; exit 2 on an invalid name |
 
 `send` flags: `--kind <kind>`, `--urgent`, `--default <text>`, `--class <permissions|policy|destructive|design>`,
@@ -100,7 +100,11 @@ Then, for a `question` or `decision` to the operator, `send` files the tracking 
 into `new/`. If delivery fails the ask is abandoned again. Finally the index line and guard records are
 written. When `SPIRA_MAIL_MUTE` is set, mail that is not about a work bead is delivered already seen.
 
-**Replying.** `sendmail` takes a complete message, as a mail client or the submission listener produces it.
+**Replying.** `sendmail` takes a complete message, as a mail client or the submission listener produces it,
+or a body alone (standard input whose first line is not `Name: value`) with `--from` and `--in-reply-to`
+supplying the headers. A header standard input already carries is never overridden: a flag that differs from
+it is refused. A message without a `Message-ID` is given one. A message with no `In-Reply-To` is delivered,
+and the printed line says it lifts no ask hold.
 It finds the message named by `In-Reply-To`, delivers the reply to the mailbox of that message's sender (a
 persona name or a missing mailbox falls back to `concierge`), and marks the original replied. It changes no
 bead. `--check` only proves that parsing works and the `concierge` mailbox is writable.

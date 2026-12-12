@@ -224,7 +224,8 @@ to re-scan for what he said.
 **A dwarf's `work ask` holds its bead until the question is answered.** His reply or his pane
 verdict lifts the hold (`spira-lc reply`). A dwarf's
 operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your
-reply to that mail (`In-Reply-To`, through `mail sendmail`) notes the answer on the bead and
+reply to that mail (`mail sendmail --from "Concierge <concierge@spira>" --to <mailbox>
+--in-reply-to "<msgid>"`, the answer on stdin) notes the answer on the bead and
 lifts the hold on the next `mail.answers` pass (within a minute), not at send time.
 `mail sendmail`'s line names the bead; a hold still showing before that pass is not a lost
 reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question closed without an

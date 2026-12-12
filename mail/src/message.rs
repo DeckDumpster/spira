@@ -65,6 +65,11 @@ pub fn header_line_sed(text: &str, name: &str) -> String {
 /// Headers-only (stops at the first empty line; a whitespace-only line is a fold, not the
 /// end), case-insensitive — `sendmail`'s reply-header reads.
 pub fn header_ci_before_blank(text: &str, name_lower: &str) -> String {
+    header_ci_opt(text, name_lower).unwrap_or_default()
+}
+
+/// [`header_ci_before_blank`], telling an absent header from an empty one.
+pub fn header_ci_opt(text: &str, name_lower: &str) -> Option<String> {
     let want = format!("{name_lower}:");
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -72,10 +77,19 @@ pub fn header_ci_before_blank(text: &str, name_lower: &str) -> String {
             break;
         }
         if line.to_lowercase().starts_with(&want) {
-            return value_after_colon(&unfolded(line, lines.clone()));
+            return Some(value_after_colon(&unfolded(line, lines.clone())));
         }
     }
-    String::new()
+    None
+}
+
+/// Whether `line` opens a header field: `Name: value`.
+pub fn is_header_line(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(name, value)| {
+        !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_graphic())
+            && (value.is_empty() || value.starts_with([' ', '\t']))
+    })
 }
 
 #[cfg(test)]
