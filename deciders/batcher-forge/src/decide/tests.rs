@@ -530,6 +530,57 @@ fn a_conflict_streak_counts_each_cut_and_withdraws_the_member_at_the_limit() {
         .contains_key("b2"));
 }
 
+#[test_id(t70tvpz)]
+#[test]
+fn a_conflict_is_noted_on_the_member_once_with_the_members_and_files_it_conflicts_over() {
+    let conflicted = Outcome::Succeeded(
+        serde_json::to_string(&Assembled {
+            merged: merged(&["b1"]),
+            conflicts: vec![("b2".into(), "tip-b2".into())],
+            details: [(
+                "b2".to_string(),
+                batcher_pure::cut::MergeConflict {
+                    tip: "tip-b2".into(),
+                    base: "base0".into(),
+                    landing_ref: "main".into(),
+                    round_files: vec!["worker-git/Cargo.toml".into()],
+                    ahead: vec!["b1".into()],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            base: "base0".into(),
+            ..Assembled::default()
+        })
+        .unwrap(),
+    );
+    let mut pool = pooled(&["b1", "b2"]);
+    pool.pool[1].version = 4;
+    let cut = turn(observed(pool), &Kept::default(), &none());
+    let first = turn(
+        answer(&cut, ASSEMBLE, conflicted.clone()),
+        &cut.carry,
+        &none(),
+    );
+    let left: Vec<batcher_pure::cut::LeftOut> =
+        serde_json::from_str(&leg_asked(&first, NOTE_LEFT_OUT).why).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].id.as_str(), left[0].tip.as_str()), ("b2", "tip-b2"));
+    let line = left[0].line(R);
+    assert!(line.contains("b1") && line.contains("worker-git/Cargo.toml"), "{line}");
+    assert!(line.ends_with("its next conflict, at this tip or a new one, returns it to REWORK"), "{line}");
+    let lost = turn(
+        answer(&first, NOTE_LEFT_OUT, Outcome::Failed("no".into())),
+        &first.carry,
+        &none(),
+    );
+    assert!(lost.carry.carry.repos[R].conflict_noted.is_empty());
+    let mut again = first.carry.clone();
+    again.carry.repos.get_mut(R).unwrap().state = State::Assembling;
+    let second = turn(answer(&cut, ASSEMBLE, conflicted), &again, &none());
+    assert!(!names(&second).contains(&NOTE_LEFT_OUT.to_string()), "{:?}", names(&second));
+}
+
 #[test_id(tpklqsy)]
 #[test]
 fn a_moved_base_is_recorded_with_the_time_it_was_seen() {

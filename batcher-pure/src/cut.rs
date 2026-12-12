@@ -73,6 +73,14 @@ pub enum Cause {
         others: Vec<String>,
         round: String,
     },
+    /// The member's tip did not merge into the round, as git answered it.
+    Conflicted {
+        conflict: MergeConflict,
+        /// Some of the members ahead are of an open round below this one.
+        stacked: bool,
+        /// The batcher counts consecutive conflicts at one tip; otherwise any two.
+        per_tip: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -104,6 +112,7 @@ impl LeftOut {
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
             Cause::KeptSuspect { .. } => "kept-suspect".into(),
+            Cause::Conflicted { .. } => "merge-conflict".into(),
         }
     }
 
@@ -116,6 +125,13 @@ impl LeftOut {
                 deps.extend(also.iter().map(String::as_str));
                 format!("{}:{}", self.tag(), deps.join(","))
             }
+            Cause::Conflicted { conflict, .. } => format!(
+                "{}:{}:{}:{}",
+                self.tag(),
+                conflict.ahead.join(","),
+                conflict.round_files.join(","),
+                conflict.base_files.join(",")
+            ),
             _ => self.tag(),
         }
     }
@@ -222,6 +238,14 @@ impl LeftOut {
                 format!("round {round} kept it with {} as suspects a faulted pass could not tell apart, and no cut takes two of them together", others.join(", ")),
                 format!("one of {} ejected, landed, gone from the queue, or in a pass that ends with a verdict readmits it", others.join(", ")),
             ),
+            Cause::Conflicted {
+                conflict,
+                stacked,
+                per_tip,
+            } => (
+                conflict.left_out_why(*stacked),
+                conflict.left_out_exit(*per_tip),
+            ),
         };
         format!("batcher {repo}: {id} left out of the cut: {why} — {exit}")
     }
@@ -243,6 +267,65 @@ pub struct MergeConflict {
 }
 
 impl MergeConflict {
+    fn left_out_why(&self, stacked: bool) -> String {
+        let mut parts = Vec::new();
+        if !self.base_files.is_empty() {
+            parts.push(format!(
+                "it does not merge with the base {} ({}), in {}",
+                self.landing_ref,
+                self.base,
+                self.base_files.join(", ")
+            ));
+        }
+        let with_round: Vec<&str> = self
+            .round_files
+            .iter()
+            .filter(|f| !self.base_files.contains(f))
+            .map(String::as_str)
+            .collect();
+        if !with_round.is_empty() {
+            let ahead = if self.ahead.is_empty() {
+                "the members merged ahead of it".to_string()
+            } else {
+                self.ahead.join(", ")
+            };
+            let below = if stacked {
+                " or in an open round below it"
+            } else {
+                ""
+            };
+            parts.push(format!(
+                "it does not merge with {ahead} taken in this cut{below}, in {}",
+                with_round.join(", ")
+            ));
+        }
+        if parts.is_empty() {
+            return "it does not merge into this cut, and git gave no list of conflicting files"
+                .into();
+        }
+        parts.join("; and ")
+    }
+
+    fn left_out_exit(&self, per_tip: bool) -> String {
+        let rebase = if self.base_files.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; rebasing it onto {} resolves the base files",
+                self.landing_ref
+            )
+        };
+        let returns = if per_tip {
+            format!(
+                "a second consecutive conflict at tip {} returns it to REWORK, and a new tip readmits it",
+                self.tip
+            )
+        } else {
+            "its next conflict, at this tip or a new one, returns it to REWORK".to_string()
+        };
+        format!("the next cut tries it again, {returns}{rebase}")
+    }
+
     /// The send-back text; `why` says how long the member has conflicted.
     pub fn reason(&self, why: &str) -> String {
         let list =
@@ -330,4 +413,90 @@ pub fn cut_pool(pool: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<Mem
     pool.into_iter()
         .filter(|m| sifted.get(&m.id).map(String::as_str) == Some(m.tip.as_str()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn left(conflict: MergeConflict) -> LeftOut {
+        LeftOut {
+            id: "b2".into(),
+            tip: conflict.tip.clone(),
+            cause: Cause::Conflicted {
+                conflict,
+                stacked: false,
+                per_tip: true,
+            },
+        }
+    }
+
+    fn conflict() -> MergeConflict {
+        MergeConflict {
+            tip: "tip-b2".into(),
+            base: "base0".into(),
+            landing_ref: "local/main".into(),
+            ..MergeConflict::default()
+        }
+    }
+
+    #[test_id(tmjugrh)]
+    #[test]
+    fn a_base_conflict_line_names_the_landing_ref_and_the_base_files_and_ends_with_its_exit() {
+        let line = left(MergeConflict {
+            base_files: vec!["worker-git/Cargo.toml".into()],
+            round_files: vec!["worker-git/Cargo.toml".into()],
+            ..conflict()
+        })
+        .line("spira");
+        assert!(
+            line.starts_with(
+                "batcher spira: b2 left out of the cut: it does not merge with the base local/main"
+            ),
+            "{line}"
+        );
+        assert!(line.contains("worker-git/Cargo.toml"), "{line}");
+        assert!(
+            line.ends_with("rebasing it onto local/main resolves the base files"),
+            "{line}"
+        );
+        assert!(line.contains("a new tip readmits it"), "{line}");
+    }
+
+    #[test_id(tpvuslc)]
+    #[test]
+    fn a_conflict_with_members_ahead_names_them_and_the_files_and_ends_with_its_exit() {
+        let line = left(MergeConflict {
+            ahead: vec!["b1".into()],
+            round_files: vec!["worker-git/Cargo.toml".into()],
+            ..conflict()
+        })
+        .line("spira");
+        assert!(
+            line.contains(
+                "it does not merge with b1 taken in this cut, in worker-git/Cargo.toml — "
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with("a new tip readmits it"), "{line}");
+        assert!(line.contains("returns it to REWORK"), "{line}");
+    }
+
+    #[test_id(tkyoi3i)]
+    #[test]
+    fn a_conflict_is_noted_again_only_when_its_members_or_files_differ() {
+        let one = left(MergeConflict {
+            ahead: vec!["b1".into()],
+            round_files: vec!["a".into()],
+            ..conflict()
+        });
+        let other = left(MergeConflict {
+            ahead: vec!["b3".into()],
+            round_files: vec!["a".into()],
+            ..conflict()
+        });
+        assert_eq!(one.key(), one.clone().key());
+        assert_ne!(one.key(), other.key());
+        assert_eq!(one.tag(), "merge-conflict");
+    }
 }

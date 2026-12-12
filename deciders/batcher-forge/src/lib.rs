@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use task_names::{Act, EventKindTag};
 
 use crate::batcher_local::{
-    blocked_of, digest, left_out_note, select_split, table_step, Assembled, Leg, Policy,
+    blocked_of, conflict_note, digest, forget_notes, left_out_note, select_split, table_step, Assembled, Leg, Policy,
     CONFLICT_EJECT_ROUNDS, HELD_KEYS,
 };
 
@@ -234,6 +234,9 @@ pub struct RepoCarry {
     /// Round keys whose cut assembled nothing: not re-cut until the pool changes.
     #[serde(default)]
     pub held_keys: Vec<String>,
+    /// Per member: the key and tip of the merge conflict last noted on it, so one is noted once.
+    #[serde(default)]
+    pub conflict_noted: BTreeMap<String, (String, String)>,
     /// Pool members refused for an unlanded prerequisite, with the first one, as of the last pass.
     #[serde(default)]
     pub blocked: BTreeMap<String, String>,
@@ -359,6 +362,7 @@ impl Machine<'_> {
             state: kept.state,
             base_moved: kept.base_moved,
             conflict_streaks: kept.conflict_streaks,
+            conflict_noted: kept.conflict_noted,
             held_keys: kept.held_keys,
             left_noted: kept.left_noted,
             ..RepoCarry::default()
@@ -546,10 +550,12 @@ impl Machine<'_> {
         if !a.base.is_empty() && self.rc.base_moved.as_ref().map(|b| &b.0) != Some(&a.base) {
             self.rc.base_moved = Some((a.base.clone(), self.now_ms));
         }
-        for (id, _) in &a.conflicts {
+        let mut kept = Vec::new();
+        for (id, tip) in &a.conflicts {
             let n = self.rc.conflict_streaks.get(id).copied().unwrap_or(0) + 1;
             if n >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
+                self.rc.conflict_noted.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
                 self.acts.push(
                     Leg {
@@ -564,7 +570,22 @@ impl Machine<'_> {
                 );
             } else {
                 self.rc.conflict_streaks.insert(id.clone(), n);
+                kept.push((id.clone(), tip.clone()));
             }
+        }
+        self.acts.extend(
+            conflict_note(
+                self.repo,
+                &mut self.rc.conflict_noted,
+                &kept,
+                &a.details,
+                &leg.below,
+                false,
+            )
+            .map(|leg| leg.act(NOTE_LEFT_OUT)),
+        );
+        for (id, _) in &a.merged {
+            self.rc.conflict_noted.remove(id);
         }
         let key = core::round_key(&a.merged);
         if a.merged.is_empty() || self.rc.held_keys.contains(&key) {
@@ -644,11 +665,12 @@ fn on_outcome(
     let mut next = carry.clone();
     if effect == NOTE_LEFT_OUT {
         if !ok {
-            next.repos
-                .entry(leg.repo.clone())
-                .or_default()
-                .left_noted
-                .clear();
+            let rc = next.repos.entry(leg.repo.clone()).or_default();
+            if leg.append {
+                forget_notes(&mut rc.conflict_noted, &leg.why);
+            } else {
+                rc.left_noted.clear();
+            }
         }
         return (next, vec![]);
     }

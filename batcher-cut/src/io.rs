@@ -583,6 +583,20 @@ pub fn cut_left_out(
     left
 }
 
+/// Notes conflicts an assemble found: records no cut prunes, and no condition moves.
+pub fn announce_conflicts(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
+    let mut failed = 0;
+    for l in left {
+        let line = l.line(&repo.name);
+        eprintln!("{line}");
+        if let Err(e) = bead_note(env, &l.id, &line) {
+            eprintln!("batcher {}: {} not noted: {e}", repo.name, l.id);
+            failed += 1;
+        }
+    }
+    failed
+}
+
 pub fn announce_left_out(env: &Env, repo: &Repo, left: &[LeftOut]) -> usize {
     let mut failed = settle_conditions(env, repo, left);
     let lines = announce_with(&env.run, &repo.name, left, &mut |id, text| {
