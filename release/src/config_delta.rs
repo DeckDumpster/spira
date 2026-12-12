@@ -532,11 +532,11 @@ pub fn staged_for_resolution(
     releases: Option<&Path>,
     sha: &str,
 ) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, original) = read_layers(spec)?;
+    let (files, _, original) = read_layers(spec)?;
     let Some(releases) = releases_of(&original, releases) else {
         return Ok(None);
     };
-    stage_tree_delta(&original, &releases.join(sha))
+    stage_tree_delta(&files, &original, &releases.join(sha))
 }
 
 fn releases_of(original: &[Table], flag: Option<&Path>) -> Option<PathBuf> {
@@ -558,8 +558,8 @@ pub fn releases_for_spec(spec: &str, flag: Option<&Path>) -> Result<Option<PathB
 /// [`staged_for_resolution`] for a source tree (or release) at `tree`: the round VM stages
 /// the delta its head declares before any release exists to read it from.
 pub fn staged_for_tree(spec: &str, tree: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, original) = read_layers(spec)?;
-    stage_tree_delta(&original, tree)
+    let (files, _, original) = read_layers(spec)?;
+    stage_tree_delta(&files, &original, tree)
 }
 
 /// [`staged_for_tree`] for a commit not yet built: `build` runs the candidate's binaries
@@ -570,26 +570,34 @@ pub fn staged_for_commit(
     repo: &Path,
     commit: &str,
 ) -> Result<Option<(PathBuf, String)>, String> {
-    let (_, _, original) = read_layers(spec)?;
+    let (files, _, original) = read_layers(spec)?;
     let sha = git.resolve(repo, commit)?;
     let tree = scratch_dir()?;
     let staged = git
         .archive(repo, &sha, &tree)
-        .and_then(|()| stage_tree_delta(&original, &tree));
+        .and_then(|()| stage_tree_delta(&files, &original, &tree));
     let _ = fs::remove_dir_all(&tree);
     staged
 }
 
-fn stage_tree_delta(original: &[Table], tree: &Path) -> Result<Option<(PathBuf, String)>, String> {
+fn stage_tree_delta(
+    files: &[PathBuf],
+    original: &[Table],
+    tree: &Path,
+) -> Result<Option<(PathBuf, String)>, String> {
     let active = original
         .iter()
         .rev()
         .find_map(|t| get(t, "spira.releases").and_then(Value::as_str))
         .filter(|s| !s.is_empty())
         .map(|r| Path::new(r).join(crate::activate::CURRENT));
-    let Some(delta) = complete(original, tree, active.as_deref(), load(tree)?)? else {
+    let mut delta = complete(original, tree, active.as_deref(), load(tree)?)?.unwrap_or_default();
+    if let Some(active) = &active {
+        converge(files, original, tree, active, &mut delta)?;
+    }
+    if delta.is_empty() {
         return Ok(None);
-    };
+    }
     let (_, post, _) = apply(original, &delta, &[], true)?;
     let dir = scratch_dir()?;
     let mut staged = Vec::new();
@@ -843,6 +851,12 @@ pub fn complete_for(
     Ok(((!d.is_empty()).then_some(d), kept))
 }
 
+/// Whether the two paths are one release: activating it again changes no shipped default, and the
+/// undo record kept for it must survive.
+fn same_release(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Gives `delta` the default `rel` ships for each key the config holds and neither the operator
 /// nor install wrote; a key with no writer record moves only off the default `replaced` shipped.
 /// Returns one line for each key kept whose shipped default moved, or that could not be judged.
@@ -853,6 +867,9 @@ fn converge(
     replaced: &Path,
     delta: &mut Delta,
 ) -> Result<Vec<String>, String> {
+    if same_release(rel, replaced) {
+        return Ok(Vec::new());
+    }
     let records: Vec<_> = files.iter().map(|f| writers::read(f)).collect();
     let shipped_before: BTreeMap<String, Option<Value>> = registry_keys(replaced)?
         .iter()
@@ -898,7 +915,8 @@ fn converge(
                 continue;
             }
         };
-        if !at_old && std::mem::discriminant(live) != std::mem::discriminant(&new) {
+        let comparable = at_old || std::mem::discriminant(live) == std::mem::discriminant(&new);
+        if !comparable && by != Some(Writer::Program) {
             kept.push(keep(format!(
                 "it cannot be compared with {new}, which this release ships, being of another type"
             )));

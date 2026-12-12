@@ -10544,3 +10544,85 @@ fn install_over_a_release_keeps_a_key_whose_writer_record_is_unreadable_and_name
     assert_eq!(tuned(&path), 600);
     assert_eq!(about_tune(&r.notices).len(), 1, "{:?}", r.notices);
 }
+
+#[test_id(trz64dn)]
+#[test]
+fn activating_the_release_already_current_again_leaves_its_rollback_able_to_restore() {
+    let (w, sc, path) = converging_world(42, Some(Writer::Program));
+    activate_sha(&w, &sc, B).unwrap();
+    record_writers(&path, &[("spira.tune_secs", Writer::Program)]);
+    tune_layer(&path, 7, None);
+    activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(
+        tuned(&path),
+        7,
+        "no release changed, so no default is applied"
+    );
+    rollback_with(&w, &sc).unwrap();
+    assert_eq!(tuned(&path), 42);
+}
+
+#[test_id(tqvx7fy)]
+#[test]
+fn a_tree_staged_before_it_is_released_shows_the_values_its_activation_would_write() {
+    let w = World::with_git(FakeGit::default());
+    let releases = w.cfg.releases.display().to_string();
+    file(
+        &w.cfg.releases.join("old/spira/conf.d").join(TUNE),
+        TUNE_600,
+    );
+    std::os::unix::fs::symlink("old", w.cfg.releases.join("current")).unwrap();
+    let tree = w.cfg.releases.join("tree");
+    file(&tree.join("spira/conf.d").join(TUNE), TUNE_900);
+    let spec = w.cfg.toml_spec().unwrap();
+    file(
+        Path::new(&spec),
+        &format!("[spira]\nreleases = \"{releases}\"\ntune_secs = 600\n"),
+    );
+    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree)
+        .unwrap()
+        .expect("a staged config");
+    let value = tuned(Path::new(&staged));
+    let _ = fs::remove_dir_all(dir);
+    assert_eq!(value, 900);
+}
+
+fn tune_holding_a_word(path: &Path) -> &'static str {
+    let layer = "[spira]\nid_prefix = \"sp\"\ntune_secs = \"soon\"\n";
+    file(path, layer);
+    layer
+}
+
+#[test_id(tr1e165)]
+#[test]
+fn activation_keeps_a_value_it_cannot_compare_with_the_default_and_says_why() {
+    let (w, sc, path) = converging_world(600, None);
+    let layer = tune_holding_a_word(&path);
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), layer);
+    let lines = about_tune(&out.notices);
+    assert_eq!(lines.len(), 1, "{:?}", out.notices);
+    assert!(lines[0].contains("cannot be compared"), "{lines:?}");
+}
+
+#[test_id(toa7p1z)]
+#[test]
+fn install_over_a_release_keeps_a_value_it_cannot_compare_with_the_default_and_says_why() {
+    let (sb, cfg, path) = installed_box(600, None);
+    let layer = tune_holding_a_word(&path);
+    let r = install_shipping_900(&sb, &cfg, NEW_TARBALL);
+    assert_eq!(fs::read_to_string(&path).unwrap(), layer);
+    let lines = about_tune(&r.notices);
+    assert_eq!(lines.len(), 1, "{:?}", r.notices);
+    assert!(lines[0].contains("cannot be compared"), "{lines:?}");
+}
+
+#[test_id(t9bw62o)]
+#[test]
+fn activation_replaces_a_programs_value_of_another_type_with_the_new_default() {
+    let (w, sc, path) = converging_world(600, None);
+    tune_holding_a_word(&path);
+    record_writers(&path, &[("spira.tune_secs", Writer::Program)]);
+    activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(tuned(&path), 900);
+}

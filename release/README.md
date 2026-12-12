@@ -251,7 +251,8 @@ value is of another type than the default, is kept and named with the reason. No
 `activate` does this with the rest of its config changes, so `rollback` puts a moved value back.
 `install-tarball` does it over the release `current` named before the swap, writing no undo record:
 installing the earlier tarball again moves unrecorded and `program` keys to that release's defaults. It
-adds, drops and renames no key.
+adds, drops and renames no key. `config-stage` shows the values an activation would write. Activating or
+installing the release already current changes no default and moves nothing.
 
 ### Deployment adapter
 
