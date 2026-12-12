@@ -37,13 +37,26 @@ if [ "${2:-}" = --follow ]; then
         esac
         [ -z "$finished" ] || [ -z "$listening" ] || exit 0
     done
-    [ -z "${STUB_READER_SLOW:-}" ] || sleep 1
     exit 3
 fi
 in="$(cat)"
 [ -n "$in" ] || exit 3
 if grep -q 'level=error' <<<"$in"; then grep 'level=error' <<<"$in"; exit 1; fi
 grep -q 'finished provisioning' <<<"$in" && grep -q 'HTTP Server Listen' <<<"$in" || exit 3
+"#;
+/// A `timeout` whose limit on the log follow has already passed: the follow gives what was logged
+/// and ends 124. Every other call keeps the real one.
+const EXPIRED_FOLLOW: &str = r#"#!/bin/bash
+echo "$*" >> "$STUB_LIMITS"
+case " $* " in
+*" logs -f "*)
+    shift
+    cmd=()
+    for a; do [ "$a" = -f ] || cmd+=("$a"); done
+    "${cmd[@]}"
+    exit 124 ;;
+esac
+exec "$(dirname "$0")/../sysbin/timeout" "$@"
 "#;
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash
@@ -343,6 +356,20 @@ impl Rig {
         self.env.push((k.into(), v.into()));
     }
 
+    /// Without this a test of the time limit races it: the limit also bounds the container's
+    /// start, so a slow host is cut before there is a log to follow.
+    fn expire_the_follow(&self) {
+        testkit::write_exe(self.dir.join("bin/timeout"), EXPIRED_FOLLOW);
+    }
+
+    /// The limit `timeout` was given for the one call whose command line holds `words`.
+    fn limit_of(&self, words: &str) -> u64 {
+        let all = std::fs::read_to_string(self.dir.join("limits")).unwrap();
+        let found: Vec<&str> = all.lines().filter(|l| l.contains(words)).collect();
+        assert_eq!(found.len(), 1, "{words}: {all}");
+        found[0].split(' ').next().unwrap().parse().unwrap()
+    }
+
     fn system_bin(&self) -> PathBuf {
         let bin = self.dir.join("sysbin");
         if bin.exists() {
@@ -393,6 +420,7 @@ impl Rig {
             .env("STUB_TRIPWIRE", self.dir.join("tripwire"))
             .env("STUB_STATE", self.dir.join("state"))
             .env("STUB_LOGS", self.dir.join("logs"))
+            .env("STUB_LIMITS", self.dir.join("limits"))
             .env("STUB_READING", self.dir.join("reading"))
             .env("STUB_RUN_OUT", self.dir.join("run-out"))
             .env("STUB_PLAN", self.dir.join("plan"))
@@ -569,12 +597,15 @@ fn grafana_load_stops_a_grafana_that_never_finishes_at_the_time_limit() {
     for b in BOTH {
         let rig = Rig::new(b);
         write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
-        let (rc, out) = rig.grafana(&["--force", "--timeout", "5"]);
+        rig.expire_the_follow();
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "600"]);
         assert_eq!(rc, 75, "{out}");
         assert!(
-            out.contains("could not run: Grafana") && out.contains("still starting after 5s"),
+            out.contains("could not run: Grafana") && out.contains("still starting after 600s"),
             "{out}"
         );
+        assert!(out.contains("t=1 msg=\"starting\""), "{out}");
+        assert_eq!(rig.limit_of(" logs -f "), 600);
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
     }
@@ -676,20 +707,25 @@ fn grafana_load_does_not_call_a_running_grafana_exited_when_its_log_follow_ends(
 #[test_id(tn48b2a)]
 #[test]
 fn grafana_load_reports_the_time_limit_however_slowly_its_built_reader_answers() {
-    let mut rig = Rig::new(Backend::Podman);
+    let rig = Rig::new(Backend::Podman);
     testkit::write_exe(
         rig.dir.join("bin/cargo"),
         "#!/bin/bash\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec gate \"$@\"\n",
     );
     write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
-    rig.set("STUB_READER_SLOW", "1");
+    rig.expire_the_follow();
     let tree = rig.tree.display().to_string();
     let (rc, out) = rig.run(
         "grafana-load.sh",
-        &["--tree", &tree, "--force", "--timeout", "5"],
+        &["--tree", &tree, "--force", "--timeout", "600"],
     );
     assert_eq!(rc, 75, "{out}");
-    assert!(out.contains("still starting after 5s"), "{out}");
+    assert!(out.contains("still starting after 600s"), "{out}");
+    let (reader, follower) = (
+        rig.limit_of("-- grafana-log --follow"),
+        rig.limit_of(" logs -f "),
+    );
+    assert!(reader > follower, "reader {reader}s, follower {follower}s");
     assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
 }
 
