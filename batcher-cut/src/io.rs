@@ -457,7 +457,7 @@ fn read_stack(env: &Env, id: &str) -> BTreeMap<String, String> {
         v.get("bead").cloned()
     };
     let entries = row.as_ref().map(stack_of).unwrap_or_default();
-    let ids: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+    let ids: Vec<String> = entries.keys().cloned().collect();
     let finished = finished_blockers(env, &ids);
     entries
         .into_iter()
