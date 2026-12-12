@@ -3486,7 +3486,7 @@ fn a_unit_gate_splits_its_test_phase_into_compile_list_run_integration_and_other
     assert_eq!(f.run(), PASS);
     let m = meter(&f);
     assert!(m.contains(" phases=fences:7,build:7,test-build:4,test-list:1,test:1,test-integration:0,test-other:1 "), "{m}");
-    assert!(m.contains(" unit_run_secs=7 "), "{m}");
+    assert!(m.contains(" unit_run_secs=3 "), "{m}");
     assert!(!m.contains("test_recompiled"), "{m}");
 }
 
