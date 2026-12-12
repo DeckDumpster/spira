@@ -313,7 +313,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
             }
             Check::Gaps { n: gaps, rows } => {
                 let failing = rows_that_fit(rows);
-                let ledger = format!("work source-verdict show {id}");
+                let ledger = format!("spira-lc content show {id} --json");
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
                     let ask = cx.ask.map_or_else(|| "the operator ask is being raised".to_string(), |a| format!("operator ask: {a}"));
@@ -449,7 +449,7 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
     let subject = format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round);
     let ledger: String = rows.iter().map(|row| format!("- {row}\n")).collect();
     let body = format!(
-        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `work source-verdict show {id}`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
+        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `spira-lc content show {id} --json`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
         p.round
     );
     let asking = [
@@ -1820,7 +1820,8 @@ mod tests {
             line.contains("gaps 2")
                 && line.contains("requirement missing: \"the line the draft drops\"")
                 && line.contains("finding: a second thing wrong")
-                && line.contains("work source-verdict show sp-r")
+                && line.contains("spira-lc content show sp-r --json")
+                && !line.contains("work source-verdict")
                 && line.contains("--redraft-of sp-r")
                 && line.contains("holding the augmented brief")
                 && line.contains("checked again when it is DONE"),
