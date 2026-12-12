@@ -1,7 +1,7 @@
 //! A submit as three steps through the built `spira-lc`, over a real git repository and a real
 //! control store.
 
-use crate::{text, World};
+use crate::{text, Server, World};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::Stdio;
@@ -20,7 +20,21 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// Direct mode: no service.
     fn new() -> Fixture {
+        Fixture::declaring(&[("SPIRA_LC_SOCKET", "")], |w| {
+            let created = w.run(&["admin-create-store"]);
+            assert!(created.status.success(), "{}", text(&created.stderr));
+        })
+        .0
+    }
+
+    /// Socket mode: the store is reached through a running `spira-lc serve`.
+    fn served() -> (Fixture, Server) {
+        Fixture::declaring(&[], Server::start)
+    }
+
+    fn declaring<T>(declare: &[(&str, &str)], start: impl FnOnce(&World) -> T) -> (Fixture, T) {
         let repo = TempDir::new("submit-repo");
         let map = TempDir::new("submit-map");
         let map_file = map.join("repos");
@@ -29,19 +43,18 @@ impl Fixture {
             format!("{REPO}|{}|local|main||\n", repo.display()),
         )
         .unwrap();
-        let w = World::new(&[
-            ("SPIRA_LC_SOCKET", ""),
-            ("SPIRA_REPO_MAP", &map_file.display().to_string()),
-        ]);
+        let map_path = map_file.display().to_string();
+        let mut declared = vec![("SPIRA_REPO_MAP", map_path.as_str())];
+        declared.extend_from_slice(declare);
+        let w = World::new(&declared);
+        let started = start(&w);
         let f = Fixture { w, repo, _map: map };
-        let created = f.w.run(&["admin-create-store"]);
-        assert!(created.status.success(), "{}", text(&created.stderr));
         testkit::git(&f.repo, &["init", "-q", "-b", "main"]);
         f.commit("seed: base", "base.txt", "base\n");
         testkit::git(&f.repo, &["checkout", "-q", "-b", "work"]);
         f.commit("sp-a: the change", "change.txt", "change\n");
         f.bead(BEAD, "dwarf-1");
-        f
+        (f, started)
     }
 
     fn commit(&self, subject: &str, file: &str, body: &str) -> String {
@@ -59,7 +72,7 @@ impl Fixture {
         testkit::git(&self.repo, &["rev-parse", &format!("{rev}^{{tree}}")])
     }
 
-    /// `spira-lc <args>` in direct mode against this repository; the answer's exit code and JSON.
+    /// `spira-lc <args>` against this repository; the answer's exit code and JSON.
     fn lc(&self, args: &[&str], stdin: Option<&str>) -> (i32, Value) {
         let mut cmd = self.w.command(args);
         let bin = self.w.dir.join("release/bin");
@@ -403,5 +416,80 @@ fn a_branch_rule_or_a_state_refusal_is_a_rejected_preparation_and_an_unrecorded_
     assert!(
         out["message"].as_str().unwrap().contains("never-applied"),
         "{out}"
+    );
+}
+
+#[test_id(t23m5qf)]
+#[test]
+fn through_a_service_a_submit_prepares_applies_replays_and_invalidates_as_direct_mode_does() {
+    let (f, _server) = Fixture::served();
+    let evidence = [f.evidence("lint", &f.tree("work"), 0)];
+    let kept = f.prepare();
+    assert_eq!(kept["tip"], f.tip());
+    assert_eq!(kept["tree"], f.tree("work"));
+    assert_eq!(kept["base"], testkit::git(&f.repo, &["rev-parse", "main"]));
+    assert!(kept["observed"]["fence"].is_object(), "{kept}");
+
+    let (code, out) = f.lc(&["unclaim", BEAD, ACTOR], None);
+    assert_eq!(code, 0, "{out}");
+    f.claim(BEAD, ACTOR);
+    let (code, out) = f.apply(&kept, &evidence, "attempt-stale", false);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (4, Some("invalidated")),
+        "{out}"
+    );
+    assert_eq!(f.submits_in_history(), 0);
+
+    let prep = f.prepare();
+    let (code, first) = f.apply(&prep, &evidence, ATTEMPT, false);
+    assert_eq!(
+        (code, first["outcome"].as_str()),
+        (0, Some("applied")),
+        "{first}"
+    );
+    assert_eq!(f.state(BEAD), "SUBMITTED");
+    let (code, again) = f.apply(&prep, &evidence, ATTEMPT, false);
+    assert_eq!((code, &again), (0, &first));
+    assert_eq!(f.submits_in_history(), 1);
+}
+
+#[test_id(tnjh57s)]
+#[test]
+fn a_service_that_does_not_answer_fails_the_prepare_naming_it_and_is_not_read_around() {
+    let (f, server) = Fixture::served();
+    drop(server);
+    let (code, out) = f.lc(
+        &["submit-prepare", BEAD, "--tip", &f.tip(), "--actor", ACTOR],
+        None,
+    );
+    assert_eq!(code, 2, "{out}");
+    let socket = f.w.socket.display().to_string();
+    assert!(out.to_string().contains(&socket), "{out}");
+}
+
+#[test_id(tnlmqgo)]
+#[test]
+fn a_git_read_that_fails_is_answered_unavailable_with_gits_error_not_as_a_branch_refusal() {
+    let f = Fixture::new();
+    let base = testkit::git(&f.repo, &["rev-parse", "main"]);
+    std::fs::remove_file(
+        f.repo
+            .join(format!(".git/objects/{}/{}", &base[..2], &base[2..])),
+    )
+    .unwrap();
+    let (code, out) = f.lc(
+        &["submit-prepare", BEAD, "--tip", &f.tip(), "--actor", ACTOR],
+        None,
+    );
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (2, Some("unavailable")),
+        "{out}"
+    );
+    let message = out["message"].as_str().unwrap();
+    assert!(
+        message.contains("git merge-base main") && message.contains("fatal: "),
+        "{message}"
     );
 }

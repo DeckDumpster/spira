@@ -46,6 +46,10 @@ fn route_of(declared: Result<String, String>) -> Result<Route, String> {
     }
 }
 
+/// The submit steps read Git in the caller's checkout, which the service cannot; the store calls
+/// they make are each routed on their own.
+const SUBMIT_STEPS: &[&str] = &["submit-prepare", "submit-apply"];
+
 /// `None`: run this verb in-process (it is never forwarded, or direct mode is declared).
 /// Otherwise the service's answer, or exit 2 naming the service when it does not answer.
 pub fn try_socket(args: &[String]) -> Option<(i32, String)> {
@@ -68,8 +72,12 @@ pub fn try_socket(args: &[String]) -> Option<(i32, String)> {
 }
 
 fn route_call(args: &[String], routed: Result<Route, String>) -> Option<(i32, String)> {
+    let here = args
+        .first()
+        .is_some_and(|v| SUBMIT_STEPS.contains(&v.as_str()));
     let socket_path = match routed {
         Ok(Route::Direct) => return None,
+        Ok(Route::Service(_)) if here => return None,
         Ok(Route::Service(p)) => p,
         Err(e) => return Some((2, e)),
     };

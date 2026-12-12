@@ -1152,9 +1152,10 @@ fn held_stack(
             (1, _) => {
                 held.stack.remove(id);
             }
-            (code, _) => {
+            (code, out) => {
                 return Err(cannot(format!(
-                    "git merge-base --is-ancestor {recorded} exited {code}"
+                    "git merge-base --is-ancestor {recorded} exited {code}: {}",
+                    out.trim_end()
                 )))
             }
         }
@@ -1249,32 +1250,20 @@ fn branch_refusal(
     let stack_tips = stack.tips;
     let git = checkout.git.as_ref();
     let landref = checkout.landref.as_str();
-    let (fork, commits) = branch_evidence(git, landref, tip, stack_tips);
-    if let Some(m) = finishing_refusal(
-        landref,
-        tip,
-        bead_id,
-        fork.as_deref(),
-        commits.as_deref(),
-        in_flight,
-    ) {
+    let (fork, commits) = match branch_evidence(git, landref, tip, stack_tips) {
+        Ok(read) => read,
+        Err(why) => return Some((CANNOT_TELL, format!("cannot tell: {why}"))),
+    };
+    if let Some(m) = finishing_refusal(landref, tip, bead_id, fork.as_deref(), &commits, in_flight)
+    {
         return Some((REFUSED, m));
     }
-    if let Some(refusal) = commits
-        .as_deref()
-        .and_then(|c| unstacked_sibling_refusal(c, bead_id, stack, in_flight))
-    {
+    if let Some(refusal) = unstacked_sibling_refusal(&commits, bead_id, stack, in_flight) {
         return Some(refusal);
     }
     let prefix = match &checkout.prefix {
         Ok(p) => p,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
-    };
-    let Some(commits) = commits.as_deref() else {
-        return Some((
-            CANNOT_TELL,
-            format!("cannot tell: the commits of {tip} could not be read for the citation check"),
-        ));
     };
     let pairs: Vec<(String, String)> = commits
         .iter()
@@ -1334,16 +1323,11 @@ fn merge_refusal(
         let branch = spira_config::repos::ref_branch(landref);
         let (code, err) = fetch(remote, &branch);
         if code != 0 {
-            let last = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim();
             return Some((
                 CANNOT_TELL,
                 format!(
-                    "cannot tell: could not fetch {remote} {branch} before the merge check: {last}"
+                    "cannot tell: could not fetch {remote} {branch} before the merge check: {}",
+                    err.trim()
                 ),
             ));
         }
@@ -1362,18 +1346,13 @@ fn merge_refusal(
                 format!("refused: {tip} does not merge onto the landing ref {landref} — conflicts in: {named}; landed since your branch forked: {landed}. Rebase (or merge) onto {landref}, resolve, re-run your item's tests (`work test`, `work checks`), commit, and run `work submit` again"),
             ))
         }
-        spira_config::rebase_check::Merge::Unknown(out) => {
-            let last = out
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim();
-            Some((
-                CANNOT_TELL,
-                format!("cannot tell: git merge-tree of {tip} onto {base_fq} failed: {last}"),
-            ))
-        }
+        spira_config::rebase_check::Merge::Unknown(out) => Some((
+            CANNOT_TELL,
+            format!(
+                "cannot tell: git merge-tree of {tip} onto {base_fq} failed: {}",
+                out.trim()
+            ),
+        )),
     }
 }
 
@@ -1452,35 +1431,44 @@ fn branch_evidence(
     landref: &str,
     tip: &str,
     stack_tips: &[String],
-) -> (Option<String>, Option<Vec<Commit>>) {
-    let fork = Some(git(&["merge-base", landref, tip]))
-        .filter(|(code, _)| *code == 0)
-        .map(|(_, f)| f.trim().to_string())
-        .filter(|f| !f.is_empty());
+) -> Result<(Option<String>, Vec<Commit>), String> {
+    let failed = |args: &[&str], code: i32, out: &str| {
+        format!("git {} exited {code}: {}", args.join(" "), out.trim_end())
+    };
+    // Exit 1 with nothing said is git's answer for unrelated histories; anything else failed.
+    let merge_base = ["merge-base", landref, tip];
+    let fork = match git(&merge_base) {
+        (0, f) => Some(f.trim().to_string()),
+        (1, out) if out.trim().is_empty() => None,
+        (code, out) => return Err(failed(&merge_base, code, &out)),
+    };
     let excluded: Vec<String> = std::iter::once(landref)
         .chain(stack_tips.iter().map(String::as_str))
         .map(|t| format!("^{t}"))
         .collect();
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s%x1f%B%x1e", tip];
     args.extend(excluded.iter().map(String::as_str));
-    let commits = Some(git(&args))
-        .filter(|(code, _)| *code == 0)
-        .map(|(_, out)| {
-            out.split('\x1e')
-                .map(|rec| rec.trim_start_matches('\n'))
-                .filter(|rec| !rec.is_empty())
-                .map(|rec| {
-                    // A record cut short keeps empty fields, so it names nothing and refuses.
-                    let mut f = rec.splitn(3, '\x1f').map(str::to_string);
-                    (
-                        f.next().unwrap_or_default(),
-                        f.next().unwrap_or_default(),
-                        f.next().unwrap_or_default(),
-                    )
-                })
-                .collect()
-        });
-    (fork, commits)
+    let out = match git(&args) {
+        (0, out) => out,
+        (code, out) => {
+            return Err(failed(&["log", tip, &format!("^{landref}")], code, &out));
+        }
+    };
+    let commits = out
+        .split('\x1e')
+        .map(|rec| rec.trim_start_matches('\n'))
+        .filter(|rec| !rec.is_empty())
+        .map(|rec| {
+            // A record cut short keeps empty fields, so it names nothing and refuses.
+            let mut f = rec.splitn(3, '\x1f').map(str::to_string);
+            (
+                f.next().unwrap_or_default(),
+                f.next().unwrap_or_default(),
+                f.next().unwrap_or_default(),
+            )
+        })
+        .collect();
+    Ok((fork, commits))
 }
 
 /// The tip shares history with the landing ref, and every commit above the fork names the bead or
@@ -1490,13 +1478,12 @@ fn finishing_refusal(
     tip: &str,
     bead_id: &str,
     fork: Option<&str>,
-    commits: Option<&[(String, String, String)]>,
+    commits: &[Commit],
     in_flight: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     if fork.is_none() {
         return Some(format!("refused: {tip} shares no history with the landing ref {landref} — branch from {landref} and run `work submit` again"));
     }
-    let commits = commits?;
     let unnamed = unnamed_commits(commits, bead_id, in_flight);
     if unnamed.is_empty() {
         return None;
@@ -7772,7 +7759,7 @@ mod tests {
                 "tip1",
                 "sp-own",
                 Some("fork1"),
-                Some(&commits),
+                &commits,
                 &in_flight,
             )
         };
@@ -9441,7 +9428,7 @@ mod tests {
                 "tip1",
                 "sp-own",
                 Some("fork1"),
-                Some(&commits),
+                &commits,
                 &in_flight
             ),
             None
@@ -9902,9 +9889,8 @@ mod tests {
     #[test]
     fn a_tip_sharing_no_history_with_the_landing_ref_refuses() {
         let in_flight = |_: &str| false;
-        let refused =
-            finishing_refusal("local/main", "tip1", "sp-own", None, Some(&[]), &in_flight)
-                .expect("refused");
+        let refused = finishing_refusal("local/main", "tip1", "sp-own", None, &[], &in_flight)
+            .expect("refused");
         assert!(refused.contains("shares no history"), "{refused}");
     }
 
