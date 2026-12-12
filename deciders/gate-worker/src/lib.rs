@@ -12,6 +12,7 @@ pub const DISCARD: &str = "gate.worker.discard";
 pub const RETAIN_OUTPUT: &str = "gate.worker.retain_output";
 pub const COMPLETE: &str = "gate.worker.complete";
 pub const RECOVER: &str = "gate.worker.recover";
+pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const UNIT_START: &str = "unit.start";
 
@@ -464,7 +465,8 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
     now_ms.saturating_sub(since) > STUCK_MS
 }
 
-/// What the observe's snapshot moves each slot to. An idle slot claims the next job while host
+/// What the observe's snapshot moves each slot to. A claimed file the slot's carry does not hold
+/// goes back to the inbox. An idle slot claims the next job while host
 /// admission has room and, while a host round is open, only an express one; a slot whose leg
 /// ended moves on to filing; a slot stuck on an answer is recovered.
 fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
@@ -475,6 +477,20 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
         .iter()
         .filter_map(|s| s.job.as_ref().map(Job::key))
         .collect();
+    for (slot, jobs) in &snap.claimed {
+        let own = carry
+            .slots
+            .get(*slot)
+            .and_then(|s| s.job.as_ref())
+            .map(Job::key);
+        for stray in jobs.iter().filter(|j| Some(j.key()) != own) {
+            acts.push(act(
+                RETURN,
+                format!("{slot}/{}", stray.key()),
+                slot_input(*slot, stray),
+            ));
+        }
+    }
     let mut free = snap.free_slots;
     let mut running = held.len();
     let startable =

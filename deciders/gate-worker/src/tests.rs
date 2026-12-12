@@ -427,6 +427,31 @@ fn a_leg_still_running_or_not_yet_probed_leaves_its_slot_alone() {
     }
 }
 
+#[test_id(tzlu08m)]
+#[test]
+fn a_claimed_file_the_slot_does_not_hold_is_returned_and_the_slots_own_is_left() {
+    let own = job("r", "b", "t");
+    let stray = job("mtg-cube", "b2", "t2");
+    let carried = carry(vec![gating(&own)]);
+    let mut snap = snapshot(vec![], 0);
+    snap.claimed.insert(0, vec![own.clone(), stray.clone()]);
+    let d = observed(&carried, &snap);
+    assert_eq!(names(&d), [RETURN]);
+    assert_eq!(requests(&d)[0].input, slot_input(0, &stray));
+    assert_eq!(d.carry, carried);
+}
+
+#[test_id(ti6rujv)]
+#[test]
+fn every_claimed_file_of_a_slot_holding_nothing_is_returned() {
+    let stray = job("r", "b", "t");
+    let mut snap = snapshot(vec![], 0);
+    snap.claimed.insert(1, vec![stray.clone()]);
+    let d = observed(&carry(vec![Slot::default()]), &snap);
+    assert_eq!(names(&d), [RETURN]);
+    assert_eq!(requests(&d)[0].input, slot_input(1, &stray));
+}
+
 #[test_id(t62muqy)]
 #[test]
 fn a_slot_waiting_on_an_answer_is_recovered_once_it_has_not_moved_for_the_stuck_limit() {

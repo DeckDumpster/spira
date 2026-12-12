@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use deciders::gate_worker::{gate_timeout, lock_wait, KILLED};
 pub use deciders::gate_worker::{
     leg_key, leg_paths, Carry, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
-    DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, TIP, WITHDRAW,
+    DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, RETURN, TIP, WITHDRAW,
 };
 
 /// `classify`'s answer: the verdict and the reason a non-verdict carries.
@@ -348,6 +348,15 @@ pub fn recover(p: &Ports, input: &str) -> Result<String, String> {
         .map_err(|_| format!("{RECOVER}: bad slot {input:?}"))?;
     queue(p).recover(slot);
     Ok(format!("slot {slot} recovered"))
+}
+
+/// One claimed file its slot does not hold goes back to the inbox.
+pub fn return_claim(p: &Ports, input: &str) -> Result<String, String> {
+    let sj = slot_job(input, RETURN)?;
+    queue(p)
+        .release(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
+        .map(|_| format!("slot {} returned {}", sj.slot, sj.job.key()))
+        .ok_or_else(|| format!("{RETURN}: slot {} does not hold {}", sj.slot, sj.job.key()))
 }
 
 /// A sent-back bead's gate leaves the queue; one whose row is not in REWORK keeps its gate.
