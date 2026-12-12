@@ -1300,6 +1300,28 @@ mod tests {
         }
     }
 
+    #[test_id(td6ywlr)]
+    #[test]
+    fn the_source_check_brief_gives_no_verdict_on_a_packet_it_did_not_read_to_the_end() {
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        for said in [
+            "`# End of packet`",
+            "gets no verdict",
+            "never records a read that failed",
+            "work blocked \"work source-verdict show failed: <the read's error line> — retry this pass?\" --default \"retry the pass once show answers\" --to concierge",
+        ] {
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+    }
+
     #[test_id(tnl7a0t)]
     #[test]
     fn the_source_check_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
