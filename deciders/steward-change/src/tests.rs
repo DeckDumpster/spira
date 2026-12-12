@@ -332,17 +332,37 @@ fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_
         id: "u".into(),
         tip: "t".into(),
         due_ms: 500,
+        error: "refused".into(),
     }];
     let early = looked(&s, &carried(7), 100);
     assert!(published(&early).is_empty());
     assert_eq!(early.carry.owing, ["u"]);
     assert_eq!(early.next_wake_ms, Some(500));
     let late = looked(&s, &carried(7), 500);
-    assert!(late.carry.watch.held[0].line.contains("cannot be read"));
+    assert!(late.carry.watch.held[0].line.contains("could not be read"));
     assert_eq!(published(&late).len(), 1);
     let kept = looked(&s, &late.carry, 100);
     assert_eq!(kept.carry.watch.held.len(), 1);
     assert!(kept.carry.owing.is_empty());
+}
+
+#[test_id(t3y8354)]
+#[test]
+fn an_unreadable_tips_line_quotes_the_read_error_and_says_the_verdict_owed_is_unknown() {
+    let s: Snapshot = serde_json::from_value(serde_json::json!({
+        "unreadable": ["u"],
+        "blind": [{"id": "u", "tip": "t", "due_ms": 500, "error": "dial 3307:\n refused P1"}],
+    }))
+    .unwrap();
+    let late = looked(&s, &carried(7), 500);
+    let line = &late.carry.watch.held[0].line;
+    assert!(line.contains("dial 3307: refused P-"), "{line}");
+    assert!(line.contains("tip t could not be read"), "{line}");
+    assert!(line.contains("owes a steward verdict is not known"), "{line}");
+    assert!(
+        !line.contains("OVERDUE") && !line.contains("out of landing"),
+        "{line}"
+    );
 }
 
 #[test_id(t7g38hg)]
