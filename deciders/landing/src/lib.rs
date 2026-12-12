@@ -127,6 +127,14 @@ pub fn checks_status(lines: &str) -> PrStatus {
     }
 }
 
+/// A pull request's red as the forge shows it: the head it was read at and the note that names
+/// each failing job, its failed step and that step's output.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedRead {
+    pub head: String,
+    pub note: String,
+}
+
 /// One `spira/*` branch as git, the forge and the holders say it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -144,6 +152,8 @@ pub struct Branch {
     pub published: Option<String>,
     /// The pull request, read for a branch whose bead may be handed on.
     pub pr: Option<PrRead>,
+    /// Why an open, current pull request reads red; read only for such a one.
+    pub red: Option<RedRead>,
 }
 
 impl Branch {
@@ -398,6 +408,16 @@ impl Pass<'_> {
             PrState::Open if b.published.as_deref().is_some_and(|head| head != b.tip) => {
                 self.acts.push(rebase_open(leg));
                 c.state = State::Rebasing;
+            }
+            PrState::Open if b.red.as_ref().is_some_and(|red| red.head == b.tip) => {
+                let note = b.red.as_ref().map_or("", |red| red.note.as_str());
+                let cause = Leg {
+                    cause: format!("pr-checks-red: {note}"),
+                    ..leg.clone()
+                };
+                let key = format!("{id}/pr-checks-red/{}", b.tip);
+                self.acts.push(act(REOPEN, key, &cause));
+                c.state = State::Done;
             }
             PrState::Open => {}
         }
@@ -901,7 +921,7 @@ impl Decider for Decide {
     ];
     const WATCHES: &'static [Watch] = &[Watch::RepoMap];
     const TOPICS: &'static [&'static str] = &["ref/#"];
-    const FORGE: &'static [ForgeKind] = &[ForgeKind::PullRequest];
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::PullRequest, ForgeKind::Check];
     const HEARS: &'static [&'static str] = &[LAND_WANTED];
 
     fn min_gap_ms(_: &Config) -> u64 {

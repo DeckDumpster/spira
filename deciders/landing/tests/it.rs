@@ -222,6 +222,14 @@ fn an_event_another_task_sends_to_landing_wakes_it_to_look_again() {
     assert!(asked(&rig, OBSERVE) >= 1, "{:?}", rig.requested());
 }
 
+#[test_id(tm6ob3h)]
+#[test]
+fn a_check_finishing_on_a_pull_request_wakes_landing() {
+    const N: usize = task_kernel::decide::forge_len::<landing::Decide>();
+    let kinds = task_kernel::decide::forge_kinds::<landing::Decide, N>();
+    assert!(kinds.contains(&runtime::event::ForgeKind::Check), "{kinds:?}");
+}
+
 /// The rows of the carry as `local/main` journals it: one per entry of each map.
 fn journaled_by_main(carry: &str) -> Vec<StateRow> {
     const PARTS: &[runtime::rows::Part] = &[
