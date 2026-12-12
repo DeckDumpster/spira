@@ -12,6 +12,7 @@ const NAME: &str = "persona-prompt-refs";
 const RUNES: &str = "spira/runes";
 const ROOT: &str = "Cargo.toml";
 const DEPS: &str = "spira/deps.toml";
+const MAIN: &str = "src/main.rs";
 
 #[derive(Default)]
 pub struct PersonaPromptRefs {
@@ -41,7 +42,7 @@ fn shipped(tree: &Tree) -> Result<BTreeMap<String, String>, LintError> {
     let mut out = BTreeMap::new();
     for dir in members {
         let manifest = format!("{dir}/{ROOT}");
-        let has_main = tree.text_of(&format!("{dir}/src/main.rs")).is_some();
+        let has_main = tree.text_of(&format!("{dir}/{MAIN}")).is_some();
         for bin in bins_of(&manifest, &text(&manifest)?, has_main)? {
             out.insert(bin, dir.clone());
         }
@@ -72,8 +73,9 @@ fn dropped(tree: &Tree, now: &BTreeMap<String, String>) -> Result<BTreeSet<Strin
     let dirs: BTreeSet<String> = String::from_utf8_lossy(&changed)
         .split('\0')
         .filter_map(|p| {
-            p.strip_suffix("/Cargo.toml")
-                .or_else(|| p.strip_suffix("/src/main.rs"))
+            [ROOT, MAIN]
+                .iter()
+                .find_map(|f| p.strip_suffix(f)?.strip_suffix('/'))
         })
         .map(str::to_string)
         .collect();
@@ -82,7 +84,7 @@ fn dropped(tree: &Tree, now: &BTreeMap<String, String>) -> Result<BTreeSet<Strin
         let Some(text) = tree.show(&base, &manifest) else {
             continue;
         };
-        let has_main = tree.show(&base, &format!("{dir}/src/main.rs")).is_some();
+        let has_main = tree.show(&base, &format!("{dir}/{MAIN}")).is_some();
         for bin in bins_of(&manifest, &text, has_main)? {
             if !now.contains_key(&bin) {
                 out.insert(bin);
