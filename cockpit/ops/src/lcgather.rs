@@ -1153,7 +1153,7 @@ mod tests {
                 _ => Ok("[]".into()),
             }
         };
-        let dir = Path::new("/nonexistent");
+        let dir = Path::new("run");
         let mut s = Snapshot::default();
         gather_bias(&env(dir, &lc), &mut s);
         let n = *calls.lock().unwrap();
