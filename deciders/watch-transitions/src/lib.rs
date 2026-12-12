@@ -349,6 +349,9 @@ pub struct Snapshot {
     /// Gate admission slots not held; 0 when unread, so a queued job counts as live.
     #[serde(default)]
     pub gate_slots_free: u64,
+    /// The gate-records read the observe gave up on: a SUBMITTED bead with no `gate` is then unplaced, not gateless.
+    #[serde(default)]
+    pub gate_unread: Option<String>,
     /// Per repo, the newest `Claim`, `Submit`, `Cut` and `Delivered`, epoch seconds.
     #[serde(default)]
     pub last: BTreeMap<String, BTreeMap<String, u64>>,
@@ -739,6 +742,7 @@ pub fn table_line(snap: &Snapshot, now: u64, cfg: &Config) -> String {
             .into_iter()
             .chain(pr_wait_clause(snap))
             .chain(host_hold_clause(snap, Some(now)))
+            .chain(gate_unread_clause(snap))
             .chain(undated(snap).values().map(|t| format!("BLIND ASK: {t}")))
             .map(|c| format!(" | {c}"))
             .collect::<String>()
@@ -781,6 +785,28 @@ fn host_hold_clause(snap: &Snapshot, now: Option<u64>) -> Option<String> {
     (!items.is_empty()).then(|| format!("gate held behind host round: {}", items.join(" ")))
 }
 
+/// The read that did not finish and the SUBMITTED beads it left unplaced.
+fn gate_unread(snap: &Snapshot) -> Option<(&str, Vec<&str>)> {
+    let read = snap.gate_unread.as_deref()?;
+    let mut ids: Vec<&str> = snap
+        .beads
+        .iter()
+        .filter(|b| b.state == "SUBMITTED" && b.pr.is_none() && b.gate.is_none())
+        .map(|b| b.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    (!ids.is_empty()).then_some((read, ids))
+}
+
+fn gate_unread_clause(snap: &Snapshot) -> Option<String> {
+    gate_unread(snap).map(|(read, ids)| {
+        format!(
+            "gate placement not read ({read} had not answered): {}",
+            ids.join(" ")
+        )
+    })
+}
+
 /// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
 /// has only left the dwell window.
 pub fn newest_events(
@@ -819,6 +845,7 @@ fn table_facts(
         dependency_clause(snap, ALL),
         pr_wait_clause(snap),
         host_hold_clause(snap, None),
+        gate_unread_clause(snap),
         undated(snap),
         over,
         stalls
@@ -966,6 +993,9 @@ fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> Str
     });
     let blocked = idle.map(|(dep, state)| dependency::blocked_by_text(&dep, state.as_deref()));
     let gate = match (b.state.as_str(), &b.gate) {
+        ("SUBMITTED", None) if snap.gate_unread.is_some() => {
+            Some("gate placement not read".to_string())
+        }
         ("CERTIFIED", _) | (_, None) => None,
         (_, Some(Gating::Running { since })) => Some(format!(
             "gate running {}, past SPIRA_GATE_TIMEOUT {}",
@@ -1252,6 +1282,7 @@ pub fn snapshot_of(
         horizon,
         beads,
         gate_slots_free: 0,
+        gate_unread: None,
         last,
         activated_at,
         activation: None,
@@ -1462,6 +1493,11 @@ pub fn part_of(phase: &str, repo: &str) -> (String, bool) {
             "the gate records (gate queue, admission leases, backoffs)".into(),
             false,
         ),
+        "mark_gated.queue" => ("the gate queue".into(), false),
+        "mark_gated.admission" => ("the gate slot leases".into(), false),
+        "mark_gated.host_slot" => ("the host round slot".into(), false),
+        "mark_gated.backoffs" => ("the gate back-off records".into(), false),
+        "mark_gated.repo_map" => ("the repo map".into(), false),
         _ => ("the observe's own start".into(), false),
     }
 }
@@ -1689,6 +1725,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         id: format!("stall/{}", s.key()),
         subject: subject(&s.scope),
         line: stall_line(s),
+    }));
+    standing.extend(gate_unread(snap).map(|(read, _)| Standing {
+        id: format!("gate-unread/{read}"),
+        subject: subject(ALL),
+        line: format!("gate placement of SUBMITTED beads not read ({read} had not answered)"),
     }));
     next.conditions = conditions::keep(&carry.conditions, standing);
     next.stalled = keys;

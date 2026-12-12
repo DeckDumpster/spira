@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
+use crate::gate_records::{self, GateRecords};
 use crate::halt::read_halt;
 use deciders::watch_throughput as wtp;
 use deciders::watch_throughput::{
@@ -36,6 +37,7 @@ pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -
 pub struct Alerted {
     pub world: World,
     pub run_volume: RunVolume,
+    pub gate_records: GateRecords,
 }
 
 impl Alerted {
@@ -43,6 +45,7 @@ impl Alerted {
         Alerted {
             world,
             run_volume: RunVolume::default(),
+            gate_records: GateRecords::default(),
         }
     }
 
@@ -53,6 +56,7 @@ impl Alerted {
                 ..self.world.clone()
             },
             run_volume: self.run_volume.clone(),
+            gate_records: self.gate_records.clone(),
         }
     }
 }
@@ -217,6 +221,9 @@ struct Phases {
     before_start: Option<f64>,
     asked_at_ms: u64,
     time: ObserveTime,
+    /// The read of the current phase that is open, when the phase makes several.
+    read: Option<(&'static str, std::time::Instant)>,
+    unread: Option<(&'static str, f64)>,
 }
 
 impl Phases {
@@ -229,11 +236,22 @@ impl Phases {
             before_start: None,
             asked_at_ms: 0,
             time: time.clone(),
+            read: None,
+            unread: None,
         }
     }
 
+    /// What is open: the read, else the phase.
+    fn open(&self) -> &'static str {
+        self.read.map_or(self.current, |(read, _)| read)
+    }
+
     fn elapsed(&self) -> std::time::Duration {
-        self.time.since(self.since)
+        self.time.since(self.read.map_or(self.since, |(_, at)| at))
+    }
+
+    fn reading(&mut self, read: &'static str) {
+        self.read = Some((read, self.time.now()));
     }
 
     fn enter(&mut self, next: &'static str) {
@@ -244,8 +262,10 @@ impl Phases {
             _ => "",
         };
         if !name.is_empty() {
-            self.done.push((name, self.elapsed().as_secs_f64()));
+            self.done
+                .push((name, self.time.since(self.since).as_secs_f64()));
         }
+        self.read = None;
         self.current = next;
         self.since = self.time.now();
     }
@@ -259,6 +279,9 @@ fn wall_ms() -> u64 {
 
 /// How long before the engine's own deadline a still-running observe pushes what it has, so the reading is not later than the page.
 const ENGINE_MARGIN_MS: u64 = 1_000;
+
+/// What the wait for the gate records leaves of the observe's bound for the rest of the observe.
+const AFTER_GATE_RECORDS: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// How long the observe's worker is awaited past the bound, so a store read that gives up on the bound names itself before the worker is abandoned.
 const PHASE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -592,14 +615,14 @@ impl Alerted {
         }
         answered.unwrap_or_else(|| {
             use crate::transitions as wt;
-            let (part, store) = wt::part_of(phases.current, &phases.detail);
+            let (part, store) = wt::part_of(phases.open(), &phases.detail);
             let open = phases.elapsed().as_secs_f64();
             let seen = format!("open {open:.2} s");
             let waited = phases.before_start.map_or(String::new(), |b| format!(", the request waited {b:.2} s before the worker started"));
             let why = if store {
-                format!("store unavailable: the {} phase of the observe ({part}) had not answered in its bound of {} s ({seen}{waited})", phases.current, total.as_secs())
+                format!("store unavailable: the {} phase of the observe ({part}) had not answered in its bound of {} s ({seen}{waited})", phases.open(), total.as_secs())
             } else {
-                format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.current)
+                format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.open())
             };
             let seen = self.run_volume.last().unwrap_or_default();
             let blind = crate::transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance_seen(), halt: seen.halt.clone(), ..crate::transitions::blind(&why) };
@@ -636,8 +659,22 @@ impl Alerted {
             self.metrics_endpoint.as_deref(),
             "spira-runtime",
         );
-        let open = phases.current;
+        let open = phases.open();
+        let unread = phases.unread;
         std::thread::spawn(move || {
+            if let Some((read, value)) = unread {
+                sink.push(
+                    &[spira_otel::metrics::Point::Gauge {
+                        name: "spira_observe_phase_seconds_open",
+                        value,
+                    }],
+                    &[
+                        ("component", "spira-runtime"),
+                        ("operation", "watch.transitions"),
+                        ("open_phase", read),
+                    ],
+                );
+            }
             sink.push(
                 &points,
                 &[
@@ -652,7 +689,7 @@ impl Alerted {
     fn transitions_phases(
         &self,
         input: &str,
-        progress: &Mutex<Phases>,
+        progress: &Arc<Mutex<Phases>>,
         enter: &dyn Fn(&str),
     ) -> Result<String, String> {
         use crate::transitions as wt;
@@ -727,19 +764,56 @@ impl Alerted {
             ancestor_in(&root, tip, &crate::transitions::landing_ref(&root))
         });
         phase("mark_gated");
-        let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);
-        wt::mark_gated(
-            &mut snap,
-            &wt::gates_of(
-                &landing_pass::gateq::GateQueue::new(&self.run_dir).pending(),
-                &pool.holders,
-                self.host_slot_dir
-                    .as_deref()
-                    .is_some_and(round_vm::host::HostSlot::is_held),
-            ),
-            &landing_pass::records::gate_backoffs(&self.run_dir),
+        let span = self
+            .observe_bound
+            .map_or(gate_records::WAIT, |(began, total)| {
+                total
+                    .saturating_sub(self.time.since(began))
+                    .saturating_sub(AFTER_GATE_RECORDS)
+                    .min(gate_records::WAIT)
+            });
+        let (opened, sent) = (Arc::clone(progress), marks.clone());
+        let gates = self.gate_records.read(
+            gate_records::Dirs {
+                run: self.run_dir.clone(),
+                host_slot: self.host_slot_dir.clone(),
+                certify_par: p.certify_par,
+            },
+            span,
+            Box::new(move |read| {
+                opened
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reading(read.phase());
+                let _ = sent.send(format!("{began_ms} {}  since={}", read.phase(), wall_ms()));
+            }),
         );
-        snap.gate_slots_free = p.certify_par.saturating_sub(pool.used());
+        {
+            let mut seen = progress.lock().unwrap_or_else(|e| e.into_inner());
+            seen.done
+                .extend(gates.took.iter().map(|(read, s)| (read.gauge(), *s)));
+            seen.unread = gates.open.map(|(read, s)| (read.phase(), s));
+            seen.read = None;
+        }
+        let found = gates.found;
+        if let (Some(jobs), Some(pool), Some(host_round)) =
+            (&found.jobs, &found.admission, found.host_round)
+        {
+            wt::mark_gated(
+                &mut snap,
+                &wt::gates_of(jobs, &pool.holders, host_round),
+                found.backoffs.as_deref().unwrap_or_default(),
+            );
+        }
+        snap.gate_unread = gates.open.map(|(read, _)| wt::part_of(read.phase(), "").0);
+        snap.gate_slots_free = found
+            .admission
+            .map_or(0, |pool| p.certify_par.saturating_sub(pool.used()));
+        progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reading("mark_gated.repo_map");
+        mark("mark_gated.repo_map", "", &format!("since={}", wall_ms()));
         if let Ok(map) = fs::read_to_string(&self.repo_map) {
             let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), self.home_repo.clone())]);
             let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
