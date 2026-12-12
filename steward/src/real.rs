@@ -255,6 +255,24 @@ impl overrule::Ports for Real {
             .ok_or_else(|| "work file printed no id".to_string())
     }
 
+    fn holder(&self, item: &str) -> Result<Option<String>, String> {
+        let reply = spira_store::lc_call::LcClient::configured()?
+            .call(&["skuld-apply", "--find", item])
+            .map_err(|e| format!("skuld-apply --find {item}: {e:?}"))?;
+        match reply.code {
+            0 => Ok(Some(reply.out.trim().to_string())),
+            rule::REFUSED => Ok(None),
+            code => Err(format!(
+                "skuld-apply --find {item} exited {code}: {}",
+                reply.text()
+            )),
+        }
+    }
+
+    fn apply_held(&self, request: &str) -> Result<(), String> {
+        store(&["skuld-apply", request], None).map(drop)
+    }
+
     fn count(&self, product: &str) {
         spira_otel::metrics::process::count("spira_steward_overrules", 1, &[("product", product)]);
     }

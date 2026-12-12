@@ -191,6 +191,8 @@ pub enum DraftMark {
     Verdict,
     /// The operator's overrule of the steward's return of it.
     Overrule,
+    /// The item a review or an amendment waits to be applied to, until the source check allows it.
+    Held,
 }
 
 /// The request-metadata key that records `mark` for the draft titled `title`.
@@ -203,6 +205,7 @@ pub fn draft_key(kind: DraftMark, title: &str) -> String {
         DraftMark::Declined => "skuld_declined",
         DraftMark::Verdict => "steward_verdict",
         DraftMark::Overrule => "steward_overrule",
+        DraftMark::Held => "skuld_held",
     };
     format!("{prefix}.{h}")
 }
@@ -239,6 +242,29 @@ pub fn draft_dispositions(
                 (None, None) => Disposition::Unfiled,
             };
             (title, d)
+        })
+        .collect()
+}
+
+/// The reviews and amendments of a request not yet applied, by title: the id each waits on.
+pub fn held(
+    notes: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, String)> {
+    let read = |kind, title: &str| {
+        metadata
+            .get(&draft_key(kind, title))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    last_headed(notes)
+        .into_iter()
+        .filter_map(|(h, _)| {
+            let id = read(DraftMark::Held, &h.title)?;
+            read(DraftMark::Declined, &h.title)
+                .is_none()
+                .then_some((h.title, id))
         })
         .collect()
 }
@@ -346,12 +372,15 @@ impl Overrule {
     }
 }
 
-/// The drafts of a request neither filed nor declined whose current text has no verdict.
+/// The drafts of a request neither filed nor declined whose current text has no verdict. A review
+/// held for the source check is not the steward's to judge.
 pub fn unjudged(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let held = held(notes, metadata);
     draft_dispositions(notes, metadata)
         .into_iter()
         .filter(|(title, d)| {
             *d == Disposition::Unfiled
+                && !held.iter().any(|(t, _)| t == title)
                 && recorded(metadata, title).map(|v| v.draft)
                     != draft_body(notes, title).map(|d| digest(&d.body))
         })

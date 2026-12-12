@@ -1932,7 +1932,9 @@ fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let reviewed: Vec<String> = crate::bd::blocked_dependents(bead_id)?
+    let source = ::bead::steward::redraft_of(&crate::bd::description(bead_id)?)
+        .map_or(bead_id.to_string(), str::to_string);
+    let reviewed: Vec<String> = crate::bd::blocked_dependents(&source)?
         .into_iter()
         .map(|d| d.title.trim().to_string())
         .collect();
@@ -2097,60 +2099,445 @@ fn skuld_draft_refusal(bead_id: &str) -> Option<(i32, String)> {
     }
 }
 
-/// A Skuld request applies its notes before it is done: each follow-up it reviews takes its draft
-/// as a body, or is folded into the waiting item its amendment names. A request that reviews
-/// nothing adds its amendments' evidence to their items. `None` lets `Done` proceed.
+/// A Skuld request's notes as it applies them: the reviews and amendments its follow-ups and
+/// items take.
+struct Review {
+    request: String,
+    notes: String,
+    metadata: serde_json::Map<String, serde_json::Value>,
+    filed: Option<(String, String)>,
+    /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
+    dependents: Vec<(String, String)>,
+}
+
+fn review_of(request: &str) -> Result<Review, String> {
+    let description = crate::bd::description(request)?;
+    let notes = crate::bd::notes(request)?;
+    let metadata = crate::bd::metadata(request)?;
+    let origin = ::bead::steward::redraft_of(&description).map(str::to_string);
+    let source = origin.as_deref().unwrap_or(request);
+    let filed = match &origin {
+        Some(o) => ::bead::review_filed_from(&crate::bd::description(o)?),
+        None => ::bead::review_filed_from(&description),
+    };
+    // A closed follow-up still owes an amendment its evidence and the filer's note.
+    let amends = ::bead::amend_notes(&notes);
+    let dependents = crate::bd::blocked_dependents(source)?
+        .into_iter()
+        .filter(|d| d.open || amends.iter().any(|a| a.title == d.title.trim()))
+        .filter(|d| {
+            origin.is_none()
+                || ::bead::draft_body(&notes, &d.title).is_some()
+                || amends.iter().any(|a| a.title == d.title.trim())
+        })
+        .map(|d| (d.id, d.title))
+        .collect();
+    Ok(Review {
+        request: request.to_string(),
+        notes,
+        metadata,
+        filed,
+        dependents,
+    })
+}
+
+fn skuld_labelled(bead_id: &str) -> Result<bool, (i32, String)> {
+    let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: {e}"));
+    let label = spira_config::process::cfg("SPIRA_SKULD_LABEL").map_err(cannot)?;
+    let labels = crate::bd::labels(bead_id).map_err(cannot)?;
+    Ok(!label.is_empty() && labels.contains(&label))
+}
+
+/// Whether the install's roster holds the source check.
+fn source_check_rostered() -> Result<bool, String> {
+    let home = spira_config::resolve::locate_home_for_process()?;
+    let roster = spira_config::process::cfg("SPIRA_RUNES")?;
+    Ok(
+        spira_config::runes::spira_runes(&home, Some(roster.as_str()))
+            .split_whitespace()
+            .any(|r| r == ::bead::source_check::RUNE),
+    )
+}
+
+/// A Skuld request takes its notes before it is done: where the source check is in force its
+/// reviews and amendments are held for it, and an express follow-up's review applies now; where
+/// it is not, each follow-up takes its draft as a body, or is folded into the waiting item its
+/// amendment names, and a request that reviews nothing adds its amendments' evidence to their
+/// items. `None` lets `Done` proceed.
 ///
 /// Only the request's notes are read: its description shows the headings as a template.
 fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
-    let label = match spira_config::process::cfg("SPIRA_SKULD_LABEL") {
-        Ok(l) => l,
-        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
-    };
-    let labels = match crate::bd::labels(bead_id) {
-        Ok(l) => l,
-        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
-    };
-    if label.is_empty() || !labels.contains(&label) {
-        return None;
+    match skuld_labelled(bead_id) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(refusal) => return Some(refusal),
     }
-    let read = crate::bd::blocked_dependents(bead_id).and_then(|d| {
-        Ok((
-            d,
-            crate::bd::description(bead_id)?,
-            crate::bd::notes(bead_id)?,
-        ))
-    });
-    let (dependents, description, notes) = match read {
+    let rostered = match source_check_rostered() {
         Ok(r) => r,
-        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+        Err(e) => {
+            return Some((
+                CANNOT_TELL,
+                format!("cannot tell: whether source-check is rostered: {e}"),
+            ))
+        }
     };
-    let filed = ::bead::review_filed_from(&description);
-    // A closed follow-up still owes an amendment its evidence and the filer's note.
-    let amends = ::bead::amend_notes(&notes);
-    let dependents: Vec<(String, String)> = dependents
-        .into_iter()
-        .filter(|d| d.open || amends.iter().any(|a| a.title == d.title.trim()))
-        .map(|d| (d.id, d.title))
-        .collect();
-    if dependents.is_empty() {
-        apply_amends(bead_id, &notes, filed_item, crate::bd::amend_note)
-    } else {
-        apply_reviews(
-            bead_id,
-            filed.as_ref(),
-            &dependents,
-            &notes,
-            filed_item,
-            crate::bd::amend_replace,
-            crate::bd::amend_note,
-            supersede_into,
-            |id, kv| match kv.split_once('=') {
-                Some((key, value)) => crate::bd::request_metadata(id, key, value),
-                None => Err(format!("not a key=value: {kv}")),
-            },
+    match review_of(bead_id) {
+        Ok(review) => review.on_done(rostered, &LiveHeld),
+        Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+    }
+}
+
+/// What applying a request's notes does to the world.
+trait Applying {
+    fn item(&self, id: &str) -> Result<Item, String>;
+    fn replace(&self, id: &str, body: &str) -> Result<(), String>;
+    fn note(&self, id: &str, text: &str) -> Result<(), String>;
+    fn supersede(&self, dep: &str, survivor: &str) -> Result<(), String>;
+    /// Sets `key=value` on the request.
+    fn record(&self, request: &str, key_value: &str) -> Result<(), String>;
+    /// Keeps `dep` unclaimable until the source check lets its review apply.
+    fn hold(&self, dep: &str, request: &str) -> Result<(), String>;
+    fn release(&self, dep: &str) -> Result<(), String>;
+    fn express(&self, dep: &str) -> Result<bool, String>;
+    /// Files the source-check pass that reads `dep` once it lands, unless one already waits on it.
+    fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String>;
+}
+
+impl Review {
+    fn held_value(&self, title: &str, value: &str) -> String {
+        format!(
+            "{}={value}",
+            ::bead::draft_key(::bead::DraftMark::Held, title)
         )
     }
+
+    /// `work done`: judges everything, and then holds or applies it.
+    fn on_done(&self, rostered: bool, w: &dyn Applying) -> Option<(i32, String)> {
+        let item = |id: &str| w.item(id);
+        if self.dependents.is_empty() {
+            if !rostered {
+                return apply_amends(&self.request, &self.notes, item, |id, t| w.note(id, t));
+            }
+            let amends = ::bead::amend_notes(&self.notes);
+            if let Some(refusal) = judge_amends(&self.request, &amends, &item) {
+                return Some(refusal);
+            }
+            for a in amends {
+                if let Err(e) = w.record(&self.request, &self.held_value(&a.title, &a.survivor)) {
+                    return Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; the amendment of {} could not be held for the source check (run work done again): {e}", self.request, a.survivor)));
+                }
+            }
+            return None;
+        }
+        let verdicts = match judge_reviews(&self.request, &self.dependents, &self.notes, item) {
+            Ok(v) => v,
+            Err(refusal) => return Some(refusal),
+        };
+        let (mut now, mut later) = (Vec::new(), Vec::new());
+        for (dep, verdict) in verdicts {
+            let express = if rostered {
+                match w.express(&dep) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        return Some((
+                            CANNOT_TELL,
+                            format!("cannot tell: whether {dep} is express: {e}"),
+                        ))
+                    }
+                }
+            } else {
+                true
+            };
+            if express {
+                now.push((dep, verdict))
+            } else {
+                later.push((dep, verdict))
+            }
+        }
+        for (dep, _) in &later {
+            let title = self.title_of(dep);
+            let fault = w
+                .hold(dep, &self.request)
+                .and_then(|()| w.record(&self.request, &self.held_value(&title, dep)));
+            if let Err(e) = fault {
+                return Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; {dep} could not be held for the source check (run work done again): {e}", self.request)));
+            }
+        }
+        if rostered {
+            for (dep, verdict) in &now {
+                if let Verdict::Draft(_, title) = verdict {
+                    let judged = self.judged(title);
+                    if let Err(e) = w.pass_over(
+                        &self.request,
+                        dep,
+                        &::bead::source_check::fingerprint(&[judged]),
+                    ) {
+                        return Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; the source-check pass that reads {dep} once it lands was not filed (run work done again): {e}", self.request)));
+                    }
+                }
+            }
+        }
+        self.apply(now, w)
+    }
+
+    fn title_of(&self, dep: &str) -> String {
+        self.dependents
+            .iter()
+            .find(|(d, _)| d == dep)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default()
+    }
+
+    fn judged(&self, title: &str) -> ::bead::source_check::Judged {
+        ::bead::source_check::Judged {
+            title: title.to_string(),
+            digest: drafts::digest(
+                &::bead::source_check::body_of(&self.notes, title).unwrap_or_default(),
+            ),
+        }
+    }
+
+    fn apply(&self, verdicts: Vec<(String, Verdict)>, w: &dyn Applying) -> Option<(i32, String)> {
+        apply_verdicts(
+            &self.request,
+            self.filed.as_ref(),
+            verdicts,
+            |id, b| w.replace(id, b),
+            |id, t| w.note(id, t),
+            |d, s| w.supersede(d, s),
+            |id, kv| w.record(id, kv),
+        )
+    }
+
+    /// Whether the source check allows `title` as the notes now hold it: a match over it, or an
+    /// overrule of it.
+    fn allowed(&self, title: &str) -> bool {
+        let j = self.judged(title);
+        let on = |call| {
+            ::bead::source_check::call_over(&self.metadata, &j.title, &j.digest) == Some(call)
+        };
+        on(::bead::source_check::Call::Match)
+            || ::bead::source_check::overruled(&self.metadata, &j.title, &j.digest)
+    }
+
+    /// What is held and what lets it apply; the ids released, none while any is not allowed.
+    /// The judgment comes before anything is applied, so a refusal changes nothing, and a repeat
+    /// of an application that was cut short finishes it.
+    fn on_allowed(&self, w: &dyn Applying) -> Result<Vec<String>, (i32, String)> {
+        let held = ::bead::held(&self.notes, &self.metadata);
+        if held.is_empty() || !held.iter().all(|(title, _)| self.allowed(title)) {
+            return Ok(Vec::new());
+        }
+        let refuse_or = |refusal: Option<(i32, String)>| refusal.map_or(Ok(()), Err);
+        if self.dependents.is_empty() {
+            refuse_or(apply_amends(
+                &self.request,
+                &self.notes,
+                |id| w.item(id),
+                |id, t| w.note(id, t),
+            ))?;
+        } else {
+            let own: Vec<(String, String)> = self
+                .dependents
+                .iter()
+                .filter(|(_, t)| held.iter().any(|(h, _)| h == t))
+                .cloned()
+                .collect();
+            let verdicts = judge_reviews(&self.request, &own, &self.notes, |id| w.item(id))?;
+            refuse_or(self.apply(verdicts, w))?;
+        }
+        let mut released = Vec::new();
+        for (title, id) in &held {
+            let cleared = w
+                .record(&self.request, &self.held_value(title, ""))
+                .and_then(|()| {
+                    if self.dependents.iter().any(|(d, _)| d == id) {
+                        w.release(id)
+                    } else {
+                        Ok(())
+                    }
+                });
+            if let Err(e) = cleared {
+                return Err((
+                    CANNOT_TELL,
+                    format!(
+                        "cannot tell: {} was applied but {id} was not released (apply again): {e}",
+                        self.request
+                    ),
+                ));
+            }
+            released.push(id.clone());
+        }
+        Ok(released)
+    }
+}
+
+struct LiveHeld;
+
+impl Applying for LiveHeld {
+    fn item(&self, id: &str) -> Result<Item, String> {
+        filed_item(id)
+    }
+    fn replace(&self, id: &str, body: &str) -> Result<(), String> {
+        crate::bd::amend_replace(id, body)
+    }
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        crate::bd::amend_note(id, text)
+    }
+    fn supersede(&self, dep: &str, survivor: &str) -> Result<(), String> {
+        supersede_into(dep, survivor)
+    }
+    fn record(&self, request: &str, key_value: &str) -> Result<(), String> {
+        match key_value.split_once('=') {
+            Some((key, value)) => crate::bd::request_metadata(request, key, value),
+            None => Err(format!("not a key=value: {key_value}")),
+        }
+    }
+    fn hold(&self, dep: &str, request: &str) -> Result<(), String> {
+        let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
+        if row.is_none_or(|r| r.state.is_terminal() || r.holds.contains(&HoldKind::Manual)) {
+            return Ok(());
+        }
+        let why = format!("its Skuld review {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`");
+        match crate::plane::apply(
+            dep,
+            SKULD_PERSONA,
+            BeadEventKind::Hold {
+                kind: HoldKind::Manual,
+                cause: HoldCause::Sequencing,
+                detail: Some(why),
+            },
+        ) {
+            (0, _) => Ok(()),
+            (code, said) => Err(format!("rc={code}: {said}")),
+        }
+    }
+    fn release(&self, dep: &str) -> Result<(), String> {
+        let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
+        if row.is_none_or(|r| r.state.is_terminal() || !r.holds.contains(&HoldKind::Manual)) {
+            return Ok(());
+        }
+        match crate::plane::apply(
+            dep,
+            SKULD_PERSONA,
+            BeadEventKind::Unhold {
+                kind: HoldKind::Manual,
+                break_glass: Default::default(),
+            },
+        ) {
+            (0, _) => Ok(()),
+            (code, said) => Err(format!("rc={code}: {said}")),
+        }
+    }
+    fn express(&self, dep: &str) -> Result<bool, String> {
+        Ok(crate::plane::bead(dep)
+            .map_err(|e| format!("{e:?}"))?
+            .is_some_and(|r| r.express))
+    }
+    fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String> {
+        let title = format!("{} ({dep})", ::bead::source_check::pass_title(request));
+        if crate::bd::blocked_dependents(dep)?
+            .iter()
+            .any(|d| d.title == title)
+        {
+            return Ok(());
+        }
+        let repo = crate::plane::repo(dep)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or_else(|| format!("{dep} names no repository"))?;
+        let pass = ::bead::source_check::Pass {
+            request: request.to_string(),
+            repo: repo.clone(),
+            ready: crate::db::now_epoch(),
+            catchup: false,
+            drafts: drafts.to_string(),
+        };
+        let body = format!("{}Item: {dep}\n", pass.body());
+        let priority = crate::bd::priority(request)?.to_string();
+        let id = crate::bd::file_child(
+            &title,
+            ::bead::source_check::RUNE,
+            &repo,
+            None,
+            Some(&body),
+            None,
+            Some(&priority),
+            crate::bd::Issue::Unstated,
+            None,
+        )?;
+        crate::bd::write(&["dep", "add", &id, dep, "--type", "blocks"]).map(|_| ())
+    }
+}
+
+/// Applies the reviews and amendments of `request` that the source check allows.
+pub(crate) fn apply_allowed(request: &str) -> Result<Vec<String>, (i32, String)> {
+    match review_of(request) {
+        Ok(review) => review.on_allowed(&LiveHeld),
+        Err(e) => Err((CANNOT_TELL, format!("cannot tell: {e}"))),
+    }
+}
+
+/// `spira-lc skuld-apply <request>`: applies the reviews and amendments the source check matched
+/// or the operator overruled, and releases their follow-ups. With `--find`, prints the request
+/// that holds the follow-up `<id>` instead, or `<id>` itself when it is such a request.
+pub fn skuld_apply_verb(args: &[String]) -> (i32, String) {
+    let usage = (
+        REFUSED,
+        "usage: spira-lc skuld-apply <request> | skuld-apply --find <id>".to_string(),
+    );
+    let (find, id) = match args {
+        [id] => (false, id),
+        [f, id] if f == "--find" => (true, id),
+        _ => return usage,
+    };
+    let request = match held_request(id) {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                REFUSED,
+                format!("refused: {id} is no Skuld request, and no follow-up held by one"),
+            )
+        }
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    };
+    if find {
+        return (0, request);
+    }
+    match apply_allowed(&request) {
+        Ok(released) => (
+            0,
+            format!(
+                "applied {request}: released {}",
+                if released.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    released.join(" ")
+                }
+            ),
+        ),
+        Err(refusal) => refusal,
+    }
+}
+
+/// The request whose held notes `id` is, or that holds the follow-up `id`.
+fn held_request(id: &str) -> Result<Option<String>, String> {
+    let skuld = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
+    let is_request = |id: &str| -> Result<bool, String> {
+        Ok(!skuld.is_empty() && crate::bd::labels(id)?.contains(&skuld))
+    };
+    if is_request(id)? {
+        return Ok(Some(id.to_string()));
+    }
+    for (on, kind) in crate::bd::edges(id)? {
+        if kind != "blocks" || !is_request(&on)? {
+            continue;
+        }
+        let held = ::bead::held(&crate::bd::notes(&on)?, &crate::bd::metadata(&on)?);
+        if held.iter().any(|(_, held_id)| held_id == id) {
+            return Ok(Some(on));
+        }
+    }
+    Ok(None)
 }
 
 /// What an amendment is judged against: an item's lifecycle state and repo, and its title.
@@ -2265,7 +2652,7 @@ enum Verdict {
     },
 }
 
-/// Every dependent's note is judged before any of them is applied, so a refusal changes nothing.
+/// Judges, then applies, every dependent's note.
 #[allow(clippy::too_many_arguments)]
 fn apply_reviews(
     request: &str,
@@ -2273,11 +2660,24 @@ fn apply_reviews(
     dependents: &[(String, String)],
     notes: &str,
     item: impl Fn(&str) -> Result<Item, String>,
-    mut replace: impl FnMut(&str, &str) -> Result<(), String>,
-    mut note: impl FnMut(&str, &str) -> Result<(), String>,
-    mut supersede: impl FnMut(&str, &str) -> Result<(), String>,
-    mut record: impl FnMut(&str, &str) -> Result<(), String>,
+    replace: impl FnMut(&str, &str) -> Result<(), String>,
+    note: impl FnMut(&str, &str) -> Result<(), String>,
+    supersede: impl FnMut(&str, &str) -> Result<(), String>,
+    record: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
+    match judge_reviews(request, dependents, notes, item) {
+        Ok(verdicts) => apply_verdicts(request, filed, verdicts, replace, note, supersede, record),
+        Err(refusal) => Some(refusal),
+    }
+}
+
+/// Every dependent's note is judged before any of them is applied, so a refusal changes nothing.
+fn judge_reviews(
+    request: &str,
+    dependents: &[(String, String)],
+    notes: &str,
+    item: impl Fn(&str) -> Result<Item, String>,
+) -> Result<Vec<(String, Verdict)>, (i32, String)> {
     let amends = ::bead::amend_notes(notes);
     let amend_of = |title: &str| amends.iter().find(|a| a.title == title.trim());
     let mut verdicts = Vec::new();
@@ -2288,11 +2688,11 @@ fn apply_reviews(
                     .iter()
                     .any(|(d, t)| *d == a.survivor && amend_of(t).is_some())
             {
-                return Some((REFUSED, format!("refused: work done: {} is itself being folded by {request}; draft {dep} instead or name a waiting item", a.survivor)));
+                return Err((REFUSED, format!("refused: work done: {} is itself being folded by {request}; draft {dep} instead or name a waiting item", a.survivor)));
             }
             let followup = match item(dep) {
                 Ok(i) => i,
-                Err(e) => return Some((CANNOT_TELL, format!("cannot tell: reading {dep}: {e}"))),
+                Err(e) => return Err((CANNOT_TELL, format!("cannot tell: reading {dep}: {e}"))),
             };
             // A repeat of a fold the row already records: the survivor may have moved on since.
             let folded = followup.superseded_by.as_deref() == Some(a.survivor.as_str());
@@ -2319,7 +2719,7 @@ fn apply_reviews(
                 .filter(|w| *w != request && *w != a.survivor)
                 .collect();
             if retire && !folded && !ordered.is_empty() {
-                return Some((REFUSED, format!("refused: work done: {dep} waits on {}, an order {} would not keep; draft {dep} instead", ordered.join(" "), a.survivor)));
+                return Err((REFUSED, format!("refused: work done: {dep} waits on {}, an order {} would not keep; draft {dep} instead", ordered.join(" "), a.survivor)));
             }
             match survivor {
                 Ok(s) => Verdict::Amend {
@@ -2328,12 +2728,12 @@ fn apply_reviews(
                     survivor_title: s.title,
                     retire,
                 },
-                Err(refusal) => return Some(refusal),
+                Err(refusal) => return Err(refusal),
             }
         } else if let Some(d) = ::bead::draft_body(notes, title) {
             Verdict::Draft(d, title.clone())
         } else {
-            return Some((
+            return Err((
                 REFUSED,
                 format!(
                     "refused: work done: {request} reviews {dep} (\"{title}\"); no note holds a draft headed \"### Draft: {title}\" or an amendment headed \"### Amend <survivor-id>: {title}\". \
@@ -2341,18 +2741,32 @@ fn apply_reviews(
                 ),
             ));
         };
-        verdicts.push((dep, verdict));
+        verdicts.push((dep.clone(), verdict));
     }
+    Ok(verdicts)
+}
+
+/// Applies what [`judge_reviews`] found.
+fn apply_verdicts(
+    request: &str,
+    filed: Option<&(String, String)>,
+    verdicts: Vec<(String, Verdict)>,
+    mut replace: impl FnMut(&str, &str) -> Result<(), String>,
+    mut note: impl FnMut(&str, &str) -> Result<(), String>,
+    mut supersede: impl FnMut(&str, &str) -> Result<(), String>,
+    mut record: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Option<(i32, String)> {
     for (dep, verdict) in verdicts {
         match verdict {
             Verdict::Draft(d, title) => {
-                if let Err(e) =
-                    replace(dep, &format!("Drafted by Skuld: {request}\n\n{}\n", d.body))
-                {
+                if let Err(e) = replace(
+                    &dep,
+                    &format!("Drafted by Skuld: {request}\n\n{}\n", d.body),
+                ) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the draft could not replace the body of {dep}, which keeps waiting (run work done again): {e}")));
                 }
                 if let Some(open) = &d.open {
-                    if let Err(e) = note(dep, open) {
+                    if let Err(e) = note(&dep, open) {
                         return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; {dep}'s body was replaced but the question could not be noted on it (run work done again): {e}")));
                     }
                 }
@@ -2392,7 +2806,7 @@ fn apply_reviews(
                     crate::bd::record_event("spira_skuld_amendments_applied", "done");
                     continue;
                 }
-                if let Err(e) = supersede(dep, &survivor) {
+                if let Err(e) = supersede(&dep, &survivor) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the evidence note was written on {survivor} but {dep} could not be superseded by it (run work done again): {e}")));
                 }
                 if let Some((_, bound)) = filed {
@@ -2408,6 +2822,24 @@ fn apply_reviews(
     None
 }
 
+/// The refusal an amendment of a request with no follow-up to retire earns, before any is noted.
+fn judge_amends(
+    request: &str,
+    amends: &[::bead::Amend],
+    item: &impl Fn(&str) -> Result<Item, String>,
+) -> Option<(i32, String)> {
+    if amends.is_empty() {
+        return None;
+    }
+    let repo = match item(request) {
+        Ok(i) => i.repo,
+        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: reading {request}: {e}"))),
+    };
+    amends.iter().find_map(|a| {
+        waiting_survivor(item, &a.survivor, repo.as_deref(), "draft instead or ").err()
+    })
+}
+
 /// A request with no follow-up to retire: each amendment's evidence goes onto its waiting item.
 fn apply_amends(
     request: &str,
@@ -2416,16 +2848,7 @@ fn apply_amends(
     mut note: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
     let amends = ::bead::amend_notes(notes);
-    if amends.is_empty() {
-        return None;
-    }
-    let repo = match item(request) {
-        Ok(i) => i.repo,
-        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: reading {request}: {e}"))),
-    };
-    if let Some(refusal) = amends.iter().find_map(|a| {
-        waiting_survivor(&item, &a.survivor, repo.as_deref(), "draft instead or ").err()
-    }) {
+    if let Some(refusal) = judge_amends(request, &amends, &item) {
         return Some(refusal);
     }
     let mut noted = Vec::new();

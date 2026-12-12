@@ -68,6 +68,9 @@ pub struct Req {
     pub owed: String,
     /// Whether one of them is a draft neither filed nor declined.
     pub owes_draft: bool,
+    /// The follow-ups and items whose review or amendment waits for the source check.
+    #[serde(default)]
+    pub held: Vec<String>,
     /// The fingerprint a source-check pass recorded on the request was called for.
     pub called: String,
     /// Where the source check stands over the drafts.
@@ -296,13 +299,16 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
         };
     }
     let head = format!("Skuld request {id} \"{title}\" P{n} —");
+    if !r.held.is_empty() && matches!(r.check, Check::Clear) {
+        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}, or the operator admits them: steward overrule {id} \"<why>\"", r.held.join(" "));
+    }
     if cx.rostered == Some(true) {
         match &r.check {
             Check::Owed { pass, due_ms } => {
                 let named = if pass.is_empty() { "its pass is being filed".to_string() } else { format!("pass {pass}") };
                 return match due_ms {
-                    Some(due) if now_ms >= *due => format!("{head} OVERDUE: no source-check verdict on the drafts by the pass's deadline ({named}); they stay unfileable; the persona's pass records one, or the operator overrules: steward overrule {id} \"<why>\""),
-                    _ => format!("{head} the drafts await the source check ({named}); file after it"),
+                    Some(due) if now_ms >= *due => format!("{head} OVERDUE: no source-check verdict on the drafts by the pass's deadline ({named}); they stay unfileable; the persona's pass records one, or the operator overrules: steward overrule {id} \"<why>\"{}", holding(r)),
+                    _ => format!("{head} the drafts await the source check ({named}); file after it{}", holding(r)),
                 };
             }
             Check::Gaps { n: gaps, rows } => {
@@ -311,10 +317,10 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
                     let ask = cx.ask.map_or_else(|| "the operator ask is being raised".to_string(), |a| format!("operator ask: {a}"));
-                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, the operator decides whether to cut it differently or overrule ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed", p.round);
+                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, the operator decides whether to cut it differently or overrule ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
                 }
                 let repo = r.repo.as_deref().unwrap_or("<repo>");
-                return format!("{head} source check: gaps {gaps}; failing: {failing} (whole ledger: {ledger}); file a redraft request that names this one, holding the augmented brief: bead.sh file \"<title>\" --for skuld --repo {repo} --priority {n} --redraft-of {id} --body-file <the augmented brief>; nothing of this request is filed, and its redraft is checked again when it is DONE; decline these drafts: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"");
+                return format!("{head} source check: gaps {gaps}; failing: {failing} (whole ledger: {ledger}); file a redraft request that names this one, holding the augmented brief: bead.sh file \"<title>\" --for skuld --repo {repo} --priority {n} --redraft-of {id} --body-file <the augmented brief>; nothing of this request is filed, and its redraft is checked again when it is DONE; decline these drafts: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"{}", holding(r));
             }
             Check::Clear if r.owed.is_empty() && r.repo.is_some() => return ready(r, &head, "the source check has no objection; the drafts may be filed"),
             Check::Clear => {}
@@ -454,6 +460,24 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
     (subject, Effect::Request(call))
 }
 
+/// The ids of the follow-ups and items a request's unapplied reviews and amendments wait on.
+fn held_ids(notes: &str, metadata: &serde_json::Map<String, Value>) -> Vec<String> {
+    let ids: BTreeSet<String> = drafts::held(notes, metadata).into_iter().map(|(_, id)| id).collect();
+    ids.into_iter().collect()
+}
+
+/// What a line adds for the reviews and amendments the request holds, and the way out of it.
+fn holding(r: &Req) -> String {
+    if r.held.is_empty() {
+        return String::new();
+    }
+    format!(
+        "; it holds {} unapplied until the source check allows them, and each follow-up among them waits: the operator admits them as they stand with steward overrule {} \"<why>\"",
+        r.held.join(" "),
+        r.id
+    )
+}
+
 /// What `content show --json` printed for the request `id`: its drafts as they stand, or nothing
 /// when it does not carry the label.
 fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String> {
@@ -521,6 +545,7 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         check,
         owed: if owing.is_empty() { String::new() } else { fingerprint(&owing) },
         owes_draft: owing.iter().any(|j| unfiled_titles.contains(&&j.title)),
+        held: held_ids(notes, &metadata),
         called: source_check::Called::recorded(&metadata).map(|c| c.drafts).unwrap_or_default(),
     }))
 }
@@ -622,7 +647,7 @@ impl Decide {
         let chains: &[Link] = look.links.as_deref().unwrap_or(&carry.links);
         let mut raised = carry.raised.clone();
         let mut standing: Vec<Standing> = vec![];
-        for r in look.requests.iter().filter(|r| r.unfiled > 0) {
+        for r in look.requests.iter().filter(|r| r.unfiled > 0 || !r.held.is_empty()) {
             let at = match (&r.check, r.steward.is_none()) {
                 (Check::Gaps { .. }, true) => position(chains, &r.id),
                 _ => None,
@@ -677,7 +702,7 @@ impl Decide {
             .filter_map(|r| r.steward.as_ref())
             .map(|o| o.due_ms)
             .chain(look.requests.iter().filter_map(|r| match r.check {
-                Check::Owed { due_ms, .. } if r.steward.is_none() && r.unfiled > 0 && look.rostered == Some(true) => due_ms,
+                Check::Owed { due_ms, .. } if r.steward.is_none() && (r.unfiled > 0 || !r.held.is_empty()) && look.rostered == Some(true) => due_ms,
                 _ => None,
             }))
             .filter(|at| *at > now)
@@ -1600,6 +1625,32 @@ mod tests {
         let d = look(&at(40), 60, &["sp-r"], &world, NOW);
         assert_eq!(filed_for(&d), ["sp-r"]);
         assert!(d.carry.watch.held[0].line.contains("await the steward's verdict"));
+    }
+
+    #[test_id(t8hq1ab)]
+    #[test]
+    fn a_done_request_whose_review_is_held_shows_the_owed_line_naming_its_follow_up() {
+        let notes = "### Draft: A\n\nthe text of A\n\n### Amend sp-item: B\n\nevidence\n\n";
+        let mark = |kind, title: &str, id: &str| (draft_key(kind, title), id.to_string());
+        let shown = |extra: &[(String, String)]| {
+            let metadata: serde_json::Map<String, Value> = extra.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
+            content(&["skuld", "repo:spira"], notes, Value::Object(metadata))
+        };
+        let world = rostered_world().with("sp-r", "DONE", Ok(shown(&[mark(DraftMark::Held, "A", "sp-follow"), mark(DraftMark::Held, "B", "sp-item")])));
+        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+        assert_eq!(held(&d), ["sp-r"]);
+        let line = line_of(&d, "sp-r");
+        assert!(line.contains("await the source check") && line.contains("sp-follow sp-item") && line.contains("steward overrule sp-r"), "{line}");
+        let all = judgeable(notes, &serde_json::Map::new());
+        let matched = source_check::Record { call: source_check::Call::Match, judged: all, ledger: serde_json::json!({}) };
+        let applied = [
+            mark(DraftMark::Held, "A", ""),
+            mark(DraftMark::Held, "B", ""),
+            mark(DraftMark::Filed, "A", "sp-follow"),
+            (matched.key(), matched.encode()),
+        ];
+        let after = rostered_world().with("sp-r", "DONE", Ok(shown(&applied)));
+        assert!(held(&look(&at(40), 60, &["sp-r"], &after, NOW)).is_empty());
     }
 
     fn five() -> World {

@@ -29,6 +29,11 @@ pub trait World {
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn now(&self) -> i64;
     fn count(&mut self, counted: &Counted);
+    /// Applies the reviews and amendments of `request` a recorded match allows, and says which
+    /// follow-ups it released.
+    fn apply_held(&mut self, _request: &str) -> Result<Vec<String>, (i32, String)> {
+        Ok(Vec::new())
+    }
 }
 
 /// One verdict, as telemetry sends it.
@@ -317,7 +322,7 @@ pub fn verdict(
         verdict: if call == Call::Match { "match" } else { "gaps" },
         seconds: (world.now() - pass.ready).max(0),
     });
-    Ok(format!(
+    let mut said = format!(
         "recorded {} on {} over {} draft(s) and amendment(s): {}",
         call.text(),
         pass.request,
@@ -328,7 +333,16 @@ pub fn verdict(
             .map(|j| format!("\"{}\" {}", j.title, j.digest))
             .collect::<Vec<_>>()
             .join(", ")
-    ))
+    );
+    if call == Call::Match {
+        let released = world.apply_held(&pass.request).map_err(|(code, why)| {
+            (code, format!("{why}\nthe match is recorded on {}; nothing was applied. Apply it again with `spira-lc skuld-apply {}` once that is cleared, or the operator overrules: steward overrule {} \"<why>\"", pass.request, pass.request, pass.request))
+        })?;
+        if !released.is_empty() {
+            said.push_str(&format!("\napplied: released {}", released.join(" ")));
+        }
+    }
+    Ok(said)
 }
 
 /// What the broker reads and writes in a live session.
@@ -381,6 +395,10 @@ impl World for Live {
 
     fn now(&self) -> i64 {
         crate::db::now_epoch()
+    }
+
+    fn apply_held(&mut self, request: &str) -> Result<Vec<String>, (i32, String)> {
+        crate::work::apply_allowed(request)
     }
 
     fn count(&mut self, c: &Counted) {
