@@ -161,6 +161,7 @@ fn outcome(
         Ok(drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why)) => {
             Attribution::Faulted(why)
         }
+        Ok(drive::RoundEnd::SetupFault(line)) => Attribution::SetupFault(line),
         Ok(drive::RoundEnd::Abandoned) => Attribution::Abandoned,
         Ok(drive::RoundEnd::FlipLimit { tests }) => Attribution::FlipLimit(tests),
         Err(e) if crate::attribute::is_round_vm_fault(&e) => {

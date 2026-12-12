@@ -114,6 +114,46 @@ fn a_vm_that_never_produced_output_is_certified_once_more_then_parked() {
     assert_eq!(state_of(&parked.carry), State::Idle);
 }
 
+const BACKEND_DOWN: &str = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer ()";
+
+fn only_certify_again(d: &Decision<Kept>) {
+    assert_eq!(names(d), [CERTIFY]);
+    assert!(rc(&d.carry).unjudged.is_empty());
+    assert!(!names(d).contains(&ABANDON.to_string()));
+    assert!(!names(d).contains(&PAUSE_ALARM.to_string()));
+}
+
+#[test_id(tl9hs3e)]
+#[test]
+fn a_certify_that_faulted_in_its_setup_is_certified_again_with_no_recut_then_parked_open_as_infra() {
+    let carry = round_certifying(&["b1"]).carry;
+    let said = format!("fault=setup-fault\n{BACKEND_DOWN}\n");
+    let again = leg_ran(&carry, Exit::Code(round_codes::SETUP_FAULT), &said);
+    only_certify_again(&again);
+    assert_eq!(rc(&again.carry).setup_faults, SETUP_FAULT_RECERTIFIES);
+    assert_eq!(state_of(&again.carry), State::Certifying);
+    let parked = leg_ran(&again.carry, Exit::Code(round_codes::SETUP_FAULT), &said);
+    assert!(!names(&parked).contains(&CERTIFY.to_string()));
+    assert!(!names(&parked).contains(&ABANDON.to_string()), "{:?}", names(&parked));
+    assert!(!names(&parked).contains(&PAUSE_ALARM.to_string()), "{:?}", names(&parked));
+    assert!(rc(&parked.carry).unjudged.is_empty());
+    assert_eq!(state_of(&parked.carry), State::Idle);
+}
+
+#[test_id(tpb2x7k)]
+#[test]
+fn an_attribution_that_found_a_setup_fault_certifies_again_and_remembers_no_identity() {
+    let said = Attribution::SetupFault(BACKEND_DOWN.into()).line();
+    let attributing = round_attributing(&["b1"]);
+    let again = leg_ran(&attributing, Exit::Code(0), &said);
+    only_certify_again(&again);
+    assert_eq!(state_of(&again.carry), State::Certifying);
+    let parked = leg_ran(&again.carry, Exit::Code(round_codes::SETUP_FAULT), BACKEND_DOWN);
+    assert!(!names(&parked).contains(&CERTIFY.to_string()));
+    assert!(rc(&parked.carry).unjudged.is_empty());
+    assert_eq!(state_of(&parked.carry), State::Idle);
+}
+
 #[test_id(t4up4h5)]
 #[test]
 fn a_certify_refused_as_busy_waits_with_no_leg_and_no_act() {

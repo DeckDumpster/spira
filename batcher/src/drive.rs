@@ -93,6 +93,11 @@ pub trait RoundRunner {
     fn prior_build_output(&mut self) -> Option<String> {
         None
     }
+    /// The `ROUND-FAULT:` line of the pass this attribution follows when that pass faulted in its
+    /// own setup and left no suite or phase result: nothing was judged and no mender is owed.
+    fn prior_setup_fault(&mut self) -> Option<String> {
+        None
+    }
     /// The main run failed installing the round's tree.
     fn install_failed(&self) -> bool {
         false
@@ -503,6 +508,9 @@ pub enum RoundEnd {
     Blocked(String),
     /// The red was not judged: the round is abandoned, no member is charged.
     Faulted(String),
+    /// The pass faulted in its own setup: the `ROUND-FAULT:` line whole. Nothing is judged, nothing
+    /// is remembered against the round's identity, and the round is certified again.
+    SetupFault(String),
     /// The pass made no progress for the stall bound: stopped, and ended as [`Self::Faulted`] is.
     Stalled(String),
     /// Nothing lands, but every culprit was ejected: the pool holds only survivors to cut again.
@@ -1316,6 +1324,9 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         }
         runner.set_members(&members);
     }
+    if let Some(line) = runner.prior_setup_fault() {
+        return Ok(RoundEnd::SetupFault(line));
+    }
     let mut reds: Vec<Red> = vec![];
     let no_verdict = ops.prior_pass_without_verdict()?;
     if runner.prior_build_output().is_some() {
@@ -1623,6 +1634,7 @@ mod tests {
         second_filter: Option<FilterRed>,
         prior_suites: Vec<String>,
         prior_build: Option<String>,
+        prior_setup: Option<String>,
         /// What every rerun finds, when it is not decided by the members.
         rerun_says: Option<bool>,
         stall: Option<u64>,
@@ -1716,6 +1728,9 @@ mod tests {
         }
         fn prior_build_output(&mut self) -> Option<String> {
             self.prior_build.clone()
+        }
+        fn prior_setup_fault(&mut self) -> Option<String> {
+            self.prior_setup.clone()
         }
         fn install_failed(&self) -> bool {
             self.now.install_failed
@@ -2731,6 +2746,25 @@ mod tests {
         assert!(!why.contains("its mender gave no answer"), "{why}");
         assert!(ops.asked.is_empty(), "{:?}", ops.asked);
         assert!(ops.incidents[0].1[0].contains(fault), "{:?}", ops.incidents);
+        nobody_leaves(&ops);
+    }
+
+    #[test_id(tm8vk2z)]
+    #[test]
+    fn a_pass_that_faulted_in_its_setup_ends_as_a_setup_fault_with_no_mender_and_no_incident() {
+        let line = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer ()";
+        let mut f = Fake {
+            prior_filter: Some(silent_testenv()),
+            prior_setup: Some(line.into()),
+            ..Fake::default()
+        };
+        let mut ops = Ops::default();
+        match run(&mut f, &mut ops, three()) {
+            RoundEnd::SetupFault(said) => assert_eq!(said, line),
+            other => panic!("not a setup fault: {other:?}"),
+        }
+        assert!(ops.asked.is_empty(), "{:?}", ops.asked);
+        assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
         nobody_leaves(&ops);
     }
 

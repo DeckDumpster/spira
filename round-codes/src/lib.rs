@@ -43,6 +43,9 @@ pub const SETUP_FAULT: i32 = 82;
 /// a fault in one of them says nothing about any member's diff.
 pub const SETUP_PHASES: [&str; 3] = ["preflight", "pull", "image"];
 
+/// The file in a pass's results where round-vm writes the fault it named.
+pub const ROUND_FAULT_FILE: &str = "round-fault.out";
+
 /// The first line of a `round-fault.out`, `ROUND-FAULT: FAULT ... phase=<name> rc=<n>: ...`.
 pub const ROUND_FAULT_PREFIX: &str = "ROUND-FAULT: ";
 
