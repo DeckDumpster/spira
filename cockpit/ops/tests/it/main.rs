@@ -7,3 +7,4 @@ mod launchers_as_launched;
 mod no_fork_edges;
 mod pane_idle;
 mod pane_program_ends;
+mod verbs;

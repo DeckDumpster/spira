@@ -165,6 +165,15 @@ pub fn prompt_misses(
     resolve_path: &dyn Fn(&str) -> bool,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(usize, String)> {
+    prompt_misses_with(text, resolve_path, &|refs| missing_refs(refs, lookup))
+}
+
+/// [`prompt_misses`] with the caller's own judgement of the tool refs on a line.
+pub fn prompt_misses_with(
+    text: &str,
+    resolve_path: &dyn Fn(&str) -> bool,
+    missing: &dyn Fn(&[ToolRef]) -> Vec<String>,
+) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let mut miss: Vec<String> = placeholder_tokens(line)
@@ -172,26 +181,28 @@ pub fn prompt_misses(
             .filter(|t| !resolve_path(t))
             .map(str::to_string)
             .collect();
-        miss.extend(missing_refs(
+        miss.extend(missing(
             &extract_refs(line)
                 .into_iter()
                 .filter(|r| !r.tool.starts_with("{{"))
                 .collect::<Vec<_>>(),
-            lookup,
         ));
         out.extend(miss.into_iter().map(|t| (i + 1, t)));
     }
     out
 }
 
+/// The binary a shim's `exec -a "$0" <bin>` line names.
+pub fn shim_target(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("exec -a \"$0\" "))
+        .and_then(|r| r.split_whitespace().next())
+}
+
 /// A shim script's verbs live in the binary it execs, so its text is read together with that
 /// binary's: `exec -a "$0" <bin>` appends what `lookup(<bin>)` returns.
 pub fn follow_shim(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
-    let target = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("exec -a \"$0\" "))
-        .and_then(|r| r.split_whitespace().next());
-    match target.and_then(lookup) {
+    match shim_target(text).and_then(lookup) {
         Some(bin) => format!("{text}\n{bin}"),
         None => text.to_string(),
     }

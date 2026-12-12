@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rule::{
-    audit::{audit, finding_title},
+    audit::{finding_title, Release},
     book::{read_mirrored, Book, Memories, Stop},
     code,
     hook::synth,
@@ -21,7 +21,36 @@ use rule::{
     EnactError, ToolDecl, USAGE,
 };
 
+type Verb = fn(&str, &[String]) -> i32;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("enact", |home, rest| {
+        with_book(|book| cmd_enact(book, home, rest))
+    }),
+    ("retire", |home, rest| {
+        with_book(|book| cmd_retire(book, home, rest))
+    }),
+    ("list", |_, _| cmd_list()),
+    ("show", |_, rest| cmd_show(rest)),
+    ("audit", |home, rest| {
+        with_book(|book| cmd_audit(book, home, rest))
+    }),
+    ("code", |home, rest| match rest {
+        [land] if land == "--land" => cmd_land_book(home),
+        _ => cmd_code(rest),
+    }),
+    ("render-memories", |home, rest| {
+        cmd_render_memories(home, rest)
+    }),
+    ("system-prompt-split", |_, rest| {
+        cmd_system_prompt_split(rest)
+    }),
+];
+
 fn main() {
+    if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
+        return;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut home: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
@@ -53,17 +82,9 @@ fn main() {
         &cmd,
     );
 
-    let rc = match cmd.as_str() {
-        "enact" => with_book(|book| cmd_enact(book, &home, &rest)),
-        "retire" => with_book(|book| cmd_retire(book, &home, &rest)),
-        "list" => cmd_list(),
-        "show" => cmd_show(&rest),
-        "audit" => with_book(|book| cmd_audit(book, &home, &rest)),
-        "code" if rest.len() == 1 && rest[0] == "--land" => cmd_land_book(&home),
-        "code" => cmd_code(&rest),
-        "render-memories" => cmd_render_memories(&home, &rest),
-        "system-prompt-split" => cmd_system_prompt_split(&rest),
-        _ => {
+    let rc = match spira_config::verbs::find(VERBS, &cmd) {
+        Some(run) => run(&home, &rest),
+        None => {
             println!("{USAGE}");
             1
         }
@@ -734,14 +755,8 @@ fn tool_line(tool: &ToolDecl) -> String {
     }
 }
 
-struct PromptAudit {
-    findings: Vec<rule::audit::Finding>,
-    total: usize,
-}
-
-/// Every `*.md` under `<home>/runes`, one `Finding` per prompt that names something the release
-/// lacks; its `missing` holds the full `runes/<file>:<line>: <token>` lines.
-fn prompt_audit(home: &str) -> Result<PromptAudit, String> {
+/// Every `*.md` under `<home>/runes`, as (file name, text).
+fn read_prompts(home: &str) -> Result<Vec<(String, String)>, String> {
     let dir = Path::new(home).join("runes");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.display()))?
@@ -756,34 +771,14 @@ fn prompt_audit(home: &str) -> Result<PromptAudit, String> {
         ));
     }
     names.sort();
-    let root = Path::new(home)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    let bins: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("bin"))
+    names
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    let resolve = rule::audit::placeholder_resolver(&root, &bins);
-    let lookup = rule::audit::release_lookup(home);
-    let mut findings = Vec::new();
-    for n in &names {
-        let text = std::fs::read_to_string(dir.join(n))
-            .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(n).display()))?;
-        let missing = rule::audit::prompt_findings(n, &text, &resolve, &lookup);
-        if !missing.is_empty() {
-            findings.push(rule::audit::Finding {
-                slug: format!("runes/{n}"),
-                missing,
-            });
-        }
-    }
-    Ok(PromptAudit {
-        findings,
-        total: names.len(),
-    })
+        .map(|n| {
+            std::fs::read_to_string(dir.join(&n))
+                .map(|text| (n.clone(), text))
+                .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(&n).display()))
+        })
+        .collect()
 }
 
 fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
@@ -827,38 +822,35 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
             return 1;
         }
     };
-    let findings = audit(&memories, &rule::audit::release_lookup(home));
-    for f in &findings {
-        println!("{}: {}", f.slug, f.missing.join(", "));
-    }
-    println!(
-        "{} of {} statutes name something the release does not have",
-        findings.len(),
-        memories.keys().filter(|k| k.starts_with("law-")).count()
-    );
-    let prompts = match prompt_audit(home) {
+    let prompts = match read_prompts(home) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    for f in &prompts.findings {
-        for t in &f.missing {
-            println!("{}", t);
-        }
+    let root = Path::new(home)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let bins: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let resolve = rule::audit::placeholder_resolver(&root, &bins);
+    let file_of = rule::audit::release_file(home);
+    let ask = rule::audit::release_ask(home);
+    let release = Release::new(&file_of, &ask);
+    let report = rule::audit::report(&memories, &prompts, &resolve, &release);
+    for line in &report.lines {
+        println!("{line}");
     }
-    println!(
-        "{} of {} persona prompts name something the release does not have",
-        prompts.findings.len(),
-        prompts.total
-    );
-    let mut findings = findings;
-    findings.extend(prompts.findings);
     if !file {
-        return 0;
+        return report.exit;
     }
-    let (batch, bounded) = match book.findings_to_file(&findings, max) {
+    let (batch, bounded) = match book.findings_to_file(&report.findings, max) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("{e} — nothing filed");
@@ -897,7 +889,7 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
     if bounded {
         println!("rule: audit filed {max}, the batch bound; the rest wait for the next run.");
     }
-    0
+    report.exit
 }
 
 struct RetireArgs {

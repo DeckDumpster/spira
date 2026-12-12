@@ -1,10 +1,13 @@
 //! The statute audit: which tools and verbs does each statute name, and does the activated
-//! release have them. Pure — the caller supplies the lookup that reads the release.
+//! release have them. Pure but for [`release_file`] and [`release_ask`], which the caller passes
+//! in as the [`Release`] the judgement reads.
 
 use spira_lint::tool_refs;
-pub use spira_lint::tool_refs::{extract_refs, follow_shim, missing_refs, ToolRef};
-use std::collections::BTreeMap;
-use tool_refs::base;
+pub use spira_lint::tool_refs::{extract_refs, ToolRef};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use tool_refs::{base, missing_refs, shim_target};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
@@ -20,35 +23,169 @@ pub fn placeholder_resolver<'a>(
     tool_refs::placeholder_resolver(move |rel: &str| root.join(rel).exists(), bins)
 }
 
+type Verbs = Result<BTreeSet<String>, String>;
+
+/// The activated release as one audit run sees it. A compiled tool's verbs are what it states
+/// to `--verbs`, never a match over its bytes, and each tool is asked at most once.
+pub struct Release<'a> {
+    file: &'a dyn Fn(&str) -> Option<String>,
+    ask: &'a dyn Fn(&str) -> Result<String, String>,
+    asked: RefCell<BTreeMap<String, Verbs>>,
+}
+
+impl<'a> Release<'a> {
+    /// `file` is the text of the release's file of that name; `ask` is what that tool printed
+    /// for `--verbs`, or why it could not be run.
+    pub fn new(
+        file: &'a dyn Fn(&str) -> Option<String>,
+        ask: &'a dyn Fn(&str) -> Result<String, String>,
+    ) -> Self {
+        Release {
+            file,
+            ask,
+            asked: RefCell::default(),
+        }
+    }
+
+    /// One line for each tool this run asked and could not read; its refs were not judged.
+    pub fn cannot_tell(&self) -> Vec<String> {
+        self.asked
+            .borrow()
+            .iter()
+            .filter_map(|(tool, verbs)| {
+                verbs.as_ref().err().map(|why| {
+                    format!("rule: audit cannot tell which verbs {tool} serves: {why} — its verbs are not judged")
+                })
+            })
+            .collect()
+    }
+
+    fn missing(&self, refs: &[ToolRef]) -> Vec<String> {
+        refs.iter().filter_map(|r| self.miss(r)).collect()
+    }
+
+    fn miss(&self, r: &ToolRef) -> Option<String> {
+        let name = base(&r.tool);
+        let Some(text) = (self.file)(name) else {
+            return r.script.then(|| r.tool.clone());
+        };
+        let verb = r.verb.as_ref()?;
+        let compiled = if name.ends_with(".sh") {
+            shim_target(&text)
+        } else {
+            Some(name)
+        };
+        match compiled {
+            Some(bin) => {
+                let served = self.verbs(bin).map(|v| v.contains(verb));
+                (served == Ok(false)).then(|| format!("{} {verb}", r.tool))
+            }
+            None => missing_refs(std::slice::from_ref(r), &|_| Some(text.clone())).pop(),
+        }
+    }
+
+    fn verbs(&self, tool: &str) -> Verbs {
+        self.asked
+            .borrow_mut()
+            .entry(tool.to_string())
+            .or_insert_with(|| {
+                if (self.file)(tool).is_none() {
+                    return Err("the release has no file of that name".to_string());
+                }
+                stated((self.ask)(tool)?)
+            })
+            .clone()
+    }
+}
+
+/// One verb to a line; anything else is not a statement of verbs, and is never read as one.
+fn stated(said: String) -> Verbs {
+    let verbs: BTreeSet<String> = said.lines().map(str::to_string).collect();
+    let word = |v: &String| !v.is_empty() && !v.contains(char::is_whitespace);
+    if verbs.is_empty() || !verbs.iter().all(word) {
+        return Err("it states no verbs".to_string());
+    }
+    Ok(verbs)
+}
+
 /// What a persona prompt names that the release does not have, as `runes/<name>:<line>: <token>`.
 pub fn prompt_findings(
     name: &str,
     text: &str,
     resolve_path: &dyn Fn(&str) -> bool,
-    lookup: &dyn Fn(&str) -> Option<String>,
+    release: &Release,
 ) -> Vec<String> {
-    tool_refs::prompt_misses(text, resolve_path, lookup)
+    tool_refs::prompt_misses_with(text, resolve_path, &|refs| release.missing(refs))
         .into_iter()
         .map(|(line, token)| format!("runes/{name}:{line}: {token}"))
         .collect()
 }
 
-pub fn audit(
-    memories: &BTreeMap<String, serde_json::Value>,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Vec<Finding> {
+pub fn audit(memories: &BTreeMap<String, serde_json::Value>, release: &Release) -> Vec<Finding> {
     memories
         .iter()
         .filter(|(k, _)| k.starts_with("law-"))
         .filter_map(|(k, v)| v.as_str().map(|t| (k, t)))
         .filter_map(|(k, t)| {
-            let missing = missing_refs(&extract_refs(t), lookup);
+            let missing = release.missing(&extract_refs(t));
             (!missing.is_empty()).then(|| Finding {
                 slug: k.clone(),
                 missing,
             })
         })
         .collect()
+}
+
+/// One run over the statutes and the prompts against one [`Release`].
+pub struct Report {
+    pub lines: Vec<String>,
+    pub findings: Vec<Finding>,
+    /// 2 when a tool could not be asked: a run that left refs unjudged is not a pass.
+    pub exit: i32,
+}
+
+/// `prompts` is (file name, text); a prompt's finding holds its full `runes/…` lines.
+pub fn report(
+    memories: &BTreeMap<String, serde_json::Value>,
+    prompts: &[(String, String)],
+    resolve_path: &dyn Fn(&str) -> bool,
+    release: &Release,
+) -> Report {
+    let mut findings = audit(memories, release);
+    let mut lines: Vec<String> = findings
+        .iter()
+        .map(|f| format!("{}: {}", f.slug, f.missing.join(", ")))
+        .collect();
+    lines.push(format!(
+        "{} of {} statutes name something the release does not have",
+        findings.len(),
+        memories.keys().filter(|k| k.starts_with("law-")).count()
+    ));
+    let of_prompts: Vec<Finding> = prompts
+        .iter()
+        .filter_map(|(name, text)| {
+            let missing = prompt_findings(name, text, resolve_path, release);
+            (!missing.is_empty()).then(|| Finding {
+                slug: format!("runes/{name}"),
+                missing,
+            })
+        })
+        .collect();
+    lines.extend(of_prompts.iter().flat_map(|f| f.missing.clone()));
+    lines.push(format!(
+        "{} of {} persona prompts name something the release does not have",
+        of_prompts.len(),
+        prompts.len()
+    ));
+    findings.extend(of_prompts);
+    let untold = release.cannot_tell();
+    let exit = if untold.is_empty() { 0 } else { 2 };
+    lines.extend(untold);
+    Report {
+        lines,
+        findings,
+        exit,
+    }
 }
 
 pub fn finding_title(f: &Finding) -> String {
@@ -80,27 +217,50 @@ pub fn named_tools(
         .collect()
 }
 
-/// The activated release as `audit --file` reads it: `SPIRA_HOME`, its parent, then the parent's
-/// `bin/` and `model-bin/`, the first regular file of that name.
-pub fn release_lookup(home: &str) -> impl Fn(&str) -> Option<String> {
-    let home = std::path::Path::new(home);
-    let root = home
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_default();
-    let dirs = [
+/// Where `audit` finds a release's file: `SPIRA_HOME`, its parent, then the parent's `bin/` and
+/// `model-bin/`, the first regular file of that name.
+fn release_path(home: &str, name: &str) -> Option<PathBuf> {
+    let home = Path::new(home);
+    let root = home.parent().map(Path::to_path_buf).unwrap_or_default();
+    [
         home.to_path_buf(),
         root.clone(),
         root.join("bin"),
         root.join("model-bin"),
-    ];
-    let read = move |name: &str| {
-        dirs.iter()
-            .map(|d| d.join(name))
-            .find(|p| p.is_file())
+    ]
+    .iter()
+    .map(|d| d.join(name))
+    .find(|p| p.is_file())
+}
+
+pub fn release_file(home: &str) -> impl Fn(&str) -> Option<String> + '_ {
+    move |name| {
+        release_path(home, name)
             .map(|p| String::from_utf8_lossy(&std::fs::read(p).unwrap_or_default()).into_owned())
-    };
-    move |name: &str| read(name).map(|text| follow_shim(&text, &read))
+    }
+}
+
+/// Runs the release's `<name> --verbs`. The environment is empty, so a tool that does not know
+/// the flag finds no config, store or socket to act on.
+pub fn release_ask(home: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
+    move |name| {
+        let path = release_path(home, name).ok_or("the release has no file of that name")?;
+        let out = spira_config::bounded::bounded(&path)
+            .kill_tree()
+            .arg("--verbs")
+            .env_clear()
+            .current_dir(path.parent().unwrap_or(&path))
+            .output()
+            .map_err(|e| format!("`--verbs` could not be run: {e}"))?;
+        match out.status.code() {
+            Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
+                "`--verbs` did not answer within {}s",
+                spira_config::bounded::CALL_TIMEOUT_SECS
+            )),
+            _ => Err(format!("`--verbs` failed ({})", out.status)),
+        }
+    }
 }
 
 /// The findings `audit --file` files, in order: a finding whose slug appears in any open title
@@ -131,26 +291,37 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn release(name: &str) -> Option<String> {
+    fn files(name: &str) -> Option<String> {
         match name {
             "bead.sh" => Some("#   bead.sh file \"<title>\"\n#   bead.sh lint".to_string()),
-            "queue" => Some("open-batch status".to_string()),
+            "queue" => Some("open-batchstatus".to_string()),
             _ => None,
         }
+    }
+
+    fn states(name: &str) -> Result<String, String> {
+        match name {
+            "queue" => Ok("open-batch\nstatus\n".to_string()),
+            _ => Err("not asked".to_string()),
+        }
+    }
+
+    fn release() -> Release<'static> {
+        Release::new(&files, &states)
     }
 
     #[test_id(tgdcjox)]
     #[test]
     fn a_verb_the_script_names_passes() {
         let r = extract_refs("run bead.sh file \"title\" for it");
-        assert!(missing_refs(&r, &release).is_empty());
+        assert!(release().missing(&r).is_empty());
     }
 
     #[test_id(tki9opp)]
     #[test]
     fn an_unresolved_bare_tool_is_not_ours_to_judge() {
         let r = extract_refs("run `cargo build` first");
-        assert!(missing_refs(&r, &release).is_empty());
+        assert!(release().missing(&r).is_empty());
     }
 
     #[test_id(twosl4r)]
@@ -162,7 +333,7 @@ mod tests {
             ("note-x".to_string(), json!("run bead.sh drop")),
         ]
         .into();
-        let f = audit(&m, &release);
+        let f = audit(&m, &release());
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].slug, "law-bad");
     }
@@ -175,14 +346,12 @@ mod tests {
             json!("Before a decision run `statute-check hook` on it"),
         )]
         .into();
-        let shipped = |n: &str| {
-            (n == "statute-check").then(|| "usage: statute-check hook [opts]".to_string())
-        };
-        assert!(audit(&m, &shipped).is_empty());
-        let other_verb =
-            |n: &str| (n == "statute-check").then(|| "usage: statute-check [opts]".to_string());
+        let file = |n: &str| (n == "statute-check").then(String::new);
+        let shipped = |_: &str| Ok("hook\n".to_string());
+        assert!(audit(&m, &Release::new(&file, &shipped)).is_empty());
+        let other_verb = |_: &str| Ok("check\n".to_string());
         assert_eq!(
-            audit(&m, &other_verb).len(),
+            audit(&m, &Release::new(&file, &other_verb)).len(),
             1,
             "positive control: a verb the binary lacks is a finding"
         );
@@ -193,7 +362,7 @@ mod tests {
     fn a_missing_cockpit_path_is_found_on_its_line() {
         let none = |_: &str| false;
         assert_eq!(
-            prompt_findings("x.md", "ok\n{{COCKPIT}}/no-such.sh", &none, &release),
+            prompt_findings("x.md", "ok\n{{COCKPIT}}/no-such.sh", &none, &release()),
             vec!["runes/x.md:2: {{COCKPIT}}/no-such.sh".to_string()]
         );
     }
@@ -204,9 +373,11 @@ mod tests {
         let bins: std::collections::BTreeSet<String> = ["reply".to_string()].into();
         let root = std::path::Path::new("no-such-root");
         let r = placeholder_resolver(root, &bins);
-        assert!(prompt_findings("x.md", "{{SPIRA_HOME}}/../bin/reply x", &r, &release).is_empty());
+        assert!(
+            prompt_findings("x.md", "{{SPIRA_HOME}}/../bin/reply x", &r, &release()).is_empty()
+        );
         assert_eq!(
-            prompt_findings("x.md", "{{SPIRA_HOME}}/../bin/gone x", &r, &release).len(),
+            prompt_findings("x.md", "{{SPIRA_HOME}}/../bin/gone x", &r, &release()).len(),
             1
         );
     }
@@ -214,15 +385,16 @@ mod tests {
     #[test_id(t911bgq)]
     #[test]
     fn a_shim_is_judged_by_the_binary_it_execs() {
-        let shim = |n: &str| match n {
+        let file = |n: &str| match n {
             "t.sh" => Some("exec -a \"$0\" tbin --home x \"$@\"".to_string()),
-            "tbin" => Some("\"ideas\" => run".to_string()),
+            "tbin" => Some(String::new()),
             _ => None,
         };
-        let look = |n: &str| shim(n).map(|t| follow_shim(&t, &shim));
-        assert!(prompt_findings("x.md", "see t.sh ideas", &|_| false, &look).is_empty());
+        let ask = |_: &str| Ok("ideas\n".to_string());
+        let release = Release::new(&file, &ask);
+        assert!(prompt_findings("x.md", "see t.sh ideas", &|_| false, &release).is_empty());
         assert_eq!(
-            prompt_findings("x.md", "see t.sh gone", &|_| false, &look).len(),
+            prompt_findings("x.md", "see t.sh gone", &|_| false, &release).len(),
             1
         );
     }
@@ -241,7 +413,7 @@ mod tests {
     fn a_script_the_release_lacks_is_flagged() {
         let none = |_: &str| false;
         assert_eq!(
-            prompt_findings("x.md", "run gone.sh now", &none, &release),
+            prompt_findings("x.md", "run gone.sh now", &none, &release()),
             vec!["runes/x.md:1: gone.sh".to_string()]
         );
     }
@@ -250,6 +422,185 @@ mod tests {
     #[test]
     fn a_placeholder_rooted_script_is_not_judged_by_base_name() {
         let present = |t: &str| t == "{{COCKPIT}}/tmux-env.sh";
-        assert!(prompt_findings("x.md", "{{COCKPIT}}/tmux-env.sh", &present, &release).is_empty());
+        assert!(
+            prompt_findings("x.md", "{{COCKPIT}}/tmux-env.sh", &present, &release()).is_empty()
+        );
+    }
+
+    const WORK_VERBS: [&str; 5] = [
+        "note-on",
+        "label-add",
+        "landing-pass",
+        "file-followup",
+        "source-verdict",
+    ];
+    const FIXTURE_VERBS: [&str; 2] = ["open-batch", "close-batch"];
+
+    /// Literals end to end, as a compiled binary lays them out.
+    fn compiled_files(name: &str) -> Option<String> {
+        match name {
+            "work" => Some(format!("\u{7f}ELF{}", WORK_VERBS.concat())),
+            "fixture-tool" => Some(format!("\u{7f}ELF{}", FIXTURE_VERBS.concat())),
+            "shim.sh" => Some("exec -a \"$0\" fixture-tool \"$@\"".to_string()),
+            _ => None,
+        }
+    }
+
+    fn compiled_states(name: &str) -> Result<String, String> {
+        let verbs: &[&str] = match name {
+            "work" => &WORK_VERBS,
+            "fixture-tool" => &FIXTURE_VERBS,
+            _ => return Err("not asked".to_string()),
+        };
+        Ok(verbs.iter().map(|v| format!("{v}\n")).collect())
+    }
+
+    /// The same refs as a persona prompt and as a statute, judged by one release.
+    fn both_paths(refs: &[String], release: &Release) -> (Vec<String>, Vec<String>) {
+        let text: String = refs.iter().map(|r| format!("run `{r}` now\n")).collect();
+        let m: BTreeMap<String, serde_json::Value> = [("law-x".to_string(), json!(text))].into();
+        (
+            prompt_findings("x.md", &text, &|_| false, release),
+            audit(&m, release)
+                .into_iter()
+                .flat_map(|f| f.missing)
+                .collect(),
+        )
+    }
+
+    fn refs(tool: &str, verbs: &[&str]) -> Vec<String> {
+        verbs.iter().map(|v| format!("{tool} {v}")).collect()
+    }
+
+    #[test_id(t7kluil)]
+    #[test]
+    fn a_verb_a_compiled_tool_states_is_no_finding_on_either_path() {
+        let release = Release::new(&compiled_files, &compiled_states);
+        let mut all = refs("work", &WORK_VERBS);
+        all.extend(refs("fixture-tool", &FIXTURE_VERBS));
+        assert_eq!(both_paths(&all, &release), (vec![], vec![]));
+        assert!(release.cannot_tell().is_empty());
+    }
+
+    #[test_id(tyts5uw)]
+    #[test]
+    fn a_verb_a_compiled_tool_does_not_state_is_one_finding_on_each_path() {
+        let release = Release::new(&compiled_files, &compiled_states);
+        let all = [
+            "work no-such-verb".to_string(),
+            "fixture-tool no-such-verb".to_string(),
+        ];
+        let (prompt, statute) = both_paths(&all, &release);
+        assert_eq!(
+            prompt,
+            vec![
+                "runes/x.md:1: work no-such-verb".to_string(),
+                "runes/x.md:2: fixture-tool no-such-verb".to_string(),
+            ]
+        );
+        assert_eq!(statute, all);
+    }
+
+    #[test_id(t640zoy)]
+    #[test]
+    fn a_shim_is_judged_as_the_tool_it_execs_is() {
+        let release = Release::new(&compiled_files, &compiled_states);
+        let text = "shim.sh open-batch\nshim.sh close-batch\nshim.sh no-such-verb";
+        assert_eq!(
+            prompt_findings("x.md", text, &|_| false, &release),
+            vec!["runes/x.md:3: shim.sh no-such-verb".to_string()]
+        );
+        let m: BTreeMap<String, serde_json::Value> = [("law-x".to_string(), json!(text))].into();
+        assert_eq!(audit(&m, &release)[0].missing, ["shim.sh no-such-verb"]);
+    }
+
+    #[test_id(tx4sccm)]
+    #[test]
+    fn a_tool_that_cannot_state_its_verbs_is_reported_and_not_judged() {
+        for (answer, why) in [
+            (Err("`--verbs` failed".to_string()), "`--verbs` failed"),
+            (Err("did not answer".to_string()), "did not answer"),
+            (Ok(String::new()), "it states no verbs"),
+            (
+                Ok("usage: fixture-tool <verb>\n".to_string()),
+                "it states no verbs",
+            ),
+        ] {
+            let ask = |name: &str| match name {
+                "fixture-tool" => answer.clone(),
+                other => compiled_states(other),
+            };
+            let release = Release::new(&compiled_files, &ask);
+            let all = [
+                "fixture-tool open-batch".to_string(),
+                "fixture-tool no-such-verb".to_string(),
+                "work no-such-verb".to_string(),
+            ];
+            let (prompt, statute) = both_paths(&all, &release);
+            assert_eq!(prompt, ["runes/x.md:3: work no-such-verb"], "{why}");
+            assert_eq!(statute, ["work no-such-verb"], "{why}");
+            let told = release.cannot_tell();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(
+                told[0].contains("fixture-tool") && told[0].contains(why),
+                "{told:?}"
+            );
+        }
+    }
+
+    #[test_id(ttxyulw)]
+    #[test]
+    fn a_shim_whose_binary_the_release_lacks_cannot_be_told() {
+        let file = |name: &str| (name == "shim.sh").then(|| compiled_files(name)).flatten();
+        let release = Release::new(&file, &compiled_states);
+        assert!(prompt_findings("x.md", "shim.sh open-batch", &|_| false, &release).is_empty());
+        assert!(release.cannot_tell()[0].contains("no file of that name"));
+    }
+
+    #[test_id(taqvuu3)]
+    #[test]
+    fn each_tool_is_asked_once_however_many_refs_name_it() {
+        let asked = RefCell::new(Vec::new());
+        let ask = |name: &str| {
+            asked.borrow_mut().push(name.to_string());
+            compiled_states(name)
+        };
+        let release = Release::new(&compiled_files, &ask);
+        let mut all = refs("fixture-tool", &FIXTURE_VERBS);
+        all.push("shim.sh open-batch".to_string());
+        both_paths(&all, &release);
+        assert_eq!(*asked.borrow(), ["fixture-tool"]);
+    }
+
+    #[test_id(t0m9phw)]
+    #[test]
+    fn a_run_with_a_tool_it_cannot_ask_says_so_once_and_does_not_pass() {
+        let asked = RefCell::new(0);
+        let ask = |name: &str| match name {
+            "fixture-tool" => {
+                *asked.borrow_mut() += 1;
+                Err("`--verbs` failed".to_string())
+            }
+            other => compiled_states(other),
+        };
+        let text = "run `fixture-tool open-batch` and `work no-such-verb`".to_string();
+        let m: BTreeMap<String, serde_json::Value> = [("law-x".to_string(), json!(text))].into();
+        let prompts = [("x.md".to_string(), text)];
+        let release = Release::new(&compiled_files, &ask);
+        let r = report(&m, &prompts, &|_| false, &release);
+        assert_eq!(
+            r.lines,
+            [
+                "law-x: work no-such-verb",
+                "1 of 1 statutes name something the release does not have",
+                "runes/x.md:1: work no-such-verb",
+                "1 of 1 persona prompts name something the release does not have",
+                "rule: audit cannot tell which verbs fixture-tool serves: `--verbs` failed — its verbs are not judged",
+            ]
+        );
+        assert_eq!((r.findings.len(), r.exit, *asked.borrow()), (2, 2, 1));
+
+        let release = Release::new(&compiled_files, &compiled_states);
+        assert_eq!(report(&m, &prompts, &|_| false, &release).exit, 0);
     }
 }
