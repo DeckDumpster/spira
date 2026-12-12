@@ -117,6 +117,28 @@ fn logged(d: &Decision<Carry>) -> String {
         .collect()
 }
 
+#[test_id(tctl0wj)]
+#[test]
+fn an_unread_gate_placement_is_said_to_be_unread_and_published_and_never_shown_as_no_gate() {
+    let mut snap = waiting();
+    snap.gate_unread = Some("the gate back-off records".into());
+    let d = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let (line, page) = (logged(&d), published(&d).join(" "));
+    assert!(
+        line.contains("gate placement not read (the gate back-off records had not answered): s1"),
+        "{line}"
+    );
+    assert!(page.contains("oldest uncovered: s1"), "{page}");
+    assert!(page.contains("(gate placement not read)"), "{page}");
+    assert!(page.contains("gate placement of SUBMITTED beads not read"), "{page}");
+    assert!(!page.contains("no gate queued") && !page.contains("BLIND"), "{page}");
+
+    snap.gate_unread = None;
+    let d = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let said = logged(&d) + &published(&d).join(" ");
+    assert!(!said.contains("not read"), "{said}");
+}
+
 #[test_id(t6iokql)]
 #[test]
 fn a_wake_asks_the_observe_for_the_audit_window_at_its_time_and_arms_no_wake_of_its_own() {
@@ -886,6 +908,7 @@ mod marks {
         assert!(!part_of("scheduler", "").1);
         assert_eq!(part_of("mark_landed", "r"), ("landed ancestry (git on repo r)".to_string(), false));
         assert_eq!(part_of("mark_landed", "").0, "landed ancestry (git)");
+        assert_eq!(part_of("mark_gated.backoffs", ""), ("the gate back-off records".to_string(), false));
         assert_eq!(part_of("whatever", "").0, "the observe's own start");
     }
 }

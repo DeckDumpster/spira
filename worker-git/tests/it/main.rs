@@ -10,6 +10,7 @@ mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;
 mod conflict_note;
+mod gate_records;
 mod landing_published;
 mod pr_track;
 mod publish_fetch;
