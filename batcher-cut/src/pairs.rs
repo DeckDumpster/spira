@@ -315,6 +315,44 @@ pub fn entangle(
     (pool, held)
 }
 
+/// A member of a kept set rides a cut only without another member of that set: the first in
+/// pool order is taken and the rest are left out naming the set's other members.
+pub fn hold_kept_suspects(
+    pool: Vec<Member>,
+    sets: &[spira_config::kept_suspects::KeptSet],
+) -> (Vec<Member>, Vec<LeftOut>) {
+    let mut pool = pool;
+    let mut held = Vec::new();
+    for set in sets {
+        let mut taken: Option<String> = None;
+        let mut i = 0;
+        while i < pool.len() {
+            if !set.members.contains(&pool[i].id) {
+                i += 1;
+            } else if taken.is_none() {
+                taken = Some(pool[i].id.clone());
+                i += 1;
+            } else {
+                let m = pool.remove(i);
+                held.push(LeftOut {
+                    id: m.id.clone(),
+                    tip: m.tip,
+                    cause: Cause::KeptSuspect {
+                        others: set
+                            .members
+                            .iter()
+                            .filter(|o| **o != m.id)
+                            .cloned()
+                            .collect(),
+                        round: set.round.clone(),
+                    },
+                });
+            }
+        }
+    }
+    (pool, held)
+}
+
 /// [`entangle`] for a cut: `certified` is every `(id, tip)` that reached the screen, and the
 /// ones `screened` lacks wait on their sift pass. Returns the pool and `left` with the held members added.
 pub fn hold_for_partners(
@@ -349,4 +387,64 @@ pub fn containments(pool: &[Member], verdicts: &[PairVerdict]) -> Vec<(String, S
         })
         .filter(|(o, i)| pool.iter().any(|m| &m.id == o) && pool.iter().any(|m| &m.id == i))
         .collect()
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+    use spira_config::kept_suspects::KeptSet;
+    use spira_test_id::test_id;
+
+    fn member(id: &str) -> Member {
+        Member {
+            id: id.into(),
+            tip: format!("tip-{id}"),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: Vec::new(),
+            provisional: false,
+            entangled: Vec::new(),
+        }
+    }
+
+    #[test_id(tkp0004)]
+    #[test]
+    fn a_cut_takes_one_member_of_a_kept_set_and_leaves_the_other_out_naming_the_set() {
+        let pool = vec![member("sp-a"), member("sp-b"), member("sp-c")];
+        let sets = [KeptSet {
+            round: "spira-r1".into(),
+            members: vec!["sp-a".into(), "sp-b".into()],
+        }];
+        let (taken, held) = hold_kept_suspects(pool, &sets);
+        let ids: Vec<&str> = taken.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sp-a", "sp-c"]);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].id, "sp-b");
+        assert_eq!(
+            held[0].cause,
+            Cause::KeptSuspect {
+                others: vec!["sp-a".into()],
+                round: "spira-r1".into()
+            }
+        );
+    }
+
+    #[test_id(tkp0005)]
+    #[test]
+    fn a_kept_member_alone_in_the_pool_is_held_by_nothing() {
+        let sets = [KeptSet {
+            round: "r".into(),
+            members: vec!["sp-a".into(), "sp-b".into()],
+        }];
+        let (taken, held) = hold_kept_suspects(vec![member("sp-b"), member("sp-c")], &sets);
+        assert_eq!(taken.len(), 2);
+        assert!(held.is_empty());
+        let (taken, held) = hold_kept_suspects(vec![member("sp-a"), member("sp-b")], &[]);
+        assert_eq!(taken.len(), 2);
+        assert!(held.is_empty());
+    }
 }

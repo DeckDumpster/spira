@@ -5,7 +5,7 @@
 //! `scheduler status`: the halt state and each task's last fired, next due and lag.
 //!
 //! What a stop never touches is the keep list: the scheduler itself, the store's socket, the
-//! database, the watchdog that restarts the scheduler when it wedges (S15) and heimdall's timer, whose
+//! database, the watchdog that restarts the scheduler when it wedges (S15) and heimdall's resident unit, whose
 //! checks run beside the scheduler.
 
 use std::path::Path;
@@ -27,7 +27,7 @@ pub fn keep_units(sfx: &str) -> Vec<String> {
         "lc-serve.service".to_string(),
         "dolt-beads.service".to_string(),
         format!("spira-watchdog{sfx}.timer"),
-        format!("spira-heimdall-watch{sfx}.timer"),
+        format!("spira-heimdall-watch{sfx}.service"),
     ]
 }
 
@@ -863,7 +863,6 @@ mod tests {
             "dolt-beads.service",
             "spira-watchdog-prod.timer",
             "spira-watchdog-prod.service",
-            "spira-heimdall-watch-prod.timer",
             "spira-heimdall-watch-prod.service",
         ] {
             assert!(is_kept(u, "-prod"), "{u}");
@@ -883,7 +882,7 @@ mod tests {
                 "lc-serve.service",
                 "dolt-beads.service",
                 "spira-watchdog-prod.timer",
-                "spira-heimdall-watch-prod.timer"
+                "spira-heimdall-watch-prod.service"
             ]
         );
     }

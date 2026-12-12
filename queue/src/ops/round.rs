@@ -3814,6 +3814,13 @@ fn note_pass_end(c: &Ctx, ids: &[String], end: PassEnd) {
     if ids.is_empty() {
         return;
     }
+    if end != PassEnd::Faulted {
+        for id in ids {
+            if let Err(e) = spira_config::kept_suspects::settle(&c.s.run, &c.r.name, id) {
+                eprintln!("queue: kept-suspect set of {id} not lifted: {e}");
+            }
+        }
+    }
     let _ = fs::create_dir_all(rounds_dir(c));
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
@@ -4211,7 +4218,14 @@ fn faulted_pass(
             return infra_pass(w, label, c, batch, &host);
         }
     }
-    if charged.len() == ids.len() && ids.len() > 1 {
+    let every_member = charged.len() == ids.len() && ids.len() > 1;
+    if every_member || (!steps.is_empty() && charged.len() > 1) {
+        let why_inseparable = if steps.is_empty() {
+            "the fault reports no inputs and every member is a suspect".to_string()
+        } else {
+            format!("each diff reaches {}", inputs_shown(&steps))
+        };
+        keep_suspects(w, c, batch, why, &why_inseparable, &charged);
         return FAULT;
     }
     for (m, n) in charged {
@@ -4246,6 +4260,47 @@ fn faulted_pass(
         }
     }
     FAULT
+}
+
+/// Keeps every suspect the evidence does not separate: each gets a note, and the set is recorded
+/// for the cut, which takes no two of them into one round until one is settled.
+fn keep_suspects(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    why: &str,
+    inseparable_because: &str,
+    suspects: &[(&Member, usize)],
+) {
+    let members: Vec<String> = suspects.iter().map(|(m, _)| m.id.clone()).collect();
+    if let Err(e) = spira_config::kept_suspects::keep(
+        &c.s.run,
+        &c.r.name,
+        spira_config::kept_suspects::KeptSet {
+            round: batch.to_string(),
+            members: members.clone(),
+        },
+    ) {
+        w.err(format!(
+            "queue: cannot record the kept suspects of {batch}: {e}"
+        ));
+    }
+    for id in &members {
+        let others: Vec<&str> = members
+            .iter()
+            .filter(|m| *m != id)
+            .map(String::as_str)
+            .collect();
+        w.lib.comment(
+            id,
+            &format!(
+                "{id} kept in the queue: a pass of {} ended without a verdict with it aboard, as it did with {}, and nothing separates them: {inseparable_because}. No later round of {} carries two of them together until one is ejected, lands, or rides a pass that ends with a verdict.\nThe latest pass: {why}",
+                c.r.name,
+                others.join(", "),
+                c.r.name
+            ),
+        );
+    }
 }
 
 /// Why a pass whose tree was refused did not build the tree the round was cut for, when the
