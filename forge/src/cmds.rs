@@ -348,11 +348,21 @@ fn failed_step(gh: &dyn Gh, repo: &Path, job_id: &str) -> Option<String> {
         .and_then(|s| jstr(s, "name"))
 }
 
-/// The output of the step that ended the job in error: from the last group marker before the
-/// first `##[error]` line, through that line, markers and timestamps dropped.
-fn failed_step_lines(log: &str) -> Vec<String> {
+/// The output of the named step: from the last group marker before its first `##[error]` line
+/// (the first one after the step's own group, when the log has it), through that line, markers
+/// and timestamps dropped.
+fn failed_step_lines(log: &str, step: Option<&str>) -> Vec<String> {
     let lines: Vec<&str> = log.lines().collect();
-    let Some(err) = lines.iter().position(|l| l.contains("##[error]")) else {
+    let own = step.and_then(|s| {
+        lines
+            .iter()
+            .position(|l| l.contains("##[group]") && l.contains(s))
+    });
+    let Some(err) = lines
+        .iter()
+        .enumerate()
+        .position(|(i, l)| l.contains("##[error]") && own.is_none_or(|g| i > g))
+    else {
         return vec![];
     };
     let from = lines[..err]
@@ -422,7 +432,8 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
             })
             .filter(|id| !id.is_empty());
         if let Some(id) = job_id {
-            if let Some(step) = failed_step(gh, repo, &id) {
+            let step = failed_step(gh, repo, &id);
+            if let Some(step) = &step {
                 lines.push(format!("step {step}"));
             }
             let log = crate::ports::job_log(gh, repo, id);
@@ -434,7 +445,7 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
             {
                 lines.push(format!("fail-line: {}", l.trim()));
             }
-            for l in failed_step_lines(&log.text()) {
+            for l in failed_step_lines(&log.text(), step.as_deref()) {
                 lines.push(format!("step-line: {l}"));
             }
         }

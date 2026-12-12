@@ -1085,7 +1085,9 @@ fn pr_red_names_the_failed_step_and_its_output_when_the_log_has_no_fail_line() {
     gh.on(
         &["api", "repos/{owner}/{repo}/actions/jobs/88/logs"],
         0,
-        "2026-12-11T13:14:00.1Z ##[group]Run terraform fmt\n\
+        "2026-12-11T13:13:00.0Z ##[group]Run setup\n\
+         2026-12-11T13:13:00.1Z ##[error]an earlier annotation\n\
+         2026-12-11T13:14:00.1Z ##[group]Run terraform fmt\n\
          2026-12-11T13:14:00.2Z ##[endgroup]\n\
          2026-12-11T13:14:01.0Z tests/spill.tftest.hcl\n\
          2026-12-11T13:14:01.1Z ##[error]Process completed with exit code 3.\n",

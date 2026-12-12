@@ -994,7 +994,7 @@ fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> Str
 }
 
 /// The pr-mode beads in `scope` whose pull request has waited out its bound, as evidence: running
-/// checks are not waiting while the landing task is observing, red ones wait for nothing.
+/// checks are not waiting while the landing task is observing, red ones are due once the bound has passed or the landing task is not observing.
 fn pr_waits(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> Vec<String> {
     let landing_observing = snap.landing_quiet_s.is_some_and(|q| q < cfg.task_bound_s);
     snap.beads
