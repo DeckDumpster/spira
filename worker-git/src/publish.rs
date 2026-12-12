@@ -66,6 +66,8 @@ pub struct Seen {
     rec_pr: Option<u64>,
     forge_sha: Option<String>,
     fetch_error: Option<String>,
+    fetch_began: Option<u64>,
+    fetch_in_activation: bool,
     trail: Option<Result<Trail, String>>,
     diverged: Option<bool>,
     pr: Pr,
@@ -78,6 +80,15 @@ pub struct Seen {
 
 /// The last read of each repo, in this process only: a restart reads again.
 pub type Kept = std::sync::Mutex<BTreeMap<String, Seen>>;
+
+/// The runtime this program serves, by pid and start time. Not the program itself: the runtime
+/// starts another instance for a request that finds one busy, and keeps only one.
+fn runtime_process() -> Result<String, String> {
+    let parent = std::os::unix::process::parent_id();
+    let started = round_vm::procs::start_time(parent)
+        .ok_or_else(|| format!("cannot read when the runtime, pid {parent}, started"))?;
+    Ok(format!("{parent}.{started}"))
+}
 
 /// The publish task's fetch of one branch of a forge remote.
 pub fn fetch_forge(
@@ -122,10 +133,12 @@ fn read(
     stopped: bool,
     rec: Option<&PublishRec>,
 ) -> Result<Seen, String> {
+    let mut fetch_began = None;
     let forged = target.map(|(remote, branch)| {
         if at_forge {
             return Ok(head_sha.to_string());
         }
+        fetch_began = Some(spira_config::vtime::now_epoch());
         fetch_forge((refs, name), dir, remote, branch, Duration::from_secs(30))?;
         git(
             dir,
@@ -202,6 +215,8 @@ fn read(
         rec_pr: rec.map(|r| r.pr),
         forge_sha,
         fetch_error,
+        fetch_began,
+        fetch_in_activation: false,
         trail,
         diverged,
         pr,
@@ -227,6 +242,8 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     if wanted {
         kept().clear();
     }
+    let activation_bound: u64 = spira_config::process::cfg_parse("SPIRA_ACTIVATION_STORE_BOUND")?;
+    let fetch_process = runtime_process()?;
     let reg = e.registry()?;
     let mut snap = Snapshot {
         world_running: !e.run_dir.join("world.halted").exists(),
@@ -269,7 +286,7 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
             }
             Some(s) => s,
             None => {
-                let s = read(
+                let mut s = read(
                     (&e.refs, &name),
                     std::path::Path::new(&dir),
                     target.as_ref(),
@@ -278,6 +295,11 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                     stopped,
                     publish_rec.as_ref(),
                 )?;
+                s.fetch_in_activation = s.fetch_error.is_some()
+                    && s.fetch_began.is_some_and(|at| {
+                        task_kernel::activation::activation_window(&e.run_dir, at, activation_bound)
+                            .is_some()
+                    });
                 kept().insert(name.clone(), s.clone());
                 s
             }
@@ -289,6 +311,8 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let Seen {
             forge_sha,
             fetch_error,
+            fetch_began,
+            fetch_in_activation,
             trail,
             diverged,
             pr,
@@ -321,6 +345,9 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 open_publish_prs,
                 forge_sha,
                 fetch_error,
+                fetch_began,
+                fetch_process: fetch_process.clone(),
+                fetch_in_activation,
                 trail,
                 unfetched: at_forge,
                 head_sha,
