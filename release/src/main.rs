@@ -617,8 +617,8 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
     }
     // [`ensure_install_env`] names the config it found when `SPIRA_TOML` did not.
     let mut env = env;
-    if let (true, Ok(toml)) = (cmd == "install-tarball", std::env::var("SPIRA_TOML")) {
-        env.insert("SPIRA_TOML".into(), toml);
+    if let (true, Ok(toml)) = (cmd == "install-tarball", spira_config::process::spec()) {
+        env.insert(spira_config::process::TOML_ENV.into(), toml);
     }
     let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
     let repo = || {
