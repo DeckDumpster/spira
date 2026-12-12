@@ -617,7 +617,12 @@ mod tests {
     }
 
     fn open_served(path: &Path, probe: DrainProbe) -> SqliteBackend {
+        open_served_on(path, probe, Arc::new(state_store::MonotonicClock::new()))
+    }
+
+    fn open_served_on(path: &Path, probe: DrainProbe, clock: Arc<dyn Clock>) -> SqliteBackend {
         let opts = Options {
+            clock,
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
             drain_on_own_thread: true,
             drain_probe: Some(probe),
@@ -722,7 +727,8 @@ mod tests {
         store_owing_a_drain(&path);
         // The first call is the pass starting; the second comes from inside a drain statement.
         let (probe, stalled, release) = stalling_at(2);
-        let b = open_served(&path, probe);
+        // A frozen clock: the stall must not count as a slow step and shrink the next batch.
+        let b = open_served_on(&path, probe, Arc::new(runtime::ports::VirtualClock::new(0)));
         let first = committing(&b, "live/1");
         stalled
             .recv_timeout(CAP)
