@@ -1163,15 +1163,11 @@ fn unstacked_sibling_refusal(
             }
         }
     }
-    let mut refused = Vec::new();
+    let mut refused: Vec<(String, &str, Vec<String>)> = Vec::new();
     for (id, lines) in siblings {
         match (stack.read)(&id) {
             Ok(Some(row)) if matches!(row.state, Submitted | Certified | InDelivery) => {
-                refused.push(format!(
-                    "{id} ({}), in commits:\n{}",
-                    row.state.as_str(),
-                    lines.join("\n")
-                ));
+                refused.push((id, row.state.as_str(), lines));
             }
             Ok(_) => {}
             Err(e) => {
@@ -1185,18 +1181,20 @@ fn unstacked_sibling_refusal(
     if refused.is_empty() {
         return None;
     }
-    let ids: Vec<&str> = refused
+    let listing: Vec<String> = refused
         .iter()
-        .filter_map(|r| r.split_whitespace().next())
+        .map(|(id, state, lines)| format!("{id} ({state}), in commits:\n{}", lines.join("\n")))
+        .collect();
+    let exits: Vec<String> = refused
+        .iter()
+        .map(|(id, ..)| format!("`work stack-on {id}`"))
         .collect();
     Some((
         REFUSED,
         format!(
-            "refused: this branch carries the commits of {} not landed, and {bead_id}'s stack does not name {}:\n{}\nRecord the stack with `work stack-on {}`, or rebase the branch off those commits, then run `work submit` again",
-            if ids.len() == 1 { "a sibling" } else { "siblings" },
-            if ids.len() == 1 { "it" } else { "them" },
-            refused.join("\n"),
-            ids.join("`, `work stack-on ")
+            "refused: this branch carries commits of unlanded siblings, and {bead_id}'s stack does not name them:\n{}\nRecord the stack with {}, or rebase the branch off those commits, then run `work submit` again",
+            listing.join("\n"),
+            exits.join(" and ")
         ),
     ))
 }
@@ -6611,6 +6609,7 @@ mod tests {
         store: crate::control::store::Store<state_store::MemBackend>,
         git_calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
         sibling_commit: std::cell::Cell<bool>,
+        extra_commit: std::cell::RefCell<String>,
     }
 
     fn tip_of(n: char) -> String {
@@ -6636,6 +6635,7 @@ mod tests {
                 store,
                 git_calls: Default::default(),
                 sibling_commit: Default::default(),
+                extra_commit: Default::default(),
             };
             let create = |id: &str, stack: bead::Stack| {
                 assert!(!world
@@ -6760,6 +6760,7 @@ mod tests {
         ) -> (i32, String) {
             let calls = self.git_calls.clone();
             let sibling = self.sibling_commit.get();
+            let extra = self.extra_commit.borrow().clone();
             let held: Vec<String> = held.iter().map(|c| tip_of(*c)).collect();
             let git = move |a: &[&str]| -> (i32, String) {
                 calls
@@ -6774,7 +6775,7 @@ mod tests {
                     ["log", ..] => (
                         0,
                         format!(
-                            "{}{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e",
+                            "{extra}{}{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e",
                             if sibling {
                                 "aaaa1111\x1fsp-sib: theirs\x1fsp-sib: theirs\x1e"
                             } else {
@@ -6869,6 +6870,53 @@ mod tests {
     }
 
     #[test_id(tf071v4)]
+    #[test]
+    fn a_refusal_names_every_unstacked_sibling_with_its_exit_and_a_commit_naming_the_item_too_is_not_judged(
+    ) {
+        let w = Stacked::new(
+            &[],
+            &[
+                ("sp-sib", bead::BeadState::Submitted, 'a'),
+                ("sp-two", bead::BeadState::Certified, 'b'),
+            ],
+        );
+        w.sibling_commit.set(true);
+        *w.extra_commit.borrow_mut() =
+            "bbbb2222\x1fsp-two: theirs\x1fsp-two: theirs\x1e".to_string();
+        let (code, text) = w.submit(&[], None);
+        assert_eq!(code, REFUSED, "{text}");
+        assert!(
+            text.contains("sp-sib (SUBMITTED)")
+                && text.contains("sp-two (CERTIFIED)")
+                && text.contains("`work stack-on sp-sib` and `work stack-on sp-two`"),
+            "{text}"
+        );
+        let w = Stacked::new(&[], &[("sp-sib", bead::BeadState::Submitted, 'a')]);
+        *w.extra_commit.borrow_mut() =
+            "cccc3333\x1fsp-own: with sp-sib\x1fsp-own: with sp-sib\x1e".to_string();
+        assert_eq!(
+            w.submit(&[], None).0,
+            0,
+            "a commit naming the item is its own"
+        );
+    }
+
+    #[test_id(tdtomd7)]
+    #[test]
+    fn a_sibling_whose_row_cannot_be_read_is_cannot_tell() {
+        let commits = [commit("aaa1bbb2", "sp-sib: theirs\n")];
+        let stack = BranchStack {
+            ids: &[],
+            tips: &[],
+            read: &|_| Err("store down".into()),
+        };
+        let (code, text) =
+            unstacked_sibling_refusal(&commits, "sp-own", &stack, &|_| true).unwrap();
+        assert_eq!(code, CANNOT_TELL);
+        assert!(text.contains("sp-sib"), "{text}");
+    }
+
+    #[test_id(th1t7bd)]
     #[test]
     fn a_branch_carrying_a_landed_siblings_commits_submits() {
         let w = Stacked::new(&[], &[("sp-sib", bead::BeadState::Landed, 'a')]);
