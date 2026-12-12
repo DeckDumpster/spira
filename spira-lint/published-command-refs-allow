@@ -68,3 +68,5 @@
 2 test-x.sh
 4 testlib.sh
 4 verdict.sh
+1 work skuld-amend
+1 work skuld-file
