@@ -1262,6 +1262,7 @@ mod published {
 
 mod claim_view_read {
     use super::*;
+    use crate::store::RepairLabels;
     use serde_json::{json, Value};
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::sync::{Arc, Mutex};
@@ -1439,6 +1440,9 @@ mod claim_view_read {
             stack_max_depth: 4,
             run: "nonexistent/run".into(),
             queue_dir: "nonexistent/queue".into(),
+            repair_labels: RepairLabels(Ok(["incident", "spira-red-tracker", "mender-failure"]
+                .map(String::from)
+                .to_vec())),
             ..Config::default()
         };
         f(&mut Env {
@@ -1680,6 +1684,37 @@ mod claim_view_read {
             None,
         );
         assert!(unbiased[0].starts_with("sp-b0|"), "{unbiased:?}");
+    }
+
+    #[test_id(tm9s2wd)]
+    #[test]
+    fn under_a_bias_a_repair_label_that_does_not_resolve_refuses_the_claim_naming_the_key() {
+        let st = Store {
+            lc: LcClient::over(Arc::new(Biased), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
+        let mut stdin = std::io::empty();
+        let none = |_: &str| None;
+        let mut env = Env {
+            stdin: &mut stdin,
+            config: Config {
+                control_store: true,
+                run: "nonexistent/run".into(),
+                queue_dir: "nonexistent/queue".into(),
+                repair_labels: RepairLabels(Err(
+                    "SPIRA_MENDER_LABEL is not a registered config key".into(),
+                )),
+                ..Config::default()
+            },
+            lookup: &none,
+        };
+        let refused = viewed(&Args::parse(&[]).unwrap(), &mut env, &st)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(refused.contains("SPIRA_MENDER_LABEL"), "{refused}");
     }
 
     struct BadBias;

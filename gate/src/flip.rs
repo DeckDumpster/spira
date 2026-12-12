@@ -49,7 +49,16 @@ pub fn file_bead(
     title: &str,
     body: &str,
 ) -> Result<String, String> {
-    file_bead_via(&Bounded::output, tmp_dir, repo, persona, tag, title, body)
+    file_bead_via(
+        &Bounded::output,
+        tmp_dir,
+        repo,
+        persona,
+        tag,
+        title,
+        body,
+        None,
+    )
 }
 
 /// Files a flipped test's fix item as builder work, its child run by `run`.
@@ -60,10 +69,33 @@ pub fn file_fix_via(
     title: &str,
     body: &str,
 ) -> Result<String, String> {
-    file_bead_via(run, tmp_dir, repo, "builder", "flip", title, body)
+    file_bead_via(run, tmp_dir, repo, "builder", "flip", title, body, None)
 }
 
-/// [`file_bead`], its child run by `run`.
+/// [`file_fix_via`] for a test that flipped in the gate of `bead`, which the item records as the
+/// one it came from.
+pub fn file_fix_from_via(
+    run: Runner,
+    tmp_dir: &Path,
+    repo: &str,
+    title: &str,
+    body: &str,
+    bead: &str,
+) -> Result<String, String> {
+    file_bead_via(
+        run,
+        tmp_dir,
+        repo,
+        "builder",
+        "flip",
+        title,
+        body,
+        Some(bead),
+    )
+}
+
+/// [`file_bead`], its child run by `run`; `came_from` is the item the new one is filed from.
+#[allow(clippy::too_many_arguments)]
 pub fn file_bead_via(
     run: Runner,
     tmp_dir: &Path,
@@ -72,6 +104,7 @@ pub fn file_bead_via(
     tag: &str,
     title: &str,
     body: &str,
+    came_from: Option<&str>,
 ) -> Result<String, String> {
     fs::create_dir_all(tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let now = spira_config::vtime::now_epoch();
@@ -92,6 +125,7 @@ pub fn file_bead_via(
                 "--body-file",
             ])
             .arg(&tmp)
+            .args(came_from.into_iter().flat_map(|b| ["--came-from", b]))
             .arg("--json")
             .stdin(Stdio::null()))
         .map_err(|e| format!("bead.sh file: {e}"))
@@ -259,6 +293,46 @@ mod tests {
                 .unwrap_err()
                 .contains("exited 3")
         );
+    }
+
+    #[test_id(t5c8vkp)]
+    #[test]
+    fn a_fix_item_filed_from_a_gate_names_the_item_as_its_origin_and_a_round_flip_names_none() {
+        let dir = testkit::TempDir::new("gate-flip-fix-origin");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_RELEASE", Some(&dir.path().to_string_lossy())),
+            (
+                "SPIRA_HOME",
+                Some(&testkit::manifest_dir().join("../spira").to_string_lossy()),
+            ),
+        ]);
+        let args_of = |from: Option<&str>| {
+            let seen = std::cell::RefCell::new(Vec::new());
+            let run = |c: &mut Bounded| {
+                *seen.borrow_mut() = c
+                    .get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<String>>();
+                Ok(Output {
+                    status: std::os::unix::process::ExitStatusExt::from_raw(0),
+                    stdout: br#"{"id":"sp-fix"}"#.to_vec(),
+                    stderr: vec![],
+                })
+            };
+            spira_config::process::with_fresh(|| match from {
+                Some(b) => file_fix_from_via(&run, dir.path(), "r", "t", "b", b),
+                None => file_fix_via(&run, dir.path(), "r", "t", "b"),
+            })
+            .unwrap()
+            .unwrap();
+            seen.into_inner()
+        };
+        let from = args_of(Some("sp-g1"));
+        let at = from.iter().position(|a| a == "--came-from").expect("named");
+        assert_eq!(from[at + 1], "sp-g1");
+        assert!(!args_of(None).contains(&"--came-from".to_string()));
     }
 
     #[test_id(tm82gob)]

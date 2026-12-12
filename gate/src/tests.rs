@@ -112,6 +112,8 @@ struct Fake {
     lc_denies: RefCell<Vec<String>>,
     /// (repo, test, title, body) of each fix bead filed for a flip the gate proved.
     fix_beads: RefCell<Vec<(String, String, String, String)>>,
+    /// The item in whose gate each fix bead's test flipped.
+    fix_origins: RefCell<Vec<String>>,
     /// (test, bead, reason) of each registry row written for such a flip.
     registry_rows: RefCell<Vec<(String, String, String)>>,
     /// Why filing a fix bead, or writing its row, is refused.
@@ -378,6 +380,7 @@ impl Fake {
             flips: RefCell::new(Vec::new()),
             lc_denies: RefCell::new(Vec::new()),
             fix_beads: RefCell::new(Vec::new()),
+            fix_origins: RefCell::new(Vec::new()),
             registry_rows: RefCell::new(Vec::new()),
             fix_refused: RefCell::new(None),
             row_refused: RefCell::new(None),
@@ -980,6 +983,7 @@ impl World for Fake {
     }
     fn file_flip_fix(
         &self,
+        bead: &str,
         repo: &str,
         test: &str,
         title: &str,
@@ -988,6 +992,7 @@ impl World for Fake {
         if let Some(e) = self.fix_refused.borrow().clone() {
             return Err(e);
         }
+        self.fix_origins.borrow_mut().push(bead.into());
         let mut all = self.fix_beads.borrow_mut();
         all.push((repo.into(), test.into(), title.into(), body.into()));
         Ok(format!("sp-fix{}", all.len()))
@@ -4663,6 +4668,15 @@ fn a_flipped_tests_fix_item_body_names_what_to_build_under_a_build_heading() {
     let body = f.fix_beads.borrow()[0].3.clone();
     let after = body.split_once("## Build\n").expect(&body).1;
     assert!(after.lines().any(|l| !l.trim().is_empty()), "{body}");
+}
+
+#[test_id(tg4q7zn)]
+#[test]
+fn a_flipped_tests_fix_item_is_filed_from_the_item_whose_gate_it_flipped_in() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    *f.flip_judge.borrow_mut() = flip_ruling(FlipCall::Test);
+    assert_eq!(f.run(), PASS);
+    assert_eq!(*f.fix_origins.borrow(), [BR.trim_start_matches("spira/")]);
 }
 
 #[test_id(tfkt6ej)]

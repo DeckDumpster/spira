@@ -1214,18 +1214,20 @@ impl World for Real {
     }
     fn file_flip_fix(
         &self,
+        bead: &str,
         repo: &str,
         _test: &str,
         title: &str,
         body: &str,
     ) -> Result<String, String> {
         let run = spira_config::process::cfg("SPIRA_RUN")?;
-        crate::flip::file_fix_via(
+        crate::flip::file_fix_from_via(
             &spira_config::bounded::Bounded::output,
             &Path::new(&run).join("tmp"),
             repo,
             title,
             body,
+            bead,
         )
     }
     fn gate_judge(&self, ask: &crate::ports::JudgeAsk) -> Result<crate::ports::Judged, String> {

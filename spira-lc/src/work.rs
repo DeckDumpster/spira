@@ -2694,17 +2694,19 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         priority: rank.as_ref().map(|r| r.priority),
         statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
     };
-    let file = |f: &Filing, parent: Option<&str>, considered: Option<&str>| {
-        crate::bd::file_child(
-            f.title,
-            f.persona,
-            f.repo,
-            parent,
-            f.body,
-            considered,
-            f.priority.map(|p| p.to_string()).as_deref(),
-        )
-    };
+    let file =
+        |f: &Filing, parent: Option<&str>, considered: Option<&str>, came_from: Option<&str>| {
+            crate::bd::file_child(
+                f.title,
+                f.persona,
+                f.repo,
+                parent,
+                f.body,
+                considered,
+                f.priority.map(|p| p.to_string()).as_deref(),
+                came_from,
+            )
+        };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
     let filed = file_and_bind(
         &filing,
@@ -2728,6 +2730,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 Some(b),
                 None,
                 priority.as_deref(),
+                None,
             )
         },
         crate::bd::add_blocker,
@@ -2917,6 +2920,8 @@ enum End {
 #[derive(Debug, PartialEq, Eq)]
 struct Binding<'a> {
     parent: Option<&'a str>,
+    /// The item a prerequisite was split out of: it has no parent to say so.
+    came_from: Option<&'a str>,
     split_label: bool,
     edge: Option<(End, End)>,
 }
@@ -2934,6 +2939,7 @@ fn binding<'a>(f: &Filing<'a>) -> Binding<'a> {
     let parent = edge.is_none().then_some(f.bound);
     Binding {
         parent,
+        came_from: f.prerequisite.then_some(f.bound),
         split_label: parent.is_some() && f.verb == "split",
         edge,
     }
@@ -2941,7 +2947,7 @@ fn binding<'a>(f: &Filing<'a>) -> Binding<'a> {
 
 fn file_and_bind(
     f: &Filing,
-    file: impl FnOnce(&Filing, Option<&str>, Option<&str>) -> Result<String, String>,
+    file: impl FnOnce(&Filing, Option<&str>, Option<&str>, Option<&str>) -> Result<String, String>,
     note: impl FnOnce(&str, &str) -> Result<(), String>,
     register: impl FnOnce(&str) -> (i32, String),
     label: impl FnOnce(&str, &str) -> Result<(), String>,
@@ -2949,7 +2955,12 @@ fn file_and_bind(
 ) -> (i32, String) {
     let tie = binding(f);
     let pilgrim = blocking_edge(f.verb, f.actor, End::Bound, End::New).is_some();
-    let new_id = match file(f, tie.parent, pilgrim.then_some(PILGRIM_CONTRACT_REASON)) {
+    let new_id = match file(
+        f,
+        tie.parent,
+        pilgrim.then_some(PILGRIM_CONTRACT_REASON),
+        tie.came_from,
+    ) {
         Ok(id) => id,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
@@ -5167,7 +5178,7 @@ mod tests {
         let mut notes = vec![];
         let (code, id) = super::file_and_bind(
             &f,
-            |f, _, _| {
+            |f, _, _, _| {
                 seen.set(f.priority);
                 Ok("sp-new".to_string())
             },
@@ -5308,7 +5319,7 @@ mod tests {
             let mut notes = vec![];
             let (code, out) = super::file_and_bind(
                 &f,
-                |_, _, _| Ok("sp-new".to_string()),
+                |_, _, _, _| Ok("sp-new".to_string()),
                 |on, text| {
                     notes.push(format!("{on}: {text}"));
                     Ok(())
@@ -5337,7 +5348,7 @@ mod tests {
         let mut registered = false;
         let (code, out) = super::file_and_bind(
             &f,
-            |_, _, _| Ok("sp-new".to_string()),
+            |_, _, _, _| Ok("sp-new".to_string()),
             |_, _| Err("boom".into()),
             |_| {
                 registered = true;
@@ -6732,6 +6743,7 @@ mod tests {
             tie,
             super::Binding {
                 parent: None,
+                came_from: Some("sp-b0"),
                 split_label: false,
                 edge: Some((super::End::Bound, super::End::New))
             }
@@ -6749,6 +6761,7 @@ mod tests {
             tie,
             super::Binding {
                 parent: Some("sp-b0"),
+                came_from: None,
                 split_label: true,
                 edge: None
             }
@@ -6766,6 +6779,7 @@ mod tests {
             tie,
             super::Binding {
                 parent: None,
+                came_from: None,
                 split_label: false,
                 edge: Some((super::End::Bound, super::End::New))
             }
@@ -6785,6 +6799,7 @@ mod tests {
                 tie,
                 super::Binding {
                     parent: None,
+                    came_from: None,
                     split_label: false,
                     edge: Some((super::End::New, super::End::Bound))
                 },
@@ -6799,8 +6814,9 @@ mod tests {
         let said = |c: String| calls.borrow_mut().push(c);
         let out = super::file_and_bind(
             f,
-            |_, parent, _| {
-                said(format!("file parent={parent:?}"));
+            |_, parent, _, came_from| {
+                let origin = came_from.map_or(String::new(), |c| format!(" came_from={c}"));
+                said(format!("file parent={parent:?}{origin}"));
                 Ok("sp-new".to_string())
             },
             |_, _| Ok(()),
@@ -6832,7 +6848,10 @@ mod tests {
             Ok(()),
         );
         assert_eq!(out, (0, "sp-new".to_string()));
-        assert_eq!(calls, ["file parent=None", "block sp-b0 on sp-new"]);
+        assert_eq!(
+            calls,
+            ["file parent=None came_from=sp-b0", "block sp-b0 on sp-new"]
+        );
         let (_, calls) = bound_calls(&split(), Ok(()));
         assert_eq!(
             calls,

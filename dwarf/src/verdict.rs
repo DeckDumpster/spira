@@ -12,6 +12,10 @@ use crate::util;
 
 pub const PROD_DIRTY: &str = "prod-dirty";
 pub const UNFINISHED_REASON: &str = "unfinished-reason";
+
+fn unfinished_refusal(hit: &str, id: &str) -> String {
+    format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh file ... --came-from {id}, cite its id in the reason, then close; (b) groomer depends-on-fix {id} --fix <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it).")
+}
 pub const GROOM_SILENT: &str = "groom-silent";
 
 /// `verdict_committed <repo> <branch> <id> [window]` -> is a commit naming `id` already on
@@ -294,9 +298,9 @@ impl Run<'_> {
                     .exec("strand", &s(&["close-reason", &cr]), None, None);
                 let hit = if o.success() { o.text() } else { String::new() };
                 if !hit.is_empty() {
-                    self.refuse(submitted, UNFINISHED_REASON, &format!("Reopened by dwarf: close reason contains a statute phrase (\"{hit}\") that says the work is not done (law-no-close-reason-admits-unfinished). A remainder is a bead, not a sentence in the close reason. Two endings: (a) file the remainder with bead.sh, cite its id in the reason, then close; (b) groomer depends-on-fix {id} --fix <blocker-bead> if a fix is already in flight (law-a-bug-with-a-fix-in-flight-depends-on-it)."));
+                    self.refuse(submitted, UNFINISHED_REASON, &unfinished_refusal(&hit, &id));
                     self.ts_print(&format!("{f}: {id} REOPENED — close reason contains statute phrase: {hit}. Override: SPIRA_CLOSE_REASON_OVERRIDE=<why>"));
-                    self.requeue(UNFINISHED_REASON, format!("Close reason contained a statute phrase (\"{hit}\"). File the remainder as a bead, cite its id in the reason, then re-close."));
+                    self.requeue(UNFINISHED_REASON, format!("Close reason contained a statute phrase (\"{hit}\"). File the remainder as a bead with `--came-from {id}`, cite its id in the reason, then re-close."));
                 }
             }
         }
@@ -432,6 +436,13 @@ mod tests {
     use super::*;
     use crate::util::Out;
     use std::collections::BTreeMap;
+
+    #[test_id(tn7w3hs)]
+    #[test]
+    fn the_remainder_instruction_names_the_item_the_remainder_came_from() {
+        let text = unfinished_refusal("not done", "sp-me1");
+        assert!(text.contains("--came-from sp-me1"), "{text}");
+    }
 
     // ---- verdict_committed -----------------------------------------------------------
 

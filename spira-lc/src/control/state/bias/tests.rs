@@ -283,6 +283,82 @@ fn under_a_bias_the_answer_carries_it_the_parents_and_each_rows_reference_from_o
     assert_eq!(answer["parents"][0]["id"], "sp-e");
 }
 
+/// Reads whose claim read follows each row's origin, as the served store's does.
+struct Origins(std::sync::Mutex<usize>);
+
+impl claimable::Inputs for Origins {
+    fn row_prefix(&self) -> Result<String, String> {
+        claimable::FIXED.row_prefix()
+    }
+    fn config(&self) -> Result<claimable::Config, String> {
+        claimable::FIXED.config()
+    }
+    fn statuses(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
+        claimable::FIXED.statuses(ids)
+    }
+    fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        claimable::FIXED.items(ids)
+    }
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        *self.0.lock().unwrap() += 1;
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        crate::plan::with_origins(&ids, &|ids| {
+            let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+            Ok(claimable::FIXED
+                .items(&ids)?
+                .into_iter()
+                .map(|mut row| {
+                    row["came_from"] = match row["id"].as_str() {
+                        Some("sp-a") => serde_json::json!("sp-closed"),
+                        _ => serde_json::Value::Null,
+                    };
+                    row
+                })
+                .collect())
+        })
+    }
+    fn run_dir(&self) -> Result<std::path::PathBuf, String> {
+        claimable::FIXED.run_dir()
+    }
+    fn partitions(
+        &self,
+        config: &claimable::Config,
+    ) -> Result<Vec<spira_config::runes::Partition>, String> {
+        claimable::FIXED.partitions(config)
+    }
+    fn partitions_stamp(&self) -> Result<spira_config::runes::PartitionsStamp, String> {
+        claimable::FIXED.partitions_stamp()
+    }
+}
+
+#[test_id(tc7y1ps)]
+#[test]
+fn under_a_bias_a_candidates_closed_origin_is_in_the_answer_from_the_one_content_call() {
+    let r = Rig::new();
+    r.with_a_child_of_an_item_that_is_not_a_candidate();
+    r.ok(&["bias", "set", "label:x", "--actor", "op"]);
+    let inputs = Origins(std::sync::Mutex::new(0));
+    let call = Call {
+        now: 1_000,
+        request: "t/claimable",
+        inputs: &inputs,
+    };
+    let (code, out) = claimable::run(&r.store, &["claimable".to_string()], &inputs, &call);
+    assert_eq!(code, 0, "{out}");
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let carried: Vec<&str> = answer["parents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(carried.contains(&"sp-closed"), "{carried:?}");
+    assert_eq!(*inputs.0.lock().unwrap(), 1);
+}
+
 #[test_id(tx5gq0w)]
 #[test]
 fn with_no_bias_the_answer_and_its_one_content_read_are_the_plain_ones() {
@@ -336,8 +412,18 @@ fn a_bias_row_adds_only_the_bias_and_the_parents_to_the_claimable_answer() {
 #[test_id(tkc3x7p)]
 #[test]
 fn bias_groups_counts_a_group_wholly_in_flight_as_matched_and_not_claimable() {
+    let dir = testkit::TempDir::new("bias-groups-repairs");
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_INCIDENT_LABEL", "g-r"),
+            ("SPIRA_RED_TRACKER_LABEL", "g-s"),
+            ("SPIRA_MENDER_LABEL", "g-t"),
+        ],
+    );
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy()))]);
     let r = Rig::new();
-    for id in ["sp-a1", "sp-b1", "sp-c1"] {
+    for id in ["sp-a1", "sp-b1", "sp-c1", "sp-r1"] {
         assert_eq!(
             r.call(&["create-bead", id, "--ready", "--repo", "harness"])
                 .0,
@@ -371,7 +457,8 @@ fn bias_groups_counts_a_group_wholly_in_flight_as_matched_and_not_claimable() {
         inputs: &reads,
     };
     let args = vec!["bias".to_string(), "groups".to_string()];
-    let (code, out) = state::run(&r.store, &args, &call);
+    let (code, out) = spira_config::process::with_fresh(|| state::run(&r.store, &args, &call))
+        .expect("the fixture resolves");
     assert_eq!(code, 0, "{out}");
     let standing: spira_store::bias::Standing = serde_json::from_str(&out).unwrap();
     let seen: Vec<(&str, usize, usize)> = standing
@@ -388,7 +475,11 @@ fn bias_groups_counts_a_group_wholly_in_flight_as_matched_and_not_claimable() {
             ("rest", 0, 0)
         ]
     );
-    assert_eq!(standing.next.unwrap().group, "label:g-b");
+    let next = standing.next.unwrap();
+    assert_eq!(
+        next.group, "repair",
+        "a repair is in no group and ranks first"
+    );
     r.ok(&["bias", "clear", "--actor", "op"]);
     let (code, out) = state::run(&r.store, &args, &call);
     assert_eq!((code, out.as_str()), (0, "null"));
