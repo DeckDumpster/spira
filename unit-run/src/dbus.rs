@@ -508,10 +508,10 @@ impl Conn {
         }
     }
 
-    /// Every call until the next `bound_until` also ends by `until`, so several calls share one
+    /// Every call until the next `bound` also ends `within` this one, so several calls share one
     /// deadline.
-    pub fn bound_until(&mut self, until: Option<Instant>) {
-        self.until = until;
+    pub fn bound(&mut self, within: Option<Duration>) {
+        self.until = within.map(|d| Instant::now() + d);
     }
 
     /// Leaves the start's wait: every call after this keeps the call deadline.
@@ -1031,7 +1031,7 @@ mod tests {
     fn a_call_past_the_shared_bound_is_refused_without_waiting_for_the_bus() {
         let (mine, _peer) = UnixStream::pair().unwrap();
         let mut c = Conn::over(mine);
-        c.bound_until(Some(Instant::now()));
+        c.bound(Some(Duration::ZERO));
         assert_eq!(
             c.call("d", "/p", "i", "GetAll", None), // not a path: a D-Bus object path
             Err("GetAll: no reply within 5s".into())
@@ -1045,7 +1045,7 @@ mod tests {
         peer.write_all(&encode_empty_return(1, 1)).unwrap();
         let mut c = Conn::over(mine);
         c.call_deadline = Duration::from_secs(3600);
-        c.bound_until(Some(Instant::now() + Duration::from_secs(60)));
+        c.bound(Some(Duration::from_secs(60)));
         c.call("d", "/p", "i", "GetAll", None).unwrap(); // not a path: a D-Bus object path
         let waits = c.sock.read_timeout().unwrap().unwrap();
         assert!(waits <= Duration::from_secs(60), "{waits:?}");
@@ -1058,7 +1058,7 @@ mod tests {
         peer.write_all(&signal("/p", "", &[])).unwrap(); // not a path: a D-Bus object path
         peer.write_all(&encode_empty_return(2, 1)).unwrap();
         let mut c = Conn::over(mine);
-        c.bound_until(Some(Instant::now()));
+        c.bound(Some(Duration::ZERO));
         assert_eq!(
             c.await_reply("GetAll", 1),
             Err("GetAll: no reply within 5s".into())

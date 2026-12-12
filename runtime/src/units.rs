@@ -2132,8 +2132,8 @@ mod systemd {
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String>;
         fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>);
         fn end_start(&mut self) {}
-        /// Every call until the next `bound_until` ends by `until`.
-        fn bound_until(&mut self, until: Option<std::time::Instant>);
+        /// Every call until the next `bound` ends `within` this one.
+        fn bound(&mut self, within: Option<Duration>);
     }
 
     impl Bus for Conn {
@@ -2161,8 +2161,8 @@ mod systemd {
             Conn::end_start(self)
         }
 
-        fn bound_until(&mut self, until: Option<std::time::Instant>) {
-            Conn::bound_until(self, until)
+        fn bound(&mut self, within: Option<Duration>) {
+            Conn::bound(self, within)
         }
 
         fn try_clone_fd(&self) -> std::result::Result<std::os::fd::OwnedFd, String> {
@@ -2666,11 +2666,9 @@ mod systemd {
             &mut self,
             read: impl FnOnce(&mut B) -> std::result::Result<T, String>,
         ) -> std::result::Result<T, String> {
-            self.bus.bound_until(Some(
-                std::time::Instant::now() + unit_run::dbus::CALL_DEADLINE,
-            ));
+            self.bus.bound(Some(unit_run::dbus::CALL_DEADLINE));
             let got = read(&mut self.bus);
-            self.bus.bound_until(None);
+            self.bus.bound(None);
             got
         }
 
@@ -4931,7 +4929,7 @@ mod tests {
             sent: Arc<Mutex<Vec<Sent>>>,
             answers: Arc<Mutex<BTreeMap<String, Vec<Val>>>>,
             errors: Arc<Mutex<BTreeMap<String, String>>>,
-            bounds: Arc<Mutex<Vec<std::time::Instant>>>,
+            bounds: Arc<Mutex<Vec<Duration>>>,
             signals: Arc<Mutex<VecDeque<Msg>>>,
             wire: Arc<
                 std::sync::OnceLock<(
@@ -5030,9 +5028,9 @@ mod tests {
             fn on_pending(&mut self, f: Arc<dyn Fn() + Send + Sync>) {
                 *self.0.on_pending.lock().unwrap() = Some(f);
             }
-            fn bound_until(&mut self, until: Option<std::time::Instant>) {
-                self.0.bounds.lock().unwrap().extend(until);
-                let bound = if until.is_some() { "bound" } else { "unbound" };
+            fn bound(&mut self, within: Option<Duration>) {
+                self.0.bounds.lock().unwrap().extend(within);
+                let bound = if within.is_some() { "bound" } else { "unbound" };
                 self.0.calls.lock().unwrap().push(bound.into());
             }
         }
@@ -5188,12 +5186,7 @@ mod tests {
                     kind: "oneshot".into(),
                 }))
             );
-            let latest = std::time::Instant::now() + unit_run::dbus::CALL_DEADLINE;
-            let bounds = f.bounds.lock().unwrap().clone();
-            assert!(
-                matches!(bounds[..], [until] if until <= latest),
-                "{bounds:?}"
-            );
+            assert_eq!(*f.bounds.lock().unwrap(), [unit_run::dbus::CALL_DEADLINE]);
             assert_eq!(
                 f.calls()[before..],
                 [
