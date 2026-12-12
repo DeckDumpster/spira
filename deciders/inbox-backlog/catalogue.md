@@ -1,6 +1,6 @@
 #### `inbox-backlog` (CORE)
 
-**Trigger:** A poll of 300 s, or the moment a row's oldest actionable line reaches `SPIRA_NOTIFY_AGE`
+**Trigger:** A sampler of 300 s, or the moment a row's oldest actionable line reaches `SPIRA_NOTIFY_AGE`
 
 **Reads:** Every active watcher row's line count, read cursor and unread lines, from the `rows` fact of `source-watchers`, the program the scheduler hosts over a local socket (its facts are declared in `source-watchers/program.json`)
 

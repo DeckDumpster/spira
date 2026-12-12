@@ -591,11 +591,10 @@ pub(crate) fn keeping_the_end(line: String) -> String {
 
 /// Whether a repository's issues could not be read, which only a later read can mend.
 pub(crate) fn unread(snap: &Snapshot) -> bool {
-    snap.targets.iter().any(|t| {
-        matches!(
-            snap.pages.get(&t.slug),
-            Some(Pages::Error(_) | Pages::RateLimited { .. })
-        )
+    snap.targets.iter().any(|t| match snap.pages.get(&t.slug) {
+        Some(Pages::Error(_)) => true,
+        Some(Pages::RateLimited { reset }) => *reset <= snap.now,
+        _ => false,
     })
 }
 

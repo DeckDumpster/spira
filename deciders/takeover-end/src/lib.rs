@@ -33,6 +33,10 @@ impl Decider for Decide {
         EVERY_MS
     }
 
+    fn period_ms(_: &bool) -> u64 {
+        EVERY_MS
+    }
+
     fn configure(values: &Values) -> Result<bool, String> {
         Ok(reaper_off(values.get("SPIRA_SKIP_RECLAIM")?))
     }
@@ -43,6 +47,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, (), bool>) -> Decision<()> {
         let mut effects = vec![];
+        let mut held = false;
         if let (Event::Woke, Ok(facts), false) = (input.event, input.facts, *input.config) {
             let read = (|| {
                 Ok::<_, String>((
@@ -50,6 +55,9 @@ impl Decider for Decide {
                     facts.published::<Liveness>(LIVENESS)?,
                 ))
             })();
+            held = read
+                .as_ref()
+                .map_or(true, |(rows, _)| rows.iter().any(|r| r.takeover_owner.is_some()));
             for row in read.iter().flat_map(|(rows, _)| rows) {
                 let gone = |o: &str| {
                     read.iter()
@@ -80,7 +88,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry: (),
-            next_wake_ms: None,
+            next_wake_ms: held.then(|| input.now_ms + EVERY_MS),
         }
     }
 }

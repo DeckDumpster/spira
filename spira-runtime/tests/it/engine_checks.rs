@@ -156,6 +156,82 @@ fn an_idle_hour_with_no_store_views_runs_no_row_without_a_period_because_time_pa
     );
 }
 
+/// What a row is woken by now that no timer runs it: a unit's end, a topic or a file.
+#[test_id(tmn1w3s)]
+#[test]
+fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
+    let store = LcStore::serving("row-causes");
+    let root = testkit::TempDir::new("row-causes");
+    let settings = crate::settings::settings_over(&store, root.path());
+    let regs = spira_runtime::registrations(&settings);
+    let wake = |row: &str| {
+        regs.iter()
+            .find(|r| r.name == row)
+            .and_then(|r| r.wake.clone())
+            .unwrap_or_else(|| panic!("{row} is not registered with a wake"))
+    };
+    let mut missing = vec![];
+    for row in [
+        "cold-overlap-check",
+        "dead-holder-reclaim",
+        "failed-unit",
+        "failing-units-check",
+        "oom-restarts-check",
+        "release-currency-check",
+        "release-skew-check",
+        "session-leftover-check",
+        "takeover-end",
+    ] {
+        let w = wake(row);
+        if !w.units.iter().any(|u| u == "*") || !w.topics.iter().any(|t| t.starts_with("unit/")) {
+            missing.push(format!("{row}: a unit's end, {:?} {:?}", w.units, w.topics));
+        }
+    }
+    for (row, topic) in [
+        ("cold-overlap-check", "host/pressure"),
+        ("concierge.ensure", "subscriber/concierge/#"),
+        ("lock-holders-check", "ref/#"),
+        ("throttle-check", "ref/#"),
+        ("pilgrimage-close", "ref/+/refs/heads/spira/#"),
+    ] {
+        let w = wake(row);
+        if !w.topics.iter().any(|t| t == topic) {
+            missing.push(format!("{row}: {topic}, {:?}", w.topics));
+        }
+    }
+    for (row, file) in [
+        ("failed-unit", "world.halted"),
+        ("gate-silent", "world.draining"),
+        ("gate-slow", "world.draining"),
+        ("idle-while-ready", "world.halted"),
+        ("report", "world.halted"),
+    ] {
+        let w = wake(row);
+        if !w.files.iter().any(|f| f.ends_with(file)) {
+            missing.push(format!("{row}: {file}, {:?}", w.files));
+        }
+    }
+    for row in [
+        "deploy-fault-check",
+        "inbox-mail",
+        "overrides",
+        "queue-starved",
+        "stale-ask-holds",
+    ] {
+        let w = wake(row);
+        if w.files.is_empty() {
+            missing.push(format!("{row}: no file is watched"));
+        }
+    }
+    if !wake("bead-sweep").reads.contains(&"bias/") {
+        missing.push("bead-sweep: bias/".to_string());
+    }
+    assert!(
+        missing.is_empty(),
+        "causes no longer declared: {missing:#?}"
+    );
+}
+
 /// The period-less rows that ran in the second idle hour, after one to settle.
 fn moved_in_an_idle_hour(store: &LcStore, settings: &Settings, views: bool) -> Vec<(String, u64)> {
     let regs = spira_runtime::registrations(settings);

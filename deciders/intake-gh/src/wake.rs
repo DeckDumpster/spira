@@ -217,12 +217,17 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let rows = rows_given(input);
     let snap = &with_rows(snap, rows.as_deref());
     let (mut next, acts, refused) = super::judge(carry, snap);
+    let wait = (!snap.offline)
+        .then(|| super::judge::look_after_ms(&next, snap, refused.is_some()))
+        .flatten()
+        .map(|ms| input.now_ms + ms);
+    // A repo left unread is owed to the next cause, whatever deadline is armed meanwhile.
     next.look_at = if snap.offline {
         carry.look_at
+    } else if super::judge::unread(snap) {
+        Some(input.now_ms)
     } else {
-        super::judge::look_after_ms(&next, snap, refused.is_some())
-            .map(|ms| input.now_ms + ms)
-            .or_else(|| super::judge::unread(snap).then_some(input.now_ms))
+        wait
     };
     let (asking, uncovered) = asking_of(snap, &carry.asking);
     next.asking = asking;
@@ -295,7 +300,11 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     Decision {
         effects,
         // A look owed but due now waits for its next cause; a row not yet read is asked at once.
-        next_wake_ms: next.look_at.filter(|at| uncovered || *at > input.now_ms),
+        next_wake_ms: if uncovered {
+            next.look_at
+        } else {
+            wait.or(next.look_at).filter(|at| *at > input.now_ms)
+        },
         carry: next,
     }
 }

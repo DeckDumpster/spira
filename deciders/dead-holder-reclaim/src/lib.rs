@@ -126,6 +126,10 @@ impl Decider for Decide {
         EVERY_MS
     }
 
+    fn period_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             grace_secs: reclaim_grace_secs(values.get("SPIRA_RECLAIM_GRACE_SECS")?),
@@ -139,6 +143,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
         let config = input.config;
+        let sample = input.now_ms + EVERY_MS;
         let mut next = None;
         let mut effects = vec![];
         if let (Event::Woke, Ok(facts), false) = (input.event, input.facts, config.off) {
@@ -167,7 +172,11 @@ impl Decider for Decide {
                         effects.extend(reclaim(row, ago, now_s));
                     }
                 }
-                next = next_due(&rows, input.now_ms, config.grace_secs);
+                let due = next_due(&rows, input.now_ms, config.grace_secs);
+                let held = rows.iter().any(|r| r.state == "WORKING" && !waiting(r));
+                next = held.then(|| due.map_or(sample, |d| d.min(sample))).or(due);
+            } else {
+                next = Some(sample);
             }
         }
         Decision {

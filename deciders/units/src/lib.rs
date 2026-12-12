@@ -191,7 +191,7 @@ mod tests {
 
     #[test_id(tbzbskh)]
     #[test]
-    fn a_wake_asks_the_source_for_the_units_and_wakes_again_at_the_backstop() {
+    fn a_wake_asks_the_source_for_the_units_and_leaves_the_backstop_to_the_engine() {
         let d = turn_of(
             &Decide,
             &limits(),
@@ -203,7 +203,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, "source-host.units.read");
-        assert_eq!(d.next_wake_ms, Some(7_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tdixubh)]

@@ -232,6 +232,7 @@ fn rows_of(facts: &Facts) -> Result<Vec<Certified>, String> {
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["ref/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS

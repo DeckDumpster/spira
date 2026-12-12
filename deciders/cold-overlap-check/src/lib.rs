@@ -52,6 +52,7 @@ pub struct Decide;
 
 impl Probe for Decide {
     const FACT: &'static str = READ;
+    const SAMPLED: bool = true;
     const CAUSE: &'static str = "cold-overlap";
     type Config = Config;
     type Own = ();
@@ -77,6 +78,10 @@ impl Decider for Decide {
     const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &Config) -> u64 {
         EVERY_MS
     }
 
@@ -256,7 +261,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(d.next_wake_ms, None);
+        assert_eq!(d.next_wake_ms, Some(1_000_000 + EVERY_MS));
     }
 
     #[test_id(tm7kzj9)]

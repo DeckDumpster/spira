@@ -234,24 +234,24 @@ fn a_check_that_passes_satisfies_the_ask_and_asks_for_the_close_quoting_its_comm
 
 #[test_id(twuefia)]
 #[test]
-fn a_check_that_fails_leaves_the_ask_open_and_arms_no_timer() {
+fn a_check_that_fails_leaves_the_ask_open_and_is_asked_again_a_cadence_later() {
     let d = checked(&carry(&[("a", Phase::Checking)]), "a", 1);
     assert_eq!(d.carry.asks["a"], Phase::StillOpen);
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
     let again = checked(&carry(&[("a", Phase::StillOpen)]), "a", 2);
     assert_eq!(again.carry.asks["a"], Phase::StillOpen);
-    assert_eq!(again.next_wake_ms, None);
+    assert_eq!(again.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(tnmvv2f)]
 #[test]
-fn a_check_that_times_out_leaves_the_ask_open_and_arms_no_timer() {
+fn a_check_that_times_out_leaves_the_ask_open_and_is_asked_again_a_cadence_later() {
     let held = carry(&[("a", Phase::Checking)]);
     let timed_out = Outcome::TimedOut { lost_at_restart: false };
     let d = turn(&held, &answer(CHECK, &check_job("a"), timed_out), Ok(&Facts::default()));
     assert_eq!((d.carry.clone(), d.effects.len()), (held.clone(), 0));
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
     let ran_out = json!({"id": "a", "rc": 124, "output": "bounded"}).to_string();
     let d = turn(&held, &answer(CHECK, &check_job("a"), Outcome::Succeeded(ran_out)), Ok(&Facts::default()));
     assert_eq!(d.carry.asks["a"], Phase::StillOpen);

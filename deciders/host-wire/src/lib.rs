@@ -292,7 +292,6 @@ pub fn turn<C>(
         Event::Woke => {
             effects.push(read(row.read, ask));
             asked_ms = input.now_ms;
-            next_wake_ms = Some(input.now_ms + limits.backstop_ms);
         }
         Event::Answered { asked, outcome } if asked.name == row.read => {
             let judged = match outcome {

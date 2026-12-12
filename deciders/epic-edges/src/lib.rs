@@ -139,7 +139,7 @@ impl Decide {
             return Decision {
                 effects: vec![add(now, child, epic)],
                 carry: input.carried.clone(),
-                next_wake_ms: Some(now + limits.backstop_ms),
+                next_wake_ms: None,
             };
         }
         let mut keep = input.carried.keep.clone();
@@ -181,7 +181,7 @@ impl Decide {
                 epics,
                 restore: None,
             },
-            next_wake_ms: Some(if recheck { now } else { due }),
+            next_wake_ms: if recheck { Some(now) } else { due },
         }
     }
 
@@ -444,7 +444,7 @@ mod tests {
             let d = turn(now, &carried, Ok(&f));
             steps += calls(&d.effects).iter().filter(|c| c[0] == "content").count();
             raised.extend(incidents(&d.effects));
-            (carried, now) = (d.carry, d.next_wake_ms.unwrap());
+            (carried, now) = (d.carry, d.next_wake_ms.unwrap_or(now + BACKSTOP_MS));
         }
         assert_eq!(steps, HANDOFF as usize);
         assert_eq!(

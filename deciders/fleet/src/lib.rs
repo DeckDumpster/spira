@@ -105,7 +105,7 @@ impl Decide {
                 deadline_ms: LIVE_DEADLINE_MS,
             })],
             carry: input.carried.clone(),
-            next_wake_ms: Some(input.carried.keep.next_wake_ms(now, limits)),
+            next_wake_ms: input.carried.keep.next_wake_ms(now),
         }
     }
 
@@ -140,7 +140,7 @@ impl Decide {
         Decision {
             effects,
             carry: Carry { keep },
-            next_wake_ms: Some(due),
+            next_wake_ms: due,
         }
     }
 
@@ -458,6 +458,6 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, UNIT_LIVE_DWARVES);
-        assert_eq!(d.next_wake_ms, Some(5_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }

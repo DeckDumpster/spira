@@ -250,7 +250,7 @@ mod tests {
                 head: "abc".into()
             }]
         );
-        assert_eq!(d.next_wake_ms, Some(5_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tnmji0a)]

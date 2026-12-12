@@ -1,6 +1,6 @@
 #### `cold-overlap-check` (CORE)
 
-**Trigger:** No period. A `host/pressure` sample or a unit's end
+**Trigger:** A sampler of two minutes; a `host/pressure` sample or a unit's end
 
 **Reads:** The `cold-overlap.read` fact of `source-disk`: io PSI and how many cold builds hold the cold-build pool
 

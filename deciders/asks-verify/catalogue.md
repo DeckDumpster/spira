@@ -1,6 +1,6 @@
 #### `asks.verify` (b)
 
-**Trigger:** No period. Wakes on `planning/` and `lifecycle/`
+**Trigger:** A poll every `SPIRA_RUNTIME_ASKS_VERIFY_SECS` while an ask is open; a change under `planning/` or `lifecycle/`
 
 **Reads:** Open asks carrying a verify command, as a declared fact; epics wrongly carrying the ask label; the lifecycle state of the work beads a closed ask names
 

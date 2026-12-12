@@ -172,8 +172,13 @@ fn pass(
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["ref/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &Config) -> u64 {
         EVERY_MS
     }
 
@@ -219,10 +224,12 @@ impl Decider for Decide {
                     input.facts.map(gathered),
                     serde_json::from_str::<QueueSeen>(body),
                 ) {
-                    decision.next_wake_ms = g
+                    let stalls = g
                         .landed
                         .and_then(|at| u64::try_from((at + input.config.stall_mins * 60) * 1000).ok())
                         .filter(|at| *at > input.now_ms);
+                    decision.next_wake_ms = (depth(&g.rows, &seen.rows) > 0)
+                        .then(|| stalls.unwrap_or(input.now_ms + EVERY_MS));
                     decision.effects = pass(
                         input.config,
                         &g,
@@ -444,7 +451,8 @@ mod tests {
             &facts(2, Some(90), "not json"),
             &answered(&seen(2, held, &[])),
         );
-        assert!(unreadable.effects.is_empty() && unreadable.next_wake_ms.is_none());
+        assert!(unreadable.effects.is_empty());
+        assert!(unreadable.next_wake_ms.is_some(), "a stalled queue is sampled again");
     }
 
     #[test_id(tto7r84)]

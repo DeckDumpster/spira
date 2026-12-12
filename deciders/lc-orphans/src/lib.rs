@@ -163,7 +163,7 @@ impl Decide {
         Decision {
             effects,
             carry: Carry { keep, pending },
-            next_wake_ms: Some(due),
+            next_wake_ms: due,
         }
     }
 

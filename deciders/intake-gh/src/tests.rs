@@ -506,6 +506,7 @@ fn a_rate_limited_read_wakes_at_the_reset_and_a_retry_apart_when_it_names_none_a
     for reset in [0, NOW - 1] {
         let d = observed(&Carry::default(), &rate_limited(reset));
         assert_eq!(d.next_wake_ms, Some(10_008_001_000), "only the alarm's own bound");
+        assert_eq!(d.carry.look_at, Some(NOW_MS), "the repo not read is owed to the next cause");
     }
 }
 

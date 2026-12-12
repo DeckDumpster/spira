@@ -147,14 +147,9 @@ fn judge(outcome: &Outcome, now: u64, cancel_wait_secs: u64) -> (Reading, Option
 }
 
 /// The earlier of the row's own wake and the next deadline still ahead.
-fn wake_at(carry: &Carry, now: u64, limits: &Limits) -> u64 {
-    let own = carry.keep.next_wake_ms(now, limits);
-    carry
-        .stranded
-        .values()
-        .filter(|d| **d > now)
-        .min()
-        .map_or(own, |d| own.min(*d))
+fn wake_at(carry: &Carry, now: u64) -> Option<u64> {
+    let ahead = carry.stranded.values().copied().filter(|d| *d > now);
+    carry.keep.next_wake_ms(now).into_iter().chain(ahead).min()
 }
 
 impl Decider for Decide {
@@ -233,7 +228,7 @@ impl Decider for Decide {
                 }
             }
         }
-        let next_wake_ms = Some(wake_at(&carry, now, &cfg.limits));
+        let next_wake_ms = wake_at(&carry, now);
         Decision {
             effects,
             carry,
@@ -354,7 +349,7 @@ mod tests {
             d.carry.stranded,
             [("o/r#7".to_string(), 1_000 + MIN_AGE_MS)].into()
         );
-        assert_eq!(d.next_wake_ms, Some(1_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, Some(1_000 + MIN_AGE_MS));
         let far = Config {
             limits: Limits {
                 backstop_ms: 10 * MIN_AGE_MS,
