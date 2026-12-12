@@ -945,6 +945,8 @@ mod tests {
             Arc::new(VirtualClock::new(0)),
             Box::new(SeededRng::new(3)),
         );
+        // The default is a real second, which a loaded host can spend before the broker answers.
+        options.connect_deadline = HUNG;
         options.log = Arc::new(move |line| {
             let _ = lock(&said).send(line.to_string());
         });
@@ -1003,7 +1005,7 @@ mod tests {
         let mut waiting = Vec::new();
         while waiting.is_empty() {
             let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
-            if line.contains("next publish") {
+            if line.contains("waiting for the next publish") {
                 waiting.push(line);
             }
         }
@@ -1018,7 +1020,11 @@ mod tests {
         }
         drop(publisher);
         broker.join().unwrap();
-        waiting.extend(lines.try_iter().filter(|l| l.contains("next publish")));
+        waiting.extend(
+            lines
+                .try_iter()
+                .filter(|l| l.contains("waiting for the next publish")),
+        );
         assert_eq!(waiting.len(), 1, "{waiting:?}");
     }
 
@@ -1045,7 +1051,7 @@ mod tests {
             .unwrap();
         loop {
             let line = lines.recv_timeout(HUNG).expect("a line naming the wait");
-            if line.contains("next publish") {
+            if line.contains("waiting for the next publish") {
                 break;
             }
         }
@@ -1085,6 +1091,7 @@ mod tests {
             Arc::new(VirtualClock::new(1_765_454_400_000)),
             Box::new(SeededRng::new(7)),
         );
+        options.connect_deadline = HUNG;
         options.log = Arc::new(move |l| {
             let _ = sink.lock().unwrap().send(l.to_string());
         });
