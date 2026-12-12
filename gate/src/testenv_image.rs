@@ -4,7 +4,7 @@
 //! the gate's red `image-build`, one that cannot run is no verdict, and a tree that changes no
 //! input pays the diff.
 //!
-//! Under a gate (`SPIRA_GATE_IMAGE_RECORD` names a file) a cold build is started apart, to run
+//! Under a gate (`GATE_IMAGE_RECORD` names a file) a cold build is started apart, to run
 //! alongside the tests, and the engine settles its record once they end ([`settle`]): a build
 //! still running then is left to the batcher. With no record (`work checks`) the step waits.
 
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const FENCE: &str = "testenv-image";
-pub const RECORD_ENV: &str = "SPIRA_GATE_IMAGE_RECORD";
+pub const RECORD_ENV: &str = "GATE_IMAGE_RECORD";
 /// The reason a gate red for a build that failed on the tree carries.
 pub const RED_REASON: &str = "image-build";
 const EVIDENCE_LINES: usize = 60;
@@ -397,6 +397,7 @@ impl Host for Real {
     fn detach(&self, tree: &Path, record: &Path, log: &Path) -> Result<(), String> {
         use std::os::unix::process::CommandExt as _;
         let me = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        // batch-job: the supervisor outlives this step, by design
         let mut c = std::process::Command::new(me);
         c.args(["testenv-image", "--supervise", "--tree"])
             .arg(tree)
