@@ -442,14 +442,20 @@ pub fn fleet_split(snap: &Snapshot, at_ms: u64) -> Split {
         );
     }
     let roster = roster(snap);
-    split.other.count = snap.other_live;
-    split.other.beads = dwarves()
+    let mut left = snap.other_live;
+    for d in dwarves()
         .filter(|d| !roster.contains(&d.rune))
         .filter(counted)
-        .filter(|d| !d.bead.is_empty())
         .take(snap.other_live as usize)
-        .map(|d| d.bead.clone())
-        .collect();
+    {
+        let class = match d.directed {
+            Directed::Yes(_) => &mut split.directed,
+            _ => &mut split.other,
+        };
+        add(class, d);
+        left -= 1;
+    }
+    split.other.count += left;
     for class in [
         &mut split.pool,
         &mut split.directed,

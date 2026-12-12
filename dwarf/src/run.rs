@@ -1894,11 +1894,9 @@ impl<'a> Run<'a> {
             direction,
         };
         let path = unit_model::fleet::start_record(pidfile);
-        let tmp = path.with_extension("start.tmp");
         let written = serde_json::to_vec(&record)
             .map_err(std::io::Error::from)
-            .and_then(|body| std::fs::write(&tmp, body))
-            .and_then(|()| std::fs::rename(&tmp, &path));
+            .and_then(|body| crate::util::write_atomic(&path, &body));
         if let Err(e) = written {
             self.log(&format!(
                 "{}: start record {} not written: {e}",

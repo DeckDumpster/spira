@@ -192,6 +192,13 @@ pub struct Fleet {
 }
 
 impl Fleet {
+    fn counted_into(self, snap: &mut Snapshot) {
+        snap.live_by_rune = self.live_by_rune;
+        snap.other_live = self.other_live;
+        snap.live_units = self.live_units;
+        snap.counted_units = self.counted;
+    }
+
     /// Every live dwarf, on the roster or not: what `SPIRA_MAX_LIVE_DWARVES` bounds.
     pub fn total(&self) -> u32 {
         self.live_by_rune.values().sum::<u32>() + self.other_live
@@ -461,9 +468,7 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     }
     let rune_name = |f: &str| get(f, "RUNE_NAME", f);
     let fleet = fleet(unitp, &roster, &rune_name)?;
-    (snap.live_by_rune, snap.other_live, snap.live_units) =
-        (fleet.live_by_rune, fleet.other_live, fleet.live_units);
-    snap.counted_units = fleet.counted;
+    fleet.counted_into(&mut snap);
     let task: Vec<String> = roster
         .iter()
         .filter(|f| !snap.runes[*f].reactive)
@@ -1263,6 +1268,53 @@ mod tests {
         assert_eq!(
             unplanned,
             [("u3", ("builder", "")), ("u4", ("stranger", "sp-x"))].into()
+        );
+    }
+
+    #[test_id(txvzeoq)]
+    #[test]
+    fn a_dwarf_the_unit_listing_counts_is_joined_to_the_record_that_names_its_unit() {
+        let dir = testkit::TempDir::new("sentinel-call-counted-units");
+        let units =
+            units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        units.script(NAME, 60_000, units::Exit::Code(0));
+        let unit = units::Units::start(
+            &units,
+            &UnitSpec {
+                task: NAME.into(),
+                key: "builder-1-0".into(),
+                argv: vec!["dwarf".into()],
+                env: vec![],
+                cwd: None,
+            },
+        )
+        .unwrap()
+        .name;
+        let pidfile = dir.path().join("dwarf-builder-sp-x.pid");
+        std::fs::write(&pidfile, "1").unwrap();
+        std::fs::write(pidfile.with_extension("lease"), i64::MAX.to_string()).unwrap();
+        std::fs::write(
+            unit_model::fleet::start_record(&pidfile),
+            serde_json::json!({"rune": "builder", "unit": unit, "bead": "sp-x", "direction": null})
+                .to_string(),
+        )
+        .unwrap();
+        let mut snap = Snapshot {
+            roster: vec!["builder".into()],
+            runes: [("builder".to_string(), RuneCfg::default())].into(),
+            ..Snapshot::default()
+        };
+        let rune_name = |r: &str| r.to_string();
+        fleet(&units, &snap.roster, &rune_name)
+            .unwrap()
+            .counted_into(&mut snap);
+        scan_pidfiles(dir.path(), &mut snap, &rune_name);
+        let split = fleet_split(&snap, 1);
+        assert_eq!(
+            (split.pool.count, split.pool.beads, split.unrecorded.count),
+            (1, vec!["sp-x".to_string()], 0),
+            "{:?}",
+            snap.counted_units
         );
     }
 }

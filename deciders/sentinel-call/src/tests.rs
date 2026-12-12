@@ -1145,10 +1145,16 @@ fn a_dwarf_with_no_bead_is_counted_and_not_named_and_an_unrecorded_one_is_named_
     s.live_dwarves = vec![split_dwarf("builder", "old", Directed::Unrecorded)];
     let mut sweep = split_dwarf("watcher", "", Directed::No);
     sweep.record_unit = "unit-sweep".into();
-    s.unplanned_dwarves = vec![sweep, split_dwarf("stranger", "x", Directed::No)];
-    s.counted_units = ["unit-sweep", "unit-x"].map(String::from).into();
+    s.unplanned_dwarves = vec![
+        sweep,
+        split_dwarf("stranger", "x", Directed::No),
+        split_dwarf("stranger", "y", directed_by_concierge()),
+    ];
+    s.other_live = 3;
+    s.counted_units = ["unit-sweep", "unit-x", "unit-y"].map(String::from).into();
     let split = observed(&s, &observing(), NOW).carry.split.unwrap();
     assert_eq!(split.lane, class(1, &[]));
-    assert_eq!(split.other, class(1, &["x"]));
+    assert_eq!(split.other, class(2, &["x"]));
+    assert_eq!(split.directed, class(1, &["y"]));
     assert_eq!(split.unrecorded, class(2, &["old"]));
 }
