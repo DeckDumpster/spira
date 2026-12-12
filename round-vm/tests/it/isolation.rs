@@ -15,6 +15,7 @@ const FAKE_CLIENT: &str = r#"#!/bin/sh
 [ "$1" = -H ] && shift 2
 case $1 in
   pull) exit 0 ;;
+  rm) rm -f "$HOME/container-$3"; exit 0 ;;
   info)
     case $3 in
       *Rootless*) [ -e "$HOME/rootful" ] && echo false || echo true ;;
@@ -25,8 +26,10 @@ case $1 in
 esac
 echo "$@" >> "$HOME/runs"
 shift
+: > "$HOME/container-c$$"
 while [ $# -gt 0 ]; do
   case $1 in
+    --cidfile) echo "c$$" > "$2"; shift 2 ;;
     --rm|--pull=*|--http-proxy=*) shift ;;
     -v) case $2 in *:/work:Z) tree=${2%:/work:Z} ;; esac; shift 2 ;;
     --*|-w|-e) shift 2 ;;
@@ -34,7 +37,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
-cd "$tree" && exec "$@"
+cd "$tree" || exit 125
+"$@"; rc=$?
+rm -f "$HOME/container-c$$"
+exit $rc
 "#;
 
 pub struct Pass {
@@ -56,7 +62,7 @@ impl Pass {
         p
     }
 
-    fn path(&self, rel: &str) -> PathBuf {
+    pub fn path(&self, rel: &str) -> PathBuf {
         self.home.path().join(rel)
     }
     fn tree(&self) -> PathBuf {

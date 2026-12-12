@@ -10,6 +10,7 @@ struct Ran {
     calls: String,
     result: String,
     out: String,
+    left: Vec<String>,
 }
 
 fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u64) -> Ran {
@@ -24,7 +25,13 @@ fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u6
     .unwrap();
     let o = p.bash(backend, &build(&policy.round_run()));
     let output = p.result(&RoundRun::output_file("slow")).unwrap_or_default();
+    let left = std::fs::read_dir(p.path(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("container-"))
+        .collect();
     Ran {
+        left,
         calls: p.read("runs"),
         result: p.result(&RoundRun::result_file("slow")).unwrap_or_default(),
         out: format!("{output}{}", said(&o)),
@@ -63,4 +70,14 @@ fn a_check_that_outlives_its_timeout_is_a_fault_with_the_cut_exit() {
         r.result,
         r.out
     );
+}
+
+#[test_id(t2lffgd)]
+#[test]
+fn a_cut_check_leaves_no_container_running() {
+    for build in [entry, executor_entry] {
+        let r = pass(build, "podman", "exec sleep 30", 1);
+        assert!(r.result.starts_with("fault "), "{} / {}", r.result, r.out);
+        assert!(r.left.is_empty(), "{:?} / {}", r.left, r.calls);
+    }
 }

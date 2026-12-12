@@ -69,6 +69,9 @@ fn guest_fixture(name: &str) -> String {
     format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES)
 }
 
+/// Where a timed launch leaves its container's id: `timeout` kills the client, not the container.
+const CIDFILE: &str = "\"$HOME/round-check.cid\"";
+
 /// The offline profile's words on `run`; `$proxy_env` is set by the profile's preflight.
 fn offline_run() -> String {
     format!(" {} {NEVER_PULL} $proxy_env", OFFLINE_FLAGS.join(" "))
@@ -97,8 +100,11 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
         Some(Isolation::Offline) => ("$work/tree", offline_run()),
         None => ("$PWD", String::new()),
     };
+    let cidfile = c
+        .timeout
+        .map_or(String::new(), |_| format!(" --cidfile {CIDFILE}"));
     let mut words = vec![format!(
-        "{client} run --rm --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
+        "{client} run --rm{cidfile} --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
     )];
     for n in &c.fixtures {
         words.push(format!(
@@ -284,8 +290,18 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
             RoundRun::result_file(&c.name),
         );
         let direct = !c.needs.is_empty() && run.isolation.is_none();
+        let (before, after) = if c.timeout.is_some() && !direct {
+            (
+                format!("rm -f {CIDFILE}\n"),
+                format!(
+                    "case \"$rc\" in 124|137) ctr rm -f \"$(cat {CIDFILE})\" >/dev/null 2>&1 || true;; esac\n"
+                ),
+            )
+        } else {
+            Default::default()
+        };
         s.push_str(&format!(
-            "t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\ncase \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
+            "{before}t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\n{after}case \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
             if direct {
                 String::new()
             } else if run.isolation.is_some() {
