@@ -229,9 +229,13 @@ impl World {
     }
 
     fn create(&self, title: &str) -> String {
+        self.create_labelled(title, "repo:demo,spira,draft")
+    }
+
+    fn create_labelled(&self, title: &str, labels: &str) -> String {
         let mut c = self.command(&testkit::bin_exe("spira-lc"));
         c.args(["content", "create", title, "--silent"])
-            .args(["-l", "repo:demo,spira,draft"]);
+            .args(["-l", labels]);
         let out = c.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -558,4 +562,88 @@ fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_wh
     let (code, said) = w.file_draft(&request, &body);
     assert_eq!(code, Some(0), "{said}");
     assert_eq!(w.rulings().len(), 1, "no ruling is written to the brief");
+}
+
+/// A Skuld request that reviews the follow-up it blocks, gaps recorded on its one draft and the
+/// review held: the request and the follow-up.
+fn held_review(w: &World, title: &str) -> (String, String) {
+    let request = w.create(&format!("Draft: {title}"));
+    w.row(&request, &["--ready"]);
+    let follow = w.create_labelled(title, "repo:demo,spira,builder");
+    w.row(&follow, &["--ready"]);
+    w.lc(&[
+        "content", "dep", "add", &follow, &request, "--type", "blocks",
+    ]);
+    let note = format!("### Draft: {title}\n\n{DRAFT}\n");
+    w.lc(&["content", "note", &request, &note]);
+    let marks = [(
+        bead::draft_key(bead::DraftMark::Held, title),
+        follow.clone(),
+    )];
+    for (key, value) in marks {
+        w.lc(&[
+            "content",
+            "update",
+            &request,
+            "--set-metadata",
+            &format!("{key}={value}"),
+        ]);
+    }
+    w.lc(&[
+        "hold",
+        &follow,
+        "manual",
+        "--reason",
+        "its review waits for the source check",
+        "--purpose",
+        "sequence",
+    ]);
+    let record = bead::source_check::Record {
+        call: bead::source_check::Call::Gaps(1),
+        judged: vec![bead::source_check::Judged {
+            title: title.into(),
+            digest: bead::steward::digest(&bead::source_check::body_of(&note, title).unwrap()),
+        }],
+        ledger: serde_json::json!({}),
+    };
+    let pair = format!("{}={}", record.key(), record.encode());
+    w.lc(&["content", "update", &request, "--set-metadata", &pair]);
+    (request, follow)
+}
+
+#[test_id(tfxn3rk)]
+#[test]
+fn an_overrule_of_a_request_with_a_held_review_applies_it_by_the_request_or_its_follow_up() {
+    let Some(w) = World::new() else { return };
+    w.answered("sp-ask1", "apply it as the draft stands");
+    let why = "apply it as the draft stands";
+    for (title, by_follow_up) in [("Fix cards", false), ("Fix decks", true)] {
+        let (request, follow) = held_review(&w, title);
+        let named = if by_follow_up { &follow } else { &request };
+
+        let (code, said) = w.overrule(&[named, why]);
+        assert_eq!(code, Some(3), "{said}");
+        let before = w.lc(&["content", "show", &follow, "--json"]);
+        assert!(!before.contains("Drafted by Skuld"), "{before}");
+        assert!(
+            w.shown(&follow)["holds"].to_string().contains("manual"),
+            "still held"
+        );
+
+        let (code, said) = w.overrule(&[named, why, "--ask", "sp-ask1"]);
+        assert_eq!(code, Some(0), "{said}");
+        let after = w.lc(&["content", "show", &follow, "--json"]);
+        assert!(
+            after.contains(&format!("Drafted by Skuld: {request}")) && after.contains("the thing"),
+            "{after}"
+        );
+        assert_eq!(w.shown(&follow)["holds"], "[]", "released");
+        let held = w.lc(&["content", "show", &request, "--json"]);
+        assert!(
+            held.contains("source_check_overrule.") && held.contains(why),
+            "{held}"
+        );
+        let (code, said) = w.overrule(&[named, why, "--ask", "sp-ask1"]);
+        assert_eq!(code, Some(3), "{said}");
+    }
 }

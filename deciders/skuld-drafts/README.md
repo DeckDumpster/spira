@@ -26,3 +26,8 @@ pass was called; `gaps` with the failing rows of the ledger and the redraft to f
 request whose redraft exists is released. A chain's third round with `gaps` raises one operator ask,
 once, and the line names it. The chain is read from the origins the redrafts name, listed only while
 a request holds `gaps` and something unknown to the last listing moved.
+
+Where `source-check` is rostered, a review that would replace a follow-up's body and an amendment
+are not applied at `work done`: the request records each under `skuld_held.*` and the follow-up is
+held. The line names what is held until a `match` over it, or the operator's `steward overrule`,
+applies it (`spira-lc skuld-apply <request>` applies what the check already allows).

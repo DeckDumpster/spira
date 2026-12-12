@@ -2652,7 +2652,8 @@ enum Verdict {
     },
 }
 
-/// Judges, then applies, every dependent's note.
+/// Judges, then applies, every dependent's note: the whole of `work done` as the tests of its refusals run it.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_reviews(
     request: &str,
@@ -6320,6 +6321,247 @@ mod tests {
         .unwrap();
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("WORKING"), "{out}");
+    }
+
+    /// The world a request's notes are applied to: bodies, holds, notes and the request's metadata.
+    #[derive(Default)]
+    struct Held {
+        bodies: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+        held: std::cell::RefCell<std::collections::BTreeSet<String>>,
+        noted: std::cell::RefCell<Vec<(String, String)>>,
+        passes: std::cell::RefCell<Vec<(String, String)>>,
+        metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
+        express: bool,
+    }
+
+    impl super::Applying for Held {
+        fn item(&self, id: &str) -> Result<super::Item, String> {
+            Ok(super::Item {
+                state: Some(bead::BeadState::Ready),
+                superseded_by: None,
+                repo: Some("spira".to_string()),
+                title: format!("title of {id}"),
+                waits_on: Vec::new(),
+            })
+        }
+        fn replace(&self, id: &str, body: &str) -> Result<(), String> {
+            self.bodies.borrow_mut().insert(id.into(), body.into());
+            Ok(())
+        }
+        fn note(&self, id: &str, text: &str) -> Result<(), String> {
+            let line = (id.to_string(), text.to_string());
+            if !self.noted.borrow().contains(&line) {
+                self.noted.borrow_mut().push(line);
+            }
+            Ok(())
+        }
+        fn supersede(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn record(&self, _: &str, key_value: &str) -> Result<(), String> {
+            let (k, v) = key_value.split_once('=').unwrap();
+            self.metadata.borrow_mut().insert(k.into(), v.into());
+            Ok(())
+        }
+        fn hold(&self, dep: &str, _: &str) -> Result<(), String> {
+            self.held.borrow_mut().insert(dep.into());
+            Ok(())
+        }
+        fn release(&self, dep: &str) -> Result<(), String> {
+            self.held.borrow_mut().remove(dep);
+            Ok(())
+        }
+        fn express(&self, _: &str) -> Result<bool, String> {
+            Ok(self.express)
+        }
+        fn pass_over(&self, request: &str, dep: &str, _: &str) -> Result<(), String> {
+            self.passes.borrow_mut().push((request.into(), dep.into()));
+            Ok(())
+        }
+    }
+
+    const DRAFT: &str = "### Draft: Fix it\n\nthe new body\n";
+
+    fn reviewing(
+        request: &str,
+        notes: &str,
+        world: &Held,
+        followups: &[(&str, &str)],
+    ) -> super::Review {
+        super::Review {
+            request: request.into(),
+            notes: notes.into(),
+            metadata: world.metadata.borrow().clone(),
+            filed: Some(("builder".into(), "sp-b".into())),
+            dependents: followups
+                .iter()
+                .map(|(d, t)| (d.to_string(), t.to_string()))
+                .collect(),
+        }
+    }
+
+    fn matching(world: &Held, notes: &str, call: ::bead::source_check::Call) {
+        let record = ::bead::source_check::Record {
+            call,
+            judged: ::bead::source_check::judgeable(notes, &world.metadata.borrow()),
+            ledger: serde_json::json!({}),
+        };
+        world
+            .metadata
+            .borrow_mut()
+            .insert(record.key(), record.encode().into());
+    }
+
+    const FOLLOWUP: [(&str, &str); 1] = [("sp-f1", "Fix it")];
+
+    #[test_id(tlstzgr)]
+    #[test]
+    fn with_source_check_rostered_a_review_leaves_the_body_until_a_match_replaces_it_and_releases_the_follow_up(
+    ) {
+        let world = Held::default();
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
+            None
+        );
+        assert!(
+            world.bodies.borrow().is_empty(),
+            "the body is replaced at done"
+        );
+        assert!(world.held.borrow().contains("sp-f1"));
+        assert_eq!(
+            ::bead::held(DRAFT, &world.metadata.borrow()),
+            [("Fix it".to_string(), "sp-f1".to_string())]
+        );
+        let unmatched = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world);
+        assert_eq!(unmatched, Ok(vec![]), "nothing is allowed before a verdict");
+        assert!(world.bodies.borrow().is_empty());
+        matching(&world, DRAFT, ::bead::source_check::Call::Match);
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
+            Ok(vec!["sp-f1".to_string()])
+        );
+        assert_eq!(
+            world.bodies.borrow()["sp-f1"],
+            "Drafted by Skuld: sp-r1\n\nthe new body\n"
+        );
+        assert!(world.held.borrow().is_empty());
+        let before = (
+            world.bodies.borrow().clone(),
+            world.noted.borrow().clone(),
+            world.metadata.borrow().clone(),
+        );
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
+            Ok(vec![])
+        );
+        assert_eq!(
+            before,
+            (
+                world.bodies.borrow().clone(),
+                world.noted.borrow().clone(),
+                world.metadata.borrow().clone()
+            )
+        );
+    }
+
+    #[test_id(tnwvq6c)]
+    #[test]
+    fn gaps_applies_nothing_and_the_redrafts_match_replaces_the_body_it_waits_for() {
+        let world = Held::default();
+        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
+        matching(&world, DRAFT, ::bead::source_check::Call::Gaps(1));
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
+            Ok(vec![])
+        );
+        assert!(world.bodies.borrow().is_empty());
+        assert!(world.held.borrow().contains("sp-f1"));
+        let redraft = Held {
+            metadata: Default::default(),
+            ..Held::default()
+        };
+        let better = "### Draft: Fix it\n\nthe better body\n";
+        reviewing("sp-r2", better, &redraft, &FOLLOWUP).on_done(true, &redraft);
+        matching(&redraft, better, ::bead::source_check::Call::Match);
+        assert_eq!(
+            reviewing("sp-r2", better, &redraft, &FOLLOWUP).on_allowed(&redraft),
+            Ok(vec!["sp-f1".to_string()])
+        );
+        assert_eq!(
+            redraft.bodies.borrow()["sp-f1"],
+            "Drafted by Skuld: sp-r2\n\nthe better body\n"
+        );
+    }
+
+    #[test_id(tcdnpz9)]
+    #[test]
+    fn an_amendment_held_for_the_source_check_is_noted_on_its_item_only_after_the_match() {
+        let world = Held::default();
+        assert_eq!(
+            reviewing("sp-r1", AMEND, &world, &[]).on_done(true, &world),
+            None
+        );
+        assert!(world.noted.borrow().is_empty());
+        matching(&world, AMEND, ::bead::source_check::Call::Match);
+        assert_eq!(
+            reviewing("sp-r1", AMEND, &world, &[]).on_allowed(&world),
+            Ok(vec!["sp-x".to_string()])
+        );
+        assert_eq!(
+            *world.noted.borrow(),
+            [(
+                "sp-x".to_string(),
+                "Amended by Skuld: sp-r1\n\nnew evidence".to_string()
+            )]
+        );
+        assert_eq!(
+            reviewing("sp-r1", AMEND, &world, &[]).on_allowed(&world),
+            Ok(vec![])
+        );
+        assert_eq!(world.noted.borrow().len(), 1);
+    }
+
+    #[test_id(ty5n4xr)]
+    #[test]
+    fn an_express_follow_ups_body_is_replaced_at_done_with_one_pass_waiting_on_it_only_where_rostered(
+    ) {
+        for (rostered, passes) in [(true, 1), (false, 0)] {
+            let world = Held {
+                express: true,
+                ..Held::default()
+            };
+            assert_eq!(
+                reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(rostered, &world),
+                None
+            );
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"],
+                "Drafted by Skuld: sp-r1\n\nthe new body\n"
+            );
+            assert_eq!(world.passes.borrow().len(), passes, "rostered {rostered}");
+            assert!(world.held.borrow().is_empty());
+        }
+    }
+
+    #[test_id(tkj3d1m)]
+    #[test]
+    fn with_source_check_not_rostered_done_applies_the_review_and_the_amendment_as_before() {
+        let world = Held::default();
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(false, &world),
+            None
+        );
+        assert_eq!(
+            world.bodies.borrow()["sp-f1"],
+            "Drafted by Skuld: sp-r1\n\nthe new body\n"
+        );
+        assert!(world.held.borrow().is_empty() && world.passes.borrow().is_empty());
+        assert!(::bead::held(DRAFT, &world.metadata.borrow()).is_empty());
+        assert_eq!(
+            reviewing("sp-r2", AMEND, &world, &[]).on_done(false, &world),
+            None
+        );
+        assert_eq!(world.noted.borrow().len(), 1);
     }
 
     fn no_item(id: &str) -> Result<super::Item, String> {
