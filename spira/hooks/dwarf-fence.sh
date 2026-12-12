@@ -369,6 +369,62 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
     fi
 fi
 
+# A tool list matches a command's text; git bundles short flags and jq reads `env` inside its
+# program, so these two are judged on the words.
+if [ -z "$reason" ]; then
+    case "$cmd" in
+        *grep*|*jq*)
+            _leak="$(printf '%s' "$cmd" | python3 -c '
+import re, shlex, sys
+try:
+    lex = shlex.shlex(sys.stdin.read(), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    toks = list(lex)
+except ValueError:
+    sys.exit(0)
+segs = [[]]
+for t in toks:
+    if t and set(t) <= set("&|;()<>"):
+        segs.append([])
+    else:
+        segs[-1].append(t)
+def opens(args):
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a == "--":
+            return False
+        elif a.startswith("--op"):
+            return True
+        elif a.startswith("-") and not a.startswith("--"):
+            for i, c in enumerate(a[1:], 1):
+                if c == "O":
+                    return True
+                if c in "efmABC":
+                    skip = i == len(a) - 1
+                    break
+    return False
+for seg in segs:
+    while seg and (seg[0] in ("timeout", "env", "command", "nice") or seg[0][:1].isdigit() or "=" in seg[0]):
+        seg = seg[1:]
+    if not seg:
+        continue
+    name, args = seg[0].split("/")[-1], seg[1:]
+    if name == "git":
+        while args[:1] in (["-C"], ["-c"]):
+            args = args[2:]
+        if args[:1] == ["grep"] and opens(args[1:]):
+            print("pager"); break
+    if name == "jq" and any(re.search(r"\$ENV\b|(?<![.\w$/-])env(?![\w-])", a) for a in args):
+        print("env"); break
+' 2>/dev/null)"
+            [ "$_leak" = "pager" ] && reason="git grep -O runs a program on the files it matches: search without it"
+            [ "$_leak" = "env" ] && [ "${SPIRA_RUNE:-}" = "root-cause" ] &&
+                reason="root-cause never prints a process's environment: jq env and \$ENV are refused" ;;
+    esac
+fi
+
 if [ -z "$reason" ]; then
     _pattern_kill="$(printf '%s' "$cmd" | python3 -c '
 import re, shlex, sys

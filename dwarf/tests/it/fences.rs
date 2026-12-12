@@ -284,6 +284,44 @@ fn allowed(c: impl Into<String>) -> Row {
     Row::Allowed(c.into())
 }
 
+// covers: UC-safety-fences-30
+#[test_id(tm7w2qd)]
+#[test]
+fn a_search_may_not_run_a_program_and_root_cause_may_not_print_its_environment() {
+    let f = Fence::new();
+    let searches = [
+        refused("git grep -e x -Osh"),
+        refused("git grep -e x -nOsh -- a"),
+        refused("git grep -e x -lO'sh' -- a"),
+        refused("git grep -e x -\"n\"Osh"),
+        refused("git grep --open-files-in-pager=sh -e x"),
+        refused("git grep --op=sh -e x"),
+        refused("timeout 25 git -C /w grep -iOsh -e x"),
+        refused("git status && git grep -e x -nO"),
+        allowed("git grep -e ROOT_CAUSE local/main -- dwarf"),
+        allowed("git grep -n -e -O local/main"),
+        allowed("git grep -eOVERRIDE local/main"),
+        allowed("git grep -c -e x -- -O"),
+        allowed("git log --oneline -O.order"),
+    ];
+    let wrong = wrong_rows(&f, &searches, &[DWARF, ("SPIRA_RUNE", "builder")]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let filters = [
+        refused("timeout 25 jq -n env"),
+        refused("timeout 25 jq -n '$ENV'"),
+        refused("timeout 25 jq -n env.HOME"),
+        refused("timeout 25 head -c 5 a | jq -c '[env]'"),
+        allowed("timeout 25 jq '.env' a.json"),
+        allowed("timeout 25 jq 'select(.environment)' ./env.json"),
+    ];
+    let wrong = wrong_rows(&f, &filters, &[DWARF, ("SPIRA_RUNE", "root-cause")]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let others = [allowed("jq -n env.HOME")];
+    let wrong = wrong_rows(&f, &others, &[DWARF, ("SPIRA_RUNE", "builder")]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // covers: UC-safety-fences-01
 #[test_id(tjxw7u3)]
 #[test]

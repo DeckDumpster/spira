@@ -3636,6 +3636,26 @@ pub(crate) mod verdict_run {
         );
     }
 
+    #[test_id(tb5xk0n)]
+    #[test]
+    fn a_declared_binary_the_release_does_not_ship_or_named_by_a_path_refuses_the_start() {
+        let root = testkit::TempDir::new("dwarf-rune-bins-refused");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        testkit::write_exe(root.join("bin/queue"), "#!/bin/sh\n");
+        let model_bin = root.join("model-bin").display().to_string();
+        for name in ["absent", "../bin/queue"] {
+            let got = crate::restrict::link_rune_bins(
+                "builder",
+                &[name.to_string()],
+                &model_bin,
+                &root.join("sp-x.bin"),
+                |p| p.exists(),
+            );
+            let why = got.expect_err(name);
+            assert!(why.contains("refusing to start"), "{why}");
+        }
+    }
+
     #[test_id(tx8027e)]
     #[test]
     fn a_rune_that_declares_binaries_finds_them_on_its_path_and_no_other_rune_does() {

@@ -1569,6 +1569,10 @@ mod tests {
             "git diff",
             "timeout 25 bash ./x.sh",
             "timeout 25 python3 ./x.py",
+            "git -C . update-ref -m \"x rev-parse\" refs/heads/x HEAD",
+            "git -C . commit -m \"cat-file -p y\"",
+            "work note-on sp-y text",
+            "git -C x -c core.pager=sh grep -e x",
         ] {
             assert!(
                 !crate::persona_tools_tests::allows(&tools, barred),
@@ -1584,7 +1588,6 @@ mod tests {
             "cd /proc/1",
             "git grep -e x -Osh",
             "git grep -e x --open-files-in-pager=sh",
-            "git -C x -c core.pager=sh grep -e x",
             "git log --output=f",
             "git -C x show HEAD",
             "find . -delete",

@@ -19,8 +19,9 @@ report.
 ## Reading the system
 
 - **Code at a ref, never a working tree**, which may be stale: `git cat-file -p <ref>:<path>`,
-  `git grep -e <pattern> <ref> -- <paths>`, `git ls-tree`, `git for-each-ref`, `git rev-parse`, with
-  `git -C <checkout>` for another checkout. `git cat-file -p <commit>` gives a commit's time, message
+  `git grep -e <pattern> <ref> -- <paths>`, `git ls-tree`, `git for-each-ref`, `git rev-parse`, always
+  from your worktree: no `git -C`. For another repository's code, Read its files and say the tree may
+  be stale. `git cat-file -p <commit>` gives a commit's time, message
   and parents; follow first parents to line up what landed when. The other git verbs can write a
   file, so they are not yours.
 - **Which code is running**: `release status` names the release in force. For a process,
