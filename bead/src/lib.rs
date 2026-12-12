@@ -26,13 +26,14 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
     declined_reason, draft_body, draft_dispositions, draft_key, held, marks_drafts, notes,
-    Disposition, Draft, DraftMark, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
+    proposed_body, replace_heading, replaced_by, replacements, Disposition, Draft, DraftMark, Kind,
+    Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
     DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
     HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
     drafts_run_on, headed, heading, heading_lines, information_note_start, is_bead_token,
-    last_drafts, last_headed, last_note, note_end, AMEND_HEADING, DRAFT_HEADING,
+    last_drafts, last_headed, last_note, note_end, AMEND_HEADING, DRAFT_HEADING, REPLACE_HEADING,
 };
 
 use spira_config::convert::{repo_sections, ConvertWarnings};
@@ -205,6 +206,29 @@ fn depends_line(body: &str) -> Option<Vec<String>> {
             .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none"))
             .collect(),
     )
+}
+
+/// Why a replacement's `Depends:` line names more than `item` waits on, or `None`. An amend files
+/// no edge, so every id, and every `draft N`, needs one already.
+pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Option<String> {
+    if depends_prose(body).is_some() {
+        return depends_refusal(body, blocks);
+    }
+    let Some(named) = depends_line(body) else {
+        return depends_refusal(body, &[]);
+    };
+    let (drafts, ids): (Vec<&String>, Vec<&String>) = named
+        .iter()
+        .partition(|t| t.to_ascii_lowercase().starts_with("draft"));
+    let missing = ids.iter().any(|i| !blocks.contains(i));
+    let spare = blocks.iter().filter(|b| !ids.contains(b)).count();
+    (missing || spare < drafts.len()).then(|| {
+        format!(
+            "the replacement's `Depends:` line names [{}] but {item} waits on [{}]. Add each missing edge (bead.sh dep add {item} <id>) and apply again, or Skuld sends the replacement again with a corrected line",
+            named.join(", "),
+            blocks.join(", ")
+        )
+    })
 }
 
 /// Why a Skuld-drafted body's dependencies and the `--depends-on` set disagree, or `None`.
@@ -451,6 +475,35 @@ pub fn skuld_drafted(
     labels: &[String],
     session: &Session,
 ) -> Result<(), String> {
+    held_verbatim(
+        &Kind::Draft,
+        title,
+        body,
+        skuld_label,
+        request,
+        labels,
+        session,
+    )
+}
+
+/// The heading a note of `kind` titled `title` opens with, for a refusal to name.
+fn heading_of(kind: &Kind, title: &str) -> String {
+    match kind {
+        Kind::Replace(id) => replace_heading(id, title),
+        Kind::Draft | Kind::Amend(_) => format!("{DRAFT_HEADING} {title}"),
+    }
+}
+
+/// [`skuld_drafted`] for the notes of one `kind`: a replacement's body is held as a draft's is.
+pub fn held_verbatim(
+    kind: &Kind,
+    title: &str,
+    body: &str,
+    skuld_label: &str,
+    request: &str,
+    labels: &[String],
+    session: &Session,
+) -> Result<(), String> {
     let how = "get a draft or review first: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <the intent, or your draft for review> (--issue github:<owner>/<repo>#<n> | --no-issue); then file the text of the note Skuld leaves with --drafted-by <that id>";
     let body = body.replace("\r\n", "\n");
     let body = body.trim();
@@ -463,8 +516,9 @@ pub fn skuld_drafted(
         ));
     }
     let title = title.trim();
+    let head = heading_of(kind, title);
     let drafts: Vec<(&str, Option<usize>)> = headed(session, title)
-        .filter(|(survivor, ..)| survivor.is_none())
+        .filter(|(found, ..)| found == kind)
         .map(|(_, note, start)| (note, start))
         .collect();
     let texts = || {
@@ -473,7 +527,7 @@ pub fn skuld_drafted(
             .filter_map(|(note, start)| Some((*note, (*start)?)))
     };
     let run_on = session.run_on();
-    let past_end = run_on_drafts(&run_on, title).find_map(|at| {
+    let past_end = run_on_drafts(&run_on, kind, title).find_map(|at| {
         let rest = run_on[at..].strip_prefix(body)?;
         let end = information_note_start(&run_on[at..])?;
         (end < run_on[at..].len() - rest.len()).then(|| {
@@ -484,7 +538,7 @@ pub fn skuld_drafted(
         })
     });
     if let Some((draft, next)) = past_end {
-        return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line, or file again without --body-file to take the draft from {request}; {how}", draft.trim().lines().count(), next.trim_end()));
+        return Err(format!("the body runs past its draft's end into another note: the `{head}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line, or file again without --body-file to take the draft from {request}; {how}", draft.trim().lines().count(), next.trim_end()));
     }
     let held = texts().any(|(note, at)| {
         note[at..].strip_prefix(body).is_some_and(|rest| {
@@ -517,19 +571,23 @@ pub fn skuld_drafted(
         ))
     });
     if let Some((note, at, line)) = continued {
-        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(note, at)));
+        return Err(format!("a `{head}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(note, at)));
     }
     Err(match drafts.iter().rev().find_map(|(note, start)| Some((*note, (*start)?))) {
-        Some((note, at)) => format!("no `### Draft: {title}` note on {request} holds this body verbatim: {}; {how}", parts(note, at)),
-        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", draft_titles_held(session)),
-        None => format!("no `### Draft: {title}` note on {request}; {}; {how}", draft_titles_held(session)),
+        Some((note, at)) => format!("no `{head}` note on {request} holds this body verbatim: {}; {how}", parts(note, at)),
+        None if !drafts.is_empty() => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", draft_titles_held(session)),
+        None => format!("no `{head}` note on {request}; {}; {how}", draft_titles_held(session)),
     })
 }
 
-/// Where each draft of `title` starts in the session's notes read as one text.
-fn run_on_drafts<'a>(run_on: &'a str, title: &'a str) -> impl Iterator<Item = usize> + 'a {
+/// Where each note of `kind` titled `title` starts in the session's notes read as one text.
+fn run_on_drafts<'a>(
+    run_on: &'a str,
+    kind: &'a Kind,
+    title: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
     heading_lines(run_on).filter_map(move |(end, _, h)| {
-        h.filter(|h| h.survivor.is_none() && h.title == title)?;
+        h.filter(|h| h.kind == *kind && h.title == title)?;
         run_on[end..].starts_with('\n').then_some(end + 1)
     })
 }
@@ -537,6 +595,16 @@ fn run_on_drafts<'a>(run_on: &'a str, title: &'a str) -> impl Iterator<Item = us
 /// The text of the last draft headed `title`, as `skuld_drafted` holds it: through its `Open:`
 /// line when it has one, else to the draft's end. The refusal says what is held.
 pub fn draft_to_file(title: &str, request: &str, session: &Session) -> Result<String, String> {
+    text_to_file(&Kind::Draft, title, request, session)
+}
+
+/// [`draft_to_file`] for the note of one `kind`.
+pub fn text_to_file(
+    kind: &Kind,
+    title: &str,
+    request: &str,
+    session: &Session,
+) -> Result<String, String> {
     let title = title.trim();
     let held = |why: &str| {
         format!(
@@ -544,16 +612,20 @@ pub fn draft_to_file(title: &str, request: &str, session: &Session) -> Result<St
             draft_titles_held(session)
         )
     };
-    let Some((survivor, note, draft)) = last_note(session, title) else {
+    let head = heading_of(kind, title);
+    let Some((found, note, draft)) = last_note(session, title) else {
         let why = match headed(session, title).last() {
-            None => format!("no `### Draft: {title}` note on {request}"),
-            Some((_, _, None)) => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it"),
+            None => format!("no `{head}` note on {request}"),
+            Some((_, _, None)) => format!("the `{head}` line on {request} has no blank line after it, so no draft is read under it"),
             Some(_) => format!("the last note titled {title:?} on {request} has no text"),
         };
         return Err(held(&why));
     };
-    if survivor.is_some() {
-        return Err(held(&format!("the last note titled {title:?} on {request} is an amendment, so there is no draft of it to file")));
+    match found {
+        _ if found == *kind => {}
+        Kind::Amend(_) => return Err(held(&format!("the last note titled {title:?} on {request} is an amendment, so there is no draft of it to file"))),
+        Kind::Replace(id) => return Err(held(&format!("the last note titled {title:?} on {request} is a replacement of {id}: apply it with `bead.sh amend {id} --replace --drafted-by {request}`"))),
+        Kind::Draft => return Err(held(&format!("the last note titled {title:?} on {request} is a draft, not the note asked for"))),
     }
     let Some(open) = draft.open else {
         return Ok(draft.body);
@@ -602,7 +674,7 @@ pub fn draft_titles_held(session: &Session) -> String {
         .notes()
         .flat_map(heading_lines)
         .filter_map(|(_, _, h)| h)
-        .filter(|h| h.survivor.is_none())
+        .filter(|h| h.kind.proposes_body())
     {
         if !titles.contains(&h.title) {
             titles.push(h.title);
@@ -635,8 +707,9 @@ pub fn amend_notes(session: &Session) -> Vec<Amend> {
     last_headed(session)
         .into_iter()
         .filter_map(|(h, _)| {
-            let (survivor, _, note) = last_note(session, &h.title)?;
-            let survivor = survivor?;
+            let (Kind::Amend(survivor), _, note) = last_note(session, &h.title)? else {
+                return None;
+            };
             Some(Amend {
                 survivor,
                 title: h.title,
@@ -653,12 +726,14 @@ pub fn amend_refusals(session: &Session) -> Vec<String> {
     let usable = amend_notes(session);
     let mut found: Vec<String> = last_headed(session)
         .into_iter()
-        .filter(|(h, _)| h.survivor.is_some() && !usable.iter().any(|a| a.title == h.title))
+        .filter(|(h, _)| {
+            matches!(h.kind, Kind::Amend(_)) && !usable.iter().any(|a| a.title == h.title)
+        })
         .map(|(h, _)| format!("amendment \"{}\": want `### Amend <survivor-id>: <title>`, a blank line, then the evidence", h.title))
         .collect();
     let drafted = last_headed(session)
         .into_iter()
-        .filter(|(h, _)| h.survivor.is_none())
+        .filter(|(h, _)| h.kind.proposes_body())
         .map(|(h, _)| h.title)
         .collect::<Vec<_>>();
     let run_on = session.run_on();
@@ -672,6 +747,32 @@ pub fn amend_refusals(session: &Session) -> Vec<String> {
         found.push(format!("`{}` names no `<survivor-id>: <title>`", lines[at]));
     }
     found
+}
+
+/// One line for a line meant as a replacement heading that is not one, with no replacement after it.
+pub fn replace_refusals(session: &Session) -> Vec<String> {
+    let drafted = last_drafts(session)
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect::<Vec<_>>();
+    let run_on = session.run_on();
+    let lines: Vec<&str> = run_on.lines().collect();
+    let unread = lines.iter().rposition(|l| {
+        heading(l).is_none()
+            && l.strip_prefix(REPLACE_HEADING)
+                .is_some_and(|rest| meant_as_amendment(rest, &drafted))
+    });
+    unread
+        .filter(|at| replacements(&session.after_lines(at + 1)).is_empty())
+        .map(|at| {
+            format!(
+                "`{}` names no item: want `{}`",
+                lines[at],
+                replace_heading("<id>", "<the item's title>")
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Whether an unread `### Amend <rest>` line is an attempt rather than a draft's own subsection:
@@ -1474,7 +1575,8 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 mod tests {
     use super::{
         amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body,
-        draft_depends_refusals, review_filed_from, review_request_body, Amend, Draft, Session,
+        draft_depends_refusals, replace_refusals, review_filed_from, review_request_body, Amend,
+        Draft, Session,
     };
     use drafts::notes::{join, resend, Note, Notebook, SESSION};
 
@@ -1488,6 +1590,41 @@ mod tests {
 
     fn of(text: &str) -> Session {
         Notebook::session(&[text]).read()
+    }
+
+    #[test_id(tfdlzhx)]
+    #[test]
+    fn a_resent_replacement_replaces_the_earlier_one_of_that_heading() {
+        let mut book = by(&[
+            (SESSION, "### Draft: T\n\nbuild"),
+            (SESSION, "### Replace sp-x: T\n\nbody"),
+        ]);
+        assert!(
+            book.notes.contains("### Draft: T") && book.notes.contains("### Replace sp-x: T"),
+            "{}",
+            book.notes
+        );
+        let one = &book.write(SESSION, "### Draft: T").notes;
+        assert!(
+            !one.contains("### Draft: T") && one.contains("body"),
+            "{one}"
+        );
+        assert_eq!(replace_refusals(&of("### Replace sp-x T\n\nbody")).len(), 1);
+        assert!(
+            replace_refusals(&of("### Replace sp-x T\n\n### Replace sp-x: T\n\nbody")).is_empty()
+        );
+        let merged = by(&[
+            (
+                SESSION,
+                "### Replace sp-x: T\n\nold\nOpen: q\n\n### Note\nkept",
+            ),
+            (SESSION, "### Replace sp-x: T\n\nnew"),
+        ])
+        .notes;
+        assert!(
+            merged.contains("new") && !merged.contains("old") && merged.contains("kept"),
+            "{merged}"
+        );
     }
 
     #[test_id(tmuoozk)]

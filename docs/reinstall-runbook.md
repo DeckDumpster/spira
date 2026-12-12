@@ -107,7 +107,8 @@ The staged copy is used only for its `bin/release`, before anything is installed
 ## 4. Write the answers file
 
 `release install-tarball --answers` runs `spira-config init`, which writes
-`~/.config/spira/spira.toml` from a few values. Every other key takes its registered default.
+`~/.config/spira/spira.toml` from the answers the [install guide](install.md#the-configuration-file)
+lists, all of them. Every other key takes its registered default.
 An existing config is validated and used as is, never overwritten.
 
 ```ini
@@ -121,6 +122,11 @@ db             = /abs/path/db
 dolt_data      = /abs/path/dolt
 run            = /abs/path/run
 releases       = /abs/path/spira-releases
+cr_tz          = <tz database name>
+cr_open_hour   = <0 to 23>
+gate_target_cap_mib   = <MiB>
+metrics_flush_minutes = <minutes>
+container_backend     = <podman or docker; docker also needs docker_host>
 ```
 
 - Use absolute paths; no `~` or `$HOME`.
@@ -161,7 +167,7 @@ step 2 was not done.
 **5b. Services, database and lifecycle store:**
 
 ```bash
-spira-install --skip-build 2>&1 | tee <work>/install.log; echo "rc=${PIPESTATUS[0]}"
+spira-install 2>&1 | tee <work>/install.log; echo "rc=${PIPESTATUS[0]}"
 ```
 
 **Success:** it ends `install: done — Spira is ready.` with `rc=0`. The log passes, in order,

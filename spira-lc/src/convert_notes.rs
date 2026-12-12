@@ -52,7 +52,7 @@ pub trait NoteStore {
     fn record(&mut self, writes: &[Write]) -> Result<(), String>;
 }
 
-/// `notes` cut at each draft or amendment heading, after a draft's `Open:` line and at each line
+/// `notes` cut at each draft, amendment or replacement heading, after a draft's `Open:` line and at each line
 /// another component's note led with: the notes tile the text, a newline between each.
 fn pieces(notes: &str) -> Vec<Note> {
     let led = |line: &str| {
@@ -74,7 +74,7 @@ fn pieces(notes: &str) -> Vec<Note> {
         }
         ended = false;
         if let Some(h) = heading {
-            drafting = h.survivor.is_none();
+            drafting = h.kind.proposes_body();
         } else if writer.is_some() {
             drafting = false;
         } else if drafting && bare.starts_with("Open:") {
@@ -130,7 +130,7 @@ fn imported(text: &str) -> Vec<Note> {
 }
 
 /// Whether a Skuld request still has a use for its drafts: not DONE nor terminal, or DONE with a
-/// draft neither filed nor declined or a review or amendment held. A request with no row is
+/// draft or replacement neither filed nor declined, or a review or amendment held. A request with no row is
 /// living until the store closes it.
 fn living(bead: &Bead, state: Option<BeadState>, session: &Session) -> bool {
     match state {
@@ -354,6 +354,25 @@ mod tests {
         assert_eq!(writers(&plan.writes[0].record), [SESSION, "dwarf"]);
         assert_eq!(writers(&plan.writes[1].record), [IMPORTED]);
         assert_eq!(plan.imported_requests, ["sp-spent"]);
+    }
+
+    #[test_id(t17yr77)]
+    #[test]
+    fn a_done_request_is_converted_while_its_replacement_is_neither_applied_nor_declined() {
+        let notes = "### Replace sp-a: T\n\nwhole body\nOpen: q\nReleased by dwarf: asked";
+        let applied = [(draft_key(DraftMark::Filed, "T"), "sp-a")];
+        let declined = [(draft_key(DraftMark::Declined, "T"), "no")];
+        let plan = plan(
+            &[
+                bead("sp-open", notes, &[]),
+                bead("sp-applied", notes, &applied),
+                bead("sp-declined", notes, &declined),
+            ],
+            &done(&["sp-open", "sp-applied", "sp-declined"]),
+        );
+        assert_eq!(plan.requests, 1);
+        assert_eq!(writers(&plan.writes[0].record), [SESSION, "dwarf"]);
+        assert_eq!(plan.imported_requests, ["sp-applied", "sp-declined"]);
     }
 
     #[test_id(tju4258)]

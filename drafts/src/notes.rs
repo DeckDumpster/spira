@@ -4,7 +4,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{heading, heading_lines, AMEND_HEADING, DRAFT_HEADING};
+use crate::{heading, heading_lines, Kind, AMEND_HEADING, DRAFT_HEADING, REPLACE_HEADING};
 
 /// The bead-metadata key holding the record: `<start>:<bytes>:<writer>;` for each note.
 pub const RECORD_KEY: &str = "note_writers";
@@ -199,11 +199,32 @@ impl Notebook {
     }
 }
 
-/// One piece of a session note: a draft or amendment under its heading (`title` set), or other
-/// text.
+/// One piece of a session note: a draft, amendment or replacement under its heading (`title`
+/// set), or other text.
 struct Piece {
     title: Option<String>,
+    /// A replacement's piece never stands in for a draft's of the same title, nor the reverse.
+    kind: Option<Kind>,
     text: String,
+}
+
+impl Piece {
+    fn is_replacement(&self) -> bool {
+        matches!(self.kind, Some(Kind::Replace(_)))
+    }
+
+    fn same_note(&self, other: &Piece) -> bool {
+        let apart = |a: &Piece, b: &Piece| a.is_replacement() && b.kind == Some(Kind::Draft);
+        self.title.is_some()
+            && self.title == other.title
+            && !apart(self, other)
+            && !apart(other, self)
+    }
+
+    /// A heading with nothing under it.
+    fn bare(&self) -> bool {
+        self.text.lines().skip(1).all(|l| l.trim().is_empty())
+    }
 }
 
 /// `text` cut into drafts and the text between them. A draft ends after its `Open:` line, or
@@ -213,7 +234,7 @@ fn pieces(text: &str) -> Vec<Piece> {
     let mut drafting = false;
     for (_, line, found) in heading_lines(&text.replace("\r\n", "\n")) {
         let bare = line.trim_end();
-        let title = found.map(|h| h.title);
+        let (kind, title) = found.map_or((None, None), |h| (Some(h.kind), Some(h.title)));
         if title.is_some()
             || out.is_empty()
             || !drafting && out.last().is_some_and(|p| p.title.is_some())
@@ -221,12 +242,15 @@ fn pieces(text: &str) -> Vec<Piece> {
             drafting = title.is_some();
             out.push(Piece {
                 title,
+                kind,
                 text: String::new(),
             });
         }
         let last = out.last_mut().expect("a piece was just pushed");
         last.text.push_str(line);
-        if drafting && bare.starts_with("Open:") && last.text.starts_with(DRAFT_HEADING) {
+        let proposal =
+            last.text.starts_with(DRAFT_HEADING) || last.text.starts_with(REPLACE_HEADING);
+        if drafting && bare.starts_with("Open:") && proposal {
             drafting = false;
         }
     }
@@ -251,12 +275,15 @@ fn sections(trailing: &str) -> String {
     trailing[from..].to_string()
 }
 
-/// `held` with each draft or amendment of `text` put in place of the same-titled one in a session
-/// note (later duplicates dropped), and the rest of `text` as a new session note. `None` when
-/// `text` has no heading, so it is a note of its own.
+/// `held` with each draft, amendment or replacement of `text` put in place of the same-titled one
+/// in a session note (later duplicates dropped), and the rest of `text` as a new session note. A
+/// bare heading over a title that is held as both a draft and a replacement withdraws its kind.
+/// `None` when `text` has no heading, so it is a note of its own.
 fn resent(held: Vec<Note>, text: &str) -> Option<Vec<Note>> {
     if !text.lines().any(|l| {
-        l.starts_with(DRAFT_HEADING) || l.starts_with(AMEND_HEADING) && heading(l).is_some()
+        l.starts_with(DRAFT_HEADING)
+            || (l.starts_with(AMEND_HEADING) || l.starts_with(REPLACE_HEADING))
+                && heading(l).is_some()
     }) {
         return None;
     }
@@ -273,37 +300,55 @@ fn resent(held: Vec<Note>, text: &str) -> Option<Vec<Note>> {
         .collect();
     let mut tail: Vec<Piece> = Vec::new();
     for piece in pieces(text) {
-        let title = piece.title.clone();
-        let same = |p: &Piece| title.is_some() && p.title == title;
-        let held = cut.iter_mut().find_map(|(_, parts, changed)| {
-            let at = parts.iter().position(&same)?;
+        if piece.title.is_none() {
+            tail.push(piece);
+            continue;
+        }
+        let shares_title = piece.bare()
+            && cut
+                .iter()
+                .flat_map(|(_, parts, _)| parts)
+                .chain(&tail)
+                .any(|p| p.title == piece.title && !p.same_note(&piece));
+        if shares_title {
+            for (_, parts, changed) in &mut cut {
+                let before = parts.len();
+                parts.retain(|p| !p.same_note(&piece));
+                *changed |= parts.len() != before;
+            }
+            tail.retain(|p| !p.same_note(&piece));
+            continue;
+        }
+        let in_note = cut.iter_mut().find_map(|(_, parts, changed)| {
+            let at = parts.iter().position(|p| p.same_note(&piece))?;
             Some((parts, at, changed))
         });
-        match held {
+        match in_note {
             Some((parts, at, changed)) => {
-                parts[at].text = piece.text;
+                parts[at] = piece;
                 if let Some(after) = parts.get_mut(at + 1).filter(|p| p.title.is_none()) {
                     after.text = sections(&after.text);
                 }
                 *changed = true;
             }
-            None => match tail.iter().position(&same) {
-                Some(at) => tail[at].text = piece.text,
+            None => match tail.iter().position(|p| p.same_note(&piece)) {
+                Some(at) => tail[at] = piece,
                 None => tail.push(piece),
             },
         }
     }
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: Vec<(String, bool)> = Vec::new();
     let mut out: Vec<Note> = Vec::new();
     for (mut note, mut parts, mut changed) in cut {
         let before = parts.len();
-        parts.retain(|p| match &p.title {
-            Some(t) if seen.contains(t) => false,
-            Some(t) => {
-                seen.push(t.clone());
-                true
+        parts.retain(|p| {
+            let Some(title) = &p.title else { return true };
+            let key = (title.clone(), p.is_replacement());
+            let first = !seen.contains(&key);
+            if first {
+                seen.push(key);
             }
-            None => true,
+            first
         });
         changed |= parts.len() != before;
         if changed {

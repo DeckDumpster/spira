@@ -19,24 +19,50 @@ pub fn is_bead_token(t: &str) -> bool {
 
 pub const DRAFT_HEADING: &str = "### Draft:";
 pub const AMEND_HEADING: &str = "### Amend ";
+pub const REPLACE_HEADING: &str = "### Replace ";
 
-/// A `### Draft: <title>` or `### Amend <survivor-id>: <title>` line.
+/// What a heading opens: a new item's draft, evidence for a waiting item, or a whole new body
+/// for one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Draft,
+    Amend(String),
+    Replace(String),
+}
+
+impl Kind {
+    /// Whether the text is a body somebody files or applies, and so ends at its `Open:` line.
+    pub fn proposes_body(&self) -> bool {
+        !matches!(self, Kind::Amend(_))
+    }
+}
+
+/// A `### Draft: <title>`, `### Amend <survivor-id>: <title>` or `### Replace <id>: <title>` line.
 pub struct Heading {
-    pub survivor: Option<String>,
+    pub kind: Kind,
     pub title: String,
+}
+
+/// The line that opens a replacement of `id`, whose title is `title`.
+pub fn replace_heading(id: &str, title: &str) -> String {
+    format!("{REPLACE_HEADING}{id}: {title}")
 }
 
 pub fn heading(line: &str) -> Option<Heading> {
     if let Some(title) = line.strip_prefix(DRAFT_HEADING) {
         return Some(Heading {
-            survivor: None,
+            kind: Kind::Draft,
             title: title.trim().to_string(),
         });
     }
-    let (id, title) = line.strip_prefix(AMEND_HEADING)?.split_once(':')?;
+    let (rest, kind): (&str, fn(String) -> Kind) = match line.strip_prefix(AMEND_HEADING) {
+        Some(rest) => (rest, Kind::Amend),
+        None => (line.strip_prefix(REPLACE_HEADING)?, Kind::Replace),
+    };
+    let (id, title) = rest.split_once(':')?;
     // A draft may carry its own `### Amend …:` subsection, so only an id makes a heading.
     is_bead_token(id).then(|| Heading {
-        survivor: Some(id.to_string()),
+        kind: kind(id.to_string()),
         title: title.trim().to_string(),
     })
 }
@@ -51,17 +77,17 @@ pub fn heading_lines(text: &str) -> impl Iterator<Item = (usize, &str, Option<He
     })
 }
 
-/// Each draft or amendment heading of `title`, in order: an amendment's survivor, the note that
-/// holds it, and where its text starts there, `None` without the blank line after the heading.
+/// Each heading of `title`, in order: what it opens, the note that holds it, and where its text
+/// starts there, `None` without the blank line after the heading.
 pub fn headed<'a>(
     session: &'a Session,
     title: &'a str,
-) -> impl Iterator<Item = (Option<String>, &'a str, Option<usize>)> + 'a {
+) -> impl Iterator<Item = (Kind, &'a str, Option<usize>)> + 'a {
     session.notes().flat_map(move |note| {
         heading_lines(note).filter_map(move |(end, _, h)| {
             let h = h.filter(|h| h.title == title.trim())?;
             Some((
-                h.survivor,
+                h.kind,
                 note,
                 note[end..].starts_with('\n').then_some(end + 1),
             ))
@@ -98,15 +124,20 @@ fn bodies(text: &str) -> Vec<(Heading, String)> {
     headed
 }
 
+/// The last of each trimmed title, every kind together, in order of those last occurrences; a
+/// later replacement of an item also supersedes an earlier one of it under another title.
 fn last_of_each(mut headed: Vec<(Heading, String)>) -> Vec<(Heading, String)> {
-    for (_, body) in headed.iter_mut().filter(|(h, _)| h.survivor.is_none()) {
+    for (_, body) in headed.iter_mut().filter(|(h, _)| h.kind.proposes_body()) {
         if let Some(at) = information_note_start(body) {
             body.truncate(at);
         }
     }
     let mut last: Vec<(Heading, String)> = Vec::new();
     for (h, body) in headed.into_iter().rev() {
-        if !last.iter().any(|(l, _)| l.title == h.title) {
+        let superseded = last.iter().any(|(l, _)| {
+            l.title == h.title || matches!(h.kind, Kind::Replace(_)) && l.kind == h.kind
+        });
+        if !superseded {
             last.push((h, body));
         }
     }
@@ -114,14 +145,13 @@ fn last_of_each(mut headed: Vec<(Heading, String)>) -> Vec<(Heading, String)> {
     last
 }
 
-/// The last (heading, body) of each trimmed title, drafts and amendments together, in order of
-/// those last occurrences. A heading counts only at the start of a line, and a body ends with the
-/// note that holds it.
+/// The last (heading, body) of each trimmed title, every kind together. A heading counts only at
+/// the start of a line, and a body ends with the note that holds it.
 pub fn last_headed(session: &Session) -> Vec<(Heading, String)> {
     last_of_each(session.notes().flat_map(bodies).collect())
 }
 
-/// The (title, body) of each title whose last heading is a draft's.
+/// The (title, body) of each title whose last heading is a draft's or a replacement's.
 pub fn last_drafts(session: &Session) -> Vec<(String, String)> {
     drafts_only(last_headed(session))
 }
@@ -135,7 +165,7 @@ pub fn drafts_run_on(session: &Session) -> Vec<(String, String)> {
 fn drafts_only(headed: Vec<(Heading, String)>) -> Vec<(String, String)> {
     headed
         .into_iter()
-        .filter(|(h, _)| h.survivor.is_none())
+        .filter(|(h, _)| h.kind.proposes_body())
         .map(|(h, body)| (h.title, body))
         .collect()
 }
@@ -158,28 +188,25 @@ pub struct Draft {
     pub open: Option<String>,
 }
 
-/// The last draft or amendment headed `title` (a correction is the whole note resent): the text
-/// after the heading and a blank line, up to another heading or the end of its note; a draft's
-/// also ends at an `Open:` line. An amendment's survivor and the note that holds it ride beside
+/// The last note headed `title` (a correction is the whole note resent): the text after the
+/// heading and a blank line, up to another heading or the end of its note; a draft's or
+/// replacement's also ends at an `Open:` line. What it opens and the note that holds it ride beside
 /// it. `None` when that last heading has no blank line or no text: an earlier one never stands in
 /// for it.
-pub fn last_note<'a>(
-    session: &'a Session,
-    title: &str,
-) -> Option<(Option<String>, &'a str, Draft)> {
-    let (survivor, note, start) = session.notes().rev().find_map(|note| {
+pub fn last_note<'a>(session: &'a Session, title: &str) -> Option<(Kind, &'a str, Draft)> {
+    let (kind, note, start) = session.notes().rev().find_map(|note| {
         heading_lines(note)
             .filter_map(|(end, _, h)| {
                 let h = h.filter(|h| h.title == title.trim())?;
                 let start = note[end..].starts_with('\n').then_some(end + 1);
-                Some((h.survivor, note, start))
+                Some((h.kind, note, start))
             })
             .last()
     })?;
     let rest = &note[start?..];
-    let (end, open) = note_end(rest, survivor.is_none(), 0);
+    let (end, open) = note_end(rest, kind.proposes_body(), 0);
     let body = rest[..end].trim().to_string();
-    (!body.is_empty()).then_some((survivor, note, Draft { body, open }))
+    (!body.is_empty()).then_some((kind, note, Draft { body, open }))
 }
 
 /// Where the note starting at `rest` ends, and the `Open:` line that ended it when it is a draft.
@@ -201,12 +228,76 @@ pub fn note_end(rest: &str, draft: bool, shared: usize) -> (usize, Option<String
     (rest.len(), None)
 }
 
-/// The draft headed `title`, unless an amendment of that title was written after it.
+/// The draft headed `title`, unless a note of another kind of that title was written after it.
 pub fn draft_body(session: &Session, title: &str) -> Option<Draft> {
     match last_note(session, title)? {
-        (None, _, draft) => Some(draft),
-        (Some(_), ..) => None,
+        (Kind::Draft, _, draft) => Some(draft),
+        (Kind::Amend(_) | Kind::Replace(_), ..) => None,
     }
+}
+
+/// The body proposed under `title`, by a draft or by a replacement: what the steward judges and
+/// what can be declined.
+pub fn proposed_body(session: &Session, title: &str) -> Option<Draft> {
+    last_note(session, title)
+        .filter(|(kind, ..)| kind.proposes_body())
+        .map(|(.., draft)| draft)
+}
+
+/// A request's last `### Replace <id>:` note of one item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    pub id: String,
+    pub title: String,
+}
+
+/// The replacements of a request: the last of each item, in order of those last occurrences.
+pub fn replacements(session: &Session) -> Vec<Replacement> {
+    let mut found: Vec<Replacement> = Vec::new();
+    for (_, _, h) in session.notes().flat_map(heading_lines) {
+        let Some(Heading {
+            kind: Kind::Replace(id),
+            title,
+        }) = h
+        else {
+            continue;
+        };
+        found.retain(|r| r.id != id);
+        found.push(Replacement { id, title });
+    }
+    found
+}
+
+/// The item the request's replacement titled `title` replaces.
+pub fn replaced_by(session: &Session, title: &str) -> Option<String> {
+    replacements(session)
+        .into_iter()
+        .find(|r| r.title == title.trim())
+        .map(|r| r.id)
+}
+
+/// A request's draft, amendment or replacement as it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub kind: Kind,
+    pub title: String,
+    pub digest: String,
+}
+
+/// Every draft, amendment and replacement of a request that holds text: what a source-check
+/// verdict is recorded over.
+pub fn listing(session: &Session) -> Vec<Listed> {
+    last_headed(session)
+        .into_iter()
+        .filter_map(|(h, _)| {
+            let (.., note) = last_note(session, &h.title)?;
+            Some(Listed {
+                digest: digest(&note.body),
+                kind: h.kind,
+                title: h.title,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -443,7 +534,7 @@ pub fn unjudged(
             *d == Disposition::Unfiled
                 && !held.iter().any(|(t, _)| t == title)
                 && recorded(metadata, title).map(|v| v.draft)
-                    != draft_body(session, title).map(|d| digest(&d.body))
+                    != proposed_body(session, title).map(|d| digest(&d.body))
         })
         .map(|(title, _)| title)
         .collect()
@@ -477,7 +568,9 @@ impl Called {
         let mut each: Vec<String> = titles
             .iter()
             .map(|t| {
-                let text = draft_body(session, t).map(|d| d.body).unwrap_or_default();
+                let text = proposed_body(session, t)
+                    .map(|d| d.body)
+                    .unwrap_or_default();
                 format!("{t}\n{}", digest(&text))
             })
             .collect();
@@ -508,6 +601,53 @@ pub fn digest(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test_id(tqr66kv)]
+    #[test]
+    fn a_replacement_is_listed_once_with_its_item_title_and_digest_and_a_resend_replaces_it() {
+        let notes = "### Replace sp-x: T\n\n## Outcome\nold\n\n### Replace sp-x: T\n\n## Outcome\nnew\nOpen: q\n";
+        let session = notes::Notebook::session(&[notes]).read();
+        assert_eq!(
+            listing(&session),
+            vec![Listed {
+                kind: Kind::Replace("sp-x".into()),
+                title: "T".into(),
+                digest: digest("## Outcome\nnew"),
+            }]
+        );
+        let empty = serde_json::Map::new();
+        assert_eq!(
+            source_check::judgeable(&session, &empty),
+            vec![source_check::Judged {
+                title: "T".into(),
+                digest: digest("## Outcome\nnew"),
+            }]
+        );
+        assert_eq!(
+            draft_dispositions(&session, &empty),
+            vec![("T".to_string(), Disposition::Unfiled)]
+        );
+        assert_eq!(unjudged(&session, &empty), vec!["T".to_string()]);
+        let retitled = notes::Notebook::session(&[&format!(
+            "{notes}{}\n\nlater\n",
+            replace_heading("sp-x", "T2")
+        )])
+        .read();
+        assert_eq!(
+            replacements(&retitled),
+            vec![Replacement {
+                id: "sp-x".into(),
+                title: "T2".into()
+            }]
+        );
+        assert_eq!(
+            listing(&retitled)
+                .iter()
+                .map(|l| l.title.as_str())
+                .collect::<Vec<_>>(),
+            ["T2"]
+        );
+    }
+
     #[test_id(thvvrq6)]
     #[test]
     fn draft_dispositions_reads_each_draft_once_from_notes_and_metadata() {

@@ -335,7 +335,9 @@ impl<'h> Smoke<'h> {
             Self::s(&o.releases()),
             Self::s(&data.join("dolt"))
         ));
-        c.push_str("cr_tz = UTC\ncr_open_hour = 6\ntailscale = false\n");
+        c.push_str(
+            "cr_tz = UTC\ncr_open_hour = 6\ntailscale = false\ncontainer_backend = podman\n",
+        );
         c.push_str("operated = 0\nmetrics_flush_minutes = 60\ngate_target_cap_mib = 81920\n");
         c.push_str(&format!(
             "release_repo = {}\nagent = {}\n",
@@ -563,7 +565,6 @@ impl<'h> Smoke<'h> {
             .env("SPIRA_RUN", Self::s(&self.o.tmp.join("run")));
         self.command_check("install-tarball", &c);
         let c = Cmd::new(Self::s(&self.o.current().join("bin/spira-install")))
-            .arg("--skip-build")
             .envs(&self.install_env());
         self.command_check("spira-install", &c);
         self.command_check("doctor", &self.tool("doctor"));

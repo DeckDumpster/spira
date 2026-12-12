@@ -22,8 +22,7 @@ calls `spira-config` for values, `doctor` for the preflight, `release` for hooks
 | Flag | Effect |
 |---|---|
 | `--dry-run`, `--dry` | Print what would happen. |
-| `--ephemeral` | A throwaway instance (named `eph-<pid>` when none is given): no build, no session hook, no channel plugin, no alert intake. |
-| `--skip-build` | Skip phase 2. |
+| `--ephemeral` | A throwaway instance (named `eph-<pid>` when none is given): no session hook, no channel plugin, no alert intake. |
 | `--no-session-hook` | Skip the agent client's session hook. |
 | `--system-user` | Run as root: create only the lifecycle store's system user and system unit. |
 | `--proc-starts` | Run as root: install and start only `spira-proc-starts.service`. |
@@ -88,7 +87,6 @@ order. A failed phase stops the run.
 | 0.5 conflicts | Refuses when another installation would collide: a foreign install directory, a live dwarf under this home, a held gate lock, an instance name that differs from the configured one, another instance using this run directory, or a database server on the port serving another data directory. |
 | 1 config | Ensures `spira.toml` exists and validates, then resolves the run directory, database, data directory and releases directory. |
 | 1.5 credential | Creates the lifecycle store's credential and its read-only twin. |
-| 2 build | Runs the build script, unless skipped. |
 | 3 database | Refuses a database inside a git checkout or one that has a remote; starts a temporary database server, waits for it, and creates the beads database, retrying up to three times. |
 | 4 units | Ensures the operator's mailbox, runs the unit preflight, renders and installs units, then waits for the database service and the store to answer. |
 | 4.4–4.5 | Starts the content reader and the control store. Seeds the statutes once the content store answers, sweeps stale certify locks, and enables lingering so user units run without a login. |

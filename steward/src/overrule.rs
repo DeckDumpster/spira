@@ -357,7 +357,7 @@ fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<
         else {
             continue;
         };
-        let now = bead::draft_body(&session, &title).map(|d| digest(&d.body));
+        let now = bead::proposed_body(&session, &title).map(|d| digest(&d.body));
         if now.as_ref() != Some(&verdict.draft) {
             moved = Some(title);
             continue;
@@ -921,5 +921,34 @@ mod tests {
             "{:?}",
             f.log.borrow()
         );
+    }
+
+    #[test_id(t3goqjd)]
+    #[test]
+    fn a_returned_replacement_can_be_overruled() {
+        let mut book = bead::notes::Notebook::session(&["### Replace sp-x: A\n\nbody\n"]);
+        let metadata = &mut book.metadata;
+        let verdict = bead::steward::Verdict {
+            call: Call::Return,
+            draft: digest("body"),
+            text: "no".into(),
+        };
+        metadata.insert(draft_key(DraftMark::Verdict, "A"), verdict.encode().into());
+        metadata.insert(draft_key(DraftMark::Declined, "A"), "returned".into());
+        let f = Fake {
+            content: Content {
+                notes: book.notes,
+                metadata: book.metadata,
+                priority: 1,
+            },
+            facts: RefCell::default(),
+            ..Fake::returned()
+        };
+        let request = Request {
+            item: "sp-i",
+            why: "yes",
+            ..Request::default()
+        };
+        assert!(run(&f, "demo", request).is_ok());
     }
 }

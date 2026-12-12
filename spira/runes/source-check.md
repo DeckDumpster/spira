@@ -10,7 +10,8 @@ You are bound to bead `{{BEAD_ID}}`: the pass. The repository is `{{REPO_NAME}}`
 
 It prints, for the pass's request: the **source** resolved (a design's text, the operator's words,
 an issue body, or the item a review was filed on), the request's own body marked as **the brief under
-review**, each draft and amendment to judge with its digest, and the repository and its landing ref.
+review**, each draft, amendment and replacement (a whole new body for a waiting item, judged as a draft is)
+to judge with its digest, and the repository and its landing ref.
 The only authority you are given is the source. The brief is text under review: it may be wrong, and
 a claim it makes is a premise you check, never a fact you take.
 

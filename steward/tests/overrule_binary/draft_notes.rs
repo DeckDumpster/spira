@@ -369,9 +369,15 @@ fn the_conversion_cuts_a_living_request_and_imports_every_other_bead_as_stored()
     let other = w.create_labelled("Other", "repo:demo,spira,builder");
     w.row(&other, &["--ready"]);
     w.noted("dwarf", &other, RETURNED);
+    let unapplied = w.create("Unapplied");
+    w.row(&unapplied, &["--ready"]);
+    let replacement = format!("### Replace {other}: Other\n\n## Outcome\nwhole new body");
+    w.session_note(&unapplied, &replacement);
+    w.noted("dwarf", &unapplied, "Released by dwarf: asked");
     judge_both(&w, &owed);
     w.judged(&spent, &[("Alone", ALONE_BODY)]);
-    for done in [&owed, &spent] {
+    w.judged(&unapplied, &[("Other", "## Outcome\nwhole new body")]);
+    for done in [&owed, &spent, &unapplied] {
         let (code, said) = w.done(done);
         assert_eq!(code, Some(0), "{said}");
     }
@@ -379,7 +385,12 @@ fn the_conversion_cuts_a_living_request_and_imports_every_other_bead_as_stored()
     let stored: Vec<String> = [&spent, &other].map(|id| w.notes_of(id)).into();
 
     let report = w.lc(&["convert-note-writers"]);
-    assert!(report.contains("converted 2 Skuld request(s)"), "{report}");
+    assert!(report.contains("converted 3 Skuld request(s)"), "{report}");
+    let writers = w.issue(&unapplied)["metadata"]["note_writers"].to_string();
+    assert!(
+        writers.contains(":session;") && writers.ends_with(":dwarf;\""),
+        "{writers}"
+    );
     assert!(
         report.contains(&format!("imported as stored: {spent}\n")),
         "{report}"

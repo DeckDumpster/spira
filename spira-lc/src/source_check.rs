@@ -224,9 +224,15 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         source.printed(),
         row.description.trim()
     );
-    for (judged, text) in owed(&pass.request, &row)? {
+    let owed = owed(&pass.request, &row)?;
+    let session = ::bead::Session::read(&row.notes, &row.metadata)
+        .map_err(|e| (CANNOT_TELL, e.why(&pass.request)))?;
+    for (judged, text) in owed {
+        let replaces = ::bead::replaced_by(&session, &judged.title).map_or(String::new(), |item| {
+            format!("A replacement: the whole new body of the waiting item {item}.\n\n")
+        });
         out.push_str(&format!(
-            "\n# To judge: {} (digest {})\n\n{}\n",
+            "\n# To judge: {} (digest {})\n\n{replaces}{}\n",
             judged.title,
             judged.digest,
             text.trim()

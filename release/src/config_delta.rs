@@ -1232,6 +1232,22 @@ mod retire_tests {
         Delta::parse(&text).unwrap()
     }
 
+    #[test_id(twe7q6v)]
+    #[test]
+    fn the_shipped_delta_keeps_the_backend_a_config_declares_and_gives_podman_to_one_that_declares_none(
+    ) {
+        let backend = |live: &str| {
+            let live: Table = live.parse().unwrap();
+            let (kept, _, _) = apply(&[live], &shipped(), &[], false).unwrap();
+            get(&kept[0], "spira.container_backend").cloned()
+        };
+        assert_eq!(backend("[spira]\n"), Some(Value::String("podman".into())));
+        assert_eq!(
+            backend("[spira]\ncontainer_backend = \"docker\"\n"),
+            Some(Value::String("docker".into()))
+        );
+    }
+
     #[test_id(t3kr2ae)]
     #[test]
     fn an_override_naming_a_task_the_release_does_not_declare_is_dropped_with_a_line_naming_it() {
