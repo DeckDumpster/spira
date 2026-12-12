@@ -43,13 +43,15 @@ Keys of a loop world (`loopworld::Script`):
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
-| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip). |
+| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip), `labels` (what a bias's `label:` rule reads). |
 | `[[repo]]` | A repository besides the home one: `name`, `lands` (`"local"` or `"forge"`), `expects_batch` (the run must see a batch asked for, holding every bead the scenario files in it; forge only). |
 | `max_concurrent` | How many sessions of the rune may run at once. |
 | `stopped_until` | Until when the repository's rounds lane is stopped. |
 | `[[verdict]]` | A pass or red written by a gate outside the loop at a time. |
 | `[[flip]]` | A test red on a round's combined tree and green on each member alone. |
 | `[[lift]]` | A disabled test whose owner's fix lands in the round. |
+| `[[bias]]` | The operator's bias from a time: `at` and `rules` as `bias set` takes them; none clears it. The dwarf double claims by `spira-claim`'s own sort under it. |
+| `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session). Nothing listed checks nothing. |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
 

@@ -136,11 +136,16 @@ fn show_lists_the_rules_in_order_then_rest_and_says_no_bias_with_no_row() {
     let (_, shown, _) = r.bias(None, &["show"]);
     let lines: Vec<&str> = shown.lines().collect();
     assert_eq!(
-        lines[..3],
-        ["issues:spira", "request:sp-6w66a7", "rest"],
+        lines[..4],
+        [
+            "issues:spira: matched 0, claimable 0, longest wait none",
+            "request:sp-6w66a7: matched 0, claimable 0, longest wait none",
+            "rest: matched 0, claimable 0, longest wait none",
+            "next claim: none"
+        ],
         "{shown}"
     );
-    assert!(lines[3].starts_with("set by builder at "), "{shown}");
+    assert!(lines[4].starts_with("set by builder at "), "{shown}");
     assert_eq!(out, shown, "set answers what show would");
 
     assert_eq!(r.bias(None, &["clear"]).0, 0);

@@ -474,6 +474,9 @@ mod pinned {
         fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
             FIXED.items(ids)
         }
+        fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+            FIXED.claim_items(ids)
+        }
         fn run_dir(&self) -> Result<PathBuf, String> {
             FIXED.run_dir()
         }
@@ -675,6 +678,9 @@ mod shipped_runes {
         }
         fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
             FIXED.items(ids)
+        }
+        fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+            FIXED.claim_items(ids)
         }
         fn run_dir(&self) -> Result<PathBuf, String> {
             FIXED.run_dir()

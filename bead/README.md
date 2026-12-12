@@ -18,6 +18,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 |---|---|
 | `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
+| `backfill-drafted-by --filed-before <ISO>` | Sets the drafting-request field (`drafted_by`, which `file --drafted-by` writes) on every open item filed before that time, from the `filed` entry its request holds; an item that has it is left alone. Run once, at the release's activation time, before the first `bias set` that names a `request:` rule. |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
 | `amend <id> [--note …] [--priority N] [--body-file F --replace \| --append-body F] [--express]` | Changes a bead that is not being worked. |

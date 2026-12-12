@@ -250,6 +250,9 @@ pub trait Inputs {
     fn statuses(&self, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String>;
     /// The plan rows of each id the content store holds, as `plan items --ids` prints them.
     fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String>;
+    /// [`Self::items`] with each row's GitHub reference (`external_ref`) and drafting request
+    /// (`drafted_by`), which the groups of a bias are decided from.
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String>;
     fn run_dir(&self) -> Result<PathBuf, String>;
     /// The rune partitions that decide which runes would take a claimable bead.
     fn partitions(&self, config: &Config) -> Result<Vec<Partition>, String>;
@@ -328,6 +331,16 @@ impl Inputs for Live {
         crate::plan::items_held(&ids, &|missing| {
             crate::bd::store(|sql, db| {
                 crate::plan::fetch_items(sql, db, missing)
+                    .map_err(crate::content_sql::Failure::Store)
+            })
+        })
+    }
+
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        crate::plan::claim_items_held(&ids, &|missing| {
+            crate::bd::store(|sql, db| {
+                crate::plan::fetch_claim_items(sql, db, missing)
                     .map_err(crate::content_sql::Failure::Store)
             })
         })
@@ -418,6 +431,10 @@ impl<I: Inputs> Inputs for Pinned<I> {
         self.inner.items(ids)
     }
 
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        self.inner.claim_items(ids)
+    }
+
     fn run_dir(&self) -> Result<PathBuf, String> {
         self.inner.run_dir()
     }
@@ -469,6 +486,9 @@ fn answer<B: Backend>(
             repo.as_ref().is_none_or(|x| r.repo.as_ref() == Some(x))
         })
         .map_err(|e| e.to_string())?;
+    let bias = store
+        .bias()
+        .map_err(|e| format!("{}: {e}", crate::keys::BIAS_CURRENT))?;
     let (rows, views) = view(
         store,
         rev,
@@ -480,9 +500,22 @@ fn answer<B: Backend>(
         .values()
         .filter(|v| v.verdict == Verdict::CannotTell)
         .count();
-    let ids: Vec<String> = views.keys().cloned().collect();
+    let mut ids: Vec<String> = views.keys().cloned().collect();
+    if bias.is_some() {
+        let parents: BTreeSet<String> = ids
+            .iter()
+            .filter_map(|id| rows[id].claim.as_ref()?.parent.clone())
+            .filter(|p| !views.contains_key(p))
+            .collect();
+        ids.extend(parents);
+    }
     // An unreadable content store leaves `content` null and says why: the lifecycle judgement stands without it, and a reader that ranks names the cause.
-    let (items, content_error) = match inputs.items(&ids) {
+    let read = if bias.is_some() {
+        inputs.claim_items(&ids)
+    } else {
+        inputs.items(&ids)
+    };
+    let (items, content_error) = match read {
         Ok(items) => (items, None),
         Err(e) => (Vec::new(), Some(e)),
     };
@@ -500,7 +533,12 @@ fn answer<B: Backend>(
             })
         })
         .collect();
-    Ok(json!({ "rev": rev, "cannot_tell": cannot_tell, "content_error": content_error, "beads": beads }).to_string())
+    let mut answer = json!({ "rev": rev, "cannot_tell": cannot_tell, "content_error": content_error, "beads": beads });
+    if let Some(bias) = bias {
+        answer["bias"] = json!(bias.value);
+        answer["parents"] = content.into_values().collect();
+    }
+    Ok(answer.to_string())
 }
 
 /// One candidate's answer: the judgement and the runes that would take it.
@@ -677,6 +715,10 @@ impl Inputs for Fixed {
         Ok(ids.iter().map(|id| json!({ "id": id, "title": format!("title of {id}"), "priority": 2, "issue_type": "task", "status": "open", "created_at": "2026-01-01T00:00:00Z", "defer_until": null, "dependencies": [] })).collect())
     }
 
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        self.items(ids)
+    }
+
     fn run_dir(&self) -> Result<PathBuf, String> {
         Ok(PathBuf::from("nonexistent/run"))
     }
@@ -712,6 +754,10 @@ impl Inputs for Unreadable {
     }
 
     fn items(&self, _: &[String]) -> Result<Vec<serde_json::Value>, String> {
+        Err("the content store is unreadable".into())
+    }
+
+    fn claim_items(&self, _: &[String]) -> Result<Vec<serde_json::Value>, String> {
         Err("the content store is unreadable".into())
     }
 

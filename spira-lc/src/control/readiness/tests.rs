@@ -898,6 +898,10 @@ impl crate::control::claimable::Inputs for Fixed {
             .collect())
     }
 
+    fn claim_items(&self, ids: &[String]) -> Result<Vec<Value>, String> {
+        self.items(ids)
+    }
+
     fn items(&self, ids: &[String]) -> Result<Vec<Value>, String> {
         if self.items_fail {
             return Err("the content store is unreadable".into());

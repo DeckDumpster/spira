@@ -320,7 +320,7 @@ impl Store {
 
     /// The claim view of every READY and REWORK bead, answered by the control store from the
     /// lifecycle rows when it is asked.
-    pub fn claim_view(&self) -> Result<Vec<ViewRow>, String> {
+    pub fn claim_view(&self) -> Result<ClaimView, String> {
         if let Some(held) = TICK.with(|t| t.borrow().as_ref().and_then(Clone::clone)) {
             return Ok(held);
         }
@@ -333,7 +333,7 @@ impl Store {
         Ok(view)
     }
 
-    fn claim_view_asked(&self) -> Result<Vec<ViewRow>, String> {
+    fn claim_view_asked(&self) -> Result<ClaimView, String> {
         let argv = ["claimable".to_string()];
         let text = if CLAIM_VIEW_FROM_VIEWS.with(std::cell::Cell::get) {
             self.read_held(&argv)
@@ -354,7 +354,7 @@ impl Store {
         let rows =
             serde_json::Value::Array(beads.iter().map(|b| b["row"].clone()).collect()).to_string();
         let mut lifecycle = rank::parse_lifecycle(&rows)?;
-        beads
+        let rows = beads
             .iter()
             .map(|b| {
                 let id = b["bead_id"].as_str().ok_or("spira-lc claimable: a bead with no bead_id")?.to_string();
@@ -369,7 +369,24 @@ impl Store {
                 let express = rank::express_ids(&serde_json::Value::Array(vec![b["row"].clone()]).to_string())?.contains(&id);
                 Ok(ViewRow { id, verdict, runes, lifecycle, content, express })
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        let bias = match v.get("bias").filter(|b| !b.is_null()) {
+            Some(b) => Some(
+                serde_json::from_value(b.clone())
+                    .map_err(|e| format!("spira-lc claimable: bias: {e}"))?,
+            ),
+            None => None,
+        };
+        let parents = match v.get("parents").filter(|p| !p.is_null()) {
+            Some(p) => rank::parse_ready(&p.to_string())
+                .map_err(|e| format!("spira-lc claimable: parents: {e}"))?,
+            None => Vec::new(),
+        };
+        Ok(ClaimView {
+            rows,
+            bias,
+            parents: parents.into_iter().map(|r| (r.id.clone(), r)).collect(),
+        })
     }
 
     pub fn express_ids(&self) -> Result<std::collections::BTreeSet<String>, String> {
@@ -586,7 +603,7 @@ fn first_reason(r: &Ran) -> &str {
 }
 
 thread_local! {
-    static TICK: std::cell::RefCell<Option<Option<Vec<ViewRow>>>> = const { std::cell::RefCell::new(None) };
+    static TICK: std::cell::RefCell<Option<Option<ClaimView>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the first claim view this thread reads until it is dropped: every verb of one tick
@@ -615,6 +632,7 @@ impl TickView {
                     .as_deref()
                     .and_then(crate::ready::rfc3339_epoch)
             };
+            let rows = &rows.rows;
             let overtaken = rows.iter().any(|r| {
                 r.verdict == crate::verdicts::Kind::Snoozed && r.lifecycle.snoozed_until.is_none()
             });
@@ -634,6 +652,15 @@ impl Drop for TickView {
     fn drop(&mut self) {
         TICK.with(|t| *t.borrow_mut() = None);
     }
+}
+
+/// The claim view: each READY and REWORK bead's answer, and under a bias the bias and the
+/// content of each candidate's parent that is not itself a candidate.
+#[derive(Debug, Clone, Default)]
+pub struct ClaimView {
+    pub rows: Vec<ViewRow>,
+    pub bias: Option<spira_store::bias::Bias>,
+    pub parents: std::collections::BTreeMap<String, ReadyRow>,
 }
 
 /// One bead of the claim view: its verdict, the runes that would take it, and
