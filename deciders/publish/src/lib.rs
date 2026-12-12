@@ -413,6 +413,10 @@ pub struct RepoCarry {
     /// succeeds or the record stops naming it.
     #[serde(default)]
     pub unretired: Option<u64>,
+    /// The PR whose retirement a held queue lock refused, to be asked again while the record
+    /// names it, even by a pass the publish under way would otherwise end early.
+    #[serde(default)]
+    pub retire_owed: Option<u64>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -916,6 +920,21 @@ impl Machine<'_> {
         self.fetch_episode(r);
         self.archive_ended_episodes();
         self.say_open(r);
+        self.act_on(policy, r);
+        self.retire_owed(r);
+    }
+
+    /// Asks the owed retirement again, unless this pass already did or the record moved on.
+    fn retire_owed(&mut self, r: &Repo) {
+        let named = r.publish_rec.as_ref().map(|rec| rec.pr);
+        match self.rc.retire_owed {
+            Some(pr) if named != Some(pr) => self.rc.retire_owed = None,
+            Some(pr) if r.pr == Pr::Gone => self.retire(pr, "Retire"),
+            _ => {}
+        }
+    }
+
+    fn act_on(&mut self, policy: &Policy, r: &Repo) {
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
         if self.act_gone(r) {
@@ -1127,6 +1146,7 @@ impl Machine<'_> {
 
     /// `publish.retire` for PR `pr`; `action` is the word the landing log carries.
     fn retire(&mut self, pr: u64, action: &str) {
+        self.rc.retire_owed = None;
         self.acts.push(
             Pub {
                 pr,
@@ -1225,8 +1245,12 @@ impl Machine<'_> {
         if ok && effect == PR_CLOSE && !p.title.is_empty() {
             self.say(p.pr, pr_topics::CLOSED, "");
         }
-        if ok && effect == RETIRE && !busy(effect, ok, body) && self.rc.unretired == Some(p.pr) {
-            self.rc.unretired = None;
+        if ok && effect == RETIRE {
+            if busy(effect, ok, body) {
+                self.rc.retire_owed = Some(p.pr);
+            } else if self.rc.unretired == Some(p.pr) {
+                self.rc.unretired = None;
+            }
         }
         if ok && effect == ARCHIVE_NOTES {
             self.rc.unarchived.retain(|e| *e != p.episode);

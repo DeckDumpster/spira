@@ -1498,6 +1498,24 @@ fn a_retire_refused_by_a_held_lock_is_asked_again_by_the_pass_that_still_sees_th
     assert!(mails(&[&held, &pass]).is_empty());
 }
 
+#[test_id(tn6fulx)]
+#[test]
+fn a_held_retirement_is_redriven_while_the_publish_it_came_with_is_still_in_flight() {
+    let first = turn(observed(gone()), &Kept::default(), &quiet());
+    let input = request(&first, RETIRE).input;
+    let held = turn(
+        answered(RETIRE, &input, lock_held()),
+        &first.carry,
+        &quiet(),
+    );
+    let pass = turn(observed(gone()), &held.carry, &quiet());
+    assert_eq!(state_in(&pass), State::Opening);
+    assert_eq!(names(&pass), [RETIRE]);
+    assert!(mails(&[&first, &held, &pass]).is_empty());
+    let asked_again = turn(observed(gone()), &pass.carry, &quiet());
+    assert!(names(&asked_again).is_empty(), "{:?}", names(&asked_again));
+}
+
 #[test_id(tnkdzvd)]
 #[test]
 fn a_retire_that_succeeds_after_a_held_lock_mails_nobody() {
