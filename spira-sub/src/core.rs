@@ -2406,7 +2406,7 @@ mod tests {
             (None, Some("a")),
             (None, None),
         ] {
-            let (mut c, lines) = given_to(before);
+            let (mut c, _) = given_to(before);
             assert!(
                 c.attach(Mode::Acking).lines.is_empty(),
                 "positive control: all of it is given"
@@ -2432,7 +2432,6 @@ mod tests {
                 [on_its_way.lines[0].clone()],
                 "{before:?} -> {now:?}: the family that keeps is not told again"
             );
-            let _ = lines;
         }
     }
 

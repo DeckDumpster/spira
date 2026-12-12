@@ -41,12 +41,12 @@ fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) 
     forgotten
 }
 
-/// The retained round values, as the broker holds them.
 /// What the queue's publisher says of the families it retains.
 pub fn declare(publisher: &Publisher) {
     publisher.ended_values(Ended::Clears, &[round::FILTER, topics::WATCH_ROWS]);
 }
 
+/// The retained round values, as the broker holds them.
 type Retained = Box<dyn Fn() -> Result<spira_pub::Values, String>>;
 
 /// The process's one publisher, named `queue`, made at its first round event, and its reader of

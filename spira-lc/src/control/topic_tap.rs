@@ -1013,15 +1013,46 @@ mod tests {
         registry.saw("ask/sp-a", true, Some("lc-serve"), true, 1);
 
         assert_eq!(
-            registry.rows["pr/+/+"].ended,
+            registry.rows["pr/spira/+"].ended,
             BTreeMap::from([
                 ("lc-serve".to_string(), topics::Ended::Keeps),
                 ("other".to_string(), topics::Ended::Clears)
             ])
         );
         assert!(registry.rows["ask/+"].ended.is_empty());
-        let stored = serde_json::to_value(&registry.rows["pr/+/+"]).unwrap();
+        let stored = serde_json::to_value(&registry.rows["pr/spira/+"]).unwrap();
         assert_eq!(stored["ended"]["lc-serve"], "keeps");
+    }
+
+    #[test_id(twu1ep6)]
+    #[test]
+    fn each_declared_filter_of_the_standing_families_meets_the_family_its_topics_are_recorded_under(
+    ) {
+        for (filter, topic) in [
+            (topics::ALARMS, "alarm/strand/c-1"),
+            (topics::ASKS, "ask/sp-a"),
+            (topics::WATCH_ROWS, "watch/queue-held/r"),
+            (topics::MAIL, "mail/concierge"),
+            (topics::DUTIES, "duty/concierge/d-1"),
+            (topics::SESSION_AGES, "session/sp-a/age/15m"),
+            (topics::RED_TESTS, "test/t274ltk/red"),
+            (topics::REVIEWS, "review/wiki-a"),
+            (spira_pub::round::FILTER, "round/spira/r-1"),
+            (topics::PRS, "pr/spira/7"),
+            (topics::ISSUES, "issue/spira/12"),
+        ] {
+            let p = spira_pub::Publisher::offline("w").unwrap();
+            p.ended_values(topics::Ended::Clears, &[filter]);
+            let mut registry = Registry::default();
+            registry.heard_presence("w", p.up_record().to_string().as_bytes(), 1);
+            registry.saw(topic, true, Some("w"), false, 1);
+            let family = topics::family(topic);
+            assert_eq!(
+                registry.rows[&family].ended.get("w"),
+                Some(&topics::Ended::Clears),
+                "{filter} -> {family}"
+            );
+        }
     }
 
     #[test_id(t2nybxa)]
