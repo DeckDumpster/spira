@@ -96,6 +96,8 @@ pub struct Config {
     pub runes: String,
     /// `SPIRA_INCIDENT_LABEL` — an incident never stacks on a fix that has not landed.
     pub incident_label: String,
+    /// The labels that mark an item a repair, or the first key that did not resolve; read only under a bias.
+    pub repair_labels: RepairLabels,
     /// `SPIRA_PILGRIM_LABEL` — a pilgrimage never stacks on a fix that has not landed.
     pub pilgrim_label: String,
     /// `SPIRA_SKULD_LABEL` — a Skuld session runs the release and never stacks on a blocker that has not landed.
@@ -114,6 +116,34 @@ pub struct Config {
     pub control_store: bool,
 }
 
+/// `SPIRA_INCIDENT_LABEL`, `SPIRA_RED_TRACKER_LABEL` and `SPIRA_MENDER_LABEL`, which a claim
+/// under a bias reads and a claim with none does not.
+#[derive(Debug, Clone)]
+pub struct RepairLabels(pub Result<Vec<String>, String>);
+
+impl Default for RepairLabels {
+    fn default() -> Self {
+        Self(Err("the repair labels are not configured".into()))
+    }
+}
+
+impl RepairLabels {
+    const KEYS: [&'static str; 3] = [
+        "SPIRA_INCIDENT_LABEL",
+        "SPIRA_RED_TRACKER_LABEL",
+        "SPIRA_MENDER_LABEL",
+    ];
+
+    fn load() -> Self {
+        Self(
+            Self::KEYS
+                .iter()
+                .map(|k| spira_config::process::cfg(k))
+                .collect(),
+        )
+    }
+}
+
 /// Every field of [`Config`], each its own `cfg`/`cfg_parse` call — `Err` names the first
 /// key that would not resolve and refuses; the caller (`dispatch`) turns that into
 /// `Outcome::cannot_tell` rather than guessing a value for any of the rest.
@@ -130,6 +160,7 @@ pub fn load_config() -> Result<Config, String> {
         open_children_label: spira_config::process::cfg("SPIRA_OPEN_CHILDREN_LABEL")?,
         runes: spira_config::process::cfg("SPIRA_RUNES")?,
         incident_label: spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?,
+        repair_labels: RepairLabels::load(),
         pilgrim_label: spira_config::process::cfg("SPIRA_PILGRIM_LABEL")?,
         skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
         steward_label: spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,

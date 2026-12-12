@@ -475,10 +475,40 @@ pub fn fetch_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>
     fetch_with(conn, cdb, ids, false, false)
 }
 
-/// [`fetch_items`] rows with the GitHub reference and drafting request of each, which the
-/// groups of a bias are decided from.
+/// [`fetch_items`] rows with the GitHub reference, drafting request and origin of each, which
+/// the groups of a bias are decided from.
 pub fn fetch_claim_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
     fetch_rows(conn, cdb, ids, false, false, true)
+}
+
+/// Origin and parent links followed past the rows asked for.
+const ORIGIN_HOPS: usize = 4;
+
+/// The rows of `ids` through `read`, and those of every origin they name, and of the parent of
+/// each origin, whether or not it is open: the content a claim under a bias finds the group of
+/// an item that was filed as the fix of another from.
+pub fn with_origins(ids: &[&str], read: &ItemLookup) -> Result<Vec<Value>, String> {
+    let mut rows = read(ids)?;
+    let mut seen: BTreeSet<String> = ids.iter().map(|id| id.to_string()).collect();
+    let mut frontier = rows.clone();
+    for hop in 0..ORIGIN_HOPS {
+        let next: Vec<String> = frontier
+            .iter()
+            .flat_map(|r| {
+                let origin = r["came_from"].as_str();
+                let parent = r["parent"].as_str().filter(|_| hop > 0);
+                [origin, parent].into_iter().flatten().map(str::to_string)
+            })
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        let ask: Vec<&str> = next.iter().map(String::as_str).collect();
+        frontier = read(&ask)?;
+        rows.extend(frontier.iter().cloned());
+    }
+    Ok(rows)
 }
 
 type HeldItems = Mutex<(Option<u64>, BTreeMap<String, Option<Value>>)>;
@@ -1106,7 +1136,8 @@ fn fetch_rows(
             .zip(issues.iter().filter(|i| s(i, "id").is_some()))
         {
             row["external_ref"] = json!(s(issue, "external_ref"));
-            row["drafted_by"] = json!(drafted_by(issue));
+            row["drafted_by"] = json!(metadata_str(issue, drafts::DRAFTED_BY_KEY));
+            row["came_from"] = json!(metadata_str(issue, drafts::CAME_FROM_KEY));
         }
     }
     if full {
@@ -1128,13 +1159,13 @@ fn fetch_rows(
     Ok(out)
 }
 
-/// The Skuld request an item's metadata names as the one it was drafted from.
-fn drafted_by(issue: &Value) -> Option<String> {
+/// The non-empty string an item's metadata holds under `key`.
+fn metadata_str(issue: &Value, key: &str) -> Option<String> {
     let meta: Value = match issue.get("metadata")? {
         Value::String(text) => serde_json::from_str(text).ok()?,
         other => other.clone(),
     };
-    meta.get(drafts::DRAFTED_BY_KEY)?
+    meta.get(key)?
         .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_string)

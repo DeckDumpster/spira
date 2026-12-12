@@ -42,6 +42,10 @@ pub struct ReadyRow {
     /// Read only under a bias: the Skuld request the item was drafted from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drafted_by: Option<String>,
+    /// Read only under a bias: the item this one was filed as the fix, remainder or mender
+    /// item of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -135,13 +139,24 @@ pub fn epic_started(children: &[ReadyRow], lc: &HashMap<String, LifecycleRow>) -
     })
 }
 
-/// The operator's order of groups and the content of the parents the rows name that are not
-/// rows themselves, which a child's group is read from.
+/// The operator's order of groups, the labels that mark a repair, and the content of the
+/// parents and origins the rows name that are not rows themselves, which a group is read from.
 #[derive(Debug, Clone, Copy)]
 pub struct Grouping<'a> {
     pub rules: &'a [String],
     pub parents: &'a BTreeMap<String, ReadyRow>,
+    pub repair_labels: &'a [String],
 }
+
+/// Where a bias puts an item: in no group when it is a repair, else in the group at `group`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Place {
+    pub repair: bool,
+    pub group: usize,
+}
+
+/// Parent and origin links followed before an item is taken to have none further.
+const LINEAGE_HOPS: usize = 8;
 
 /// The repository named by a `github:<owner>/<name>#<n>` reference.
 fn issue_repo(external_ref: &str) -> Option<&str> {
@@ -160,23 +175,48 @@ fn rule_matches(rule: &str, facts: &ReadyRow) -> bool {
 }
 
 impl Grouping<'_> {
-    /// The place of `r`'s group in the order: the first rule `r` or its parent matches, else
-    /// one past the last rule (`rest`).
-    pub fn position(&self, r: &ReadyRow, rows: &[ReadyRow]) -> usize {
-        let parent = r.parent.as_deref().and_then(|p| {
-            self.parents
-                .get(p)
-                .or_else(|| rows.iter().find(|x| x.id == p))
-        });
+    fn content<'r>(&'r self, id: &str, rows: &'r [ReadyRow]) -> Option<&'r ReadyRow> {
+        self.parents
+            .get(id)
+            .or_else(|| rows.iter().find(|x| x.id == id))
+    }
+
+    fn is_repair(&self, r: &ReadyRow, rows: &[ReadyRow], hops: usize) -> bool {
+        r.labels.iter().any(|l| self.repair_labels.contains(l))
+            || hops > 0
+                && [&r.parent, &r.came_from]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| self.content(id, rows))
+                    .any(|from| self.is_repair(from, rows, hops - 1))
+    }
+
+    fn group_of(&self, r: &ReadyRow, rows: &[ReadyRow], hops: usize) -> Option<usize> {
+        let parent = r.parent.as_deref().and_then(|p| self.content(p, rows));
         self.rules
             .iter()
             .position(|rule| rule_matches(rule, r) || parent.is_some_and(|p| rule_matches(rule, p)))
-            .unwrap_or(self.rules.len())
+            .or_else(|| {
+                let origin = r.came_from.as_deref().and_then(|o| self.content(o, rows))?;
+                self.group_of(origin, rows, hops.checked_sub(1)?)
+            })
+    }
+
+    /// `r`'s place in the bias: a repair is in no group; else the group of the first rule `r`
+    /// or its parent matches, else of the item it came from, else one past the last rule
+    /// (`rest`).
+    pub fn place(&self, r: &ReadyRow, rows: &[ReadyRow]) -> Place {
+        Place {
+            repair: self.is_repair(r, rows, LINEAGE_HOPS),
+            group: self
+                .group_of(r, rows, LINEAGE_HOPS)
+                .unwrap_or(self.rules.len()),
+        }
     }
 }
 
-/// What orders a bead: express, then REWORK (by bead priority), then fresh work by its group's
-/// place in the operator's bias, then bead priority, which is a floor within the group; the epic's
+/// What orders a bead: express, then REWORK (by bead priority), then a repair, then fresh work
+/// by its group's place in the operator's bias, then bead priority, which is a floor within the group; the epic's
 /// priority and started-ness only break ties among equal bead priority
 /// (law-a-beads-priority-is-a-floor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -184,6 +224,8 @@ struct Tier {
     express: u8,
     /// 0 = REWORK, 1 = fresh.
     fresh: u8,
+    /// 0 = a repair under a bias, which no group outranks.
+    repair: u8,
     group: usize,
     bead_priority: i64,
     epic_priority: i64,
@@ -207,9 +249,9 @@ pub struct Ranked {
     pub age: String,
     pub id: String,
     pub epic_id: String,
-    /// The place of the bead's group in the bias; 0 with no bias.
+    /// Where the bias puts the bead; the default with no bias.
     #[serde(skip)]
-    pub group: usize,
+    pub place: Place,
 }
 
 impl Ranked {
@@ -218,6 +260,7 @@ impl Ranked {
             Tier {
                 express: self.express,
                 fresh: 0,
+                repair: 1,
                 group: 0,
                 bead_priority: self.bead_priority,
                 epic_priority: 0,
@@ -227,7 +270,8 @@ impl Ranked {
             Tier {
                 express: self.express,
                 fresh: 1,
-                group: self.group,
+                repair: u8::from(!self.place.repair),
+                group: self.place.group,
                 bead_priority: self.bead_priority,
                 epic_priority: self.epic_priority,
                 epic_started: self.epic_started.into(),
@@ -262,7 +306,7 @@ pub fn rank_one(
     lookup: &EpicLookup,
     resumable: &BTreeSet<String>,
     rework: &BTreeSet<String>,
-    group: usize,
+    place: Place,
 ) -> Ranked {
     // The lookup lists only epics, so any other parent is no grouping at all.
     let epic = r
@@ -287,12 +331,12 @@ pub fn rank_one(
             .unwrap_or_default(),
         id: r.id.clone(),
         epic_id: epic.map_or(&r.id, |(id, _)| id).clone(),
-        group,
+        place,
     }
 }
 
-fn group_of(r: &ReadyRow, rows: &[ReadyRow], grouping: Option<&Grouping>) -> usize {
-    grouping.map_or(0, |g| g.position(r, rows))
+fn place_of(r: &ReadyRow, rows: &[ReadyRow], grouping: Option<&Grouping>) -> Place {
+    grouping.map_or_else(Place::default, |g| g.place(r, rows))
 }
 
 /// Best first. Epic/event rows are dropped defensively (READY_ARGS excludes them already).
@@ -306,7 +350,7 @@ pub fn rank(
     let mut v: Vec<Ranked> = rows
         .iter()
         .filter(|r| !is_container(r))
-        .map(|r| rank_one(r, lookup, resumable, rework, group_of(r, rows, grouping)))
+        .map(|r| rank_one(r, lookup, resumable, rework, place_of(r, rows, grouping)))
         .collect();
     v.sort_by(|a, b| a.key().cmp(&b.key()));
     v
@@ -331,7 +375,7 @@ pub fn top_tier(
         .iter()
         .filter(|r| !is_container(r))
         .map(|r| {
-            let k = rank_one(r, lookup, &none, rework, group_of(r, rows, grouping));
+            let k = rank_one(r, lookup, &none, rework, place_of(r, rows, grouping));
             (r, k.tier())
         })
         .collect();
@@ -932,7 +976,7 @@ mod tests {
             &lk,
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(
             (r.epic_priority, r.epic_started, r.epic_id.as_str()),
@@ -971,7 +1015,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(
             (r.epic_priority, r.bead_priority, r.age.as_str()),
@@ -1138,7 +1182,7 @@ mod tests {
             },
             &BTreeSet::new(),
             &BTreeSet::new(),
-            0,
+            Place::default(),
         );
         assert_eq!(r.tsv(), "0\t0\t1\t1\t2026-01-01T00:00:00Z\tsp-a\tsp-E");
     }
@@ -2052,6 +2096,7 @@ mod tests {
         let grouping = Grouping {
             rules: &rules,
             parents: &parents,
+            repair_labels: &[],
         };
         let rework = rework.iter().map(|r| r.to_string()).collect();
         let ranked = rank(

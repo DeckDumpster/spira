@@ -109,7 +109,10 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
         .collect();
     let (_, views) = claimable::view(store, rev, queued, call.inputs, call.now)?;
     let ids: Vec<String> = live.iter().map(|r| r.row.bead_id.clone()).collect();
-    let mut rows = read_items(call, &ids)?;
+    let live_ids: BTreeSet<&String> = ids.iter().collect();
+    let (mut rows, mut origins): (BTreeMap<_, _>, BTreeMap<_, _>) = read_items(call, &ids)?
+        .into_iter()
+        .partition(|(id, _)| live_ids.contains(id));
     let parent_ids: Vec<String> = rows
         .values()
         .filter_map(|r| r.parent.clone())
@@ -117,7 +120,9 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let parents = read_items(call, &parent_ids)?;
+    origins.extend(read_items(call, &parent_ids)?);
+    let parents = origins;
+    let repair_labels = repair_labels()?;
     let items: Vec<Matchable> = live
         .iter()
         .filter_map(|rec| {
@@ -138,9 +143,22 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
     Ok(Some(spira_claim::groups::standing(
         &bias.value.rules,
         &parents,
+        &repair_labels,
         &items,
         call.now,
     )))
+}
+
+/// The labels that mark an item a repair; a key that does not resolve refuses, named.
+fn repair_labels() -> Result<Vec<String>, String> {
+    [
+        "SPIRA_INCIDENT_LABEL",
+        "SPIRA_RED_TRACKER_LABEL",
+        "SPIRA_MENDER_LABEL",
+    ]
+    .iter()
+    .map(|key| spira_config::process::cfg(key))
+    .collect()
 }
 
 fn read_items(call: &Call, ids: &[String]) -> Result<BTreeMap<String, ReadyRow>, String> {
