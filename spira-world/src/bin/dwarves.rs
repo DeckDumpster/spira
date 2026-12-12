@@ -223,9 +223,11 @@ fn cmd_set(args: &[String]) -> i32 {
         "usage: dwarves.sh set <n>   (a whole number; 0 stops calling entirely)",
     );
     let path = config_path().unwrap_or_else(|e| die(&e));
-    if let Err(e) =
-        spira_config::set_paths_in_file(&path, &[("spira.max_live_dwarves", &n.to_string())])
-    {
+    if let Err(e) = spira_config::set_paths_in_file(
+        &path,
+        &[("spira.max_live_dwarves", &n.to_string())],
+        spira_config::writers::Writer::Operator,
+    ) {
         die(&format!("could not write the fleet ceiling: {e}"));
     }
     let told = tell_scheduler("SPIRA_MAX_LIVE_DWARVES");
@@ -249,8 +251,11 @@ fn cmd_unset() -> i32 {
 fn cmd_pool(args: &[String]) -> i32 {
     let n = parse_n(args.first(), "usage: dwarves.sh pool <n>");
     let path = config_path().unwrap_or_else(|e| die(&e));
-    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_dwarves", &n.to_string())])
-    {
+    if let Err(e) = spira_config::set_paths_in_file(
+        &path,
+        &[("spira.max_dwarves", &n.to_string())],
+        spira_config::writers::Writer::Operator,
+    ) {
         die(&format!("could not write the task pool: {e}"));
     }
     let told = tell_scheduler("SPIRA_MAX_DWARVES");

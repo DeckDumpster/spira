@@ -63,6 +63,33 @@ fn set_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     );
 }
 
+#[test_id(tbgz5y8)]
+#[test]
+fn set_records_the_fleet_ceiling_as_the_operators_write() {
+    let d = testkit::TempDir::new("dwarves-config-writer");
+    let target = d.path().join("target.toml");
+    std::fs::write(&target, TARGET).unwrap();
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let status = Command::new(testkit::bin_exe("dwarves"))
+        .env_clear()
+        .env(
+            "SPIRA_TOML",
+            spira_config::process::fixture_toml(d.path(), &[]),
+        )
+        .env("SPIRA_HOME", home)
+        .env("SPIRA_TOML_FILE", &target)
+        .args(["set", "2"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        spira_config::writers::writer_of(std::slice::from_ref(&target), "spira.max_live_dwarves")
+            .unwrap(),
+        Some(spira_config::writers::Writer::Operator)
+    );
+}
+
 #[test_id(t2hg03c)]
 #[test]
 fn unset_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
@@ -70,5 +97,32 @@ fn unset_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
     assert!(
         !after.contains("max_live_dwarves") && after.contains("[repo.held]"),
         "{after}"
+    );
+}
+
+#[test_id(tfdgxcu)]
+#[test]
+fn pool_records_the_task_pool_as_the_operators_write() {
+    let d = testkit::TempDir::new("dwarves-pool-writer");
+    let target = d.path().join("target.toml");
+    std::fs::write(&target, TARGET).unwrap();
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let status = Command::new(testkit::bin_exe("dwarves"))
+        .env_clear()
+        .env(
+            "SPIRA_TOML",
+            spira_config::process::fixture_toml(d.path(), &[]),
+        )
+        .env("SPIRA_HOME", home)
+        .env("SPIRA_TOML_FILE", &target)
+        .args(["pool", "3"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        spira_config::writers::writer_of(std::slice::from_ref(&target), "spira.max_dwarves")
+            .unwrap(),
+        Some(spira_config::writers::Writer::Operator)
     );
 }

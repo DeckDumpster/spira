@@ -1,6 +1,7 @@
 const DISPATCHED: &str = "\
     deps env-bootstrap export get init link-model-bin local-pass registry-index repo resolve \
-    retire rune schema set unit unset validate";
+    retire rune schema set unit unset validate \
+    writer";
 
 #[test_id(tylbji0)]
 #[test]

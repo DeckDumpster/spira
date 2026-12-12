@@ -29,7 +29,11 @@ pub fn set(name: &str, paths: &[String], t: &Targets) -> Result<(), String> {
     gate_owned::validate(name, paths).map_err(|e| format!("repo own set: {e}"))?;
     let json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
     let target = crate::repo_admin::write_layer(toml, "repo", name);
-    crate::set_paths_in_file(&target, &[(&path_of(name), &json)])
+    crate::set_paths_in_file(
+        &target,
+        &[(&path_of(name), &json)],
+        crate::writers::Writer::Operator,
+    )
 }
 
 /// The registered paths, one to a line.
@@ -96,6 +100,11 @@ mod tests {
     fn set_show_and_rm_round_trip_a_list_and_leave_the_registration() {
         let b = doc("queue.local");
         set("r", &paths(&["ci/checks.toml", "gate/"]), &b.t).unwrap();
+        let by = crate::writers::read(&b.toml).unwrap();
+        assert_eq!(
+            by.get("repo.r.gate_owned"),
+            Some(&crate::writers::Writer::Operator)
+        );
         assert_eq!(show("r", &b.t).unwrap(), "ci/checks.toml\ngate/");
         set("r", &paths(&["a"]), &b.t).unwrap();
         assert_eq!(show("r", &b.t).unwrap(), "a", "a replace, not a merge");
@@ -145,11 +154,21 @@ mod tests {
         let before = text(&b);
         let e = crate::repo_admin::set("r", "queue", "forge", &b.t).unwrap_err();
         assert!(e.contains("repo own rm r"), "{e}");
-        let e = crate::set_paths_in_file(&b.toml, &[("repo.r.mode", "pr")]).unwrap_err();
+        let e = crate::set_paths_in_file(
+            &b.toml,
+            &[("repo.r.mode", "pr")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap_err();
         assert!(e.contains("repo own rm r"), "{e}");
         assert_eq!(text(&b), before);
         rm("r", &b.t).unwrap();
-        crate::set_paths_in_file(&b.toml, &[("repo.r.mode", "pr")]).unwrap();
+        crate::set_paths_in_file(
+            &b.toml,
+            &[("repo.r.mode", "pr")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
     }
 
     #[test_id(tm6ybt3)]

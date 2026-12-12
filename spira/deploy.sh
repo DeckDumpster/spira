@@ -560,7 +560,7 @@ if [ -n "$_conf_path" ] && [ -f "$_conf_path" ]; then
     _conf_backup="${_conf_path}.pre-deploy.$$"
     cp "$_conf_path" "$_conf_backup" 2>/dev/null || _conf_backup=""
 fi
-spira_config_set SPIRA_PROD "$_new_prod" \
+spira_config_set install SPIRA_PROD "$_new_prod" \
     || log "deploy: WARN: could not write SPIRA_PROD to ${_conf_path:-spira.toml} — fix manually"
 log "deploy: spira.toml updated — SPIRA_PROD = $_new_prod"
 
