@@ -409,6 +409,10 @@ pub struct RepoCarry {
     /// Ended episodes whose notes are not yet known to be archived.
     #[serde(default)]
     pub unarchived: Vec<String>,
+    /// The PR whose failed retirement was mailed: no second note until a retirement of it
+    /// succeeds or the record stops naming it.
+    #[serde(default)]
+    pub unretired: Option<u64>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -555,6 +559,14 @@ pub struct Pushed {
 pub const PHASE: &str = "phase";
 pub const LOOK: &str = "look";
 pub const MERGE: &str = "merge";
+
+/// What `publish.retire` answers; a record already gone, or naming another PR, is not `busy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retired {
+    /// Another queue operation holds the lock; nothing was retired.
+    #[serde(default)]
+    pub busy: bool,
+}
 
 /// What `publish.settle` did in its merge phase: merged, or why it waits for the next tick.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -898,6 +910,9 @@ impl Machine<'_> {
     }
 
     fn observe(&mut self, policy: &Policy, r: &Repo) {
+        if self.rc.unretired != r.publish_rec.as_ref().map(|rec| rec.pr) {
+            self.rc.unretired = None;
+        }
         self.fetch_episode(r);
         self.archive_ended_episodes();
         self.say_open(r);
@@ -1210,10 +1225,22 @@ impl Machine<'_> {
         if ok && effect == PR_CLOSE && !p.title.is_empty() {
             self.say(p.pr, pr_topics::CLOSED, "");
         }
+        if ok && effect == RETIRE && !busy(effect, ok, body) && self.rc.unretired == Some(p.pr) {
+            self.rc.unretired = None;
+        }
         if ok && effect == ARCHIVE_NOTES {
             self.rc.unarchived.retain(|e| *e != p.episode);
         }
         match (self.rc.state, effect, ok) {
+            // Before the lost-at-restart arm: nothing drives a retirement whose record moved on.
+            (_, RETIRE, false) if self.rc.unretired != Some(p.pr) => {
+                self.rc.unretired = Some(p.pr);
+                self.notify(
+                    p.pr,
+                    format!("publish PR {} for {} not retired", p.pr, self.repo),
+                    body.trim().to_string(),
+                );
+            }
             // Not a failed act: the next observe finds it gone from flight and drives it again.
             _ if !ok && body == LOST_AT_RESTART => {}
             (State::Adopting, RECORD, true) => {
@@ -1338,13 +1365,6 @@ impl Machine<'_> {
                 // Whether the remote took the update is unknown: read it before mailing anything.
                 self.go(Trigger::PushSucceeded);
                 self.acts.push(reconciling(p).act(PUSH_FORGE));
-            }
-            (_, RETIRE, false) => {
-                self.notify(
-                    p.pr,
-                    format!("publish PR {} for {} not retired", p.pr, self.repo),
-                    body.trim().to_string(),
-                );
             }
             (State::Opening, PUSH_BRANCH | PUSH_FORGE | PR_CREATE, false) => {
                 self.go(Trigger::EffectFailed);
@@ -1614,13 +1634,14 @@ fn flying(listed: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
     Ok(by_repo)
 }
 
-/// Whether a settle's or an update's answer says the queue lock was busy, which no event reports.
+/// Whether a settle's, a retirement's or an update's answer says the queue lock was busy, which no event reports.
 fn busy(effect: &str, ok: bool, body: &str) -> bool {
     ok && match effect {
         SETTLE => {
             serde_json::from_str::<Settled>(body).is_ok_and(|s| s.busy)
                 || serde_json::from_str::<Looked>(body).is_ok_and(|l| l.busy)
         }
+        RETIRE => serde_json::from_str::<Retired>(body).is_ok_and(|r| r.busy),
         PUSH_FORGE => answer_of(body) == Push::Busy,
         _ => false,
     }
@@ -1865,7 +1886,9 @@ impl Decide {
                 let mut stepped = self.stepped(input, next, acts);
                 if dropped {
                     // The plan is stale: the repository is read again at once.
-                    stepped.effects.push(self.observe(input, true).effects.remove(0));
+                    stepped
+                        .effects
+                        .push(self.observe(input, true).effects.remove(0));
                 }
                 Self::backed_off(stepped, outcome.failed(), input.now_ms)
             }
