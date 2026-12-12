@@ -215,6 +215,8 @@ struct Fake {
     objects: RefCell<HashMap<String, String>>,
     /// Every run_gate call: (command, the timeout it was given).
     timeouts: RefCell<Vec<(String, String)>>,
+    /// The (timeout, deadline) the engine handed each unit test phase.
+    test_phases: RefCell<Vec<(String, u64)>>,
     /// The `want` every checkout was asked to prove.
     checkout_wants: RefCell<Vec<String>>,
     // ---- build IO (sp-z61hj)
@@ -445,6 +447,7 @@ impl Fake {
             install_err: RefCell::new(None),
             objects: RefCell::default(),
             timeouts: RefCell::default(),
+            test_phases: RefCell::default(),
             checkout_wants: RefCell::default(),
             wrapper: RefCell::new(Ok(spira_config::build::Wrapper::Sccache(PathBuf::from(
                 "box/.cargo/bin/sccache",
@@ -1264,6 +1267,20 @@ impl World for Fake {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
+        self.scripted_build(tree, env, timeout, None, cmd)
+    }
+    fn run_tests(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: u64,
+        _stall: u64,
+        cmd: &str,
+    ) -> (i32, String) {
+        self.test_phases
+            .borrow_mut()
+            .push((timeout.to_string(), deadline));
         self.scripted_build(tree, env, timeout, None, cmd)
     }
     fn diff_raw(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Changed>, String> {
@@ -3525,6 +3542,10 @@ fn a_test_phase_that_compiles_past_the_deadline_is_judged_on_its_tests_and_charg
     assert!(m.contains(" test_recompiled=1"), "{m}");
     assert!(m.contains(" test_clock=21s"), "{m}");
     assert!(m.contains(" unit_run_secs=21 "), "{m}");
+    let phases = f.test_phases.borrow();
+    assert_eq!(phases.len(), 1, "{phases:?}");
+    assert_eq!(phases[0].1, 300);
+    assert!(phases[0].0.parse::<u64>().unwrap() > 300, "{phases:?}");
 }
 
 #[test_id(tqa7c11)]
