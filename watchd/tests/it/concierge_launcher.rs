@@ -546,7 +546,8 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
         cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
             .env("SPIRA_HOME", d)
             .env("SPIRA_PROD", prod)
-            .env("SPIRA_RUN", d.join("run"));
+            .env("SPIRA_RUN", d.join("run"))
+            .env("SPIRA_SESSION_HOOK_CALL_SECS", "3600");
         if let Some(c) = concierge {
             cmd.env("SPIRA_CONCIERGE", c);
         }

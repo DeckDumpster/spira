@@ -106,6 +106,8 @@ except Exception: print("")' 2>/dev/null)"
 # (law-a-designation-is-never-derived). The decision is spira-sub's.
 WATCHD=watchd
 MAIL=mail
+# One limit for every call below that is bounded: a loaded host can need more than the default.
+_limit="${SPIRA_SESSION_HOOK_CALL_SECS:-5}"
 
 _refuse() {
     local id="$1" src="$2" cwd="$3" rec="$4" rc err body
@@ -119,7 +121,7 @@ The record is unchanged, so this session got no subscription or duty text and no
 To make it the Concierge's session, run from your own terminal: concierge.sh designate $id"
     [ "$src" = clear ] && body="$body
 An in-client clear of the Concierge's session is not recorded; \`ensure-cockpit rotate\` is the way to a fresh session."
-    err="$(printf '%s\n' "$body" | timeout 5 "$MAIL" send operator --from "Concierge session hook <session-hook@spira>" \
+    err="$(printf '%s\n' "$body" | timeout "$_limit" "$MAIL" send operator --from "Concierge session hook <session-hook@spira>" \
         --subject "a session that is not the Concierge's started with SPIRA_CONCIERGE" --kind alert 2>&1 >/dev/null)"
     rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -132,7 +134,7 @@ An in-client clear of the Concierge's session is not recorded; \`ensure-cockpit 
 
 if [ -n "${SPIRA_CONCIERGE:-}" ]; then
     _vfile="$(mktemp 2>/dev/null || echo /dev/null)"
-    _verdict="$(printf '%s' "$payload" | timeout 5 spira-sub session-start --run "$SPIRA_RUN" 2>"$_vfile")"; _vrc=$?
+    _verdict="$(printf '%s' "$payload" | timeout "$_limit" spira-sub session-start --run "$SPIRA_RUN" 2>"$_vfile")"; _vrc=$?
     _verr="$(head -1 "$_vfile" 2>/dev/null)"; [ "$_vfile" != /dev/null ] && rm -f "$_vfile"
     if [ "$_vrc" -ne 0 ]; then
         printf 'Which session this is could not be decided (spira-sub session-start exit %s: %s); nothing was recorded or reported.\n' "$_vrc" "$_verr"
@@ -153,7 +155,7 @@ if [ -n "${SPIRA_CONCIERGE:-}" ]; then
                 "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }" "${_batched// /, }" "$_batch" "$_batch"
             # Open duties are read from the store, not the channel: a restart gives a DUE one again,
             # but a WAITING one is never published.
-            if _duties="$(timeout 5 duty list --owner concierge </dev/null 2>&1)"; then
+            if _duties="$(timeout "$_limit" duty list --owner concierge </dev/null 2>&1)"; then
                 if [ -n "$_duties" ]; then
                     printf 'Your open duties (id owner state overdue condition deadline item text):\n%s\n' "$_duties"
                 else
@@ -165,7 +167,7 @@ if [ -n "${SPIRA_CONCIERGE:-}" ]; then
             # The client drops an unregistered channel's events silently: an unacked hello is
             # what shows a compaction broke it.
             if [ "$_kind" = own-hello ]; then
-                _herr="$(timeout 5 spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
+                _herr="$(timeout "$_limit" spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
                     _hrc=$?
                     printf 'spira-sub hello failed (exit %s): %s\n' "$_hrc" "${_herr//$'\n'/ }"
                 }
