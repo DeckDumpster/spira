@@ -611,6 +611,7 @@ while [ "$i" -lt 2000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
 done
+touch "$settle/timeout"
 exit 0
 "#;
 const UNIT_RULE: &str = "#!/bin/sh\nprintf '## law-fixture\\nbody\\n'\n";
@@ -815,6 +816,15 @@ fn the_fresh_start_retry_leaves_one_active_unit_and_it_holds_the_server() {
             text(&start)
         );
         assert!(text(&start).contains("started FRESH"), "{}", text(&start));
+        let settle = r.rig.dir.join("settle");
+        assert!(
+            !settle.join("timeout").exists(),
+            "a settle wait ran out its deadline"
+        );
+        assert!(
+            !settle.join("resumed").exists() && !settle.join("up").exists(),
+            "the settle waits consumed neither the resumed marker nor the fresh client's"
+        );
         r.assert_only_the_servers_unit_is_active();
         r.concierge(&["stop"]);
     }
