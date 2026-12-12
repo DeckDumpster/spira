@@ -3,8 +3,10 @@
 // is not running fails the read by name while another task still runs.
 
 use deciders::cr_cadence as cadence;
+use runtime::ports::VirtualClock;
+use runtime::programs::{Message, Programs, Reply};
 
-use crate::{hour_of, other_task_ran_after, WORKER};
+use crate::{host, hour_of, other_task_ran_after, program_env, WORKER};
 
 /// Pinned away from the shipped default, so a key the row does not read is seen.
 const CONFIG: &[(&str, &str)] = &[
@@ -38,25 +40,34 @@ fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_an
         .filter(|(n, _, _)| n == cadence::OBSERVE)
         .collect();
     assert!(!observed.is_empty(), "{said:#?}");
-    // A `date` call killed at its deadline on a starved host fails an early read; the row asks again.
-    let first = observed
-        .iter()
-        .position(|(_, _, r)| r.is_ok())
-        .unwrap_or_else(|| panic!("no read was answered: {said:#?}"));
-    assert!(
-        observed[..first]
-            .iter()
-            .all(|(_, _, r)| r.as_ref().unwrap_err().contains("date")),
-        "{said:#?}"
-    );
-    assert!(
-        observed[first..].iter().all(|(_, _, r)| r.is_ok()),
-        "{said:#?}"
-    );
-    let body = observed[first].2.as_ref().unwrap();
+    assert!(observed.iter().all(|(_, _, r)| r.is_ok()), "{said:#?}");
+    let body = observed[0].2.as_ref().unwrap();
     let snap: cadence::Snapshot = serde_json::from_str(body).expect("the answer is a snapshot");
     assert!(snap.reviews.is_empty() && snap.due_at > 0, "{body}");
     assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
+}
+
+#[test_id(tbkyk49)]
+#[test]
+fn a_read_long_past_and_allowed_a_millisecond_is_answered_on_the_clock_the_run_is_on() {
+    let root = testkit::TempDir::new("cr-cadence-clock");
+    let env = program_env(root.path(), &run_dir(&root), CONFIG);
+    let clock = VirtualClock::new(1_000_000_000_000);
+    let reply = host(VirtualClock::clone(&clock), env, true).ask(&Message {
+        program: WORKER.into(),
+        fact: cadence::OBSERVE.into(),
+        input: String::new(),
+        now_ms: 1_000_000_000_000,
+        deadline_ms: 1,
+    });
+    let Reply::Answered(body) = reply else {
+        panic!("the read was not answered: {reply:?}");
+    };
+    let snap: cadence::Snapshot = serde_json::from_str(&body).expect("the answer is a snapshot");
+    assert_eq!(
+        snap.due_at, 1_000_015_200,
+        "the next 06:00 after the now asked"
+    );
 }
 
 #[test_id(tik31wz)]
