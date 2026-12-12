@@ -5410,27 +5410,39 @@ struct Checkout {
     odb: crate::gitobj::Odb,
 }
 
-/// The landing ref's name, from ref files: the declared base, else the remote's own default, else
-/// the current branch of a checkout with no remote. Nothing here may start a process.
+/// The branch `remote`'s cached default names, when it resolves.
+fn cached_remote_head(root: &std::path::Path, remote: &str) -> Option<String> {
+    let (_, common) = spira_config::git_refs::git_dirs(root)?;
+    let head = std::fs::read_to_string(common.join(format!("refs/remotes/{remote}/HEAD"))).ok()?;
+    let name = head.trim().strip_prefix("ref: refs/remotes/")?;
+    spira_config::git_refs::sha_of(root, name).map(|_| name.to_string())
+}
+
+/// The landing ref's name, from ref files: the declared base, else the cached default of `origin`
+/// or of the only remote, else the current branch of a checkout with no remote. Nothing here may
+/// start a process.
 fn landing_name(
     declared: Option<String>,
     repo: &str,
     root: &std::path::Path,
 ) -> Result<String, String> {
-    use spira_config::git_refs::{head_branch, read_ref_in, remotes, Ref};
-    let resolves = |name: &str| matches!(read_ref_in(root, name), Ref::Sha(_));
+    use spira_config::git_refs::{head_branch, remotes, sha_of};
     if let Some(base) = declared.filter(|b| !b.is_empty()) {
-        return Some(base.clone())
-            .filter(|b| resolves(b))
-            .ok_or_else(|| format!("{repo}'s landing ref {base} does not resolve to a commit"));
+        return match sha_of(root, &base) {
+            Some(_) => Ok(base),
+            None => Err(format!(
+                "{repo}'s landing ref {base} does not resolve to a commit"
+            )),
+        };
     }
-    let fallback = Some("refs/remotes/origin/HEAD".to_string())
-        .filter(|r| resolves(r))
-        .or_else(|| match remotes(root) {
-            Some(none) if none.is_empty() => head_branch(root).filter(|b| resolves(b)),
-            _ => None,
-        });
-    fallback.ok_or_else(|| format!("{repo} has no landing ref: it declares no base, and refs/remotes/origin/HEAD is not cached for a ref-file read"))
+    let fallback = cached_remote_head(root, "origin").or_else(|| match remotes(root)?.as_slice() {
+        [] => head_branch(root).filter(|b| sha_of(root, b).is_some()),
+        [only] => cached_remote_head(root, only),
+        _ => None,
+    });
+    fallback.ok_or_else(|| {
+        format!("{repo} has no landing ref: it declares no base, and no remote default is cached for a ref-file read")
+    })
 }
 
 fn landing_sha(
@@ -8298,6 +8310,61 @@ mod tests {
         assert_eq!(name(None).unwrap(), "trunk");
         let why = name(Some("local/gone")).unwrap_err();
         assert!(why.contains("local/gone"), "{why}");
+        std::fs::write(d.join(".git/config"), "[remote \"local\"]\n").unwrap();
+        std::fs::write(
+            refs.join("remotes/local/HEAD"),
+            "ref: refs/remotes/local/main\n",
+        )
+        .unwrap();
+        assert_eq!(name(None).unwrap(), "local/main");
+    }
+
+    #[test_id(tkus0um)]
+    #[test]
+    fn the_live_source_check_reads_a_landing_ref_from_a_checkout_git_cannot_read() {
+        use crate::source_check::{Live, World as _};
+        let d = testkit::TempDir::new("landing-live");
+        let root = d.join("r");
+        std::fs::create_dir_all(root.join(".git/refs/heads/local")).unwrap();
+        std::fs::write(
+            root.join(".git/refs/heads/local/main"),
+            format!("{}\n", "a".repeat(40)),
+        )
+        .unwrap();
+        let map = d.join("rows");
+        std::fs::write(&map, format!("r|{}|push|local/main||\n", root.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            &d,
+            &[
+                ("SPIRA_REPO_MAP", &map.display().to_string()),
+                ("SPIRA_HOME_REPO", "spira"),
+            ],
+        );
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
+        assert_eq!(Live.landing_ref("r").unwrap(), "local/main");
+    }
+
+    #[test_id(tit37ci)]
+    #[test]
+    fn a_serving_broker_keeps_a_show_and_records_every_verdict_for_the_scheduler() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let recorded = |w: &[&str]| super::recorded_for_scheduler("source-verdict", &words(w));
+        assert!(!recorded(&["show", "--actor", "source-check"]));
+        assert!(!recorded(&[
+            "show",
+            "--part",
+            "2",
+            "--packet",
+            "ab",
+            "--actor",
+            "source-check"
+        ]));
+        assert!(!recorded(&["show", "sp-x", "--actor", "dwarf"]));
+        for verdict in [&["match"][..], &["gaps", "1"]] {
+            let mut call = verdict.to_vec();
+            call.extend(["--stdin", "ledger", "--actor", "source-check"]);
+            assert!(recorded(&call), "{verdict:?}");
+        }
     }
 
     #[test_id(t3p81zl)]

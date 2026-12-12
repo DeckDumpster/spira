@@ -4,7 +4,6 @@
 
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
-use sha2::{Digest, Sha256};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -254,11 +253,9 @@ fn cut(packet: &str, most: usize) -> Vec<&str> {
 
 /// Names the packet a later part belongs to, so parts of two different packets are never joined.
 fn packet_name(packet: &str) -> String {
-    Sha256::digest(packet.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let mut name = ::bead::filing::digest(&[packet]);
+    name.truncate(16);
+    name
 }
 
 /// `work source-verdict show`, whole when it fits one answer; `asked` is a later part and the
@@ -279,7 +276,7 @@ fn show(
         Some((_, of)) if of != name => {
             return Err((
                 CANNOT_TELL,
-                "cannot tell: the packet changed since its first part; start again with `work source-verdict show`".into(),
+                "cannot tell: the packet changed after its first part was read, so no later part of it can be served".into(),
             ))
         }
         Some((k, _)) => k,

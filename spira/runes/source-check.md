@@ -25,7 +25,8 @@ the last, names the call that prints the next one. **Read every part, in order, 
 A `show` that exits non-zero, or a packet you have not read through to `# End of packet`,
 gets no verdict: you have not seen what you would be judging. A `gaps` verdict judges drafts
 you read; it never records a read that failed. End the pass with exactly this, quoting the failed read's own
-error line, and nothing else:
+error line (leave out any backtick, double quote or `$` in it, which the shell would read),
+and nothing else:
 
     work blocked "work source-verdict show failed: <the read's error line> — retry this pass?" --default "retry the pass once show answers" --to concierge
 
