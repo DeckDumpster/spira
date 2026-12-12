@@ -205,6 +205,58 @@ fn a_running_attempt_whose_unit_is_gone_stays_held_until_its_adapter_confirms() 
     assert!(done.steps.is_empty(), "{done:?}");
     unanswered_why(&done, &id);
     held_open(&rig, &id, "RUNNING");
+    let (code, text) = rig.lc(&[
+        "reserve-attempt",
+        "--rune",
+        "builder",
+        "--worker",
+        "local",
+        "--slot",
+        SLOT,
+        "--succeeds",
+        &id,
+    ]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("release-attempt"), "{text}");
+    held_open(&rig, &id, "RUNNING");
+}
+
+#[test_id(twx9pwh)]
+#[test]
+fn a_live_unit_is_not_asked_and_an_ended_answer_settles_nothing_until_the_unit_is_gone() {
+    let rig = rig();
+    let running = rig.on_executor(SLOT, "RUNNING");
+    let started = rig.reserve(OTHER_SLOT);
+    rig.ok(&["executor-attempt", &started, "--executor", "far"]);
+    rig.ok(&["start-attempt", &started]);
+    rig.unit_live(SLOT);
+    rig.unit_live(OTHER_SLOT);
+    rig.adapter_says("ended");
+    let done = rig.pass();
+    assert_eq!(done.steps, [(started.clone(), "run".to_string())]);
+    assert!(done.unanswered.is_empty(), "{done:?}");
+    assert_eq!(rig.show(&running)["state"], "RUNNING");
+    assert!(
+        !std::fs::read_to_string(rig.adapter.join("verbs"))
+            .unwrap_or_default()
+            .contains("status"),
+        "the adapter was asked while the unit lived"
+    );
+    rig.unit_ended(SLOT, 0);
+    let done = rig.pass();
+    assert_eq!(done.steps, [(running.clone(), "completed".to_string())]);
+    assert_eq!(rig.show(&running)["holds_slot"], false);
+}
+
+#[test_id(t4b1lh4)]
+#[test]
+fn an_attempt_the_store_holds_terminal_refuses_to_record_an_executor_naming_its_state() {
+    let rig = rig();
+    let id = rig.reserve(SLOT);
+    rig.ok(&["settle-attempt", &id, "--to", "FAILED", "--why", "x"]);
+    let (code, text) = rig.lc(&["executor-attempt", &id, "--executor", "far"]);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains(&id) && text.contains("FAILED"), "{text}");
 }
 
 #[test_id(t1qjcb8)]

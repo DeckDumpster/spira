@@ -5,6 +5,9 @@
 //! is released. A move that repeats one already made is [`repeats`], not a refusal: the caller
 //! answers it with the first outcome and writes nothing.
 
+/// The start of the outcome an operator's release records.
+const RELEASED: &str = "released by ";
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -197,7 +200,13 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
                 && row.awaiting_since.is_some()
                 && row.awaiting_why.as_deref() == Some(why)
         }
-        AttemptEvent::Release { .. } => row.state.is_terminal() && row.awaiting_since.is_some(),
+        AttemptEvent::Release { .. } => {
+            row.state == AttemptState::Cancelled
+                && row
+                    .outcome
+                    .as_deref()
+                    .is_some_and(|o| o.starts_with(RELEASED))
+        }
     }
 }
 
@@ -239,7 +248,7 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
             };
             next.state = AttemptState::Cancelled;
             next.outcome = Some(format!(
-                "released by {by}: {why}; executor {executor} never confirmed the invocation ended"
+                "{RELEASED}{by}: {why}; executor {executor} never confirmed the invocation ended"
             ));
         }
         AttemptEvent::Supersede => {
@@ -310,6 +319,31 @@ mod tests {
                 state: "COMPLETED".into()
             })
         );
+    }
+
+    #[test_id(tdrzcje)]
+    #[test]
+    fn a_release_of_an_attempt_the_adapter_confirmed_is_refused_not_answered_as_a_repeat() {
+        let mut awaiting = AttemptRow::reserve("at-1", "builder", "w", "slot");
+        awaiting.executor = Some("far".into());
+        let ask = AttemptEvent::Await {
+            at: 5,
+            why: "running".into(),
+        };
+        let awaiting = apply(&awaiting, &ask).unwrap();
+        let release = AttemptEvent::Release {
+            by: "ryan".into(),
+            why: "gone".into(),
+        };
+        let confirmed = apply(&awaiting, &settle(AttemptState::Failed)).unwrap();
+        assert!(!repeats(&confirmed, &release));
+        assert!(matches!(
+            apply(&confirmed, &release),
+            Err(AttemptRefusal::Terminal { .. })
+        ));
+        let released = apply(&awaiting, &release).unwrap();
+        assert!(repeats(&released, &release));
+        assert_eq!(released.state, AttemptState::Cancelled);
     }
 
     #[test_id(tnv26hl)]

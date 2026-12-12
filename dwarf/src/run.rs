@@ -2935,6 +2935,16 @@ impl<'a> Run<'a> {
             pilgrim_site::close(self.d.exec, signin.as_ref());
             return Err(Abort::Die(format!("{}: {bead}: {why}", self.f())));
         }
+        let link = match &self.s.executor {
+            Some(_) => match self.attempt_link() {
+                Ok(l) => l,
+                Err(e) => {
+                    pilgrim_site::close(self.d.exec, signin.as_ref());
+                    return Err(Abort::Harness(format!("{}: {bead}: {e}", self.f())));
+                }
+            },
+            None => None,
+        };
         // The row's builder claim count numbers this session among the bead's.
         let sessions = self
             .s
@@ -2961,7 +2971,7 @@ impl<'a> Run<'a> {
                         run_dir: self.run_dir().to_path_buf(),
                         system_prompt: read(&sys_file),
                         task: read(&spec.stdin_file),
-                        attempt: self.attempt_link(),
+                        attempt: link,
                     },
                 }
                 .run(&spec, &self.stop)
@@ -2987,18 +2997,23 @@ impl<'a> Run<'a> {
     }
 
     /// The attempt this dwarf was started under, with the store that holds it.
-    fn attempt_link(&self) -> Option<crate::executor::AttemptLink> {
+    fn attempt_link(&self) -> Result<Option<crate::executor::AttemptLink>, String> {
         let child = self.d.env.child();
-        let id = child.get("DWARF_ATTEMPT").filter(|a| !a.is_empty())?;
+        let Some(id) = child.get("DWARF_ATTEMPT").filter(|a| !a.is_empty()) else {
+            return Ok(None);
+        };
         let socket = child
             .get("SPIRA_LC_SOCKET")
             .or_else(|| self.conf.v.get("SPIRA_LC_SOCKET"))
-            .filter(|s| !s.is_empty())?;
-        Some(crate::executor::AttemptLink {
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                format!("attempt {id} cannot record its executor: SPIRA_LC_SOCKET is unset")
+            })?;
+        Ok(Some(crate::executor::AttemptLink {
             id: id.clone(),
             lc: spira_store::lc_call::LcClient::socket(socket)
                 .within(std::time::Duration::from_secs(2)),
-        })
+        }))
     }
 
     /// The session's own address for the lifecycle service: it carries this item's requests as this

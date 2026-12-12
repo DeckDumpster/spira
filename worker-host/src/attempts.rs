@@ -264,11 +264,16 @@ pub fn reconcile(
                             Ok(Invocation::Unanswered(why)) | Err(why) => why,
                             Ok(Invocation::Ended) => unreachable!("handled above"),
                         };
+                        let mut why = why;
                         if state == "CANCELLING" {
-                            let _ = adapters.stop(executor, &a.attempt_id);
+                            if let Err(e) = adapters.stop(executor, &a.attempt_id) {
+                                why = format!("{why}; its stop was not confirmed: {e}");
+                            }
                         }
                         if a.awaiting_why.as_deref() != Some(&why) {
-                            let _ = attempts.awaiting(&a.attempt_id, &why);
+                            if let Err(e) = attempts.awaiting(&a.attempt_id, &why) {
+                                why = format!("{why}; not recorded as awaiting: {e}");
+                            }
                         }
                         done.unanswered.push((a.attempt_id, why));
                         continue;
