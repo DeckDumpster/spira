@@ -4164,6 +4164,80 @@ fn a_preflight_refusal_is_the_recorded_cause_and_the_stderr_is_kept() {
     );
 }
 
+const REFUSAL: &str = "round-vm: REFUSED: this host's address is unresolved\n";
+
+pub(super) fn refusing_vm() -> RunOut {
+    RunOut {
+        rc: 2,
+        out: String::new(),
+        err: REFUSAL.into(),
+    }
+}
+
+/// The refusal reached `said`, and the round's results kept the stderr.
+pub(super) fn assert_refusal_recorded(t: &T, batch: &str, said: &str) {
+    assert!(said.contains(REFUSAL.trim()), "{said}");
+    let results = t.lib.s.run.join("rounds").join(format!("{batch}.results"));
+    assert_eq!(
+        std::fs::read_to_string(results.join("round-vm.stderr")).unwrap_or_default(),
+        REFUSAL
+    );
+}
+
+#[test_id(tra8iqd)]
+#[test]
+fn the_vm_scripts_own_reason_outranks_the_refusal_that_reports_its_exit() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: "round-vm: cannot stage flake.nix\nround-vm: REFUSED: the VM's runner exited 2\n"
+            .into(),
+    };
+    assert_eq!(t.run(&["round", "certify", &batch]), 4);
+    let events = events_of(&t, &batch);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("round-vm exited 2: round-vm: cannot stage flake.nix")),
+        "{events:?}"
+    );
+}
+
+#[test_id(tj7r0vr)]
+#[test]
+fn a_staged_pass_refused_by_round_vm_names_the_refusal_and_keeps_the_stderr() {
+    let (t, _, staged) = staged_behind_green();
+    *t.scripts.round_vm.borrow_mut() = refusing_vm();
+    *t.scripts.round_vm_results.borrow_mut() = vec![];
+    assert_ne!(t.run(&["round", "stage-test"]), 0);
+    assert_refusal_recorded(&t, &staged, &t.err());
+}
+
+#[test_id(twntumf)]
+#[test]
+fn a_ci_entry_pass_refused_by_round_vm_names_the_refusal_and_keeps_the_stderr() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    declare_own_testenv(&t);
+    *t.scripts.repo_testenv.borrow_mut() = refusing_vm();
+    assert_eq!(t.run(&["round", "certify", &batch]), 4);
+    assert_refusal_recorded(&t, &batch, &events_of(&t, &batch).join("\n"));
+}
+
 #[test_id(tjih5of)]
 #[test]
 fn a_round_vm_exit_names_the_failure_the_vm_logged() {

@@ -3781,14 +3781,17 @@ fn names_key(text: &str, key: &str) -> bool {
     })
 }
 
+/// The VM script's own reason outranks round-vm's refusal, which only reports the script's exit.
 fn vm_fault_cause(err: &str) -> Option<String> {
-    let line = err.lines().rev().find(|l| {
-        let l = l.trim_start();
-        l.starts_with(VM_REFUSED_PREFIX)
-            || l.starts_with("round-vm: IMAGE-BUILD-FAILED")
-            || l.starts_with("round-vm: cannot")
-    })?;
-    Some(line.trim().to_string())
+    let last = |wanted: &[&str]| {
+        err.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| wanted.iter().any(|p| l.starts_with(p)))
+    };
+    last(&["round-vm: IMAGE-BUILD-FAILED", "round-vm: cannot"])
+        .or_else(|| last(&[VM_REFUSED_PREFIX]))
+        .map(str::to_string)
 }
 
 /// round-vm's `REFUSED_PREFIX`: the line naming why it exited 2.
@@ -5556,7 +5559,7 @@ fn certify_pass_run(
             exec_pass.as_deref(),
         );
         let ran_in = if rerun.is_some() { &only_dir } else { &results };
-        keep_vm_stderr(ran_in, &out.err);
+        keep_vm_stderr(&results, &out.err);
         if let Some(pass) = exec_pass
             .as_deref()
             .filter(|_| executor_unavailable(ran_in))

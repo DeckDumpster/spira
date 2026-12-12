@@ -861,6 +861,7 @@ struct FScripts {
     policy_rc: RefCell<BTreeMap<String, i32>>,
     /// Files a `policy_round_vm` pass leaves with no check result, which ends it without a verdict.
     policy_unjudged: RefCell<Option<Vec<(String, String)>>>,
+    policy_unjudged_out: RefCell<Option<RunOut>>,
     policy_runs: RefCell<BTreeMap<String, usize>>,
     /// The status `ci.result` carries when it is not the one the exit code implies.
     repo_ci_status: RefCell<Option<String>>,
@@ -1268,11 +1269,10 @@ impl Scripts for FScripts {
             for (name, body) in files {
                 fs::write(results.join(name), body).unwrap();
             }
-            return RunOut {
+            return self.policy_unjudged_out.borrow().clone().unwrap_or(RunOut {
                 rc: 3,
-                out: String::new(),
-                err: String::new(),
-            };
+                ..Default::default()
+            });
         }
         if pass.is_some() && self.executor_down.get() {
             fs::write(results.join("runner.unavailable"), "").unwrap();
