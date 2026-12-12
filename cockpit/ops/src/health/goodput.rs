@@ -141,7 +141,7 @@ mod tests {
     fn snap() -> Snapshot {
         Snapshot::parse(&format!(
             "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_SEC_N='3'\n\
-             SP_GP_SEC0_REF='dwarf-fleet/pokebot'\nSP_GP_SEC0_AT='{}'\nSP_GP_SEC0_FRESH='fresh'\n\
+             SP_GP_SEC0_REF='supply/pokebot'\nSP_GP_SEC0_AT='{}'\nSP_GP_SEC0_FRESH='fresh'\n\
              SP_GP_SEC1_REF='lifecycle/all'\nSP_GP_SEC1_AT='{}'\nSP_GP_SEC1_FRESH='fresh'\n\
              SP_GP_SEC2_REF='alarms/all'\nSP_GP_SEC2_FRESH='stale'\n",
             NOW - 12,
@@ -163,7 +163,7 @@ mod tests {
             .iter()
             .map(|r| strip(r))
             .collect::<Vec<_>>();
-        for (r, want) in [("dwarf-fleet/pokebot", "12s"), ("lifecycle/all", "40s")] {
+        for (r, want) in [("supply/pokebot", "12s"), ("lifecycle/all", "40s")] {
             assert_eq!(rows.iter().filter(|l| l.contains(r)).count(), 1, "{rows:?}");
             assert!(
                 rows.iter().any(|l| l.contains(r) && l.contains(want)),
@@ -237,7 +237,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .filter(|r| strip(r).contains("dwarf-fleet"))
+                .filter(|r| strip(r).contains("supply"))
                 .all(|r| r.starts_with(DIM)),
             "{rows:?}"
         );

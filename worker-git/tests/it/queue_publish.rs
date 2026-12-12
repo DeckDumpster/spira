@@ -5,7 +5,7 @@
 use deciders::{publish as pb, queue_step as qs};
 use testkit::lc_store::LcStore;
 
-use super::{ask, OTHER_TASK, WORKER};
+use super::{ask, ask_in, World, OTHER_TASK, WORKER};
 
 const HOSTED: &[&str] = &[
     qs::OBSERVE,
@@ -197,4 +197,43 @@ fn a_land_the_store_refuses_and_its_record_does_not_show_landed_fails_naming_the
     let why = worker_git::queue_step::land_on(&lc(&store), &step(9)).unwrap_err();
     assert!(why.contains("b-1") && why.contains("refused"), "{why}");
     assert!(!store.ok(&["show-batch", "b-1"]).contains("LANDED"));
+}
+
+/// What `publish.retire` answers, as far as this test reads it.
+#[derive(serde::Deserialize)]
+struct Retired {
+    busy: bool,
+}
+
+#[test_id(tmnr4rc)]
+#[test]
+fn a_retire_under_a_held_queue_lock_answers_that_it_was_held_and_leaves_the_record() {
+    let root = testkit::TempDir::new("git-publish-retire");
+    let (run, queue) = (root.path().join("run"), root.path().join("queue"));
+    std::fs::create_dir_all(queue.join("spira")).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let toml = spira_config::process::fixture_toml(
+        root.path(),
+        &[
+            ("SPIRA_RUN", &run.to_string_lossy()),
+            ("SPIRA_QUEUE_DIR", &queue.to_string_lossy()),
+            (runtime::units::UNITS_KEY, "scripted"),
+            ("SPIRA_METRICS_ENDPOINT", ""),
+        ],
+    );
+    let world = World { root, toml };
+    let record = queue.join("spira/publish");
+    std::fs::write(&record, "pr=7\n").unwrap();
+    let input = r#"{"repo":"spira","pr":7,"key":"spira/7/retire"}"#;
+    let held = queue::lock::try_lock_as(&queue, "spira", "test");
+    assert!(matches!(held, queue::lock::Acquire::Held(_)));
+
+    let answer = ask_in(&world, true, pb::RETIRE, input).expect("a held lock is not a failure");
+    let retired: Retired = serde_json::from_str(&answer).expect("a typed answer");
+    assert!(retired.busy, "{answer}");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "pr=7\n");
+
+    drop(held);
+    ask_in(&world, true, pb::RETIRE, input).unwrap();
+    assert!(!record.exists());
 }

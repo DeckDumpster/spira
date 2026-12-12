@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState};
 use runtime::ports::VirtualClock;
 use serde_json::json;
 use spira_otel::metrics::fixture::Capture;
@@ -13,6 +14,7 @@ use testkit::TempDir;
 
 use super::super::compose::{compose, BrokerEdge, Edges, Pace, COMPONENTS};
 use crate::control::served::StoreEdge;
+use crate::control::store::Outcome;
 use crate::durability::OffBox;
 
 /// Bounds each wait on a named signal, so a broken edge fails instead of hanging; no run that is
@@ -324,6 +326,11 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             crate::callers::Answer::out(0, "kept".to_string())
         })
         .unwrap();
+    // Sent with the connect's republish, so what commits after it reaches the broker as a commit.
+    retained_until_delivered(
+        &broker,
+        &format!("publisher/{}", crate::control::bridge::PUBLISHER),
+    );
     store
         .create(
             "sp-a",
@@ -333,6 +340,40 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             &Request::new("compose/bead", "test", "test.create"),
         )
         .unwrap();
+    // A birth commits no audit, so the claim is what the bridge has to publish.
+    let born = store
+        .record("sp-a")
+        .unwrap()
+        .expect("sp-a was created")
+        .value;
+    let claim = BeadEvent {
+        expect: BeadState::Ready,
+        version: born.row.version,
+        kind: BeadEventKind::Claim {
+            holder: "dwarf-1".into(),
+            lease_until: 1_000,
+            stack: Default::default(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: None,
+            directed: None,
+            account: None,
+            launch: None,
+        },
+        actor: "test".into(),
+        at: Some(100),
+    };
+    let (claimed, _fence) = store
+        .claim(
+            "sp-a",
+            &claim,
+            &Request::new("compose/claim", "test", "test.claim"),
+        )
+        .unwrap();
+    assert!(
+        matches!(claimed, Outcome::Applied { .. }),
+        "the claim that the bridge is asserted on: {claimed:?}"
+    );
 
     assert_effect(
         "request-span sink",

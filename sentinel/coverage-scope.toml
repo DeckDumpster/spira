@@ -1,5 +1,0 @@
-# The DwarfFleet status core: the bead's own gate reports any branch in them no
-# test takes.
-[[scope]]
-path = "sentinel/src/section.rs"
-functions = ["Run::secs_within", "runs", "landed_in", "measure", "term", "condition", "target_of", "status_of", "section_body", "previous", "host_shedding", "run"]

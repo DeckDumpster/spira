@@ -1,6 +1,6 @@
 ### `steward-overruled` (CORE)
 
-**Trigger:** Store change under `facts/`, and the time the oldest counted return leaves the window
+**Trigger:** Store change under `facts/`, and the time the oldest counted return leaves the window (`planning/`, `lifecycle/` and `readiness/` are looks and wake nothing)
 
 **Reads:** The `steward-verdict`, `steward-draft-return` and `steward-overrule` facts of the last 30 days, and the repository of each item they are on, from its lifecycle row
 

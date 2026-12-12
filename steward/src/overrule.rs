@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use bead::source_check::Overruled;
+use bead::source_check::{Overruled, OVERRULE_PREFIX};
 use bead::steward::{digest, recorded, Call, Overrule};
 use bead::{draft_key, DraftMark};
 use spira_config::change_pass::{self, Facts};
@@ -224,14 +224,13 @@ enum Returned {
     Tip {
         tip: String,
         record: ItemRecord,
-        /// The ruling item of an overrule already recorded.
-        ruling: Option<String>,
+        overruled: Option<Overrule>,
     },
     Draft {
         title: String,
         digest: String,
         declined: bool,
-        ruling: Option<String>,
+        overruled: Option<Overrule>,
     },
 }
 
@@ -250,9 +249,20 @@ impl Returned {
         }
     }
 
-    fn recorded_ruling(&self) -> Option<&str> {
+    /// The overrule already recorded of this return, possibly only in part.
+    fn overruled(&self) -> Option<&Overrule> {
         match self {
-            Returned::Tip { ruling, .. } | Returned::Draft { ruling, .. } => ruling.as_deref(),
+            Returned::Tip { overruled, .. } | Returned::Draft { overruled, .. } => {
+                overruled.as_ref()
+            }
+        }
+    }
+
+    /// The tip or the draft digest the return binds.
+    fn bound(&self) -> &str {
+        match self {
+            Returned::Tip { tip, .. } => tip,
+            Returned::Draft { digest, .. } => digest,
         }
     }
 }
@@ -268,21 +278,41 @@ fn returned_tip(p: &dyn Ports, item: &str, facts: &Facts) -> Result<Option<Retur
         .item(item)
         .map_err(Failure::CannotTell)?
         .ok_or_else(|| Failure::Refused(Refused::NoReturn(item.into())))?;
-    let ruling = change_pass::at(facts, STEWARD_OVERRULE, tip).map(|cause| {
-        cause
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("ruling="))
-            .unwrap_or_default()
-            .to_string()
-    });
-    if ruling.is_none() {
+    let overruled =
+        change_pass::at(facts, STEWARD_OVERRULE, tip).map(|cause| overrule_of_cause(tip, cause));
+    if overruled.is_none() {
         standing(p, item, tip, &record)?;
     }
     Ok(Some(Returned::Tip {
         tip: tip.to_string(),
         record,
-        ruling,
+        overruled,
     }))
+}
+
+/// The cause of the overrule fact over `bound`, without the leading `bound`.
+fn cause_of(o: &Overrule) -> String {
+    format!(
+        "{} by={} authority={} ruling={}\n{}",
+        o.draft, o.by, o.authority, o.ruling, o.why
+    )
+}
+
+fn overrule_of_cause(bound: &str, rest: &str) -> Overrule {
+    let (head, why) = rest.split_once('\n').unwrap_or((rest, ""));
+    let word = |key: &str| {
+        head.split_whitespace()
+            .find_map(|w| w.strip_prefix(key))
+            .unwrap_or_default()
+            .to_string()
+    };
+    Overrule {
+        draft: bound.into(),
+        why: why.into(),
+        by: word("by="),
+        authority: word("authority="),
+        ruling: word("ruling="),
+    }
 }
 
 /// Whether the return of `tip` still holds `item`, with nothing else in the way.
@@ -362,19 +392,18 @@ fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<
             moved = Some(title);
             continue;
         }
-        let ruling = Overrule::recorded(&content.metadata, &title)
-            .filter(|o| o.draft == verdict.draft)
-            .map(|o| o.ruling);
+        let overruled =
+            Overrule::recorded(&content.metadata, &title).filter(|o| o.draft == verdict.draft);
         standing.push(Returned::Draft {
             declined: matches!(disposition, bead::Disposition::Declined(_)),
             digest: verdict.draft,
             title,
-            ruling,
+            overruled,
         });
     }
     // One already overruled is no longer a choice beside one that is not.
-    if standing.iter().any(|r| r.recorded_ruling().is_none()) {
-        standing.retain(|r| r.recorded_ruling().is_none());
+    if standing.iter().any(|r| r.overruled().is_none()) {
+        standing.retain(|r| r.overruled().is_none());
     }
     if standing.len() > 1 {
         let titles = standing
@@ -401,50 +430,46 @@ fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<
     })
 }
 
+/// Writes the record; over one already recorded in part, only what is missing. Whether the note,
+/// written last, was.
 fn record(
     p: &dyn Ports,
     item: &str,
     returned: &Returned,
-    why: &str,
-    authority: &Authority,
-    ruling: &str,
-) -> Result<(), String> {
-    let Authority { by, name } = authority;
-    match returned {
-        Returned::Tip { tip, .. } => p.fact(
+    overrule: &Overrule,
+    content: &Content,
+    facts: &Facts,
+) -> Result<bool, String> {
+    let fresh = returned.overruled().is_none();
+    if let (true, Returned::Draft { title, .. }) = (fresh, returned) {
+        p.set_metadata(
             item,
-            STEWARD_OVERRULE,
-            by,
-            &format!("{tip} by={by} authority={name} ruling={ruling}\n{why}"),
-        )?,
-        Returned::Draft { title, digest, .. } => {
-            p.set_metadata(
-                item,
-                &draft_key(DraftMark::Overrule, title),
-                &Overrule {
-                    draft: digest.clone(),
-                    why: why.into(),
-                    by: by.clone(),
-                    authority: name.clone(),
-                    ruling: ruling.into(),
-                }
-                .encode(),
-            )?;
-            p.fact(
-                item,
-                STEWARD_OVERRULE,
-                by,
-                &format!("{digest} by={by} authority={name} ruling={ruling}\n{why}"),
-            )?
-        }
+            &draft_key(DraftMark::Overrule, title),
+            &overrule.encode(),
+        )?;
     }
-    p.note(
-        item,
-        &format!(
-            "{}{by} ({name}): \"{why}\"\n{}",
-            bead::HARNESS_OVERRULE_NOTE,
-            returned.subject(item)
-        ),
+    let cause = cause_of(overrule);
+    let held = |(kind, c): &(String, String)| kind == STEWARD_OVERRULE.as_str() && *c == cause;
+    if !facts.iter().any(held) {
+        p.fact(item, STEWARD_OVERRULE, &overrule.by, &cause)?;
+    }
+    let mut what = returned.subject(item);
+    if let Returned::Draft { digest, .. } = returned {
+        what = format!("{what}\ndraft digest {digest}");
+    }
+    let note = overrule_note(&overrule.by, &overrule.authority, &overrule.why, &what);
+    // An earlier overrule's note can read the same as a fresh one's.
+    if !fresh && content.notes.contains(&note) {
+        return Ok(false);
+    }
+    p.note(item, &note)?;
+    Ok(true)
+}
+
+fn overrule_note(by: &str, authority: &str, why: &str, what: &str) -> String {
+    format!(
+        "{}{by} ({authority}): \"{why}\"\n{what}",
+        bead::HARNESS_OVERRULE_NOTE
     )
 }
 
@@ -481,20 +506,26 @@ fn admit(
     }
 }
 
-/// Records the operator's admission of drafts the source check did not match; it writes no brief ruling.
-fn record_source_overrule(p: &dyn Ports, item: &str, source: &Overruled) -> Result<(), String> {
-    p.set_metadata(item, &source.key(), &source.encode())?;
-    p.note(
-        item,
-        &format!(
-            "{}{} ({}): \"{}\"\noverrules the source check of {} draft(s) of {item}",
-            bead::HARNESS_OVERRULE_NOTE,
-            source.by,
-            source.authority,
-            source.why,
-            source.judged.len()
-        ),
-    )
+fn source_note(item: &str, source: &Overruled) -> String {
+    let what = format!(
+        "overrules the source check of {} draft(s) of {item}\n{}",
+        source.judged.len(),
+        source.key()
+    );
+    overrule_note(&source.by, &source.authority, &source.why, &what)
+}
+
+/// The notes of source-check overrules of this `why` that were recorded and never noted.
+fn unnoted_source_overrules(item: &str, why: &str, content: &Content) -> Vec<String> {
+    content
+        .metadata
+        .iter()
+        .filter(|(k, _)| k.starts_with(OVERRULE_PREFIX))
+        .filter_map(|(_, v)| Overruled::decode(v.as_str()?))
+        .filter(|o| o.why == why)
+        .map(|o| source_note(item, &o))
+        .filter(|note| !content.notes.contains(note))
+        .collect()
 }
 
 /// The branch the ruling's commit is on; empty when only the source check was overruled.
@@ -528,15 +559,22 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
         None => returned_draft(item, &content, request.draft),
     };
     let source_only = matches!(steward, Err(Failure::Refused(Refused::NoReturn(_))));
-    if (!lacking.is_empty() || !held.is_empty()) && (steward.is_ok() || source_only) {
+    let unnoted = unnoted_source_overrules(item, &why, &content);
+    let source_work = !lacking.is_empty() || !held.is_empty() || !unnoted.is_empty();
+    if source_work && (steward.is_ok() || source_only) {
+        for note in &unnoted {
+            p.note(item, note).map_err(Failure::CannotTell)?;
+        }
         if !lacking.is_empty() {
             let source = Overruled {
                 judged: lacking,
-                why: why.replace('"', "'"),
+                why: why.clone(),
                 by: authority.by.clone(),
                 authority: authority.name.clone(),
             };
-            record_source_overrule(p, item, &source).map_err(Failure::CannotTell)?;
+            p.set_metadata(item, &source.key(), &source.encode())
+                .and_then(|()| p.note(item, &source_note(item, &source)))
+                .map_err(Failure::CannotTell)?;
         }
         p.apply_held(item).map_err(|e| {
             Failure::CannotTell(format!(
@@ -565,7 +603,7 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
         return Err(Refused::BriefFails(faults.iter().map(|f| f.to_string()).collect()).into());
     }
 
-    let again = returned.recorded_ruling().map(str::to_string);
+    let again = returned.overruled().map(|o| o.ruling.clone());
     let ruling = match again.clone().or(request.ruling_item.map(str::to_string)) {
         Some(id) => id,
         None => p
@@ -584,7 +622,15 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
             )),
             other => Failure::CannotTell(other.to_string()),
         })?;
-        record(p, item, &returned, &why, &authority, &ruling).map_err(Failure::CannotTell)?;
+    }
+    let overrule = returned.overruled().cloned().unwrap_or_else(|| Overrule {
+        draft: returned.bound().to_string(),
+        why: why.clone(),
+        by: authority.by.clone(),
+        authority: authority.name.clone(),
+        ruling: ruling.clone(),
+    });
+    if record(p, item, &returned, &overrule, &content, &facts).map_err(Failure::CannotTell)? {
         p.count(repo);
     }
     let admitted = admit(p, item, &returned, &why, &authority).map_err(|e| {
@@ -627,12 +673,14 @@ mod tests {
     struct Fake {
         own: bool,
         item: ItemRecord,
-        content: Content,
+        content: RefCell<Content>,
         facts: RefCell<Facts>,
         branch: String,
         queue_fails: Cell<bool>,
         branch_written: Cell<bool>,
         log: RefCell<Vec<String>>,
+        note_cut: Cell<bool>,
+        fact_cut: Cell<bool>,
     }
 
     impl Fake {
@@ -647,12 +695,14 @@ mod tests {
                     tip: Some("t1".into()),
                     reason: Some(RETURNED_RED.into()),
                 },
-                content: Content::default(),
+                content: RefCell::default(),
                 facts: RefCell::new(vec![("steward-verdict".into(), "t1 return\nno".into())]),
                 branch: "t1".into(),
                 queue_fails: Cell::new(false),
                 branch_written: Cell::new(false),
                 log: RefCell::default(),
+                note_cut: Cell::new(false),
+                fact_cut: Cell::new(false),
             }
         }
         fn did(&self, what: impl Into<String>) {
@@ -716,7 +766,7 @@ mod tests {
 
     impl Ports for Fake {
         fn content(&self, _: &str) -> Result<Content, String> {
-            Ok(self.content.clone())
+            Ok(self.content.borrow().clone())
         }
         fn facts(&self, _: &str) -> Result<Facts, String> {
             Ok(self.facts.borrow().clone())
@@ -737,6 +787,9 @@ mod tests {
             "2026-12-08".into()
         }
         fn fact(&self, _: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), String> {
+            if self.fact_cut.replace(false) {
+                return Err("cannot tell: the step overran".into());
+            }
             self.did(format!("fact {actor} {cause}"));
             self.facts
                 .borrow_mut()
@@ -745,9 +798,22 @@ mod tests {
         }
         fn set_metadata(&self, _: &str, key: &str, value: &str) -> Result<(), String> {
             self.did(format!("metadata {key}={value}"));
+            let mut content = self.content.borrow_mut();
+            content.metadata.insert(key.into(), value.into());
             Ok(())
         }
-        fn note(&self, _: &str, _: &str) -> Result<(), String> {
+        fn note(&self, _: &str, text: &str) -> Result<(), String> {
+            if self.note_cut.replace(false) {
+                return Err("cannot tell: the step overran".into());
+            }
+            let mut content = self.content.borrow_mut();
+            let mut book = bead::notes::Notebook {
+                notes: content.notes.clone(),
+                metadata: content.metadata.clone(),
+            };
+            book.write("steward-overrule", text);
+            content.notes = book.notes;
+            content.metadata = book.metadata;
             Ok(())
         }
         fn absolve(
@@ -871,6 +937,7 @@ mod tests {
                 state: "SUBMITTED".into(),
                 ..f.item.clone()
             },
+            content: RefCell::new(f.content.borrow().clone()),
             facts: RefCell::new(f.facts.borrow().clone()),
             branch_written: Cell::new(true),
             ..Fake::returned()
@@ -892,11 +959,11 @@ mod tests {
         );
         metadata.insert(draft_key(DraftMark::Verdict, "A"), "return".into());
         let f = Fake {
-            content: Content {
+            content: RefCell::new(Content {
                 notes,
                 metadata,
                 priority: 1,
-            },
+            }),
             ..Fake::returned()
         };
         let request = Request {
@@ -926,11 +993,11 @@ mod tests {
             metadata.insert(draft_key(DraftMark::Declined, title), "returned".into());
         }
         let f = Fake {
-            content: Content {
+            content: RefCell::new(Content {
                 notes: book.notes,
                 metadata: book.metadata,
                 priority: 1,
-            },
+            }),
             facts: RefCell::default(),
             ..Fake::returned()
         };
@@ -967,11 +1034,11 @@ mod tests {
         metadata.insert(draft_key(DraftMark::Verdict, "A"), verdict.encode().into());
         metadata.insert(draft_key(DraftMark::Declined, "A"), "returned".into());
         let f = Fake {
-            content: Content {
+            content: RefCell::new(Content {
                 notes: book.notes,
                 metadata: book.metadata,
                 priority: 1,
-            },
+            }),
             facts: RefCell::default(),
             ..Fake::returned()
         };
@@ -981,5 +1048,145 @@ mod tests {
             ..Request::default()
         };
         assert!(run(&f, "demo", request).is_ok());
+    }
+
+    fn note_cut_then_run_again(f: &Fake) {
+        f.note_cut.set(true);
+        let failed = overrule(f).expect_err("the note write was cut");
+        assert!(failed.to_string().contains("overran"), "{failed}");
+        let again = overrule(f).map_err(|e| e.to_string());
+        assert!(again.is_ok(), "{again:?}");
+    }
+
+    fn notes(f: &Fake) -> String {
+        f.content.borrow().notes.clone()
+    }
+
+    fn overrule_notes(f: &Fake) -> usize {
+        notes(f).matches(bead::HARNESS_OVERRULE_NOTE).count()
+    }
+
+    #[test_id(tg6x0f2)]
+    #[test]
+    fn a_return_whose_note_was_cut_is_noted_and_counted_once_by_running_again() {
+        let f = Fake::returned();
+        note_cut_then_run_again(&f);
+        assert!(
+            notes(&f).contains(
+                "pat (own-act): \"it 'fits' here\"\noverrules the steward's return of sp-i at t1"
+            ),
+            "{}",
+            notes(&f)
+        );
+        let _ = overrule(&f);
+        assert_eq!(
+            (overrule_notes(&f), f.logged("fact"), f.logged("count")),
+            (1, 1, 1)
+        );
+    }
+
+    /// The session sends draft `A` as `body`, the steward returning it when `returned`.
+    fn redraft(f: &Fake, body: &str, returned: bool) {
+        let mut content = f.content.borrow_mut();
+        let mut book = bead::notes::Notebook {
+            notes: content.notes.clone(),
+            metadata: content.metadata.clone(),
+        };
+        book.write(bead::notes::SESSION, &format!("### Draft: A\n\n{body}\n"));
+        if returned {
+            let verdict = bead::steward::Verdict {
+                call: Call::Return,
+                draft: digest(body),
+                text: "no".into(),
+            };
+            book.metadata
+                .insert(draft_key(DraftMark::Verdict, "A"), verdict.encode().into());
+            let matched = bead::source_check::Record {
+                call: bead::source_check::Call::Match,
+                judged: vec![bead::source_check::Judged {
+                    title: "A".into(),
+                    digest: digest(body),
+                }],
+                ledger: serde_json::json!({}),
+            };
+            book.metadata.insert(matched.key(), matched.encode().into());
+        }
+        content.notes = book.notes;
+        content.metadata = book.metadata;
+    }
+
+    fn one_draft(returned: bool) -> Fake {
+        let f = Fake {
+            facts: RefCell::default(),
+            ..Fake::returned()
+        };
+        redraft(&f, "body", returned);
+        f
+    }
+
+    /// Overrules draft `A`, then has a changed one overruled with its note write cut.
+    fn overrule_twice_with_the_second_note_cut(returned: bool) -> Fake {
+        let f = one_draft(returned);
+        assert!(overrule(&f).is_ok());
+        f.branch_written.set(false);
+        redraft(&f, "body changed", returned);
+        note_cut_then_run_again(&f);
+        f
+    }
+
+    #[test_id(t6p9kcc)]
+    #[test]
+    fn a_returned_draft_whose_note_was_cut_is_noted_by_running_again() {
+        let f = one_draft(true);
+        note_cut_then_run_again(&f);
+        assert_eq!(
+            (overrule_notes(&f), f.logged("fact"), f.logged("count")),
+            (1, 1, 1),
+            "{}",
+            notes(&f)
+        );
+    }
+
+    #[test_id(tlou26c)]
+    #[test]
+    fn a_source_check_overrule_whose_note_was_cut_is_noted_by_running_again() {
+        let f = one_draft(false);
+        note_cut_then_run_again(&f);
+        assert_eq!(overrule_notes(&f), 1, "{}", notes(&f));
+        assert!(matches!(refused(&f), Refused::NoReturn(_)));
+    }
+
+    #[test_id(tus7z25)]
+    #[test]
+    fn a_second_overrule_of_a_title_is_noted_and_counted_though_its_note_was_cut() {
+        let f = overrule_twice_with_the_second_note_cut(true);
+        assert_eq!(
+            (overrule_notes(&f), f.logged("count")),
+            (2, 2),
+            "{}",
+            notes(&f)
+        );
+    }
+
+    #[test_id(t1usmsk)]
+    #[test]
+    fn a_second_source_check_overrule_is_noted_though_its_note_was_cut() {
+        let f = overrule_twice_with_the_second_note_cut(false);
+        assert_eq!(overrule_notes(&f), 2, "{}", notes(&f));
+    }
+
+    #[test_id(tn8jmce)]
+    #[test]
+    fn a_returned_draft_whose_fact_was_cut_gets_its_fact_by_running_again() {
+        let f = one_draft(true);
+        f.fact_cut.set(true);
+        assert!(overrule(&f).is_err());
+        assert!(overrule(&f).is_ok());
+        assert_eq!(
+            (overrule_notes(&f), f.logged("fact"), f.logged("count")),
+            (1, 1, 1),
+            "{}",
+            notes(&f)
+        );
     }
 }

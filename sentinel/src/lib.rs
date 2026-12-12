@@ -12,7 +12,6 @@ pub mod pilgrimage;
 /// The dwarf call plan, which the `sentinel-call` decider owns.
 pub use deciders::sentinel_call::plan;
 pub mod reflect;
-pub mod section;
 
 /// The account's capacity pause, read as the binary reads it (`dwarf` owns the probe).
 pub use dwarf::capacity;

@@ -40,7 +40,6 @@ Registered section kinds and their owners:
 | Kind | Published by |
 |---|---|
 | `Lifecycle` | the lifecycle store |
-| `DwarfFleet` | the sentinel's call pass |
 | `Host` | `watchtower` |
 | `Alarms` | `incident` |
 | `Gate` | the gate worker |
