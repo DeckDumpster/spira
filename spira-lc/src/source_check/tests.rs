@@ -354,3 +354,59 @@ fn a_pass_does_not_end_while_a_draft_has_no_verdict_and_does_once_it_does() {
 fn the_rune_the_roster_helpers_name_is_the_one_the_verdict_is_recorded_for() {
     assert_eq!(spira_config::roster::SOURCE_CHECK, sc::RUNE);
 }
+
+fn wire_say(fake: &mut Fake, wire: &[&str]) -> Result<String, (i32, String)> {
+    let rest: Vec<String> = wire.iter().map(|s| s.to_string()).collect();
+    let call = crate::work::split_reserved(&rest);
+    verdict("sp-pass", &call.args, call.stdin.as_deref(), fake)
+}
+
+#[test_id(t0ledg4)]
+#[test]
+fn a_verdict_is_recorded_with_or_without_a_trailing_dash() {
+    let rows = ledger(&[
+        "requirement: \"a\" | missing",
+        "requirement: \"b\" | weakened | \"second draft line\"",
+    ]);
+    let ok = ledger(&["requirement: \"a\" | delivered | \"first draft line\""]);
+    let actor = ["--actor", "source-check"];
+    for (head, body) in [
+        (&["gaps", "2"][..], &rows),
+        (&["gaps", "2", "-"][..], &rows),
+        (&["match"][..], &ok),
+        (&["match", "-"][..], &ok),
+    ] {
+        let mut fake = designed();
+        let mut wire: Vec<&str> = head.to_vec();
+        wire.extend(["--stdin", body]);
+        wire.extend(actor);
+        wire_say(&mut fake, &wire).unwrap();
+        assert_eq!(recorded(&fake).len(), 1, "{head:?}");
+    }
+    for stray in [&["gaps", "2", "x"][..], &["match", "x"][..]] {
+        let mut fake = designed();
+        let mut wire: Vec<&str> = stray.to_vec();
+        wire.extend(["--stdin", &rows]);
+        wire.extend(actor);
+        let (_, why) = wire_say(&mut fake, &wire).unwrap_err();
+        assert!(why.contains("usage:"), "{why}");
+        assert!(recorded(&fake).is_empty());
+    }
+}
+
+#[test_id(t0ledg5)]
+#[test]
+fn an_empty_or_blank_ledger_is_refused_as_empty_and_records_nothing() {
+    let mut fake = designed();
+    for blank in ["", "\n  \n"] {
+        for args in [&["gaps", "2"][..], &["match"][..]] {
+            let (code, why) = say(&mut fake, args, blank).unwrap_err();
+            assert_eq!(code, REFUSED);
+            assert!(
+                why.contains("ledger is empty") && why.contains("stdin"),
+                "{why}"
+            );
+        }
+    }
+    assert!(recorded(&fake).is_empty());
+}

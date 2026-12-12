@@ -413,8 +413,9 @@ pub fn look_args(args: &[String]) -> Result<LookArgs, String> {
     while let Some(a) = it.next() {
         let mut value = |flag: &str| {
             it.next()
+                .filter(|v| !v.starts_with('-'))
                 .cloned()
-                .ok_or_else(|| format!("{flag} takes a value: {flag} <value>"))
+                .ok_or_else(|| format!("{flag} is missing its value: {flag} <value>"))
         };
         match a.as_str() {
             "--all" => all = true,
@@ -729,6 +730,10 @@ mod tests {
             (&["--task", "a", "--all", "--reason", "r"], "exactly one"),
             (&["--reason", "r"], "exactly one"),
             (&["--task"], "--task"),
+            (
+                &["--task", "a", "--reason", "--bogus"],
+                "--reason is missing its value",
+            ),
             (&["--now", "--reason", "r"], "--now"),
         ] {
             assert!(args(bad).unwrap_err().contains(names), "{bad:?}");

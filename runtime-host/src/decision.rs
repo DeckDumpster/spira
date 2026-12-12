@@ -1,9 +1,9 @@
 //! What a store write to a section carries that a task decides from, so a rewrite that carries
 //! nothing new wakes no task.
 
-use serde_json::Value;
 use desired_state_pure::section::{parse_duration, parse_rfc3339, parse_section};
 use desired_state_pure::sections::host;
+use serde_json::Value;
 
 /// One stored section as the tasks decide from it.
 #[derive(Clone, Debug, PartialEq, Eq)]

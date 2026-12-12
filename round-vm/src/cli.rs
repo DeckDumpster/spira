@@ -217,10 +217,33 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     0
 }
 
+fn fixture_check_verb(args: &[String]) -> i32 {
+    let flag = |name: &str| {
+        args.windows(2)
+            .find(|w| w[0] == name)
+            .map(|w| w[1].as_str())
+    };
+    let (Some(name), Some(path), Some(sha)) = (flag("--name"), flag("--path"), flag("--sha256"))
+    else {
+        eprintln!("usage: round-vm fixture-check --name NAME --path PATH --sha256 DIGEST");
+        return 64;
+    };
+    match crate::policy_run::check_fixture(name, path, sha) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            3
+        }
+    }
+}
+
 pub fn main_with(args: Vec<String>) -> i32 {
     if args.as_slice() == ["driver"] {
         print!("{}", crate::executor::driver_report());
         return 0;
+    }
+    if args.first().map(String::as_str) == Some("fixture-check") {
+        return fixture_check_verb(&args[1..]);
     }
     if args.as_slice() == ["recipe-sha"] {
         println!("{}", crate::recipe::sha());

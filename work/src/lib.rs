@@ -1076,6 +1076,27 @@ pub fn collect_mender_body(
     Ok((rest, Some(body)))
 }
 
+/// The body and arguments for `verb`: the one entry `main` calls. `mender` and
+/// `source-verdict match|gaps` always carry stdin as the body, with or without a `-`.
+pub fn gather_body(
+    verb: &str,
+    args: &[String],
+    read_file: impl Fn(&str) -> Result<String, String>,
+    read_stdin: impl FnOnce() -> Result<String, String>,
+) -> Result<(Vec<String>, Option<String>), String> {
+    match verb {
+        "mender" => collect_mender_body(args, read_stdin),
+        "source-verdict" if matches!(args.first().map(String::as_str), Some("match" | "gaps")) => {
+            let rest: Vec<String> = args.iter().filter(|a| a.as_str() != "-").cloned().collect();
+            let body = read_stdin().map_err(|e| {
+                refusal(R::BodyRead, "", &[("err", &format!("reading stdin: {e}"))])
+            })?;
+            Ok((rest, Some(body)))
+        }
+        _ => collect_body(args, read_file, read_stdin),
+    }
+}
+
 /// Builds the argv `work.rs` on the server expects: `[bound, verb, ...]`. Evidence the
 /// dwarf's own environment must supply (git's HEAD for `submit`, the actor) is threaded in
 /// by the caller, already computed — this function only assembles the wire request, it
@@ -1312,6 +1333,86 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn wire(verb: &str, args: &[&str], stdin: Option<&str>) -> (Vec<String>, bool) {
+        let read = std::cell::Cell::new(false);
+        let (args, body) = gather_body(
+            verb,
+            &argv(args),
+            |_| Err("no files".into()),
+            || {
+                read.set(true);
+                stdin.map(str::to_string).ok_or_else(|| "no stdin".into())
+            },
+        )
+        .unwrap();
+        let req = build_request_with_body(
+            "sp",
+            "sp-3m1p9",
+            verb,
+            &args,
+            None,
+            "persona",
+            body.as_deref(),
+        )
+        .unwrap();
+        (req, read.get())
+    }
+
+    #[test_id(t0ledg1)]
+    #[test]
+    fn a_source_verdict_ledger_on_stdin_is_the_request_body_with_or_without_a_dash() {
+        let want = argv(&[
+            "work",
+            "sp-3m1p9",
+            "source-verdict",
+            "gaps",
+            "10",
+            "--stdin",
+            "L\n",
+            "--actor",
+            "persona",
+        ]);
+        assert_eq!(wire("source-verdict", &["gaps", "10"], Some("L\n")).0, want);
+        assert_eq!(
+            wire("source-verdict", &["gaps", "10", "-"], Some("L\n")).0,
+            want
+        );
+        let m = wire("source-verdict", &["match", "-"], Some("L\n")).0;
+        assert_eq!(
+            m[3..],
+            argv(&["match", "--stdin", "L\n", "--actor", "persona"])[..]
+        );
+    }
+
+    #[test_id(t0ledg2)]
+    #[test]
+    fn source_verdict_show_reads_no_stdin() {
+        let (req, read) = wire("source-verdict", &["show"], None);
+        assert!(!read);
+        assert!(!req.iter().any(|a| a == "--stdin"), "{req:?}");
+    }
+
+    #[test_id(t0ledg3)]
+    #[test]
+    fn note_and_verdict_bodies_keep_their_exact_argv() {
+        let (req, _) = wire("note", &["-"], Some("B"));
+        assert_eq!(
+            req,
+            argv(&["work", "sp-3m1p9", "note", "-", "--stdin", "B"])
+        );
+        let (req, _) = wire("verdict", &["T", "return", "--quote", "q", "-"], Some("B"));
+        assert_eq!(
+            req,
+            argv(&[
+                "work", "sp-3m1p9", "verdict", "T", "return", "--quote", "q", "-", "--stdin", "B",
+                "--actor", "persona"
+            ])
+        );
+        let (req, read) = wire("note", &["text"], None);
+        assert!(!read);
+        assert_eq!(req, argv(&["work", "sp-3m1p9", "note", "text"]));
     }
 
     #[test_id(tsfkk6j)]

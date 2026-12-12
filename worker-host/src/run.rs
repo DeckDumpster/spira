@@ -359,6 +359,9 @@ mod tests {
         fn settle(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn awaiting(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
         fn open(&self) -> Result<Vec<crate::attempts::Attempt>, String> {
             Ok(vec![])
         }
