@@ -1839,7 +1839,7 @@ impl UnitCompletions for ScriptedUnits {
 #[cfg(target_os = "linux")]
 pub use systemd::{
     encode_args, encode_call_body, scope_args, start_transient_args, start_transient_args_with,
-    Arg, Bus, SystemdUnits, START_BUS_BUDGET,
+    Arg, Bus, SystemdUnits, UnitChange, UnitWatch, START_BUS_BUDGET,
 };
 
 #[cfg(target_os = "linux")]
@@ -2580,6 +2580,104 @@ mod systemd {
                 .filter_map(|i| i.as_str().map(String::from))
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// What the manager states of one unit: its invocation id (hex; empty when it has none, `None`
+    /// when it says nothing of it) and `ActiveState`.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct UnitChange {
+        pub unit: String,
+        pub invocation: Option<String>,
+        pub active: Option<String>,
+    }
+
+    fn change_of(unit: &str, d: &[(String, Val)]) -> UnitChange {
+        UnitChange {
+            unit: unit.into(),
+            invocation: find(d, "InvocationID").and_then(Val::as_bytes).map(|b| {
+                match b.iter().any(|x| *x != 0) {
+                    true => b.iter().map(|x| format!("{x:02x}")).collect(),
+                    false => String::new(),
+                }
+            }),
+            active: find(d, "ActiveState")
+                .and_then(Val::as_str)
+                .map(String::from),
+        }
+    }
+
+    /// The user manager's property changes, for a caller that waits on one unit's invocation:
+    /// opened once, so every change after it is read in order.
+    pub struct UnitWatch<B: Bus = Conn> {
+        bus: B,
+    }
+
+    impl UnitWatch<Conn> {
+        pub fn open() -> std::result::Result<Self, String> {
+            Self::over(Conn::connect(&unit_run::dbus::bus_path()?)?)
+        }
+    }
+
+    /// `TimeoutStopUSec` from a `Service` property set; `None` for infinity.
+    fn stop_bound_of(d: &[(String, Val)]) -> std::result::Result<Option<Duration>, String> {
+        find(d, "TimeoutStopUSec")
+            .and_then(Val::as_u64)
+            .map(|us| (us != u64::MAX).then(|| Duration::from_micros(us)))
+            .ok_or_else(|| "the manager states no TimeoutStopUSec".to_string())
+    }
+
+    impl<B: Bus> UnitWatch<B> {
+        pub fn over(mut bus: B) -> std::result::Result<Self, String> {
+            bus.call(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "AddMatch",
+                &[s(MATCH_RULES[0])],
+            )?;
+            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[])?;
+            Ok(UnitWatch { bus })
+        }
+
+        /// The unit's invocation and `ActiveState` now.
+        pub fn read(&mut self, unit: &str) -> std::result::Result<UnitChange, String> {
+            let path =
+                SystemdUnits::<B>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
+            let seen = change_of(unit, &get_all(&mut self.bus, &path, UNIT_IFACE));
+            match seen.active {
+                Some(_) => Ok(seen),
+                None => Err(format!("{unit}: the manager states no ActiveState")),
+            }
+        }
+
+        /// `TimeoutStopUSec`; `None` for infinity.
+        pub fn stop_bound(&mut self, unit: &str) -> std::result::Result<Option<Duration>, String> {
+            let path =
+                SystemdUnits::<B>::unit_path(&mut self.bus, unit).map_err(|e| e.to_string())?;
+            stop_bound_of(&get_all(&mut self.bus, &path, SERVICE_IFACE))
+                .map_err(|e| format!("{unit}: {e}"))
+        }
+
+        /// The next change to a unit's state or invocation, waiting up to `wait`.
+        pub fn next(&mut self, wait: Duration) -> std::result::Result<Option<UnitChange>, String> {
+            let deadline = std::time::Instant::now() + wait;
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let Some(m) = self.bus.next_signal(left)? else {
+                    return Ok(None);
+                };
+                let Some((path, _, props)) = changed(&m) else {
+                    continue;
+                };
+                let Some(unit) = unit_run::watch::unit_name(&path) else {
+                    continue;
+                };
+                let change = change_of(&unit, &props);
+                if change.invocation.is_some() || change.active.is_some() {
+                    return Ok(Some(change));
+                }
+            }
         }
     }
 
@@ -4882,6 +4980,87 @@ mod tests {
                     "Stop /org/freedesktop/systemd1/unit/x replace",
                     "StartTransientUnit /org/freedesktop/systemd1 spira-run-t-k.service",
                 ]
+            );
+        }
+
+        fn changed_signal(path: &str, props: Vec<(&str, Val)>) -> Msg {
+            Msg {
+                kind: unit_run::dbus::SIGNAL,
+                serial: 0,
+                reply_serial: None,
+                path: Some(path.into()),
+                interface: None,
+                member: Some("PropertiesChanged".into()),
+                error: None,
+                body: vec![
+                    Val::S("org.freedesktop.systemd1.Unit".into()),
+                    Val::Arr(
+                        props
+                            .into_iter()
+                            .map(|(k, v)| {
+                                Val::Struct(vec![Val::S(k.into()), Val::Var(Box::new(v))])
+                            })
+                            .collect(),
+                    ),
+                ],
+            }
+        }
+
+        #[test_id(t2vg39e)]
+        #[test]
+        fn a_watch_reads_invocations_and_stop_bounds_as_typed_values_and_skips_other_signals() {
+            let f = Fake::default();
+            let path = "/org/freedesktop/systemd1/unit/x";
+            f.answer(
+                &format!("GetAll {path} org.freedesktop.systemd1.Unit"),
+                vec![Val::Arr(vec![
+                    Val::Struct(vec![
+                        Val::S("InvocationID".into()),
+                        Val::Var(Box::new(Val::Arr(vec![Val::U(0xab); 16]))),
+                    ]),
+                    Val::Struct(vec![
+                        Val::S("ActiveState".into()),
+                        Val::Var(Box::new(Val::S("active".into()))),
+                    ]),
+                ])],
+            );
+            f.answer(
+                &format!("GetAll {path} org.freedesktop.systemd1.Service"),
+                vec![Val::Arr(vec![Val::Struct(vec![
+                    Val::S("TimeoutStopUSec".into()),
+                    Val::Var(Box::new(Val::U(u64::MAX))),
+                ])])],
+            );
+            let mut w = UnitWatch::over(FakeBus(f.clone())).unwrap();
+            assert_eq!(
+                w.read("dolt-beads.service").unwrap(),
+                UnitChange {
+                    unit: "dolt-beads.service".into(),
+                    invocation: Some("ab".repeat(16)),
+                    active: Some("active".into()),
+                }
+            );
+            assert_eq!(w.stop_bound("dolt-beads.service"), Ok(None));
+            f.signal(changed_signal(
+                &unit_run::dbus::unit_object_path("dolt-beads.service"),
+                vec![("Description", Val::S("x".into()))],
+            ));
+            f.signal(changed_signal(
+                &unit_run::dbus::unit_object_path("dolt-beads.service"),
+                vec![
+                    ("InvocationID", Val::Arr(vec![Val::U(0); 16])),
+                    ("ActiveState", Val::S("deactivating".into())),
+                ],
+            ));
+            let got = w.next(Duration::ZERO).unwrap().unwrap();
+            assert_eq!(
+                (
+                    got.unit.as_str(),
+                    got.invocation.as_deref(),
+                    got.active.as_deref()
+                ),
+                ("dolt-beads.service", Some(""), Some("deactivating")),
+                "a signal that states neither is skipped; an all-zero id is none"
             );
         }
 

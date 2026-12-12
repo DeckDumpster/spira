@@ -10,13 +10,13 @@ use crate::git::Git;
 use crate::install::{self, InstallOpts, Unpack};
 use crate::manifest::{Entry, Manifest};
 use crate::spira_env;
-use crate::systemctl::{Systemctl, UnitState};
+use crate::systemctl::{Events, Systemctl, UnitChange, UnitState};
 use crate::units;
 use crate::verify::{self};
 use runtime::ports::{Clock as _, VirtualClock};
 use runtime::units::{ScriptedUnits, UnitHandle, UnitProps, UnitSpec, Units};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -267,7 +267,17 @@ struct FakeSystemctl {
     start_budgets: BTreeMap<String, std::time::Duration>,
     /// How long after a restart a unit stays `activating` before it is `active`.
     holds: BTreeMap<String, Duration>,
-    held_until: RefCell<BTreeMap<String, std::time::Instant>>,
+    /// What the manager has yet to say, by the virtual-clock millisecond it says it at.
+    said: RefCell<Vec<Said>>,
+    /// Each unit's current invocation, as the manager would name it; `inv-0` until one is cycled.
+    invocations: RefCell<BTreeMap<String, String>>,
+    /// What `kill` leaves to be said of a unit, as offsets from the kill; none says it at once.
+    kill_says: RefCell<BTreeMap<String, VecDeque<Script>>>,
+    /// Each kill and restart with the virtual-clock millisecond it was issued at, in order.
+    stamps: RefCell<Vec<(String, u64)>>,
+    stop_bounds: BTreeMap<String, Duration>,
+    /// The event subscription cannot be opened.
+    events_refused: bool,
     /// How far a unit's restart advances `clock`, standing for how long its command takes.
     restart_takes: BTreeMap<String, Duration>,
     clock: VirtualClock,
@@ -321,12 +331,149 @@ impl FakeSystemctl {
             slow_starts: RefCell::new(BTreeMap::new()),
             start_budgets: BTreeMap::new(),
             holds: BTreeMap::new(),
-            held_until: RefCell::new(BTreeMap::new()),
+            said: RefCell::new(vec![]),
+            invocations: RefCell::new(BTreeMap::new()),
+            kill_says: RefCell::new(BTreeMap::new()),
+            stamps: RefCell::new(vec![]),
+            stop_bounds: BTreeMap::new(),
+            events_refused: false,
             restart_takes: BTreeMap::new(),
             clock: VirtualClock::default(),
             on_activating_read: None,
             at_activating_read: RefCell::new(vec![]),
         }
+    }
+}
+
+/// What a kill leaves the manager to say: each change at an offset from the kill, in ms.
+type Script = Vec<(u64, UnitChange)>;
+
+/// What the manager says of a unit at a virtual-clock millisecond. A change that `sets_state`
+/// also moves the unit's state when it is said.
+struct Said {
+    at: u64,
+    change: UnitChange,
+    sets_state: bool,
+}
+
+thread_local! {
+    /// Milliseconds the fake manager has made a wait skip: the activation's clock runs ahead of
+    /// the real one by this much.
+    static SKIPPED_MS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn skewed_now() -> std::time::Instant {
+    std::time::Instant::now() + Duration::from_millis(SKIPPED_MS.with(Cell::get))
+}
+
+struct FakeEvents<'a>(&'a FakeSystemctl);
+
+impl Events for FakeEvents<'_> {
+    fn read(&mut self, unit: &str) -> Result<UnitChange, String> {
+        let st = self
+            .0
+            .states
+            .borrow()
+            .get(unit)
+            .cloned()
+            .unwrap_or_default();
+        Ok(UnitChange {
+            unit: unit.into(),
+            invocation: Some(self.0.invocation(unit)),
+            active: Some(if st.active.is_empty() {
+                "inactive".into()
+            } else {
+                st.active
+            }),
+        })
+    }
+    fn stop_bound(&mut self, unit: &str) -> Result<Option<Duration>, String> {
+        Ok(Some(
+            self.0
+                .stop_bounds
+                .get(unit)
+                .copied()
+                .unwrap_or(Duration::from_secs(90)),
+        ))
+    }
+    fn next(&mut self, wait: Duration) -> Result<Option<UnitChange>, String> {
+        let sc = self.0;
+        let now = sc.clock.now_ms();
+        let until = now + wait.as_micros().div_ceil(1000) as u64;
+        let mut said = sc.said.borrow_mut();
+        let first = said
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.at <= until)
+            .min_by_key(|(_, s)| s.at)
+            .map(|(i, _)| i);
+        let (to, out) = match first {
+            Some(i) => {
+                let s = said.remove(i);
+                (s.at.max(now), Some(s))
+            }
+            None => (until, None),
+        };
+        sc.clock.advance(to - now);
+        SKIPPED_MS.with(|k| k.set(k.get() + (to - now)));
+        let Some(s) = out else { return Ok(None) };
+        if s.sets_state {
+            let mut states = sc.states.borrow_mut();
+            let st = states.entry(s.change.unit.clone()).or_default();
+            if let Some(a) = &s.change.active {
+                st.active = a.clone();
+                st.result = if a == "failed" {
+                    "exit-code"
+                } else {
+                    "success"
+                }
+                .into();
+            }
+            if let Some(i) = &s.change.invocation {
+                sc.invocations
+                    .borrow_mut()
+                    .insert(s.change.unit.clone(), i.clone());
+            }
+        }
+        Ok(Some(s.change))
+    }
+}
+
+impl FakeSystemctl {
+    fn invocation(&self, unit: &str) -> String {
+        self.invocations
+            .borrow()
+            .get(unit)
+            .cloned()
+            .unwrap_or_else(|| "inv-0".into())
+    }
+
+    /// A new invocation of the unit: the old one ends and the new one is `activating`, said now.
+    fn cycle(&self, unit: &str) {
+        let n = self
+            .invocation(unit)
+            .trim_start_matches("inv-")
+            .parse::<u32>()
+            .unwrap_or(0)
+            + 1;
+        let new = format!("inv-{n}");
+        self.invocations
+            .borrow_mut()
+            .insert(unit.into(), new.clone());
+        self.say_now(unit, None, "deactivating");
+        self.say_now(unit, Some(new), "activating");
+    }
+
+    fn say_now(&self, unit: &str, invocation: Option<String>, active: &str) {
+        self.said.borrow_mut().push(Said {
+            at: self.clock.now_ms(),
+            change: UnitChange {
+                unit: unit.into(),
+                invocation,
+                active: Some(active.into()),
+            },
+            sets_state: false,
+        });
     }
 }
 
@@ -342,19 +489,6 @@ impl Systemctl for FakeSystemctl {
         Ok(())
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
-        let released = self
-            .held_until
-            .borrow()
-            .get(unit)
-            .is_some_and(|t| std::time::Instant::now() >= *t); // clock-safe: models a unit whose start takes wall time; the activation's sleeping poll loop really waits it out
-        if released {
-            self.held_until.borrow_mut().remove(unit);
-            self.states
-                .borrow_mut()
-                .entry(unit.into())
-                .or_default()
-                .active = "active".into();
-        }
         if let Some(n) = self.exits_after.borrow_mut().get_mut(unit) {
             if *n == 0 {
                 self.states
@@ -380,6 +514,12 @@ impl Systemctl for FakeSystemctl {
             self.at_activating_read.borrow_mut().push(p());
         }
         Ok(st)
+    }
+    fn open_events(&self) -> Result<Box<dyn Events + '_>, String> {
+        if self.events_refused {
+            return Err("cannot subscribe to the user manager's events: simulated".into());
+        }
+        Ok(Box::new(FakeEvents(self)))
     }
     fn start_budget(&self, unit: &str) -> Option<std::time::Duration> {
         self.start_budgets.get(unit).copied()
@@ -429,6 +569,31 @@ impl Systemctl for FakeSystemctl {
     }
     fn kill(&self, unit: &str) -> Result<(), String> {
         self.kills.borrow_mut().push(unit.into());
+        self.order.borrow_mut().push(format!("kill {unit}"));
+        self.stamps
+            .borrow_mut()
+            .push((format!("kill {unit}"), self.clock.now_ms()));
+        let scripted = self
+            .kill_says
+            .borrow_mut()
+            .get_mut(unit)
+            .and_then(VecDeque::pop_front);
+        match scripted {
+            Some(says) => {
+                let now = self.clock.now_ms();
+                self.said
+                    .borrow_mut()
+                    .extend(says.into_iter().map(|(after, change)| Said {
+                        at: now + after,
+                        change,
+                        sets_state: true,
+                    }));
+            }
+            None => {
+                self.cycle(unit);
+                self.say_now(unit, None, "active");
+            }
+        }
         Ok(())
     }
     fn start_no_block(&self, unit: &str) -> Result<(), String> {
@@ -445,6 +610,9 @@ impl Systemctl for FakeSystemctl {
         }
         self.restarts.borrow_mut().push(unit.into());
         self.order.borrow_mut().push(format!("restart {unit}"));
+        self.stamps
+            .borrow_mut()
+            .push((format!("restart {unit}"), self.clock.now_ms()));
         if let Some(took) = self.restart_takes.get(unit) {
             self.clock.advance(took.as_millis() as u64);
         }
@@ -462,6 +630,7 @@ impl Systemctl for FakeSystemctl {
         if self.restart_fails.contains(unit) {
             return Err(format!("{unit}: simulated restart failure"));
         }
+        self.cycle(unit);
         let text = fs::read_to_string(self.unit_dir.join(unit)).unwrap_or_default();
         for l in text.lines() {
             if let Some(dep) = l.strip_prefix("Requires=") {
@@ -493,14 +662,25 @@ impl Systemctl for FakeSystemctl {
             e.active = "failed".into();
             e.result = "exit-code".into();
         } else if let Some(hold) = self.holds.get(unit) {
-            self.held_until
-                .borrow_mut()
-                .insert(unit.into(), std::time::Instant::now() + *hold);
+            self.said.borrow_mut().push(Said {
+                at: self.clock.now_ms() + hold.as_millis() as u64,
+                change: UnitChange {
+                    unit: unit.into(),
+                    invocation: None,
+                    active: Some("active".into()),
+                },
+                sets_state: true,
+            });
             e.active = "activating".into();
             e.result = "success".into();
         } else {
             e.active = "active".into();
             e.result = "success".into();
+        }
+        let ended = e.active.clone();
+        drop(s);
+        if matches!(ended.as_str(), "active" | "failed") {
+            self.say_now(unit, None, &ended);
         }
         Ok(())
     }
@@ -791,7 +971,7 @@ fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -960,7 +1140,7 @@ fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Sw
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -1099,7 +1279,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -1170,7 +1350,7 @@ fn an_activation_that_adds_a_unit_leaves_the_outgoing_process_no_release_in_forc
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -1300,7 +1480,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &publisher,
@@ -1346,7 +1526,7 @@ fn activate_publishing(
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &publisher,
@@ -1575,7 +1755,7 @@ fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Sw
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(5),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -3200,7 +3380,7 @@ fn activate_reporting(
         steady,
         warm_wait,
         warm_pause: Duration::from_millis(5),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report,
         gc: None,
         publisher: &no_broker,
@@ -5789,7 +5969,7 @@ fn ctx_with_nix<'a>(
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(1),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -7332,7 +7512,7 @@ fn activate_as(
         steady: Duration::from_secs(60),
         warm_wait: Duration::from_secs(60),
         warm_pause: Duration::from_millis(5),
-        now: &std::time::Instant::now,
+        now: &skewed_now,
         report: &|_| {},
         gc: None,
         publisher: &no_broker,
@@ -9033,4 +9213,247 @@ fn an_activation_is_recorded_as_running_from_its_first_step_to_its_last() {
             .contains("end "),
         "the run is closed when the activation returns"
     );
+}
+
+// ---------------------------------------------------------------- the wait on a cycled unit is systemd's events
+
+const STORE: &str = "dolt-beads.service";
+
+fn says(unit: &str, invocation: Option<&str>, active: &str) -> UnitChange {
+    UnitChange {
+        unit: unit.into(),
+        invocation: invocation.map(String::from),
+        active: Some(active.into()),
+    }
+}
+
+/// `lc-serve.service` runs after `dolt-beads.service`, which is cycled with a kill; both are up.
+fn world_cycling_the_store_by_kill() -> (World, FakeSystemctl) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    for (name, text) in [
+        (
+            "lc-serve.service",
+            "[Unit]\nAfter=dolt-beads.service\n[Service]\nType=simple\nExecStart=/bin/true store\n",
+        ),
+        (STORE, "[Service]\nType=simple\nExecStart=/bin/true dolt\n"),
+    ] {
+        file(&rel.join("systemd").join(name), text);
+        file(&w.cfg.unit_dir.join(name), text);
+    }
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    for u in ["lc-serve.service", STORE] {
+        sc.states.borrow_mut().insert(
+            u.into(),
+            UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                kind: "simple".into(),
+            },
+        );
+    }
+    (w, sc)
+}
+
+/// A kill after which the unit says nothing for `ends_after_ms`, then starts a new invocation
+/// `inv` and, `starts_for_ms` later, has it `active`.
+fn kill_then(sc: &FakeSystemctl, ends_after_ms: u64, inv: &str, starts_for_ms: u64) {
+    sc.kill_says
+        .borrow_mut()
+        .entry(STORE.into())
+        .or_default()
+        .push_back(vec![
+            (ends_after_ms, says(STORE, Some(inv), "activating")),
+            (ends_after_ms + starts_for_ms, says(STORE, None, "active")),
+        ]);
+}
+
+fn stamp(sc: &FakeSystemctl, what: &str, nth: usize) -> u64 {
+    sc.stamps
+        .borrow()
+        .iter()
+        .filter(|(w, _)| w == what)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {what} #{nth} in {:?}", sc.stamps.borrow()))
+        .1
+}
+
+#[test_id(tcqwlrc)]
+#[test]
+fn an_activation_that_kills_the_store_waits_for_the_old_invocation_to_end_and_a_new_one_to_be_active(
+) {
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    kill_then(&sc, 10_000, "inv-1", 50);
+    sc.start_budgets
+        .insert(STORE.into(), Duration::from_secs(5));
+    let out = activate_with(&w, &sc).unwrap();
+    assert_eq!(out.restarted.first().map(String::as_str), Some(STORE));
+    assert_eq!(*sc.kills.borrow(), [STORE]);
+    assert!(
+        stamp(&sc, "restart lc-serve.service", 0) >= 10_050,
+        "a unit after the store was restarted before the store's new invocation was active: {:?}",
+        sc.stamps.borrow()
+    );
+}
+
+#[test_id(tuq0aph)]
+#[test]
+fn a_rollback_of_an_activation_cycles_the_store_and_restarts_the_next_unit_only_once_it_is_active()
+{
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    kill_then(&sc, 1_000, "inv-1", 50);
+    kill_then(&sc, 2_000, "inv-2", 50);
+    sc.start_budgets
+        .insert(STORE.into(), Duration::from_secs(5));
+    let reads = FakeReads {
+        refuses: Some("content show"),
+        clock: sc.clock.clone(),
+        ..FakeReads::serving()
+    };
+    let e = activate_reading(&w, &sc, &reads).unwrap_err();
+    assert!(
+        e.contains("content read refused") && e.contains("rolled back"),
+        "{e}"
+    );
+    assert_eq!(
+        *sc.kills.borrow(),
+        [STORE, STORE],
+        "the undo kills the store again"
+    );
+    assert!(
+        stamp(&sc, "restart lc-serve.service", 1)
+            >= stamp(&sc, &format!("kill {STORE}"), 1) + 2_050,
+        "{:?}",
+        sc.stamps.borrow()
+    );
+}
+
+#[test_id(t8cuwyw)]
+#[test]
+fn a_killed_invocation_that_never_ends_fails_the_activation_naming_the_unit_and_its_stop_bound() {
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    sc.kill_says
+        .borrow_mut()
+        .entry(STORE.into())
+        .or_default()
+        .push_back(vec![]);
+    sc.stop_bounds.insert(STORE.into(), Duration::from_secs(30));
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(
+        e.contains(STORE)
+            && e.contains("its killed invocation had not ended after 30 s")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+    assert!(
+        !sc.restarts
+            .borrow()
+            .contains(&"lc-serve.service".to_string()),
+        "the unit after the store was restarted: {:?}",
+        sc.order.borrow()
+    );
+}
+
+#[test_id(tkagqdt)]
+#[test]
+fn an_activation_that_cannot_subscribe_to_the_managers_events_restarts_nothing_and_is_refused() {
+    let w = world_activating_a_changed_unit();
+    published(&w);
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.events_refused = true;
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(
+        e.contains("cannot subscribe to the user manager's events")
+            && e.contains("nothing was restarted"),
+        "{e}"
+    );
+    assert!(sc.restarts.borrow().is_empty() && sc.kills.borrow().is_empty());
+}
+
+#[test_id(tnkvach)]
+#[test]
+fn a_new_invocation_of_the_store_that_never_comes_up_fails_the_activation_naming_the_unit_and_its_start_bound(
+) {
+    let (w, mut sc) = world_cycling_the_store_by_kill();
+    kill_then(&sc, 1_000, "inv-1", 3_600_000);
+    sc.start_budgets
+        .insert(STORE.into(), Duration::from_secs(45));
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(
+        e.contains(STORE)
+            && e.contains("the new invocation was not active by its start bound")
+            && e.contains("rolled back"),
+        "{e}"
+    );
+}
+
+#[test_id(tsfcmbn)]
+#[test]
+fn a_restored_unit_whose_restart_failed_is_reported_as_it_stands_not_as_an_invocation_that_never_ended(
+) {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    sc.restart_fails.insert("web.service".into());
+    p.adapter.readied.borrow_mut().clear();
+    let e = p.activate(&sc, B).unwrap_err();
+    assert!(e.contains("web.service: restart failed"), "{e}");
+    assert!(!e.contains("had not ended"), "{e}");
+}
+
+fn install_restarting_every_active_unit(sc: &FakeSystemctl, cfg: &Config, sb: &Sandbox) {
+    let tb = touch_tarball(sb, "spira-20260925T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260925T000000Z",
+        files: vec![("bin/loom", "sp-x.fixed", true)],
+        fails: false,
+    };
+    install::install(
+        cfg,
+        sc,
+        &un,
+        &tb,
+        &InstallOpts {
+            dry_run: false,
+            settle: Duration::from_millis(10),
+            skip_restart: false,
+        },
+    )
+    .unwrap();
+}
+
+#[test_id(tun5cfq)]
+#[test]
+fn install_restarts_each_active_unit_and_waits_on_its_new_invocation() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    install_restarting_every_active_unit(&sc, &cfg, &sb);
+    assert_eq!(
+        *sc.restarts.borrow(),
+        [
+            "spira-job-prod.service",
+            "spira-sub-concierge-prod.service",
+            "spira-tool-prod.service"
+        ]
+    );
+    assert!(
+        sc.said.borrow().is_empty(),
+        "the settle read every change the restarts made"
+    );
+}
+
+#[test_id(tqnqj75)]
+#[test]
+fn install_that_cannot_subscribe_to_the_managers_events_restarts_nothing_and_still_installs() {
+    let (sb, cfg) = install_world();
+    let mut sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    sc.events_refused = true;
+    install_restarting_every_active_unit(&sc, &cfg, &sb);
+    assert!(sc.restarts.borrow().is_empty());
 }

@@ -96,7 +96,8 @@ Work enters through the filing contract, applied by `bead` (reached as `bead.sh`
 
 ```
 bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] \
-    [--depends-on <id>]... [--drafted-by <request>] [--redraft-of <request>] [--express]
+    [--depends-on <id>]... [--drafted-by <request>] [--redraft-of <request>] \
+    [--issue github:<owner>/<repo>#<n> | --no-issue] [--express]
 ```
 
 `--for` chooses the persona, and the lane labels come from that persona's rune; they are never set by hand.
@@ -106,6 +107,10 @@ bead's dependency edges are written, and prints the id. Refusals name their fix:
 the text names another repository, and, for a builder bead filed by the Concierge, a missing
 `--drafted-by`. If the content was written and the row was not, the message ends with the repair,
 `spira-lc create-bead <id> --ready`.
+
+`--issue` files the bead with that GitHub reference, for any persona. A `--for skuld` filing states its issue:
+`--issue`, or `--redraft-of` naming a request that resolves to one, or `--no-issue`; otherwise it is refused
+(exit 2) and nothing is created. A request filed this way never comments on or closes its issue when it settles.
 
 A Concierge builder filing with `--drafted-by` and no `--body-file` takes its body from the request: the last
 draft of the title, through its `Open:` line, so the Concierge need not work out where a draft ends. A title

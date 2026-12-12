@@ -9,7 +9,7 @@ has answered, resurfaces a delivered one after 24 hours, reminds the placer of a
 A pass is a run of turns on the decider contract. The first asks the observe (the world-halt
 check, the earlier release's state file, the mailboxes, the diagnosis cases and their verdicts);
 the declared facts give the live holds of each kind and the open asks. Each following turn reads
-one held bead's history and row, and the turn after the last judges them all and asks for the
+one held bead's history, row and issue, and the turn after the last judges them all and asks for the
 first step of each act. Every step is an effect: `reconciler.mail`, `store.call`,
 `hold-sweep.start`, `hold-sweep.file` and `hold-sweep.case`; `hold-sweep.record` writes the log
 and the remedy events. Intermediate turns keep their carry unjournaled, so only the carry a pass

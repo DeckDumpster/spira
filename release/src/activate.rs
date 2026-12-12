@@ -10,7 +10,7 @@ use crate::fsutil;
 use crate::git::Git;
 use crate::machine::{self, Detail, Previous, Ready, ReleaseState};
 use crate::spira_env;
-use crate::systemctl::Systemctl;
+use crate::systemctl::{Settled, Systemctl, Watch};
 use crate::units;
 use crate::verify;
 use spira_config::bounded::Counted as _;
@@ -687,8 +687,8 @@ fn switch(
                 &changes,
                 None,
                 prev.as_deref(),
-                &[],
                 Some(snap),
+                None,
             );
             return Err(format!("{e}; rolled back{undo}"));
         }
@@ -700,8 +700,8 @@ fn switch(
             &changes,
             None,
             prev.as_deref(),
-            &[],
             snap.as_ref(),
+            None,
         );
         return Err(format!("daemon-reload failed: {e}; rolled back{undo}"));
     }
@@ -719,8 +719,8 @@ fn switch(
                     &changes,
                     None,
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
+                    None,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -740,8 +740,8 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     Some(snap),
+                    None,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -759,8 +759,8 @@ fn switch(
                 &changes,
                 conf.as_ref(),
                 prev.as_deref(),
-                &[],
                 snap.as_ref(),
+                None,
             );
             let shipped = if added.is_empty() {
                 String::new()
@@ -807,8 +807,8 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
+                    None,
                 );
                 return Err(format!(
                     "cannot read the state of {unit}: {e}; rolled back{undo}"
@@ -842,11 +842,26 @@ fn switch(
                     &changes,
                     conf.as_ref(),
                     prev.as_deref(),
-                    &[],
                     snap.as_ref(),
+                    None,
                 );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
             }
+        }
+    };
+    let mut watch = match Watch::open(ctx.sc, ctx.now) {
+        Ok(w) => w,
+        Err(e) => {
+            let undo = undo(
+                ctx,
+                env.as_ref(),
+                &changes,
+                conf.as_ref(),
+                prev.as_deref(),
+                snap.as_ref(),
+                None,
+            );
+            return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
         }
     };
     let mut failed = Vec::new();
@@ -864,11 +879,13 @@ fn switch(
         attempted.push(u.clone());
         let issued = (ctx.now)();
         timings.issue(u);
-        if let Err(e) = ctx
-            .sc
-            .reset_failed(u)
+        if let Err(e) = watch
+            .mark(u)
+            .map_err(|e| format!("cannot read its invocation before the restart: {e}"))
+            .and_then(|()| ctx.sc.reset_failed(u))
             .and_then(|()| restart_unit(ctx.sc, u))
         {
+            watch.forget(u);
             let bound = (u == STORE_SERVER)
                 .then(|| ctx.sc.start_budget(u))
                 .flatten()
@@ -882,12 +899,12 @@ fn switch(
         }
         timings.returned(u);
         if waited_on.contains(u) {
-            let st = crate::systemctl::await_settled(ctx.sc, std::slice::from_ref(u), ctx.settle)
-                .remove(0)
-                .1;
-            if !matches!(&st, Ok(s) if s.active == "active") {
+            let settled = watch
+                .settle(ctx.sc, std::slice::from_ref(u), ctx.settle)
+                .remove(0);
+            if let Some(why) = unsettled(&settled) {
                 failed.push(format!(
-                    "{u}: not up, and units that depend on it are restarted after it{}",
+                    "{u}: not up ({why}), and units that depend on it are restarted after it{}",
                     logs.since_restart(u)
                 ));
                 break;
@@ -898,11 +915,13 @@ fn switch(
         }
     }
     if failed.is_empty() && !out.restarted.is_empty() {
-        for settled in
-            crate::systemctl::await_settled_at(ctx.sc, &out.restarted, ctx.settle, ctx.now)
-        {
+        for settled in watch.settle(ctx.sc, &out.restarted, ctx.settle) {
             timings.settled(&settled);
             let u = settled.unit;
+            if let Some(why) = settled.stuck {
+                failed.push(format!("{u}: {why}"));
+                continue;
+            }
             match settled.state {
                 Ok(st) if st.active == "active" => {}
                 Ok(st) => failed.push(format!(
@@ -925,7 +944,7 @@ fn switch(
             &rel,
             &mut out,
             &mut attempted,
-            &mut timings,
+            (&mut timings, &mut watch),
             &mut store_wait,
         ));
     }
@@ -945,8 +964,14 @@ fn switch(
         for f in &failed {
             eprintln!("release: {f}");
         }
-        out.down =
-            restart_again_under_target(ctx, &out.restarted, &attempted, &failed, &mut timings);
+        out.down = restart_again_under_target(
+            ctx,
+            &out.restarted,
+            &attempted,
+            &failed,
+            &mut timings,
+            &mut watch,
+        );
         failed.clear();
     }
     if let (Some(probe), true) = (&intent.probe, failed.is_empty() && out.down.is_empty()) {
@@ -972,11 +997,21 @@ fn switch(
             &changes,
             conf.as_ref(),
             prev.as_deref(),
-            &attempted,
             snap.as_ref(),
+            Some(Cycling {
+                restarted: &attempted,
+                watch: &mut watch,
+                waited_on: &waited_on,
+            }),
         );
         *judged.why.borrow_mut() = one_line(&failed.join("; "));
-        let restored = restored_outcome(ctx, intent.probe.as_ref(), prev.as_deref(), &attempted);
+        let restored = restored_outcome(
+            ctx,
+            intent.probe.as_ref(),
+            prev.as_deref(),
+            &attempted,
+            &mut watch,
+        );
         let verdict = restored.as_ref().map(describe_restored).unwrap_or_default();
         *judged.previous.borrow_mut() = restored;
         let standing = prev.as_deref().unwrap_or("no current release");
@@ -1033,6 +1068,7 @@ fn restored_outcome(
     probe: Option<&Probe>,
     prev: Option<&str>,
     restarted: &[String],
+    watch: &mut Watch,
 ) -> Option<Previous> {
     let probe = probe?;
     let Some(prev) = prev else {
@@ -1043,7 +1079,11 @@ fn restored_outcome(
     }
     let mut down = Vec::new();
     let mut settled = Vec::new();
-    for s in crate::systemctl::await_settled_at(ctx.sc, restarted, ctx.settle, ctx.now) {
+    for s in watch.settle(ctx.sc, restarted, ctx.settle) {
+        if let Some(why) = &s.stuck {
+            down.push(format!("{}: {why}", s.unit));
+            continue;
+        }
         match s.state {
             Ok(st) if st.active == "active" => settled.push(s.unit),
             Ok(st) => down.push(format!(
@@ -1262,7 +1302,7 @@ fn heal_stale_executables(
     new: &Path,
     out: &mut Switched,
     attempted: &mut Vec<String>,
-    timings: &mut Timings,
+    (timings, watch): (&mut Timings, &mut Watch),
     store_wait: &mut Option<Duration>,
 ) -> Vec<String> {
     let first = stale_executables(ctx, rendered, new);
@@ -1276,11 +1316,12 @@ fn heal_stale_executables(
         attempted.push(unit.clone());
         let issued = (ctx.now)();
         timings.issue(unit);
-        if let Err(e) = ctx
-            .sc
-            .reset_failed(unit)
+        if let Err(e) = watch
+            .mark(unit)
+            .and_then(|()| ctx.sc.reset_failed(unit))
             .and_then(|()| restart_unit(ctx.sc, unit))
         {
+            watch.forget(unit);
             failed.push(format!(
                 "{unit}: still executes a superseded release and restarting it failed: {e}"
             ));
@@ -1298,9 +1339,9 @@ fn heal_stale_executables(
         return failed;
     }
     let healed: Vec<String> = first.into_iter().map(|(u, _)| u).collect();
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &healed, ctx.settle, ctx.now) {
+    for settled in watch.settle(ctx.sc, &healed, ctx.settle) {
         timings.settled(&settled);
-        if !matches!(&settled.state, Ok(s) if s.active == "active") {
+        if unsettled(&settled).is_some() {
             failed.push(format!(
                 "{}: did not come up after the restart that cleared its superseded executable",
                 settled.unit
@@ -1330,6 +1371,7 @@ fn restart_again_under_target(
     attempted: &[String],
     failed: &[String],
     timings: &mut Timings,
+    watch: &mut Watch,
 ) -> Vec<Down> {
     let mut down = Vec::new();
     let mut waiting = Vec::new();
@@ -1347,9 +1389,9 @@ fn restart_again_under_target(
         }
         eprintln!("release: restarting {u} once more under the rollback target");
         timings.issue(u);
-        match ctx
-            .sc
-            .reset_failed(u)
+        match watch
+            .mark(u)
+            .and_then(|()| ctx.sc.reset_failed(u))
             .and_then(|()| restart_unit(ctx.sc, u))
         {
             Ok(()) => {
@@ -1362,9 +1404,16 @@ fn restart_again_under_target(
             }),
         }
     }
-    for settled in crate::systemctl::await_settled_at(ctx.sc, &waiting, ctx.settle, ctx.now) {
+    for settled in watch.settle(ctx.sc, &waiting, ctx.settle) {
         timings.settled(&settled);
         let u = settled.unit;
+        if let Some(why) = settled.stuck {
+            down.push(Down {
+                unit: u,
+                state: why,
+            });
+            continue;
+        }
         match settled.state {
             Ok(st) if st.active == "active" => {}
             Ok(st) => down.push(Down {
@@ -1569,6 +1618,28 @@ fn follow_broker_conf(
     Ok(wrote.then_some(ReplacedConf { path, before }))
 }
 
+/// The cycle in progress: its events, and the units whose dependants wait on them.
+struct Cycling<'w, 'a> {
+    restarted: &'w [String],
+    watch: &'w mut Watch<'a>,
+    waited_on: &'w BTreeSet<String>,
+}
+
+/// Why a unit's cycle did not end with a new invocation `active`, in words; `None` when it did.
+fn unsettled(s: &Settled) -> Option<String> {
+    if let Some(why) = &s.stuck {
+        return Some(why.clone());
+    }
+    match &s.state {
+        Ok(st) if st.active == "active" => None,
+        Ok(st) => Some(format!(
+            "the new invocation was not active by its start bound (ActiveState={}, Result={})",
+            st.active, st.result
+        )),
+        Err(e) => Some(format!("cannot read its state: {e}")),
+    }
+}
+
 /// Put everything back: the tool env, unit files, the broker config, `current`, daemon-reload, and restart what was
 /// restarted so it runs the old release again. Returns "" or the problems undoing hit.
 fn undo(
@@ -1577,8 +1648,8 @@ fn undo(
     changes: &[Change],
     conf: Option<&ReplacedConf>,
     prev: Option<&str>,
-    restarted: &[String],
     snap: Option<&deploy::Snapshot>,
+    mut cycling: Option<Cycling>,
 ) -> String {
     // The env goes first: what is restarted below must resolve the old release's tools.
     let mut errs: Vec<String> = restore_env(ctx, env).err().into_iter().collect();
@@ -1605,9 +1676,36 @@ fn undo(
     if let Err(e) = ctx.sc.daemon_reload() {
         errs.push(format!("daemon-reload: {e}"));
     }
-    for u in restarted {
+    for u in cycling.as_ref().map_or(&[][..], |c| c.restarted) {
+        let marked = match cycling.as_mut() {
+            Some(c) => match c.watch.mark(u) {
+                Ok(()) => true,
+                Err(e) => {
+                    errs.push(format!(
+                        "cannot read the invocation of {u} before its restart: {e}"
+                    ));
+                    false
+                }
+            },
+            None => false,
+        };
         if let Err(e) = restart_unit(ctx.sc, u) {
             errs.push(format!("restart {u} on the previous release: {e}"));
+            if let Some(c) = cycling.as_mut() {
+                c.watch.forget(u);
+            }
+            continue;
+        }
+        if let (true, Some(c)) = (marked, cycling.as_mut()) {
+            if c.waited_on.contains(u) {
+                let s = c
+                    .watch
+                    .settle(ctx.sc, std::slice::from_ref(u), ctx.settle)
+                    .remove(0);
+                if let Some(why) = unsettled(&s) {
+                    errs.push(format!("{u}: {why}"));
+                }
+            }
         }
     }
     errs.extend(snap.map(|s| s.restore_units(ctx.sc)).unwrap_or_default());

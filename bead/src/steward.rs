@@ -322,6 +322,16 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
 
 pub use drafts::source_check::{redraft_line, redraft_of};
 
+/// `body` without any `Redraft of:` line, and the blank lines that followed it at the head.
+pub fn without_redraft_line(body: &str) -> String {
+    let prefix = redraft_line("");
+    body.split_inclusive('\n')
+        .filter(|l| !l.starts_with(&prefix))
+        .collect::<String>()
+        .trim_start_matches(['\r', '\n'])
+        .to_string()
+}
+
 /// What a steward pass reads: a Skuld request before its drafts are filed, or an express item
 /// after it landed.
 #[derive(Clone, Debug, PartialEq, Eq)]

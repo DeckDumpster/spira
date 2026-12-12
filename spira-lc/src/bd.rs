@@ -364,10 +364,43 @@ pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
     run_write(&["note", bead_id, text])
 }
 
+/// What a filing says of its GitHub issue, as `bead.sh file`'s flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue<'a> {
+    /// Nothing: right for any persona but Skuld.
+    Unstated,
+    Named(&'a str),
+    Absent,
+    /// A redraft of `request`; `resolves` is whether that request resolves to an issue.
+    Redraft {
+        request: &'a str,
+        resolves: bool,
+    },
+}
+
+impl Issue<'_> {
+    fn flags(&self) -> Vec<&str> {
+        match *self {
+            Issue::Unstated => vec![],
+            Issue::Named(r) => vec!["--issue", r],
+            Issue::Absent => vec!["--no-issue"],
+            Issue::Redraft {
+                request,
+                resolves: true,
+            } => vec!["--redraft-of", request],
+            Issue::Redraft {
+                request,
+                resolves: false,
+            } => vec!["--redraft-of", request, "--no-issue"],
+        }
+    }
+}
+
 /// Files through `spira/bead.sh`'s contract (the labelling rules `bd create` alone does not
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
 /// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
 /// two-step dance that this avoids by filing with the right labels from the start.
+#[allow(clippy::too_many_arguments)]
 pub fn file_child(
     title: &str,
     persona: &str,
@@ -376,6 +409,7 @@ pub fn file_child(
     body: Option<&str>,
     contract_considered: Option<&str>,
     priority: Option<&str>,
+    issue: Issue,
     came_from: Option<&str>,
 ) -> Result<String, String> {
     file_child_via(
@@ -387,6 +421,7 @@ pub fn file_child(
         body,
         contract_considered,
         priority,
+        issue,
         came_from,
     )
 }
@@ -418,9 +453,11 @@ fn file_child_via(
     body: Option<&str>,
     contract_considered: Option<&str>,
     priority: Option<&str>,
+    issue: Issue,
     came_from: Option<&str>,
 ) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
+    args.extend(issue.flags());
     if let Some(origin) = came_from {
         args.extend(["--came-from", origin]);
     }
@@ -1001,6 +1038,7 @@ mod filing_tests {
             None,
             None,
             None,
+            Issue::Unstated,
             None,
         )
         .unwrap_err();
@@ -1030,6 +1068,7 @@ mod filing_tests {
             None,
             Some("a defect against an unready repo"),
             None,
+            Issue::Unstated,
             None,
         )
         .unwrap();
@@ -1044,6 +1083,7 @@ mod filing_tests {
                 None,
                 None,
                 None,
+                Issue::Unstated,
                 None
             )
             .unwrap(),
@@ -1067,6 +1107,7 @@ mod filing_tests {
             None,
             None,
             None,
+            Issue::Unstated,
             Some("sp-b0"),
         )
         .unwrap();
@@ -1080,6 +1121,7 @@ mod filing_tests {
             None,
             None,
             None,
+            Issue::Unstated,
             None,
         )
         .unwrap();

@@ -758,6 +758,8 @@ impl UnitRig {
 fn five_starts_and_stops_leave_one_active_unit_and_it_holds_the_server() {
     let r = UnitRig::new("five");
     for i in 0..5 {
+        // The stub client writes no transcript, so the id a start records could not be resumed.
+        let _ = std::fs::remove_file(r.rig.dir.join("run/concierge-session"));
         let start = r.concierge(&["start"]);
         assert!(
             start.status.success(),

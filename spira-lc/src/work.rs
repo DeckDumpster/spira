@@ -2672,6 +2672,27 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     }
     let actor = flag(args, "--actor").unwrap_or_default();
     let body = split_reserved(args).stdin;
+    let given = flag(args, "--issue");
+    let no_issue = args.iter().any(|a| a == "--no-issue");
+    let reads_bound = verb == "split" || (given.is_none() && lane_requires_skuld(&persona));
+    let bound_ref = match reads_bound
+        .then(|| crate::bd::external_ref_of(bead_id))
+        .transpose()
+    {
+        Ok(r) => r.flatten(),
+        Err(e) => {
+            return (
+                CANNOT_TELL,
+                format!(
+                    "cannot tell: work {verb}: reading {bead_id}'s issue: {e}; nothing was filed"
+                ),
+            )
+        }
+    };
+    let stated = match issue_stated(verb, given.as_deref(), no_issue, bound_ref.as_deref()) {
+        Ok(s) => s,
+        Err(why) => return (REFUSED, why),
+    };
     let register = |new_id: &str| {
         crate::plane::call(&[
             s("create-bead"),
@@ -2693,6 +2714,8 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         body: body.as_deref(),
         priority: rank.as_ref().map(|r| r.priority),
         statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
+        issue: piece_issue(stated.piece.as_deref(), no_issue),
+        review_issue: stated.review.as_deref(),
     };
     let file =
         |f: &Filing, parent: Option<&str>, considered: Option<&str>, came_from: Option<&str>| {
@@ -2704,6 +2727,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 f.body,
                 considered,
                 f.priority.map(|p| p.to_string()).as_deref(),
+                f.issue,
                 came_from,
             )
         };
@@ -2721,7 +2745,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         &filing,
         filed,
         || lane_requires_skuld(&persona),
-        |t, b| {
+        |t, b, issue| {
             crate::bd::file_child(
                 t,
                 SKULD_PERSONA,
@@ -2730,6 +2754,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 Some(b),
                 None,
                 priority.as_deref(),
+                issue.map_or(crate::bd::Issue::Absent, crate::bd::Issue::Named),
                 None,
             )
         },
@@ -2742,7 +2767,7 @@ fn review_filed(
     f: &Filing,
     filed: (i32, String),
     requires_skuld: impl FnOnce() -> bool,
-    file: impl FnOnce(&str, &str) -> Result<String, String>,
+    file: impl FnOnce(&str, &str, Option<&str>) -> Result<String, String>,
     wait: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> (i32, String) {
     if filed.0 != 0 || !requires_skuld() {
@@ -2865,7 +2890,7 @@ fn lane_requires_skuld_in(home: &std::path::Path, persona: &str) -> bool {
 fn review_followup(
     f: &Filing,
     followup: &str,
-    file: impl FnOnce(&str, &str) -> Result<String, String>,
+    file: impl FnOnce(&str, &str, Option<&str>) -> Result<String, String>,
     wait: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> (i32, String) {
     let request_title = format!("Draft {followup}: {}", f.title);
@@ -2879,7 +2904,7 @@ fn review_followup(
         f.body.unwrap_or(""),
         (f.priority, f.statement),
     );
-    let request = match file(&request_title, &request_body) {
+    let request = match file(&request_title, &request_body, f.review_issue) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("{followup} was filed but its Skuld review could not be filed (do not file it again; file the review and make {followup} wait on it): {e}")),
     };
@@ -2902,6 +2927,71 @@ struct Filing<'a> {
     body: Option<&'a str>,
     priority: Option<i64>,
     statement: Option<&'a str>,
+    /// What the filed bead says of its GitHub issue.
+    issue: crate::bd::Issue<'a>,
+    /// The issue its Skuld review request states; none is `--no-issue`.
+    review_issue: Option<&'a str>,
+}
+
+/// The references a `file-followup` or `split` files with: the bead's own, and its review's.
+#[derive(Debug, PartialEq, Eq)]
+struct Stated {
+    piece: Option<String>,
+    review: Option<String>,
+}
+
+const GITHUB_REF: &str = "github:";
+
+/// What the filed bead is told of its issue: the reference it carries, else `--no-issue` when given.
+fn piece_issue(piece: Option<&str>, no_issue: bool) -> crate::bd::Issue<'_> {
+    match (piece, no_issue) {
+        (Some(r), _) => crate::bd::Issue::Named(r),
+        (None, true) => crate::bd::Issue::Absent,
+        (None, false) => crate::bd::Issue::Unstated,
+    }
+}
+
+/// What `--issue`/`--no-issue` and the bound bead's reference make of a filing. A split piece
+/// carries its split bead's reference; a follow-up carries only the one it is given.
+fn issue_stated(
+    verb: &str,
+    issue: Option<&str>,
+    no_issue: bool,
+    bound_ref: Option<&str>,
+) -> Result<Stated, String> {
+    let refuse = |why: String| Err(format!("refused: work {verb}: {why}; nothing was filed"));
+    if let Some(r) = issue {
+        if let Err(why) = ::bead::issue_ref(r) {
+            return refuse(why);
+        }
+        if no_issue {
+            return refuse(format!(
+                "--issue {r} and --no-issue contradict each other; give one"
+            ));
+        }
+    }
+    let held = bound_ref.filter(|r| r.starts_with(GITHUB_REF));
+    if verb == "split" {
+        if let Some(held) = held {
+            if let Some(r) = issue.filter(|r| *r != held) {
+                return refuse(format!("--issue {r} names a different issue than your bead's {held}; a piece carries its split bead's issue"));
+            }
+            if no_issue {
+                return refuse(format!(
+                    "--no-issue contradicts your bead's issue {held}; the piece carries it"
+                ));
+            }
+        }
+        let piece = issue.or(held).map(str::to_string);
+        return Ok(Stated {
+            review: piece.clone(),
+            piece,
+        });
+    }
+    Ok(Stated {
+        piece: issue.map(str::to_string),
+        review: issue.or(held).map(str::to_string),
+    })
 }
 
 /// A pilgrim files what its walk found; a defect against a repo that does not meet the landing
@@ -4264,8 +4354,9 @@ pub fn plan(
                     "--priority",
                     "--parent",
                     "--body-file",
+                    "--issue",
                 ],
-                &[],
+                &["--no-issue"],
             )?;
             let persona = get(&f, "--for");
             if persona.is_some() == get(&f, "--kind").is_some() {
@@ -5161,6 +5252,8 @@ mod tests {
             body: Some("## Build\nthe thing\n"),
             priority: Some(3),
             statement: None,
+            issue: crate::bd::Issue::Unstated,
+            review_issue: None,
         }
     }
 
@@ -5372,11 +5465,16 @@ mod tests {
     fn a_followup_in_a_skuld_lane_files_a_skuld_request_and_waits_on_it() {
         let filed = std::cell::RefCell::new(Vec::new());
         let edges = std::cell::RefCell::new(Vec::new());
+        let issues = std::cell::RefCell::new(Vec::new());
         let (code, out) = super::review_followup(
-            &filing(),
+            &super::Filing {
+                review_issue: Some("github:o/r#7"),
+                ..filing()
+            },
             "sp-f1",
-            |t, b| {
+            |t, b, issue| {
                 filed.borrow_mut().push((t.to_string(), b.to_string()));
+                issues.borrow_mut().push(issue.map(str::to_string));
                 Ok("sp-r1".to_string())
             },
             |blocked, blocker| {
@@ -5387,6 +5485,7 @@ mod tests {
             },
         );
         assert_eq!(code, 0, "{out}");
+        assert_eq!(*issues.borrow(), [Some("github:o/r#7".to_string())]);
         assert_eq!(out.lines().next(), Some("sp-f1"));
         assert!(out.lines().nth(1).unwrap().contains("sp-r1"));
         assert!(filed.borrow()[0].1.contains("### Draft: Fix x\n\n"));
@@ -5402,18 +5501,20 @@ mod tests {
     struct Reviewed {
         out: (i32, String),
         titles: Vec<String>,
+        issues: Vec<Option<String>>,
         edges: Vec<(String, String)>,
     }
 
     /// Runs the review decision for a successful filing of `sp-f1`.
     fn reviewed(f: &super::Filing, requires_skuld: bool) -> Reviewed {
-        let (mut titles, mut edges) = (Vec::new(), Vec::new());
+        let (mut titles, mut edges, mut issues) = (Vec::new(), Vec::new(), Vec::new());
         let out = super::review_filed(
             f,
             (0, "sp-f1".to_string()),
             || requires_skuld,
-            |t, _| {
+            |t, _, issue| {
                 titles.push(t.to_string());
+                issues.push(issue.map(str::to_string));
                 Ok("sp-r1".to_string())
             },
             |blocked, blocker| {
@@ -5421,7 +5522,12 @@ mod tests {
                 Ok(())
             },
         );
-        Reviewed { out, titles, edges }
+        Reviewed {
+            out,
+            titles,
+            issues,
+            edges,
+        }
     }
 
     #[test_id(tqzpdl0)]
@@ -5432,24 +5538,109 @@ mod tests {
                 verb: "split",
                 prerequisite,
                 priority: None,
+                issue: crate::bd::Issue::Named("github:o/r#8"),
+                review_issue: Some("github:o/r#8"),
                 ..filing()
             };
             let Reviewed {
                 out: (code, out),
                 titles,
+                issues,
                 edges,
             } = reviewed(&f, true);
             assert_eq!(code, 0, "{out}");
+            assert_eq!(issues, [Some("github:o/r#8".to_string())]);
             assert_eq!(out.lines().next(), Some("sp-f1"));
             assert_eq!(titles, ["Draft sp-f1: Fix x"], "{out}");
             assert_eq!(edges, [("sp-f1".to_string(), "sp-r1".to_string())], "{out}");
         }
     }
 
+    #[test_id(tygdp9b)]
+    #[test]
+    fn a_followup_with_no_issue_is_reviewed_under_its_filers_issue_or_none() {
+        let stated =
+            |issue, no_issue, held| super::issue_stated("file-followup", issue, no_issue, held);
+        let kept = |piece: Option<&str>, review: Option<&str>| super::Stated {
+            piece: piece.map(str::to_string),
+            review: review.map(str::to_string),
+        };
+        assert_eq!(
+            stated(None, false, Some("github:o/r#8")),
+            Ok(kept(None, Some("github:o/r#8")))
+        );
+        assert_eq!(stated(None, false, Some("sp-x")), Ok(kept(None, None)));
+        assert_eq!(
+            stated(None, true, Some("github:o/r#8")),
+            Ok(kept(None, Some("github:o/r#8")))
+        );
+        assert_eq!(
+            stated(Some("github:o/r#7"), false, Some("github:o/r#8")),
+            Ok(kept(Some("github:o/r#7"), Some("github:o/r#7")))
+        );
+        assert!(stated(Some("o/r#7"), false, None)
+            .unwrap_err()
+            .contains("--issue"));
+        assert!(stated(Some("github:o/r#7"), true, None)
+            .unwrap_err()
+            .contains("--no-issue"));
+    }
+
+    #[test_id(tzksjvw)]
+    #[test]
+    fn a_no_issue_filing_passes_no_issue_on_and_a_silent_one_passes_nothing() {
+        use crate::bd::Issue;
+        assert_eq!(super::piece_issue(None, true), Issue::Absent);
+        assert_eq!(super::piece_issue(None, false), Issue::Unstated);
+        assert_eq!(
+            super::piece_issue(Some("github:o/r#7"), false),
+            Issue::Named("github:o/r#7")
+        );
+    }
+
+    #[test_id(t3zhlo5)]
+    #[test]
+    fn a_split_piece_carries_its_split_beads_issue_and_refuses_a_different_statement() {
+        let stated =
+            |issue, no_issue| super::issue_stated("split", issue, no_issue, Some("github:o/r#8"));
+        let piece = Ok(super::Stated {
+            piece: Some("github:o/r#8".into()),
+            review: Some("github:o/r#8".into()),
+        });
+        assert_eq!(stated(None, false), piece);
+        assert_eq!(stated(Some("github:o/r#8"), false), piece);
+        let why = stated(Some("github:o/r#7"), false).unwrap_err();
+        assert!(
+            why.contains("github:o/r#7") && why.contains("github:o/r#8"),
+            "{why}"
+        );
+        let why = stated(None, true).unwrap_err();
+        assert!(
+            why.contains("--no-issue") && why.contains("github:o/r#8"),
+            "{why}"
+        );
+        assert_eq!(
+            super::issue_stated("split", Some("github:o/r#7"), false, None),
+            Ok(super::Stated {
+                piece: Some("github:o/r#7".into()),
+                review: Some("github:o/r#7".into())
+            })
+        );
+        assert_eq!(
+            super::issue_stated("split", None, true, None),
+            Ok(super::Stated {
+                piece: None,
+                review: None
+            })
+        );
+    }
+
     #[test_id(t3lhkbc)]
     #[test]
     fn a_split_in_a_lane_without_the_skuld_requirement_files_no_review() {
-        let Reviewed { out, titles, edges } = reviewed(
+        let Reviewed {
+            out, titles, edges, ..
+        } = reviewed(
             &super::Filing {
                 verb: "split",
                 priority: None,
@@ -5478,7 +5669,7 @@ mod tests {
             },
             failed.clone(),
             || true,
-            |_, _| panic!("no review"),
+            |_, _, _| panic!("no review"),
             |_, _| panic!("no edge"),
         );
         assert_eq!(out, failed);
@@ -5487,8 +5678,12 @@ mod tests {
     #[test_id(tuc3jn0)]
     #[test]
     fn a_failed_review_filing_names_the_followup_and_says_not_to_file_it_again() {
-        let (code, out) =
-            super::review_followup(&filing(), "sp-f1", |_, _| Err("boom".into()), |_, _| Ok(()));
+        let (code, out) = super::review_followup(
+            &filing(),
+            "sp-f1",
+            |_, _, _| Err("boom".into()),
+            |_, _| Ok(()),
+        );
         assert_eq!(code, super::CANNOT_TELL);
         assert!(
             out.contains("sp-f1") && out.contains("do not file it again"),
@@ -9737,6 +9932,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
+    }
+
+    #[test_id(te7u48e)]
+    #[test]
+    fn file_passes_the_issue_statement_on_to_bead_sh() {
+        for statement in [&["--issue", "github:o/r#7"][..], &["--no-issue"][..]] {
+            let mut given = vec!["T", "--for", "skuld", "--repo", "r"];
+            given.extend(statement);
+            let steps = plan("sp", "file", "-", &call(&given, "concierge")).unwrap();
+            let Step::Tool { program, args, .. } = &steps[0] else {
+                panic!("{steps:?}")
+            };
+            assert_eq!(*program, "bead.sh");
+            assert!(args.ends_with(&v(statement)), "{args:?}");
+        }
     }
 
     #[test_id(t9ya7lu)]
