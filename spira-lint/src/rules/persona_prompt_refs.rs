@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::rules::script_callers::normalize_path;
 use crate::tool_refs::{follow_shim, placeholder_resolver, prompt_misses};
 use crate::{direct_child, Entry, Finding, LintError, Rule, SyncCell, Tree};
 
@@ -59,32 +60,59 @@ fn shipped(tree: &Tree) -> Result<BTreeMap<String, String>, LintError> {
     Ok(out)
 }
 
-/// Names the base's members shipped that the tree no longer does. Empty without a base: a
-/// whole-tree run has nothing the branch could have removed.
+/// Names the base's members shipped that the tree no longer does: members whose manifest or
+/// `main.rs` changed, and members no longer listed. Empty without a base.
 fn dropped(tree: &Tree, now: &BTreeMap<String, String>) -> Result<BTreeSet<String>, LintError> {
     let mut out = BTreeSet::new();
     if tree.base.is_none() {
         return Ok(out);
     }
     let base = tree.base_commit()?;
-    let changed = tree
-        .git(&["diff", "--name-only", "--no-renames", "-z", &base])
-        .map_err(|e| LintError::Refused(format!("{NAME}: {e}")))?;
-    let dirs: BTreeSet<String> = String::from_utf8_lossy(&changed)
-        .split('\0')
-        .filter_map(|p| {
-            [ROOT, MAIN]
+    let refused = |e: String| LintError::Refused(format!("{NAME}: {e}"));
+    let nul_list = |args: &[&str]| -> Result<Vec<String>, LintError> {
+        Ok(String::from_utf8_lossy(&tree.git(args).map_err(refused)?)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let changed = nul_list(&["diff", "--name-only", "--no-renames", "-z", &base])?;
+    let changed: BTreeSet<&str> = changed
+        .iter()
+        .filter_map(|p| match p.as_str() {
+            ROOT => Some(""),
+            p => [ROOT, MAIN]
                 .iter()
-                .find_map(|f| p.strip_suffix(f)?.strip_suffix('/'))
+                .find_map(|f| p.strip_suffix(f)?.strip_suffix('/')),
         })
-        .map(str::to_string)
         .collect();
-    for dir in dirs {
-        let manifest = format!("{dir}/{ROOT}");
-        let Some(text) = tree.show(&base, &manifest) else {
+    if changed.is_empty() {
+        return Ok(out);
+    }
+    let paths = nul_list(&["ls-tree", "-r", "--name-only", "-z", &base])?;
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let root = tree
+        .show(&base, ROOT)
+        .ok_or_else(|| refused(format!("the base has no {ROOT}")))?;
+    let files: BTreeSet<&str> = paths.iter().copied().collect();
+    let before = spira_config::reach::members_in_paths(&table(ROOT, &root)?, &paths, &|f: &str| {
+        files.contains(f)
+    })
+    .unwrap_or_default();
+    let listed: BTreeSet<String> = tree
+        .workspace_members(&table(ROOT, &tree.read_text(ROOT))?)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    for dir in before {
+        if !changed.contains(dir.as_str()) && listed.contains(&dir) {
             continue;
-        };
-        let has_main = tree.show(&base, &format!("{dir}/{MAIN}")).is_some();
+        }
+        let manifest = format!("{dir}/{ROOT}");
+        let text = tree
+            .show(&base, &manifest)
+            .ok_or_else(|| refused(format!("the base has no {manifest}")))?;
+        let has_main = files.contains(format!("{dir}/{MAIN}").as_str());
         for bin in bins_of(&manifest, &text, has_main)? {
             if !now.contains_key(&bin) {
                 out.insert(bin);
@@ -96,17 +124,7 @@ fn dropped(tree: &Tree, now: &BTreeMap<String, String>) -> Result<BTreeSet<Strin
 
 /// A file, or a directory holding one.
 fn exists(tree: &Tree, rel: &str) -> bool {
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in rel.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s => parts.push(s),
-        }
-    }
-    let path = parts.join("/");
+    let path = normalize_path(rel);
     let under = format!("{path}/");
     let at = tree.entries.partition_point(|e| e.path < under);
     tree.entry(&path).is_some_and(|e| tree.content(e).is_some())
@@ -315,16 +333,19 @@ mod tests {
         assert!(matches!(outcome(&t, paths), Err(LintError::Refused(_))));
     }
 
-    /// The base shipped `queue` with `submit`; `manifest` is what the branch left of it.
-    fn after_manifest_change(manifest: &str) -> Vec<String> {
-        let (t, paths) = fixture("run `queue submit`\n", &[("queue/Cargo.toml", manifest)]);
+    /// What is reported when the base shipped `queue` with `submit`, `changed` differs from
+    /// it, and the branch left the tree as `extra` over the fixture.
+    fn against_base(changed: &'static str, extra: &[(&str, &str)], gone: &str) -> Vec<String> {
+        let (t, mut paths) = fixture("run `queue submit`\n", extra);
+        paths.retain(|p| p != gone);
         let tree = Tree::from_paths(t.path(), paths, Vec::<String>::new())
             .with_base(Some("main".into()))
-            .with_git(Box::new(|a| {
+            .with_git(Box::new(move |a| {
                 let out: &str = match (a[0], a.last().copied()) {
-                    ("diff", _) => "queue/Cargo.toml\0",
-                    ("show", Some("B:queue/Cargo.toml")) => "[package]\nname = \"queue\"\n",
-                    ("show", _) => "fn main() {}\n",
+                    ("diff", _) => changed,
+                    ("ls-tree", _) => "Cargo.toml\0queue/Cargo.toml\0queue/src/main.rs\0",
+                    ("show", Some("B:Cargo.toml")) => "[workspace]\nmembers = [\"queue\"]\n",
+                    ("show", _) => "[package]\nname = \"queue\"\n",
                     _ => "B\n",
                 };
                 Ok(out.as_bytes().to_vec())
@@ -339,15 +360,39 @@ mod tests {
             .collect()
     }
 
-    #[test_id(txpl8nh)]
+    const GONE: &str = "persona-prompt-refs: spira/runes/p.md:1: queue submit";
+
+    #[test_id(t8j7hx4)]
     #[test]
     fn a_bare_tool_the_base_shipped_and_the_branch_renamed_is_reported() {
         let renamed = "[package]\nname = \"queue\"\n[[bin]]\nname = \"q2\"\n";
+        let manifest = [("queue/Cargo.toml", renamed)];
         assert_eq!(
-            after_manifest_change(renamed),
-            vec!["persona-prompt-refs: spira/runes/p.md:1: queue submit".to_string()]
+            against_base("queue/Cargo.toml\0", &manifest, ""),
+            vec![GONE.to_string()]
         );
-        let kept = "[package]\nname = \"queue\"\n[features]\n";
-        assert_eq!(after_manifest_change(kept), Vec::<String>::new());
+        assert_eq!(
+            against_base("queue/Cargo.toml\0", &[], ""),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(to69i3a)]
+    #[test]
+    fn a_bare_tool_whose_main_rs_the_branch_deleted_is_reported() {
+        assert_eq!(
+            against_base("queue/src/main.rs\0", &[], "queue/src/main.rs"),
+            vec![GONE.to_string()]
+        );
+    }
+
+    #[test_id(t154pyk)]
+    #[test]
+    fn a_bare_tool_whose_crate_left_the_workspace_is_reported() {
+        let unlisted = [("Cargo.toml", "[workspace]\nmembers = [\"work\"]\n")];
+        assert_eq!(
+            against_base("Cargo.toml\0", &unlisted, ""),
+            vec![GONE.to_string()]
+        );
     }
 }

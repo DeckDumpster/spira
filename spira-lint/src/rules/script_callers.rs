@@ -91,7 +91,7 @@ fn join(base: &str, suffix: &str) -> String {
 /// Collapse `a/b/../c` to `a/c` and drop `.`/empty segments — `$HERE/../install.sh` from a
 /// suite in `spira/` names the repo-root `install.sh`, not a literal `spira/../install.sh`
 /// that cannot exist under any root.
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     let mut stack: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {
