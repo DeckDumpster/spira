@@ -8,9 +8,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Mutex;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use deciders::host_wire::{
     Activation, CockpitAsk, CockpitSeen, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen,
@@ -31,15 +30,42 @@ pub struct Listing {
     pub files: BTreeMap<String, String>,
 }
 
-/// What the program has kept between messages: the backend's storage root, the `info` still
-/// being asked for it, and the last dangling count with the storage stamp it was counted under (podman only);
-/// the cockpit identity last found whole.
+/// One client command run off the reply path: every reading that asks for it waits on the same run.
+#[derive(Default)]
+pub struct Later {
+    said: Mutex<Option<Result<String, String>>>,
+    came: Condvar,
+}
+
+impl Later {
+    pub fn say(&self, answer: Result<String, String>) {
+        *self.said.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
+        self.came.notify_all();
+    }
+
+    /// How the run ended, if it has or does within `wait`.
+    fn within(&self, wait: Duration) -> Option<Result<String, String>> {
+        let said = self.said.lock().unwrap_or_else(|p| p.into_inner());
+        self.came
+            .wait_timeout_while(said, wait, |said| said.is_none())
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .clone()
+    }
+}
+
+/// What the program has kept between messages: the backend's storage root and the `info` asking
+/// for it, the last dangling count with the storage stamp it was counted under (none where the
+/// backend has no stamp) and the count now running; the cockpit identity last found whole.
 #[derive(Default)]
 pub struct Memo {
+    /// The backend the root and counts below were asked of.
+    backend: Option<Backend>,
     graph_root: Option<String>,
-    root_asked: Option<Receiver<Result<String, String>>>,
+    root_asked: Option<Arc<Later>>,
     root_failed: Option<String>,
-    dangling: Option<(String, u64)>,
+    dangling: Option<(Option<String>, u64)>,
+    count_asked: Option<(Option<String>, Arc<Later>)>,
     cockpit_whole: Option<String>,
 }
 
@@ -114,19 +140,20 @@ pub trait Host: Sync {
     fn file_state(&self, unit: &str) -> Result<String, String>;
     fn activation(&self) -> Result<Option<Activation>, String>;
     fn free_pct(&self, path: &str) -> Option<i64>;
-    /// What the container client `program` printed for `args` without `scrub` in its environment,
-    /// when it exited zero.
-    fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String>;
-    /// [`Host::container`] off the serving loop: its output, or how it failed, arrives on the
-    /// channel.
+    /// Runs the container client `program` with `args`, without `scrub` in its environment, off
+    /// the reply path: what it printed when it exited zero, or how it failed, is said later.
     fn container_later(
         &self,
         program: &str,
         args: &[&str],
         scrub: &'static [&'static str],
-    ) -> Receiver<Result<String, String>>;
-    /// How long a reading waits on an `info` it has just asked.
-    fn info_wait(&self) -> Duration;
+    ) -> Arc<Later>;
+    /// How long one reading waits, in all, on the client commands it needs.
+    fn client_wait(&self) -> Duration;
+    /// A request that takes longer than this is said.
+    fn slow_after(&self) -> Duration;
+    /// Puts `line` in the program's log.
+    fn say(&self, line: String);
     /// Whether `program` is there to be run at all.
     fn installed(&self, program: &str) -> bool;
     fn tmux_ok(&self, args: &[&str]) -> bool;
@@ -246,7 +273,8 @@ pub fn disk(host: &dyn Host, ask: &DiskAsk) -> DiskSeen {
     let mut paths: Vec<String> = ask.paths.clone();
     paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
     let mut backend_refused = None;
-    match client(host).and_then(|c| graph_root(host, &c)) {
+    let until = Instant::now() + host.client_wait();
+    match client(host).and_then(|c| graph_root(host, &c, until)) {
         Ok(root) => paths.extend(root),
         Err(e) => backend_refused = Some(e),
     }
@@ -269,73 +297,137 @@ pub fn disk(host: &dyn Host, ask: &DiskAsk) -> DiskSeen {
     }
 }
 
+fn start(host: &dyn Host, client: &Client, rest: &[&str]) -> Arc<Later> {
+    let argv = client.argv(rest);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    host.container_later(&client.program, &argv, client.scrub())
+}
+
+fn left(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
+}
+
+fn named(answer: Result<String, String>) -> Result<String, String> {
+    answer.and_then(|out| match out.trim() {
+        "" => Err("it named no root".to_string()),
+        root => Ok(root.to_string()),
+    })
+}
+
 /// The backend's storage root, none when its client is not installed, and why not when `info`
-/// failed or has yet to answer: neither of those is an absent backend. `info` runs off the serving
-/// loop, since a cold one outlasts the read's deadline; a named root is kept for good, being
-/// configuration, and a failed `info` is asked again by the next reading.
-fn graph_root(host: &dyn Host, client: &Client) -> Result<Option<String>, String> {
-    let (kept, running) = {
-        let mut m = memo(host);
-        (m.graph_root.clone(), m.root_asked.take())
-    };
-    if kept.is_some() {
-        return Ok(kept);
-    }
+/// failed or has yet to answer by `until`: neither of those is an absent backend. A named root is
+/// kept for good, being configuration, and a failed `info` is asked again by the next reading.
+fn graph_root(host: &dyn Host, client: &Client, until: Instant) -> Result<Option<String>, String> {
     let info = format!("{} info", client.backend.name());
-    let still_running = |rx| {
+    let run = {
         let mut m = memo(host);
-        m.root_asked = Some(rx);
-        let last = m.root_failed.as_ref();
-        let last = last.map_or_else(String::new, |why| format!("; the last one failed: {why}"));
-        Err(format!("{info} has not answered yet{last}"))
-    };
-    let named = |answer: Result<String, String>| {
-        answer.and_then(|out| match out.trim() {
-            "" => Err("it named no root".to_string()),
-            root => Ok(root.to_string()),
-        })
-    };
-    let answered = match running.map(|rx| (rx.try_recv(), rx)) {
-        Some((Err(TryRecvError::Empty), rx)) => return still_running(rx),
-        Some((Ok(answer), _)) => Some(named(answer)),
-        _ => None,
-    };
-    let answered = match answered {
-        Some(Ok(root)) => Ok(root),
-        // A failure nobody was waiting on is stale: keep why, and ask afresh.
-        stale => {
-            if let Some(Err(why)) = stale {
-                memo(host).root_failed = Some(why);
+        if m.backend.as_ref() != Some(&client.backend) {
+            *m = Memo {
+                backend: Some(client.backend.clone()),
+                cockpit_whole: m.cockpit_whole.take(),
+                ..Memo::default()
+            };
+        }
+        if let Some(root) = &m.graph_root {
+            return Ok(Some(root.clone()));
+        }
+        // A run that ended with nobody waiting: a root is taken, a failure is stale.
+        let ended = m.root_asked.as_ref().and_then(|l| l.within(Duration::ZERO));
+        if let Some(answer) = ended {
+            m.root_asked = None;
+            match named(answer) {
+                Ok(root) => {
+                    m.graph_root = Some(root.clone());
+                    return Ok(Some(root));
+                }
+                Err(why) => m.root_failed = Some(why),
             }
-            if !host.installed(&client.program) {
-                return Ok(None);
-            }
-            let argv = client.argv(&client.root_args());
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let rx = host.container_later(&client.program, &argv, client.scrub());
-            match rx.recv_timeout(host.info_wait()) {
-                Ok(answer) => named(answer),
-                Err(mpsc::RecvTimeoutError::Timeout) => return still_running(rx),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err("it was dropped".to_string()),
+        }
+        match &m.root_asked {
+            Some(run) => run.clone(),
+            None => {
+                if !host.installed(&client.program) {
+                    return Ok(None);
+                }
+                let run = start(host, client, &client.root_args());
+                m.root_asked = Some(run.clone());
+                run
             }
         }
     };
-    match answered {
+    let answer = run.within(left(until));
+    let mut m = memo(host);
+    let Some(answer) = answer else {
+        let last = m.root_failed.as_ref();
+        let last = last.map_or_else(String::new, |why| format!("; the last one failed: {why}"));
+        return Err(format!("{info} has not answered yet{last}"));
+    };
+    if m.root_asked.as_ref().is_some_and(|l| Arc::ptr_eq(l, &run)) {
+        m.root_asked = None;
+    }
+    match named(answer) {
         Ok(root) => {
-            memo(host).graph_root = Some(root.clone());
+            m.graph_root = Some(root.clone());
             Ok(Some(root))
         }
         Err(why) => {
-            memo(host).root_failed = Some(why.clone());
+            m.root_failed = Some(why.clone());
             Err(format!("{info} failed: {why}"))
         }
     }
 }
 
-fn ask(host: &dyn Host, client: &Client, rest: &[&str]) -> Option<String> {
-    let argv = client.argv(rest);
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    host.container(&client.program, &argv, client.scrub())
+fn counted(answer: Result<String, String>) -> Option<u64> {
+    let out = answer.ok()?;
+    Some(out.lines().filter(|l| !l.trim().is_empty()).count() as u64)
+}
+
+/// The dangling images, none when the client could not list them. A count still running at
+/// `until` is answered with the last one, and is an error when there is none or the last run
+/// failed.
+fn dangling(
+    host: &dyn Host,
+    client: &Client,
+    key: Option<String>,
+    until: Instant,
+) -> Result<Option<u64>, String> {
+    let (asked, run) = {
+        let mut m = memo(host);
+        let ended = m
+            .count_asked
+            .as_ref()
+            .and_then(|(k, l)| Some((k.clone(), l.within(Duration::ZERO)?)));
+        if let Some((k, answer)) = ended {
+            m.count_asked = None;
+            m.dangling = counted(answer).map(|n| (k, n));
+        }
+        match &m.dangling {
+            Some((k, n)) if key.is_some() && *k == key => return Ok(Some(*n)),
+            _ => {}
+        }
+        m.count_asked
+            .get_or_insert_with(|| {
+                let rest = ["images", "--quiet", "--filter", "dangling=true"];
+                (key, start(host, client, &rest))
+            })
+            .clone()
+    };
+    let answer = run.within(left(until));
+    let mut m = memo(host);
+    let Some(answer) = answer else {
+        let last = m.dangling.as_ref().map(|(_, n)| Some(*n));
+        return last
+            .ok_or_else(|| format!("{} images has not answered yet", client.backend.name()));
+    };
+    if m.count_asked
+        .as_ref()
+        .is_some_and(|(_, l)| Arc::ptr_eq(l, &run))
+    {
+        m.count_asked = None;
+    }
+    let n = counted(answer);
+    m.dangling = n.map(|n| (asked, n));
+    Ok(n)
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
@@ -374,7 +466,8 @@ pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
     let held = host.held();
     let client = client(host)?;
     let backend = Some(client.backend.name().to_string());
-    let root = match graph_root(host, &client) {
+    let until = Instant::now() + host.client_wait();
+    let root = match graph_root(host, &client, until) {
         Ok(Some(root)) => root,
         // A held world is judged by no row, so it is said rather than the failure.
         Err(why) if held.is_none() => return Err(why),
@@ -390,23 +483,11 @@ pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
     let key = stamped
         .then(|| storage_stamp(&root).map(|s| format!("{root}:{s}")))
         .flatten();
-    let kept = memo(host)
-        .dangling
-        .clone()
-        .filter(|(k, _)| key.as_ref() == Some(k))
-        .map(|(_, n)| n);
-    let dangling = kept.or_else(|| {
-        let n = ask(
-            host,
-            &client,
-            &["images", "--quiet", "--filter", "dangling=true"],
-        )
-        .map(|o| o.lines().filter(|l| !l.trim().is_empty()).count() as u64)?;
-        if let Some(key) = &key {
-            memo(host).dangling = Some((key.clone(), n));
-        }
-        Some(n)
-    });
+    let dangling = match dangling(host, &client, key, until) {
+        Ok(n) => n,
+        Err(why) if held.is_none() => return Err(why),
+        Err(_) => None,
+    };
     Ok(ImagesSeen {
         held,
         root: Some(root),
@@ -592,8 +673,9 @@ fn listing_of(bus: &str) -> Result<Listing, String> {
 }
 
 impl Host for Real {
+    /// Read from the files each time: this instance outlives a config change.
     fn cfg(&self, key: &str) -> Result<String, String> {
-        spira_config::process::cfg(key)
+        spira_config::process::with_fresh(|| spira_config::process::cfg(key))?
     }
 
     fn run_dir(&self) -> Result<PathBuf, String> {
@@ -605,7 +687,8 @@ impl Host for Real {
     }
 
     fn enabled(&self, instance: &str) -> Vec<String> {
-        install::bootstrap::manifest_from_env(instance)
+        spira_config::process::with_fresh(|| install::bootstrap::manifest_from_env(instance))
+            .and_then(|m| m)
             .map(|m| m.enable(instance))
             .unwrap_or_default()
     }
@@ -653,30 +736,41 @@ impl Host for Real {
         (total > 0).then(|| (avail * 100 / total) as i64)
     }
 
-    fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String> {
-        reconciler::run_cmd_stdout_without(program, args, scrub).ok()
-    }
-
     fn container_later(
         &self,
         program: &str,
         args: &[&str],
         scrub: &'static [&'static str],
-    ) -> Receiver<Result<String, String>> {
-        let (tx, rx) = mpsc::channel();
+    ) -> Arc<Later> {
+        let later = Arc::new(Later::default());
+        let said = later.clone();
         let program = program.to_string();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        // Only `info` is asked again: a cold one can outlast its bound and finds the cache warm.
+        let again = args.iter().any(|a| a == "info");
         std::thread::spawn(move || {
+            let began = Instant::now();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let info = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
-            // A cold `info` can outlast its bound; asked again at once, it finds the cache warm.
-            let _ = tx.send(info().or_else(|_| info()));
+            let run = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
+            said.say(run().or_else(|e| if again { run() } else { Err(e) }));
+            let what = format!("{program} {}", args.join(" "));
+            if let Some(slow) = crate::slow(&what, began.elapsed(), crate::SLOW) {
+                eprintln!("{slow}"); // loop-safe: no event loop here
+            }
         });
-        rx
+        later
     }
 
-    fn info_wait(&self) -> Duration {
+    fn client_wait(&self) -> Duration {
         Duration::from_millis(READ_DEADLINE_MS / 2)
+    }
+
+    fn slow_after(&self) -> Duration {
+        crate::SLOW
+    }
+
+    fn say(&self, line: String) {
+        eprintln!("{line}"); // loop-safe: no event loop here
     }
 
     fn installed(&self, program: &str) -> bool {
@@ -947,6 +1041,67 @@ mod tests {
         fs::write(dir.path().join("overlay-images/images.json"), "[1]").unwrap();
         images(&host).unwrap();
         assert_eq!(host.podman_asked("images"), 2);
+    }
+
+    #[test_id(tua0afy)]
+    #[test]
+    fn a_recount_still_running_is_answered_with_the_last_count_and_is_not_asked_twice() {
+        let mut host = Fake::declaring("docker", "unix:///run/docker.sock");
+        host.docker_out.insert("info".into(), "droot".into());
+        host.docker_out.insert("images".into(), "a\nb\n".into());
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
+        host.images_hang = true;
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
+        assert_eq!(host.docker_asked("images"), 2);
+        host.finish_images(Some("a\n"));
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+    }
+
+    #[test_id(t8bfwej)]
+    #[test]
+    fn a_count_that_failed_is_not_covered_by_the_one_before_it() {
+        let mut host = Fake::declaring("docker", "unix:///run/docker.sock");
+        host.docker_out.insert("info".into(), "droot".into());
+        host.docker_out.insert("images".into(), "a\n".into());
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.images_hang = true;
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.finish_images(None);
+        assert!(images(&host).is_err());
+    }
+
+    #[test_id(tecnkjc)]
+    #[test]
+    fn a_first_count_still_running_is_taken_by_the_reading_after_it_ends() {
+        let mut host = Fake::declaring("podman", "");
+        host.podman_out.insert("info".into(), "graph".into());
+        host.images_hang = true;
+        assert!(images(&host).is_err());
+        host.finish_images(Some("a\n"));
+        host.images_hang = false;
+        host.podman_out.insert("images".into(), "a\n".into());
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+    }
+
+    #[test_id(t4tpt3w)]
+    #[test]
+    fn a_changed_backend_is_asked_for_its_own_root_and_count() {
+        let mut host = Fake::declaring("podman", "");
+        host.podman_out.insert("info".into(), "proot".into());
+        host.podman_out.insert("images".into(), "a\n".into());
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.config
+            .insert("SPIRA_CONTAINER_BACKEND".into(), "docker".into());
+        host.config
+            .insert("SPIRA_DOCKER_HOST".into(), "unix:///run/docker.sock".into());
+        host.docker_out.insert("info".into(), "droot".into());
+        host.docker_out.insert("images".into(), "a\nb\n".into());
+        let seen = images(&host).unwrap();
+        assert_eq!(
+            (seen.root.as_deref(), seen.dangling),
+            (Some("droot"), Some(2))
+        );
     }
 
     const ENDPOINT: &str = "unix:///run/docker.sock";
