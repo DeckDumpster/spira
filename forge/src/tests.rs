@@ -1067,6 +1067,42 @@ fn pr_red_names_the_failing_job_and_its_fail_lines_and_is_silent_otherwise() {
         .is_empty());
 }
 
+#[test_id(tnpzd6c)]
+#[test]
+fn pr_red_names_the_failed_step_and_its_output_when_the_log_has_no_fail_line() {
+    let gh = FakeGh::default();
+    gh.on(
+        &["pr", "view", "spira/sp-a", "--json", "headRefOid,statusCheckRollup"],
+        0,
+        r#"{"headRefOid":"abc123","statusCheckRollup":[
+            {"name":"infra","conclusion":"FAILURE","detailsUrl":"https://x/actions/runs/1/job/88"}]}"#,
+    );
+    gh.on(
+        &["api", "repos/{owner}/{repo}/actions/jobs/88"],
+        0,
+        r#"{"steps":[{"name":"checkout","conclusion":"success"},{"name":"terraform fmt","conclusion":"failure"}]}"#,
+    );
+    gh.on(
+        &["api", "repos/{owner}/{repo}/actions/jobs/88/logs"],
+        0,
+        "2026-12-11T13:14:00.1Z ##[group]Run terraform fmt\n\
+         2026-12-11T13:14:00.2Z ##[endgroup]\n\
+         2026-12-11T13:14:01.0Z tests/spill.tftest.hcl\n\
+         2026-12-11T13:14:01.1Z ##[error]Process completed with exit code 3.\n",
+    );
+    assert_eq!(
+        pr_red(&gh, repo(), "spira/sp-a").lines,
+        vec![
+            "head abc123",
+            "job infra",
+            "step terraform fmt",
+            "step-line: Run terraform fmt",
+            "step-line: tests/spill.tftest.hcl",
+            "step-line: Process completed with exit code 3.",
+        ]
+    );
+}
+
 // ── runs-active: fail-closed '?', never 0 ───────────────────────────────────────────────
 
 #[test_id(tmjc4k2)]
