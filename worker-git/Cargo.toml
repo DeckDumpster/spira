@@ -8,7 +8,7 @@ autotests = false
 description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips, reads and publishes the VM pool's section, runs the batchers' fetches, assemblies, legs, landings and forge batches, runs the landing chain's fetches, pushes, pull-request calls, queue records and queue units, and runs the git and release reads of the skew, CI-spill, steward-change, throughput and transitions watchers and the skew refresh for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
 
 [package.metadata.spira]
-test-bins = ["worker-git", "spira-config", "spira-lc"]
+test-bins = ["worker-git", "spira-config", "spira-lc", "queue", "batcher"]
 
 [lib]
 name = "worker_git"
@@ -22,6 +22,12 @@ test = false
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+required-features = ["integration"]
+
+# one-test-program: it edits the process environment, which env-edit-shared-binary refuses in a shared one
+[[test]]
+name = "judged_batch"
+path = "tests/judged_batch.rs"
 required-features = ["integration"]
 
 [features]

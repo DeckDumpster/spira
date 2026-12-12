@@ -1757,6 +1757,8 @@ struct FLc {
     /// Set: the bead and batch machines are spira-lc's own, on a throwaway control store.
     rules: RefCell<Option<RealLc>>,
     /// The next return of a member to REWORK is refused before it reaches `rules`.
+    /// The rounds of [`FLc::rules`]'s store, so a record is held there as `batch open` leaves it.
+    rules_door: std::cell::OnceCell<RealLc>,
     return_refused_once: Cell<bool>,
     /// Every bead's facts as (bead, kind, cause), those written here and those planted.
     facts: RefCell<Vec<(String, String, String)>>,
@@ -1816,6 +1818,7 @@ impl Default for FLc {
             fact_refused: RefCell::default(),
             carried: RefCell::default(),
             rules: RefCell::default(),
+            rules_door: Default::default(),
             return_refused_once: Cell::new(false),
             facts: RefCell::default(),
             express: RefCell::default(),
@@ -1902,6 +1905,9 @@ impl Lc for FLc {
         )
     }
     fn rounds_door(&self) -> Option<&dyn crate::batches::Door> {
+        if let Some(real) = self.rules_door.get() {
+            return Some(real);
+        }
         self.store.get().map(|d| d as &dyn crate::batches::Door)
     }
     fn requeue_orphans(
@@ -2548,12 +2554,15 @@ impl Lc for FLc {
         }
         Ok(())
     }
-    fn submit_only(&self, bead: &str, tip: &str, _: &str) -> Result<(), (i32, String)> {
+    fn submit_only(&self, bead: &str, tip: &str, actor: &str) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("submit_only {bead} {tip}"));
         if self.submit_only_refused.get() {
             return Err((3, "refused".into()));
+        }
+        if let Some(real) = &*self.rules.borrow() {
+            return real.submit_only(bead, tip, actor);
         }
         Ok(())
     }

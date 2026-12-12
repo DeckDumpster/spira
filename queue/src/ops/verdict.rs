@@ -1666,18 +1666,20 @@ fn drop_record(w: &World, c: &Ctx, b: &Batch) {
 
 /// Abandon the batch on spira-lc, which requeues every member: CERTIFIED if certified at an
 /// unchanged tip, otherwise SUBMITTED. Reported, never fatal: the PR and the record are going
-/// either way.
-fn lc_requeue(w: &World, c: &Ctx, b: &Batch, reason: &str) {
+/// either way. False when the machine refused, for the caller that keeps the record.
+fn lc_requeue(w: &World, c: &Ctx, b: &Batch, reason: &str) -> bool {
     let Some(id) = b.kv.get("batch_id") else {
-        return;
+        return true;
     };
     let r = crate::ident::bounded_text(reason);
-    if let Err((rc, e)) = super::lc_abandon(w, id, "verdict.sh", &r) {
+    let abandoned = super::lc_abandon(w, id, "verdict.sh", &r);
+    if let Err((rc, e)) = &abandoned {
         w.err(format!(
             "verdict: spira-lc abandon-batch refused for {id} (rc={rc}): {e}"
         ));
     }
     super::round::retire_menders(w, c, id, reason);
+    abandoned.is_ok()
 }
 
 /// Close the PR and requeue every member (CERTIFIED if certified at an unchanged tip,
@@ -2706,20 +2708,45 @@ fn moved_head(w: &World, path: &Path, m: &Member) -> Option<String> {
     (!same).then_some(head)
 }
 
+/// What the ended judgement's verdict leg reads of `members`, and the program that runs it: a
+/// leg that failed is driven again only once one of these has moved.
+pub fn judged_inputs(
+    lc: &dyn crate::ports::Lc,
+    members: &[String],
+    head_of: impl Fn(&str) -> Option<String>,
+    program: &str,
+) -> String {
+    let mut s = program.to_string();
+    for id in members {
+        let head = head_of(id).unwrap_or_default();
+        let (state, version) = lc.bead_state(id).unwrap_or_default();
+        s.push_str(&format!(";{id}={head}@{state}:{version}"));
+    }
+    s
+}
+
+/// Takes `id` out of delivery, then resubmits it at `head`.
+fn requeue_at(w: &World, id: &str, head: &str, actor: &str) -> Result<(), (i32, String)> {
+    if let Some((state, version)) = w.lc.bead_state(id) {
+        if state == "IN_DELIVERY" {
+            let requeued = serde_json::json!({ "Requeued": { "tip": head } }).to_string();
+            w.lc.bead_event(id, &state, &version, actor, &requeued)?;
+        }
+    }
+    w.lc.submit_only(id, head, actor)
+}
+
 /// The red batch's judgement has ended: close the PR and free the lane. A member whose branch
 /// the judgement moved is requeued at the head; an unmoved member of a one-member batch goes to
 /// REWORK with the judgement and the red's lines; any other is requeued at its tip, still barred.
+///
+/// The batch ends last: the machine lists no ended batch, so one ended over a refused member is
+/// never driven again.
 fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     let lines = capped_failures(out);
     let actor = super::actor(w);
     let mut failed = false;
-    w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
-    w.forge.pr_close(&c.s.forge, b.path, pr);
-    lc_requeue(w, c, b, &format!("judgement {judgement} ended"));
-    w.out(format!(
-        "verdict {name}: PR {pr} red — {bo}judgement {judgement} ended; batch closed"
-    ));
     let status = |id: &str| match w.lc.bead_state(id) {
         Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
         None => rebase_stale::seam::BeadStatus::Unreachable,
@@ -2727,7 +2754,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     w.git.prune_superseded(b.path, &status);
     for m in &b.members {
         if let Some(head) = moved_head(w, b.path, m) {
-            if let Err((rc, e)) = w.lc.submit_only(&m.id, &head, &actor) {
+            if let Err((rc, e)) = requeue_at(w, &m.id, &head, &actor) {
                 w.err(format!(
                     "verdict {name}: spira-lc refused {} at {head} (rc={rc}): {e}",
                     m.id
@@ -2782,6 +2809,14 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     if failed {
         return FAIL;
     }
+    w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
+    w.forge.pr_close(&c.s.forge, b.path, pr);
+    if !lc_requeue(w, c, b, &format!("judgement {judgement} ended")) {
+        return FAIL;
+    }
+    w.out(format!(
+        "verdict {name}: PR {pr} red — {bo}judgement {judgement} ended; batch closed"
+    ));
     drop_record(w, c, b);
     OK
 }
