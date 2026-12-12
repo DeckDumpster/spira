@@ -967,6 +967,20 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             ] {
                 j.want(ACCEPTANCE, d, n, a);
             }
+            // The step's code lines only: a comment naming the command provides nothing.
+            let job = block(a, "acceptance");
+            let before_smoke = job.split("- name: Run release smoke").next().unwrap_or("");
+            let podman: String = step(before_smoke, "Install podman", true)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            j.want(
+                ACCEPTANCE,
+                "acceptance provides podman from the host's packages",
+                "sudo apt-get install -yq podman",
+                &podman,
+            );
             // 28. acceptance is the release gate: it fires on release tags and by hand, never on a branch push
             let on = on_block(a);
             j.located(ACCEPTANCE, "the on: block", &on);
@@ -1613,6 +1627,27 @@ mod tests {
                 .any(|m| m.contains("acceptance puts nix on PATH")),
             "{got:?}"
         );
+    }
+
+    #[test_id(tsz9620)]
+    #[test]
+    fn an_acceptance_without_podman_from_the_host_is_caught() {
+        let a = shipped().acceptance.unwrap();
+        let podman = format!(
+            "      - name: Install podman\n{}",
+            step(&a, "Install podman", true)
+        );
+        let commented: String = podman.lines().map(|l| format!("#{l}\n")).collect();
+        let line = "sudo apt-get update -q && sudo apt-get install -yq podman";
+        let command_commented = podman.replacen(line, &format!("# {line}"), 1);
+        for planted_step in ["", &commented, &command_commented] {
+            let got = planted(acc, &podman, planted_step);
+            assert!(
+                got.iter()
+                    .any(|m| m.contains("acceptance provides podman from the host's packages")),
+                "{got:?}"
+            );
+        }
     }
 
     #[test_id(t4gvqh1)]
