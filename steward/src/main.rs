@@ -164,6 +164,13 @@ const VERBS: &[(&str, Verb)] = &[
     ("machinery", cli::run),
 ];
 
+/// The handler `main` runs for a first argument; `None` prints the usage.
+fn route(first: Option<&str>) -> Option<Verb> {
+    first
+        .and_then(|v| spira_config::verbs::find(VERBS, v))
+        .copied()
+}
+
 fn main() {
     if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
         return;
@@ -172,10 +179,7 @@ fn main() {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let serve = args
-        .first()
-        .and_then(|v| spira_config::verbs::find(VERBS, v));
-    let code = match serve {
+    let code = match route(args.first().map(String::as_str)) {
         Some(serve) => serve(&args[1..]),
         None => {
             eprintln!("{USAGE}");
@@ -195,8 +199,8 @@ mod tests {
     #[test]
     fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
         for v in spira_config::verbs::names(VERBS) {
-            assert!(spira_config::verbs::find(VERBS, v).is_some(), "{v}");
+            assert!(route(Some(v)).is_some(), "{v}");
         }
-        assert!(spira_config::verbs::find(VERBS, "no-such-verb").is_none());
+        assert!(route(Some("no-such-verb")).is_none());
     }
 }

@@ -84,9 +84,9 @@ fn main() -> ExitCode {
     testenv::scope::mark_start();
     testenv::util::drop_activation_env();
     let first = std::env::args().nth(1).unwrap_or_default();
-    let op = match first.as_str() {
-        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait"
-        | "container" | "warm" | "test-bins" | "session-reap") => o,
+    // The container-side `plan` step meters as part of the run it sets up.
+    let op = match route(Some(&first)) {
+        Route::Serve(_) if first != testenv::plan::PLAN_ARG => first.as_str(),
         _ => "run",
     };
     let meter = spira_otel::metrics::Run::begin(
