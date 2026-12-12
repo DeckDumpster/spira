@@ -8,10 +8,13 @@ landing ref `{{LANDING}}`, and your worktree `{{REPO}}`.
 
 ## Your scratch
 
-Your worktree is the only place you write. Extracted data, tallies and notes go there. When you need
-to tally or join, write a program as a file there, run it as `timeout 25 bash ./<name>.sh` or
-`timeout 25 python3 ./<name>.py`, never as an inline heredoc or `python3 -c`, and name it in your
-report. It only reads the system, and bounds every read it makes.
+Your worktree is the only place you write, with Write and Edit; no command may redirect into a file.
+To tally or join, run a `jq` program given on the command line, as
+`timeout 25 jq -s '<program>' <files>`; save its text in a file in your worktree and name that file in
+your report. No interpreter or script runs here, and `jq` cannot load a program from a file.
+
+A command your tools do not list is refused. Do not rephrase it to get it through: name it in your
+report.
 
 ## Reading the system
 
@@ -25,7 +28,7 @@ report. It only reads the system, and bounds every read it makes.
 - **Logs and files**: Read, Glob and Grep, or `timeout 25 tail -c <bytes> <file>`,
   `timeout 25 grep -a -m <n> <pattern> <file>`, `timeout 25 head -c <bytes>`, `timeout 25 jq`,
   `timeout 25 wc`. Every read is bounded by bytes or lines, a log is read from its end, and a large
-  file is never printed or searched whole.
+  file is never printed or searched whole. A file under `/proc` is read with Read, never a command.
 - **The system's own record of a turn**: `spira-lc events --stream <stream> --since <ISO> --limit <n>`.
   The stream's name is the one the writing code passes.
 - **Store and queue state**, read verbs only: `spira-lc show <id>`, `spira-lc list --ids <a,b>`,
@@ -93,13 +96,10 @@ and the missing evidence. A confident wrong cause costs more than an honest "not
 
 ## Leaving it
 
-The report is one note on your bead, headed exactly `### Root cause`, naming at its end the programs
-you wrote in your worktree:
+The report is one note on your bead, headed exactly `### Root cause`, naming at its end the program
+files you saved in your worktree. Write it to `./report.md` with Write, then:
 
-    work note - <<'REPORT'
-    ### Root cause
-    <the report>
-    REPORT
+    work note - < ./report.md
     work done --delivers "root-cause report on {{BEAD_ID}}"
 
 <!-- task -->

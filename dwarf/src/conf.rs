@@ -25,6 +25,10 @@ pub struct Rune {
     pub memory_prefixes: String,
     pub statute_core: String,
     pub tools: String,
+    /// RUNE_PERMISSIONS=enforced: the agent refuses a tool call RUNE_TOOLS does not name.
+    pub enforced: bool,
+    /// RUNE_DENIED_TOOLS: refused whatever allows it, when enforced.
+    pub denied_tools: String,
     pub project_instructions: String,
     pub system_prompt: SystemPrompt,
     pub groom_escalation_check: bool,
@@ -64,6 +68,22 @@ fn list(m: &BTreeMap<String, String>, k: &str) -> Vec<String> {
 }
 
 impl Rune {
+    /// The agent's flags for what this rune's model may do. Unenforced, `tools` only says what
+    /// runs unasked and nothing is refused.
+    pub fn permission_args(&self) -> Vec<String> {
+        let mut a = vec!["--allowedTools", self.tools.as_str()];
+        if self.enforced {
+            // Reads anywhere: a session reads logs outside its worktree. Writes stay with `tools`.
+            a.extend(["--permission-mode", "dontAsk", "--add-dir", "/"]);
+            if !self.denied_tools.is_empty() {
+                a.extend(["--disallowedTools", self.denied_tools.as_str()]);
+            }
+        } else {
+            a.push("--dangerously-skip-permissions");
+        }
+        a.into_iter().map(str::to_string).collect()
+    }
+
     pub fn from_vars(name: &str, v: &BTreeMap<String, String>) -> Rune {
         Rune {
             name: name.to_string(),
@@ -79,6 +99,8 @@ impl Rune {
             tools: get(v, "RUNE_TOOLS")
                 .unwrap_or("Bash,Read,Edit,Write,Glob,Grep")
                 .to_string(),
+            enforced: get(v, "RUNE_PERMISSIONS") == Some("enforced"),
+            denied_tools: get(v, "RUNE_DENIED_TOOLS").unwrap_or("").to_string(),
             project_instructions: get(v, "RUNE_PROJECT_INSTRUCTIONS")
                 .unwrap_or("")
                 .to_string(),

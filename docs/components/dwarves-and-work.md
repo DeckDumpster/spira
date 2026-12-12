@@ -94,7 +94,7 @@ maximum; **replace** means the rune's text replaces the agent's system prompt in
 | `spike` | `SPIRA_SPIKE_LABEL` | task pool | 60 min | append; web tools | Researches one question. |
 | `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace; graph only; no edit tools | Splits, merges, closes and relabels beads. |
 | `czar` | `SPIRA_CZAR_LABEL` | reactive, single-flight | 10 min, 480 s cap | replace; restricted shell patterns | Handles queue-state escalations. |
-| `ops` | `SPIRA_INCIDENT_LABEL` | reactive | 10 min, 480 s cap | replace; read-only shell patterns; also loads `sop-` memories | Claims incidents; runs the beadless sweep. |
+| `ops` | `SPIRA_INCIDENT_LABEL` | reactive | 10 min, 480 s cap | replace; enforced read-only tool list; also loads `sop-` memories | Claims incidents; runs the beadless sweep. |
 | `mender` | `SPIRA_MENDER_LABEL` | reactive | 10 min, deadline plus 120 s | append | Judges one failing suite of a round pass. |
 | `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace; read-only tools | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |

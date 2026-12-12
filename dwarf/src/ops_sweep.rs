@@ -138,17 +138,8 @@ pub fn claude_args(
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.extend(
-        [
-            "--model",
-            &model,
-            "--allowedTools",
-            &rune.tools,
-            "--dangerously-skip-permissions",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
+    a.extend(["--model".to_string(), model.clone()]);
+    a.extend(rune.permission_args());
     if rune.project_instructions == "none" {
         a.extend(["--setting-sources", "user"].iter().map(|s| s.to_string()));
     }

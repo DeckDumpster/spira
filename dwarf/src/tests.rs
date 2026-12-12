@@ -491,6 +491,48 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(store, status);
     }
 
+    #[test_id(tq4m9ke)]
+    #[test]
+    fn a_rune_that_enforces_its_tools_is_refused_what_they_do_not_name_and_no_other_rune_is() {
+        let argv = |vars: &[(&str, &str)]| {
+            let declared = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
+                r.rune = Rune::from_vars("builder", &declared);
+                r.s.model_override = Some("m".into());
+                r.claude_argv(Path::new("sys.md")).unwrap()
+            })
+        };
+        let after = |a: &[String], flag: &str| {
+            a.iter()
+                .position(|x| x == flag)
+                .and_then(|i| a.get(i + 1))
+                .cloned()
+        };
+        let skip = "--dangerously-skip-permissions".to_string();
+
+        let enforced = argv(&[
+            ("RUNE_PERMISSIONS", "enforced"),
+            ("RUNE_TOOLS", "Read,Write(./**)"),
+            ("RUNE_DENIED_TOOLS", "Bash(cargo*)"),
+        ]);
+        for (flag, value) in [
+            ("--permission-mode", "dontAsk"),
+            ("--add-dir", "/"),
+            ("--allowedTools", "Read,Write(./**)"),
+            ("--disallowedTools", "Bash(cargo*)"),
+        ] {
+            assert_eq!(after(&enforced, flag).as_deref(), Some(value), "{flag}");
+        }
+        assert!(!enforced.contains(&skip), "{enforced:?}");
+
+        let plain = argv(&[("RUNE_TOOLS", "Read")]);
+        assert!(plain.contains(&skip), "{plain:?}");
+        assert!(!plain.iter().any(|a| a == "--permission-mode"), "{plain:?}");
+    }
+
     #[test_id(tc0ar5p)]
     #[test]
     fn the_dwarf_session_argv_pins_the_release_whose_hooks_it_names() {
@@ -1536,7 +1578,24 @@ pub(crate) mod verdict_run {
     struct Capture(Mutex<Vec<BTreeMap<String, String>>>);
     impl Launcher for Capture {
         fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
-            self.0.lock().unwrap().push(spec.env.clone());
+            let mut env = spec.env.clone();
+            let path = env.get("PATH").cloned().unwrap_or_default();
+            if let Some(dir) = path.split(':').find(|d| d.ends_with(".bin")) {
+                let linked: Vec<String> = std::fs::read_dir(dir)
+                    .unwrap()
+                    .map(|e| {
+                        let link = e.unwrap().path();
+                        let target = std::fs::canonicalize(&link).unwrap();
+                        format!(
+                            "{}={}",
+                            link.file_name().unwrap().to_string_lossy(),
+                            target.display()
+                        )
+                    })
+                    .collect();
+                env.insert("LINKED_AT_LAUNCH".into(), linked.join(","));
+            }
+            self.0.lock().unwrap().push(env);
             0
         }
     }
@@ -3601,11 +3660,13 @@ pub(crate) mod verdict_run {
             "{}",
             env["PATH"]
         );
+        let shipped = std::fs::canonicalize(root.join("bin/spira-lc")).unwrap();
         assert_eq!(
-            std::fs::canonicalize(extra.join("spira-lc")).unwrap(),
-            std::fs::canonicalize(root.join("bin/spira-lc")).unwrap()
+            env["LINKED_AT_LAUNCH"],
+            format!("spira-lc={}", shipped.display()),
+            "only what the rune declares"
         );
-        assert!(!extra.join("queue").exists(), "only what the rune declares");
+        assert!(!extra.exists(), "the links go with the session");
 
         let plain = session_env_signed(root.path(), "builder", &builder_names(None), None);
         assert!(!plain["PATH"].contains("sp-x.bin"), "{}", plain["PATH"]);

@@ -1481,7 +1481,7 @@ mod tests {
             "**Ruled out**",
             "not found",
             "Under 400 words",
-            "work note - <<",
+            "work note - < ./report.md",
             "work done --delivers",
             "Read `/proc/<pid>/environ`",
             "`/proc/<pid>/cmdline`",
@@ -1499,13 +1499,22 @@ mod tests {
     #[test_id(ta6pst6)]
     #[test]
     fn the_root_cause_tools_read_and_admit_nothing_that_acts() {
-        let tools: Vec<String> = shipped_rune("root-cause.rune")
-            .lines()
-            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
-            .unwrap_or_default()
-            .split(',')
-            .map(str::to_string)
-            .collect();
+        let rune = shipped_rune("root-cause.rune");
+        let field = |name: &str| -> Vec<String> {
+            rune.lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('=')?.strip_prefix('"'))
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_string)
+                .collect()
+        };
+        assert!(
+            rune.lines().any(|l| l == "RUNE_PERMISSIONS=enforced"),
+            "a tool list nothing enforces bars nothing"
+        );
+        let tools = field("RUNE_TOOLS");
+        let denied = field("RUNE_DENIED_TOOLS");
         for needed in [
             "Bash(spira-lc events*)",
             "Bash(git cat-file -p *)",
@@ -1558,11 +1567,48 @@ mod tests {
             "git log --output=f",
             "git show x",
             "git diff",
+            "timeout 25 bash ./x.sh",
+            "timeout 25 python3 ./x.py",
         ] {
             assert!(
                 !crate::persona_tools_tests::allows(&tools, barred),
                 "a barred command is admitted: {barred}"
             );
+        }
+        // These fit an allowed shape, or a command the agent approves unasked: a deny refuses them.
+        for barred in [
+            "timeout 25 head -c 100 /proc/1/environ",
+            "timeout 25 tail -c 100 /proc/1/cmdline",
+            "timeout 25 grep -a x /proc/1/env*",
+            "cat /proc/1/environ",
+            "cd /proc/1",
+            "git grep -e x -Osh",
+            "git grep -e x --open-files-in-pager=sh",
+            "git -C x -c core.pager=sh grep -e x",
+            "git log --output=f",
+            "git -C x show HEAD",
+            "find . -delete",
+        ] {
+            assert!(
+                crate::persona_tools_tests::allows(&denied, barred),
+                "a barred command is not denied: {barred}"
+            );
+        }
+        for read in [
+            "timeout 25 tail -c 100 /w/run/x.log",
+            "readlink /proc/1/exe",
+            "git grep -e environment local/main -- a",
+            "spira-lc events --stream s --since t --limit 5",
+        ] {
+            assert!(
+                crate::persona_tools_tests::allows(&tools, read)
+                    && !crate::persona_tools_tests::allows(&denied, read),
+                "a read the remit names is refused: {read}"
+            );
+        }
+        for file in ["environ", "cmdline"] {
+            let rule = format!("Read(//proc/**/{file})");
+            assert!(denied.contains(&rule), "{rule}: {denied:?}");
         }
     }
 

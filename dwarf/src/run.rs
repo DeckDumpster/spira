@@ -2688,13 +2688,8 @@ impl<'a> Run<'a> {
             flag,
             &sys_file.display().to_string(),
         ]);
-        a.extend(s(&[
-            "--model",
-            &model,
-            "--allowedTools",
-            &self.rune.tools,
-            "--dangerously-skip-permissions",
-        ]));
+        a.extend(s(&["--model", &model]));
+        a.extend(self.rune.permission_args());
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
         }
@@ -2992,6 +2987,9 @@ impl<'a> Run<'a> {
             }
         };
         drop(door);
+        if !self.rune.bins.is_empty() {
+            let _ = std::fs::remove_dir_all(self.run_dir().join(format!("{bead}.bin")));
+        }
         let exited = self.now();
         // Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
         if let Some(feed) = &self.s.feed {
