@@ -16,6 +16,7 @@ fn sweep() -> Config {
         wait_min: 30,
         batch_min: 20,
         stop_review_secs: 3600,
+        repair_labels: vec!["incident-x".into()],
     }
 }
 
@@ -107,6 +108,14 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
             (ROWS.to_string(), Value::from(rows).to_string()),
             (CONTENT.to_string(), Value::from(content).to_string()),
             (TERMINAL.to_string(), Value::from(terminal).to_string()),
+            (
+                BIAS.to_string(),
+                if s.bias.is_empty() {
+                    "null".to_string()
+                } else {
+                    json!({"rules": s.bias, "set_by": "t", "set_at": 1}).to_string()
+                },
+            ),
         ]
         .into(),
         carries: called
@@ -500,6 +509,73 @@ fn a_claimable_p0_waiting_on_a_full_pool_names_the_limit_and_its_holders() {
         d.carry.seen.iter().collect::<Vec<_>>(),
         ["SUSPECT sp-p READY P0 WAITING for a builder slot: pool full"]
     );
+}
+
+#[test_id(tbg9ohq)]
+#[test]
+fn a_wait_for_a_slot_names_the_items_group_under_a_bias_and_keeps_its_key() {
+    let (r, mut b) = p0_waiting(45.0);
+    b.labels = vec!["b".into()];
+    let mut s = pool_of((r, b), vec![holder("sp-h", 2, 5.0)]);
+    let called = || Some(full_pool(&["sp-h"], 1));
+    let today = lines_with(&s, called());
+    s.bias = vec!["label:a".into(), "label:b".into()];
+    let d = judged(&s, called(), &Repaired::default());
+    let found = held(&d);
+    assert_eq!(found[0], format!("{}; group label:b (2 of 2)", today[0]));
+    s.content[0].labels.clear();
+    let d = judged(&s, called(), &Repaired::default());
+    assert_eq!(held(&d)[0], format!("{}; group rest", today[0]));
+    assert_eq!(
+        d.carry.seen.iter().collect::<Vec<_>>(),
+        ["SUSPECT sp-p READY P0 WAITING for a builder slot: pool full"]
+    );
+}
+
+#[test_id(tgjsl3p)]
+#[test]
+fn a_bias_that_cannot_be_read_leaves_the_wait_page_as_it_is_today() {
+    let (r, b) = p0_waiting(45.0);
+    let mut s = pool_of((r, b), vec![holder("sp-h", 2, 5.0)]);
+    let called = || Some(full_pool(&["sp-h"], 1));
+    let today = lines_with(&s, called());
+    s.bias = vec!["label:a".into()];
+    let mut facts = facts_of(&s, called());
+    facts.reads.insert(BIAS.to_string(), "not json".to_string());
+    let d = turn(
+        answered(
+            OBSERVE,
+            &serde_json::to_string(&Repaired::default()).unwrap(),
+            Outcome::Succeeded(files_of(&s)),
+        ),
+        &asked_for(&s),
+        Ok(&facts),
+        NOW_MS,
+    );
+    assert_eq!(held(&d), today);
+}
+
+#[test_id(tlz7dga)]
+#[test]
+fn an_epic_and_a_request_rule_read_the_content_beads_parent_dependency_and_drafting_metadata() {
+    let printed = json!([
+        {"id": "sp-p", "status": "open", "priority": 0, "title": "t", "labels": [],
+         "dependencies": [{"depends_on_id": "sp-e", "type": "parent-child"}]},
+        {"id": "sp-q", "status": "open", "priority": 0, "title": "t", "labels": [],
+         "metadata": {drafts::DRAFTED_BY_KEY: "sp-r"}},
+    ])
+    .to_string();
+    let beads = live_beads(&printed).unwrap();
+    assert_eq!(beads[0].parent.as_deref(), Some("sp-e"));
+    assert_eq!(beads[1].drafted_by.as_deref(), Some("sp-r"));
+    let rules = ["request:sp-r".to_string(), "epic:sp-e".to_string()];
+    assert_eq!(group_note(&rules, &[], &beads, "sp-p"), "; group epic:sp-e (2 of 2)");
+    assert_eq!(group_note(&rules, &[], &beads, "sp-q"), "; group request:sp-r (1 of 2)");
+    assert_eq!(group_note(&rules, &["incident-x".into()], &beads[..], "sp-p"), "; group epic:sp-e (2 of 2)");
+    let mut fix = beads[0].clone();
+    fix.labels = vec!["incident-x".into()];
+    assert_eq!(group_note(&rules, &["incident-x".into()], &[fix], "sp-p"), "; repair");
+    assert_eq!(group_note(&[], &[], &beads, "sp-p"), "");
 }
 
 #[test_id(tj0hg8h)]

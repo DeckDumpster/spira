@@ -139,11 +139,7 @@ impl Default for RepairLabels {
 }
 
 impl RepairLabels {
-    pub const KEYS: [&'static str; 3] = [
-        "SPIRA_INCIDENT_LABEL",
-        "SPIRA_RED_TRACKER_LABEL",
-        "SPIRA_MENDER_LABEL",
-    ];
+    pub const KEYS: [&'static str; 3] = bias_pure::REPAIR_LABEL_KEYS;
 
     /// The labels as `read` answers, in place of the configuration.
     pub fn answering(

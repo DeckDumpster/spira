@@ -219,6 +219,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bias-pure"
+version = "0.1.0"
+dependencies = [
+ "spira-test-id",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -472,6 +479,7 @@ name = "deciders"
 version = "0.1.0"
 dependencies = [
  "batcher-pure",
+ "bias-pure",
  "conditions",
  "cut-limits",
  "decider",
@@ -2668,6 +2676,7 @@ name = "spira-claim"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "bias-pure",
  "hel",
  "lifecycle",
  "runtime",

@@ -608,7 +608,7 @@ function drawNode(F, n, p) {
 
 // ---- drill-down -----------------------------------------------------------------------------
 function claimKey(it) { // express > rework > P0 > P1 > … ; then oldest first
-  return [it.express ? 0 : 1, it.at.endsWith("REWORK") ? 0 : 1, it.p ?? 9, it.since ?? 0];
+  return [it.express ? 0 : 1, it.at.endsWith("REWORK") ? 0 : 1, it.group_at ?? 0, it.p ?? 9, it.since ?? 0];
 }
 function byClaim(a, b) { const x = claimKey(a), y = claimKey(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; }
 const parkedOf = it => (it.holds && it.holds.length) || it.blocked;
@@ -663,14 +663,15 @@ function openDrawer(F, Lo, id, keep = false) {
   const live = list.filter(i => !parkedOf(i)).sort(byClaim), parked = list.filter(parkedOf).sort(byClaim);
   const total = from.reduce((s, b) => s + (Lo.N.get(b).now || 0), 0);
   const isSink = n.kind === "sink" || n.kind === "offmachine";
-  h += `<h2>${n.type === "station" ? "Next at this station" : isSink ? "Arrived in the last 24 h" : "On this belt"} <span class="dim" style="font-weight:400">${n.type === "station" ? "from " + from.map(b => esc(Lo.N.get(b).label)).join(" + ") + " · " : ""}claim order: express › rework › P0 › P1 › …, then oldest</span></h2>`;
+  h += `<h2>${n.type === "station" ? "Next at this station" : isSink ? "Arrived in the last 24 h" : "On this belt"} <span class="dim" style="font-weight:400">${n.type === "station" ? "from " + from.map(b => esc(Lo.N.get(b).label)).join(" + ") + " · " : ""}${F.bias ? esc(F.bias.caption) : "claim order: express › rework › P0 › P1 › …, then oldest"}</span></h2>`;
+  if (F.bias) h += `<p class="dim">${esc(F.bias.line)}</p>`;
   if (!list.length) h += `<p class="dim">${total ? `${total} on this belt, none listed${REPO ? " for " + esc(REPO) : ""}.` : isSink ? "Arrivals are not listed for a sink." : "Empty."}</p>`;
   else {
     h += `<div class="tbl"><table><thead><tr><th>#</th><th>id</th><th>title</th><th>P</th><th>age</th><th>flags</th></tr></thead><tbody>`;
     [...live, ...parked].forEach((it, k) => {
       const flags = [it.express && `<span class="badge red">express</span>`, it.at.endsWith("REWORK") && `<span class="badge" style="color:#e08ab0">rework</span>`,
         ...(it.holds || []).map(x => `<span class="badge">held:${esc(x)}</span>`), it.blocked && `<span class="badge">blocked by ${esc(it.blocked)}</span>`,
-        it.phase && `<span class="badge">${esc(it.phase)}</span>`, it.sifted === false && `<span class="badge amber">unsifted</span>`, it.members && `<span class="badge">${it.members} members</span>`,
+        it.group && `<span class="badge">${esc(it.group)}</span>`, it.phase && `<span class="badge">${esc(it.phase)}</span>`, it.sifted === false && `<span class="badge amber">unsifted</span>`, it.members && `<span class="badge">${it.members} members</span>`,
         it.repo && `<span class="dim">${esc(it.repo)}</span>`].filter(Boolean).join(" ");
       h += `<tr class="${parkedOf(it) ? "parked" : ""}"><td class="n">${parkedOf(it) ? "–" : k + 1}</td><td><span class="id">${esc(it.id)}</span></td><td>${esc(it.title)}</td><td class="n">${it.p != null ? "P" + it.p : ""}</td><td class="n">${it.since == null ? "–" : dur(F.meta.now - it.since)}</td><td>${flags}</td></tr>`;
     });

@@ -786,6 +786,9 @@ pub struct Snapshot {
     /// The ids whose claim view says it cannot tell.
     #[serde(default)]
     pub cannot_tell: Vec<String>,
+    /// The operator's bias and the content its groups are read from; `None` with no bias set.
+    #[serde(default)]
+    pub bias: Option<crate::biasview::BiasRead>,
     #[serde(default)]
     pub progress: Option<PassProgress>,
     /// Every VM round-vm holds, from its own pool record: leased to a live run or held for its results.
@@ -1071,6 +1074,9 @@ pub struct Item {
     pub holds: Vec<String>,
     #[serde(default)]
     pub class: String,
+    /// Under a bias, the rule the item falls under, or `rest`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// The dwarf's last output lines, how old, and ok|warn|bad|none.
     pub out: Vec<String>,
     pub out_age: String,
@@ -1469,6 +1475,11 @@ pub struct View {
     #[serde(default)]
     pub cannot_tell: usize,
     pub next: Vec<Item>,
+    /// Under a bias, the line naming it and the NEXT caption that names its order.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bias_line: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_caption: String,
     pub blocked: Vec<Item>,
     pub recent: Vec<Item>,
     pub machine: Vec<SmState>,
@@ -2762,6 +2773,7 @@ pub fn view(s: &Snapshot) -> View {
     nx.sort_by_key(|r| {
         (
             !r.rework,
+            s.bias.as_ref().map_or(0, |b| b.order(&r.id)),
             s.meta.get(&r.id).and_then(|m| m.priority).unwrap_or(9),
             r.since,
         )
@@ -2783,8 +2795,18 @@ pub fn view(s: &Snapshot) -> View {
     v.next = nx
         .iter()
         .take(12)
-        .map(|r| item(r, r.since, String::new()))
+        .map(|r| {
+            let mut it = item(r, r.since, String::new());
+            if let Some(b) = &s.bias {
+                it.group = b.group(&r.id);
+            }
+            it
+        })
         .collect();
+    if let Some(b) = &s.bias {
+        v.bias_line = b.line(s.now);
+        v.next_caption = b.caption();
+    }
 
     let claim_of = |r: &Row| -> String {
         if is_ask(&r.id) {
@@ -3098,6 +3120,12 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
     out.push(format!(
         "{B}NOW{R}    {D}WORKING — holder · bead · lease{R}"
     ));
+    if !v.bias_line.is_empty() {
+        out.push(format!(
+            "       {D}{}{R}",
+            cut(&v.bias_line, w.saturating_sub(7))
+        ));
+    }
     if v.now_items.is_empty() {
         out.push(format!("       {D}nothing is being worked{R}"));
     }
@@ -3186,14 +3214,33 @@ pub fn render(v: &View, width: usize) -> Vec<String> {
     } else {
         v.next_count.to_string()
     };
-    out.push(format!("{B}NEXT{R}   {B}{next_n}{R} claimable{cannot_tell} {D}(claim order: express, REWORK, then priority){R}"));
+    let caption = if v.next_caption.is_empty() {
+        "claim order: express, REWORK, then priority"
+    } else {
+        &v.next_caption
+    };
+    out.push(format!(
+        "{B}NEXT{R}   {B}{next_n}{R} claimable{cannot_tell} {D}({caption}){R}"
+    ));
     for i in v.next.iter().take(NEXT_SHOWN) {
+        let group = if i.group.is_empty() {
+            String::new()
+        } else {
+            format!("{D}{}{R} ", i.group)
+        };
         out.push(format!(
-            "  {} {:<12} {}{}",
+            "  {} {:<12} {group}{}{}",
             i.prio,
             i.id,
             repo_tag(&i.repo),
-            cut(&i.title, w.saturating_sub(21 + i.repo.len().max(1)))
+            cut(
+                &i.title,
+                w.saturating_sub(
+                    21 + i.repo.len().max(1)
+                        + i.group.chars().count()
+                        + usize::from(!i.group.is_empty())
+                )
+            )
         ));
     }
     if !v.blocked.is_empty() {
@@ -6042,5 +6089,67 @@ BATCH
         let view = Inflight::from_cockpit_env(&snap);
         assert_eq!(view.seg, seg);
         assert!(!view.seg.contains('?'));
+    }
+
+    fn bias_snapshot(bias: bool) -> Snapshot {
+        let mut s = snap(vec![
+            row("sp-rest", "READY", 10),
+            row("sp-b", "READY", 20),
+            row("sp-a", "READY", 30),
+        ]);
+        for (id, p) in [("sp-rest", 1), ("sp-b", 2), ("sp-a", 3)] {
+            s.meta.insert(
+                id.into(),
+                Meta {
+                    priority: Some(p),
+                    ..Default::default()
+                },
+            );
+        }
+        let bead = |id: &str, label: &str| serde_json::json!({"content": {"id": id, "priority": 2, "labels": [label]}});
+        let answer = serde_json::json!({
+            "bias": {"rules": ["label:a", "label:b"], "set_by": "ryan", "set_at": 99_000},
+            "beads": [bead("sp-rest", "x"), bead("sp-b", "b"), bead("sp-a", "a")],
+        });
+        if bias {
+            s.bias = crate::biasview::BiasRead::from_claimable(
+                &answer.to_string(),
+                &spira_claim::store::RepairLabels::answering(|| Ok(vec![])),
+            )
+            .unwrap();
+        }
+        s
+    }
+
+    fn next_ids(frame: &str) -> Vec<&str> {
+        frame
+            .lines()
+            .skip_while(|l| !l.starts_with("NEXT"))
+            .skip(1)
+            .take_while(|l| l.starts_with("  "))
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect()
+    }
+
+    #[test_id(tgl0yjg)]
+    #[test]
+    fn a_bias_orders_next_by_group_and_names_itself_under_now() {
+        let frame = plain(&render(&view(&bias_snapshot(true)), 120));
+        let lines: Vec<&str> = frame.lines().collect();
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+        assert!(at("bias: label:a › label:b › rest") > at("NOW"), "{frame}");
+        assert!(at("bias: label:a › label:b › rest") < at("NEXT"), "{frame}");
+        assert!(lines[at("bias:")].contains("ryan"), "{frame}");
+        assert!(lines[at("NEXT")].contains("then group (label:a › label:b › rest)"));
+        assert_eq!(next_ids(&frame), ["sp-a", "sp-b", "sp-rest"], "{frame}");
+    }
+
+    #[test_id(t3a0tbd)]
+    #[test]
+    fn with_no_bias_next_is_in_priority_order_under_todays_caption_and_no_bias_line() {
+        let frame = plain(&render(&view(&bias_snapshot(false)), 120));
+        assert!(!frame.contains("bias"), "{frame}");
+        assert!(frame.contains("(claim order: express, REWORK, then priority)"));
+        assert_eq!(next_ids(&frame), ["sp-rest", "sp-b", "sp-a"], "{frame}");
     }
 }

@@ -650,6 +650,30 @@ fn gather_menders(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn gather_bias(env: &Env, s: &mut Snapshot) {
+    let read = (env.lc)(&["bias", "show"])
+        .map_err(|e| e.to_string())
+        .and_then(|t| crate::biasview::is_set(&t))
+        .and_then(|set| {
+            if !set {
+                return Ok(None);
+            }
+            let t = (env.lc)(&["claimable"]).map_err(|e| e.to_string())?;
+            let labels = crate::biasview::RepairLabels::KEYS
+                .iter()
+                .map(|k| (env.cfg)(k))
+                .collect::<Result<Vec<_>, _>>()?;
+            crate::biasview::BiasRead::from_claimable(
+                &t,
+                &crate::biasview::RepairLabels::answering(move || Ok(labels.clone())),
+            )
+        });
+    match read {
+        Ok(bias) => s.bias = bias,
+        Err(e) => s.errors.push(format!("spira-lc bias: {e}")),
+    }
+}
+
 fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
     let mut phases = HashMap::new();
     match lc_json(env, &["list", "--live"]) {
@@ -676,6 +700,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
             }
             if read {
                 apply_claim_views(s);
+                gather_bias(env, s);
             }
         }
         Err(e) => store_failed(s, e),
@@ -1116,6 +1141,47 @@ mod tests {
         std::fs::metadata(path)
             .ok()
             .map(|m| (m.ino(), m.len(), m.modified().ok()))
+    }
+
+    fn gathered_bias(
+        bias_show: &'static str,
+    ) -> (Option<crate::biasview::BiasRead>, Vec<String>, usize) {
+        let calls = Mutex::new(0usize);
+        let lc = |a: &[&str]| -> Result<String, LcError> {
+            match a {
+                ["bias", "show"] => Ok(bias_show.into()),
+                ["claimable"] => {
+                    *calls.lock().unwrap() += 1;
+                    Ok(
+                        r#"{"bias":{"rules":["label:a"],"set_by":"r","set_at":1},"beads":[]}"#
+                            .into(),
+                    )
+                }
+                _ => Ok("[]".into()),
+            }
+        };
+        let dir = Path::new("run");
+        let mut s = Snapshot::default();
+        let cfg = |_: &str| Ok("repair-x".to_string());
+        gather_bias(
+            &Env {
+                cfg: &cfg,
+                ..env(dir, &lc)
+            },
+            &mut s,
+        );
+        let n = *calls.lock().unwrap();
+        (s.bias, s.errors, n)
+    }
+
+    #[test_id(tytf8ya)]
+    #[test]
+    fn a_set_bias_is_read_with_the_claim_views_content_and_none_costs_no_claimable_read() {
+        let (bias, errors, reads) = gathered_bias(r#"{"rules":["label:a"]}"#);
+        assert_eq!(bias.unwrap().bias.rules, ["label:a"]);
+        assert_eq!((errors.len(), reads), (0, 1));
+        let (bias, errors, reads) = gathered_bias("null");
+        assert_eq!((bias, errors.len(), reads), (None, 0, 0));
     }
 
     fn answered(_: &[&str]) -> Result<String, LcError> {

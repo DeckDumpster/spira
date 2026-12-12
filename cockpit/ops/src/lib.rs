@@ -11,6 +11,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod biasview;
 pub mod conf;
 pub mod db;
 pub mod ensure;

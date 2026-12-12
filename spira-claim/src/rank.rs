@@ -148,71 +148,40 @@ pub struct Grouping<'a> {
     pub repair_labels: &'a [String],
 }
 
-/// Where a bias puts an item: in no group when it is a repair, else in the group at `group`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Place {
-    pub repair: bool,
-    pub group: usize,
-}
+pub use bias_pure::{Place, LINEAGE_HOPS};
 
-/// Parent and origin links followed before an item is taken to have none further; the claim's
-/// content read reaches as far.
-pub const LINEAGE_HOPS: usize = 8;
-
-/// The repository named by a `github:<owner>/<name>#<n>` reference.
-fn issue_repo(external_ref: &str) -> Option<&str> {
-    let (path, _) = external_ref.strip_prefix("github:")?.split_once('#')?;
-    path.split_once('/').map(|(_, name)| name)
-}
-
-fn rule_matches(rule: &str, facts: &ReadyRow) -> bool {
-    match rule.split_once(':') {
-        Some(("issues", repo)) => facts.external_ref.as_deref().and_then(issue_repo) == Some(repo),
-        Some(("request", id)) => facts.drafted_by.as_deref() == Some(id),
-        Some(("epic", id)) => facts.parent.as_deref() == Some(id),
-        Some(("label", l)) => facts.labels.iter().any(|x| x == l),
-        _ => false,
+impl bias_pure::Facts for ReadyRow {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn parent(&self) -> Option<&str> {
+        self.parent.as_deref()
+    }
+    fn labels(&self) -> &[String] {
+        &self.labels
+    }
+    fn external_ref(&self) -> Option<&str> {
+        self.external_ref.as_deref()
+    }
+    fn drafted_by(&self) -> Option<&str> {
+        self.drafted_by.as_deref()
+    }
+    fn came_from(&self) -> Option<&str> {
+        self.came_from.as_deref()
     }
 }
 
 impl Grouping<'_> {
-    fn content<'r>(&'r self, id: &str, rows: &'r [ReadyRow]) -> Option<&'r ReadyRow> {
-        self.parents
-            .get(id)
-            .or_else(|| rows.iter().find(|x| x.id == id))
-    }
-
-    fn is_repair(&self, r: &ReadyRow, rows: &[ReadyRow], hops: usize) -> bool {
-        r.labels.iter().any(|l| self.repair_labels.contains(l))
-            || hops > 0
-                && [&r.parent, &r.came_from]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| self.content(id, rows))
-                    .any(|from| self.is_repair(from, rows, hops - 1))
-    }
-
-    fn group_of(&self, r: &ReadyRow, rows: &[ReadyRow], hops: usize) -> Option<usize> {
-        let parent = r.parent.as_deref().and_then(|p| self.content(p, rows));
-        self.rules
-            .iter()
-            .position(|rule| rule_matches(rule, r) || parent.is_some_and(|p| rule_matches(rule, p)))
-            .or_else(|| {
-                let origin = r.came_from.as_deref().and_then(|o| self.content(o, rows))?;
-                self.group_of(origin, rows, hops.checked_sub(1)?)
-            })
-    }
-
     /// `r`'s place in the bias: a repair is in no group; else the group of the first rule `r`
     /// or its parent matches, else of the item it came from, else one past the last rule
     /// (`rest`).
     pub fn place(&self, r: &ReadyRow, rows: &[ReadyRow]) -> Place {
-        Place {
-            repair: self.is_repair(r, rows, LINEAGE_HOPS),
-            group: self
-                .group_of(r, rows, LINEAGE_HOPS)
-                .unwrap_or(self.rules.len()),
-        }
+        bias_pure::Bias::new(self.rules, self.repair_labels, |id| {
+            self.parents
+                .get(id)
+                .or_else(|| rows.iter().find(|x| x.id == id))
+        })
+        .place(r)
     }
 }
 
