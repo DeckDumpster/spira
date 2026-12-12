@@ -505,7 +505,7 @@ mod tests {
         let (code, out) = answer(
             &line(&["--limit", "1"]),
             || Ok(String::new()),
-            |url| spira_otel::vlogs::Logs::new(url),
+            spira_otel::vlogs::Logs::new,
         );
         assert_eq!(code, REFUSED, "{out}");
 
