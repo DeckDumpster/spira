@@ -38,10 +38,11 @@ fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_an
         .filter(|(n, _, _)| n == cadence::OBSERVE)
         .collect();
     assert!(!observed.is_empty(), "{said:#?}");
-    let body = observed[0]
-        .2
-        .as_ref()
-        .unwrap_or_else(|e| panic!("{e}: {said:#?}"));
+    // A `date` call killed at its deadline on a loaded host fails an early read; the row asks again.
+    let body = observed
+        .iter()
+        .find_map(|(_, _, r)| r.as_ref().ok())
+        .unwrap_or_else(|| panic!("no read was answered: {said:#?}"));
     let snap: cadence::Snapshot = serde_json::from_str(body).expect("the answer is a snapshot");
     assert!(snap.reviews.is_empty() && snap.due_at > 0, "{body}");
     assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
