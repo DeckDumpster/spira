@@ -1,6 +1,6 @@
 //! install — rewrite wave 6a (sp-31dm0). Contract: DESIGN.md.
 //!
-//! Three programs share this crate: `install` (the root installer — nine phases, preflight
+//! Three programs share this crate: `install` (the root installer — eight phases, preflight
 //! through verify), `units-install` (the per-instance unit renderer/writer that enables,
 //! restarts and prunes — `deploy.sh`'s re-render step and `install`'s own phase 4 call it),
 //! and `unit-ensure` (the non-disruptive sibling `landing-pass` calls after every pass).

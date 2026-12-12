@@ -129,6 +129,17 @@ fn text(v: &Verdict) -> String {
     v.lines.join("\n")
 }
 
+#[test_id(tjyvxzm)]
+#[test]
+fn the_smoke_runs_the_installer_as_shipped_with_no_flags() {
+    let root = TempDir::new("smoke-installer-argv");
+    let f = Fake::new();
+    run(&f, &opts(&root)).unwrap();
+    let log = f.log.borrow();
+    let call = log.iter().find(|c| c.prog.ends_with("bin/spira-install"));
+    assert_eq!(call.map(|c| c.args.clone()), Some(vec![]));
+}
+
 #[test_id(tdffb5z)]
 #[test]
 fn the_smoke_install_answers_tailscale_false_and_puts_no_tailscale_on_the_inner_path() {

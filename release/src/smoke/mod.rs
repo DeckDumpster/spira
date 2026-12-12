@@ -563,7 +563,6 @@ impl<'h> Smoke<'h> {
             .env("SPIRA_RUN", Self::s(&self.o.tmp.join("run")));
         self.command_check("install-tarball", &c);
         let c = Cmd::new(Self::s(&self.o.current().join("bin/spira-install")))
-            .arg("--skip-build")
             .envs(&self.install_env());
         self.command_check("spira-install", &c);
         self.command_check("doctor", &self.tool("doctor"));

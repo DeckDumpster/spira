@@ -292,7 +292,6 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | Preflight | Runs `doctor`; a fatal finding ends the install. |
 | Conflicts | Refuses when another installation would collide: units exec'ing from another installation, a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
 | Credential | Creates the lifecycle store's credential files, readable only by the owner. |
-| Build | Runs `spira/build.sh` unless `--skip-build` is given. |
 | Database | Starts a temporary database server and creates the beads database. Refuses a database inside a git checkout. |
 | Units | Creates the operator's mailbox, renders every unit template with values from the configuration, writes the unit files into the user's systemd directory, and enables and starts them. |
 | Stores | Starts the control store, seeds the shipped statutes, and enables lingering so units run without a login. |
@@ -308,7 +307,7 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 | 3 | Installed, but the readiness check did not pass. |
 | 5 | A conflict with another installation. |
 
-`--dry-run` prints what would happen. `--skip-build` leaves out the build phase and `--no-session-hook` the agent client's session
+`--dry-run` prints what would happen. `--no-session-hook` leaves out the agent client's session
 hook. Three flags do one thing each and nothing else. `--system-user`, run as root, creates a separate
 system user and system unit for the lifecycle store. `--proc-starts`, run as root once per machine after
 the normal install, installs and starts the kernel process-start counter; it needs no environment, because
@@ -330,7 +329,7 @@ oneshot unit whose template changed between two commits, and files a bead for on
 `spira-*` carries the instance before its extension (`spira-runtime-prod.service`), so two instances can
 share a machine. An instance other than `prod` must keep all its paths inside its workspaces directory and
 may name no checkout with a real network remote; configuration resolution refuses otherwise. `--ephemeral`
-makes a throwaway instance with no build, session hook or plugin.
+makes a throwaway instance with no session hook or plugin.
 
 The units an instance gets are decided by `install`'s manifest from the configuration: the scheduler
 (`spira-runtime`), the broker, the control store's server (`lc-serve`), the read endpoint (`spira-loom`),
