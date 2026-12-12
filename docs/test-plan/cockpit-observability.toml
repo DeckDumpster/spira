@@ -251,3 +251,8 @@ launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
 id = "UC-cockpit-observability-52"
 tier = "T1"
 statement = "The ops pane and lifecycle page show the 7-day window's use, time-to-full and reset, and the Concierge session's archive state, under the banner; an unread field is `?`."
+
+[[use_case]]
+id = "UC-cockpit-observability-53"
+tier = "T1"
+statement = "`spira-lc events` reads one event stream's records from VictoriaLogs oldest first, at most `--limit`, under a deadline, sending only query requests"

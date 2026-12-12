@@ -188,7 +188,7 @@ pub fn transitions_window(window_secs: u64) -> String {
 }
 
 /// `v` as a quoted LogsQL value.
-pub(crate) fn quote(v: &str) -> String {
+pub fn quote(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -238,6 +238,59 @@ fn encode(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A read of the store's query endpoint; it cannot name any other path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Select(String);
+
+impl Select {
+    pub fn query(logsql: &str) -> Select {
+        Select(format!("{QUERY_PATH}?query={}", encode(logsql)))
+    }
+
+    /// The same query over records at or after `start` and, with `end`, before it.
+    pub fn between(mut self, start: &str, end: Option<&str>) -> Select {
+        self.0.push_str(&format!("&start={}", encode(start)));
+        if let Some(end) = end {
+            self.0.push_str(&format!("&end={}", encode(end)));
+        }
+        self
+    }
+
+    /// Has the store itself give the query up after `limit`, in whole seconds.
+    pub fn time_limit(mut self, limit: Duration) -> Select {
+        self.0.push_str(&format!("&timeout={}s", limit.as_secs()));
+        self
+    }
+
+    /// The request target: path and query string.
+    pub fn target(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One record of an event stream as the store holds it; a field it lacks is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventRecord {
+    pub time: String,
+    pub message: String,
+    pub bead_id: String,
+    pub correlation: String,
+    pub body: String,
+}
+
+impl EventRecord {
+    fn from_row(row: &Value) -> EventRecord {
+        let text = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        EventRecord {
+            time: text("_time"),
+            message: text("_msg"),
+            bead_id: text("bead_id"),
+            correlation: text("correlation"),
+            body: text("body"),
+        }
+    }
 }
 
 /// One group of a `stats by` count: its field values and the count.
@@ -396,7 +449,21 @@ impl Logs {
     }
 
     pub(crate) fn rows(&self, query: &str) -> Result<Vec<Value>, LogsError> {
-        let body = self.get(&format!("{QUERY_PATH}?query={}", encode(query)))?;
+        self.select(&Select::query(query), DEADLINE)
+    }
+
+    /// The records `select` answers, all of them read within `deadline`.
+    pub fn event_records(
+        &self,
+        select: &Select,
+        deadline: Duration,
+    ) -> Result<Vec<EventRecord>, LogsError> {
+        let rows = self.select(select, deadline)?;
+        Ok(rows.iter().map(EventRecord::from_row).collect())
+    }
+
+    fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
+        let body = self.get(select.target(), deadline)?;
         let text = std::str::from_utf8(&body)
             .map_err(|e| LogsError::Malformed(format!("not utf-8: {e}")))?;
         text.lines()
@@ -405,16 +472,15 @@ impl Logs {
             .collect()
     }
 
-    fn get(&self, path: &str) -> Result<Vec<u8>, LogsError> {
+    fn get(&self, path: &str, deadline: Duration) -> Result<Vec<u8>, LogsError> {
         let down = |what: &str, e: std::io::Error| {
             LogsError::Unreachable(format!("{} {what}: {e}", self.addr))
         };
-        let mut s =
-            connect(&self.addr, Instant::now() + DEADLINE).map_err(|e| down("connect", e))?;
+        let end = Instant::now() + deadline; // clock-safe: the socket's own deadline
+        let mut s = connect(&self.addr, end).map_err(|e| down("connect", e))?;
         write!(s, "GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.addr)
             .map_err(|e| down("write", e))?;
-        let mut raw = Vec::new();
-        s.read_to_end(&mut raw).map_err(|e| down("read", e))?;
+        let raw = crate::wire::read_response(&mut s, end).map_err(|e| down("read", e))?;
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -707,6 +773,62 @@ mod tests {
     }
 
     use std::net::TcpListener;
+
+    #[test_id(twuupdr)]
+    #[test]
+    fn a_select_nobody_answers_is_given_up_at_the_callers_deadline() {
+        let hung = TcpListener::bind("127.0.0.1:0").unwrap();
+        let logs = Logs::new(&format!("http://{}", hung.local_addr().unwrap())).unwrap();
+        let got = logs.event_records(&Select::query("x"), Duration::from_millis(20));
+        assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+    }
+
+    // covers: UC-cockpit-observability-53
+    #[test_id(tb2cr7n)]
+    #[test]
+    fn a_response_still_trickling_at_the_deadline_is_given_up() {
+        let store = TcpListener::bind("127.0.0.1:0").unwrap();
+        let logs = Logs::new(&format!("http://{}", store.local_addr().unwrap())).unwrap();
+        let trickling = std::thread::spawn(move || {
+            let (mut c, _) = store.accept().unwrap();
+            let _ = c.read(&mut [0u8; 1024]);
+            let mut open = c.write_all(b"HTTP/1.0 200 X\r\n\r\n").is_ok();
+            let cap = Instant::now() + Duration::from_millis(500); // clock-safe: ends the trickle if the reader never does
+            while open && Instant::now() < cap {
+                open = c.write_all(b"\n").is_ok(); // clock-safe: same cap
+            }
+        });
+        let got = logs.event_records(&Select::query("x"), Duration::from_millis(20));
+        assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+        trickling.join().unwrap();
+    }
+
+    // covers: UC-cockpit-observability-53
+    #[test_id(txwtx7h)]
+    #[test]
+    fn an_event_record_reads_the_stores_fields_and_leaves_an_absent_one_empty() {
+        let f = FakeLogs::start();
+        let body = "{\"_time\":\"2026-12-12T00:00:00Z\",\"_msg\":\"k\",\"correlation\":\"c\",\"body\":\"b\"}\n";
+        f.answer(
+            "x",
+            Script {
+                status: 200,
+                body: body.into(),
+                hang: false,
+            },
+        );
+        let logs = Logs::new(&f.url()).unwrap();
+        assert_eq!(
+            logs.event_records(&Select::query("x"), Duration::from_secs(30)),
+            Ok(vec![EventRecord {
+                time: "2026-12-12T00:00:00Z".into(),
+                message: "k".into(),
+                bead_id: String::new(),
+                correlation: "c".into(),
+                body: "b".into(),
+            }])
+        );
+    }
 
     #[test_id(tcc0li8)]
     #[test]

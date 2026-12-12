@@ -9,7 +9,7 @@ const DISPATCHED: &str = "\
     condition content content-landed content-on-base create-ask \
     create-bead create-duty cut deadline deadline-check delete-bead-row deliver dep-add \
     dep-remove disposition drop drop-bead drop-orphans drop-row duty-deadlines dwell \
-    eject-member event event-seq executor-attempt express fact gh-closeout git-fact held \
+    eject-member event event-seq events executor-attempt express fact gh-closeout git-fact held \
     history hold holder-dead holds incidents incoming-hold journal land list list-asks \
     list-attempts list-duties list-held list-state lock mark-duty mark-rejudge mend-watch \
     mending ops-bead ops-graph ops-refusals ops-transitions ops-view phase plan plane-bead \
