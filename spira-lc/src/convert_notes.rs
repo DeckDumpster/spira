@@ -307,3 +307,68 @@ impl NoteStore for Live {
         crate::content_write::record_writers(writes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drafts::notes::{entry, SESSION};
+    use drafts::{draft_key, DraftMark};
+    use spira_test_id::test_id;
+
+    fn bead(id: &str, notes: &str, marks: &[(String, &str)]) -> Bead {
+        Bead {
+            id: id.into(),
+            closed: false,
+            skuld: true,
+            notes: notes.into(),
+            metadata: marks
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::from(*v)))
+                .collect(),
+        }
+    }
+
+    fn done(ids: &[&str]) -> BTreeMap<String, BeadState> {
+        ids.iter()
+            .map(|id| (id.to_string(), BeadState::Done))
+            .collect()
+    }
+
+    fn writers(record: &str) -> Vec<&str> {
+        record
+            .split_terminator(';')
+            .filter_map(|e| e.splitn(3, ':').nth(2))
+            .collect()
+    }
+
+    #[test_id(tbu3hkf)]
+    #[test]
+    fn a_done_request_holding_an_amendment_is_converted_and_one_holding_nothing_imported() {
+        let notes = "### Amend sp-a: T\n\nevidence\nReleased by dwarf: asked";
+        let held = [(draft_key(DraftMark::Held, "T"), "sp-a")];
+        let plan = plan(
+            &[bead("sp-held", notes, &held), bead("sp-spent", notes, &[])],
+            &done(&["sp-held", "sp-spent"]),
+        );
+        assert_eq!((plan.requests, plan.notes), (1, 2));
+        assert_eq!(writers(&plan.writes[0].record), [SESSION, "dwarf"]);
+        assert_eq!(writers(&plan.writes[1].record), [IMPORTED]);
+        assert_eq!(plan.imported_requests, ["sp-spent"]);
+    }
+
+    #[test_id(tju4258)]
+    #[test]
+    fn only_the_notes_older_than_the_record_are_converted() {
+        let old = "### Draft: A\n\nbody\nOpen: q\nchatter";
+        let notes = format!("{old}\nReleased by dwarf: a new note");
+        let mut half = bead("sp-half", &notes, &[]);
+        let recorded = entry(old.len() + 1, notes.len() - old.len() - 1, "concierge");
+        half.metadata
+            .insert(RECORD_KEY.into(), recorded.clone().into());
+        let plan = plan(&[half], &BTreeMap::new());
+        let write = &plan.writes[0];
+        assert!(write.record.ends_with(&recorded), "{}", write.record);
+        assert_eq!(writers(&write.record), [SESSION, SESSION, "concierge"]);
+        assert_eq!(write.read, recorded);
+    }
+}
