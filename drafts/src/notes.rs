@@ -40,7 +40,7 @@ pub enum Unreadable {
 /// The first thing that keeps a record from describing its notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Flaw {
-    /// Bytes of the notes that no entry covers, the newlines between notes aside.
+    /// Bytes of the notes that no entry covers: a separating newline is one only when surplus.
     Uncovered { start: usize, bytes: usize },
     /// An entry, as written, that is malformed, overlaps, or names no whole note.
     NoWholeNote(String),
@@ -97,7 +97,7 @@ pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
         if start > next {
             return Err(Flaw::Uncovered {
                 start: next,
-                bytes: start - 1 - next,
+                bytes: (start - 1 - next).max(1),
             });
         }
         out.push(Note {
@@ -107,9 +107,10 @@ pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
         next = end + 1;
     }
     if !notes.is_empty() && next <= notes.len() {
+        let start = next.min(notes.len() - 1);
         return Err(Flaw::Uncovered {
-            start: next,
-            bytes: notes.len() - next,
+            start,
+            bytes: notes.len() - start,
         });
     }
     Ok(out)
@@ -531,13 +532,12 @@ mod tests {
     #[test_id(th3i0nd)]
     #[test]
     fn an_unrecorded_refusal_names_what_the_record_misses_and_the_way_out() {
-        let why = |record: String| {
+        let why_of = |notes: &str, record: String| {
             let mut metadata = Map::new();
             metadata.insert(RECORD_KEY.into(), record.into());
-            Session::read("one\ntwo", &metadata)
-                .unwrap_err()
-                .why("sp-r")
+            Session::read(notes, &metadata).unwrap_err().why("sp-r")
         };
+        let why = |record: String| why_of("one\ntwo", record);
         let uncovered = why(entry(4, 3, SESSION));
         assert!(uncovered.contains("bytes 0 to 3"), "{uncovered}");
         assert!(
@@ -547,5 +547,12 @@ mod tests {
         assert!(!uncovered.contains("convert"), "{uncovered}");
         let past_the_end = why(entry(4, 9, SESSION));
         assert!(past_the_end.contains("\"4:9:session\""), "{past_the_end}");
+        for (notes, record, range) in [
+            ("a\n", "0:1:session;", "(start 1, length 1)"),
+            ("a\n\nb", "0:1:session;3:1:session;", "(start 2, length 1)"),
+        ] {
+            let surplus = why_of(notes, record.into());
+            assert!(surplus.contains(range), "{surplus}");
+        }
     }
 }
