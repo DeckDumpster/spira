@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use cockpit_ops::biasview::BiasRead;
 use cockpit_ops::lcview::{self, ClaimView, Kind};
 use serde_json::{json, Value};
 use spira_store::lc_call::LcClient;
@@ -553,6 +554,8 @@ pub struct Reads {
     /// The bounds and the snapshot `watch.transitions` judges; the refusal when the bounds are refused.
     pub transitions: Result<(wt::Config, wt::Snapshot), String>,
     pub stats: Read,
+    /// The operator's bias with the content its groups are read from; `None` with no bias set.
+    pub bias: Result<Option<BiasRead>, String>,
     /// The last 24 h of transitions counted in VictoriaLogs, per (machine, event, from, to).
     pub counts: Result<Vec<Tally>, String>,
     pub tsd: BTreeMap<&'static str, Result<Vec<Value>, String>>,
@@ -615,6 +618,14 @@ async fn read_held(
             }),
         None => read(client, args, budget).await,
     }
+}
+
+async fn read_bias(client: &LcClient, budget: Duration) -> Result<Option<BiasRead>, String> {
+    if read(client, &["bias", "show"], budget).await?.is_null() {
+        return Ok(None);
+    }
+    let answer = read(client, &["claimable"], budget).await?;
+    BiasRead::from_claimable(&answer.to_string())
 }
 
 /// Every read the floor is built from, all at once; the lifecycle and round lists come from
@@ -711,6 +722,7 @@ pub async fn gather(
         counts,
         admission,
         cert_pass,
+        bias,
     ) = tokio::join!(
         read(c, &["ops-graph", "--machine", "bead"], budget),
         read(c, &["ops-graph", "--machine", "batch"], budget),
@@ -728,6 +740,7 @@ pub async fn gather(
         counts,
         tsd_rows("admission"),
         tsd_rows("cert-pass"),
+        read_bias(c, budget),
     );
     Reads {
         graphs: BTreeMap::from([
@@ -745,6 +758,7 @@ pub async fn gather(
         limits: BTreeMap::new(),
         transitions,
         stats,
+        bias,
         counts,
         tsd: BTreeMap::from([("admission", admission), ("cert-pass", cert_pass)]),
     }
@@ -803,6 +817,8 @@ struct Item {
     repo: Option<String>,
     title: Option<String>,
     verdict: Option<ClaimView>,
+    /// Under a bias, the place of the item's group in it and the group's name.
+    group: Option<(usize, String)>,
 }
 
 impl Item {
@@ -811,8 +827,13 @@ impl Item {
     }
 
     fn json(&self) -> Value {
-        json!({"id": self.id, "at": self.at, "kind": self.kind, "p": self.p, "express": self.express, "since": self.since,
-               "holds": self.holds, "blocked": self.blocked, "phase": self.phase, "repo": self.repo, "title": self.title})
+        let mut item = json!({"id": self.id, "at": self.at, "kind": self.kind, "p": self.p, "express": self.express, "since": self.since,
+               "holds": self.holds, "blocked": self.blocked, "phase": self.phase, "repo": self.repo, "title": self.title});
+        if let Some((at, name)) = &self.group {
+            item["group_at"] = json!(at);
+            item["group"] = json!(name);
+        }
+        item
     }
 }
 
@@ -855,6 +876,7 @@ fn bead_items(v: &Value) -> Result<Vec<Item>, String> {
                 repo: text(&r["repo"]),
                 title: text(&r["title"]),
                 verdict,
+                group: None,
             }
         });
     }
@@ -883,6 +905,7 @@ fn side_item(
         repo,
         title,
         verdict: None,
+        group: None,
     }
 }
 
@@ -947,7 +970,7 @@ fn mending_items(v: &Value) -> Vec<Item> {
         .collect()
 }
 
-/// Claim order: express, then REWORK, then priority (unknown last), then oldest first; parked last.
+/// Claim order: express, then REWORK, then the group's place in the bias, then priority (unknown last), then oldest first; parked last.
 fn claim_order(items: &mut [Item]) {
     items.sort_by(|a, b| {
         let key = |i: &Item| {
@@ -955,6 +978,7 @@ fn claim_order(items: &mut [Item]) {
                 i.parked(),
                 !i.express,
                 i.at != "bead.REWORK",
+                i.group.as_ref().map_or(0, |g| g.0),
                 i.p.unwrap_or(i64::MAX),
                 i.since.unwrap_or(i64::MAX),
             )
@@ -1226,6 +1250,15 @@ fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, St
         items.extend(mending_items(v));
     }
     items.retain(|i| kind_of(&i.at) != Some("sink"));
+    let bias = reads.bias.as_ref().ok().and_then(Option::as_ref);
+    if let Some(b) = bias {
+        for i in items.iter_mut().filter(|i| i.kind == "bead") {
+            i.group = Some((b.position(&i.id), b.group(&i.id)));
+        }
+    }
+    if let Err(e) = &reads.bias {
+        errors.push(format!("bias: {e}"));
+    }
     claim_order(&mut items);
     let machine_read_ok = |m: &str| match m {
         "bead" => live_items.is_ok(),
@@ -1412,7 +1445,7 @@ fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, St
         })
         .collect();
 
-    Ok(json!({
+    let mut floor = json!({
         "meta": {"now": now, "window_s": DAY, "errors": errors},
         "lanes": lanes,
         "belts": belts_json,
@@ -1421,7 +1454,11 @@ fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, St
         "items": items.iter().map(Item::json).collect::<Vec<_>>(),
         "components": components,
         "sensors": sensors(reads, now, open_rounds, &stations, &edges, &|id| belt_exists(id), &|st| outs(st)),
-    }))
+    });
+    if let Some(b) = bias {
+        floor["bias"] = json!({"line": b.line(now), "caption": b.caption()});
+    }
+    Ok(floor)
 }
 
 struct Sensor {
@@ -1816,4 +1853,78 @@ fn sensors(
         );
     }
     out.iter().map(Sensor::json).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reads(bias: Result<Option<BiasRead>, String>) -> Reads {
+        let empty = || Ok(json!([]));
+        let bead = |id: &str, p: i64, since: i64| json!({"bead_id": id, "state": "READY", "priority": p, "since": since, "holds": "[]", "claim_view": {"verdict": "claimable", "runes": ["builder"]}});
+        Reads {
+            graphs: BTreeMap::from(["bead", "batch", "ask", "mending"].map(|m| (m, empty()))),
+            moves: BTreeMap::from(["bead", "batch"].map(|m| (m, empty()))),
+            live: Ok(json!([
+                bead("sp-rest", 1, 10),
+                bead("sp-b", 2, 20),
+                bead("sp-a", 3, 30)
+            ])),
+            batches: empty(),
+            asks: empty(),
+            mending: empty(),
+            releases: Ok(Vec::new()),
+            limits: BTreeMap::new(),
+            transitions: Err("unread".into()),
+            stats: Ok(json!({})),
+            bias,
+            counts: Err("unread".into()),
+            tsd: BTreeMap::new(),
+        }
+    }
+
+    fn bias() -> BiasRead {
+        let content = |id: &str, label: &str| json!({"content": {"id": id, "labels": [label]}});
+        let answer = json!({
+            "bias": {"rules": ["label:a", "label:b"], "set_by": "ryan", "set_at": 90},
+            "beads": [content("sp-rest", "x"), content("sp-b", "b"), content("sp-a", "a")],
+        });
+        BiasRead::from_claimable(&answer.to_string())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn ids(floor: &Value) -> Vec<&str> {
+        floor["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["id"].as_str())
+            .collect()
+    }
+
+    #[test_id(th7oete)]
+    #[test]
+    fn a_bias_orders_the_stations_items_by_group_and_the_page_names_it() {
+        let floor = build(&reads(Ok(Some(bias()))), 100).unwrap();
+        assert_eq!(ids(&floor), ["sp-a", "sp-b", "sp-rest"]);
+        assert_eq!(floor["items"][1]["group"], "label:b");
+        assert!(floor["bias"]["line"]
+            .as_str()
+            .unwrap()
+            .starts_with("bias: label:a › label:b › rest"));
+        assert!(floor["bias"]["caption"]
+            .as_str()
+            .unwrap()
+            .contains("then group (label:a › label:b › rest)"));
+    }
+
+    #[test_id(tmsuo9u)]
+    #[test]
+    fn with_no_bias_the_floor_orders_by_priority_and_carries_no_bias_or_group() {
+        let floor = build(&reads(Ok(None)), 100).unwrap();
+        assert_eq!(ids(&floor), ["sp-rest", "sp-b", "sp-a"]);
+        assert!(floor.get("bias").is_none());
+        assert!(floor["items"][0].get("group").is_none());
+    }
 }
