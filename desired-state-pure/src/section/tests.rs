@@ -21,10 +21,6 @@ fn good() -> Value {
         },
         "flow": { "consumes": ["vm-pool/slots"], "produces": ["lifecycle/landed"] },
         "distance": { "fn": "max(0, depth) / 5 + wedged", "open": 1.0, "close": 0.5 },
-        "actions": [{
-            "name": "drain", "class": "local", "step": "one item",
-            "moves": "depth", "addresses": ["Deep"], "expected_effect": -1.0, "horizon": "10m",
-        }],
     })
 }
 
@@ -82,6 +78,22 @@ fn unknown_fields_kinds_and_api_versions_are_refused_naming_the_field() {
     ); // not a path: JSON pointer
 }
 
+#[test_id(tijt3h1)]
+#[test]
+fn a_stored_section_that_still_declares_actions_is_read_and_other_unknown_fields_are_refused() {
+    let mut v = good();
+    v["actions"] = json!([{
+        "name": "shed-gate-slot", "class": "capacity-lower", "step": "-1", "moves": "depth",
+        "addresses": ["Deep"], "expected_effect": -5.0, "horizon": "15m",
+    }]);
+    admit(&parse_section(&v).expect("a stored section")).unwrap();
+
+    v["bogus"] = json!([]);
+    let r = refused(v);
+    assert_eq!(r.field, "bogus", "{r}");
+    assert!(r.rule.contains("bogus"), "{r}");
+}
+
 #[test_id(tymvmms)]
 #[test]
 fn andon_is_refused_by_name_until_its_design_registers_it() {
@@ -90,72 +102,13 @@ fn andon_is_refused_by_name_until_its_design_registers_it() {
     assert!(r.rule.contains("Andon"), "{r}");
 }
 
-#[test_id(tp2ag36)]
+#[test_id(tpbf1ev)]
 #[test]
-fn a_horizon_shorter_than_the_moved_fields_window_plus_target_latency_is_refused() {
-    let v = with(good(), "/actions/0/moves", json!("wedged")); // not a path: JSON pointer
-    let r = refused(with(v.clone(), "/actions/0/horizon", json!("5m"))); // not a path: JSON pointer
+fn an_undeclared_condition_type_and_an_unknown_condition_without_a_reason_are_refused() {
     assert_eq!(
-        (r.field.as_str(), r.code),
-        ("actions[0].horizon", "horizon"),
-        "{r}"
-    );
-    let ok = with(v, "/actions/0/horizon", json!("65m")); // not a path: JSON pointer
-    admit(&parse_section(&ok).unwrap()).expect("1h window + 5m latency = 65m");
-}
-
-#[test_id(t0to3md)]
-#[test]
-fn only_bounded_steps_are_admitted() {
-    for bad in [
-        "set to 4",
-        "rebuild",
-        "+30",
-        "+N",
-        "26% fewer",
-        "0% more",
-        "one",
-        "+1 SLOT",
-        "−0",
-        "one rebuild",
-    ] {
-        let r = refused(with(good(), "/actions/0/step", json!(bad))); // not a path: JSON pointer
-        assert_eq!(r.code, "step", "{bad}: {r}");
-    }
-    for ok in [
-        "+1",
-        "-2",
-        "−25",
-        "+1 slot",
-        "10% fewer",
-        "25% more",
-        "one member-at-tip",
-    ] {
-        admit(&parse_section(&with(good(), "/actions/0/step", json!(ok))).unwrap()) // not a path: JSON pointer
-            .unwrap_or_else(|r| panic!("{ok}: {r}"));
-    }
-}
-
-#[test_id(ty78f98)]
-#[test]
-fn stopping_an_undeclared_condition_and_a_non_numeric_moves_are_refused() {
-    let r = refused(with(good(), "/actions/0/stopping", json!(true))); // not a path: JSON pointer
-    assert_eq!(r.code, "stopping");
-    admit(&parse_section(&with(good(), "/actions/0/stopping", json!(false))).unwrap()).unwrap(); // not a path: JSON pointer
-
-    assert_eq!(
-        refused(with(good(), "/status/conditions/0/type", json!("Lost"))).code,
+        refused(with(good(), "/status/conditions/0/type", json!("Lost"))).code, // not a path: JSON pointer
         "condition"
-    ); // not a path: JSON pointer
-    assert_eq!(
-        refused(with(good(), "/actions/0/addresses/0", json!("Lost"))).code,
-        "addresses"
-    ); // not a path: JSON pointer
-    assert_eq!(
-        refused(with(good(), "/actions/0/moves", json!("stuck"))).code,
-        "moves"
-    ); // not a path: JSON pointer
-
+    );
     let mut v = with(good(), "/status/conditions/0/status", json!("Unknown")); // not a path: JSON pointer
     v = with(v, "/status/conditions/0/reason", json!(" ")); // not a path: JSON pointer
     assert_eq!(refused(v).field, "status.conditions[0].reason");
@@ -191,15 +144,6 @@ fn ownership_revision_name_flow_and_time_fields_are_checked() {
         "window",
         "an unreferenced field's window is checked too"
     ); // not a path: JSON pointer
-    let mut v = good();
-    let first = v["actions"][0].clone();
-    v["actions"].as_array_mut().unwrap().push(first);
-    assert_eq!(refused(v).code, "action");
-    let mut v = good();
-    let first = v["actions"][0].clone();
-    v["actions"].as_array_mut().unwrap().push(first);
-    v["actions"][1]["class"] = json!("capacity-raise");
-    admit(&parse_section(&v).unwrap()).expect("a ±1 knob is one declaration per class");
 }
 
 #[test_id(tcnekpq)]

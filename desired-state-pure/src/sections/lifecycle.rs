@@ -1,6 +1,6 @@
 //! `Lifecycle`: what the loop produces. Goodput ratio and rate per hour and per trailing day
-//! of unhalted time, in total and per repo, and the CERTIFIED dwell. A term: it declares no
-//! actions, so it ranks and is shown and never steps.
+//! of unhalted time, in total and per repo, and the CERTIFIED dwell. A term: it ranks and is
+//! shown.
 
 use std::collections::BTreeMap;
 

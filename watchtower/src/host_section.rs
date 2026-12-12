@@ -192,7 +192,6 @@ pub fn section_body(status: &Value, now: u64) -> Value {
         "status": status,
         "flow": { "consumes": [], "produces": ["host/scratch", "host/io"] },
         "distance": { "fn": host::DISTANCE, "open": host::OPEN, "close": host::CLOSE },
-        "actions": host::actions(),
     })
 }
 

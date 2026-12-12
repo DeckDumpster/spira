@@ -157,7 +157,7 @@ or not, and which the next brief shows the dwarf first.
 **Offers to [detection and repair](detection-and-repair.md).** The ledger `<run>/dwarf-ledger.log`, the
 trace `<run>/<bead>.log`, the identity files and the retained `session/<bead>/…` topics are what the
 detectors and reapers read to tell a live dwarf from a dead one. `dwarf stop` and `dwarf direct` are the
-levers they and the operator pull.
+verbs they and the operator call.
 
 **Offers to [messaging and law](messaging-and-law.md).** Each dwarf has a mailbox for the length of its
 session; questions leave through `work blocked` and `work ask`; statutes arrive in the brief and are

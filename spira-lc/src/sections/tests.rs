@@ -155,10 +155,6 @@ fn status(name: &str, observed_generation: u64, at: &str) -> Value {
         },
         "flow": { "consumes": ["vm-pool/slots"], "produces": ["lifecycle/landed"] },
         "distance": { "fn": "max(0, depth) / 5 + wedged", "open": 1.0, "close": 0.5 },
-        "actions": [{
-            "name": "drain", "class": "local", "step": "one item", "moves": "depth",
-            "addresses": ["Deep"], "expected_effect": -1.0, "horizon": "10m",
-        }],
     })
 }
 

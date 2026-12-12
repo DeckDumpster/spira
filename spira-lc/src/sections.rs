@@ -459,7 +459,6 @@ fn apply_spec_doc<B: Backend>(
                     status: Default::default(),
                     flow: Default::default(),
                     distance: None,
-                    actions: Vec::new(),
                 },
                 None,
             ),
@@ -499,8 +498,8 @@ fn apply_spec_doc<B: Backend>(
     ))
 }
 
-/// `section publish-status --actor A --expect-rev R` (body on stdin): the owner's status, flow,
-/// distance and actions, compared on the revision it read (0: the section does not exist). One
+/// `section publish-status --actor A --expect-rev R` (body on stdin): the owner's status, flow
+/// and distance, compared on the revision it read (0: the section does not exist). One
 /// that moves only `observedAt` commits nothing and answers that revision, until
 /// [`due_rewrite`].
 fn publish_status<B: Backend>(

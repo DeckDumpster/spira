@@ -1,6 +1,5 @@
 //! The `Supply/supply` section: how much landable work was filed in the last day. The status
-//! core is pure; the store is a port (`Lc`, which is spira-lc). The section declares no action:
-//! a filing quota would invite filler beads.
+//! core is pure; the store is a port (`Lc`, which is spira-lc).
 
 use std::collections::BTreeSet;
 
@@ -110,7 +109,6 @@ pub fn section_body(status: &Value, now: u64, interval_secs: u64) -> Value {
         "status": status,
         "flow": { "consumes": [], "produces": ["supply/landable"] },
         "distance": { "fn": kind::DISTANCE, "open": kind::OPEN, "close": 0.0 },
-        "actions": [],
     })
 }
 

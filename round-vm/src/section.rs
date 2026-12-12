@@ -1,6 +1,5 @@
 //! The `VmPool/pool` section: how much of the last hour's certification passes the pool
-//! wasted, and the slots in use. The status core is pure; the store is a port. The section
-//! declares no action.
+//! wasted, and the slots in use. The status core is pure; the store is a port.
 
 use crate::config::Config;
 use reconciler_engine::lc::Lc;
@@ -88,7 +87,6 @@ pub fn section_body(status: &Value, now: u64) -> Value {
         "status": status,
         "flow": { "consumes": ["host/io"], "produces": ["vm-pool/slots"] },
         "distance": { "fn": kind::DISTANCE, "open": kind::OPEN, "close": 0.0 },
-        "actions": [],
     })
 }
 

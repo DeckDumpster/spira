@@ -107,10 +107,9 @@ mod tests {
         name: &str,
         status: serde_json::Value,
         observed: Option<&str>,
-        actions: serde_json::Value,
         distance: bool,
     ) -> serde_json::Value {
-        let mut s = json!({ "apiVersion": "spira/v1", "kind": kind, "metadata": { "name": name, "owner": "o", "target_latency": "5m", "max_age": "15m" }, "status": status, "actions": actions });
+        let mut s = json!({ "apiVersion": "spira/v1", "kind": kind, "metadata": { "name": name, "owner": "o", "target_latency": "5m", "max_age": "15m" }, "status": status });
         if let Some(at) = observed {
             s["metadata"]["observedAt"] = json!(at);
         }
@@ -125,9 +124,9 @@ mod tests {
         json!({
             "list_rev": 9,
             "sections": [
-                section("DwarfFleet", "pokebot", json!({ "repeat_identity_open": { "value": 1.0, "window": "1h" } }), Some("2026-11-12T14:09:48Z"), json!([]), true),
-                section("Lifecycle", "all", json!({ "landed_24h": { "value": 80.0, "window": "24h" }, "goodput_rate_24h": { "value": 74.0, "window": "24h" } }), Some("2026-11-12T14:09:20Z"), json!([]), false),
-                section("Alarms", "all", json!({}), None, json!([]), true),
+                section("DwarfFleet", "pokebot", json!({ "repeat_identity_open": { "value": 1.0, "window": "1h" } }), Some("2026-11-12T14:09:48Z"), true),
+                section("Lifecycle", "all", json!({ "landed_24h": { "value": 80.0, "window": "24h" }, "goodput_rate_24h": { "value": 74.0, "window": "24h" } }), Some("2026-11-12T14:09:20Z"), false),
+                section("Alarms", "all", json!({}), None, true),
             ],
         })
         .to_string()

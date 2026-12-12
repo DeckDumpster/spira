@@ -1,6 +1,6 @@
 //! A section: one component's current and desired document, in the Kubernetes object model
 //! field for field (apiVersion, kind, metadata, spec, status) plus the reconciler's own
-//! `flow`, `distance` and `actions`. [`admit`] is the schema every write passes; the store's
+//! `flow` and `distance`. [`admit`] is the schema every write passes; the store's
 //! door runs it before the txn, so no writer skips it (law-schema-over-code).
 
 use std::collections::BTreeMap;
@@ -22,10 +22,7 @@ pub const SECTIONS_PREFIX: &str = "telemetry/sections/";
 pub const SECTION_TTL_SECS: u64 = 7 * 24 * 3600;
 /// The actor whose writes are spec: the operator's apply.
 pub const COMPOSE: &str = "compose";
-/// The longest window a distance term may have in a section that has actions.
-pub const MAX_ACTION_WINDOW_SECS: u64 = 3600;
-/// The bound on a step's N.
-pub const MAX_STEP: u32 = 25;
+
 pub fn section_key(kind: &str, name: &str) -> String {
     format!("{SECTIONS_PREFIX}{kind}/{name}")
 }
@@ -55,8 +52,6 @@ pub struct Section {
     pub flow: Flow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<Distance>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actions: Vec<Action>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -183,29 +178,6 @@ pub struct Distance {
     pub close: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Action {
-    pub name: String,
-    pub class: ActionClass,
-    pub step: String,
-    pub moves: String,
-    pub addresses: Vec<String>,
-    pub expected_effect: f64,
-    pub horizon: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopping: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ActionClass {
-    Local,
-    CapacityRaise,
-    CapacityLower,
-    Destructive,
-}
-
 /// A refused write: the field it names, the rule it broke, and a short code for metrics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
@@ -324,9 +296,14 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec).ok()
 }
 
-/// Parses a section from the wire, naming the first unknown or malformed field by its path.
+/// Parses a section from the wire or the store, naming the first unknown or malformed field by
+/// its path. Stored sections may still carry `actions`, so it is dropped rather than refused.
 pub fn parse_section(v: &Value) -> Result<Section, Refusal> {
-    serde_path_to_error::deserialize(v).map_err(|e| {
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("actions");
+    }
+    serde_path_to_error::deserialize(&v).map_err(|e| {
         let path = e.path().to_string();
         let field = if path.is_empty() || path == "." {
             "section".to_string()
@@ -385,50 +362,6 @@ fn duration_field(field: &str, v: &Option<String>) -> Result<Option<u64>, Refusa
                 format!("{s:?} is not a duration (<N>s|m|h|d)"),
             )
         }),
-    }
-}
-
-/// A step in one of the closed forms: `+N`, `−N` (each optionally naming its unit),
-/// `N% fewer|more` with 1 ≤ N ≤ 25, or `one <thing>`.
-pub fn parse_step(step: &str) -> Result<(), String> {
-    let words: Vec<&str> = step.split_whitespace().collect();
-    let bounded = |n: &str| -> Result<(), String> {
-        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!("{n:?} is not a whole number"));
-        }
-        match n.parse::<u32>() {
-            Ok(v) if (1..=MAX_STEP).contains(&v) => Ok(()),
-            _ => Err(format!("N must be 1..={MAX_STEP}, not {n}")),
-        }
-    };
-    let unit = |rest: &[&str]| {
-        rest.iter()
-            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
-    };
-    let refuse = || {
-        Err(format!(
-            "{step:?} is not a bounded step (+N, −N, N% fewer|more with 1 ≤ N ≤ {MAX_STEP}, or one <thing>)"
-        ))
-    };
-    if words.contains(&"rebuild") {
-        return refuse();
-    }
-    match words.as_slice() {
-        ["one", thing @ ..] if !thing.is_empty() && unit(thing) => Ok(()),
-        [pct, dir] if (*dir == "fewer" || *dir == "more") && pct.ends_with('%') => {
-            bounded(&pct[..pct.len() - 1])
-        }
-        [n, rest @ ..] if unit(rest) => {
-            let digits = n
-                .strip_prefix('+')
-                .or_else(|| n.strip_prefix('-'))
-                .or_else(|| n.strip_prefix('−'));
-            match digits {
-                Some(d) => bounded(d),
-                None => refuse(),
-            }
-        }
-        _ => refuse(),
     }
 }
 
@@ -491,7 +424,7 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
             ));
         }
     }
-    let target_latency = duration_field("metadata.target_latency", &s.metadata.target_latency)?;
+    duration_field("metadata.target_latency", &s.metadata.target_latency)?;
     duration_field("metadata.max_age", &s.metadata.max_age)?;
 
     let spec = serde_json::to_value(&s.spec).unwrap_or(Value::Null);
@@ -575,87 +508,16 @@ pub fn admit(s: &Section) -> Result<&'static SectionKind, Refusal> {
         let expr =
             distance::parse(&d.expr).map_err(|e| Refusal::new("distance.fn", "grammar", e))?;
         for term in expr.fields() {
-            let Some((_, window)) = s.numeric(kind, term) else {
+            if s.numeric(kind, term).is_none() {
                 return Err(Refusal::new(
                     "distance.fn",
                     "term",
                     format!("{term} is not a numeric status field of this section"),
                 ));
-            };
-            if !s.actions.is_empty() && window.secs() > MAX_ACTION_WINDOW_SECS {
-                return Err(Refusal::new(
-                    "distance.fn",
-                    "window",
-                    format!(
-                        "{term} is measured over {}s; a section with actions measures distance over levels and windows of at most 1h",
-                        window.secs()
-                    ),
-                ));
             }
         }
     }
 
-    let mut declared = std::collections::BTreeSet::new();
-    for (i, a) in s.actions.iter().enumerate() {
-        let field = format!("actions[{i}]");
-        if !declared.insert((a.name.as_str(), a.class)) {
-            return Err(Refusal::new(
-                format!("{field}.name"),
-                "action",
-                format!("{} is declared twice for one class", a.name),
-            ));
-        }
-        if a.stopping == Some(true) {
-            return Err(Refusal::new(
-                format!("{field}.stopping"),
-                "stopping",
-                "stops belong to the andon cord, never to a section",
-            ));
-        }
-        parse_step(&a.step).map_err(|e| Refusal::new(format!("{field}.step"), "step", e))?;
-        let Some((_, window)) = s.numeric(kind, &a.moves) else {
-            return Err(Refusal::new(
-                format!("{field}.moves"),
-                "moves",
-                format!("{} is not a numeric status field of this section", a.moves),
-            ));
-        };
-        for (j, c) in a.addresses.iter().enumerate() {
-            if kind.condition(c).is_none() {
-                return Err(Refusal::new(
-                    format!("{field}.addresses[{j}]"),
-                    "addresses",
-                    format!("{c:?} is not a condition type {} declares", kind.name),
-                ));
-            }
-        }
-        let horizon = parse_duration(&a.horizon).ok_or_else(|| {
-            Refusal::new(
-                format!("{field}.horizon"),
-                "duration",
-                format!("{:?} is not a duration", a.horizon),
-            )
-        })?;
-        let Some(latency) = target_latency else {
-            return Err(Refusal::new(
-                "metadata.target_latency",
-                "horizon",
-                "a section with actions declares its target_latency",
-            ));
-        };
-        let floor = window.secs() + latency;
-        if horizon < floor {
-            return Err(Refusal::new(
-                format!("{field}.horizon"),
-                "horizon",
-                format!(
-                    "{horizon}s is shorter than {}'s window ({}s) plus target_latency ({latency}s)",
-                    a.moves,
-                    window.secs()
-                ),
-            ));
-        }
-    }
     Ok(kind)
 }
 
