@@ -313,14 +313,19 @@ mod tests {
             "sys_interval 0",
             "max_keepalive 0",
             "allow_anonymous true",
-            "connection_messages false",
+            "connection_messages true",
         ] {
             assert!(lines.contains(&want), "{want}: {conf}");
         }
         let logs: Vec<&&str> = lines.iter().filter(|l| l.starts_with("log_")).collect();
         assert_eq!(
             logs,
-            [&"log_dest stderr", &"log_type error", &"log_type warning"],
+            [
+                &"log_dest stderr",
+                &"log_type error",
+                &"log_type warning",
+                &"log_type notice"
+            ],
             "{conf}"
         );
         assert!(!conf.contains('@'), "{conf}");

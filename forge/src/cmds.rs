@@ -334,8 +334,63 @@ const PR_RED_BAD: [&str; 5] = [
 ];
 const PR_RED_MAX_LINES: usize = 20;
 
-/// A PR whose required check is red: `head <sha>`, then per failing job `job <name>` and the
-/// `fail-line: <text>` lines of its log. Silent when nothing is red or it cannot be read —
+/// The failed step's name, from the job's own record.
+fn failed_step(gh: &dyn Gh, repo: &Path, job_id: &str) -> Option<String> {
+    let endpoint = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}");
+    let r = gh.call(Some(repo), &["api", &endpoint]);
+    let v = parse(&r.stdout)?;
+    v.get("steps")?
+        .as_array()?
+        .iter()
+        .find(|s| {
+            jstr(s, "conclusion").is_some_and(|c| PR_RED_BAD.contains(&c.to_uppercase().as_str()))
+        })
+        .and_then(|s| jstr(s, "name"))
+}
+
+/// The output of the named step: from the last group marker before its first `##[error]` line
+/// (the first one after the step's own group, when the log has it), through that line, markers
+/// and timestamps dropped.
+fn failed_step_lines(log: &str, step: Option<&str>) -> Vec<String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let own = step.and_then(|s| {
+        lines
+            .iter()
+            .position(|l| l.contains("##[group]") && l.contains(s))
+    });
+    let Some(err) = lines
+        .iter()
+        .enumerate()
+        .position(|(i, l)| l.contains("##[error]") && own.is_none_or(|g| i > g))
+    else {
+        return vec![];
+    };
+    let from = lines[..err]
+        .iter()
+        .rposition(|l| l.contains("##[group]"))
+        .unwrap_or(0);
+    let shown: Vec<String> = lines[from..=err]
+        .iter()
+        .filter(|l| !l.contains("##[endgroup]"))
+        .map(|l| {
+            let l = match l.split_once(' ') {
+                Some((t, rest)) if t.ends_with('Z') && t.contains('T') => rest,
+                _ => l,
+            };
+            l.replace("##[group]", "")
+                .replace("##[error]", "")
+                .trim()
+                .to_string()
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let skip = shown.len().saturating_sub(PR_RED_MAX_LINES);
+    shown[skip..].to_vec()
+}
+
+/// A PR whose required check is red: `head <sha>`, then per failing job `job <name>`, its
+/// `step <name>`, the `fail-line: <text>` lines of its log and the `step-line: <text>` lines of the
+/// failed step. Silent when nothing is red or it cannot be read —
 /// never a guess at red.
 pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
     let r = gh.call(
@@ -377,6 +432,10 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
             })
             .filter(|id| !id.is_empty());
         if let Some(id) = job_id {
+            let step = failed_step(gh, repo, &id);
+            if let Some(step) = &step {
+                lines.push(format!("step {step}"));
+            }
             let log = crate::ports::job_log(gh, repo, id);
             for l in log
                 .text()
@@ -385,6 +444,9 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
                 .take(PR_RED_MAX_LINES)
             {
                 lines.push(format!("fail-line: {}", l.trim()));
+            }
+            for l in failed_step_lines(&log.text(), step.as_deref()) {
+                lines.push(format!("step-line: {l}"));
             }
         }
     }

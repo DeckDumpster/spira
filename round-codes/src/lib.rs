@@ -1,5 +1,9 @@
 //! What a round's steps say to the task that drives them: the exit codes and words `queue round` answers with.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
 use serde::{Deserialize, Serialize};
 
 /// certify's exit when the corpus could not be judged (the VM, the wall, the install), as
@@ -29,6 +33,42 @@ pub const CERTIFY_BUSY: i32 = 80;
 /// certify's exit when a mender of the last pass's red is still working on the same member tips:
 /// no pass was started, and the caller waits for that mender.
 pub const MENDER_LIVE: i32 = 81;
+
+/// certify's exit when the pass faulted in its own setup before any suite or test phase ran
+/// (see [`setup_fault_line`]): no verdict, no member at fault, and the round is certified again
+/// once, then parked open.
+pub const SETUP_FAULT: i32 = 82;
+
+/// The phases of a round's script that only need the host's container backend and the mirror:
+/// a fault in one of them says nothing about any member's diff.
+pub const SETUP_PHASES: [&str; 3] = ["preflight", "pull", "image"];
+
+/// The file in a pass's results where round-vm writes the fault it named.
+pub const ROUND_FAULT_FILE: &str = "round-fault.out";
+
+/// The files whose presence in a pass's results says the pass got past its setup: a test phase's
+/// result, the repository's own CI entry starting or ending, or the workspace build's output.
+pub const RAN_PAST_SETUP: [&str; 5] = [
+    "unit.json",
+    "integration.json",
+    "ci.started",
+    "ci.result",
+    "workspace-build.out",
+];
+
+/// The first line of a `round-fault.out`, `ROUND-FAULT: FAULT ... phase=<name> rc=<n>: ...`.
+pub const ROUND_FAULT_PREFIX: &str = "ROUND-FAULT: ";
+
+/// The whole `ROUND-FAULT:` line of `round_fault_out` when it names a [`SETUP_PHASES`] phase.
+/// The caller still requires that the pass left no suite or phase result.
+pub fn setup_fault_line(round_fault_out: &str) -> Option<&str> {
+    let line = round_fault_out.lines().next()?.trim_end();
+    let cause = line.strip_prefix(ROUND_FAULT_PREFIX)?;
+    let phase = cause
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("phase="))?;
+    SETUP_PHASES.contains(&phase).then_some(line)
+}
 
 /// The stdout line that carries the slot's holder to the driver.
 pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
@@ -70,4 +110,26 @@ pub const HAND_BUILD: &str =
 pub fn land_close_reason(sha: &str) -> String {
     let shown = if sha.is_empty() { "unknown" } else { sha };
     format!("OUTCOME: landed\nClosed by the landing pass: work landed at {shown} (law-closed-is-not-landed).\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(th5c40h)]
+    #[test]
+    fn only_a_fault_in_a_setup_phase_is_a_setup_fault_and_it_is_quoted_whole() {
+        let image = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer ()";
+        let text = format!("{image}\n--- the last 40 lines of the VM's script log ---\nx\n");
+        assert_eq!(setup_fault_line(&text), Some(image));
+        for not in [
+            "ROUND-FAULT: FAULT phase=release rc=2: cannot apply the head's config delta",
+            "ROUND-FAULT: FAULT settings-refused phase=suites rc=2: x",
+            "ROUND-FAULT: FAULT with no phase marker (read from the launcher's stderr)",
+            "FAULT phase=image rc=2: no prefix",
+            "",
+        ] {
+            assert_eq!(setup_fault_line(not), None, "{not}");
+        }
+    }
 }

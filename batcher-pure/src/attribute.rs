@@ -27,6 +27,10 @@ pub enum Attribution {
     Fault(String),
     /// The red was not judged: the round is abandoned and no member is charged.
     Faulted(String),
+    /// The pass the attribution follows faulted in its own setup before any suite or test phase ran:
+    /// the `ROUND-FAULT:` line whole. No mender is owed and no member is charged; the round is
+    /// certified again.
+    SetupFault(String),
     /// A third pass of the round was red on tests that would again go to the flip judgement: the
     /// registry ids the round flipped. No member is charged or suspected.
     FlipLimit(Vec<String>),
@@ -50,6 +54,7 @@ impl Attribution {
             Attribution::Emptied(why) => json!({ "end": "emptied", "why": why }),
             Attribution::Fault(why) => json!({ "end": "fault", "why": why }),
             Attribution::Faulted(why) => json!({ "end": "faulted", "why": why }),
+            Attribution::SetupFault(line) => json!({ "end": "setup-fault", "why": line }),
             Attribution::FlipLimit(tests) => json!({ "end": "flip-limit", "tests": tests }),
             Attribution::Abandoned => json!({ "end": "abandoned" }),
         };
@@ -90,6 +95,9 @@ impl Attribution {
             "emptied" => Some(Attribution::Emptied(body.get("why")?.as_str()?.to_string())),
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),
+            "setup-fault" => Some(Attribution::SetupFault(
+                body.get("why")?.as_str()?.to_string(),
+            )),
             "flip-limit" => Some(Attribution::FlipLimit(
                 body.get("tests")?
                     .as_array()?

@@ -278,6 +278,18 @@ fn the_landing_carry_gives_a_pr_mode_bead_its_pull_request_read_and_a_red_one_pa
             NOW - 10
         ),
     );
+    let unobserved = published(&call(observed(&snap), &landing, &Carry::default(), NOW_MS)).concat();
+    assert!(unobserved.contains("PR #7 red"), "{unobserved}");
+    snap.landing_quiet_s = Some(5);
+    let quiet = published(&call(observed(&snap), &landing, &Carry::default(), NOW_MS)).concat();
+    assert!(!quiet.contains("PR #7"), "{quiet}");
+    landing.carries.insert(
+        LANDING.into(),
+        format!(
+            r#"{{"prs":{{"s1":{{"number":7,"status":"red","since":{}}}}}}}"#,
+            NOW - 100_000
+        ),
+    );
     let page = published(&call(observed(&snap), &landing, &Carry::default(), NOW_MS)).concat();
     assert!(page.contains("PR #7 red"), "{page}");
     let unread = published(&call(observed(&snap), &facts(), &Carry::default(), NOW_MS)).concat();
