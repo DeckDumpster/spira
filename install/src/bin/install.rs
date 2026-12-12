@@ -1,13 +1,13 @@
 //! `spira-install` — the root installer (`install.sh`, in Rust). Named `spira-install`, not
 //! `install`: `/usr/bin/install` is a system command, and a release refuses to ship a binary
-//! that shadows one (release::build::clashes). Nine phases: preflight, conflict checks,
-//! config, build, database, units, hooks, cockpit, verify. Every tool this phase sequence
-//! calls that has not itself moved to Rust yet (`doctor.sh`, `build.sh`,
-//! `seed.sh`, `mail`, `release session-hook`, `release intake`, `exclude.sh`, `ready.sh`)
+//! that shadows one (release::build::clashes). Eight phases: preflight, conflict checks,
+//! config, database, units, hooks, cockpit, verify. It compiles nothing: the programs are the
+//! release's own. Every tool this phase sequence calls that has not itself moved to Rust yet
+//! (`doctor.sh`, `seed.sh`, `mail`, `release session-hook`, `release intake`, `exclude.sh`, `ready.sh`)
 //! is invoked by bare name on the launcher `PATH`, exactly as `install.sh` did — none of
 //! them are this bead's scope.
 //!
-//! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--skip-build]
+//! usage: spira-install [<instance>] [--dry-run] [--ephemeral]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
 //!                       [--channel-plugin]
 //!   --ephemeral skips the session hook and the channel plugin, which both write the client's
@@ -35,7 +35,6 @@ struct Opts {
     instance: Option<String>,
     dry: bool,
     ephemeral: bool,
-    skip_build: bool,
     no_session_hook: bool,
     system_user: bool,
     proc_starts: bool,
@@ -47,7 +46,6 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
         instance: None,
         dry: false,
         ephemeral: false,
-        skip_build: false,
         no_session_hook: false,
         system_user: false,
         proc_starts: false,
@@ -57,7 +55,6 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, Strin
         match a.as_str() {
             "--dry-run" | "--dry" => o.dry = true,
             "--ephemeral" => o.ephemeral = true,
-            "--skip-build" => o.skip_build = true,
             "--no-session-hook" => o.no_session_hook = true,
             "--system-user" => o.system_user = true,
             "--proc-starts" => o.proc_starts = true,
@@ -1045,20 +1042,6 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
             } else {
                 info(&format!("create {path}"));
             }
-        }
-    }
-
-    // ---- phase 2: build -----------------------------------------------------------------
-    phase("phase 2: build");
-    if opts.skip_build || opts.ephemeral {
-        skip("build skipped (--skip-build or --ephemeral)");
-    } else if opts.dry {
-        would("run: spira/build.sh");
-    } else {
-        info("running build.sh");
-        if tool_status("build.sh", &[]) != 0 {
-            eprintln!("install: phase build failed — build.sh exited non-zero");
-            return ExitCode::from(2);
         }
     }
 

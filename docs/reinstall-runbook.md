@@ -167,7 +167,7 @@ step 2 was not done.
 **5b. Services, database and lifecycle store:**
 
 ```bash
-spira-install --skip-build 2>&1 | tee <work>/install.log; echo "rc=${PIPESTATUS[0]}"
+spira-install 2>&1 | tee <work>/install.log; echo "rc=${PIPESTATUS[0]}"
 ```
 
 **Success:** it ends `install: done — Spira is ready.` with `rc=0`. The log passes, in order,
