@@ -97,7 +97,7 @@ impl World for Fake {
 }
 
 fn shown(fake: &Fake) -> String {
-    show("sp-pass", fake).unwrap()
+    show("sp-pass", None, fake).unwrap()
 }
 
 fn say(fake: &mut Fake, args: &[&str], ledger: &str) -> Result<String, (i32, String)> {
@@ -606,4 +606,194 @@ fn a_serving_broker_answers_the_ledger_read_itself_and_queues_nothing() {
     let (code, out) = crate::work::dispatch_in(&argv, true, &mut fake);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("no verdict is recorded on sp-req"), "{out}");
+}
+
+const PART_CAP: usize = 24 * 1024;
+
+/// What a serving broker answers the pass, and every answer it took to reach the end of packet.
+fn serve_show(fake: &mut Fake, extra: &[String]) -> (i32, String) {
+    let mut argv: Vec<String> = ["sp-pass", "source-verdict", "show"]
+        .map(String::from)
+        .to_vec();
+    argv.extend(extra.iter().cloned());
+    argv.extend(["--actor", "source-check"].map(String::from));
+    crate::work::dispatch_in(&argv, true, fake)
+}
+
+/// Follows each part's named next call, returning every answer as served.
+fn every_answer(fake: &mut Fake) -> Vec<String> {
+    let mut answers = Vec::new();
+    let mut extra = Vec::new();
+    loop {
+        let (code, out) = serve_show(fake, &extra);
+        assert_eq!(code, 0, "{out}");
+        let next = out
+            .lines()
+            .nth(1)
+            .and_then(|l| l.strip_prefix("next: work source-verdict show "))
+            .map(|call| call.split(' ').map(String::from).collect::<Vec<_>>());
+        answers.push(out);
+        assert!(answers.len() < 100, "the parts never end");
+        match next {
+            Some(call) => extra = call,
+            None => return answers,
+        }
+    }
+}
+
+/// An answer without its part lines.
+fn packet_text(answer: &str) -> &str {
+    if !answer.starts_with("part ") {
+        return answer;
+    }
+    let (_, rest) = answer.split_once('\n').unwrap();
+    match rest.strip_prefix("next: ") {
+        Some(named) => named.split_once('\n').unwrap().1,
+        None => rest,
+    }
+}
+
+fn large_notes() -> String {
+    (1..=29)
+        .map(|n| {
+            let body =
+                format!("draft {n:02} {}\n", "filler to fill the packet ".repeat(16)).repeat(26);
+            format!("### Draft: D{n:02}\n\n{body}last line of draft {n:02}\n\n")
+        })
+        .collect()
+}
+
+#[test_id(tbmvhrw)]
+#[test]
+fn a_serving_broker_answers_a_passs_show_of_a_large_request_itself_in_parts_that_end() {
+    let notes = large_notes();
+    let mut fake = Fake::pass("Source: design designs/x.md\n\nThe request.");
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), notes.clone());
+    fake.designs.insert(
+        "designs/x.md".into(),
+        "FIRST LINE OF THE DESIGN\nand more".into(),
+    );
+    let answers = every_answer(&mut fake);
+    let total = answers.len();
+    assert!(total > 1, "a packet this large is served in parts");
+    for (k, answer) in answers.iter().enumerate() {
+        assert!(answer.len() <= PART_CAP, "part {k}: {}", answer.len());
+        assert!(!answer.contains("[output truncated"), "{answer}");
+        assert!(
+            answer.starts_with(&format!("part {} of {total}\n", k + 1)),
+            "{answer}"
+        );
+    }
+    let packet: String = answers.iter().map(|a| packet_text(a)).collect();
+    assert!(packet.len() > 300 * 1024, "{}", packet.len());
+    assert_eq!(packet, super::packet("sp-pass", &fake).unwrap());
+    assert!(packet
+        .contains("# The source\n\nSource: design designs/x.md\n\nFIRST LINE OF THE DESIGN\n"));
+    assert!(packet.contains("# The brief under review"));
+    let judged = sc::judgeable(
+        &drafts::notes::Notebook::session(&[&notes]).read(),
+        &serde_json::Map::new(),
+    );
+    assert_eq!(judged.len(), 29);
+    for j in judged {
+        let heading = format!("# To judge: {} (digest {})\n", j.title, j.digest);
+        assert!(packet.contains(&heading), "{heading}");
+    }
+    assert!(packet.contains("last line of draft 29"));
+    assert!(packet.ends_with("\n# End of packet\n"));
+}
+
+#[test_id(t8n1zso)]
+#[test]
+fn a_packet_that_fits_one_answer_is_printed_whole_and_ends_the_packet() {
+    let mut fake = Fake::pass("Source: design designs/x.md\n\nThe request.");
+    fake.designs
+        .insert("designs/x.md".into(), "DESIGN TEXT".into());
+    let (code, out) = serve_show(&mut fake, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.len() <= PART_CAP);
+    assert!(out.ends_with("\n# End of packet\n"), "{out}");
+    assert!(!out.starts_with("part "), "{out}");
+    for said in [
+        "Source: design designs/x.md\n\nDESIGN TEXT",
+        "# The brief under review",
+        "The request.",
+        "Repository: spira",
+        "Landing ref: local/main",
+        "# To judge: A (digest ",
+        "first draft line",
+    ] {
+        assert!(out.contains(said), "{said}\n{out}");
+    }
+}
+
+#[test_id(t8io6b9)]
+#[test]
+fn a_show_that_cannot_read_its_input_or_is_asked_past_the_last_part_prints_no_packet() {
+    let mut fake = Fake::pass("Just a request.");
+    fake.rows.remove("sp-req");
+    let (code, out) = serve_show(&mut fake, &[]);
+    assert_eq!(code, CANNOT_TELL, "{out}");
+    assert!(
+        out.starts_with("cannot tell: reading sp-req:") && !out.contains("# The source"),
+        "{out}"
+    );
+    let mut fake = Fake::pass("Just a request.");
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), large_notes());
+    let answers = every_answer(&mut fake);
+    let past = (answers.len() + 1).to_string();
+    let packet = answers[0]
+        .lines()
+        .nth(1)
+        .and_then(|l| l.rsplit(' ').next())
+        .unwrap()
+        .to_string();
+    let (code, out) = serve_show(
+        &mut fake,
+        &["--part".into(), past, "--packet".into(), packet],
+    );
+    assert_eq!(code, CANNOT_TELL, "{out}");
+    assert!(
+        out.starts_with("cannot tell: ") && !out.contains("# To judge"),
+        "{out}"
+    );
+}
+
+#[test_id(tuaxlg1)]
+#[test]
+fn a_later_part_of_a_packet_that_changed_since_the_first_is_not_served() {
+    let mut fake = Fake::pass("Just a request.");
+    session_notes(fake.rows.get_mut("sp-req").unwrap(), large_notes());
+    let first = serve_show(&mut fake, &[]).1;
+    let call: Vec<String> = first
+        .lines()
+        .nth(1)
+        .and_then(|l| l.strip_prefix("next: work source-verdict show "))
+        .unwrap()
+        .split(' ')
+        .map(String::from)
+        .collect();
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("### Draft: Z\n\nz\n\n{}", large_notes()),
+    );
+    let (code, out) = serve_show(&mut fake, &call);
+    assert_eq!(code, CANNOT_TELL, "{out}");
+    assert!(out.contains("changed"), "{out}");
+}
+
+#[test_id(t7nbo69)]
+#[test]
+fn a_line_longer_than_a_part_is_split_and_the_packet_still_reassembles() {
+    let long = "é".repeat(PART_CAP);
+    let mut fake = Fake::pass("Just a request.");
+    session_notes(
+        fake.rows.get_mut("sp-req").unwrap(),
+        format!("### Draft: A\n\n{long}\n\n"),
+    );
+    let answers = every_answer(&mut fake);
+    assert!(answers.iter().all(|a| a.len() <= PART_CAP));
+    let packet: String = answers.iter().map(|a| packet_text(a)).collect();
+    assert!(packet.contains(&long));
+    assert_eq!(packet, super::packet("sp-pass", &fake).unwrap());
 }

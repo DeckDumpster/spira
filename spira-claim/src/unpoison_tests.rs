@@ -772,7 +772,9 @@ fn an_unpoison_note_is_a_door_note_from_the_body() {
                 "content".to_string(),
                 "note".into(),
                 "sp-a".into(),
-                "--stdin".into()
+                "--stdin".into(),
+                "--writer".into(),
+                "spira-claim".into()
             ],
             Some("unpoisoned: why".to_string())
         )]

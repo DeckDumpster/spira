@@ -879,7 +879,9 @@ mod tests {
             vec![
                 "note",
                 "sp-work1",
-                "Operator verdict on decision bead sp-dec1: Approve it."
+                "Operator verdict on decision bead sp-dec1: Approve it.",
+                "--writer",
+                "mail"
             ]
         );
         assert_eq!(
@@ -887,7 +889,9 @@ mod tests {
             vec![
                 "note",
                 "sp-work2",
-                "Operator verdict on decision bead sp-dec1: Approve it."
+                "Operator verdict on decision bead sp-dec1: Approve it.",
+                "--writer",
+                "mail"
             ]
         );
     }
@@ -1092,11 +1096,17 @@ mod door_tests {
         );
         assert_eq!(
             door(
-                &v(&["note", "sp-a", "-- a note that looks like a flag"]),
+                &v(&[
+                    "note",
+                    "sp-a",
+                    "-- a note that looks like a flag",
+                    "--writer",
+                    "mail"
+                ]),
                 None
             ),
             Ok(Door(
-                v(&["note", "sp-a", "--stdin"]),
+                v(&["note", "sp-a", "--stdin", "--writer", "mail"]),
                 Some("-- a note that looks like a flag".into())
             ))
         );

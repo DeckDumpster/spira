@@ -295,9 +295,9 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "source-verdict",
         group: Group::Ask,
-        does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
+        does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref, in numbered parts that each name the next when it is too large for one answer, the last ending `# End of packet`; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
         when: "`show <request>` to read what the check recorded; otherwise source-check persona only, once for the pass's request.",
-        args: &["show <request>", "show", "match | gaps <n>   (the ledger on stdin: requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)"],
+        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin: requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)"],
         checks: &[
             "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step or a finding; gaps <n> is refused unless n is the count of those",
             "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",

@@ -55,13 +55,15 @@ fn registration_of() -> runtime::event::Registration {
 
 /// What `content show` prints for a request with one draft, filed or not.
 fn request(filed: bool) -> String {
-    let metadata = if filed {
+    let notes = "### Draft: A\n\nthe text\n\n";
+    let mut metadata = if filed {
         serde_json::json!({ draft_key(DraftMark::Filed, "A"): "sp-new" })
     } else {
         serde_json::json!({})
     };
+    metadata["note_writers"] = format!("0:{}:session;", notes.len()).into();
     serde_json::json!([{"title": "Plan the work", "priority": 2, "labels": ["skuld"],
-        "notes": "### Draft: A\n\nthe text\n\n", "metadata": metadata}])
+        "notes": notes, "metadata": metadata}])
     .to_string()
 }
 

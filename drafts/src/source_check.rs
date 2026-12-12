@@ -41,6 +41,17 @@ pub fn judgeable(
     session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<Judged> {
+    judgeable_texts(session, metadata)
+        .into_iter()
+        .map(|(j, _)| j)
+        .collect()
+}
+
+/// [`judgeable`], each with the text its digest is of.
+pub fn judgeable_texts(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(Judged, String)> {
     let unfiled: Vec<String> = draft_dispositions(session, metadata)
         .into_iter()
         .filter(|(_, d)| *d == Disposition::Unfiled)
@@ -51,10 +62,11 @@ pub fn judgeable(
         .filter(|(h, _)| h.survivor.is_some() || unfiled.contains(&h.title))
         .filter_map(|(h, _)| {
             let (_, _, note) = last_note(session, &h.title)?;
-            Some(Judged {
+            let judged = Judged {
                 digest: digest(&note.body),
                 title: h.title,
-            })
+            };
+            Some((judged, note.body))
         })
         .collect()
 }

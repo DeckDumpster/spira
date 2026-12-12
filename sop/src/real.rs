@@ -548,7 +548,10 @@ mod door_tests {
                 v(&["content", "forget", "sop-a"], None),
                 v(&["content", "recall", "sop-a"], None),
                 v(&["content", "remember", "--key", "sop-a"], Some("the text")),
-                v(&["content", "note", "sp-1", "--stdin"], Some("a note")),
+                v(
+                    &["content", "note", "sp-1", "--stdin", "--writer", "sop"],
+                    Some("a note")
+                ),
                 v(&["content", "memories", "--json"], None),
             ]
         );

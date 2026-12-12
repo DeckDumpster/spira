@@ -412,7 +412,7 @@ fn an_issue_the_store_already_tracks_is_noted_once_and_not_filed_again() {
     assert_eq!(names(&d), [decider::STORE_CALL]);
     let note = only(&d, decider::STORE_CALL);
     assert_eq!(note.key, "b-1/github:org/repo#5");
-    assert_eq!(decider::store_argv(&note.input).unwrap(), ["content", "note", "b-1", "--stdin"]);
+    assert_eq!(decider::store_argv(&note.input).unwrap(), ["content", "note", "b-1", "--stdin", "--writer", "intake-gh"]);
     let text = decider::store_body(&note.input).unwrap();
     assert!(text.contains("Seen again at intake: github:org/repo#5"), "{text}");
     assert_eq!(d.carry.seen[SLUG], [5]);

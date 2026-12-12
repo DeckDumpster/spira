@@ -1327,7 +1327,7 @@ mod tests {
     fn a_request_that_is_not_done_or_not_labelled_or_fully_filed_is_not_held() {
         let world = World::default()
             .with("sp-open", "OPEN", Ok(request(&["A"], &[])))
-            .with("sp-plain", "DONE", Ok(content(&[], "### Draft: A\n\nx\n", Value::Null)))
+            .with("sp-plain", "DONE", Ok(content(&[], &["### Draft: A\n\nx\n".into()], Value::Null)))
             .with("sp-filed", "DONE", Ok(request(&["A"], &["A"])));
         let d = look(&at(40), 60, &["sp-open", "sp-plain", "sp-filed"], &world, NOW);
         assert!(held(&d).is_empty() && published(&d).is_empty());
@@ -1347,7 +1347,7 @@ mod tests {
         assert_eq!(published(&d)[0].clear, ["sp-r"]);
         let declined = content(
             &["skuld"],
-            "### Draft: A\n\nx\n",
+            &["### Draft: A\n\nx\n".into()],
             serde_json::json!({ draft_key(DraftMark::Declined, "A"): "not needed" }),
         );
         let d = look(&carry, 70, &[], &World::default().with("sp-r", "DONE", Ok(declined)), NOW + 1);
@@ -1369,7 +1369,7 @@ mod tests {
         for (n, ready) in ready.iter().enumerate() {
             let mut metadata = serde_json::Map::new();
             metadata.insert("steward_pass".into(), format!("p9@{ready}@x").into());
-            let printed = content(&["skuld"], "### Draft: A\n\nx\n", Value::Object(metadata));
+            let printed = content(&["skuld"], &["### Draft: A\n\nx\n".into()], Value::Object(metadata));
             world = world.with(&format!("sp-{n}"), "DONE", Ok(printed));
             keys.push(format!("sp-{n}"));
         }
@@ -1550,6 +1550,10 @@ mod tests {
         titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n")).collect()
     }
 
+    fn read_texts(texts: &[String]) -> drafts::Session {
+        Notebook::session(&texts.iter().map(String::as_str).collect::<Vec<_>>()).read()
+    }
+
     fn read_of(titles: &[&str]) -> drafts::Session {
         let texts = texts_of(titles);
         Notebook::session(&texts.iter().map(String::as_str).collect::<Vec<_>>()).read()
@@ -1652,18 +1656,21 @@ mod tests {
     #[test_id(t8hq1ab)]
     #[test]
     fn a_done_request_whose_review_is_held_shows_the_owed_line_naming_its_follow_up() {
-        let notes = "### Draft: A\n\nthe text of A\n\n### Amend sp-item: B\n\nevidence\n\n";
+        let notes: [String; 2] = [
+            "### Draft: A\n\nthe text of A\n".into(),
+            "### Amend sp-item: B\n\nevidence\n".into(),
+        ];
         let mark = |kind, title: &str, id: &str| (draft_key(kind, title), id.to_string());
         let shown = |extra: &[(String, String)]| {
             let metadata: serde_json::Map<String, Value> = extra.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
-            content(&["skuld", "repo:spira"], notes, Value::Object(metadata))
+            content(&["skuld", "repo:spira"], &notes, Value::Object(metadata))
         };
         let world = rostered_world().with("sp-r", "DONE", Ok(shown(&[mark(DraftMark::Held, "A", "sp-follow"), mark(DraftMark::Held, "B", "sp-item")])));
         let d = look(&at(40), 60, &["sp-r"], &world, NOW);
         assert_eq!(held(&d), ["sp-r"]);
         let line = line_of(&d, "sp-r");
         assert!(line.contains("await the source check") && line.contains("sp-follow sp-item") && line.contains("steward overrule sp-r"), "{line}");
-        let all = judgeable(notes, &serde_json::Map::new());
+        let all = judgeable(&read_texts(&notes), &serde_json::Map::new());
         let matched = source_check::Record { call: source_check::Call::Match, judged: all, ledger: serde_json::json!({}) };
         let applied = [
             mark(DraftMark::Held, "A", ""),
@@ -1684,7 +1691,7 @@ mod tests {
             .with("sp-a", "DONE", Ok(drafted(&["A1", "A2"], &[])))
             .with("sp-b", "DONE", Ok(drafted(&["B1"], &[])))
             .with("sp-c", "DONE", Ok(drafted(&["C1"], &[verdict_over(&["C1"])])))
-            .with("sp-d", "DONE", Ok(content(&["skuld", "repo:spira"], "### Draft: D1\n\nx\n\n", serde_json::json!({ draft_key(DraftMark::Declined, "D1"): "no" }))))
+            .with("sp-d", "DONE", Ok(content(&["skuld", "repo:spira"], &["### Draft: D1\n\nx\n".into()], serde_json::json!({ draft_key(DraftMark::Declined, "D1"): "no" }))))
             .with("sp-e", "DONE", Ok(drafted(&["E1"], &[])))
             .with("sp-f", "OPEN", Ok(drafted(&[], &[])));
         world.listing = rows.to_string();
@@ -1745,10 +1752,10 @@ mod tests {
     }
 
     fn gaps_over(titles: &[&str], n: u32) -> (String, String) {
-        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
+        let notes: Vec<String> = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n")).collect();
         let record = source_check::Record {
             call: source_check::Call::Gaps(n),
-            judged: judgeable(&notes, &serde_json::Map::new()),
+            judged: judgeable(&read_texts(&notes), &serde_json::Map::new()),
             ledger: serde_json::json!({
                 "requirements": [{"quote": "the line the draft drops", "mark": "missing"}],
                 "findings": ["a second thing wrong"],

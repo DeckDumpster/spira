@@ -261,7 +261,7 @@ mod tests {
             argvs[1],
             ["fact", "add", "sp-a", "--kind", "reclaimed", "--actor", "harness", "--cause", "stale-lease"]
         );
-        assert_eq!(argvs[2], ["work", "sp-a", "note", "-"]);
+        assert_eq!(argvs[2], ["work", "sp-a", "note", "-", "--writer", "dead-holder-reclaim"]);
         assert_eq!(
             decider::store_body(&got[2].input).unwrap(),
             "Reclaimed by CHECK 2: in_progress with a lease that expired 10m ago and was never released."

@@ -437,7 +437,7 @@ mod tests {
             seen,
             [
                 "content update sp-a --assignee  --force",
-                "content note sp-a --stdin",
+                "content note sp-a --stdin --writer slay",
                 "content label remove sp-a x"
             ]
         );

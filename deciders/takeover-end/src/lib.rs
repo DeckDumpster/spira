@@ -149,7 +149,7 @@ mod tests {
                 "sentinel", "--kind", r#"{"TakeoverEnd":{"owner":"sess-1"}}"#
             ]
         );
-        assert_eq!(got[1], ["work", "sp-a", "note", "-"]);
+        assert_eq!(got[1], ["work", "sp-a", "note", "-", "--writer", "takeover-end"]);
         let Effect::Request(note) = &d.effects[1] else { panic!("{:?}", d.effects) };
         assert!(decider::store_body(&note.input).unwrap().contains("its owner sess-1 is gone"));
     }

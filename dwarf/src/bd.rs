@@ -306,7 +306,7 @@ mod tests {
     fn writes_go_through_the_door_and_spawn_no_bdq() {
         let (bd, fake) = door(vec![]);
         for a in [
-            &["note", "sp-a", "- leading dash"][..],
+            &["note", "sp-a", "- leading dash", "--writer", "dwarf"][..],
             &["update", "sp-a", "--set-metadata", "k=v"],
             &["set-state", "sp-a", "branch=spira/sp-a"],
             &["label", "add", "sp-a", "overseer"],
@@ -314,7 +314,10 @@ mod tests {
             assert_eq!(bd.bd(&args(a)).code, 0, "{a:?}");
         }
         let seen = fake.requests();
-        assert_eq!(seen[0], args(&["content", "note", "sp-a", "--stdin"]));
+        assert_eq!(
+            seen[0],
+            args(&["content", "note", "sp-a", "--stdin", "--writer", "dwarf"])
+        );
         assert_eq!(
             seen[1],
             args(&["content", "update", "sp-a", "--set-metadata", "k=v"])

@@ -120,7 +120,7 @@ fn a_note_the_served_store_refuses_holds_the_send_back_and_one_it_accepts_releas
         .expect("the note is a store call");
     assert_eq!(
         decider::store_argv(&note.input).unwrap(),
-        ["work", "sp-one", "note", "-"]
+        ["work", "sp-one", "note", "-", "--writer", "sift"]
     );
     assert_eq!(
         names(&rig),

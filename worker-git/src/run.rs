@@ -672,6 +672,43 @@ pub(crate) mod tests {
         );
     }
 
+    #[test_id(tl6m4it)]
+    #[test]
+    fn an_in_flight_row_whose_content_read_fails_is_blind_with_that_reads_error() {
+        use steward_change::{Asked, Row};
+        let root = testkit::TempDir::new("git-steward-blind");
+        let mut env = env(root.path(), &Arc::default());
+        env.lc = spira_store::lc_call::LcClient::over(Arc::new(Store), true);
+        env.pins = Box::new(|k| match k {
+            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
+            _ => Err(format!("{k} is not pinned here")),
+        });
+        let asked = Asked {
+            flying: vec![Row {
+                bead_id: "sp-gone".into(),
+                state: "SUBMITTED".into(),
+                tip: Some(TIP.into()),
+                since: Some(0),
+                express: false,
+            }],
+            ..Asked::default()
+        };
+
+        let said = run(
+            &env,
+            steward_change::OBSERVE,
+            &serde_json::to_string(&asked).unwrap(),
+        )
+        .unwrap();
+
+        let snap: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let error = snap["blind"][0]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("no such store read") && error.contains("sp-gone"),
+            "{said}"
+        );
+    }
+
     /// A store that keeps each write it is asked.
     struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
 
