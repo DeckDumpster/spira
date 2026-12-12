@@ -263,3 +263,17 @@ fn a_flag_that_contradicts_the_stdin_header_is_refused_naming_both_values() {
     assert!(err.contains("<stdin@spira>"), "{err}");
     assert!(v.delivered().is_empty());
 }
+
+#[test_id(tv1su4b)]
+#[test]
+fn a_flag_with_no_value_or_given_twice_is_refused_and_nothing_is_delivered() {
+    let v = Verb::new();
+    for args in [
+        &["--in-reply-to", "--to", "builder"][..],
+        &["--to", "builder", "--to", "concierge"][..],
+    ] {
+        let out = v.run(args, "Go ahead.\n");
+        assert!(!out.status.success(), "{args:?}");
+        assert!(v.delivered().is_empty(), "{args:?}");
+    }
+}

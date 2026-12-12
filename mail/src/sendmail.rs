@@ -64,9 +64,16 @@ pub fn compose(raw: &str, from: Option<&str>, in_reply_to: Option<&str>) -> Resu
     let headed = raw.lines().next().is_some_and(message::is_header_line);
     let carried = |name: &str| headed.then(|| message::header_ci_opt(raw, name)).flatten();
     // An answer read as headers would lift the hold and leave its text nowhere.
-    if headed && (from.is_some() || in_reply_to.is_some()) && whole_body(raw).is_empty() {
+    let has_mail_header = || {
+        let (headers, _) = message::split_headers_body(raw);
+        headers.lines().any(message::is_mail_header)
+    };
+    if headed
+        && (from.is_some() || in_reply_to.is_some())
+        && (whole_body(raw).is_empty() || !has_mail_header())
+    {
         return Err(format!(
-            "stdin opens with a header line ({:?}) and has no body; put a blank line before the answer",
+            "stdin's first line ({:?}) reads as a header, so the text would not reach the answer; put a blank line before the answer",
             raw.lines().next().unwrap_or_default()
         ));
     }
@@ -522,12 +529,21 @@ mod tests {
         assert_eq!(compose(raw, Some("A <a@a>"), id).unwrap(), raw);
         assert!(compose(raw, Some("B <b@b>"), None).is_err());
         assert!(compose("b\n", None, Some("")).is_err());
+        let tight = "From:a@b\nIn-Reply-To:<a@spira>\nMessage-ID:<m@spira>\n\nb\n";
+        assert_eq!(compose(tight, None, None).unwrap(), tight);
+        assert_eq!(compose(tight, None, id).unwrap(), tight);
     }
 
     #[test_id(tiow8wm)]
     #[test]
     fn an_answer_that_would_be_read_as_headers_alone_is_refused() {
-        assert!(compose("Yes: go ahead.\n", None, Some("a@spira")).is_err());
+        for raw in [
+            "Yes: go ahead.\n",
+            "Yes: go ahead.\n\nDetails.\n",
+            "Subject: s\n",
+        ] {
+            assert!(compose(raw, None, Some("a@spira")).is_err(), "{raw:?}");
+        }
     }
 
     #[test_id(t81q3bg)]
