@@ -4,6 +4,7 @@ extern crate spira_test_id;
 mod bias;
 mod dwarves_config_lock;
 mod dwarves_holds;
+mod dwarves_scheduler_told;
 mod incoming_hold;
 mod no_fork_edges;
 mod standing_topics;

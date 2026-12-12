@@ -8,8 +8,6 @@ use std::path::Path;
 use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(5);
-const POLLS: u32 = 20;
-const POLL_EVERY: Duration = Duration::from_millis(100);
 
 /// Why a request did not return a body: the scheduler refused it, no scheduler was reached
 /// (socket absent or refusing), or one was reached or may be and said nothing usable.
@@ -188,7 +186,8 @@ pub fn told(sock: Result<String, String>, key: &str) -> (String, bool) {
     told_within(sock, key, DEADLINE)
 }
 
-/// `told` with `deadline` for the scheduler's reply. The flag is false only when a scheduler
+/// `told` with `deadline` for the scheduler's reply. A re-pin the scheduler has not yet taken is
+/// reported as pending, not awaited. The flag is false only when a scheduler
 /// accepted the connection and did not answer: it still holds its old value, so the new one is
 /// not in force. Every other outcome, no scheduler running included, leaves nothing to retry.
 pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) -> (String, bool) {
@@ -233,15 +232,15 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
         Some("unchanged") => format!("in force: the scheduler holds {held} for {key}"),
         Some("restart") => format!("written; the scheduler reads {key} only when it starts and holds {held}; restart it to take {wanted}"),
         Some("pending") => {
-            for _ in 0..POLLS {
-                if call(sock, &["scheduler", "running", key]).is_ok_and(|r| r == wanted) {
-                    return (format!("scheduler re-pinned {key}"), true);
-                }
-                std::thread::sleep(POLL_EVERY);
+            if call_within(sock, &["scheduler", "running", key], deadline).is_ok_and(|r| r == wanted) {
+                return (format!("scheduler re-pinned {key}"), true);
             }
-            let held_now = call(sock, &["scheduler", "running", key]).unwrap_or(held);
-            let waits = tasks(sock, &[]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_else(|| "a turn".into());
-            format!("written; the scheduler still holds {held_now} for {key} and takes {wanted} at its next safe point ({waits})")
+            let waits = tasks(sock, &[]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_default();
+            if waits.starts_with("re-pin refused") {
+                return (format!("written; the scheduler refused to take {wanted} for {key} and still holds {held} ({waits})"), false);
+            }
+            let waits = if waits.is_empty() { "what it waits for could not be read" } else { &waits };
+            format!("written; pending: the scheduler still holds {held} for {key} and takes {wanted} at its next safe point ({waits})")
         }
         _ => format!("written; the scheduler's answer about {key} was not understood: {reply}"),
     };
@@ -473,6 +472,71 @@ mod tests {
         let (line, taken) = tell();
         assert!(taken && line.ends_with("restart it to take 6"), "{line}");
         replies.join().unwrap();
+    }
+
+    fn scripted(
+        name: &str,
+        replies: Vec<serde_json::Value>,
+    ) -> (testkit::TempDir, String, std::thread::JoinHandle<()>) {
+        let dir = testkit::TempDir::new(name);
+        let sock = dir.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let served = std::thread::spawn(move || {
+            for body in replies {
+                let (mut conn, _) = listener.accept().unwrap();
+                BufReader::new(&conn).read_line(&mut String::new()).unwrap();
+                let body = body.to_string();
+                write!(
+                    conn,
+                    "{}\n{body}",
+                    json!({"exit_code": 0, "len": body.len()})
+                )
+                .unwrap();
+            }
+        });
+        let path = sock.display().to_string();
+        (dir, path, served)
+    }
+
+    #[test_id(tq4v8hd)]
+    #[test]
+    fn a_repin_still_waiting_is_pending_with_what_it_waits_for_and_is_not_a_failure() {
+        let (_dir, sock, served) = scripted(
+            "told-pending",
+            vec![
+                json!({"state": "pending", "held": "5", "wanted": "3"}),
+                json!("5"),
+                json!({"repin": {"waits": "the sentinel to finish"}}),
+            ],
+        );
+        let (line, taken) = told_within(Ok(sock), "SPIRA_MAX_DWARVES", Duration::from_secs(5));
+        assert!(
+            taken
+                && line.contains("pending")
+                && line.contains("holds 5")
+                && line.contains("the sentinel to finish"),
+            "{line}"
+        );
+        served.join().unwrap();
+    }
+
+    #[test_id(tr7n2ka)]
+    #[test]
+    fn a_repin_the_scheduler_refuses_is_reported_refused_and_not_taken() {
+        let (_dir, sock, served) = scripted(
+            "told-refused",
+            vec![
+                json!({"state": "pending", "held": "5", "wanted": "3"}),
+                json!("5"),
+                json!({"repin": {"waits": "re-pin refused: sentinel-call: nope"}}),
+            ],
+        );
+        let (line, taken) = told_within(Ok(sock), "SPIRA_MAX_DWARVES", Duration::from_secs(5));
+        assert!(
+            !taken && line.contains("refused") && line.contains("still holds 5"),
+            "{line}"
+        );
+        served.join().unwrap();
     }
 
     #[test_id(tyx56jb)]
