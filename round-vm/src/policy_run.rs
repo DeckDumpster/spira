@@ -315,4 +315,37 @@ mod tests {
         );
         let _: &Fixture = &r.fixtures[0];
     }
+
+    #[test_id(t70k84m)]
+    #[test]
+    fn an_executor_entry_checks_each_fixture_before_the_first_check_and_a_vm_entry_does_not() {
+        let d = testkit::TempDir::new("policy-run-verify");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let r = run(&f);
+        let e = executor_entry(&r);
+        let check = e.find("round-vm fixture-check --name 'data'").expect(&e);
+        assert!(check < e.find("ctr pull").unwrap(), "{e}");
+        assert!(e.contains(&r.fixtures[0].sha256), "{e}");
+        assert!(!entry(&r).contains("fixture-check"));
+    }
+
+    #[test_id(tsm3u5p)]
+    #[test]
+    fn a_fixture_is_accepted_on_its_digest_and_refused_absent_or_changed() {
+        let d = testkit::TempDir::new("policy-run-check");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let sha = spira_config::check_policy::digest_path(&f).unwrap();
+        let path = f.to_str().unwrap();
+        assert_eq!(check_fixture("data", path, &sha), Ok(()));
+        let e = check_fixture("data", path, "0000").unwrap_err();
+        assert!(
+            e.contains("fixture data") && e.contains("0000") && e.contains(&sha),
+            "{e}"
+        );
+        let gone = d.path().join("gone");
+        let e = check_fixture("data", gone.to_str().unwrap(), &sha).unwrap_err();
+        assert!(e.contains("absent") && e.contains(&sha), "{e}");
+    }
 }
