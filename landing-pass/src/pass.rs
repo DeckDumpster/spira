@@ -129,7 +129,7 @@ impl<'r> Walk<'r> {
 }
 
 impl<'a> Pass<'a> {
-    fn log(&self, m: &str) {
+    pub(crate) fn log(&self, m: &str) {
         self.out.log(m);
     }
 
@@ -299,6 +299,7 @@ impl<'a> Pass<'a> {
             acc
         });
         self.log(&format!("landing: starting a pass over [{listing}]"));
+        self.deliver_retirement_answer();
         Files::prune_verdicts(&self.s.verdicts, self.s.verdict_ttl, self.clock.now());
 
         let (seen_before, settled_before) = (self.out.branches(), self.settled_from_memory.get());
@@ -909,6 +910,9 @@ impl<'a> Pass<'a> {
             self.files.forget_marked(br);
             self.files.clear_backoff(br);
         }
+        if let Some(flow) = self.certify_refuted_at_tip(w, br, id, &tip) {
+            return flow;
+        }
         if self.text_only_tip(w, &tip) {
             return self.certify_by_lint(w, br, id, &tip);
         }
@@ -1349,6 +1353,7 @@ impl<'a> Pass<'a> {
         self.files.forget_marked(br);
         self.note_gate_run(br, &tip, &g);
         let review = self.review_at_verdict(id, &tip, g.outcome);
+        let review = self.join_refutation(&repo.path, id, &tip, g.outcome, review);
         if g.outcome != GateOutcome::Pass {
             let reason = g.reason_or("unspecified");
             self.log(&format!(
@@ -1439,8 +1444,15 @@ impl<'a> Pass<'a> {
         self.files.note_gate_judged(br);
         self.settle_unjudged(name, br, &tip, "pass");
         if let Some(rec) = review.filter(|r| r.sends_back()) {
+            self.tools.review_gate_passed(id, &tip);
             return self.reopen_review(br, id, &rec);
         }
+        self.certify_on_pass(w, br, id, &tip)
+    }
+
+    /// The gate's PASS stands for `tip`: certify it unless the bead has moved on or its image is withheld.
+    pub(crate) fn certify_on_pass(&self, w: &Walk, br: &str, id: &str, tip: &str) -> Flow {
+        let name = &w.repo.name;
         let (closed, st) = self.handed_on_now(id);
         if !closed {
             self.log(&format!(
@@ -1448,11 +1460,11 @@ impl<'a> Pass<'a> {
             ));
             return Flow::Next;
         }
-        if self.image_withheld(w, br, id, &tip) {
+        if self.image_withheld(w, br, id, tip) {
             return Flow::Next;
         }
-        if !self.lc_certify_at_tip(id, &tip, "pass", "gate") {
-            self.files.refuse_pass(br, &tip);
+        if !self.lc_certify_at_tip(id, tip, "pass", "gate") {
+            self.files.refuse_pass(br, tip);
             self.log(&format!(
                 "CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"
             ));
@@ -1829,7 +1841,12 @@ impl<'a> Pass<'a> {
     }
 
     /// The gate passed and the test code reviewer sent tests back: the item returns with the send-backs alone.
-    fn reopen_review(&self, br: &str, id: &str, rec: &gate::test_review::record::Record) -> Flow {
+    pub(crate) fn reopen_review(
+        &self,
+        br: &str,
+        id: &str,
+        rec: &gate::test_review::record::Record,
+    ) -> Flow {
         let (closed, st) = self.handed_on_now(id);
         if !closed && st != "REWORK" {
             self.log(&format!(

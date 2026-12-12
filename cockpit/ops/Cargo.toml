@@ -55,33 +55,8 @@ path = "src/reply_main.rs"
 test = false
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "ensure_real_tmux"
-path = "tests/ensure_real_tmux.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pane_program_ends"
-path = "tests/pane_program_ends.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "health_once"
-path = "tests/health_once.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "pane_idle"
-path = "tests/pane_idle.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "launchers_as_launched"
-path = "tests/launchers_as_launched.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

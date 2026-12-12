@@ -30,6 +30,14 @@ pub fn sink() -> MetricsSink {
     )
 }
 
+/// One count of a series of the component's own, labelled by component.
+pub fn count(sink: &MetricsSink, name: &str, value: u64) {
+    sink.push(
+        &[metrics::Point::Count { name, value }],
+        &[("component", COMPONENT)],
+    );
+}
+
 pub fn operation(first_arg: Option<&str>) -> &'static str {
     metrics::operation(first_arg, OPERATIONS)
 }
@@ -65,6 +73,17 @@ mod tests {
             got.iter().any(|c| c.name == metrics::RUN_DURATION),
             "run seconds pushed"
         );
+    }
+
+    #[test_id(t9eqdzv)]
+    #[test]
+    fn a_count_is_pushed_under_its_name_labelled_by_component() {
+        let (_, got) = fixture::capture(|s| count(s, "test_review_misses", 2));
+        let c = got
+            .iter()
+            .find(|c| c.name == "test_review_misses")
+            .expect("count pushed");
+        assert_eq!(c.label("component"), Some("mender"));
     }
 
     #[test_id(t3bqyaw)]

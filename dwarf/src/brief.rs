@@ -1300,6 +1300,71 @@ mod tests {
         }
     }
 
+    #[test_id(tnl7a0t)]
+    #[test]
+    fn the_source_check_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        assert!(
+            p.contains("\n    work source-verdict show\n") && !p.contains("{{"),
+            "{p}"
+        );
+        let rune = include_str!("../../spira/runes/source-check.rune");
+        let tools: Vec<&str> = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default()
+            .split(',')
+            .collect();
+        for needed in [
+            "Bash(work source-verdict*)",
+            "Bash(work ask*)",
+            "Bash(git -C * cat-file -p *)",
+        ] {
+            assert!(tools.contains(&needed), "{needed}: {tools:?}");
+        }
+        let barred = [
+            "Bash",
+            "Edit",
+            "Write",
+            "work file",
+            "work split",
+            "work read",
+            "bead",
+            "steward rule",
+        ];
+        for tool in &tools {
+            assert!(
+                !barred.iter().any(|b| tool == b
+                    || tool.strip_prefix("Bash(").is_some_and(|c| c.contains(b))),
+                "{tool}"
+            );
+            if let Some(git) = tool.strip_prefix("Bash(git ") {
+                let verb = git.strip_prefix("-C * ").unwrap_or(git);
+                let verb = verb.split_whitespace().next().unwrap_or_default();
+                assert!(
+                    [
+                        "cat-file",
+                        "grep",
+                        "status",
+                        "ls-tree",
+                        "for-each-ref",
+                        "rev-parse"
+                    ]
+                    .contains(&verb.trim_end_matches(['*', ')'])),
+                    "a git verb that can write a file: {tool}"
+                );
+            }
+        }
+    }
+
     #[test_id(t3ej6ya)]
     #[test]
     fn the_warden_brief_names_the_hold_verdict_verbs_and_its_allow_list_admits_them() {

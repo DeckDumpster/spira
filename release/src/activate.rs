@@ -417,6 +417,8 @@ struct Change {
 /// What a successful switch did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Switched {
+    /// What the operator is told beyond the switch: a line each, never a reason to refuse it.
+    pub notices: Vec<String>,
     pub rewritten: Vec<String>,
     pub restarted: Vec<String>,
     /// Installed services found failed that this activation did not restart: reset and
@@ -2138,6 +2140,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
     let after = hotfix_rule(ctx, standing.clone(), sha, hotfix_reason)?;
     let history = read_history(&state)?;
     let delta = config_delta::complete_for(ctx.cfg, &rel, config_delta::load(&rel)?)?;
+    let notice = config_delta::source_check_notice(ctx.cfg, &rel, delta.as_ref());
     let delta = delta.or_else(|| {
         (!config_delta::load_retired(&state).is_empty()
             || config_delta::must_resolve(ctx.cfg, &rel))
@@ -2196,31 +2199,33 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
         cleared = true;
     }
     let judged = Judged::default();
-    let (out, late) = match switch_with_config(ctx, sha, txn.as_ref(), true, true, &live, &judged) {
-        Ok(done) => done,
-        Err(e) => {
-            let unrecorded = recorded
-                .get()
-                .then(|| write_history(&state, &history))
-                .and_then(Result::err)
-                .or_else(|| {
-                    (cleared || recorded.get())
-                        .then(|| write_hotfix(&state, standing.as_ref()))
-                        .and_then(Result::err)
-                })
-                .or_else(|| undone_in_record(&state, sha, &judged).err());
-            return Err(match unrecorded {
-                Some(why) => {
-                    format!("{e}\n  THE RECORD OF THE UNDONE ACTIVATION IS STILL THERE: {why}")
-                }
-                None => e,
-            });
-        }
-    };
+    let (mut out, late) =
+        match switch_with_config(ctx, sha, txn.as_ref(), true, true, &live, &judged) {
+            Ok(done) => done,
+            Err(e) => {
+                let unrecorded = recorded
+                    .get()
+                    .then(|| write_history(&state, &history))
+                    .and_then(Result::err)
+                    .or_else(|| {
+                        (cleared || recorded.get())
+                            .then(|| write_hotfix(&state, standing.as_ref()))
+                            .and_then(Result::err)
+                    })
+                    .or_else(|| undone_in_record(&state, sha, &judged).err());
+                return Err(match unrecorded {
+                    Some(why) => {
+                        format!("{e}\n  THE RECORD OF THE UNDONE ACTIVATION IS STILL THERE: {why}")
+                    }
+                    None => e,
+                });
+            }
+        };
     if let Some(e) = late {
         return Err(e);
     }
     announce(ctx, sha, &out.restarted);
+    out.notices.extend(notice);
     Ok(out)
 }
 

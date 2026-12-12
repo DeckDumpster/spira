@@ -1,0 +1,29 @@
+# Proof 3 of the bias design: when group A has nothing claimable (its only bead is in its round),
+# the next claim is from group B at the virtual instant the one slot frees, with no command.
+id = "ta5rtf7"
+driver = "loop"
+goal = "sp-b1:LANDED"
+until = 9000000
+
+[[bias]]
+at = 0
+rules = ["label:a", "label:b"]
+
+[[bead]]
+id = "sp-a1"
+at = 30000
+priority = 2
+labels = ["a"]
+
+[[bead]]
+id = "sp-b1"
+at = 30000
+priority = 0
+labels = ["b"]
+
+[[claim]]
+bead = "sp-a1"
+
+[[claim]]
+bead = "sp-b1"
+at_slot_free = true

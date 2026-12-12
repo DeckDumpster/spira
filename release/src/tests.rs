@@ -2976,6 +2976,99 @@ fn completion_adds_a_newly_shipped_persona_to_an_explicit_roster_and_no_other() 
     assert_eq!(roster("[spira]\nid_prefix = \"sp\"\n"), None);
 }
 
+#[test_id(tcbo04k)]
+#[test]
+fn a_release_shipping_source_check_over_one_that_does_not_rosters_it_and_gives_it_a_model() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let tmp = TempDir::new("complete-source-check");
+    let active = tree_declaring(&tmp.path().join("old"), &[]);
+    fs::create_dir_all(active.join("spira/runes")).unwrap();
+    file(&active.join("spira/runes/builder.rune"), "");
+    let shipped = config_delta::load(&root).unwrap();
+    let cfg: toml::Table = "[spira]\nrunes = [\"builder\"]\n".parse().unwrap();
+    let d = config_delta::complete(&[cfg], &root, Some(&active), shipped)
+        .unwrap()
+        .expect("a delta");
+    let roster = d.replaced.get("spira.runes").expect("a roster").to_string();
+    assert!(
+        roster.contains("source-check") && roster.contains("builder"),
+        "{roster}"
+    );
+    assert!(
+        d.added.contains_key("persona.source-check.model")
+            || d.replaced.contains_key("persona.source-check.model"),
+        "{d:?}"
+    );
+    let text = fs::read_to_string(root.join("spira/testlib/complete.toml")).unwrap();
+    let mut doc: toml::Table = text.parse().unwrap();
+    doc["persona"]
+        .as_table_mut()
+        .unwrap()
+        .remove("source-check");
+    for (key, value) in d.added.iter().chain(d.replaced.iter()) {
+        let mut at = &mut doc;
+        let parts: Vec<&str> = key.split('.').collect();
+        for part in &parts[..parts.len() - 1] {
+            at = at
+                .entry(part.to_string())
+                .or_insert_with(|| toml::Value::Table(Default::default()))
+                .as_table_mut()
+                .unwrap();
+        }
+        at.insert(parts[parts.len() - 1].to_string(), value.clone());
+    }
+    let out = tmp.path().join("activated.toml");
+    fs::write(&out, doc.to_string()).unwrap();
+    spira_config::load(&out).expect("the strict load of the activated config passes");
+}
+
+#[test_id(t9tj0m4)]
+#[test]
+fn activation_with_an_explicit_roster_that_lacks_source_check_says_so_in_one_line_and_still_succeeds(
+) {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let sc = broker_running(&w);
+    let spec = w.cfg.toml_spec().unwrap();
+    file(
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\nrunes = [\"builder\", \"skuld\"]\n",
+    );
+    let rel = w.cfg.releases.join(B);
+    file(
+        &rel.join("spira/runes/source-check.rune"),
+        "RUNE_NAME=source-check\n",
+    );
+    let m = Manifest {
+        commit: B.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+
+    let out = activate_sha(&w, &sc, B).unwrap();
+    assert_eq!(out.notices.len(), 1, "{:?}", out.notices);
+    let line = &out.notices[0];
+    assert!(
+        line.contains(&format!(
+            "spira-config set spira.runes '[\"builder\",\"skuld\",\"source-check\"]' {spec}"
+        )),
+        "{line}"
+    );
+    file(
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\nrunes = [\"builder\", \"source-check\"]\n",
+    );
+    let on = config_delta::source_check_notice(&w.cfg, &rel, None);
+    assert_eq!(on, None, "a roster that holds it is told nothing");
+    file(Path::new(&spec), "[spira]\nid_prefix = \"sp\"\n");
+    assert_eq!(
+        config_delta::source_check_notice(&w.cfg, &rel, None),
+        None,
+        "an empty roster holds every rune the release ships"
+    );
+}
+
 #[test_id(tuijdjm)]
 #[test]
 fn completion_leaves_a_key_the_config_already_sets() {

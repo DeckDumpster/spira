@@ -240,15 +240,12 @@ fn main() {
             .map(|_| s)
             .map_err(|e| e.to_string())
     };
-    let collected = if verb == "mender" {
-        work::collect_mender_body(&verb_args, read_stdin)
-    } else {
-        work::collect_body(
-            &verb_args,
-            |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
-            read_stdin,
-        )
-    };
+    let collected = work::gather_body(
+        &verb,
+        &verb_args,
+        |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
+        read_stdin,
+    );
     let (verb_args, body) = match collected {
         Ok(r) => r,
         Err(e) => {
@@ -316,7 +313,7 @@ fn main() {
     let runs_tool = work::LANE_VERBS.contains(&verb.as_str())
         || matches!(
             verb.as_str(),
-            "file-followup" | "split" | "submit" | "ack" | "verdict"
+            "file-followup" | "split" | "submit" | "ack" | "verdict" | "source-verdict"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let answer = answered(&send, &req, wait);

@@ -872,3 +872,53 @@ fn diff_is_empty_when_installed_units_match_and_names_missing_and_differing_ones
         "{differs:?}"
     );
 }
+
+fn unit_lines<'a>(unit: &'a str, key: &str) -> Vec<&'a str> {
+    unit.lines()
+        .filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .collect()
+}
+
+#[test_id(tq4m8z2)]
+#[test]
+fn the_store_unit_is_held_activating_by_the_step_that_watches_the_socket_dolt_is_given() {
+    let unit = std::fs::read_to_string(templates().join("dolt-beads.service")).unwrap();
+    let rendered = render("dolt-beads.service", &unit, &host("beta"), None).unwrap();
+    let one = |key| {
+        let v = unit_lines(&rendered, key);
+        assert_eq!(v.len(), 1, "{key}: {v:?}");
+        v[0].to_string()
+    };
+    assert_eq!(one("Type"), "exec");
+
+    let served = one("ExecStartPost")
+        .split_once("store-persist await-socket ")
+        .expect("the start-post step is the readiness step")
+        .1
+        .to_string();
+
+    let prepare = unit_lines(&rendered, "ExecStartPre")
+        .into_iter()
+        .find(|l| l.contains("store-persist serve-prepare "))
+        .expect("a pre-start step prepares the config and clears a stale socket before Dolt runs");
+    let args: Vec<&str> = prepare
+        .split_once("serve-prepare ")
+        .unwrap()
+        .1
+        .split(' ')
+        .collect();
+    let [operator_yaml, derived_yaml, unit_socket] = args[..] else {
+        panic!("serve-prepare takes from, to and the unit's socket: {args:?}")
+    };
+    assert_eq!(operator_yaml, "d/dolt-server.yaml");
+    assert_eq!(
+        derived_yaml, served,
+        "the step watches the config Dolt is given"
+    );
+    assert!(
+        one("ExecStart").ends_with(&format!("sql-server --config {served}")),
+        "{}",
+        one("ExecStart")
+    );
+    assert!(unit_socket.starts_with("run/"), "{unit_socket}");
+}

@@ -10,6 +10,7 @@
 extern crate spira_test_id;
 pub mod history;
 pub mod ports;
+pub mod ready;
 
 #[cfg(test)]
 mod tests;

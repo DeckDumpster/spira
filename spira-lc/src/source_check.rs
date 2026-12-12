@@ -1,0 +1,411 @@
+//! The broker's side of the source-check persona: `work source-verdict show` prints what a pass
+//! judges, and `work source-verdict match|gaps <n>` records one verdict with its ledger on the
+//! request. The session files nothing and edits nothing; the request's own body is text under review.
+
+use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
+use ::bead::steward::redraft_of;
+
+use crate::{CANNOT_TELL, REFUSED};
+
+mod ledger;
+
+pub use ledger::Ledger;
+
+pub struct Row {
+    pub title: String,
+    pub description: String,
+    pub notes: String,
+    pub external_ref: String,
+    pub metadata: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What the broker reads and writes for the source check.
+pub trait World {
+    fn row(&self, id: &str) -> Result<Row, String>;
+    /// The text of `path` under the wiki checkout; `None` when the checkout holds no such file.
+    fn design(&self, path: &str) -> Result<Option<String>, String>;
+    fn landing_ref(&self, repo: &str) -> Result<String, String>;
+    fn path_exists(&self, repo: &str, path: &str) -> bool;
+    fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
+    fn now(&self) -> i64;
+    fn count(&mut self, counted: &Counted);
+}
+
+/// One verdict, as telemetry sends it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Counted {
+    pub verdict: &'static str,
+    pub seconds: i64,
+}
+
+fn cannot<T>(what: &str, r: Result<T, String>) -> Result<T, (i32, String)> {
+    r.map_err(|e| (CANNOT_TELL, format!("cannot tell: {what}: {e}")))
+}
+
+fn refused(why: impl std::fmt::Display) -> (i32, String) {
+    (REFUSED, format!("refused: work source-verdict: {why}"))
+}
+
+/// Where a request's authority is: the source it names, or why it has none to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Design { path: String, text: String },
+    Words(String),
+    Issue { reference: String, body: String },
+    Filed { item: String, text: String },
+    Unresolved { named: String, why: String },
+    None,
+}
+
+const DESIGN_LINE: &str = "Source: design ";
+const WORDS_LINE: &str = "Source: words";
+const FILER_TEXT_HEADING: &str = "## The filer's text";
+const ORIGIN_DEPTH: usize = 4;
+
+fn design_path_ok(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.split('/').any(|part| part == ".." || part.is_empty())
+}
+
+/// The source `id` names: its own, or the origin's when it is a redraft.
+pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32, String)> {
+    let mut at = (
+        id.to_string(),
+        row.description.clone(),
+        row.external_ref.clone(),
+    );
+    for _ in 0..ORIGIN_DEPTH {
+        let Some(origin) = redraft_of(&at.1).map(str::to_string) else {
+            break;
+        };
+        let first = cannot(&format!("reading {origin}"), world.row(&origin))?;
+        at = (origin, first.description, first.external_ref);
+    }
+    let (_, description, external_ref) = at;
+    if let Some((filer, bound)) = ::bead::review_filed_from(&description) {
+        let text = description
+            .split_once(FILER_TEXT_HEADING)
+            .map_or(String::new(), |(_, t)| t.trim().to_string());
+        return Ok(Source::Filed {
+            item: format!("{bound} (filed by {filer})"),
+            text,
+        });
+    }
+    if external_ref.starts_with("github:") {
+        return Ok(Source::Issue {
+            reference: external_ref,
+            body: description.trim().to_string(),
+        });
+    }
+    let line = |prefix: &str| {
+        description
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix))
+    };
+    if let Some(path) = line(DESIGN_LINE).map(str::trim) {
+        let unresolved = |why: &str| Source::Unresolved {
+            named: format!("design {path}"),
+            why: why.to_string(),
+        };
+        if !design_path_ok(path) {
+            return Ok(unresolved("the path is not one under the wiki checkout"));
+        }
+        return Ok(
+            match cannot("reading the wiki checkout", world.design(path))? {
+                Some(text) => Source::Design {
+                    path: path.to_string(),
+                    text,
+                },
+                None => unresolved("the wiki checkout holds no such file"),
+            },
+        );
+    }
+    if line(WORDS_LINE).is_some() {
+        return Ok(
+            match ::bead::section(&description, ::bead::INTENT_HEADING) {
+                Some(words) => Source::Words(words),
+                None => Source::Unresolved {
+                    named: "words".into(),
+                    why: "the request holds no `## Intent` section quoting them".into(),
+                },
+            },
+        );
+    }
+    Ok(Source::None)
+}
+
+impl Source {
+    fn resolved(&self) -> bool {
+        !matches!(self, Source::Unresolved { .. } | Source::None)
+    }
+
+    fn printed(&self) -> String {
+        match self {
+            Source::Design { path, text } => format!("Source: design {path}\n\n{}\n", text.trim()),
+            Source::Words(words) => format!("Source: words\n\n{words}\n"),
+            Source::Issue { reference, body } => {
+                format!("Source: the GitHub issue {reference}\n\n{body}\n")
+            }
+            Source::Filed { item, text } => {
+                format!("Source: the item {item}, as its filer filed it\n\n{text}\n")
+            }
+            Source::Unresolved { named, why } => {
+                format!("Source: {named} — unresolved: {why}\n")
+            }
+            Source::None => "Source: none — the request names no source\n".to_string(),
+        }
+    }
+}
+
+fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
+    let row = cannot(&format!("reading {bound}"), world.row(bound))?;
+    Pass::parse(&row.description).ok_or_else(|| {
+        refused(format!(
+            "{bound} is not a source-check pass: its body names no Request"
+        ))
+    })
+}
+
+/// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
+fn owed(row: &Row) -> Vec<(Judged, String)> {
+    sc::uncovered(sc::judgeable(&row.notes, &row.metadata), &row.metadata)
+        .into_iter()
+        .map(|j| {
+            let text = sc::body_of(&row.notes, &j.title).unwrap_or_default();
+            (j, text)
+        })
+        .collect()
+}
+
+/// A pass ends only once every draft and amendment it reads has a verdict over it.
+pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
+    let found = (|| {
+        let pass = pass_of(bound, world)?;
+        let row = cannot(
+            &format!("reading {}", pass.request),
+            world.row(&pass.request),
+        )?;
+        Ok::<_, (i32, String)>(owed(&row).len())
+    })();
+    match found {
+        Ok(0) => None,
+        Ok(n) => Some((
+            REFUSED,
+            format!("refused: work done: {n} draft(s) or amendment(s) have no source-check verdict yet; record one with `work source-verdict match|gaps <n>`"),
+        )),
+        Err(refusal) => Some(refusal),
+    }
+}
+
+/// `work source-verdict show`.
+pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
+    let pass = pass_of(bound, world)?;
+    let row = cannot(
+        &format!("reading {}", pass.request),
+        world.row(&pass.request),
+    )?;
+    let landing = cannot("reading the landing ref", world.landing_ref(&pass.repo))?;
+    let source = source_of(&pass.request, &row, world)?;
+    let mut out = format!(
+        "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
+        pass.request,
+        row.title,
+        pass.repo,
+        source.printed(),
+        row.description.trim()
+    );
+    for (judged, text) in owed(&row) {
+        out.push_str(&format!(
+            "\n# To judge: {} (digest {})\n\n{}\n",
+            judged.title,
+            judged.digest,
+            text.trim()
+        ));
+    }
+    Ok(out)
+}
+
+fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
+    const USAGE: &str = "work source-verdict show | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
+    match args {
+        [m] | [m, _] if m == "match" && args.get(1).is_none_or(|d| d == "-") => Ok(Call::Match),
+        [g, n] | [g, n, _] if g == "gaps" && args.get(2).is_none_or(|d| d == "-") => n
+            .parse()
+            .map(Call::Gaps)
+            .map_err(|_| refused(format!("gaps takes a count, got {n:?}; usage: {USAGE}"))),
+        _ => Err(refused(format!("usage: {USAGE}"))),
+    }
+}
+
+/// `work source-verdict`: `show`, or one verdict with its ledger on stdin.
+pub fn verdict(
+    bound: &str,
+    args: &[String],
+    stdin: Option<&str>,
+    world: &mut dyn World,
+) -> Result<String, (i32, String)> {
+    if args == ["show"] {
+        return show(bound, world);
+    }
+    let call = parse_call(args)?;
+    let pass = pass_of(bound, world)?;
+    let row = cannot(
+        &format!("reading {}", pass.request),
+        world.row(&pass.request),
+    )?;
+    let items = owed(&row);
+    if items.is_empty() {
+        return Err(refused(format!(
+            "{} holds no draft or amendment without a verdict; a second verdict over the same digests is refused",
+            pass.request
+        )));
+    }
+    let source = source_of(&pass.request, &row, world)?;
+    let text = stdin.ok_or_else(|| refused("the ledger arrives on stdin"))?;
+    if text.trim().is_empty() {
+        return Err(refused(
+            "the ledger is empty: pipe the ledger rows on stdin (requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)",
+        ));
+    }
+    let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
+    let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
+        .map_err(refused)?;
+    let failures = ledger.failures();
+    match call {
+        Call::Match if failures > 0 => {
+            return Err(refused(format!(
+                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`"
+            )))
+        }
+        Call::Gaps(n) if n as usize != failures => {
+            return Err(refused(format!(
+                "gaps {n} does not match the ledger: it holds {failures} failing row(s)"
+            )))
+        }
+        Call::Gaps(0) => return Err(refused("gaps 0 is a match")),
+        _ => {}
+    }
+    if call == Call::Match && !ledger.walks_the_source() {
+        return Err(refused(
+            "a match needs the source's requirements and its acceptance walked: the ledger holds no `requirement:` row",
+        ));
+    }
+    match (&source, call) {
+        (s, Call::Match) if !s.resolved() => {
+            return Err(refused(
+                "the request names no source that resolves; it is judged gaps, with \"names no source\" among its findings",
+            ))
+        }
+        (Source::None, _) if !ledger.finds("names no source") => {
+            return Err(refused(
+                "the request names no source: the ledger needs `finding: names no source`",
+            ))
+        }
+        _ => {}
+    }
+    let record = Record {
+        call,
+        judged: items.iter().map(|(j, _)| j.clone()).collect(),
+        ledger: ledger.json(),
+    };
+    cannot(
+        "recording the verdict",
+        world.set_metadata(&pass.request, &record.key(), &record.encode()),
+    )?;
+    world.count(&Counted {
+        verdict: if call == Call::Match { "match" } else { "gaps" },
+        seconds: (world.now() - pass.ready).max(0),
+    });
+    Ok(format!(
+        "recorded {} on {} over {} draft(s) and amendment(s): {}",
+        call.text(),
+        pass.request,
+        record.judged.len(),
+        record
+            .judged
+            .iter()
+            .map(|j| format!("\"{}\" {}", j.title, j.digest))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// What the broker reads and writes in a live session.
+pub struct Live;
+
+impl World for Live {
+    fn row(&self, id: &str) -> Result<Row, String> {
+        Ok(Row {
+            title: crate::bd::title(id)?.ok_or_else(|| format!("no such bead {id}"))?,
+            description: crate::bd::description(id)?,
+            notes: crate::bd::notes(id)?,
+            external_ref: crate::bd::external_ref_of(id)?.unwrap_or_default(),
+            metadata: crate::bd::metadata(id)?,
+        })
+    }
+
+    fn design(&self, path: &str) -> Result<Option<String>, String> {
+        let wiki = spira_config::process::cfg("SPIRA_WIKI")?;
+        match std::fs::read_to_string(std::path::Path::new(&wiki).join(path)) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    }
+
+    fn landing_ref(&self, repo: &str) -> Result<String, String> {
+        ::bead::steward::checkout_of(repo)?
+            .map(|(_, land_ref)| land_ref)
+            .ok_or_else(|| format!("{repo} has no checkout"))
+    }
+
+    fn path_exists(&self, repo: &str, path: &str) -> bool {
+        let Ok(Some((root, land_ref))) = ::bead::steward::checkout_of(repo) else {
+            return false;
+        };
+        state_store::phases::child("git", || {
+            crate::proc::bounded("git")
+                .map_err(std::io::Error::other)?
+                .arg("-C")
+                .arg(&root)
+                .args(["cat-file", "-e", &format!("{land_ref}:{path}")])
+                .output()
+        })
+        .is_ok_and(|o| o.status.success())
+    }
+
+    fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
+        crate::bd::request_metadata(id, key, value)
+    }
+
+    fn now(&self) -> i64 {
+        crate::db::now_epoch()
+    }
+
+    fn count(&mut self, c: &Counted) {
+        use spira_otel::metrics::{MetricsSink, Point};
+        let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else {
+            return;
+        };
+        let sink = MetricsSink::new(
+            Some(&endpoint),
+            "spira-lc",
+            std::time::Duration::from_millis(250),
+        );
+        let points = [
+            Point::Count {
+                name: "spira_source_check_verdicts",
+                value: 1,
+            },
+            Point::Seconds {
+                name: "spira_source_check_pass_seconds",
+                value: c.seconds as f64,
+            },
+        ];
+        spira_lc::metrics_handoff::push(&sink, &points, &[("verdict", c.verdict)]);
+    }
+}
+
+#[cfg(test)]
+mod tests;

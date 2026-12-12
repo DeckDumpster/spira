@@ -2,7 +2,9 @@
 //! rule on a unit red other items showed on disjoint diffs. It reruns the failing tests by reading
 //! `rerun-<side>`, a FIFO: the open wakes the gate, and end of file is the end of the rerun.
 
-use crate::ports::{Call, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Side};
+use crate::ports::{
+    Call, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, RefuteAsk, RefuteCall, Refuted, Side,
+};
 use spira_config::bounded::{bounded_for, BoundedChild, EXIT_DEADLINE};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -85,6 +87,14 @@ pub fn parse_flip_answer(text: &str) -> Result<FlipJudged, String> {
     let call = FlipCall::parse(&word)
         .ok_or_else(|| format!("the judge answered {word:?}, not test, host or branch"))?;
     Ok(FlipJudged { call, evidence })
+}
+
+/// The ruling on a refutation: `agree` or `disagree`, and the evidence above it.
+pub fn parse_refute_answer(text: &str) -> Result<Refuted, String> {
+    let (word, evidence) = split_answer(text)?;
+    let call = RefuteCall::parse(&word)
+        .ok_or_else(|| format!("the judge answered {word:?}, not agree or disagree"))?;
+    Ok(Refuted { call, evidence })
 }
 
 fn split_answer(text: &str) -> Result<(String, String), String> {
@@ -253,6 +263,37 @@ pub fn ask_flip(
         Duration::from_secs(ask.deadline_secs),
         ask.rerun,
         |dir| flip_input(ask, dir),
+    )?)
+}
+
+pub fn refute_input(ask: &RefuteAsk, dir: &Path) -> String {
+    format!(
+        "## The refutation question\n\nbead {} at tip {}\nA test code reviewer sent a test back and the builder refutes it. Rule `agree` (the send-back was wrong) or `disagree` (it stands).\n\n## The send-back\n\n{}\n\n## The refutation\n\n{}\n\n## The test at the tip\n\n{}\n\n## Your tools\n\nDIR = {}\nrepo = {}\n",
+        ask.bead, ask.tip, ask.send_back, ask.refutation, ask.test, dir.display(), ask.repo.display()
+    )
+}
+
+/// [`ask`] for one refutation of a send-back, under the same prompt, model and deadline.
+pub fn ask_refutation(
+    agent: &str,
+    model: &str,
+    scratch: &Path,
+    ask: &RefuteAsk,
+) -> Result<Refuted, String> {
+    let key = format!(
+        "{}-{}-refute",
+        ask.bead,
+        ask.tip.chars().take(12).collect::<String>()
+    );
+    parse_refute_answer(&session(
+        agent,
+        model,
+        PROMPT,
+        scratch,
+        &key,
+        Duration::from_secs(ask.deadline_secs),
+        &|_| String::new(),
+        |dir| refute_input(ask, dir),
     )?)
 }
 
@@ -523,6 +564,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.evidence, "run-1 run-2 60000 60000 1");
+    }
+
+    #[test_id(to1i5ir)]
+    #[test]
+    fn a_refutation_is_asked_under_the_judge_prompt_with_the_send_back_and_the_refutation_and_ruled_agree_or_disagree(
+    ) {
+        let dir = testkit::TempDir::new("gate-judge-refute");
+        let agent = dir.path().join("agent");
+        testkit::write_exe(
+            &agent,
+            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *SENDBACK-TEXT*REFUTATION-TEXT*TEST-SOURCE*) ;; *) exit 9;; esac\ncase \"$in\" in *'## The refutation question'*) ;; *) exit 8;; esac\nprintf '{\"result\":\"read the test\\\\nVERDICT: agree\"}'\n",
+        );
+        let a = RefuteAsk {
+            bead: "sp-a",
+            tip: "abcdef0123456789",
+            repo: Path::new("r"),
+            send_back: "SENDBACK-TEXT",
+            refutation: "REFUTATION-TEXT",
+            test: "TEST-SOURCE",
+            deadline_secs: 60,
+        };
+        let got = ask_refutation(
+            agent.to_str().unwrap(),
+            "m",
+            &dir.path().join("scratch"),
+            &a,
+        )
+        .unwrap();
+        assert_eq!(got.call, RefuteCall::Agree);
+        assert!(got.evidence.contains("read the test"), "{}", got.evidence);
+        assert!(PROMPT.contains("## A refutation of a send-back"));
+        assert_eq!(
+            parse_refute_answer("e\nVERDICT: disagree").unwrap().call,
+            RefuteCall::Disagree
+        );
+        assert!(parse_refute_answer("e\nVERDICT: branch").is_err());
+        assert!(parse_refute_answer("VERDICT: agree").is_err());
     }
 
     #[test_id(tunsakn)]
