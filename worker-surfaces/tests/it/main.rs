@@ -181,13 +181,13 @@ impl runtime::changes::Changes for Rev {
     }
 }
 
-/// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
-fn hosted(w: &World, running: bool) -> Hosted {
+/// The program as the service hosts it for a run on `clock`: started once with `w`'s config, or
+/// never when `running` is false.
+fn hosted(w: &World, clock: VirtualClock, running: bool) -> Hosted {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let bin = testkit::bin_exe(WORKER);
-    let once = Once {
-        dir: bin.parent().unwrap().to_path_buf(),
-        env: vec![
+    host(
+        clock,
+        vec![
             (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
@@ -196,11 +196,8 @@ fn hosted(w: &World, running: bool) -> Hosted {
             ("HOME", w.root.path().to_string_lossy().into_owned()),
             ("PATH", std::env::var("PATH").unwrap_or_default()),
         ],
-        started: AtomicBool::new(!running),
-    };
-    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
-    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects)
+        running,
+    )
 }
 
 /// The two rows run through the engine for ten minutes of virtual time, with the program running
@@ -212,7 +209,12 @@ fn run_rows(w: &World, running: bool) -> Said {
         .filter(|r| r.name == TASK || r.name == OTHER_TASK)
         .collect();
     assert_eq!(registrations.len(), 2);
-    let programs = hosted(w, running);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = VirtualClock::new(now_ms);
+    let programs = hosted(w, VirtualClock::clone(&clock), running);
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),
@@ -220,11 +222,6 @@ fn run_rows(w: &World, running: bool) -> Said {
         },
         said: Default::default(),
     });
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let clock = VirtualClock::new(now_ms);
     let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev));
