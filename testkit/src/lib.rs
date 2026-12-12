@@ -78,17 +78,28 @@ impl Deref for TempDir {
 
 /// Runs `git -C dir args` with a fixed identity; panics on failure. Returns trimmed stdout.
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    run_git(dir, args, None)
+}
+
+/// [`git`] with the committer date, which also dates a reflog entry, at `epoch` seconds.
+pub fn git_at(dir: &Path, epoch: u64, args: &[&str]) -> String {
+    run_git(dir, args, Some(epoch))
+}
+
+fn run_git(dir: &Path, args: &[&str], committer_epoch: Option<u64>) -> String {
     #[allow(
         clippy::disallowed_methods,
         reason = "test scaffolding: no scheduler task starts it"
     )]
-    let o = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .output()
-        .expect("spawn git");
+        .args(args);
+    if let Some(epoch) = committer_epoch {
+        cmd.env("GIT_COMMITTER_DATE", format!("@{epoch} +0000"));
+    }
+    let o = cmd.output().expect("spawn git");
     assert!(
         o.status.success(),
         "git {args:?}: {}",

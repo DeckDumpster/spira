@@ -4,29 +4,11 @@
 use reconciler::{observe_main_health, Config, Seams, MAIN_REF};
 use reconciler_engine::core::RawStatus;
 use std::path::{Path, PathBuf};
-use testkit::{git, TempDir};
+use testkit::{git, git_at, TempDir};
 
 const GRACE: u64 = 1800;
 const COMMITTED: u64 = 1_000_000_000;
 const LANDED: u64 = 1_000_100_000;
-
-/// git with the committer date, which is also the date of the reflog entry, at `at`.
-fn git_at(dir: &Path, at: u64, args: &[&str]) -> String {
-    let out = spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
-        .output()
-        .expect("spawn git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 struct Fixture {
     dir: TempDir,

@@ -971,6 +971,17 @@ fn active_release(cfg: &Config) -> String {
         .unwrap_or_else(|| cfg.release.clone())
 }
 
+/// When [`MAIN_REF`] first contained a commit of `release..sha`.
+fn arrival_of_unreleased(git: &str, repo: &str, release: &str, sha: &str) -> Result<u64, String> {
+    let range = run_cmd_stdout(git, &["-C", repo, "rev-list", &format!("{release}..{sha}")])?;
+    let mut args = vec!["-C", repo];
+    args.extend(ARRIVAL_REFLOG);
+    args.push(MAIN_REF);
+    let reflog = run_cmd_stdout(git, &args)?;
+    first_arrival(&range, &reflog)
+        .ok_or_else(|| format!("no reflog entry of {MAIN_REF} dates the move"))
+}
+
 fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawStatus> {
     let git = &cfg.seams.git;
     let release = cfg.commit_of(Path::new(repo), &active_release(cfg));
@@ -991,17 +1002,17 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
         return None;
     }
     // Not %ct: a land commit is made well before the ref moves to it.
+    let mut why = String::new();
     let arrived = cfg.remembered(Some(format!("arrived:{repo}:{release}:{sha}")), || {
-        let range = run_cmd(git, &["-C", repo, "rev-list", &format!("{release}..{sha}")]);
-        let mut args = vec!["-C", repo];
-        args.extend(ARRIVAL_REFLOG);
-        args.push(MAIN_REF);
-        first_arrival(&range, &run_cmd(git, &args)).map(|at| at.to_string())
+        arrival_of_unreleased(git, repo, release, sha)
+            .map_err(|e| why = e)
+            .ok()
+            .map(|at| at.to_string())
     });
     let Some(landed) = arrived.and_then(|at| at.parse::<u64>().ok()) else {
         return Some(RawStatus::Unobservable {
             reason: format!(
-                "lint not judged: {MAIN_REF} is {sha} but the active release is {release}, and no reflog entry of {MAIN_REF} dates when it moved there"
+                "lint not judged: {MAIN_REF} is {sha} but the active release is {release}, and when it moved there cannot be told: {why}"
             ),
         });
     };
