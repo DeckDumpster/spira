@@ -180,7 +180,8 @@ pub(crate) fn kept_trees(build_dir: Option<&str>) -> Option<PathBuf> {
 ///
 /// `--left-to-gate` is `work checks`' alone: a finding of a check whose own source the branch
 /// changes, and a step calling a `gate` subcommand this gate does not list, pass with a line
-/// saying the gate judges them with the branch's own program. Without it each is what it is.
+/// saying the gate judges them with the branch's own program, and a step is told of it, so the
+/// testenv image step defers a cold build to the round. Without it each is what it is.
 pub fn run_main(args: &[String]) -> i32 {
     let trees = kept_trees(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
     match spira_config::release_env::child_path_env_for_process() {
@@ -624,6 +625,8 @@ fn run_in(
             .envs(crate::engine::fence_env("HEAD", base))
             .envs(envs.iter().map(|(k, v)| (k, v)))
             .env_remove("RUSTC_WRAPPER")
+            .env_remove(crate::testenv_image::LEFT_TO_GATE_ENV)
+            .envs(judge.map(|_| (crate::testenv_image::LEFT_TO_GATE_ENV, "1")))
             .stdin(std::process::Stdio::null())
             .counted()
             .status()
@@ -1234,6 +1237,18 @@ mod tests {
             ),
             1
         );
+    }
+
+    // Real bash and git: what a fence process is told of who is running it.
+    #[test_id(t2z3eox)]
+    #[test]
+    fn a_step_is_told_it_is_left_to_the_gate_only_under_that_fence_run() {
+        let var = crate::testenv_image::LEFT_TO_GATE_ENV;
+        let steps = format!("step test \"${{{var}:-}}\" = 1\n");
+        let (_t, root, base, tip) = branch_changing("fence-left-to-gate", &steps, "x");
+        let path = system_paths::SYSTEM_PATH_MIN;
+        assert_eq!(fence_run_on(&root, &base, &tip, "test", true, path), 0);
+        assert_eq!(fence_run_on(&root, &base, &tip, "test", false, path), 1);
     }
 
     #[test_id(tlfltys)]
