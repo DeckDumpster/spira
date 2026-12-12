@@ -381,11 +381,6 @@ fn on_docker_the_stop_verb_stops_with_the_grace_and_forgives_a_container_already
 fn a_stop_before_ready_stops_the_docker_container_the_unit_has_no_exec_stop_for() {
     let u = Unit::new("docker", "");
     let out_dir = u.dir.display().to_string();
-    assert!(Command::new("mkfifo")
-        .arg(u.dir.join("hold"))
-        .status()
-        .unwrap()
-        .success());
     testkit::write_exe(
         u.dir.join("bin/docker"),
         &format!(
@@ -394,7 +389,7 @@ shift 2
 echo "$*" >> "{out_dir}/client.log"
 case "$1" in
 info) echo name=rootless ;;
-run) echo $$ > "{out_dir}/run.pid"; echo running; exec cat "{out_dir}/hold" ;;
+run) echo $$ > "{out_dir}/run.pid"; echo running; exec cat ;;
 stop) [ ! -f "{out_dir}/run.pid" ] || kill "$(cat "{out_dir}/run.pid")" ;;
 esac
 "#
@@ -402,10 +397,13 @@ esac
     );
     let mut child = u
         .command(&["logs"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    // The client blocks reading this pipe until the launcher stops it; `wait` would close it.
+    let _open = child.stdin.take();
 
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     assert!(
