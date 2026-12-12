@@ -1432,20 +1432,11 @@ fn split_flags(args: &[String]) -> Result<(WriteFlags, &[String]), String> {
     }
 }
 
-/// The layers a `:`-separated spec names, base first.
-fn layers_of(spec: &Path) -> Vec<PathBuf> {
-    spec.to_string_lossy()
-        .split(':')
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .collect()
-}
-
 /// `unmarked` — one line per key awaiting the operator's ruling.
 fn cmd_unmarked() -> ExitCode {
     let answer = named_config().and_then(|spec| {
         let reg = spira_config::registry::for_process()?;
-        spira_config::mark::unmarked(&layers_of(&spec), reg)?
+        spira_config::mark::unmarked(&spec, reg)?
             .iter()
             .map(|u| {
                 let json = |v| serde_json::to_string(v).map_err(|e| e.to_string());
@@ -1474,7 +1465,7 @@ fn cmd_unmarked() -> ExitCode {
 fn cmd_mark(path: &str, ruling: Ruling) -> ExitCode {
     let done = named_config().and_then(|spec| {
         let reg = spira_config::registry::for_process()?;
-        spira_config::mark::mark(&layers_of(&spec), reg, path, ruling)
+        spira_config::mark::mark(&spec, reg, path, ruling)
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -1494,7 +1485,7 @@ fn cmd_writer(what: &str, file: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let layers = layers_of(&spec);
+    let layers = spira_config::repo_admin::layers(&spec);
     let answer = if what == "--all" {
         writers::in_force(&layers).map(|all| {
             all.iter()

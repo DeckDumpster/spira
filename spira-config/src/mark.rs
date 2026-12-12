@@ -2,8 +2,9 @@
 //! and the operator's ruling on each: his, or stale.
 
 use crate::registry::{literal_default, Registry};
+use crate::repo_admin::{layers, write_layer};
 use crate::writers::{self, Writer};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A key awaiting a ruling.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,34 +32,23 @@ impl Ruling {
     }
 }
 
-/// Each `[spira]` key of `layers` (base first), with its live value and the layer holding it:
-/// the last one that does. Any layer that cannot be read is an error.
-fn live(
-    layers: &[PathBuf],
-) -> Result<std::collections::BTreeMap<String, (&Path, toml::Value)>, String> {
-    let mut out = std::collections::BTreeMap::new();
-    for layer in layers {
-        let bad = |e: String| format!("cannot read the layer {}: {e}", layer.display());
-        let text = std::fs::read_to_string(layer).map_err(|e| bad(e.to_string()))?;
-        let doc: toml::Table = text
-            .parse()
-            .map_err(|e: toml::de::Error| bad(e.to_string()))?;
-        if let Some(spira) = doc.get("spira").and_then(toml::Value::as_table) {
-            for (field, value) in spira {
-                out.insert(field.clone(), (layer.as_path(), value.clone()));
-            }
-        }
+/// The `[spira]` table in force over every layer `spec` names; one that cannot be read is an
+/// error.
+fn live(spec: &Path) -> Result<toml::Table, String> {
+    let mut merged = crate::merge_layers(&spec.to_string_lossy())?;
+    match merged.remove("spira") {
+        Some(toml::Value::Table(spira)) => Ok(spira),
+        _ => Ok(toml::Table::new()),
     }
-    Ok(out)
 }
 
 /// Every key awaiting a ruling, in key order.
-pub fn unmarked(layers: &[PathBuf], reg: &Registry) -> Result<Vec<Unmarked>, String> {
-    let live = live(layers)?;
-    let records = writers::in_force(layers)?;
-    Ok(live
+pub fn unmarked(spec: &Path, reg: &Registry) -> Result<Vec<Unmarked>, String> {
+    let live = live(spec)?;
+    let records = writers::in_force(&layers(spec))?;
+    let mut out: Vec<Unmarked> = live
         .into_iter()
-        .filter_map(|(field, (_, live))| {
+        .filter_map(|(field, live)| {
             let key = format!("spira.{field}");
             let shipped = literal_default(reg.by_field(&field)?).ok()?;
             (!records.contains_key(&key) && live != shipped).then_some(Unmarked {
@@ -67,7 +57,9 @@ pub fn unmarked(layers: &[PathBuf], reg: &Registry) -> Result<Vec<Unmarked>, Str
                 shipped,
             })
         })
-        .collect())
+        .collect();
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
 }
 
 /// `value` as `set` takes it on a command line.
@@ -80,20 +72,22 @@ fn as_argument(value: &toml::Value) -> Result<String, String> {
 
 /// Settles `path`, in the layer whose value is in force. A key with no literal shipped default,
 /// no live value, or a record already is refused.
-pub fn mark(layers: &[PathBuf], reg: &Registry, path: &str, ruling: Ruling) -> Result<(), String> {
+pub fn mark(spec: &Path, reg: &Registry, path: &str, ruling: Ruling) -> Result<(), String> {
     let no_default = |why: String| format!("{path}: has no literal shipped default: {why}");
     let key = path
         .strip_prefix("spira.")
         .and_then(|field| reg.by_field(field))
         .ok_or_else(|| no_default("the active release registers no such key".into()))?;
     let shipped = literal_default(key).map_err(no_default)?;
-    let live = live(layers)?;
-    let (layer, _) = live.get(&key.field).ok_or_else(|| {
-        format!("{path}: not set in the config, so there is no live value to mark")
-    })?;
+    if !live(spec)?.contains_key(&key.field) {
+        return Err(format!(
+            "{path}: not set in the config, so there is no live value to mark"
+        ));
+    }
+    let layer = &write_layer(spec, "spira", &key.field);
     // Held over the check and the write, so no other writer's record lands between them.
     let lock = crate::lock_config(layer).map_err(|e| format!("{}: {e}", layer.display()))?;
-    if let Some(by) = writers::in_force(layers)?.get(path) {
+    if let Some(by) = writers::in_force(&layers(spec))?.get(path) {
         return Err(format!(
             "{path}: already has a writer record: {}",
             by.as_str()

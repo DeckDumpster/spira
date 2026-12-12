@@ -73,7 +73,8 @@ pub struct Targets {
     pub toml: Option<PathBuf>,
 }
 
-pub(crate) fn layers(spec: &Path) -> Vec<PathBuf> {
+/// The layers a `:`-separated spec names, base first.
+pub fn layers(spec: &Path) -> Vec<PathBuf> {
     spec.to_string_lossy()
         .split(':')
         .filter(|p| !p.is_empty())

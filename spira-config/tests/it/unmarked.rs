@@ -1,6 +1,8 @@
 //! `spira-config unmarked` and `mark`: the pass that settles each live value nobody is
 //! recorded as having written, through the binary the operator runs.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -172,4 +174,49 @@ fn an_unreadable_layer_or_record_is_an_error_naming_it_not_an_empty_list() {
     let record = spira_config::writers::record_path(&f.toml);
     std::fs::write(&record, "not json").unwrap();
     refused(f.spec(), &["unmarked"], &[record.to_str().unwrap()]);
+}
+
+/// The first line the control socket receives while `args` runs: the verb's request, or the
+/// test's own `done`, sent after it exits.
+fn first_request(f: &Fixture, sock: &std::path::Path, args: &[&str]) -> String {
+    let listener = UnixListener::bind(sock).unwrap();
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let _ = writeln!(&stream, r#"{{"exit_code":0,"len":0}}"#);
+        line
+    });
+    ok(f.spec(), args);
+    let done = UnixStream::connect(sock);
+    if let Ok(mut done) = done {
+        let _ = writeln!(done, "done");
+    }
+    served.join().unwrap().trim().to_string()
+}
+
+#[test_id(t42imaq)]
+#[test]
+fn only_a_stale_ruling_tells_the_running_scheduler() {
+    for (ruling, heard) in [
+        ("mine", "done"),
+        ("stale", r#"["scheduler","repin","SPIRA_MAX_LIVE_DWARVES"]"#),
+    ] {
+        let mut f = fixture(&format!("mark-scheduler-{ruling}"));
+        f.toml = f.d.path().join("spira.toml");
+        let sock = f.d.path().join("s.sock");
+        // Finding the socket takes a complete config.
+        spira_config::process::fixture_toml(
+            f.d.path(),
+            &[
+                ("SPIRA_RUNTIME_SOCKET", sock.to_str().unwrap()),
+                ("SPIRA_MAX_LIVE_DWARVES", "9"),
+            ],
+        );
+        assert_eq!(
+            first_request(&f, &sock, &["mark", OFF_DEFAULT, ruling]),
+            heard,
+            "{ruling}"
+        );
+    }
 }
