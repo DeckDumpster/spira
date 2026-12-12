@@ -921,3 +921,4 @@ gate_io_some_avg10_max
 source_check_label
 source_check_catchup_max
 source_check_deadline_secs
+round_vm_ctr_fit_secs

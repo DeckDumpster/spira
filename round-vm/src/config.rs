@@ -81,6 +81,8 @@ pub struct Config {
     /// How long after the batch starts the VM may show no sign of the round script before
     /// the pass is a VM fault.
     pub no_output: Duration,
+    /// How long the round script waits for the container backend's first answer.
+    pub ctr_fit_secs: u64,
 }
 
 /// Every value `Config::build` needs, already resolved by the caller — `cfg`/`cfg_parse` for
@@ -125,6 +127,7 @@ pub(crate) struct Fields {
     pub vm_budget_secs: u64,
     pub build_budget_secs: u64,
     pub no_output_secs: u64,
+    pub ctr_fit_secs: u64,
 }
 
 /// [`cfg`], refused with this binary's own "round-vm: " prefix (its existing error idiom —
@@ -306,6 +309,7 @@ impl Config {
             vm_budget_secs: num_env("SPIRA_ROUND_VM_PHASE_VM_SECS", 300)?,
             build_budget_secs: num_env("SPIRA_ROUND_VM_PHASE_BUILD_SECS", 600)?,
             no_output_secs: must_cfg_parse("SPIRA_ROUND_VM_NO_OUTPUT_SECS")?,
+            ctr_fit_secs: must_cfg_parse("SPIRA_ROUND_VM_CTR_FIT_SECS")?,
         }))
     }
 
@@ -351,6 +355,7 @@ impl Config {
             vm_budget_secs: f.vm_budget_secs,
             build_budget_secs: f.build_budget_secs,
             no_output: Duration::from_secs(f.no_output_secs),
+            ctr_fit_secs: f.ctr_fit_secs,
         }
     }
 }
@@ -510,6 +515,7 @@ mod tests {
             vm_budget_secs: 300,
             build_budget_secs: 600,
             no_output_secs: 180,
+            ctr_fit_secs: 120,
             collector_endpoint: String::new(),
         }
     }

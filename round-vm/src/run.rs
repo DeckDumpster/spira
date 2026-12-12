@@ -235,6 +235,8 @@ pub struct BatchJob {
     pub pids_limit: u64,
     /// Seconds the VM waits for the unit-test job once the cap clock has stopped.
     pub post_guard_secs: u64,
+    /// Seconds the script waits for the container backend's first answer (`$30`).
+    pub ctr_fit_secs: u64,
     /// Mirror ref `base` holds the landing ref; set: the round lints before its suites.
     pub lint: bool,
     /// The head's image tag as the host computed it; set, the preflight refuses an absent image
@@ -443,20 +445,30 @@ ctr_init() {
 }
 ctr() { "${ctr_argv[@]}" "$@"; }
 ctr_where() { if [ "$ctr_backend" = docker ]; then echo "docker at $ctr_endpoint"; else echo "$ctr_backend"; fi; }
+ctr_probe() {
+    local rc
+    out="$(timeout "$ctr_fit_secs" "${ctr_argv[@]}" info --format "$1" 2>&1)" && return 0
+    rc=$?
+    if [ "$rc" = 124 ]; then
+        out="the probe was cut at its ${ctr_fit_secs}s deadline"
+    else
+        out="refused: ${out##*$'\n'}"
+    fi
+    echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon does not answer ($out)" >&2
+    return 1
+}
 ctr_fit() {
     local out
     ctr_init || return 1
     if [ "$ctr_backend" = docker ]; then
-        out="$(timeout 20 "${ctr_argv[@]}" info --format '{{.ID}} {{.SecurityOptions}}' 2>&1)" \
-            || { echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon does not answer (${out##*$'\n'})" >&2; return 1; }
+        ctr_probe '{{.ID}} {{.SecurityOptions}}' || return 1
         case "$out" in
             *name=rootless*) ;;
             *) echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon is not rootless" >&2; return 1 ;;
         esac
         ctr_daemon="${out%% *}"
     else
-        out="$(timeout 20 "${ctr_argv[@]}" info --format '{{.Host.Hostname}}' 2>&1)" \
-            || { echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon does not answer (${out##*$'\n'})" >&2; return 1; }
+        ctr_probe '{{.Host.Hostname}}' || return 1
         ctr_daemon="$out"
     fi
 }
@@ -486,7 +498,7 @@ ctr_remove_cid() {
 /// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(
     r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}" ctr_fit_secs="${30}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -631,7 +643,7 @@ pub const REMOTE_SCRIPT: &str = concat!(
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
@@ -1820,6 +1832,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
         Backend::Docker { endpoint } => endpoint.clone(),
     });
     args.push(job.components.join(" "));
+    args.push(job.ctr_fit_secs.to_string());
     args
 }
 
@@ -4883,6 +4896,7 @@ fn on_vm_run(
         testenv_limits: cfg.testenv_limits.clone(),
         pids_limit: cfg.pids_limit,
         post_guard_secs: cfg.post_guard_secs,
+        ctr_fit_secs: cfg.ctr_fit_secs,
         lint: lints(args),
         image_tag: env.host.image_tag(&args.tree_dir, commit_sha).map_err(|e| eprintln!("round-vm run: no image tag for the preflight ({e}) — the round checks the image only after its builds")).ok(),
         round_ref: round_ref.to_string(),
@@ -8840,6 +8854,7 @@ mod tests {
             cap_secs: 900,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             post_guard_secs: 600,
+            ctr_fit_secs: 120,
             lint: false,
             image_tag: None,
             ssh_log: PathBuf::from("ssh.log"),
@@ -8863,7 +8878,7 @@ mod tests {
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -8956,6 +8971,7 @@ mod tests {
                 ("port", job.mirror_port.to_string()),
                 ("ctr_backend", "podman".into()),
                 ("ctr_endpoint", String::new()),
+                ("ctr_fit_secs", job.ctr_fit_secs.to_string()),
             ],
         );
     }
@@ -9008,6 +9024,7 @@ mod tests {
                 ("ctr_backend", "podman".into()),
                 ("ctr_endpoint", String::new()),
                 ("components", String::new()),
+                ("ctr_fit_secs", job.ctr_fit_secs.to_string()),
             ],
         );
     }
@@ -9190,14 +9207,15 @@ mod tests {
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
-        assert!(remote_command(&job)
-            .ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''"));
+        assert!(remote_command(&job).ends_with(
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'"
+        ));
     }
 
     #[test_id(thuax12)]
@@ -9228,7 +9246,7 @@ mod tests {
             ..sample_job()
         };
         assert!(remote_command(&job)
-            .ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' '' ''"));
+            .ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120'"));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(
@@ -9682,6 +9700,7 @@ mod tests {
             cap_secs: 1,
             testenv_limits: "x".into(),
             post_guard_secs: 1,
+            ctr_fit_secs: 1,
             lint: false,
             image_tag: None,
             ssh_log: PathBuf::from("ssh.log"),
@@ -9700,7 +9719,7 @@ mod tests {
             cancel: Default::default(),
         };
         assert!(remote_command(&job)
-            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' ''"));
+            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1'"));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
             "the script never carries a key"
@@ -10413,6 +10432,7 @@ mod tests {
             vm_budget_secs: 300,
             build_budget_secs: 600,
             no_output_secs: 0,
+            ctr_fit_secs: 120,
             collector_endpoint: String::new(),
         });
         Fixture {
@@ -12090,7 +12110,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         job.container = pass_container(Some(&plan), "vm-3");
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
-        assert!(cmd.ends_with(" 'podman' '' ''"), "{cmd}");
+        assert!(cmd.ends_with(" 'podman' '' '' '120'"), "{cmd}");
         assert!(!cmd.contains("docker"), "{cmd}");
     }
 
@@ -12104,7 +12124,10 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let mut job = sample_job();
         job.container = pass_container(Some(&plan), crate::host::HOST_HANDLE);
         let cmd = remote_command(&job);
-        assert!(cmd.ends_with(&format!(" 'docker' '{DOCKER}' ''")), "{cmd}");
+        assert!(
+            cmd.ends_with(&format!(" 'docker' '{DOCKER}' '' '120'")),
+            "{cmd}"
+        );
         assert_eq!(
             pass_container(None, crate::host::HOST_HANDLE),
             Backend::Podman
@@ -12546,9 +12569,8 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         go(&fx, &remote, &foreign_args(&fx));
         let jobs = remote.jobs.lock().unwrap();
         assert!(
-            jobs.iter()
-                .any(|j| j.starts_with("bash -c ")
-                    && j.ends_with(" '12345' 'r-1' '' 'podman' '' ''")),
+            jobs.iter().any(|j| j.starts_with("bash -c ")
+                && j.ends_with(" '12345' 'r-1' '' 'podman' '' '' '120'")),
             "{jobs:?}"
         );
     }

@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=round
+DOC=SPIRA_ROUND_VM_CTR_FIT_SECS — how long a round VM script waits for its container backend to answer `info` before the pass ends with a setup fault that holds no verdict.
+SCHEMA=Seconds the round script waits for the container backend's first answer; on a loaded host the daemon can take far longer than on an idle one (default 120).
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ROUND_VM_CTR_FIT_SECS:=120}"
+SPIRA_CONF_DEFAULT_EOF
