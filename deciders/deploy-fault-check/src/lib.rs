@@ -138,6 +138,13 @@ pub struct Retry {
     pub held: bool,
 }
 
+impl Retry {
+    /// Whether the rolled-back head is activated again in a unit of its own.
+    pub fn redrive(&self) -> bool {
+        self.host_fault || self.cause.is_some()
+    }
+}
+
 /// How a retry ended, as the runner answers it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -895,6 +902,7 @@ mod tests {
         for stamp in [String::new(), format!("{HEAD} {}", NOW_S - 1)] {
             let (retry, _, _) = the_retry(&retried(&stamp, cause, "rolled_back"));
             assert_eq!((retry.cause, retry.host_fault), (cause, false), "{stamp}");
+            assert!(retry.redrive());
         }
         let failed = format!("{HEAD} {}\nid-1\nretry failed", NOW_S - 1);
         let d = retried(&failed, cause, "rolled_back");

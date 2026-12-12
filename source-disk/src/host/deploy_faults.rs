@@ -87,6 +87,10 @@ fn release_status(
     }
     let v: serde_json::Value =
         serde_json::from_slice(&o.stdout).map_err(|e| format!("release status --json: {e}"))?;
+    Ok(head_status(&v, head))
+}
+
+fn head_status(v: &serde_json::Value, head: &str) -> (String, String, Option<Cause>) {
     let current = v["current"].as_str().unwrap_or("").to_string();
     let release = v["releases"]
         .as_array()
@@ -98,7 +102,7 @@ fn release_status(
     let cause = release
         .and_then(|r| r["cause"].as_str())
         .and_then(Cause::parse);
-    Ok((current, state, cause))
+    (current, state, cause)
 }
 
 fn standing_of(
@@ -245,6 +249,28 @@ pub fn read(env: &Env) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tgkcxpg)]
+    #[test]
+    fn a_rolled_back_head_carries_the_cause_the_release_state_records_and_the_two_enums_agree() {
+        let status = serde_json::json!({"current": "c0", "releases": [
+            {"sha": "h1", "state": "rolled_back", "cause": "store_cannot_tell"},
+            {"sha": "h2", "state": "rolled_back", "cause": null},
+        ]});
+        assert_eq!(
+            head_status(&status, "h1"),
+            (
+                "c0".into(),
+                "rolled_back".into(),
+                Some(Cause::StoreCannotTell)
+            )
+        );
+        assert_eq!(head_status(&status, "h2").2, None);
+        assert_eq!(
+            Cause::parse(release::machine::Cause::StoreCannotTell.as_str()),
+            Some(Cause::StoreCannotTell)
+        );
+    }
 
     #[test_id(tp344o5)]
     #[test]

@@ -536,6 +536,24 @@ mod tests {
         assert_eq!(Release::from_json(&bad).unwrap().events[0].ready, None);
     }
 
+    #[test_id(tof7jdl)]
+    #[test]
+    fn a_rollback_cause_is_written_read_back_and_shown_by_the_status_json() {
+        let mut r = at(Published);
+        let detail = Detail {
+            cause: Some(Cause::StoreCannotTell),
+            ..Detail::default()
+        };
+        r.record_with(RolledBack, "down", 7, &detail).unwrap();
+        let back = Release::from_json(&r.to_json().to_string()).unwrap();
+        assert_eq!(
+            back.events.last().unwrap().cause,
+            Some(Cause::StoreCannotTell)
+        );
+        assert_eq!(back.status_json(8)["cause"], "store_cannot_tell");
+        assert!(at(Published).status_json(8)["cause"].is_null());
+    }
+
     #[test_id(tgh7esx)]
     #[test]
     fn every_legal_transition_applies_and_is_recorded() {

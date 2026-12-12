@@ -543,7 +543,7 @@ pub fn deploy(site: &Site, input: &str) -> Result<String, String> {
             identity: &r.identity,
             built: cfg.releases.as_deref(),
             behind: (&r.current, &r.state, &r.repo),
-            redrive: r.host_fault || r.cause.is_some(),
+            redrive: r.redrive(),
         },
     );
     let answer = match tried {
