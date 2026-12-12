@@ -25,6 +25,11 @@ name = "spira-lint"
 path = "src/main.rs"
 test = false
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

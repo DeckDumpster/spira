@@ -51,6 +51,7 @@ pub mod no_download_install;
 pub mod one_runtime;
 pub mod otel_binaries;
 pub mod payload_argv;
+pub mod persona_prompt_refs;
 pub mod plan_matrix;
 pub mod pool_state_readers;
 pub mod proc_walk;

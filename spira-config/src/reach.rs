@@ -117,6 +117,26 @@ pub fn root_members(root: &Path) -> Result<Option<Vec<String>>, String> {
     Ok(Some(disk_members(root, &manifest).unwrap_or_default()))
 }
 
+/// The binaries a member ships: its `[[bin]]` names, or with none the package name when it has a
+/// `src/main.rs`, as cargo does.
+pub fn member_bins(manifest: &toml::Table, has_main: bool) -> Result<Vec<String>, String> {
+    let name_of = |t: Option<&toml::Value>| {
+        t.and_then(|t| t.get("name"))
+            .and_then(|n| n.as_str())
+            .map(str::to_string)
+    };
+    match manifest.get("bin").and_then(|b| b.as_array()) {
+        Some(bins) if !bins.is_empty() => bins
+            .iter()
+            .map(|b| name_of(Some(b)).ok_or_else(|| "has a [[bin]] with no name".to_string()))
+            .collect(),
+        _ if has_main => name_of(manifest.get("package"))
+            .map(|n| vec![n])
+            .ok_or_else(|| "has src/main.rs but no [package].name".to_string()),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// `dir` and the directory of every crate that depends on it, transitively.
 pub fn dependents_of<'a>(crates: &'a [Krate], dir: &'a str, with_dev: bool) -> BTreeSet<&'a str> {
     let mut seen: BTreeSet<&str> = BTreeSet::from([dir]);
