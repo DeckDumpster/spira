@@ -2,7 +2,11 @@
 //! the engine fetching what moved and the states from a served `spira-lc` store under the task's
 //! name, a request's content answered by a double (the served fixture holds no content store),
 //! and the conditions it holds published as `watch.publish`.
+//!
+//! The filing tests instead serve a real content store (`testkit::filing_store`), so the decider's
+//! `work skuld-*` calls reach `bead.sh` as they do in service.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts};
@@ -13,6 +17,7 @@ use runtime::facts::FactSource;
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND, STORE_CALL};
+use testkit::filing_store::FilingStore;
 use testkit::lc_store::LcStore;
 
 use super::{reads_and_undeclared, registration};
@@ -336,4 +341,400 @@ fn a_carry_with_no_revision_takes_the_head_as_its_baseline_and_holds_nothing_rai
     )
     .expect("the carry parses");
     assert_eq!(carry.through, Some(head(&store)));
+}
+
+const FILING_ROSTER: &str = r#"["builder","skuld","source-check"]"#;
+
+/// The served content store, and what a filing test reads and writes in it.
+struct Filer(FilingStore);
+
+impl std::ops::Deref for Filer {
+    type Target = FilingStore;
+    fn deref(&self) -> &FilingStore {
+        &self.0
+    }
+}
+
+impl Filer {
+    fn new(tag: &str) -> Filer {
+        Filer(FilingStore::serving(
+            tag,
+            &[("SPIRA_RUNES", FILING_ROSTER), ("SPIRA_SKULD_LABEL", "skuld")],
+        ))
+    }
+
+    fn create(&self, title: &str, labels: &str, priority: &str) -> String {
+        let out = self.ok(&[
+            "content", "create", title, "--silent", "-l", labels, "-p", priority, "-d",
+            "## Build\nthe old thing",
+        ]);
+        out.lines().last().expect("an id").trim().to_string()
+    }
+
+    fn row(&self, id: &str) -> serde_json::Value {
+        let out = self.ok(&["show", id]);
+        serde_json::Deserializer::from_str(&out)
+            .into_iter::<serde_json::Value>()
+            .next()
+            .unwrap()
+            .unwrap()["bead"]
+            .clone()
+    }
+
+    fn express(&self, id: &str) -> bool {
+        matches!(
+            self.row(id)["express"].as_str(),
+            Some("1" | "true")
+        )
+    }
+
+    fn event(&self, id: &str, kind: &str) {
+        let row = self.row(id);
+        self.ok(&[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            row["state"].as_str().expect("a state"),
+            "--version",
+            row["version"].as_str().unwrap_or(&row["version"].to_string()),
+            "--actor",
+            "t",
+            "--kind",
+            kind,
+        ]);
+    }
+
+    fn issue(&self, id: &str) -> serde_json::Value {
+        let out = self.ok(&["content", "show", id, "--json"]);
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()[0].clone()
+    }
+
+    /// A DONE Skuld request whose `notes` its session wrote, the source check matching them.
+    /// The revision the decider has read to is taken before it ends.
+    fn request(&self, notes: &[&str], express: bool) -> (String, u64) {
+        let id = self.create("Plan the work", "repo:demo,skuld", "1");
+        self.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+        for note in notes {
+            self.ok(&["work", &id, "note", note, "--writer", "session"]);
+        }
+        if express {
+            self.ok(&["express", &id]);
+        }
+        self.judge(&id);
+        let carried = head_of(&self.ok(&["event-seq", "--head"]));
+        self.event(&id, r#"{"Done":{"delivers":"the drafts"}}"#);
+        (id, carried)
+    }
+
+    fn judge(&self, request: &str) {
+        let shown = self.issue(request);
+        let metadata = shown["metadata"].as_object().cloned().unwrap_or_default();
+        let session = drafts::Session::read(shown["notes"].as_str().unwrap(), &metadata)
+            .expect("the notes read");
+        let record = drafts::source_check::Record {
+            call: drafts::source_check::Call::Match,
+            judged: drafts::source_check::judgeable(&session, &metadata),
+            ledger: serde_json::json!({}),
+        };
+        let pair = format!("{}={}", record.key(), record.encode());
+        self.ok(&["content", "update", request, "--set-metadata", &pair]);
+    }
+
+    /// The items filed from a request, by title.
+    fn items(&self) -> Vec<serde_json::Value> {
+        let out = self.ok(&[
+            "content", "list", "--label", "plan", "--all", "--limit", "0", "--json",
+        ]);
+        serde_json::from_str(&out[out.find('[').expect("a list")..]).expect("a json list")
+    }
+
+    fn filed_as(&self, request: &str, title: &str) -> String {
+        let key = draft_key(DraftMark::Filed, title);
+        self.issue(request)["metadata"][&key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{title} is not recorded as filed"))
+            .to_string()
+    }
+}
+
+fn head_of(printed: &str) -> u64 {
+    let seen: serde_json::Value = serde_json::from_str(printed).expect("event-seq is json");
+    seen["seq"].as_u64().expect("event-seq names a seq")
+}
+
+/// The row over the filing world. While `lose` is set, a filing is made and its answer lost; while
+/// `down` is set, none is made.
+struct Filing {
+    w: World,
+    called: Arc<Mutex<Vec<Vec<String>>>>,
+    lose: Arc<AtomicBool>,
+    down: Arc<AtomicBool>,
+}
+
+fn filing_world(filer: &Filer, carried: u64) -> Filing {
+    let (_, stream, tick) = task_kernel::decide::boot(sd::NAME);
+    let socket = filer.socket().to_path_buf();
+    let called = Arc::new(Mutex::new(vec![]));
+    let lose = Arc::new(AtomicBool::new(false));
+    let down = Arc::new(AtomicBool::new(false));
+    let (calls, lost, unreachable) = (called.clone(), lose.clone(), down.clone());
+    let rig = TaskRig::new(1, registration_of())
+        .expect("the row boots")
+        .with_facts(Arc::new(StoreFacts {
+            lc_socket: socket.clone(),
+            bound: FETCH_BOUND,
+        }))
+        .double(STORE_CALL, move |input| {
+            let argv = decider::store_argv(input).expect("a store call names its argv");
+            let filing = argv.first().is_some_and(|a| a == "work");
+            if filing {
+                calls.lock().unwrap().push(argv);
+                if unreachable.load(Ordering::SeqCst) {
+                    return Err("the store is unreachable".into());
+                }
+            }
+            let answer = runtime::ports::task_scope::as_task(sd::NAME, || {
+                store_call(&socket, FETCH_BOUND, input)
+            });
+            match filing && lost.load(Ordering::SeqCst) {
+                true => Err("the answer was lost".into()),
+                false => answer,
+            }
+        })
+        .double("watch.publish", |_| Ok(String::new()));
+    let mut w = World {
+        rig,
+        stream,
+        tick,
+        since: Arc::default(),
+    };
+    w.resumed_from(carried, "{}");
+    Filing { w, called, lose, down }
+}
+
+impl Filing {
+    fn again(&mut self) {
+        self.w.rig.boot_again().expect("the next turn runs");
+        self.w.rig.advance(0).expect("the look ends");
+    }
+
+    fn filings(&self) -> usize {
+        self.called.lock().unwrap().len()
+    }
+
+    /// The lines published once, to `watch/skuld-drafts/event`.
+    fn said(&self) -> Vec<String> {
+        self.w
+            .published()
+            .iter()
+            .filter_map(|p| p["event"]["text"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// The line held for `request`, as last published; `None` once cleared or never held.
+    fn line(&self, request: &str) -> Option<String> {
+        self.w.published().iter().fold(None, |held, p| {
+            if p["clear"].as_array().is_some_and(|c| c.iter().any(|i| i == request)) {
+                None
+            } else {
+                p["set"][request]["text"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or(held)
+            }
+        })
+    }
+}
+
+const ONE: &str = "### Draft: One\n\n## Build\nthe first thing\nDepends: none";
+const BY_HAND: &str = "### Draft: By hand\n\n## Build\nthe third thing\nDepends: none";
+const TWO: &str = "### Draft: Two\n\n## Build\nthe second thing\nDepends: draft 1";
+
+fn blocks(issue: &serde_json::Value) -> Vec<String> {
+    issue["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["type"] == "blocks")
+        .filter_map(|d| d["depends_on_id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test_id(tpkr5sa)]
+#[test]
+fn a_matched_requests_drafts_are_filed_in_order_with_their_edges_and_said_in_one_line() {
+    let filer = Filer::new("skuld-drafts-filed");
+    let (request, carried) = filer.request(&[ONE, TWO], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let (one, two) = (filer.filed_as(&request, "One"), filer.filed_as(&request, "Two"));
+    for id in [&one, &two] {
+        let issue = filer.issue(id);
+        assert_eq!(issue["priority"], 1, "{issue}");
+        assert_eq!(issue["metadata"]["drafted_by"], request.as_str(), "{issue}");
+        let labels = issue["labels"].to_string();
+        assert!(labels.contains("plan") && labels.contains("repo:demo"), "{labels}");
+        assert!(!filer.express(id));
+    }
+    assert_eq!(blocks(&filer.issue(&two)), std::slice::from_ref(&one));
+    assert!(blocks(&filer.issue(&one)).is_empty());
+    assert_eq!(filer.items().len(), 2);
+    let said = f.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains(&request)
+            && said[0].contains(&format!("{one} \"One\""))
+            && said[0].contains(&format!("{two} \"Two\"")),
+        "{said:?}"
+    );
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(tvpn9jr)]
+#[test]
+fn an_express_requests_items_are_filed_express() {
+    let filer = Filer::new("skuld-drafts-express");
+    let (request, carried) = filer.request(&[ONE, TWO], true);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    for title in ["One", "Two"] {
+        let id = filer.filed_as(&request, title);
+        assert!(filer.express(&id), "{title}");
+    }
+}
+
+#[test_id(tpowj97)]
+#[test]
+fn a_replacement_is_applied_while_its_item_waits_and_named_while_a_builder_holds_it() {
+    let filer = Filer::new("skuld-drafts-replace");
+    let item = |title: &str| {
+        let id = filer.create(title, "repo:demo,plan,spira", "2");
+        filer.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+        id
+    };
+    let (ready, held) = (item("Ready one"), item("Held one"));
+    filer.event(
+        &held,
+        r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800,"persona":"builder"}}"#,
+    );
+    let notes = [
+        format!("### Replace {ready}: Ready one\n\n## Build\nthe new ready body"),
+        format!("### Replace {held}: Held one\n\n## Build\nthe new held body"),
+    ];
+    let (request, carried) = filer.request(&[&notes[0], &notes[1]], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let body = |id: &str| filer.issue(id)["description"].as_str().unwrap_or("").to_string();
+    assert!(body(&ready).contains("the new ready body"), "{}", body(&ready));
+    assert!(!body(&held).contains("the new held body"));
+    let said = f.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&ready) && !said[0].contains(&held), "{said:?}");
+    let line = f.line(&request).expect("the held replacement keeps the request held");
+    assert!(line.contains(&held) && line.contains("waits"), "{line}");
+    filer.event(&held, r#""Release""#);
+    f.again();
+    assert!(body(&held).contains("the new held body"), "{}", body(&held));
+    assert_eq!(f.said().len(), 2, "{:?}", f.said());
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(tj1oufm)]
+#[test]
+fn a_refused_draft_is_named_holds_back_what_waits_on_it_and_is_not_tried_again() {
+    let filer = Filer::new("skuld-drafts-refused");
+    let bad = "### Draft: One\n\n## Build\nthe first thing\nDepends: sp-nothere";
+    let (request, carried) = filer.request(&[bad, TWO], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let line = f.line(&request).expect("held");
+    assert!(
+        line.contains("\"One\" was refused: bead: --depends-on sp-nothere: no such bead")
+            && line.contains("held back behind it: \"Two\""),
+        "{line}"
+    );
+    assert!(filer.items().is_empty());
+    assert_eq!(f.filings(), 1);
+    filer.ok(&["create-bead", "sp-other", "--repo", "demo", "--ready"]);
+    f.again();
+    assert_eq!(f.filings(), 1, "the request is unchanged");
+    let again = "### Draft: One\n\n## Build\nthe first thing\nDepends: none";
+    filer.ok(&["work", &request, "note", again, "--writer", "session"]);
+    filer.judge(&request);
+    f.again();
+    assert_eq!(filer.items().len(), 2);
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(t1rbldf)]
+#[test]
+fn a_draft_already_filed_is_not_filed_again_after_a_lost_answer_or_a_filing_by_hand() {
+    let filer = Filer::new("skuld-drafts-once");
+    let (_, carried) = filer.request(&[ONE, TWO], false);
+    let mut first = filing_world(&filer, carried);
+    first.lose.store(true, Ordering::SeqCst);
+    first.w.woken();
+    assert_eq!(filer.items().len(), 1, "the first filing was made");
+    let mut resumed = filing_world(&filer, carried);
+    resumed.w.woken();
+    assert_eq!(filer.items().len(), 2);
+    resumed.again();
+    assert_eq!(filer.items().len(), 2);
+
+    let (hand, carried) = filer.request(&[BY_HAND], false);
+    filer.concierge(&[
+        "file", "By hand", "--for", "builder", "--repo", "demo", "--priority", "1", "--drafted-by",
+        &hand,
+    ]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.items().len(), 3);
+    assert_eq!(f.filings(), 0);
+}
+
+#[test_id(twoqpvy)]
+#[test]
+fn a_filing_that_failed_without_a_refusal_is_made_again_after_a_cadence() {
+    let filer = Filer::new("skuld-drafts-retry");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.down.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let line = f.line(&request).expect("held");
+    assert!(!line.contains("refused") && filer.items().is_empty(), "{line}");
+    f.down.store(false, Ordering::SeqCst);
+    f.w.rig.advance(sd::CADENCE_MS).expect("the retry wake");
+    assert_eq!(filer.items().len(), 1);
+    assert_eq!(f.filings(), 2);
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(turde5l)]
+#[test]
+fn a_filing_whose_answer_was_lost_is_announced_by_the_next_look() {
+    let filer = Filer::new("skuld-drafts-late");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.lose.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let id = filer.filed_as(&request, "One");
+    assert!(f.said().is_empty());
+    f.lose.store(false, Ordering::SeqCst);
+    f.w.rig.advance(sd::CADENCE_MS).expect("the retry wake");
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
+    assert_eq!(filer.items().len(), 1);
+}
+
+#[test_id(turdeqz)]
+#[test]
+fn a_draft_recorded_filed_before_its_express_mark_was_written_is_marked_by_the_next_call() {
+    let filer = Filer::new("skuld-drafts-half");
+    let (request, _) = filer.request(&[ONE], true);
+    let half = filer.create("One", "plan,repo:demo", "1");
+    let mark = format!("{}={half}", drafts::draft_key(drafts::DraftMark::Filed, "One"));
+    filer.ok(&["content", "update", &request, "--set-metadata", &mark]);
+    filer.ok(&["work", "-", "skuld-file", &request, "One", "--actor", drafts::FILER]);
+    assert!(filer.express(&half));
 }

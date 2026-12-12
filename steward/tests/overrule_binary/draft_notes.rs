@@ -24,15 +24,15 @@ impl World {
 
     /// The record as the store holds it, set past the verbs, which refuse to write it.
     fn set_record(&self, id: &str, record: &str) {
-        let meta = std::fs::read_to_string(Path::new(&self._beads.db).join(".beads/metadata.json"))
+        let (db, port) = self.store.database();
+        let meta = std::fs::read_to_string(Path::new(db).join(".beads/metadata.json"))
             .expect("the bead store names its database");
         let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
         let sql = format!(
             "UPDATE `{}`.issues SET metadata = JSON_SET(metadata, '$.note_writers', '{record}') WHERE id = '{id}'",
             meta["dolt_database"].as_str().unwrap()
         );
-        let dolt = super::dolt().expect("a world has a dolt");
-        let port = self._beads.port.parse().expect("testdb names its port");
+        let dolt = testkit::filing_store::dolt().expect("a world has a dolt");
         testenv::testdb::dolt_sql(Path::new(&dolt), port, None, ["-q", &sql]).unwrap();
     }
 
@@ -89,7 +89,7 @@ impl World {
         body: Option<&str>,
         depends: Option<&str>,
     ) -> (Option<i32>, String) {
-        let path = self.dir.join("filed-body.md");
+        let path = self.dir().join("filed-body.md");
         if let Some(body) = body {
             std::fs::write(&path, body).unwrap();
         }

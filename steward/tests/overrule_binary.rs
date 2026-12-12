@@ -3,6 +3,8 @@ extern crate spira_test_id;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use testkit::filing_store::FilingStore;
+
 const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\n- 2026-12-05: \"approved\"\n## Known departures\nnone\n";
 #[path = "overrule_binary/draft_notes.rs"]
 mod draft_notes;
@@ -27,85 +29,22 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-fn dolt() -> Option<String> {
-    let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::var("TESTDB_DOLT")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .or_else(|| {
-            format!("{path}:{declared}:{home}/spira-env/bin")
-                .split(':')
-                .map(|d| Path::new(d).join("dolt"))
-                .find(|p| p.is_file())
-                .map(|p| p.display().to_string())
-        })
-}
-
-/// A private beads server, taken down with the world; `None` where there is no dolt.
-struct Beads {
-    fixture: String,
-    db: String,
-    port: String,
-}
-
-impl Beads {
-    fn up(root: &Path) -> Option<Beads> {
-        let dolt = dolt();
-        let Some(dolt) = dolt else {
-            eprintln!("SKIP: no dolt on PATH, spira.path or ~/spira-env/bin");
-            return None;
-        };
-        let schema = testkit::manifest_dir().join("../spira-lc/beads-schema.sql");
-        let out = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "up", "--tag", "steward-overrule", "--dolt", &dolt])
-            .arg("--schema")
-            .arg(schema)
-            .arg("--root")
-            .arg(root)
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(
-            out.status.success(),
-            "testdb up: {text}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let said = |key: &str| {
-            text.lines()
-                .find_map(|l| l.strip_prefix(&format!("{key}=")))
-                .unwrap_or_default()
-                .to_string()
-        };
-        Some(Beads {
-            fixture: said("TESTDB_FIXTURE"),
-            db: said("TESTDB_DIR"),
-            port: said("TESTDB_SERVER_PORT"),
-        })
-    }
-}
-
-impl Drop for Beads {
-    fn drop(&mut self) {
-        let _ = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "down", "--fixture", &self.fixture])
-            .output();
-    }
-}
-
 /// A product repository and a real store; its `queue` lands the branch it is handed.
 struct World {
-    dir: testkit::TempDir,
-    toml: PathBuf,
-    _beads: Beads,
+    store: FilingStore,
 }
 
 impl World {
+    /// `None` where there is no dolt.
     fn new() -> Option<World> {
-        let dir = testkit::TempDir::new("steward-overrule");
-        let beads = Beads::up(&dir.join("db"))?;
-        let repo = dir.join("repo");
+        if testkit::filing_store::dolt().is_none() {
+            eprintln!("SKIP: no dolt in TESTDB_DOLT, on PATH or in ~/spira-env/bin");
+            return None;
+        }
+        let w = World {
+            store: FilingStore::unserved("steward-overrule", &[]),
+        };
+        let repo = w.repo();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(repo.join(".spira")).unwrap();
         std::fs::write(repo.join("src/a.rs"), "").unwrap();
@@ -113,110 +52,39 @@ impl World {
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "base"]);
-        for sub in ["run", "bin", "release/bin"] {
-            std::fs::create_dir_all(dir.join(sub)).unwrap();
-        }
+        std::fs::create_dir_all(w.dir().join("bin")).unwrap();
         // Copied by a child, so no fork here holds a write handle on a program about to run.
         let copied = Command::new("cp")
             .arg(testkit::bin_exe("steward"))
-            .arg(dir.join("bin/steward"))
+            .arg(w.dir().join("bin/steward"))
             .status()
             .unwrap();
         assert!(copied.success());
         testkit::write_exe(
-            dir.join("bin/queue"),
+            w.dir().join("bin/queue"),
             &format!(
                 "#!/bin/sh\ngit -C '{}' merge -q --ff-only \"$2\"\n",
                 repo.display()
             ),
         );
-        let map = dir.join("repos");
         std::fs::write(
-            &map,
+            w.dir().join("repos"),
             format!("demo|{}|queue.local|main||\n", repo.display()),
         )
         .unwrap();
-        let harness = spira_config::resolve::locate_home_for_process().unwrap();
-        std::fs::write(
-            dir.join("guards"),
-            "law-fixture | refuse | forbidden phrase\n",
-        )
-        .unwrap();
-        let toml = spira_config::process::fixture_toml(
-            &dir,
-            &[
-                ("SPIRA_DB", &beads.db),
-                ("SPIRA_BEADS_SQL_HOST", "127.0.0.1"),
-                ("SPIRA_BEADS_SQL_PORT", &beads.port),
-                ("SPIRA_BEADS_SQL_USER", "spira_lc_ro"),
-                (
-                    "SPIRA_BEADS_SQL_PASSWORD_FILE",
-                    &dir.join("reader.credential").display().to_string(),
-                ),
-                (
-                    "SPIRA_BEADS_SQL_WRITER_PASSWORD_FILE",
-                    &dir.join("writer.credential").display().to_string(),
-                ),
-                (
-                    "SPIRA_RUNES_DIR",
-                    &harness.join("runes").display().to_string(),
-                ),
-                (
-                    "SPIRA_STATUTE_GUARDS",
-                    &dir.join("guards").display().to_string(),
-                ),
-                ("SPIRA_WORKSPACES", &dir.display().to_string()),
-                ("SPIRA_RUN", &dir.join("run").display().to_string()),
-                (
-                    "SPIRA_LC_STORE_PATH",
-                    &dir.join("control.db").display().to_string(),
-                ),
-                ("SPIRA_REPO_MAP", &map.display().to_string()),
-                ("SPIRA_HOME_REPO", "elsewhere"),
-                ("SPIRA_OPERATOR_ACTOR", "pat"),
-                ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9"),
-            ],
-        );
-        let w = World {
-            dir,
-            toml,
-            _beads: beads,
-        };
-        for verb in [
-            "admin-create-store",
-            "admin-provision-reader",
-            "admin-provision-writer",
-        ] {
-            w.lc(&[verb]);
-        }
         Some(w)
     }
 
-    fn repo(&self) -> PathBuf {
-        self.dir.join("repo")
+    fn dir(&self) -> &testkit::TempDir {
+        self.store.dir()
     }
 
     fn command(&self, program: &Path) -> Command {
-        let home = spira_config::resolve::locate_home_for_process().unwrap();
-        let mut c = Command::new(program);
-        c.env_clear()
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    testkit::bin_exe("spira-config").parent().unwrap().display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("SPIRA_TOML", &self.toml)
-            .env("SPIRA_HOME", &home)
-            .env("SPIRA_RELEASE", self.dir.join("release"))
-            .env("SPIRA_REPO_MAP", self.dir.join("repos"))
-            .env("SPIRA_LC_BIN", testkit::bin_exe("spira-lc"))
-            .env("BEAD_CONTRACT_CONSIDERED", "a fixture repository")
-            .env("HOME", self.dir.join("home"))
-            .env("TMPDIR", self.dir.path());
-        c
+        self.store.command(program)
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir().join("repo")
     }
 
     /// Runs the command `make` builds. A guard step cut by the served deadline answers before
@@ -308,7 +176,7 @@ impl World {
 
     fn overrule(&self, args: &[&str]) -> (Option<i32>, String) {
         self.run(|| {
-            let mut c = self.command(&self.dir.join("bin/steward"));
+            let mut c = self.command(&self.dir().join("bin/steward"));
             c.arg("overrule").args(args);
             c
         })
@@ -358,7 +226,7 @@ impl World {
 
     fn brief_check(&self) {
         let said = self.run(|| {
-            let mut c = self.command(&self.dir.join("bin/steward"));
+            let mut c = self.command(&self.dir().join("bin/steward"));
             c.arg("brief-check").arg(self.repo());
             c
         });
@@ -514,7 +382,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
     w.row(&ruling, &["--ready"]);
     w.answered("sp-ask1", "file it as written");
 
-    let body = w.dir.join("draft.md");
+    let body = w.dir().join("draft.md");
     std::fs::write(&body, DRAFT).unwrap();
     let file = || w.file_draft(&request, &body);
     let (code, said) = file();
@@ -560,7 +428,7 @@ fn an_overrule_of_a_request_without_a_match_admits_its_drafts_and_records_the_wh
     );
     w.lc(&["content", "update", &request, "--set-metadata", &pair]);
     w.answered("sp-ask1", "the source is the operator's own words");
-    let body = w.dir.join("draft.md");
+    let body = w.dir().join("draft.md");
     std::fs::write(&body, DRAFT).unwrap();
 
     let (code, said) = w.file_draft(&request, &body);

@@ -4,6 +4,9 @@
 //! of each that is DONE; the decision over what it read is `settle`. The first look takes the
 //! head as its baseline, so a request that was DONE before the task ran is not raised.
 //!
+//! Where the source check has no objection to a request's drafts, the look files them, and applies
+//! its replacements, through `work skuld-file` and `work skuld-amend`.
+//!
 //! The same look files the source-check pass: for a request it read as DONE whose drafts or
 //! amendments no recorded verdict lists, while `source-check` is rostered. A request that was DONE
 //! before the baseline is reached by a catch-up, listed once and held to a ceiling of passes open.
@@ -16,7 +19,10 @@ use decider::{
     Row, Values, PUBLISH, STORE_CALL,
 };
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_of, uncovered, Pass};
-use drafts::{draft_dispositions, unjudged, Called, Disposition, Session};
+use drafts::{
+    depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
+    unjudged, Called, DraftMark, Disposition, Filing as Answer, Kind, Session,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -37,6 +43,19 @@ const MOVED: &str = "moved";
 const STATES: &str = "states";
 const ROSTER: &str = "roster";
 const FILE_DEADLINE_MS: u64 = 60_000;
+/// A filing or replacement is waited on as long as the store's client waits for it to run.
+const CALL_DEADLINE_MS: u64 = 330_000;
+/// The verbs that file a matched draft and apply a matched replacement.
+const FILE_VERB: &str = "skuld-file";
+const AMEND_VERB: &str = "skuld-amend";
+/// The request-metadata records whose change makes a refused filing worth trying again.
+const RECORDS: [&str; 5] = [
+    "skuld_declined.",
+    "steward_verdict.",
+    "steward_overrule.",
+    source_check::VERDICT_PREFIX,
+    source_check::OVERRULE_PREFIX,
+];
 /// The most revisions one read of what moved covers, as the store's other readers take.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
 /// The most states one read asks for.
@@ -79,6 +98,124 @@ pub struct Req {
     /// Where the source check stands over the drafts.
     #[serde(default)]
     pub check: Check,
+    /// The unfiled drafts and replacements, in note order.
+    #[serde(default)]
+    pub todo: Vec<Todo>,
+    /// The items the drafts `todo` waits on by number are already filed as.
+    #[serde(default)]
+    pub filed: BTreeMap<String, String>,
+    /// A digest of the notes and draft records, which a refusal is remembered against.
+    #[serde(default)]
+    pub inputs: String,
+}
+
+/// One draft to file, or one replacement to apply.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub title: String,
+    pub replaces: Option<String>,
+    pub depends: Vec<Dep>,
+}
+
+/// What a draft's `Depends:` line names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dep {
+    Bead(String),
+    /// Another draft of the request, by title.
+    Draft(String),
+}
+
+/// A filing the guards refused, and the request as it then stood.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub inputs: String,
+    pub why: String,
+}
+
+type Refusals = BTreeMap<String, BTreeMap<String, Refusal>>;
+/// The calls made and not yet answered, by request and title, each with the item it replaces.
+type Unanswered = BTreeMap<String, BTreeMap<String, Option<String>>>;
+
+fn refusal<'a>(refused: &'a Refusals, r: &Req, title: &str) -> Option<&'a Refusal> {
+    refused.get(&r.id)?.get(title).filter(|x| x.inputs == r.inputs)
+}
+
+impl Req {
+    /// The ids `--depends-on` names for `t`; `None` while a draft it names is not filed.
+    fn waits_on(&self, t: &Todo) -> Option<Vec<String>> {
+        t.depends
+            .iter()
+            .map(|d| match d {
+                Dep::Bead(id) => Some(id.clone()),
+                Dep::Draft(title) => self.filed.get(title).cloned(),
+            })
+            .collect()
+    }
+
+    /// The unfiled drafts that name `title`, directly or through another of them.
+    fn behind(&self, title: &str) -> Vec<String> {
+        let mut blocked = vec![title.to_string()];
+        let mut at = 0;
+        while at < blocked.len() {
+            let on = Dep::Draft(blocked[at].clone());
+            for t in self.todo.iter().filter(|t| t.depends.contains(&on)) {
+                if !blocked.contains(&t.title) {
+                    blocked.push(t.title.clone());
+                }
+            }
+            at += 1;
+        }
+        blocked.split_off(1)
+    }
+
+    /// Whether the `Depends:` lines lead from `title` back to itself.
+    fn in_cycle(&self, title: &str) -> bool {
+        let on = |of: &str| {
+            self.todo
+                .iter()
+                .filter(|t| t.title == of)
+                .flat_map(|t| t.depends.iter())
+                .filter_map(|d| match d {
+                    Dep::Draft(on) => Some(on.as_str()),
+                    Dep::Bead(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut seen = BTreeSet::new();
+        let mut next = on(title);
+        while let Some(at) = next.pop() {
+            if at == title {
+                return true;
+            }
+            if seen.insert(at) {
+                next.extend(on(at));
+            }
+        }
+        false
+    }
+
+    /// Takes `title` as filed or applied as `id`.
+    fn done(&mut self, title: &str, id: &str) {
+        let Some(at) = self.todo.iter().position(|t| t.title == title) else {
+            return;
+        };
+        let t = self.todo.remove(at);
+        if let Some(item) = t.replaces {
+            self.replacing.retain(|i| *i != item);
+        }
+        self.filed.insert(title.to_string(), id.to_string());
+        self.unfiled = self.unfiled.saturating_sub(1);
+    }
+}
+
+/// Whether the source check has no objection to `r`, so what it holds unfiled is Spira's to file.
+fn matched(r: &Req, rostered: Option<bool>) -> bool {
+    rostered == Some(true)
+        && r.steward.is_none()
+        && r.held.is_empty()
+        && r.check == Check::Clear
+        && r.owed.is_empty()
+        && r.repo.is_some()
 }
 
 /// Where the source check stands over a request's drafts.
@@ -134,6 +271,22 @@ pub struct Look {
     pub links: Option<Vec<Link>>,
     /// A request this look read that the chains cached in the carry do not name.
     pub fresh: bool,
+    /// The call under way to file or apply one of `title` on `request`.
+    pub calling: Option<(String, String)>,
+    /// The states of the items to be replaced: asked while `probing`, then kept.
+    pub probing: bool,
+    pub waiting: Option<BTreeSet<String>>,
+    /// Calls this look has made and will not make again, by request and title.
+    pub tried: Vec<(String, String)>,
+    pub refusals: Refusals,
+    /// What this look filed or applied, by request, for the notice.
+    pub notices: Vec<(String, String)>,
+    /// The calls answered in this look, which are owed no longer once it is settled.
+    pub answered: Vec<(String, String)>,
+    /// The items to be replaced that were seen not to be waiting.
+    pub held_items: BTreeSet<String>,
+    /// A call that was not answered, to be made again after a cadence.
+    pub retry: bool,
 }
 
 /// A Skuld request as the chain of redrafts sees it: the origin it names and when it was made.
@@ -186,6 +339,10 @@ pub struct Carry {
     pub links: Vec<Link>,
     /// The operator ask raised for the third round of a chain, by the request it was raised on.
     pub raised: BTreeMap<String, String>,
+    /// The filings refused, by request and title.
+    pub refused: Refusals,
+    /// Journaled before the call is made: a lost answer is asked for again, so it is announced.
+    pub unanswered: Unanswered,
 }
 
 impl Carry {
@@ -272,6 +429,8 @@ fn position(links: &[Link], id: &str) -> Option<Position> {
 
 /// What a line says beyond the request: whether the check is in force, its round, the ask raised.
 struct Context<'a> {
+    refused: &'a Refusals,
+    held_items: &'a BTreeSet<String>,
     rostered: Option<bool>,
     position: Option<&'a Position>,
     ask: Option<&'a str>,
@@ -325,7 +484,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                 let repo = r.repo.as_deref().unwrap_or("<repo>");
                 return format!("{head} source check: gaps {gaps}; failing: {failing} (whole ledger: {ledger}); file a redraft request that names this one, holding the augmented brief: bead.sh file \"<title>\" --for skuld --repo {repo} --priority {n} --redraft-of {id} --body-file <the augmented brief>; nothing of this request is filed, and its redraft is checked again when it is DONE; decline these drafts: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"{}", holding(r));
             }
-            Check::Clear if r.owed.is_empty() && r.repo.is_some() => return ready(r, &head, "the source check has no objection; the drafts may be filed"),
+            Check::Clear if matched(r, cx.rostered) => return filing(r, &head, cx),
             Check::Clear => {}
         }
     }
@@ -334,6 +493,78 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
         _ => "",
     };
     ready(r, &head, note)
+}
+
+/// The line of a matched request: what stands in the way of Spira filing the rest of it.
+fn filing(r: &Req, head: &str, cx: &Context<'_>) -> String {
+    let id = &r.id;
+    let mut line = format!(
+        "{head} {} drafts, {} unfiled — the source check has no objection; Spira files them — drafts: work read {id}",
+        r.drafts, r.unfiled
+    );
+    let named = |titles: &[String]| {
+        titles.iter().map(|t| format!("\"{}\"", plain(t))).collect::<Vec<_>>().join(", ")
+    };
+    let mut said: BTreeSet<String> = BTreeSet::new();
+    let mut stuck = false;
+    for t in &r.todo {
+        let Some(x) = refusal(cx.refused, r, &t.title) else {
+            continue;
+        };
+        stuck = true;
+        let why = x.why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        line.push_str(&format!("; \"{}\" was refused: {}", plain(&t.title), plain(why)));
+        let behind = r.behind(&t.title);
+        if !behind.is_empty() {
+            line.push_str(&format!(" (held back behind it: {})", named(&behind)));
+        }
+        said.insert(t.title.clone());
+        said.extend(behind);
+    }
+    let cycle: Vec<String> = r
+        .todo
+        .iter()
+        .filter(|t| !said.contains(&t.title) && r.in_cycle(&t.title))
+        .map(|t| t.title.clone())
+        .collect();
+    if !cycle.is_empty() {
+        stuck = true;
+        line.push_str(&format!("; the Depends: lines of {} lead back to each other, so none is filed", named(&cycle)));
+        let mut behind: Vec<String> = cycle.iter().flat_map(|t| r.behind(t)).filter(|t| !cycle.contains(t)).collect();
+        behind.sort();
+        behind.dedup();
+        if !behind.is_empty() {
+            line.push_str(&format!(" (held back behind them: {})", named(&behind)));
+        }
+        said.extend(cycle);
+        said.extend(behind);
+    }
+    for t in r.todo.iter().filter(|t| !said.contains(&t.title)) {
+        if let Some(item) = &t.replaces {
+            line.push_str(&if cx.held_items.contains(item) {
+                format!("; the replacement of {item} waits until it is READY or REWORK")
+            } else {
+                format!("; the replacement of {item} is not applied yet; the call is made again")
+            });
+            continue;
+        }
+        let unfiled: Vec<String> = t
+            .depends
+            .iter()
+            .filter_map(|d| match d {
+                Dep::Draft(on) if !r.filed.contains_key(on) => Some(on.clone()),
+                _ => None,
+            })
+            .filter(|on| !r.todo.iter().any(|o| o.title == *on))
+            .collect();
+        if !unfiled.is_empty() {
+            line.push_str(&format!("; \"{}\" is held back behind {}, which is not filed", plain(&t.title), named(&unfiled)));
+        }
+    }
+    if stuck {
+        line.push_str(&format!("; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\""));
+    }
+    line
 }
 
 /// The line that says the drafts are ready, with the command that files them.
@@ -356,6 +587,30 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
     )
 }
 
+fn file_argv(request: &str, title: &str) -> Vec<String> {
+    let filing = ["work", "-", FILE_VERB, request, title];
+    filing.map(str::to_string).to_vec()
+}
+
+fn amend_argv(request: &str, item: &str, title: &str) -> Vec<String> {
+    let amending = ["work", "-", AMEND_VERB, request, item, title];
+    amending.map(str::to_string).to_vec()
+}
+
+/// The one line that says what a look filed and applied.
+fn notice(look: &Look, now_ms: u64) -> Option<Change> {
+    let mut by_request: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (request, said) in &look.notices {
+        by_request.entry(request).or_default().push(said);
+    }
+    let line = by_request
+        .iter()
+        .map(|(request, said)| format!("Skuld request {request}: {}", said.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (!line.is_empty()).then(|| conditions::report(NAME, &line, now_ms))
+}
+
 /// `event-seq`'s answer: the revision read through, and the keys that moved.
 fn seq(fact: &str, printed: &str) -> Result<(u64, Vec<String>), String> {
     let seen: Value = serde_json::from_str(printed).map_err(|e| format!("{fact} unparsed: {e}"))?;
@@ -371,19 +626,20 @@ fn seq(fact: &str, printed: &str) -> Result<(u64, Vec<String>), String> {
     Ok((through, keys))
 }
 
-/// The ids whose state, as `list --bare` prints it, leads with the capitals `DONE`.
-fn done(printed: &str) -> Result<BTreeSet<String>, String> {
+/// The ids whose state, as `list --bare` prints it, leads with the capitals of one of `wanted`.
+fn in_states(printed: &str, wanted: &[&str]) -> Result<BTreeSet<String>, String> {
     let rows: Vec<Value> =
         serde_json::from_str(printed).map_err(|e| format!("{STATES} unparsed: {e}"))?;
     Ok(rows
         .iter()
         .filter(|r| {
-            let state = r["state"].as_str().unwrap_or("");
-            state
+            let state: String = r["state"]
+                .as_str()
+                .unwrap_or("")
                 .chars()
                 .take_while(char::is_ascii_uppercase)
-                .collect::<String>()
-                == "DONE"
+                .collect();
+            wanted.contains(&state.as_str())
         })
         .filter_map(|r| r["bead_id"].as_str().map(str::to_string))
         .collect())
@@ -500,6 +756,25 @@ fn holding(r: &Req) -> String {
     )
 }
 
+/// What a draft's `Depends:` line names, a `draft K` out of range or a token that is no id left
+/// for the filing to refuse.
+fn depends_of(body: &str, blocks: &[String]) -> Vec<Dep> {
+    depends_line(body)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|t| {
+            let number = t
+                .to_ascii_lowercase()
+                .strip_prefix("draft ")
+                .and_then(|n| n.parse::<usize>().ok());
+            match number {
+                Some(n) => blocks.get(n.checked_sub(1)?).map(|t| Dep::Draft(t.clone())),
+                None => is_bead_token(&t).then_some(Dep::Bead(t)),
+            }
+        })
+        .collect()
+}
+
 /// What `content show --json` printed for the request `id`: its drafts as they stand, or nothing
 /// when it does not carry the label.
 fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String> {
@@ -562,8 +837,40 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         .filter(|r| unfiled_titles.contains(&&r.title))
         .map(|r| r.id)
         .collect();
+    let blocks = draft_blocks(&session);
+    let filed = all
+        .iter()
+        .filter_map(|(t, d)| match d {
+            Disposition::Filed(id) => Some((t.clone(), id.clone())),
+            _ => None,
+        })
+        .chain(blocks.iter().filter_map(|t| {
+            let id = metadata.get(&draft_key(DraftMark::Filed, t))?.as_str()?;
+            (!id.is_empty()).then(|| (t.clone(), id.to_string()))
+        }))
+        .collect();
+    let todo = last_headed(&session)
+        .into_iter()
+        .filter(|(h, _)| unfiled_titles.contains(&&h.title))
+        .filter_map(|(h, body)| {
+            let (replaces, depends) = match h.kind {
+                Kind::Draft => (None, depends_of(&body, &blocks)),
+                Kind::Replace(item) => (Some(item), vec![]),
+                Kind::Amend(_) => return None,
+            };
+            Some(Todo { title: h.title, replaces, depends })
+        })
+        .collect();
+    let records: String = metadata
+        .iter()
+        .filter(|(k, _)| RECORDS.iter().any(|p| k.starts_with(p)))
+        .map(|(k, v)| format!("{k}={v}\n"))
+        .collect();
     Ok(Some(Req {
         replacing,
+        todo,
+        filed,
+        inputs: drafts::digest(&format!("{notes}\0{records}")),
         id: id.to_string(),
         title: row["title"].as_str().unwrap_or("").to_string(),
         priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
@@ -641,7 +948,7 @@ impl Decide {
                 let next = Carry { look: Some(look), ..carry.clone() };
                 return Self::kept(carry, next, effects, None);
             }
-            return Self::settle(input, look, effects);
+            return Self::act(input, look, effects);
         }
         let mut look = look;
         let at = look.todo.len().min(ROUND);
@@ -666,6 +973,166 @@ impl Decide {
             && (look.fresh || gapped.iter().any(|r| !input.carried.links.iter().any(|l| l.id == r.id)))
     }
 
+    /// The next call that files or applies something the source check allows, one at a time, since
+    /// a draft may wait on the id of the one before it; then the look is settled.
+    fn act(
+        input: &Input<'_, Carry, Config>,
+        mut look: Look,
+        mut effects: Vec<Effect>,
+    ) -> Decision<Carry> {
+        let carry = input.carried;
+        let open = |look: &Look, r: &Req, t: &Todo| {
+            !look.tried.contains(&(r.id.clone(), t.title.clone()))
+                && refusal(&carry.refused, r, &t.title).is_none()
+        };
+        if look.waiting.is_none() {
+            let items: BTreeSet<&str> = look
+                .requests
+                .iter()
+                .filter(|r| matched(r, look.rostered))
+                .flat_map(|r| r.todo.iter().filter(|t| open(&look, r, t)))
+                .filter_map(|t| t.replaces.as_deref())
+                .collect();
+            if items.is_empty() {
+                look.waiting = Some(BTreeSet::new());
+            } else {
+                let ids = items.into_iter().collect::<Vec<_>>().join(",");
+                effects.push(Effect::Probe(Request::store_call(
+                    &format!("{NAME}:items:{ids}"),
+                    &["list", "--bare", "--ids", &ids],
+                    SHOW_DEADLINE_MS,
+                )));
+                look.probing = true;
+                let next = Carry { look: Some(look), ..carry.clone() };
+                return Self::kept(carry, next, effects, None);
+            }
+        }
+        let call = look.requests.iter().filter(|r| matched(r, look.rostered)).find_map(|r| {
+            r.todo.iter().filter(|t| open(&look, r, t)).find_map(|t| {
+                let argv = match &t.replaces {
+                    Some(item) => {
+                        if !look.waiting.as_ref()?.contains(item) {
+                            return None;
+                        }
+                        amend_argv(&r.id, item, &t.title)
+                    }
+                    None => {
+                        let mut argv = file_argv(&r.id, &t.title);
+                        for on in r.waits_on(t)? {
+                            argv.extend(["--depends-on".to_string(), on]);
+                        }
+                        argv
+                    }
+                };
+                Some((r, t.title.clone(), t.replaces.clone(), argv))
+            })
+        });
+        // A call whose answer was lost is made again once the records show it took.
+        let call = call.or_else(|| {
+            look.requests.iter().find_map(|r| {
+                let owed = carry.unanswered.get(&r.id)?;
+                owed.iter()
+                    .filter(|(title, _)| r.filed.contains_key(*title))
+                    .filter(|(title, _)| !look.tried.contains(&(r.id.clone(), (*title).clone())))
+                    .map(|(title, replaces)| {
+                        let argv = match replaces {
+                            Some(item) => amend_argv(&r.id, item, title),
+                            None => file_argv(&r.id, title),
+                        };
+                        (r, title.clone(), replaces.clone(), argv)
+                    })
+                    .next()
+            })
+        });
+        let Some((r, title, replaces, mut argv)) = call else {
+            return Self::settle(input, look, effects);
+        };
+        let (request, inputs) = (r.id.clone(), r.inputs.clone());
+        argv.extend(["--actor", drafts::FILER].map(str::to_string));
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        effects.push(Effect::Request(Request::store_call(
+            &format!("{NAME}:{}:{request}:{title}:{inputs}", argv[2]),
+            &argv,
+            CALL_DEADLINE_MS,
+        )));
+        look.calling = Some((request.clone(), title.clone()));
+        let mut unanswered = carry.unanswered.clone();
+        unanswered.entry(request).or_default().insert(title, replaces);
+        let journal = unanswered != carry.unanswered;
+        let next = Carry { look: Some(look), unanswered, ..carry.clone() };
+        if journal {
+            return Decision { effects, carry: next, next_wake_ms: None };
+        }
+        Self::kept(carry, next, effects, None)
+    }
+
+    /// The step after the store answered the states of the items to be replaced.
+    fn items_answered(input: &Input<'_, Carry, Config>, outcome: &Outcome) -> Decision<Carry> {
+        let carry = input.carried;
+        let Some(look) = carry.look.as_ref().filter(|l| l.probing) else {
+            return Self::unchanged(carry, None);
+        };
+        let mut look = look.clone();
+        look.probing = false;
+        let waiting = match outcome {
+            Outcome::Succeeded(printed) => in_states(printed, &["READY", "REWORK"]).ok(),
+            _ => None,
+        };
+        look.retry |= waiting.is_none();
+        if let Some(waiting) = &waiting {
+            let held = look.requests.iter().flat_map(|r| &r.todo).filter_map(|t| t.replaces.clone()).filter(|i| !waiting.contains(i)).collect();
+            look.held_items = held;
+        }
+        look.waiting = Some(waiting.unwrap_or_default());
+        Self::act(input, look, vec![])
+    }
+
+    /// The step after one filing or replacement was answered.
+    fn call_answered(input: &Input<'_, Carry, Config>, argv: &[String], outcome: &Outcome) -> Decision<Carry> {
+        let carry = input.carried;
+        let (Some(request), Some(title)) = (
+            argv.get(3),
+            argv.get(if argv[2] == AMEND_VERB { 5 } else { 4 }),
+        ) else {
+            return Self::unchanged(carry, None);
+        };
+        let called = (request.clone(), title.clone());
+        let Some(look) = carry.look.as_ref().filter(|l| l.calling.as_ref() == Some(&called)) else {
+            return Self::unchanged(carry, None);
+        };
+        let mut look = look.clone();
+        look.calling = None;
+        look.tried.push(called.clone());
+        let answer = match outcome {
+            Outcome::Succeeded(printed) => Answer::decode(printed),
+            _ => None,
+        };
+        let Some(r) = look.requests.iter_mut().find(|r| r.id == *request) else {
+            return Self::act(input, look, vec![]);
+        };
+        if answer.is_some() {
+            look.answered.push(called);
+        }
+        match answer {
+            Some(Answer::Done(id)) => {
+                let said = if argv[2] == AMEND_VERB {
+                    format!("applied the replacement of {id}")
+                } else {
+                    format!("filed {id} \"{}\"", plain(title))
+                };
+                r.done(title, &id);
+                look.notices.push((request.clone(), said));
+            }
+            Some(Answer::Refused(why)) => {
+                let refused = Refusal { inputs: r.inputs.clone(), why };
+                look.refusals.entry(request.clone()).or_default().insert(title.clone(), refused);
+            }
+            Some(Answer::Waiting) => look.held_items.extend(argv.get(4).cloned()),
+            None => look.retry = true,
+        }
+        Self::act(input, look, vec![])
+    }
+
     /// What the finished look decides: the conditions held, the revision, and the next wake.
     fn settle(
         input: &Input<'_, Carry, Config>,
@@ -675,6 +1142,25 @@ impl Decide {
         let (carry, now) = (input.carried, input.now_ms);
         let chains: &[Link] = look.links.as_deref().unwrap_or(&carry.links);
         let mut raised = carry.raised.clone();
+        let mut refused = carry.refused.clone();
+        for r in &look.requests {
+            if let Some(held) = refused.get_mut(&r.id) {
+                held.retain(|title, x| x.inputs == r.inputs && r.todo.iter().any(|t| t.title == *title));
+            }
+        }
+        for (request, found) in &look.refusals {
+            refused.entry(request.clone()).or_default().extend(found.clone());
+        }
+        refused.retain(|_, held| !held.is_empty());
+        let mut unanswered = carry.unanswered.clone();
+        for (request, owed) in &mut unanswered {
+            let read = look.requests.iter().find(|r| r.id == *request);
+            owed.retain(|title, _| {
+                !look.answered.contains(&(request.clone(), title.clone()))
+                    && read.is_none_or(|r| r.filed.contains_key(title) || r.todo.iter().any(|t| t.title == *title))
+            });
+        }
+        unanswered.retain(|_, owed| !owed.is_empty());
         let mut standing: Vec<Standing> = vec![];
         for r in look.requests.iter().filter(|r| r.unfiled > 0 || !r.held.is_empty()) {
             let at = match (&r.check, r.steward.is_none()) {
@@ -691,7 +1177,7 @@ impl Decide {
                     effects.push(ask);
                 }
             }
-            let cx = Context { rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
+            let cx = Context { refused: &refused, held_items: &look.held_items, rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
             standing.push(Standing { id: r.id.clone(), subject: r.id.clone(), line: line(r, now, &cx) });
         }
         standing.extend(
@@ -705,6 +1191,8 @@ impl Decide {
             .any(|id| carry.watch.find(id, id).is_none());
         let mut next = Carry {
             raised,
+            refused,
+            unanswered,
             links: look.links.clone().unwrap_or_else(|| carry.links.clone()),
             through: if blind {
                 carry.through
@@ -722,6 +1210,7 @@ impl Decide {
         effects.extend(filed);
         let change: Option<Change> = next.watch.pass(NAME, standing, now);
         effects.extend(change.map(Effect::Publish));
+        effects.extend(notice(&look, now).map(Effect::Publish));
         let full = carry
             .through
             .is_some_and(|from| look.to == from.saturating_add(EVENT_SEQ_SPAN));
@@ -737,8 +1226,9 @@ impl Decide {
             .filter(|at| *at > now)
             .min();
         let more = full.then_some(now + CADENCE_MS);
-        let wake = [deadline, more].into_iter().flatten().min();
-        if next.watch != carry.watch || next.raised != carry.raised {
+        let retry = look.retry.then_some(now + CADENCE_MS);
+        let wake = [deadline, more, retry].into_iter().flatten().min();
+        if next.watch != carry.watch || next.raised != carry.raised || next.refused != carry.refused || next.unanswered != carry.unanswered {
             return Decision {
                 effects,
                 carry: next,
@@ -751,10 +1241,15 @@ impl Decide {
     fn woke(input: &Input<'_, Carry, Config>, facts: &Facts) -> Result<Decision<Carry>, String> {
         let carry = input.carried;
         if let Some(look) = &carry.look {
-            if look.read || !look.asked.is_empty() || look.listing {
+            if look.read
+                || !look.asked.is_empty()
+                || look.listing
+                || look.probing
+                || look.calling.is_some()
+            {
                 return Ok(Self::unchanged(carry, None));
             }
-            let states = done(facts.read(STATES)?)?;
+            let states = in_states(facts.read(STATES)?, &["DONE"])?;
             let mut look = look.clone();
             look.read = true;
             look.checked.extend(look.round.iter().cloned());
@@ -801,6 +1296,7 @@ impl Decide {
         let mut candidates: BTreeSet<String> = keys
             .into_iter()
             .chain(carry.watch.held.iter().map(|h| h.id.clone()))
+            .chain(carry.unanswered.keys().cloned())
             .collect();
         let rostered = rostered(facts);
         let fresh = candidates.iter().any(|id| {
@@ -1049,6 +1545,7 @@ impl Decider for Decide {
         Row::Field("filing"),
         Row::Field("links"),
         Row::Field("raised"),
+        Row::Field("refused"),
     ];
 
     const WATCHES: &'static [decider::Watch] = &[decider::Watch::ConfigLayers];
@@ -1119,6 +1616,12 @@ impl Decider for Decide {
                         let id = argv.iter().position(|a| a == "--bead").and_then(|i| argv.get(i + 1));
                         Self::ask_answered(input, id.map_or("", String::as_str), outcome)
                     }
+                    Some(argv @ [work, _, verb, ..])
+                        if work == "work" && (verb == FILE_VERB || verb == AMEND_VERB) =>
+                    {
+                        Self::call_answered(input, argv, outcome)
+                    }
+                    Some([list, ..]) if list == "list" => Self::items_answered(input, outcome),
                     Some(argv @ [first, ..]) if first == "work" || first == "content" => {
                         Self::filed(input, argv, outcome)
                     }
@@ -1253,6 +1756,19 @@ mod tests {
                 d = turn(&event, Err("not asked"), &d.carry, now);
                 continue;
             }
+            if under_way.calling.is_some() || under_way.probing {
+                let asked = d
+                    .effects
+                    .iter()
+                    .find_map(|e| match e {
+                        Effect::Request(r) | Effect::Probe(r) => Some(Asked { name: STORE_CALL.into(), input: r.input.clone() }),
+                        _ => None,
+                    })
+                    .expect("a call under way was asked");
+                let event = Event::Answered { asked, outcome: Outcome::Shadowed };
+                d = turn(&event, Err("not asked"), &d.carry, now);
+                continue;
+            }
             let asked = shown_of(&d);
             if asked.is_empty() {
                 let f = facts(&d.carry, to, keys, world);
@@ -1309,6 +1825,50 @@ mod tests {
         let d = look(&carry, 40, ids, world, NOW);
         carry = d.carry;
         carry
+    }
+
+    fn matched_line(todo: Vec<Todo>, held_items: &[&str]) -> String {
+        let r = Req {
+            id: "sp-r".into(),
+            drafts: todo.len(),
+            unfiled: todo.len(),
+            repo: Some("demo".into()),
+            todo,
+            ..Req::default()
+        };
+        let held_items = held_items.iter().map(|i| i.to_string()).collect();
+        let refused = Refusals::new();
+        let cx = Context { refused: &refused, held_items: &held_items, rostered: Some(true), position: None, ask: None };
+        line(&r, NOW, &cx)
+    }
+
+    fn draft(title: &str, on: &[&str]) -> Todo {
+        Todo {
+            title: title.into(),
+            replaces: None,
+            depends: on.iter().map(|t| Dep::Draft(t.to_string())).collect(),
+        }
+    }
+
+    #[test_id(txd81xp)]
+    #[test]
+    fn drafts_whose_depends_lines_lead_back_to_each_other_are_named_on_the_line() {
+        let line = matched_line(vec![draft("One", &["Two"]), draft("Two", &["One"]), draft("Three", &["One"])], &[]);
+        assert!(
+            line.contains("the Depends: lines of \"One\", \"Two\" lead back to each other")
+                && line.contains("held back behind them: \"Three\""),
+            "{line}"
+        );
+    }
+
+    #[test_id(twnx62b)]
+    #[test]
+    fn a_replacement_is_said_to_wait_only_when_its_item_was_seen_held() {
+        let replacement = || vec![Todo { title: "Old".into(), replaces: Some("sp-old".into()), depends: vec![] }];
+        let seen = matched_line(replacement(), &["sp-old"]);
+        assert!(seen.contains("sp-old waits until it is READY or REWORK"), "{seen}");
+        let unseen = matched_line(replacement(), &[]);
+        assert!(unseen.contains("sp-old is not applied yet; the call is made again"), "{unseen}");
     }
 
     #[test_id(twdx6ek)]
@@ -1969,14 +2529,6 @@ mod tests {
         };
         let named = turn(&sent, Err("not asked"), &first.carry, NOW + 2);
         assert_eq!(named.carry.raised.get("sp-r3").map(String::as_str), Some("sp-ask1"));
-    }
-
-    #[test_id(tnymlt4)]
-    #[test]
-    fn a_matched_request_says_the_drafts_may_be_filed_and_keeps_the_filing_command() {
-        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[verdict_over(&["A"])])));
-        let line = line_of(&look(&at(40), 60, &["sp-r"], &world, NOW), "sp-r");
-        assert!(line.contains("the drafts may be filed") && line.contains("bead.sh file \"<title>\" --for builder --repo <repo> --priority 2 --drafted-by sp-r") && !line.contains("await"), "{line}");
     }
 
     #[test_id(tcpx09h)]
