@@ -10052,6 +10052,24 @@ fn an_image_build_the_host_could_not_run_is_no_verdict_never_a_red() {
 
 #[test_id(twffkek)]
 #[test]
+fn a_step_that_could_not_reach_the_backend_is_no_verdict_naming_it() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            75,
+            "testenv-image: could not run: testenv: the docker container backend does not answer"
+                .into(),
+        ),
+    );
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    let said = f.stderr();
+    assert!(said.contains("the testenv-image fence could not run — testenv: the docker container backend does not answer"), "{said}");
+    assert!(!said.contains("reason=image-build"), "{said}");
+}
+
+#[test_id(tnt20tf)]
+#[test]
 fn a_built_image_leaves_a_plain_pass() {
     let f = fences_fake(&["spira/deps.toml"]);
     image_record(

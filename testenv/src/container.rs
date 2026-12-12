@@ -4,7 +4,6 @@
 
 use crate::prune::Landing;
 use crate::settings::Source;
-use regex::Regex;
 use spira_config::bounded::Counted as _;
 use spira_config::container_backend::Backend;
 use spira_config::process::{cfg, cfg_parse};
@@ -1627,33 +1626,7 @@ fn tree_flags(rest: &[String]) -> Option<(&String, Option<&String>, bool)> {
     }
 }
 
-pub fn is_step_header(line: &str) -> bool {
-    static STEP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    STEP.get_or_init(|| {
-        Regex::new(r"^(\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+:").expect("static regex")
-    })
-    .is_match(line)
-}
-
-/// The log from its last STEP header to the end; the last 40 lines when it holds none.
-pub fn failing_step(log: &str) -> &str {
-    let mut at = 0;
-    let mut last = None;
-    for l in log.split_inclusive('\n') {
-        if is_step_header(l) {
-            last = Some(at);
-        }
-        at += l.len();
-    }
-    let from = last.unwrap_or_else(|| {
-        let lines: Vec<&str> = log.split_inclusive('\n').collect();
-        lines[..lines.len().saturating_sub(40)]
-            .iter()
-            .map(|l| l.len())
-            .sum()
-    });
-    &log[from..]
-}
+pub use spira_config::recipe::{failing_step, is_step_header};
 
 /// The `executable` cargo reports for the binary target `name`, from
 /// `--message-format=json-render-diagnostics` output: wherever the target directory is.

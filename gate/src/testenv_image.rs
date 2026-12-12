@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use spira_config::bounded::Counted as _;
-use spira_config::recipe::{touches_tag_input, HAND_BUILD};
+use spira_config::recipe::{failing_step, is_step_header, touches_tag_input, HAND_BUILD};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -130,7 +130,7 @@ pub fn run(host: &dyn Host, ask: &Ask) -> Verdict {
         ),
         Probe::Unreachable(why) => could_not_run(&why),
         Probe::Unknown(why) => could_not_run(&why),
-        Probe::Unhashable(why) => settled(ask, Record::Red { evidence: why }),
+        Probe::Unhashable(why) => unbuildable(host, ask, why),
         Probe::Absent => match ask.record {
             Some(record) => start_apart(host, ask, record),
             None => wait_for_build(host, ask),
@@ -138,17 +138,19 @@ pub fn run(host: &dyn Host, ask: &Ask) -> Verdict {
     }
 }
 
-fn settled(ask: &Ask, r: Record) -> Verdict {
-    match (&r, ask.record) {
-        (Record::Red { evidence }, None) => said(1, &red_lines(evidence)),
-        (Record::Red { .. }, Some(_)) => said(
+fn unbuildable(host: &dyn Host, ask: &Ask, evidence: String) -> Verdict {
+    let Some(record) = ask.record else {
+        return said(1, &red_lines(&evidence));
+    };
+    match host.save(record, &Record::Red { evidence }) {
+        Ok(()) => said(
             0,
             &[
                 format!("{FENCE}: the tree's image tag cannot be hashed; the gate reports it"),
                 format!("fence: {FENCE} checked 1 image (unbuildable)"),
             ],
         ),
-        _ => said(0, &[format!("fence: {FENCE} checked 1 image")]),
+        Err(e) => could_not_run(&format!("cannot record the unbuildable image: {e}")),
     }
 }
 
@@ -222,31 +224,14 @@ pub fn classify(rc: i32, log: &str, stderr: &str) -> End {
     End::Red(evidence(log))
 }
 
-/// The log from its last STEP header on, capped, and how to build it by hand.
+/// The failing step, capped, and how to build it by hand.
 fn evidence(log: &str) -> String {
-    let lines: Vec<&str> = log.lines().collect();
-    let from = lines.iter().rposition(|l| is_step_header(l)).unwrap_or(0);
-    let step = &lines[from..];
-    let kept = &step[step.len().saturating_sub(EVIDENCE_LINES)..];
+    let lines: Vec<&str> = failing_step(log).lines().collect();
+    let kept = &lines[lines.len().saturating_sub(EVIDENCE_LINES)..];
     format!(
         "{}\nBuild the image by hand from a checkout of this tree with `{HAND_BUILD}`",
         kept.join("\n")
     )
-}
-
-fn is_step_header(line: &str) -> bool {
-    let line = line
-        .strip_prefix('[')
-        .map_or(line, |r| r.split_once("] ").map_or(line, |(_, rest)| rest));
-    let Some(rest) = line.strip_prefix("STEP ") else {
-        return false;
-    };
-    let Some((count, _)) = rest.split_once(':') else {
-        return false;
-    };
-    count.split_once('/').is_some_and(|(a, b)| {
-        !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
-    })
 }
 
 /// What the supervisor does: build, then leave the record the engine settles.

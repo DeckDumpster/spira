@@ -200,3 +200,37 @@ mod tests {
         assert!(!touches::<&str>(&[]));
     }
 }
+
+/// Whether `line` opens a build step: `STEP n/m:` or, in a multi-stage build, `[i/n] STEP n/m:`.
+pub fn is_step_header(line: &str) -> bool {
+    let line = line
+        .strip_prefix('[')
+        .and_then(|r| r.split_once("] "))
+        .map_or(line, |(_, rest)| rest);
+    let Some((count, _)) = line.strip_prefix("STEP ").and_then(|r| r.split_once(':')) else {
+        return false;
+    };
+    count.split_once('/').is_some_and(|(a, b)| {
+        !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+    })
+}
+
+/// The log from its last STEP header to the end; the last 40 lines when it holds none.
+pub fn failing_step(log: &str) -> &str {
+    let mut at = 0;
+    let mut last = None;
+    for l in log.split_inclusive('\n') {
+        if is_step_header(l) {
+            last = Some(at);
+        }
+        at += l.len();
+    }
+    let from = last.unwrap_or_else(|| {
+        let lines: Vec<&str> = log.split_inclusive('\n').collect();
+        lines[..lines.len().saturating_sub(40)]
+            .iter()
+            .map(|l| l.len())
+            .sum()
+    });
+    &log[from..]
+}

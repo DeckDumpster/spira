@@ -163,6 +163,10 @@ fn a_tag_that_cannot_be_hashed_is_the_trees_red_and_a_gate_reports_it_after_the_
     assert!(v.lines.join("\n").contains(why));
     let g = run(&f, &ask(Some(Path::new("rec.json"))));
     assert_eq!(g.rc, 0, "{g:?}");
+    let [Record::Red { evidence }] = &f.saved.borrow()[..] else {
+        panic!("{:?}", f.saved.borrow());
+    };
+    assert_eq!(evidence, why);
 }
 
 #[test_id(t0linlx)]
