@@ -711,7 +711,7 @@ pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usi
 fn registry_packages(dep_info: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in dep_info.lines().filter(|l| !l.starts_with('#')) {
-        for chunk in line.split("/registry/src/").skip(1) {
+        for chunk in line.split(CARGO_DOWNLOADS[0]).skip(1) {
             let mut parts = chunk.split('/').skip(1);
             let Some(dir) = parts.next() else { continue };
             let bytes = dir.as_bytes();
@@ -725,6 +725,8 @@ fn registry_packages(dep_info: &str) -> Vec<String> {
     }
     out
 }
+
+const TARGET_DIR: &[u8] = b"/target/"; // not a path: the part of a build path after its tree
 
 /// The tree a directory was built in, and the one adopting it. Paths of either that a record
 /// names are moved to the adopter, and so are those of any other worktree's `target/` beside it:
