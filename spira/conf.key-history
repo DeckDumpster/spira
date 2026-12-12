@@ -920,3 +920,4 @@ test_review_armed
 gate_io_some_avg10_max
 source_check_label
 source_check_catchup_max
+source_check_deadline_secs

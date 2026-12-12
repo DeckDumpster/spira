@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=source-check
+DOC=SPIRA_SOURCE_CHECK_DEADLINE_SECS — Seconds after a source-check pass is called for a Skuld request's drafts with no verdict recorded before it is reported as overdue; the drafts stay unfileable either way and the operator's exit is `steward overrule`. A check measures 75 to 180 seconds.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_SOURCE_CHECK_DEADLINE_SECS:=900}"
+SPIRA_CONF_DEFAULT_EOF

@@ -249,6 +249,67 @@ pub fn uncovered(
         .collect()
 }
 
+/// A `gaps` verdict over drafts that still lack a match: the count and the ledger behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gaps {
+    pub n: u32,
+    pub ledger: serde_json::Value,
+}
+
+/// The `gaps` verdict standing over the drafts and amendments no match or overrule covers.
+pub fn open_gaps(
+    notes: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Gaps> {
+    let lacking = lacking_a_match(notes, metadata);
+    records(metadata).into_iter().find_map(|r| match r.call {
+        Call::Gaps(n) if r.judged.iter().any(|j| lacking.contains(j)) => Some(Gaps {
+            n,
+            ledger: r.ledger,
+        }),
+        _ => None,
+    })
+}
+
+/// The ledger's failing rows, one line each, in the order a verdict counts them.
+pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
+    let each = |key: &str| {
+        ledger[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    let mut rows = vec![];
+    for r in each("requirements") {
+        let mark = text(&r, "mark");
+        if matches!(mark.as_str(), "missing" | "weakened" | "contradicted") {
+            rows.push(format!("requirement {mark}: \"{}\"", text(&r, "quote")));
+        }
+    }
+    for p in each("premises") {
+        if text(&p, "mark") == "false" {
+            rows.push(format!("premise false: {}", text(&p, "claim")));
+        }
+    }
+    for a in each("acceptance") {
+        if a["passes"] == serde_json::Value::Bool(false) {
+            rows.push(format!("acceptance fails: {}", text(&a, "step")));
+        }
+    }
+    rows.extend(
+        ledger["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str())
+            .map(|f| format!("finding: {f}")),
+    );
+    rows
+}
+
 /// The body of a pass bead: the request it reads, the drafts it is called for, and whether it
 /// belongs to the catch-up of requests that were DONE before the check was in force.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,5 +523,41 @@ mod tests {
             ledger: serde_json::json!({"k": 1}),
         };
         assert_eq!(Record::decode(&r.encode()), Some(r));
+    }
+
+    #[test_id(tsuyuuh)]
+    #[test]
+    fn the_failing_rows_of_a_ledger_are_the_ones_a_gaps_count_is_made_of() {
+        let ledger = serde_json::json!({
+            "requirements": [{"quote": "q1", "mark": "delivered"}, {"quote": "q2", "mark": "missing"}],
+            "premises": [{"claim": "c1", "mark": "false"}, {"claim": "c2", "mark": "true"}],
+            "acceptance": [{"step": "s1", "passes": false}, {"step": "s2", "passes": true}],
+            "findings": ["f1"],
+        });
+        assert_eq!(
+            failing_rows(&ledger),
+            [
+                "requirement missing: \"q2\"",
+                "premise false: c1",
+                "acceptance fails: s1",
+                "finding: f1"
+            ]
+        );
+        let all = judgeable(NOTES, &serde_json::Map::new());
+        let (key, text) = verdict_over(&all, Call::Gaps(4));
+        let mut md = meta(&[(key, text)]);
+        assert_eq!(open_gaps(NOTES, &md).map(|g| g.n), Some(4));
+        let o = Overruled {
+            judged: all,
+            why: "w".into(),
+            by: "op".into(),
+            authority: "own-act".into(),
+        };
+        md.insert(o.key(), o.encode().into());
+        assert_eq!(
+            open_gaps(NOTES, &md),
+            None,
+            "an overruled set holds no gaps"
+        );
     }
 }

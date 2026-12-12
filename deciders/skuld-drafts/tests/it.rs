@@ -23,6 +23,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
     ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
     ("SPIRA_SOURCE_CHECK_CATCHUP_MAX", "2"),
+    ("SPIRA_SOURCE_CHECK_DEADLINE_SECS", "900"),
 ];
 
 /// The store's facts, remembering the revision each read of what moved started from.

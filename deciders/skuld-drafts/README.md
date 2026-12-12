@@ -19,3 +19,10 @@ slice was read in full is followed by another without waiting for a change.
 Only a look that changed what is held journals its carry: any other write would move the head the
 next look reads, and the look would never end. Everything between the rounds of a look, and a
 revision that moved alone, is kept in memory, and a restart resumes from the last journaled carry.
+
+The line also says where the source check stands for the request: not in force where `source-check`
+is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
+pass was called; `gaps` with the failing rows of the ledger and the redraft to file; or clear. A
+request whose redraft exists is released. A chain's third round with `gaps` raises one operator ask,
+once, and the line names it. The chain is read from the origins the redrafts name, listed only while
+a request holds `gaps` and something unknown to the last listing moved.
