@@ -244,6 +244,11 @@ struct Watch {
     started: Instant,
     wait: Mutex<CpuWait>,
     ended_at_deadline: AtomicBool,
+    capturing: Mutex<()>,
+}
+
+fn wait_for_capture(watch: &Watch) {
+    drop(watch.capturing.lock().unwrap_or_else(|e| e.into_inner()));
 }
 
 fn say_cpu_wait(out: &mut impl Write, pid: u32, watch: &Watch) {
@@ -358,6 +363,7 @@ fn main() -> ExitCode {
         started: Instant::now(),
         wait: Mutex::default(),
         ended_at_deadline: AtomicBool::new(false),
+        capturing: Mutex::default(),
     });
     let kill_group = move || {
         // SAFETY: a negative pid names the child's own process group.
@@ -369,6 +375,7 @@ fn main() -> ExitCode {
         // SAFETY: `set` is a valid sigset and `sig` a valid out pointer.
         if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
             if signalled.ended_at_deadline.load(Ordering::SeqCst) {
+                wait_for_capture(&signalled);
                 std::process::exit(1);
             }
             capture(
@@ -391,6 +398,10 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|e| e.into_inner())
                 .poll(pid);
             if own_deadline.is_some_and(|d| past_own_deadline(wall, waited, d)) {
+                let _capturing = monitored
+                    .capturing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 monitored.ended_at_deadline.store(true, Ordering::SeqCst);
                 capture(
                     &mut std::io::stderr().lock(),
@@ -439,6 +450,28 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("schedstat"), format!("999 {waited_ns} 3\n")).unwrap();
         std::fs::write(dir.join("children"), children).unwrap();
+    }
+
+    #[test_id(t3wjkfd)]
+    #[test]
+    fn a_signal_after_the_deadline_waits_for_the_capture_to_finish() {
+        let watch = Arc::new(Watch {
+            started: Instant::now(),
+            wait: Mutex::default(),
+            ended_at_deadline: AtomicBool::new(true),
+            capturing: Mutex::default(),
+        });
+        let guard = watch.capturing.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&watch);
+        let t = std::thread::spawn(move || {
+            wait_for_capture(&waiter);
+            tx.send(()).unwrap();
+        });
+        assert!(rx.try_recv().is_err());
+        drop(guard);
+        rx.recv().unwrap();
+        t.join().unwrap();
     }
 
     #[test_id(tw5cahe)]
