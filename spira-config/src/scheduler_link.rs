@@ -8,8 +8,6 @@ use std::path::Path;
 use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(5);
-const POLLS: u32 = 20;
-const POLL_EVERY: Duration = Duration::from_millis(100);
 
 /// Why a request did not return a body: the scheduler refused it, no scheduler was reached
 /// (socket absent or refusing), or one was reached or may be and said nothing usable.
@@ -233,15 +231,15 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
         Some("unchanged") => format!("in force: the scheduler holds {held} for {key}"),
         Some("restart") => format!("written; the scheduler reads {key} only when it starts and holds {held}; restart it to take {wanted}"),
         Some("pending") => {
-            for _ in 0..POLLS {
-                if call(sock, &["scheduler", "running", key]).is_ok_and(|r| r == wanted) {
-                    return (format!("scheduler re-pinned {key}"), true);
-                }
-                std::thread::sleep(POLL_EVERY);
+            if call_within(sock, &["scheduler", "running", key], deadline).is_ok_and(|r| r == wanted) {
+                return (format!("scheduler re-pinned {key}"), true);
             }
-            let held_now = call(sock, &["scheduler", "running", key]).unwrap_or(held);
-            let waits = tasks(sock, &[]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_else(|| "a turn".into());
-            format!("written; the scheduler still holds {held_now} for {key} and takes {wanted} at its next safe point ({waits})")
+            let waits = tasks(sock, &[]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_default();
+            if waits.starts_with("re-pin refused") {
+                return (format!("written; the scheduler refused to take {wanted} for {key} and still holds {held} ({waits})"), false);
+            }
+            let waits = if waits.is_empty() { "a turn" } else { &waits };
+            format!("written; pending: the scheduler still holds {held} for {key} and takes {wanted} at its next safe point ({waits})")
         }
         _ => format!("written; the scheduler's answer about {key} was not understood: {reply}"),
     };

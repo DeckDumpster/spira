@@ -208,6 +208,15 @@ fn parse_n(s: Option<&String>, usage: &str) -> u32 {
     }
 }
 
+/// Tells the scheduler `key` changed in the config it runs on and prints what it answered;
+/// non-zero when it accepted the connection and did not take the value.
+fn tell_scheduler(key: &str) -> i32 {
+    let (line, taken) =
+        spira_config::scheduler_link::told(spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"), key);
+    println!("{line}");
+    i32::from(!taken)
+}
+
 fn cmd_set(args: &[String]) -> i32 {
     let n = parse_n(
         args.first(),
@@ -219,11 +228,11 @@ fn cmd_set(args: &[String]) -> i32 {
     {
         die(&format!("could not write the fleet ceiling: {e}"));
     }
-    println!("fleet ceiling set to {n} — in force on the next sentinel pass (<=2 min), no restart needed.");
+    let told = tell_scheduler("SPIRA_MAX_LIVE_DWARVES");
     if n == 0 {
         println!("NOTE: 0 stops every call. `dwarves.sh unset` or `set <n>` to resume; live dwarves are untouched.");
     }
-    cmd_status()
+    cmd_status().max(told)
 }
 
 fn cmd_unset() -> i32 {
@@ -231,10 +240,7 @@ fn cmd_unset() -> i32 {
     if let Err(e) = spira_config::unset_paths_in_file(&path, &["spira.max_live_dwarves"]) {
         die(&format!("could not remove the fleet ceiling: {e}"));
     }
-    println!(
-        "fleet ceiling removed — the limit is again the task pool plus one per reactive rune."
-    );
-    0
+    tell_scheduler("SPIRA_MAX_LIVE_DWARVES")
 }
 
 fn cmd_pool(args: &[String]) -> i32 {
@@ -244,8 +250,9 @@ fn cmd_pool(args: &[String]) -> i32 {
     {
         die(&format!("could not write the task pool: {e}"));
     }
-    println!("task pool set to {n}. NOTE: reactive runes are planned ahead of it — `dwarves.sh set <n>` is the total.");
-    0
+    let told = tell_scheduler("SPIRA_MAX_DWARVES");
+    println!("NOTE: reactive runes are planned ahead of the task pool — `dwarves.sh set <n>` is the total.");
+    told
 }
 
 /// `usage [--interval <secs>]`: every live dwarf and hand scope, read twice `<secs>` apart
