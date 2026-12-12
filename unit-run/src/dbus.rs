@@ -1033,7 +1033,7 @@ mod tests {
         let mut c = Conn::over(mine);
         c.bound_until(Some(Instant::now()));
         assert_eq!(
-            c.call("d", "/p", "i", "GetAll", None),
+            c.call("d", "/p", "i", "GetAll", None), // not a path: a D-Bus object path
             Err("GetAll: no reply within 5s".into())
         );
     }
