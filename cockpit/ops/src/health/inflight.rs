@@ -80,6 +80,8 @@ pub struct FlightRow {
     pub started: Option<i64>,
     pub done: Option<u64>,
     pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The same facts as the pane section, for a page and its JSON. `readable` is false when the
@@ -117,6 +119,7 @@ impl Flight {
                         started: at(3).parse().ok(),
                         done: at(4).parse().ok(),
                         total: at(5).parse().ok(),
+                        why: Some(at(6)).filter(|w| !w.is_empty()).map(String::from),
                     }
                 })
                 .collect()
@@ -157,7 +160,11 @@ impl Flight {
                 _ => String::new(),
             };
             h.push_str(&format!(
-                "<div class=line>{} {} {} {age}{progress}</div>",
+                "<div class=line{}>{} {} {} {age}{progress}</div>",
+                r.why.as_ref().map_or(String::new(), |w| format!(
+                    " title=\"{}\"",
+                    esc(w).replace('"', "&quot;")
+                )),
                 esc(&r.kind),
                 esc(&r.subject),
                 esc(&r.detail)

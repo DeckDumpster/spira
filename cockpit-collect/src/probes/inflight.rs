@@ -17,6 +17,8 @@ pub struct Row {
     pub detail: String,
     pub started: Option<i64>,
     pub progress: Option<(u64, Option<u64>)>,
+    /// Why an attempt awaits its executor's confirmation, led by its phase; `None` on every other row.
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,21 +169,38 @@ fn dwarf_rows(src: &Dwarves) -> Option<Vec<Row>> {
             continue;
         }
         let rune = text("rune")?;
-        let mut parts = vec![
-            rune.to_string(),
-            text("worker")?.to_string(),
-            text("slot")?.to_string(),
-            state.as_str().to_lowercase(),
-        ];
+        let attempt_id = text("attempt_id");
+        let awaiting = a
+            .get("awaiting_since")
+            .and_then(|v| v.as_i64())
+            .filter(|t| *t > 0);
+        let who = text("executor")
+            .filter(|e| !e.is_empty())
+            .map_or_else(|| text("worker"), Some)?;
+        let phase = state.as_str().to_lowercase();
+        let mut parts = vec![rune.to_string(), who.to_string(), text("slot")?.to_string()];
+        match awaiting {
+            Some(_) => {
+                parts.push("awaiting confirmation".to_string());
+                parts.push(attempt_id?.to_string());
+            }
+            None => parts.push(phase.clone()),
+        }
         parts.extend((src.model)(rune));
+        let why = awaiting.map(|_| match text("awaiting_why").filter(|w| !w.is_empty()) {
+            Some(w) => format!("{phase}: {w}"),
+            None => phase.clone(),
+        });
         rows.push(Row {
-            subject: text("bead").unwrap_or(text("attempt_id")?).to_string(),
+            subject: text("bead").unwrap_or(attempt_id?).to_string(),
             detail: parts.join(" "),
-            started: a
-                .get("reserved_at")
-                .and_then(|v| v.as_i64())
-                .filter(|t| *t > 0),
+            started: awaiting.or_else(|| {
+                a.get("reserved_at")
+                    .and_then(|v| v.as_i64())
+                    .filter(|t| *t > 0)
+            }),
             progress: None,
+            why,
         });
     }
     rows.sort_by(|a, b| a.subject.cmp(&b.subject));
@@ -202,6 +221,7 @@ fn round_rows() -> Option<Vec<Row>> {
                     .progress
                     .as_ref()
                     .map(|p| (p.done as u64, p.total.map(|t| t as u64))),
+                why: None,
             })
             .collect(),
     )
@@ -273,11 +293,14 @@ pub fn compose(sources: &[Option<Vec<Row>>; 2], world: Option<World>, incoming: 
                         (d.to_string(), t.map_or("?".to_string(), |t| t.to_string()))
                     });
                     let started = r.started.map_or("?".to_string(), |s| s.to_string());
+                    let why = r.why.as_ref().map_or(String::new(), |w| {
+                        format!("|{}", sanitize(w).replace('|', "/"))
+                    });
                     push(
                         &mut out,
                         &format!("SP_INFLIGHT_ROW{total}"),
                         format!(
-                            "{one}|{}|{}|{started}|{d}|{t}",
+                            "{one}|{}|{}|{started}|{d}|{t}{why}",
                             sanitize(&r.subject).replace('|', "/"),
                             sanitize(&r.detail).replace('|', "/")
                         ),
@@ -312,6 +335,7 @@ mod tests {
             detail: d.into(),
             started: Some(100),
             progress: p,
+            why: None,
         }
     }
     fn get<'a>(kv: &'a Kv, k: &str) -> &'a str {
@@ -456,6 +480,44 @@ mod tests {
             ]
         );
         assert!(!kv.iter().any(|(_, v)| v.contains("sp-done")), "{kv:?}");
+    }
+
+    #[test_id(tjsm9a9)]
+    #[test]
+    fn an_attempt_awaiting_its_executor_shows_the_executor_and_counts_from_when_it_began() {
+        let mk = |state: &str| {
+            serde_json::json!({
+                "attempt_id": "a9", "rune": "builder", "worker": "local", "slot": "slot-9",
+                "bead": null, "state": state, "reserved_at": 700, "executor": "far",
+                "awaiting_since": 900, "awaiting_why": "no confirmation",
+            })
+            .to_string()
+        };
+        for state in ["CANCELLING", "RUNNING"] {
+            let kv = Fixture::new("inflight-awaiting", Some(answer(&[mk(state)]))).pass();
+            let phase = state.to_lowercase();
+            assert_eq!(
+                get(&kv, "SP_INFLIGHT_ROW0"),
+                format!(
+                    "dwarf|a9|builder far slot-9 awaiting confirmation a9 claude-x|900|||{phase}: no confirmation"
+                )
+            );
+        }
+    }
+
+    #[test_id(tzil9wd)]
+    #[test]
+    fn an_attempt_with_an_executor_that_is_not_awaiting_shows_it_in_place_of_the_worker() {
+        let a = serde_json::json!({
+            "attempt_id": "a8", "rune": "warden", "worker": "local", "slot": "s", "bead": "sp-x",
+            "state": "RUNNING", "reserved_at": 700, "executor": "far",
+        })
+        .to_string();
+        let kv = Fixture::new("inflight-executor", Some(answer(&[a]))).pass();
+        assert_eq!(
+            get(&kv, "SP_INFLIGHT_ROW0"),
+            "dwarf|sp-x|warden far s running|700||"
+        );
     }
 
     #[test_id(tk7ihfm)]
