@@ -86,11 +86,11 @@ pub fn git_at(dir: &Path, epoch: u64, args: &[&str]) -> String {
     run_git(dir, args, Some(epoch))
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test scaffolding: no scheduler task starts it"
+)]
 fn run_git(dir: &Path, args: &[&str], committer_epoch: Option<u64>) -> String {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "test scaffolding: no scheduler task starts it"
-    )]
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
