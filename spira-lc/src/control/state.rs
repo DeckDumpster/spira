@@ -17,20 +17,29 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 /// The verbs this module answers.
 pub const VERBS: &[&str] = &["show", "list", "event", "create-bead", "promote-filed"];
 
+const GROUPS: &[&[&str]] = &[
+    VERBS,
+    rounds::VERBS,
+    cascades::VERBS,
+    asks::VERBS,
+    duties::VERBS,
+    attempts::VERBS,
+    mending::VERBS,
+    conditions::VERBS,
+    incidents::VERBS,
+    bias::VERBS,
+    incoming::VERBS,
+    submits::VERBS,
+];
+
+/// Every verb this module or the round's verbs answer.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    GROUPS.iter().copied().flatten().copied()
+}
+
 /// Whether this module or the round's verbs answer `verb`.
 pub fn is_verb(verb: &str) -> bool {
-    VERBS.contains(&verb)
-        || rounds::VERBS.contains(&verb)
-        || cascades::VERBS.contains(&verb)
-        || asks::VERBS.contains(&verb)
-        || duties::VERBS.contains(&verb)
-        || attempts::VERBS.contains(&verb)
-        || mending::VERBS.contains(&verb)
-        || conditions::VERBS.contains(&verb)
-        || incidents::VERBS.contains(&verb)
-        || bias::VERBS.contains(&verb)
-        || incoming::VERBS.contains(&verb)
-        || submits::VERBS.contains(&verb)
+    verbs().any(|v| v == verb)
 }
 
 /// What one call carries besides its argv: the clock it is judged at and the request id its

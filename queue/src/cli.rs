@@ -799,515 +799,551 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
     }
 }
 
-pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
-    let Some(sub) = argv.first() else {
-        return Err(Usage(USAGE.into()));
-    };
-    let args = &argv[1..];
-    let pos = |i: usize| args.get(i).filter(|s| !s.is_empty()).cloned();
-    match sub.as_str() {
-        "-h" | "--help" | "help" => Ok(Cmd::Help),
-        "submit" => {
-            let branch =
-                pos(0).ok_or_else(|| Usage("queue submit: branch name required".into()))?;
-            Ok(Cmd::Submit {
-                branch,
-                repo: pos(1),
-            })
-        }
-        // protect/flush/step took their first positional and ignored the rest.
-        "protect" => Ok(Cmd::Protect { repo: pos(0) }),
-        "stats" => Ok(Cmd::Stats),
-        "backfill-carriers" => {
-            let mut w = Walk {
-                cmd: "backfill-carriers",
-                args,
-                i: 0,
-            };
-            let mut apply = false;
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt("apply", None) => apply = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => {
-                        return Err(Usage(format!(
-                            "queue backfill-carriers: unexpected argument: {p}"
-                        )))
-                    }
+type Parse = fn(&[String]) -> Result<Cmd, Usage>;
+
+/// Answered by `main` before a parse, so it has no row below.
+pub const CHECK_CONFIG: &str = "check-config";
+
+const VERBS: &[(&str, Parse)] = &[
+    ("help", |_| Ok(Cmd::Help)),
+    ("submit", |args| {
+        let branch =
+            pos(args, 0).ok_or_else(|| Usage("queue submit: branch name required".into()))?;
+        Ok(Cmd::Submit {
+            branch,
+            repo: pos(args, 1),
+        })
+    }),
+    // protect/flush/step took their first positional and ignored the rest.
+    ("protect", |args| Ok(Cmd::Protect { repo: pos(args, 0) })),
+    ("stats", |_| Ok(Cmd::Stats)),
+    ("backfill-carriers", |args| {
+        let mut w = Walk {
+            cmd: "backfill-carriers",
+            args,
+            i: 0,
+        };
+        let mut apply = false;
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt("apply", None) => apply = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => {
+                    return Err(Usage(format!(
+                        "queue backfill-carriers: unexpected argument: {p}"
+                    )))
                 }
             }
-            Ok(Cmd::BackfillCarriers { apply })
         }
-        "flush" => Ok(Cmd::Flush { repo: pos(0) }),
-        "step" => {
-            let repo = pos(0).ok_or_else(|| Usage("queue step: repo required".into()))?;
-            if repo == "--all" {
-                if args.len() > 1 {
-                    return Err(Usage("queue step: --all takes no repository".into()));
-                }
-                return Ok(Cmd::StepAll);
+        Ok(Cmd::BackfillCarriers { apply })
+    }),
+    ("flush", |args| Ok(Cmd::Flush { repo: pos(args, 0) })),
+    ("step", |args| {
+        let repo = pos(args, 0).ok_or_else(|| Usage("queue step: repo required".into()))?;
+        if repo == "--all" {
+            if args.len() > 1 {
+                return Err(Usage("queue step: --all takes no repository".into()));
             }
-            if repo.starts_with("--") {
-                return Err(Usage(format!("queue step: unknown option: {repo}")));
-            }
-            Ok(Cmd::Step { repo })
+            return Ok(Cmd::StepAll);
         }
-        "verdict" => {
-            let repo = pos(0).ok_or_else(|| Usage("queue verdict: repo required".into()))?;
-            if repo.starts_with('-') || args.len() > 1 {
-                return Err(Usage("queue verdict: takes exactly one repository".into()));
-            }
-            Ok(Cmd::Verdict { repo })
+        if repo.starts_with("--") {
+            return Err(Usage(format!("queue step: unknown option: {repo}")));
         }
-        "eject" => {
-            let id = pos(0).ok_or_else(|| Usage("queue eject: bead id required".into()))?;
+        Ok(Cmd::Step { repo })
+    }),
+    ("verdict", |args| {
+        let repo = pos(args, 0).ok_or_else(|| Usage("queue verdict: repo required".into()))?;
+        if repo.starts_with('-') || args.len() > 1 {
+            return Err(Usage("queue verdict: takes exactly one repository".into()));
+        }
+        Ok(Cmd::Verdict { repo })
+    }),
+    ("eject", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue eject: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "eject",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut reason, mut suites, mut red, mut harness_fault, mut dry_run) =
+            (None, Text::None, String::new(), false, false, false);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("suites", v) => suites = w.value(v),
+                Tok::Opt("red", None) => red = true,
+                Tok::Opt("harness-fault", None) => harness_fault = true,
+                Tok::Opt("dry-run", None) => dry_run = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        Ok(Cmd::Eject {
+            id,
+            repo,
+            reason,
+            suites,
+            red,
+            harness_fault,
+            dry_run,
+        })
+    }),
+    ("abandon", |args| {
+        let mut w = Walk {
+            cmd: "abandon",
+            args,
+            i: 0,
+        };
+        let (mut repo, mut reason, mut dry_run) = (None, Text::None, false);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("dry-run", None) => dry_run = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        Ok(Cmd::Abandon {
+            repo,
+            reason,
+            dry_run,
+        })
+    }),
+    ("open-batch", |args| parse_batch_open("open-batch", args)),
+    ("batch", |args| match args.first().map(String::as_str) {
+        Some("open") => parse_batch_open("batch open", &args[1..]),
+        Some(verb @ ("sweep" | "show")) => {
+            let label = format!("batch {verb}");
             let mut w = Walk {
-                cmd: "eject",
+                cmd: &label,
                 args: &args[1..],
                 i: 0,
             };
-            let (mut repo, mut reason, mut suites, mut red, mut harness_fault, mut dry_run) =
-                (None, Text::None, String::new(), false, false, false);
+            let mut repo = None;
+            let mut ended = None;
             while let Some(t) = w.next() {
                 match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("suites", v) => suites = w.value(v),
-                    Tok::Opt("red", None) => red = true,
-                    Tok::Opt("harness-fault", None) => harness_fault = true,
-                    Tok::Opt("dry-run", None) => dry_run = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            Ok(Cmd::Eject {
-                id,
-                repo,
-                reason,
-                suites,
-                red,
-                harness_fault,
-                dry_run,
-            })
-        }
-        "abandon" => {
-            let mut w = Walk {
-                cmd: "abandon",
-                args,
-                i: 0,
-            };
-            let (mut repo, mut reason, mut dry_run) = (None, Text::None, false);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("dry-run", None) => dry_run = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            Ok(Cmd::Abandon {
-                repo,
-                reason,
-                dry_run,
-            })
-        }
-        "open-batch" => parse_batch_open("open-batch", args),
-        "batch" => match args.first().map(String::as_str) {
-            Some("open") => parse_batch_open("batch open", &args[1..]),
-            Some(verb @ ("sweep" | "show")) => {
-                let label = format!("batch {verb}");
-                let mut w = Walk {
-                    cmd: &label,
-                    args: &args[1..],
-                    i: 0,
-                };
-                let mut repo = None;
-                let mut ended = None;
-                while let Some(t) = w.next() {
-                    match t {
-                        Tok::Opt("repo", v) => repo = Some(w.value(v)),
-                        Tok::Opt("ended", v) if verb == "show" => {
-                            let n = w.value(v);
-                            ended = Some(n.parse::<usize>().map_err(|_| {
-                                Usage(format!(
-                                    "queue batch show: --ended takes a count, not {n:?}"
-                                ))
-                            })?);
-                        }
-                        Tok::Opt(k, _) => return Err(w.unknown(k)),
-                        Tok::Pos(p) => repo = Some(p.to_string()),
-                    }
-                }
-                Ok(match verb {
-                    "sweep" => Cmd::BatchSweep { repo },
-                    _ => Cmd::BatchShow { repo, ended },
-                })
-            }
-            _ => Err(Usage(USAGE.into())),
-        },
-        "claim" => {
-            let mut w = Walk {
-                cmd: "claim",
-                args,
-                i: 0,
-            };
-            let (mut repo, mut reason, mut force) = (None, Text::None, false);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("force", None) => force = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            Ok(Cmd::Claim {
-                repo,
-                reason,
-                force,
-            })
-        }
-        "release" => Ok(Cmd::Release {
-            repo: repo_only("release", args)?,
-        }),
-        "resubmit" => {
-            let id = pos(0).ok_or_else(|| Usage("queue resubmit: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "resubmit",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut tip, mut by, mut reason) =
-                (None, String::new(), String::new(), Text::None);
-            let (mut evidence, mut evidence_tip) = (Text::None, String::new());
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
-                    Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
-                    Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
-                    Tok::Opt("tip", v) => tip = w.value(v),
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if tip.is_empty() {
-                return Err(Usage("queue resubmit: --tip is required".into()));
-            }
-            if by.is_empty() {
-                return Err(Usage("queue resubmit: --by is required".into()));
-            }
-            Ok(Cmd::Resubmit {
-                id,
-                repo,
-                tip,
-                by,
-                reason,
-                evidence,
-                evidence_tip,
-            })
-        }
-        "absolve" => {
-            let id = pos(0).ok_or_else(|| Usage("queue absolve: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "absolve",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut by, mut reason) = (None, String::new(), Text::None);
-            let (mut evidence, mut evidence_tip) = (Text::None, String::new());
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
-                    Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
-                    Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if by.is_empty() {
-                return Err(Usage("queue absolve: --by is required".into()));
-            }
-            Ok(Cmd::Absolve {
-                id,
-                repo,
-                by,
-                reason,
-                evidence,
-                evidence_tip,
-            })
-        }
-        "settle-landed" => {
-            let id = pos(0).ok_or_else(|| Usage("queue settle-landed: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "settle-landed",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut by, mut evidence_tip) = (None, String::new(), String::new());
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if by.is_empty() {
-                return Err(Usage("queue settle-landed: --by is required".into()));
-            }
-            if evidence_tip.is_empty() {
-                return Err(Usage(
-                    "queue settle-landed: --evidence-tip is required".into(),
-                ));
-            }
-            Ok(Cmd::SettleLanded {
-                id,
-                repo,
-                by,
-                evidence_tip,
-            })
-        }
-        "forced-suites" => {
-            let id = pos(0).ok_or_else(|| Usage("queue forced-suites: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "forced-suites",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut by, mut reason, mut clear) =
-                (None, String::new(), Text::None, false);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("clear", _) => clear = true,
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if clear && by.is_empty() {
-                return Err(Usage(
-                    "queue forced-suites: --by is required with --clear".into(),
-                ));
-            }
-            Ok(Cmd::ForcedSuites {
-                id,
-                repo,
-                clear,
-                by,
-                reason,
-            })
-        }
-        "regate" => {
-            let mut w = Walk {
-                cmd: "regate",
-                args,
-                i: 0,
-            };
-            let (mut id, mut repo, mut by, mut reason) =
-                (String::new(), None, String::new(), Text::None);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("bead", v) => id = w.value(v),
                     Tok::Opt("repo", v) => repo = Some(w.value(v)),
-                    Tok::Opt("by", v) => by = w.value(v),
+                    Tok::Opt("ended", v) if verb == "show" => {
+                        let n = w.value(v);
+                        ended = Some(n.parse::<usize>().map_err(|_| {
+                            Usage(format!(
+                                "queue batch show: --ended takes a count, not {n:?}"
+                            ))
+                        })?);
+                    }
                     Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => {
-                        return Err(Usage(format!(
+                    Tok::Pos(p) => repo = Some(p.to_string()),
+                }
+            }
+            Ok(match verb {
+                "sweep" => Cmd::BatchSweep { repo },
+                _ => Cmd::BatchShow { repo, ended },
+            })
+        }
+        _ => Err(Usage(USAGE.into())),
+    }),
+    ("claim", |args| {
+        let mut w = Walk {
+            cmd: "claim",
+            args,
+            i: 0,
+        };
+        let (mut repo, mut reason, mut force) = (None, Text::None, false);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("force", None) => force = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        Ok(Cmd::Claim {
+            repo,
+            reason,
+            force,
+        })
+    }),
+    ("release", |args| {
+        Ok(Cmd::Release {
+            repo: repo_only("release", args)?,
+        })
+    }),
+    ("resubmit", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue resubmit: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "resubmit",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut tip, mut by, mut reason) =
+            (None, String::new(), String::new(), Text::None);
+        let (mut evidence, mut evidence_tip) = (Text::None, String::new());
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
+                Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
+                Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
+                Tok::Opt("tip", v) => tip = w.value(v),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if tip.is_empty() {
+            return Err(Usage("queue resubmit: --tip is required".into()));
+        }
+        if by.is_empty() {
+            return Err(Usage("queue resubmit: --by is required".into()));
+        }
+        Ok(Cmd::Resubmit {
+            id,
+            repo,
+            tip,
+            by,
+            reason,
+            evidence,
+            evidence_tip,
+        })
+    }),
+    ("absolve", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue absolve: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "absolve",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut by, mut reason) = (None, String::new(), Text::None);
+        let (mut evidence, mut evidence_tip) = (Text::None, String::new());
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
+                Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
+                Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if by.is_empty() {
+            return Err(Usage("queue absolve: --by is required".into()));
+        }
+        Ok(Cmd::Absolve {
+            id,
+            repo,
+            by,
+            reason,
+            evidence,
+            evidence_tip,
+        })
+    }),
+    ("settle-landed", |args| {
+        let id =
+            pos(args, 0).ok_or_else(|| Usage("queue settle-landed: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "settle-landed",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut by, mut evidence_tip) = (None, String::new(), String::new());
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if by.is_empty() {
+            return Err(Usage("queue settle-landed: --by is required".into()));
+        }
+        if evidence_tip.is_empty() {
+            return Err(Usage(
+                "queue settle-landed: --evidence-tip is required".into(),
+            ));
+        }
+        Ok(Cmd::SettleLanded {
+            id,
+            repo,
+            by,
+            evidence_tip,
+        })
+    }),
+    ("forced-suites", |args| {
+        let id =
+            pos(args, 0).ok_or_else(|| Usage("queue forced-suites: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "forced-suites",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut by, mut reason, mut clear) = (None, String::new(), Text::None, false);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("clear", _) => clear = true,
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if clear && by.is_empty() {
+            return Err(Usage(
+                "queue forced-suites: --by is required with --clear".into(),
+            ));
+        }
+        Ok(Cmd::ForcedSuites {
+            id,
+            repo,
+            clear,
+            by,
+            reason,
+        })
+    }),
+    ("regate", |args| {
+        let mut w = Walk {
+            cmd: "regate",
+            args,
+            i: 0,
+        };
+        let (mut id, mut repo, mut by, mut reason) =
+            (String::new(), None, String::new(), Text::None);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("bead", v) => id = w.value(v),
+                Tok::Opt("repo", v) => repo = Some(w.value(v)),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => {
+                    return Err(Usage(format!(
                         "queue regate: unexpected argument '{p}' — name the bead with --bead <id>"
                     )))
-                    }
                 }
             }
-            if id.is_empty() {
-                return Err(Usage("queue regate: --bead is required".into()));
-            }
-            if by.is_empty() {
-                return Err(Usage("queue regate: --by is required".into()));
-            }
-            Ok(Cmd::Regate {
-                id,
-                repo,
-                by,
-                reason,
-            })
         }
-        "rework" => {
-            let id = pos(0).ok_or_else(|| Usage("queue rework: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "rework",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut by, mut reason) = (None, String::new(), Text::None);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if by.is_empty() {
-                return Err(Usage("queue rework: --by is required".into()));
-            }
-            Ok(Cmd::Rework {
-                id,
-                repo,
-                by,
-                reason,
-            })
+        if id.is_empty() {
+            return Err(Usage("queue regate: --bead is required".into()));
         }
-        "land-local" => {
-            let mut w = Walk {
-                cmd: "land-local",
-                args,
-                i: 0,
-            };
-            let (mut repo, mut head, mut members, mut worktree) =
-                (None, String::new(), Text::None, None);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt("head", v) => head = w.value(v),
-                    Tok::Opt(k, v) if members_opt(&mut w, k, v.clone(), &mut members) => {}
-                    Tok::Opt("worktree", v) => worktree = Some(PathBuf::from(w.value(v))),
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if head.is_empty() {
-                return Err(Usage("queue land-local: --head is required".into()));
-            }
-            if matches!(&members, Text::None) || matches!(&members, Text::Arg(s) if s.is_empty()) {
-                return Err(Usage("queue land-local: --members is required".into()));
-            }
-            Ok(Cmd::LandLocal {
-                repo,
-                head,
-                members,
-                worktree,
-            })
+        if by.is_empty() {
+            return Err(Usage("queue regate: --by is required".into()));
         }
-        "hand-land" => {
-            let id = pos(0).ok_or_else(|| Usage("queue hand-land: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "hand-land",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut tip, mut by, mut reason) =
-                (None, String::new(), String::new(), Text::None);
-            let (mut evidence, mut evidence_tip) = (Text::None, String::new());
-            let (mut round, mut dry_run, mut worktree) = (None, false, None);
-            let mut evidence_full_suite = false;
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("evidence-full-suite", _) => evidence_full_suite = true,
-                    Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
-                    Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
-                    Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
-                    Tok::Opt("tip", v) => tip = w.value(v),
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt("round", v) => round = Some(w.value(v)),
-                    Tok::Opt("worktree", v) => worktree = Some(PathBuf::from(w.value(v))),
-                    Tok::Opt("dry-run", _) => dry_run = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
+        Ok(Cmd::Regate {
+            id,
+            repo,
+            by,
+            reason,
+        })
+    }),
+    ("rework", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue rework: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "rework",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut by, mut reason) = (None, String::new(), Text::None);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
             }
-            for (word, v) in [("--tip", &tip), ("--by", &by)] {
-                if v.is_empty() {
-                    return Err(Usage(format!("queue hand-land: {word} is required")));
-                }
-            }
-            if let Some(r) = &round {
-                if crate::ops::hand_land::Policy::parse(r).is_none() {
-                    return Err(Usage(format!(
-                        "queue hand-land: --round {r:?}: want wait or subvert"
-                    )));
-                }
-            }
-            Ok(Cmd::HandLand {
-                id,
-                repo,
-                tip,
-                by,
-                reason,
-                evidence,
-                evidence_tip,
-                evidence_full_suite,
-                round,
-                dry_run,
-                worktree,
-            })
         }
-        "revert" => {
-            let id = pos(0).ok_or_else(|| Usage("queue revert: bead id required".into()))?;
-            let mut w = Walk {
-                cmd: "revert",
-                args: &args[1..],
-                i: 0,
-            };
-            let (mut repo, mut by, mut reason, mut tip) = (None, String::new(), Text::None, None);
-            let (mut round, mut dry_run) = (None, false);
-            while let Some(t) = w.next() {
-                match t {
-                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
-                    Tok::Opt("tip", v) => tip = Some(w.value(v)),
-                    Tok::Opt("by", v) => by = w.value(v),
-                    Tok::Opt("round", v) => round = Some(w.value(v)),
-                    Tok::Opt("dry-run", _) => dry_run = true,
-                    Tok::Opt(k, _) => return Err(w.unknown(k)),
-                    Tok::Pos(p) => repo = Some(p.to_string()),
-                }
-            }
-            if by.is_empty() {
-                return Err(Usage("queue revert: --by is required".into()));
-            }
-            if let Some(r) = &round {
-                if crate::ops::hand_land::Policy::parse(r).is_none() {
-                    return Err(Usage(format!(
-                        "queue revert: --round {r:?}: want wait or subvert"
-                    )));
-                }
-            }
-            Ok(Cmd::Revert {
-                id,
-                repo,
-                by,
-                reason,
-                round,
-                tip,
-                dry_run,
-            })
+        if by.is_empty() {
+            return Err(Usage("queue rework: --by is required".into()));
         }
-        "publish" => Ok(Cmd::Publish {
+        Ok(Cmd::Rework {
+            id,
+            repo,
+            by,
+            reason,
+        })
+    }),
+    ("land-local", |args| {
+        let mut w = Walk {
+            cmd: "land-local",
+            args,
+            i: 0,
+        };
+        let (mut repo, mut head, mut members, mut worktree) =
+            (None, String::new(), Text::None, None);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt("head", v) => head = w.value(v),
+                Tok::Opt(k, v) if members_opt(&mut w, k, v.clone(), &mut members) => {}
+                Tok::Opt("worktree", v) => worktree = Some(PathBuf::from(w.value(v))),
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if head.is_empty() {
+            return Err(Usage("queue land-local: --head is required".into()));
+        }
+        if matches!(&members, Text::None) || matches!(&members, Text::Arg(s) if s.is_empty()) {
+            return Err(Usage("queue land-local: --members is required".into()));
+        }
+        Ok(Cmd::LandLocal {
+            repo,
+            head,
+            members,
+            worktree,
+        })
+    }),
+    ("hand-land", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue hand-land: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "hand-land",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut tip, mut by, mut reason) =
+            (None, String::new(), String::new(), Text::None);
+        let (mut evidence, mut evidence_tip) = (Text::None, String::new());
+        let (mut round, mut dry_run, mut worktree) = (None, false, None);
+        let mut evidence_full_suite = false;
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("evidence-full-suite", _) => evidence_full_suite = true,
+                Tok::Opt("evidence", v) => evidence = Text::Arg(w.value(v)),
+                Tok::Opt("evidence-file", v) => evidence = text_file(w.value(v)),
+                Tok::Opt("evidence-tip", v) => evidence_tip = w.value(v),
+                Tok::Opt("tip", v) => tip = w.value(v),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt("round", v) => round = Some(w.value(v)),
+                Tok::Opt("worktree", v) => worktree = Some(PathBuf::from(w.value(v))),
+                Tok::Opt("dry-run", _) => dry_run = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        for (word, v) in [("--tip", &tip), ("--by", &by)] {
+            if v.is_empty() {
+                return Err(Usage(format!("queue hand-land: {word} is required")));
+            }
+        }
+        if let Some(r) = &round {
+            if crate::ops::hand_land::Policy::parse(r).is_none() {
+                return Err(Usage(format!(
+                    "queue hand-land: --round {r:?}: want wait or subvert"
+                )));
+            }
+        }
+        Ok(Cmd::HandLand {
+            id,
+            repo,
+            tip,
+            by,
+            reason,
+            evidence,
+            evidence_tip,
+            evidence_full_suite,
+            round,
+            dry_run,
+            worktree,
+        })
+    }),
+    ("revert", |args| {
+        let id = pos(args, 0).ok_or_else(|| Usage("queue revert: bead id required".into()))?;
+        let mut w = Walk {
+            cmd: "revert",
+            args: &args[1..],
+            i: 0,
+        };
+        let (mut repo, mut by, mut reason, mut tip) = (None, String::new(), Text::None, None);
+        let (mut round, mut dry_run) = (None, false);
+        while let Some(t) = w.next() {
+            match t {
+                Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                Tok::Opt("tip", v) => tip = Some(w.value(v)),
+                Tok::Opt("by", v) => by = w.value(v),
+                Tok::Opt("round", v) => round = Some(w.value(v)),
+                Tok::Opt("dry-run", _) => dry_run = true,
+                Tok::Opt(k, _) => return Err(w.unknown(k)),
+                Tok::Pos(p) => repo = Some(p.to_string()),
+            }
+        }
+        if by.is_empty() {
+            return Err(Usage("queue revert: --by is required".into()));
+        }
+        if let Some(r) = &round {
+            if crate::ops::hand_land::Policy::parse(r).is_none() {
+                return Err(Usage(format!(
+                    "queue revert: --round {r:?}: want wait or subvert"
+                )));
+            }
+        }
+        Ok(Cmd::Revert {
+            id,
+            repo,
+            by,
+            reason,
+            round,
+            tip,
+            dry_run,
+        })
+    }),
+    ("publish", |args| {
+        Ok(Cmd::Publish {
             repo: repo_only("publish", args)?,
-        }),
-        "publish-settle" => Ok(Cmd::PublishSettle {
+        })
+    }),
+    ("publish-settle", |args| {
+        Ok(Cmd::PublishSettle {
             repo: repo_only("publish-settle", args)?,
-        }),
-        "to-forge" => Ok(Cmd::ToForge {
+        })
+    }),
+    ("to-forge", |args| {
+        Ok(Cmd::ToForge {
             repo: repo_only("to-forge", args)?,
-        }),
-        "mode-switch" => match (pos(0), pos(1), pos(2)) {
+        })
+    }),
+    ("mode-switch", |args| {
+        match (pos(args, 0), pos(args, 1), pos(args, 2)) {
             (Some(repo), Some(mode), None) => Ok(Cmd::ModeSwitch { repo, mode }),
             _ => Err(Usage(
                 "queue mode-switch: usage: mode-switch <repo> <queue.forge|queue.local>".into(),
             )),
-        },
-        "to-local" => Ok(Cmd::ToLocal {
+        }
+    }),
+    ("to-local", |args| {
+        Ok(Cmd::ToLocal {
             repo: repo_only("to-local", args)?,
-        }),
-        // rollback-local took `${1:-home}` and nothing else.
-        "rollback-local" => Ok(Cmd::RollbackLocal { repo: pos(0) }),
-        "rebase-waiting" => Ok(Cmd::RebaseWaiting { repo: pos(0) }),
-        "round" => parse_round(args).map(Cmd::Round),
-        _ => Err(Usage(USAGE.into())),
+        })
+    }),
+    // rollback-local took `${1:-home}` and nothing else.
+    ("rollback-local", |args| {
+        Ok(Cmd::RollbackLocal { repo: pos(args, 0) })
+    }),
+    ("rebase-waiting", |args| {
+        Ok(Cmd::RebaseWaiting { repo: pos(args, 0) })
+    }),
+    ("round", |args| parse_round(args).map(Cmd::Round)),
+];
+
+/// Every top-level verb `queue` dispatches.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    std::iter::once(CHECK_CONFIG).chain(spira_config::verbs::names(VERBS))
+}
+
+fn pos(args: &[String], i: usize) -> Option<String> {
+    args.get(i).filter(|s| !s.is_empty()).cloned()
+}
+
+pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
+    let Some(sub) = argv.first() else {
+        return Err(Usage(USAGE.into()));
+    };
+    if matches!(sub.as_str(), "-h" | "--help") {
+        return Ok(Cmd::Help);
+    }
+    match spira_config::verbs::find(VERBS, sub) {
+        Some(parse) => parse(&argv[1..]),
+        None => Err(Usage(USAGE.into())),
     }
 }
 
@@ -1699,5 +1735,22 @@ mod tests {
             })
         );
         assert!(p(&["mode-switch", "spira"]).is_err());
+    }
+
+    #[test_id(tihpfma)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        let unknown = Err(Usage(USAGE.into()));
+        for v in verbs().filter(|v| *v != CHECK_CONFIG) {
+            // A bare `batch` or `round` is refused with the usage too, so each takes a sub-verb.
+            let argv: &[&str] = match v {
+                "batch" => &["batch", "show"],
+                "round" => &["round", "status"],
+                _ => &[v],
+            };
+            assert_ne!(p(argv), unknown, "{v}");
+        }
+        assert!(verbs().all(|v| v != "no-such-verb"));
+        assert_eq!(p(&["no-such-verb"]), Err(Usage(USAGE.into())));
     }
 }

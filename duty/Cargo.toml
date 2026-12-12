@@ -17,7 +17,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 lifecycle = { path = "../lifecycle" }
@@ -28,3 +28,9 @@ spira-store = { path = "../spira-store" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

@@ -92,6 +92,7 @@ fn world(store: &LcStore, shown: String) -> World {
             let argv = decider::store_argv(input).expect("a store call names its argv");
             match argv.first().map(String::as_str) {
                 Some("content") => Ok(shown.clone()),
+                Some("work") => Ok("sp-pass\n".into()),
                 _ => runtime::ports::task_scope::as_task(sd::NAME, || {
                     store_call(&socket, FETCH_BOUND, input)
                 }),
@@ -223,6 +224,42 @@ fn a_done_request_with_an_unfiled_draft_is_held_on_its_topic_and_the_reads_are_t
     let (read, undeclared) = reads_and_undeclared(&store, &declared);
     assert!(read.iter().any(|p| p == "lifecycle/"), "{read:?}");
     assert!(undeclared.is_empty(), "reads the declaration does not name: {undeclared:?}");
+}
+
+#[test_id(t7of61n)]
+#[test]
+fn a_request_whose_notes_predate_writer_records_has_its_drafts_listed_for_source_check() {
+    let store = LcStore::serving_with(
+        "skuld-drafts-predating",
+        &[("SPIRA_RUNES", r#"["builder","skuld","source-check"]"#)],
+    );
+    store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
+    let carried = head(&store);
+    done(&store, "sp-r");
+    let mut book = drafts::notes::Notebook {
+        notes: "### Draft: A\n\nthe text".into(),
+        ..Default::default()
+    };
+    book.write("dwarf", "Released by dwarf: waits on its answer.");
+    let shown = serde_json::json!([{"title": "Plan the work", "priority": 2,
+        "labels": ["skuld", "repo:spira"], "notes": book.notes, "metadata": book.metadata}])
+    .to_string();
+    let mut w = world(&store, shown);
+    w.resumed_from(carried, "{}");
+    w.woken();
+    let filed: Vec<String> = w
+        .rig
+        .requested()
+        .iter()
+        .filter_map(|q| decider::store_argv(&q.input))
+        .filter(|argv| argv[0] == "work")
+        .map(|argv| argv.join(" "))
+        .collect();
+    assert!(
+        filed.iter().any(|a| a.contains("--for source-check")),
+        "{filed:?} {:?}",
+        w.published()
+    );
 }
 
 #[test_id(tghrxae)]

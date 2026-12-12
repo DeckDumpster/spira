@@ -289,6 +289,13 @@ enum Entry {
     Policy(CheckPolicy),
 }
 
+impl Entry {
+    /// Whether the run's checks are under the offline isolation profile.
+    fn offline(&self) -> bool {
+        matches!(self, Entry::Policy(p) if p.isolation.is_some())
+    }
+}
+
 pub struct Deps<'a> {
     pub rt: &'a dyn ContainerRuntime,
     /// Where a foreign tier that declares `needs` runs.
@@ -552,12 +559,20 @@ fn handed_deny_list(
         })
 }
 
+/// The revision under test: the repository holding it, its commit and tree, and the worktree
+/// checked out at it.
+struct Tested<'a> {
+    repo: &'a Path,
+    commit: &'a str,
+    tree: &'a str,
+    wt: &'a Path,
+}
+
 fn run_foreign(
     args: &RunArgs,
     deps: &Deps,
     entry: &Entry,
-    tree: &str,
-    wt: &Path,
+    tested: &Tested,
     subject: &Subject,
     started: &std::cell::RefCell<Option<PathBuf>>,
 ) -> Finish {
@@ -603,7 +618,7 @@ fn run_foreign(
         Ok(d) => d,
         Err(fault) => return fault,
     };
-    let mut keyed = format!("foreign\n{tree}\n{text}\n{}", tiers.join(","));
+    let mut keyed = format!("foreign\n{}\n{text}\n{}", tested.tree, tiers.join(","));
     if let Some((_, list)) = &deny {
         keyed = format!("{keyed}\n{}", list.render());
     }
@@ -615,19 +630,33 @@ fn run_foreign(
         return Finish::fault(2, "results-dir", 0);
     }
     *started.borrow_mut() = Some(results.clone());
+    let isolated = entry.offline().then_some(foreign::Isolated {
+        repo: tested.repo,
+        commit: tested.commit,
+    });
     let images: std::collections::BTreeSet<String> = tiers
         .iter()
         .filter(|t| decl.tier[*t].needs.is_empty())
         .map(|t| decl.image_for(t).to_string())
         .collect();
-    if let Err(line) = deps
-        .rt
-        .check_backend(&images.into_iter().collect::<Vec<_>>(), &results)
-    {
-        stderr(&format!("batch: {line}"));
+    let images = images.into_iter().collect::<Vec<_>>();
+    let fit = match isolated {
+        Some(_) => deps.rt.check_offline(&images, &results),
+        None => deps.rt.check_backend(&images, &results),
+    };
+    if let Err(line) = fit {
+        match isolated {
+            Some(_) => stderr(&format!("batch: {line}; no check started")),
+            None => stderr(&format!("batch: {line}")),
+        }
         return Finish::fault(2, "container-backend", 0);
     }
-    let cache = foreign_cache(s, repo, deps.rt).shared(args.share.clone());
+    // A share is warm build state carried between calls, which the profile mounts none of.
+    let share = args.share.clone().filter(|_| isolated.is_none());
+    if isolated.is_some() && deny.is_some() {
+        deps.log("the offline isolation profile mounts no deny list: every test of a check runs");
+    }
+    let cache = foreign_cache(s, repo, deps.rt).shared(share.clone());
     let cap = args.deadline.or(decl.cap).unwrap_or(foreign::DEFAULT_CAP);
     let t0 = Instant::now();
     let pending = std::sync::Mutex::new(Vec::<String>::new());
@@ -639,7 +668,8 @@ fn run_foreign(
         host: deps.tier_host,
         repo,
         decl: &decl,
-        tree: wt,
+        tree: tested.wt,
+        isolated,
         results: &results,
         key: &key,
         deadline: Some(t0 + Duration::from_secs(cap)),
@@ -650,7 +680,7 @@ fn run_foreign(
             pending.lock().unwrap().push(m.to_string())
         },
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        concurrent: if args.share.is_some() { 1 } else { tiers.len() },
+        concurrent: if share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
         deny_list: deny.as_ref().map(|(path, _)| path.as_path()),
         session: owner.as_ref().map(|o| (s.run.as_path(), o)),
@@ -1559,7 +1589,8 @@ fn run_recorded(
             }
         },
     };
-    let share_tree = entry.as_ref().and_then(|_| {
+    // A profiled check mounts its own checkout, so a share's would be left registered and unused.
+    let share_tree = entry.as_ref().filter(|e| !e.offline()).and_then(|_| {
         foreign::share_tree(
             &spira_config::foreign_cache::root(&s.run),
             &repo.name,
@@ -1617,7 +1648,13 @@ fn run_recorded(
             if lease.waited > 0 {
                 deps.log(&format!("queue-wait={}s pool=test", lease.waited));
             }
-            return run_foreign(args, deps, &entry, &tree, &wt.path, subject, started);
+            let tested = Tested {
+                repo: &repo.path,
+                commit: &commit,
+                tree: &tree,
+                wt: &wt.path,
+            };
+            return run_foreign(args, deps, &entry, &tested, subject, started);
         }
         None if !has_suite_dir => {
             stderr(&format!(

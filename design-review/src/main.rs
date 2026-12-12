@@ -1,10 +1,13 @@
 //! `design-review post | reply | comment | seen | verdict | close | status` — see `design-review -h`.
 
-use design_review::{run, Ports};
+use design_review::{run, verbs, Ports};
 use runtime::ports::WallClock;
 use std::io::Read;
 
 fn main() -> std::process::ExitCode {
+    if spira_config::verbs::answered(verbs()) {
+        return std::process::ExitCode::SUCCESS;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let verb = argv.first().map(String::as_str);
     let metrics = spira_otel::metrics::Run::begin(
@@ -12,13 +15,7 @@ fn main() -> std::process::ExitCode {
             .ok()
             .as_deref(),
         "design-review",
-        verb.filter(|v| {
-            matches!(
-                *v,
-                "post" | "reply" | "comment" | "seen" | "verdict" | "close" | "status"
-            )
-        })
-        .unwrap_or("none"),
+        verb.filter(|v| verbs().any(|s| s == *v)).unwrap_or("none"),
     );
     let margin: Box<dyn margin_client::Margin> =
         match margin_client::HttpMargin::configured(spira_config::process::cfg) {

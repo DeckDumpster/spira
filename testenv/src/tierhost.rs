@@ -137,6 +137,7 @@ mod tests {
             cpus: None,
             pids_limit: None,
             ends_itself: false,
+            offline: false,
         }
     }
 

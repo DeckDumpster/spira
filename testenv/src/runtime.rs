@@ -160,6 +160,9 @@ pub struct RunRequest {
     /// Pass `--timeout`: the container ends itself ([`RunRequest::container_end`]) with no
     /// `testenv` left to cut it.
     pub ends_itself: bool,
+    /// The offline isolation profile: no network, no capabilities, no image pull, and only
+    /// `mount` and `ro_mounts` mounted.
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -170,14 +173,42 @@ pub struct Overlay {
     pub ctr: String,
 }
 
+/// What the offline profile adds to a container's creation, on either backend.
+pub const OFFLINE_FLAGS: [&str; 6] = [
+    "--network",
+    "none",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+];
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
 pub const TIMEOUT_FLAG: &str = "--timeout";
+const QUERY_DEADLINE: Duration = Duration::from_secs(5);
 /// How long a cut client gets between SIGTERM and SIGKILL.
 const KILL_DELAY: Duration = Duration::from_secs(10);
 /// Past its own cut, so a live `testenv` always cuts first, with room for the kill, and reports the deadline.
 pub const CONTAINER_END_GRACE: Duration = Duration::from_secs(KILL_DELAY.as_secs() + 5);
 
 impl RunRequest {
+    /// The shared read-write volumes this container gets: none under the offline profile.
+    pub fn shared_mounts(&self) -> &[(PathBuf, String)] {
+        if self.offline {
+            &[]
+        } else {
+            &self.mounts
+        }
+    }
+
+    /// The overlay volumes this container gets: none under the offline profile.
+    pub fn overlay_mounts(&self) -> &[Overlay] {
+        if self.offline {
+            &[]
+        } else {
+            &self.overlays
+        }
+    }
+
     /// Seconds from `now` until the container ends itself: the sooner of the timeout and the
     /// deadline, plus [`CONTAINER_END_GRACE`]. conmon enforces it with no `testenv` alive.
     pub fn container_end(&self, now: Instant) -> Option<Duration> {
@@ -196,7 +227,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
         .map(|s| s.to_string())
         .collect();
     a.push(format!("{}:{}:Z", req.mount.display(), req.workdir));
-    for (host, ctr) in &req.mounts {
+    for (host, ctr) in req.shared_mounts() {
         a.push("-v".into());
         a.push(format!("{}:{ctr}:z", host.display()));
     }
@@ -204,7 +235,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
         a.push("-v".into());
         a.push(format!("{}:{ctr}:ro,z", host.display()));
     }
-    for o in &req.overlays {
+    for o in req.overlay_mounts() {
         a.push("-v".into());
         a.push(format!(
             "{}:{}:O,upperdir={},workdir={}",
@@ -229,6 +260,11 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
         a.push(TIMEOUT_FLAG.into());
         a.push(end.as_secs().max(1).to_string());
     }
+    if req.offline {
+        a.extend(OFFLINE_FLAGS.map(String::from));
+        // Podman otherwise pulls an absent image, and hands the host's proxy variables in.
+        a.extend(["--pull=never", "--http-proxy=false"].map(String::from));
+    }
     a.push("-w".into());
     a.push(req.workdir.clone());
     for (k, v) in &req.env {
@@ -238,6 +274,42 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     a.push(req.image.clone());
     a.extend(req.argv.iter().cloned());
     a
+}
+
+/// The offline profile's fitness on Podman: `ask` answers `podman <args>`.
+fn podman_offline_fit(
+    ask: &dyn Fn(&[&str]) -> ExecOutcome,
+    images: &[String],
+) -> Result<(), String> {
+    let unverified = |what: &str, o: &ExecOutcome| {
+        format!(
+            "container backend podman: {what} cannot be verified (rc {}: {}). Check podman",
+            o.rc,
+            o.tail(1)
+        )
+    };
+    let info = ask(&["info", "--format", "{{.Host.Security.Rootless}}"]);
+    if !info.ok() {
+        return Err(unverified("that it is rootless", &info));
+    }
+    if info.output.trim() != "true" {
+        return Err(
+            "container backend podman: it is not rootless. Run it as an unprivileged user".into(),
+        );
+    }
+    for image in images {
+        let found = ask(&["image", "exists", image]);
+        match found.rc {
+            0 => {}
+            1 => {
+                return Err(format!(
+                    "container backend podman: the image {image} is not on the host, and the offline profile never pulls. Load it first"
+                ))
+            }
+            _ => return Err(unverified(&format!("the image {image}"), &found)),
+        }
+    }
+    Ok(())
 }
 
 pub trait ContainerRuntime: Send + Sync {
@@ -276,6 +348,11 @@ pub trait ContainerRuntime: Send + Sync {
     /// found written under `results`. Err is the whole line, naming the cause.
     fn check_backend(&self, _images: &[String], _results: &Path) -> Result<(), String> {
         Ok(())
+    }
+    /// [`Self::check_backend`] for the offline isolation profile: the runtime is verified
+    /// rootless and every image is already on it. Nothing is pulled.
+    fn check_offline(&self, _images: &[String], _results: &Path) -> Result<(), String> {
+        Err("this container backend cannot verify the offline isolation profile".into())
     }
     /// Removes a run directory whose files a container's user namespace owns.
     fn tree_remover(&self) -> TreeRemover {
@@ -517,6 +594,16 @@ impl Podman {
             .success()
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
+    /// One query, cut at the call deadline: stdout on rc 0, podman's error text otherwise.
+    fn podman_ask(&self, args: &[&str]) -> ExecOutcome {
+        match self.command() {
+            Ok(mut cmd) => {
+                cmd.args(args);
+                query(cmd, Some(Instant::now() + QUERY_DEADLINE))
+            }
+            Err(e) => refused(&e),
+        }
+    }
     fn podman_quiet(&self, args: &[&str]) -> bool {
         let Ok(mut cmd) = self.command() else {
             return false;
@@ -615,6 +702,10 @@ impl ContainerRuntime for Podman {
         self.podman_quiet(&["container", "exists", name])
     }
 
+    fn check_offline(&self, images: &[String], _results: &Path) -> Result<(), String> {
+        podman_offline_fit(&|a| self.podman_ask(a), images)
+    }
+
     fn names_with_prefix(&self, prefix: &str) -> Vec<String> {
         let filter = format!("name=^{prefix}");
         self.podman_out(&["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"])
@@ -668,6 +759,27 @@ impl ContainerRuntime for Podman {
             Err(format!("podman cp {name}:{from} rc={}", out.rc))
         }
     }
+}
+
+/// `cmd` run to `deadline`: its stdout on rc 0, its error text otherwise, as
+/// [`crate::docker::DockerCli::query`] answers.
+pub(crate) fn query(mut cmd: Command, deadline: Option<Instant>) -> ExecOutcome {
+    let errs = temp_output();
+    let Ok(err_file) = File::create(&errs) else {
+        return ExecOutcome {
+            rc: 127,
+            output: format!("cannot make {}", errs.display()),
+        };
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(err_file);
+    let mut out = capture_bounded(cmd, deadline);
+    if out.rc != 0 && out.rc != 127 {
+        out.output = read_lossy(&errs);
+    }
+    let _ = fs::remove_file(&errs);
+    out
 }
 
 /// `<exe> container <args>` spawned detached and never waited on.
@@ -855,6 +967,7 @@ mod tests {
             cpus: Some("1.5".into()),
             pids_limit: Some(12345),
             ends_itself: false,
+            offline: false,
         };
         assert!(podman_run_args(&req).contains(&"l:c:O,upperdir=u,workdir=k".to_string()));
         let a = podman_run_args(&req);
@@ -883,6 +996,90 @@ mod tests {
     }
 
     use super::*;
+
+    #[test_id(tex38bc)]
+    #[test]
+    fn a_profiled_podman_run_has_no_network_or_capability_pulls_nothing_and_mounts_two_things() {
+        let req = RunRequest {
+            name: "n".into(),
+            image: "i".into(),
+            mount: "tree".into(),
+            workdir: "w".into(),
+            mounts: vec![("cargo".into(), "c".into())],
+            ro_mounts: vec![("fix".into(), "f".into())],
+            overlays: vec![Overlay {
+                lower: "l".into(),
+                upper: "u".into(),
+                work: "k".into(),
+                ctr: "t".into(),
+            }],
+            argv: vec!["x".into()],
+            offline: true,
+            ..Default::default()
+        };
+        let a = podman_run_args(&req);
+        let at = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1].clone());
+        assert_eq!(at("--network").as_deref(), Some("none"));
+        assert_eq!(at("--cap-drop").as_deref(), Some("ALL"));
+        assert_eq!(at("--security-opt").as_deref(), Some("no-new-privileges"));
+        assert!(a.contains(&"--pull=never".to_string()), "{a:?}");
+        assert!(a.contains(&"--http-proxy=false".to_string()), "{a:?}");
+        let mounts: Vec<_> = a
+            .windows(2)
+            .filter(|w| w[0] == "-v")
+            .map(|w| w[1].clone())
+            .collect();
+        assert_eq!(mounts, ["tree:w:Z", "fix:f:ro,z"]);
+        let plain = podman_run_args(&RunRequest {
+            offline: false,
+            ..req
+        });
+        for banned in ["--network", "--cap-drop", "--security-opt", "--pull=never"] {
+            assert!(!plain.iter().any(|x| x == banned), "{banned}: {plain:?}");
+        }
+    }
+
+    #[test_id(t1zcgv9)]
+    #[test]
+    fn a_podman_that_is_not_provably_rootless_or_lacks_the_image_is_refused_and_nothing_pulled() {
+        let cases: [(&str, i32, &str, i32, &str); 5] = [
+            ("rootful", 0, "false\n", 0, "not rootless"),
+            ("unreadable", 125, "boom", 0, "cannot be verified"),
+            ("garbled", 0, "<no value>", 0, "not rootless"),
+            ("absent", 0, "true\n", 1, "img@sha256:1 is not on the host"),
+            ("broken", 0, "true\n", 125, "cannot be verified"),
+        ];
+        for (what, info_rc, info, exists_rc, want) in cases {
+            let calls = std::sync::Mutex::new(Vec::<Vec<String>>::new());
+            let ask = |a: &[&str]| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push(a.iter().map(|s| s.to_string()).collect());
+                let (rc, output) = if a[0] == "info" {
+                    (info_rc, info.to_string())
+                } else {
+                    (exists_rc, String::new())
+                };
+                ExecOutcome { rc, output }
+            };
+            let e = podman_offline_fit(&ask, &["img@sha256:1".into()]).unwrap_err();
+            assert!(e.contains("podman") && e.contains(want), "{what}: {e}");
+            assert!(
+                calls.lock().unwrap().iter().all(|c| c[0] != "pull"),
+                "{what}"
+            );
+        }
+        let fit = |a: &[&str]| ExecOutcome {
+            rc: 0,
+            output: if a[0] == "info" {
+                "true\n".into()
+            } else {
+                String::new()
+            },
+        };
+        assert_eq!(podman_offline_fit(&fit, &["img@sha256:1".into()]), Ok(()));
+    }
 
     /// `install_signal_handlers` must cover HUP, not just INT/TERM (sp-tcarr: testenv was
     /// missing it — gate's own real.rs already caught all three). `raise()` delivers to the

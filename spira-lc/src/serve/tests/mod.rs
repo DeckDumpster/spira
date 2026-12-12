@@ -22,6 +22,7 @@ mod spans;
 mod startup;
 mod sweep;
 mod task_reads;
+mod verb_handlers;
 mod wire;
 mod workers;
 

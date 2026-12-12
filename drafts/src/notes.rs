@@ -34,7 +34,6 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unreadable {
     NoRecord(Flaw),
-    Imported,
 }
 
 /// The first thing that keeps a record from describing its notes.
@@ -48,10 +47,10 @@ pub enum Flaw {
 
 impl Unreadable {
     pub fn why(&self, id: &str) -> String {
-        let flaw = match self {
-            Unreadable::Imported => return format!("cannot tell: the notes of {id} predate writer records and were imported as stored, so no draft is read from them; file a new Skuld request that names {id}"),
-            Unreadable::NoRecord(Flaw::Uncovered { start, bytes }) => format!("no entry of its writer record covers bytes {start} to {} of its notes (start {start}, length {bytes})", start + bytes),
-            Unreadable::NoRecord(Flaw::NoWholeNote(entry)) => format!("its writer record entry {entry:?} names no whole note"),
+        let Unreadable::NoRecord(flaw) = self;
+        let flaw = match flaw {
+            Flaw::Uncovered { start, bytes } => format!("no entry of its writer record covers bytes {start} to {} of its notes (start {start}, length {bytes})", start + bytes),
+            Flaw::NoWholeNote(entry) => format!("its writer record entry {entry:?} names no whole note"),
         };
         format!("cannot tell: {id} holds notes its writer record does not describe: {flaw}, so no note on it is read as anyone's; file a new Skuld request that names {id}")
     }
@@ -83,6 +82,15 @@ fn parsed(entry: &str) -> Option<(usize, usize, &str)> {
 /// `notes` cut into its notes. The record must name whole notes, in order and none overlapping,
 /// with no byte left over.
 pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
+    cut_from(notes, record, None)
+}
+
+/// [`cut`], the run before the first entry being `unrecorded`'s note when that is named.
+fn cut_from(notes: &str, record: &str, unrecorded: Option<&str>) -> Result<Vec<Note>, Flaw> {
+    let note = |writer: &str, text: &str| Note {
+        writer: writer.to_string(),
+        text: text.to_string(),
+    };
     let newline = |at: usize| notes.as_bytes().get(at) == Some(&b'\n');
     let (mut out, mut next) = (Vec::new(), 0);
     for entry in record.split_terminator(';') {
@@ -95,18 +103,24 @@ pub fn cut(notes: &str, record: &str) -> Result<Vec<Note>, Flaw> {
             return Err(bad());
         }
         if start > next {
-            return Err(Flaw::Uncovered {
-                start: next,
-                bytes: (start - 1 - next).max(1),
-            });
+            match unrecorded.filter(|_| next == 0) {
+                Some(older) => out.push(note(older, &notes[..start - 1])),
+                None => {
+                    return Err(Flaw::Uncovered {
+                        start: next,
+                        bytes: (start - 1 - next).max(1),
+                    })
+                }
+            }
         }
-        out.push(Note {
-            writer: writer.to_string(),
-            text: text.to_string(),
-        });
+        out.push(note(writer, text));
         next = end + 1;
     }
     if !notes.is_empty() && next <= notes.len() {
+        if let Some(older) = unrecorded.filter(|_| next == 0) {
+            out.push(note(older, notes));
+            return Ok(out);
+        }
         let start = next.min(notes.len() - 1);
         return Err(Flaw::Uncovered {
             start,
@@ -375,19 +389,18 @@ fn resent(held: Vec<Note>, text: &str) -> Option<Vec<Note>> {
     Some(out)
 }
 
-/// The notes the bead's own session wrote, in order: the only text a draft is read from.
+/// The notes the bead's own session wrote, in order: the only text a draft is read from. Notes
+/// older than the record (the run before its first entry, and any [`IMPORTED`]) count as its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session(Vec<String>);
 
 impl Session {
     pub fn read(notes: &str, metadata: &Map<String, Value>) -> Result<Session, Unreadable> {
-        let cut = cut(notes, record_of(metadata)).map_err(Unreadable::NoRecord)?;
-        if cut.iter().any(|n| n.writer == IMPORTED) {
-            return Err(Unreadable::Imported);
-        }
+        let cut =
+            cut_from(notes, record_of(metadata), Some(SESSION)).map_err(Unreadable::NoRecord)?;
         Ok(Session(
             cut.into_iter()
-                .filter(|n| n.writer == SESSION)
+                .filter(|n| n.writer == SESSION || n.writer == IMPORTED)
                 .map(|n| n.text.replace("\r\n", "\n"))
                 .collect(),
         ))
@@ -514,45 +527,56 @@ mod tests {
         );
     }
 
-    #[test_id(tn97wxj)]
-    #[test]
-    fn imported_and_unrecorded_notes_are_refused_by_name() {
+    fn read(notes: &str, record: &str) -> Result<Vec<String>, Unreadable> {
         let mut metadata = Map::new();
-        metadata.insert(RECORD_KEY.into(), entry(0, 1, IMPORTED).into());
-        assert_eq!(Session::read("x", &metadata), Err(Unreadable::Imported));
-        assert_eq!(
-            Session::read("x", &Map::new()),
-            Err(Unreadable::NoRecord(Flaw::Uncovered { start: 0, bytes: 1 }))
-        );
-        assert!(Unreadable::Imported
-            .why("sp-r")
-            .contains("new Skuld request that names sp-r"));
+        metadata.insert(RECORD_KEY.into(), record.into());
+        Session::read(notes, &metadata).map(|s| s.notes().map(str::to_string).collect())
     }
 
-    #[test_id(th3i0nd)]
+    #[test_id(tncymbc)]
     #[test]
-    fn an_unrecorded_refusal_names_what_the_record_misses_and_the_way_out() {
-        let why_of = |notes: &str, record: String| {
-            let mut metadata = Map::new();
-            metadata.insert(RECORD_KEY.into(), record.into());
-            Session::read(notes, &metadata).unwrap_err().why("sp-r")
+    fn notes_older_than_the_record_are_read_as_the_sessions() {
+        let old = "### Draft: A\n\nold body\nOpen: q";
+        let mut book = Notebook {
+            notes: old.to_string(),
+            metadata: Map::new(),
         };
-        let why = |record: String| why_of("one\ntwo", record);
-        let uncovered = why(entry(4, 3, SESSION));
-        assert!(uncovered.contains("bytes 0 to 3"), "{uncovered}");
-        assert!(
-            uncovered.ends_with("file a new Skuld request that names sp-r"),
-            "{uncovered}"
+        assert_eq!(read(&book.notes, "").unwrap(), [old]);
+        book.write("dwarf", "Released by dwarf: x")
+            .write(SESSION, "### Draft: B\n\nb");
+        assert_eq!(
+            book.read().notes().collect::<Vec<_>>(),
+            [old, "### Draft: B\n\nb"]
         );
-        assert!(!uncovered.contains("convert"), "{uncovered}");
-        let past_the_end = why(entry(4, 9, SESSION));
-        assert!(past_the_end.contains("\"4:9:session\""), "{past_the_end}");
+
+        let (notes, record) = written(&[(IMPORTED, "one"), (IMPORTED, "two")]);
+        assert_eq!(read(&notes, &record).unwrap(), ["one", "two"]);
+    }
+
+    #[test_id(t2hvt4n)]
+    #[test]
+    fn an_unrecorded_run_after_a_recorded_note_is_still_refused_and_names_what_is_missed() {
+        let refused = |notes: &str, record: &str| read(notes, record).unwrap_err().why("sp-r");
         for (notes, record, range) in [
+            ("one\ntwo\nten", "0:3:session;8:3:session;", "bytes 4 to 7"),
+            ("one\ntwo", "0:3:session;", "bytes 4 to 7"),
             ("a\n", "0:1:session;", "(start 1, length 1)"),
             ("a\n\nb", "0:1:session;3:1:session;", "(start 2, length 1)"),
         ] {
-            let surplus = why_of(notes, record.into());
-            assert!(surplus.contains(range), "{surplus}");
+            let why = refused(notes, record);
+            assert!(why.contains(range), "{why}");
+            assert!(
+                why.ends_with("file a new Skuld request that names sp-r"),
+                "{why}"
+            );
+        }
+        for (record, entry) in [
+            ("4:9:session;", "\"4:9:session\""),
+            ("2:2:session;", "\"2:2:session\""),
+            ("0:3:session;nonsense;", "\"nonsense\""),
+        ] {
+            let why = refused("one\ntwo", record);
+            assert!(why.contains(entry), "{why}");
         }
     }
 }
