@@ -420,8 +420,8 @@ for seg in segs:
         print("env"); break
 ' 2>/dev/null)"
             [ "$_leak" = "pager" ] && reason="git grep -O runs a program on the files it matches: search without it"
-            [ "$_leak" = "env" ] && [ "${SPIRA_RUNE:-}" = "root-cause" ] &&
-                reason="root-cause never prints a process's environment: jq env and \$ENV are refused" ;;
+            [ "$_leak" = "env" ] &&
+                reason="jq env and \$ENV print a process's environment into the transcript: pass the one value with --arg" ;;
     esac
 fi
 

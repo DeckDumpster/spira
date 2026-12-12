@@ -287,7 +287,7 @@ fn allowed(c: impl Into<String>) -> Row {
 // covers: UC-safety-fences-30
 #[test_id(tm7w2qd)]
 #[test]
-fn a_search_may_not_run_a_program_and_root_cause_may_not_print_its_environment() {
+fn a_dwarf_may_not_run_a_program_from_a_search_or_print_its_environment_from_jq() {
     let f = Fence::new();
     let searches = [
         refused("git grep -e x -Osh"),
@@ -304,7 +304,7 @@ fn a_search_may_not_run_a_program_and_root_cause_may_not_print_its_environment()
         allowed("git grep -c -e x -- -O"),
         allowed("git log --oneline -O.order"),
     ];
-    let wrong = wrong_rows(&f, &searches, &[DWARF, ("SPIRA_RUNE", "builder")]);
+    let wrong = wrong_rows(&f, &searches, &[DWARF]);
     assert!(wrong.is_empty(), "{wrong:#?}");
 
     let filters = [
@@ -315,10 +315,7 @@ fn a_search_may_not_run_a_program_and_root_cause_may_not_print_its_environment()
         allowed("timeout 25 jq '.env' a.json"),
         allowed("timeout 25 jq 'select(.environment)' ./env.json"),
     ];
-    let wrong = wrong_rows(&f, &filters, &[DWARF, ("SPIRA_RUNE", "root-cause")]);
-    assert!(wrong.is_empty(), "{wrong:#?}");
-    let others = [allowed("jq -n env.HOME")];
-    let wrong = wrong_rows(&f, &others, &[DWARF, ("SPIRA_RUNE", "builder")]);
+    let wrong = wrong_rows(&f, &filters, &[DWARF]);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
