@@ -203,7 +203,6 @@ fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_namin
 
 /// The host script's preflight, run under bash with a scripted client on a minimal path.
 fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path) -> (i32, String) {
-    use std::io::Write;
     let mut args: Vec<&str> = vec![
         "-s",
         "--",
@@ -252,11 +251,10 @@ fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stdin = c.stdin.take().unwrap();
-    stdin
-        .write_all(round_vm::run::REMOTE_SCRIPT.as_bytes())
-        .unwrap();
-    drop(stdin);
+    // Padded past any pipe's capacity: bash exits before reading it all on every run, not only
+    // when the kernel has handed out a small pipe.
+    let script = format!("{}\n{}", round_vm::run::REMOTE_SCRIPT, "#".repeat(2 << 20));
+    round_vm::procs::feed_script(&mut c, script.as_bytes()).unwrap();
     let o = c.wait_with_output().unwrap();
     (
         o.status.code().unwrap_or(-1),
