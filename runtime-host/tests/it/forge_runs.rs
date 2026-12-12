@@ -38,7 +38,7 @@ impl RunReader for Forge {
         assert_eq!(slug, "acme/widgets");
         let failed = self
             .failing
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         if failed.is_ok() {
             return Err("status code 502".into());
         }
