@@ -121,15 +121,20 @@ fn names_verb(content: &str, tool: &str, verb: &str) -> bool {
 }
 
 /// The names a line cites as skills: a backticked word followed directly by the word `skill`,
-/// the one way a prompt names one.
-pub fn skill_refs(line: &str) -> Vec<&str> {
+/// the one way a prompt names one. `next` is the following line, where a wrapped one puts the word.
+pub fn skill_refs<'a>(line: &'a str, next: Option<&str>) -> Vec<&'a str> {
     let spans: Vec<&str> = line.split('`').collect();
     let mut out = Vec::new();
     for i in (1..spans.len().saturating_sub(1)).step_by(2) {
         let (name, after) = (spans[i], spans[i + 1]);
-        let follows = after
-            .strip_prefix(char::is_whitespace)
-            .and_then(|a| a.trim_start().strip_prefix("skill"))
+        let wrapped = i + 2 == spans.len() && after.trim().is_empty();
+        let word = if wrapped {
+            next.map(str::trim_start)
+        } else {
+            after.strip_prefix(char::is_whitespace).map(str::trim_start)
+        };
+        let follows = word
+            .and_then(|w| w.strip_prefix("skill"))
             .is_some_and(|a| !a.starts_with(|c: char| c.is_alphanumeric() || c == '-'));
         if follows && !name.is_empty() && !name.contains(char::is_whitespace) {
             out.push(name);
@@ -239,7 +244,8 @@ pub fn prompt_misses_with(
     ships: &dyn Fn(&str) -> bool,
 ) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    for (i, line) in text.lines().enumerate() {
+    let mut lines = text.lines().enumerate().peekable();
+    while let Some((i, line)) = lines.next() {
         let mut miss: Vec<String> = placeholder_tokens(line)
             .into_iter()
             .filter(|t| !resolve_path(t))
@@ -252,7 +258,7 @@ pub fn prompt_misses_with(
                 .collect::<Vec<_>>(),
         ));
         miss.extend(
-            skill_refs(line)
+            skill_refs(line, lines.peek().map(|(_, next)| *next))
                 .into_iter()
                 .filter(|name| !ships(name))
                 .map(|name| format!("{SKILL_TOKEN}{name}")),
@@ -287,9 +293,12 @@ mod tests {
     #[test]
     fn only_a_backticked_name_followed_by_the_word_skill_is_a_skill_reference() {
         assert_eq!(
-            skill_refs("use the `x` skill, or the `wiki-lint` skill."),
+            skill_refs("use the `x` skill, or the `wiki-lint` skill.", None),
             ["x", "wiki-lint"]
         );
+        assert_eq!(skill_refs("the `x`", Some("  skill, then")), ["x"]);
+        assert!(skill_refs("the `x`", Some("")).is_empty());
+        assert!(skill_refs("the `x`,", Some("skill")).is_empty());
         for not_one in [
             "run `x` now",
             "the `x` skills",
@@ -300,7 +309,7 @@ mod tests {
             "python3 {{WIKI_DIR}}/.claude/skills/x/y.py",
             "```skill",
         ] {
-            assert!(skill_refs(not_one).is_empty(), "{not_one}");
+            assert!(skill_refs(not_one, None).is_empty(), "{not_one}");
         }
     }
 }

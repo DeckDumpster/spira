@@ -369,6 +369,8 @@ mod tests {
     fn a_skill_ships_only_from_a_plugin_the_marketplace_lists() {
         let prompt = "intro\nuse the `x` skill\n";
         assert_eq!(found(prompt, &[]), [UNSHIPPED]);
+        assert_eq!(found("intro\nuse the `x`\n  skill now\n", &[]), [UNSHIPPED]);
+        assert!(found("intro\nuse the `x`\n\nskill\n", &[]).is_empty());
         assert_eq!(found(prompt, &[(SKILL, "x\n")]), [UNSHIPPED]);
         let other = r#"{"plugins": [{"name": "q", "source": "./q"}]}"#;
         assert_eq!(
