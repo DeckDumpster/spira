@@ -2340,6 +2340,62 @@ fn install_tarball_prune_keeps_a_release_a_live_process_pinned() {
     drop(guard);
 }
 
+#[test_id(tdo8lvd)]
+#[test]
+fn install_tarball_prune_keeps_and_names_a_release_whose_pin_cannot_be_read() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let unreadable = "spira-20200101T000000Z";
+    for n in [unreadable, "spira-20200102T000000Z"] {
+        file(&cfg.releases.join(n).join("bin/loom"), "");
+    }
+    let pin = cfg
+        .releases
+        .join(unreadable)
+        .join(spira_config::pin::PIN_FILE);
+    std::os::unix::fs::symlink(spira_config::pin::PIN_FILE, &pin).unwrap();
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![("bin/loom", "", true)],
+        fails: false,
+    };
+    let o = InstallOpts {
+        skip_restart: true,
+        ..Default::default()
+    };
+
+    let r = install::install(&cfg, &sc, &un, &tb, &o).unwrap();
+
+    assert!(cfg.releases.join(unreadable).is_dir());
+    assert!(
+        r.prune_failed
+            .iter()
+            .any(|f| f.contains(unreadable) && f.contains("cannot read its pin")),
+        "{:?}",
+        r.prune_failed
+    );
+}
+
+#[test_id(tfh7930)]
+#[test]
+fn install_tarball_that_cannot_make_the_pin_file_leaves_no_release_behind() {
+    let (sb, cfg) = install_world();
+    let sc = FakeSystemctl::new(cfg.unit_dir.clone());
+    let tb = touch_tarball(&sb, "spira-20260101T000000Z");
+    let un = FakeUnpack {
+        name: "spira-20260101T000000Z",
+        files: vec![(".pinned/in-the-way", "", false)],
+        fails: false,
+    };
+
+    let err = install::install(&cfg, &sc, &un, &tb, &InstallOpts::default()).unwrap_err();
+
+    assert!(err.contains("pin file"), "{err}");
+    assert!(!cfg.releases.join("spira-20260101T000000Z").exists());
+    assert!(!cfg.releases.join("current").exists());
+}
+
 #[test_id(tic9jq2)]
 #[test]
 fn install_tarball_refuses_when_the_archive_does_not_produce_the_promised_directory() {
