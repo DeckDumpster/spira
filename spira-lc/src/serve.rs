@@ -320,9 +320,15 @@ impl Ledger {
                 Some(Entry::InFlight(first)) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        if first.as_ref().is_some_and(|r| r.content_unreachable()) {
-                            if let Some(this) = phases::current() {
+                        // The work this send was cut waiting for is the original's, so
+                        // its line names where that work is.
+                        if let (Some(first), Some(this)) = (first, phases::current()) {
+                            if first.content_unreachable() {
                                 this.note_content_unreachable();
+                            }
+                            let at = first.snapshot();
+                            if let Some(step) = at.open.or(at.step) {
+                                this.set_step(step);
                             }
                         }
                         return Err(NoAnswer::Timeout);
@@ -1528,7 +1534,7 @@ pub(crate) fn call_request(
             let at_cut = recorder.snapshot();
             (cut_open, cut_step, cut_steps) = (at_cut.open, at_cut.step, at_cut.open_for);
         }
-        if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
+        if cut_open.or(cut_step) == Some(state_store::phases::Phase::WriterWait.name()) {
             cut_holder = state_store::phases::writer_holder();
         }
         deadline_answer()
@@ -1695,7 +1701,10 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let ending = crate::slow::Ending {
         subcommand: subcommand.as_deref(),
         cut: called.cut_at.is_some(),
-        open: called.cut_open.or(called.cut_step),
+        // Only an `event` line takes the step: the incidents name other verbs as they are.
+        open: called
+            .cut_open
+            .or(called.cut_step.filter(|_| called.verb == "event")),
         holder: called.cut_holder.clone(),
         waited,
         restart: crate::slow::restarting_at(called.read_at),

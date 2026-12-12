@@ -297,7 +297,7 @@ impl<B: Backend> Store<B> {
     }
 
     /// This store hands each transition and claim it commits to `outbox`; the first one set stays.
-    pub(super) fn set_bridge(&self, outbox: bridge::Outbox) {
+    pub(crate) fn set_bridge(&self, outbox: bridge::Outbox) {
         let _ = self.bridge.set(outbox);
     }
 
@@ -1010,6 +1010,7 @@ impl<B: Backend> Store<B> {
                 fence,
             ));
         }
+        state_store::phases::step("reread");
         // A request that already lost is spent: its answer is final whatever has moved since,
         // and the claimant tries again under a new request id.
         if r.already_applied || self.contract.get(&key)?.map(|i| i.mod_rev) != Some(cur.mod_rev) {
@@ -1221,6 +1222,7 @@ impl<B: Backend> Store<B> {
                 record: Box::new(record),
             });
         }
+        state_store::phases::step("reread");
         let moved = self.contract.get(&key)?.map(|i| i.mod_rev) != Some(cur.mod_rev);
         Ok(if fence.is_some() && !moved {
             Outcome::LockLost { rev: r.rev }

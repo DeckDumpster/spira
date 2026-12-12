@@ -5,7 +5,7 @@
 //! `waited_ms=`, how much of its time passed before its work began, unless it was a re-send answered by an earlier send's work. A `work` request's lines
 //! carry its lane verb, `work:<verb>`, though it is counted under `work`. Its `content` or
 //! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
-//! open at the cut, or `@<step>`, the part of the request running, when none was. A cut while waiting for the store's writer goes on with
+//! open at the cut, or an `event`'s `@<step>`, the part of it running, when none was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
 //! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! A line for work begun while the service was starting or draining ends `restart=1`, and one for work

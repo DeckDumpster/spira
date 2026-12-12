@@ -487,10 +487,7 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     assert_eq!(
         logged_fields(&log),
-        [(
-            "content:list@dispatch".to_string(),
-            "REQUEST-CUT".to_string()
-        )],
+        [("content:list".to_string(), "REQUEST-CUT".to_string())],
         "a cut is logged even under the slow threshold"
     );
     drop(release);
@@ -1026,9 +1023,38 @@ fn a_read_that_gives_up_at_its_deadline_before_the_cut_is_answered_as_the_cut() 
     );
 }
 
-/// The served door's log line for one `event` write whose work is cut while it is parked on
-/// entering `step`.
-fn line_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String {
+/// An observer that parks the request where `parks` says, its signal and its release.
+fn parking(
+    parks: impl Fn(&str) -> bool + Send + Sync + 'static,
+) -> (
+    state_store::phases::Observer,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (reached, at_step) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let observer: state_store::phases::Observer = Box::new(move |name| {
+        if parks(name) {
+            let _ = reached.send(());
+            let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        }
+    });
+    (observer, at_step, release)
+}
+
+fn entered(at_step: &std::sync::mpsc::Receiver<()>) {
+    at_step
+        .recv_timeout(Duration::from_secs(5)) // clock-safe: caps a wait for the step's signal
+        .expect("the request never reached the step it is held in");
+}
+
+/// The served door's log line for one `event` write cut while it is parked where `parks` says.
+fn line_cut_at(
+    parks: impl Fn(&str) -> bool + Send + Sync + 'static,
+    argv: &[String],
+    work: super::Work,
+) -> String {
     let dir = testkit::TempDir::new("lc-serve-step-line");
     let log = dir.join("slow.log");
     let toml = spira_config::process::fixture_toml(dir.path(), &[]);
@@ -1036,25 +1062,12 @@ fn line_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String
         (spira_config::process::TOML_ENV, toml.to_str()),
         ("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap())),
     ]);
-    let (reached, at_step) = std::sync::mpsc::channel::<()>();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let held = Mutex::new(held);
-    let observer: state_store::phases::Observer = Box::new(move |name| {
-        if name == step {
-            let _ = reached.send(());
-            let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
-        }
-    });
+    let (observer, at_step, release) = parking(parks);
     let door = door_cut_at(work, Duration::from_millis(50));
     let arm = move || {
         super::super::STEP_HOLD.with(|h| *h.borrow_mut() = Some(observer));
-        super::super::DEADLINE_HOLD.with(|h| {
-            *h.borrow_mut() = Some(Box::new(move || {
-                at_step
-                    .recv_timeout(Duration::from_secs(5)) // clock-safe: caps a wait for the step's signal
-                    .unwrap_or_else(|_| panic!("the request never entered {step}"));
-            }))
-        });
+        super::super::DEADLINE_HOLD
+            .with(|h| *h.borrow_mut() = Some(Box::new(move || entered(&at_step))));
     };
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let got = send_held(
@@ -1070,9 +1083,17 @@ fn line_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String
     std::fs::read_to_string(&log).unwrap()
 }
 
-/// The verb of the one line [`line_cut_in`] logs.
+/// The verb of the one line [`line_cut_at`] logs.
 fn verb_cut_in(step: &'static str, argv: &[String], work: super::Work) -> String {
-    let line = line_cut_in(step, argv, work);
+    verb_cut_at(move |name| name == step, argv, work)
+}
+
+fn verb_cut_at(
+    parks: impl Fn(&str) -> bool + Send + Sync + 'static,
+    argv: &[String],
+    work: super::Work,
+) -> String {
+    let line = line_cut_at(parks, argv, work);
     let fields: Vec<&str> = line.trim_end().split('\t').collect();
     assert_eq!(fields[4], "REQUEST-CUT", "{line}");
     fields[1].to_string()
@@ -1115,13 +1136,19 @@ fn event_argv(expect: &str, version: u64, kind: &str) -> Vec<String> {
 
 const CLAIM: &str = r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#;
 
+fn drop_kind() -> String {
+    serde_json::to_string(&lifecycle::bead::BeadEventKind::Drop {
+        reason: lifecycle::reason::DropReason::Unwanted,
+    })
+    .unwrap()
+}
+
 fn submit_kind() -> String {
     format!(r#"{{"Submit":{{"tip":"{}"}}}}"#, "1".repeat(40))
 }
 
-/// A store holding `sp-a` after `history`, and the work that serves a request from it.
-fn store_work(history: &[Vec<String>]) -> super::Work {
-    let store = mem_store();
+/// `store` holding `sp-a` after `history`, and the work that serves a request from it.
+fn store_work_on(store: Arc<MemStore>, history: &[Vec<String>]) -> super::Work {
     let run = |argv: &[&str]| lc(&store, argv, STEP_AT);
     run(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
     for argv in history {
@@ -1133,6 +1160,10 @@ fn store_work(history: &[Vec<String>]) -> super::Work {
             .expect("a store verb");
         crate::callers::Answer::out(code, out)
     })
+}
+
+fn store_work(history: &[Vec<String>]) -> super::Work {
+    store_work_on(mem_store(), history)
 }
 
 fn claimed() -> super::Work {
@@ -1238,17 +1269,13 @@ fn a_cut_while_a_claims_attempt_is_bound_says_bind_attempt() {
 #[test_id(tib4w0f)]
 #[test]
 fn a_cut_while_stacked_dependents_are_withdrawn_says_withdraw_dependents() {
-    let drop = serde_json::to_string(&lifecycle::bead::BeadEventKind::Drop {
-        reason: lifecycle::reason::DropReason::Unwanted,
-    })
-    .unwrap();
     let work = store_work(&[
         event_argv("READY", 0, CLAIM),
         event_argv("WORKING", 1, &submit_kind()),
     ]);
     let got = verb_cut_in(
         "withdraw_dependents",
-        &event_argv("SUBMITTED", 2, &drop),
+        &event_argv("SUBMITTED", 2, &drop_kind()),
         work,
     );
     assert_eq!(got, "event@withdraw_dependents");
@@ -1302,5 +1329,120 @@ fn a_cut_waiting_for_the_writer_still_names_its_holder_and_its_wait() {
             && line.contains("\tREQUEST-CUT\theld_by=sqlite-drain\theld_by_caller=-\theld_ms=")
             && line.contains("\twaited_ms="),
         "{line}"
+    );
+}
+
+#[test_id(tydwzs5)]
+#[test]
+fn a_cut_while_a_lost_compare_is_read_back_says_reread_not_publish() {
+    let store = mem_store();
+    let work = store_work_on(Arc::clone(&store), &[event_argv("READY", 0, CLAIM)]);
+    let beaten = std::sync::atomic::AtomicBool::new(false);
+    let parks = move |name: &str| {
+        if name == "txn" && !beaten.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                let argv = event_argv("WORKING", 1, &drop_kind());
+                lc(
+                    &store,
+                    &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+                    STEP_AT,
+                );
+            })
+            .join()
+            .expect("the other writer wins");
+        }
+        name == "reread"
+    };
+    let got = verb_cut_at(parks, &event_argv("WORKING", 1, &submit_kind()), work);
+    assert_eq!(got, "event@reread");
+}
+
+#[test_id(t13apvl)]
+#[test]
+fn a_cut_while_a_claim_is_told_to_the_bridge_says_publish() {
+    let store = mem_store();
+    let (outbox, _published) = crate::control::bridge::Outbox::captured();
+    store.set_bridge(outbox);
+    let work = store_work_on(store, &[]);
+    let entries = std::sync::atomic::AtomicUsize::new(0);
+    let second = move |name: &str| {
+        name == "publish" && entries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+    };
+    let got = verb_cut_at(second, &event_argv("READY", 0, CLAIM), work);
+    assert_eq!(got, "event@publish");
+}
+
+/// The line of a re-send cut while `work`, the original's, is parked where `parks` says.
+fn resent_line(parks: impl Fn(&str) -> bool + Send + Sync + 'static, work: super::Work) -> String {
+    let dir = testkit::TempDir::new("lc-serve-resent-step-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (observer, at_step, release) = parking(parks);
+    let ledger = super::Ledger::new(Duration::from_secs(60));
+    let door = |default| super::Door {
+        ledger: ledger.clone(),
+        work: Arc::clone(&work),
+        deadlines: super::super::Deadlines {
+            default,
+            ..three_seconds()
+        },
+        task_reads: None,
+    };
+    let write = || super::Request {
+        argv: event_argv("READY", 0, CLAIM),
+        stdin: None,
+        caller: Default::default(),
+        task: None,
+        request_id: Some("req-resent".into()),
+    };
+    let peer = || super::Peer {
+        pid: None,
+        uid: None,
+    };
+    let original = door(Duration::from_secs(3));
+    let first_write = write();
+    let first = std::thread::spawn(move || {
+        super::super::STEP_HOLD.with(|h| *h.borrow_mut() = Some(observer));
+        let now = std::time::Instant::now();
+        super::call_request(first_write, peer(), &original, now, now);
+    });
+    entered(&at_step);
+    let now = std::time::Instant::now();
+    let resend = door(Duration::from_millis(20));
+    let called = super::call_request(write(), peer(), &resend, now, now);
+    super::count_answer(&called, Duration::from_millis(1500));
+    drop(release);
+    first.join().unwrap();
+    std::fs::read_to_string(&log).unwrap()
+}
+
+#[test_id(tqr1b5p)]
+#[test]
+fn a_resend_cut_waiting_on_its_original_names_the_step_the_original_is_in() {
+    let got = resent_line(|name| name == "judge", ready());
+    assert!(
+        got.contains("\tevent@judge\t") && !got.contains("waited_ms="),
+        "{got}"
+    );
+}
+
+#[test_id(txgs9mq)]
+#[test]
+fn a_resend_cut_while_its_original_waits_for_the_writer_names_the_holder() {
+    let stamp = {
+        let _holder = state_store::phases::holder_scoped("sqlite-drain", "");
+        state_store::phases::writer_taken(Arc::new(state_store::MonotonicClock::new()))
+    };
+    let work: super::Work = Arc::new(|_| {
+        let _waiting = state_store::phases::begin(state_store::phases::Phase::WriterWait);
+        state_store::phases::step("waiting");
+        crate::callers::Answer::out(0, String::new())
+    });
+    let got = resent_line(|name| name == "waiting", work);
+    state_store::phases::writer_released(&stamp);
+    assert!(
+        got.contains("\tevent@writer_wait\t") && got.contains("\theld_by=sqlite-drain\t"),
+        "{got}"
     );
 }
