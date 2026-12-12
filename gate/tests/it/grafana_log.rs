@@ -13,7 +13,7 @@ const REFUSED: &str = "logger=provisioning.alerting level=error msg=\"cannot pro
 fn followed(log: &str) -> (Option<i32>, String, String) {
     let dir = TempDir::new("grafana-log-follow");
     let copy = dir.join("copy");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_gate"))
+    let mut child = Command::new(testkit::bin_exe("gate"))
         .args(["grafana-log", "--follow"])
         .arg(&copy)
         .stdin(Stdio::piped())
