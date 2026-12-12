@@ -320,28 +320,16 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
     })
 }
 
-const REDRAFT_OF: &str = "Redraft of: ";
-
-pub fn redraft_line(origin: &str) -> String {
-    format!("{REDRAFT_OF}{origin}")
-}
+pub use drafts::source_check::{redraft_line, redraft_of};
 
 /// `body` without any `Redraft of:` line, and the blank lines that followed it at the head.
 pub fn without_redraft_line(body: &str) -> String {
+    let prefix = redraft_line("");
     body.split_inclusive('\n')
-        .filter(|l| !l.starts_with(REDRAFT_OF))
+        .filter(|l| !l.starts_with(&prefix))
         .collect::<String>()
         .trim_start_matches(['\r', '\n'])
         .to_string()
-}
-
-/// The request a redraft request descends from, as the operator filed it: its own body is the
-/// steward's return, so everything that means "the request" reads the origin.
-pub fn redraft_of(description: &str) -> Option<&str> {
-    description
-        .lines()
-        .find_map(|l| l.strip_prefix(REDRAFT_OF))
-        .map(str::trim)
 }
 
 /// What a steward pass reads: a Skuld request before its drafts are filed, or an express item

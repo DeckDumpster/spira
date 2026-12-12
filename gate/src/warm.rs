@@ -643,56 +643,43 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
 /// tree, whose own directory is gone, so cargo would call the unit's inputs missing and rebuild
 /// it and everything above it. Mtimes are kept. Returns the files rewritten.
 pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usize, String> {
-    let (from, to) = (
-        from.as_os_str().as_encoded_bytes(),
-        to.as_os_str().as_encoded_bytes(),
-    );
+    let trees = Trees::of(from, to);
     let Ok(rd) = fs::read_dir(dir.join("deps")) else {
         return Ok(0);
     };
     let mut packages = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     for e in rd.flatten() {
         let path = e.path();
         if path.extension().is_none_or(|x| x != "d") {
             continue;
         }
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if let (Some((pkg, _)), Ok(text)) = (stem.rsplit_once('-'), fs::read_to_string(&path)) {
-            if downloaded(&text) {
-                packages.insert(pkg.to_string());
-            }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if downloaded(&text) {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            packages.extend(stem.rsplit_once('-').map(|(p, _)| p.replace('_', "-")));
+            packages.extend(registry_packages(&text));
+            files.push((path, true));
         }
     }
     let of_package = |name: &str| {
         name.rsplit_once('-').is_some_and(|(pkg, h)| {
-            packages.contains(pkg) && h.bytes().all(|b| b.is_ascii_hexdigit())
+            packages.contains(&pkg.replace('_', "-")) && h.bytes().all(|b| b.is_ascii_hexdigit())
         })
     };
-    let list = |sub: &str| {
-        fs::read_dir(dir.join(sub))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect::<Vec<_>>()
-    };
-    let mut files = Vec::new();
-    for e in list("deps") {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.strip_suffix(".d").is_some_and(of_package) {
-            files.push((e.path(), true));
-        }
-    }
-    for (sub, binary) in [(".fingerprint", true), ("build", false)] {
-        for unit in list(sub)
-            .into_iter()
-            .filter(|e| of_package(&e.file_name().to_string_lossy()))
-        {
+    for sub in [".fingerprint", "build"] {
+        let units = fs::read_dir(dir.join(sub)).into_iter().flatten().flatten();
+        for unit in units.filter(|e| of_package(&e.file_name().to_string_lossy())) {
             for f in fs::read_dir(unit.path()).into_iter().flatten().flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
-                let text = name == "output" || name == "root-output" || name.ends_with(".d");
-                if binary && name.starts_with("dep-") {
+                if name.starts_with("dep-") {
                     files.push((f.path(), false));
-                } else if !binary && text {
+                } else if matches!(name.as_str(), "output" | "root-output")
+                    || name.ends_with(".d")
+                    || name.ends_with(".json")
+                {
                     files.push((f.path(), true));
                 }
             }
@@ -703,9 +690,9 @@ pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usi
         let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let bytes = fs::read(&path).map_err(|e| named(&e))?;
         let moved = if text {
-            replace_prefix(&bytes, from, to)
+            trees.replace(&bytes)
         } else {
-            rehome_dep_info(&bytes, from, to).map_err(|e| named(&e))?
+            trees.replace_dep_info(&bytes).map_err(|e| named(&e))?
         };
         if moved != bytes {
             let at = fs::metadata(&path)
@@ -719,60 +706,121 @@ pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usi
     Ok(rewritten)
 }
 
+/// Package names (hyphenated) of the registry sources a dep-info names: cargo names a unit's
+/// files by its crate name, but its fingerprint and build directories by its package name.
+fn registry_packages(dep_info: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in dep_info.lines().filter(|l| !l.starts_with('#')) {
+        for chunk in line.split(CARGO_DOWNLOADS[0]).skip(1) {
+            let mut parts = chunk.split('/').skip(1);
+            let Some(dir) = parts.next() else { continue };
+            let cut = dir.match_indices('-').map(|(i, _)| i).find(|&i| {
+                let core = dir[i + 1..].split(['-', '+']).next().unwrap_or("");
+                let parts: Vec<_> = core.split('.').collect();
+                parts.len() == 3
+                    && parts
+                        .iter()
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            });
+            if let Some(cut) = cut {
+                out.push(dir[..cut].replace('_', "-"));
+            }
+        }
+    }
+    out
+}
+
+/// The tree a directory was built in, and the one adopting it. Paths of either that a record
+/// names are moved to the adopter, and so are those of any other worktree's `target/` beside it:
+/// a pooled directory donated again names the tree it was adopted from.
+struct Trees<'a> {
+    from: &'a [u8],
+    to: &'a [u8],
+    beside: Option<(Vec<u8>, &'a [u8])>,
+}
+
+impl<'a> Trees<'a> {
+    fn of(from: &'a Path, to: &'a Path) -> Self {
+        let beside = to.parent().zip(to.file_name()).map(|(p, own)| {
+            let mut dir = p.as_os_str().as_encoded_bytes().to_vec();
+            dir.push(b'/');
+            (dir, own.as_encoded_bytes())
+        });
+        Trees {
+            from: from.as_os_str().as_encoded_bytes(),
+            to: to.as_os_str().as_encoded_bytes(),
+            beside,
+        }
+    }
+
+    /// The length of the tree path that starts at `at`, if it is one to move.
+    fn prefix_at(&self, bytes: &[u8], at: usize) -> Option<usize> {
+        if starts_path(bytes, at, self.from) {
+            return Some(self.from.len());
+        }
+        let (dir, own) = self.beside.as_ref()?;
+        let rest = bytes[at..].strip_prefix(dir.as_slice())?;
+        let name = rest.iter().position(|&b| b == b'/')?;
+        let tail = &rest[name..];
+        (name > 0 && &rest[..name] != *own && tail.starts_with(b"/target/"))
+            .then_some(dir.len() + name)
+    }
+
+    fn replace(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(n) = self.prefix_at(bytes, i) {
+                out.extend_from_slice(self.to);
+                i += n;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Cargo's dep-info file holds each path as a little-endian `u32` length and its bytes. A
+    /// path of a tree is rewritten with its length; one with no length that spans it is an error.
+    fn replace_dep_info(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(n) = self.prefix_at(bytes, i) {
+                let spanned = out
+                    .len()
+                    .checked_sub(4)
+                    .map(|at| {
+                        (
+                            at,
+                            u32::from_le_bytes(out[at..].try_into().unwrap()) as usize,
+                        )
+                    })
+                    .filter(|(_, len)| *len >= n && i + len <= bytes.len());
+                let Some((at, len)) = spanned else {
+                    return Err("a path of the building tree has no length that spans it".into());
+                };
+                out.truncate(at);
+                out.extend_from_slice(&((self.to.len() + len - n) as u32).to_le_bytes());
+                out.extend_from_slice(self.to);
+                out.extend_from_slice(&bytes[i + n..i + len]);
+                i += len;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Whether `from` starts a path at `at` in `bytes`: not the front of a longer name.
 fn starts_path(bytes: &[u8], at: usize, from: &[u8]) -> bool {
     bytes[at..].starts_with(from)
         && bytes
             .get(at + from.len())
             .is_none_or(|b| !(b.is_ascii_alphanumeric() || b"-_.".contains(b)))
-}
-
-fn replace_prefix(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if starts_path(bytes, i, from) {
-            out.extend_from_slice(to);
-            i += from.len();
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// Cargo's dep-info file holds each path as a little-endian `u32` length and its bytes. A path
-/// of `from` is rewritten with its length; one with no length that spans it is an error.
-fn rehome_dep_info(bytes: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if starts_path(bytes, i, from) {
-            let spanned = out
-                .len()
-                .checked_sub(4)
-                .map(|at| {
-                    (
-                        at,
-                        u32::from_le_bytes(out[at..].try_into().unwrap()) as usize,
-                    )
-                })
-                .filter(|(_, len)| *len >= from.len() && i + len <= bytes.len());
-            let Some((at, len)) = spanned else {
-                return Err("a path of the building tree has no length that spans it".into());
-            };
-            out.truncate(at);
-            out.extend_from_slice(&((to.len() + len - from.len()) as u32).to_le_bytes());
-            out.extend_from_slice(to);
-            out.extend_from_slice(&bytes[i + from.len()..i + len]);
-            i += len;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Ok(out)
 }
 
 const CARGO_DOWNLOADS: [&str; 2] = [
@@ -998,10 +1046,8 @@ pub fn warm_start(
             purge_path_bound_units(dest, &built_in)
                 + purge_path_bound_units(&beside.join(NESTED).join(BUILD_DIR), &built_in)
         };
-        if built_in != tree {
-            for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
-                rehome_downloaded_units(&d, &built_in, tree)?;
-            }
+        for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
+            rehome_downloaded_units(&d, &built_in, tree)?;
         }
         clean(beside)?;
         Ok((counts, bound))
@@ -2226,6 +2272,141 @@ mod tests {
             text.contains(&format!("OUT_DIR={}\n", other.display())),
             "{text}"
         );
+    }
+
+    #[test_id(tkx7p2m)]
+    #[test]
+    fn a_hyphenated_downloaded_packages_records_name_no_tree_but_the_adopting_one() {
+        hyphenated_records_adopted(false);
+    }
+
+    #[test_id(tkx7p3n)]
+    #[test]
+    fn a_directory_adopted_again_by_its_recorded_builder_loses_the_prebuild_paths_it_still_names() {
+        hyphenated_records_adopted(true);
+    }
+
+    fn hyphenated_records_adopted(builder_adopts: bool) {
+        let t = testkit::TempDir::new("gate-warm-hyphen");
+        let root = t.path().join("root");
+        let donor_tree = t.path().join(if builder_adopts {
+            ".gate.h.stale"
+        } else {
+            "w/.gate.h.a"
+        });
+        let outside = t.path().join("w/.gate.h.keep/target/debug/build/x/out");
+        let prebuild = t.path().join(".gate.h.prebuild");
+        let (tree, commit) = donor(t.path(), "a", true);
+        let source = t
+            .path()
+            .join("cargo/registry/src/index-0f/foo-2d-bar-1.0.0/src/lib.rs");
+        let source = source.to_str().unwrap();
+        let (bh, fh) = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb");
+        let record = |tree: &Path| {
+            tree.join(format!("target/debug/build/foo-2d-bar-{bh}/out"))
+                .display()
+                .to_string()
+        };
+        for sub in ["debug", "nested/debug"] {
+            let sub = sub.replace("nested", NESTED);
+            let d = root.join("a").join(sub);
+            let unit = d.join(format!("build/foo-2d-bar-{bh}"));
+            let fp = d.join(format!(".fingerprint/foo-2d-bar-{fh}"));
+            fs::create_dir_all(unit.join("out")).unwrap();
+            fs::write(unit.join("out/gen.rs"), "x").unwrap();
+            fs::create_dir_all(&fp).unwrap();
+            fs::write(
+                d.join(format!("deps/fb-{fh}.d")),
+                format!(
+                    "deps/x: {source} {0}/gen.rs\n\n# env-dep:OUT_DIR={0}\n",
+                    record(&donor_tree)
+                ),
+            )
+            .unwrap();
+            let mut info = vec![1u8];
+            for path in [source.to_string(), format!("{}/gen.rs", record(&prebuild))] {
+                info.extend((path.len() as u32).to_le_bytes());
+                info.extend(path.as_bytes());
+                info.push(0);
+            }
+            fs::write(fp.join("dep-lib-fb"), &info).unwrap();
+            fs::write(
+                fp.join("run-build-script-build-script-build.json"),
+                format!("{{\"paths\":[\"{}/gen.rs\"]}}", record(&donor_tree)),
+            )
+            .unwrap();
+            fs::write(
+                unit.join("output"),
+                format!("cargo:rustc-link-search=native={}\n", record(&donor_tree)),
+            )
+            .unwrap();
+            fs::write(unit.join("root-output"), record(&prebuild)).unwrap();
+            let mut kept = fs::read_to_string(unit.join("output")).unwrap();
+            kept.push_str(&format!("cargo:rerun-if-changed={}\n", outside.display()));
+            fs::write(unit.join("output"), kept).unwrap();
+        }
+        assert!(donate(
+            &root,
+            "r",
+            &root.join("a/debug"),
+            &commit,
+            if builder_adopts { &tree } else { &donor_tree }
+        ));
+        let dest = empty_dest(&root);
+        fs::create_dir_all(tree.join("target")).unwrap();
+        std::os::unix::fs::symlink(&dest, tree.join("target/debug")).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
+        assert_eq!(adopted, Adopted::From(commit), "{line}");
+
+        let mine = record(&tree);
+        for d in [dest.clone(), root.join("dest").join(NESTED).join("debug")] {
+            for f in [
+                format!("deps/fb-{fh}.d"),
+                format!(".fingerprint/foo-2d-bar-{fh}/dep-lib-fb"),
+                format!(".fingerprint/foo-2d-bar-{fh}/run-build-script-build-script-build.json"),
+                format!("build/foo-2d-bar-{bh}/output"),
+                format!("build/foo-2d-bar-{bh}/root-output"),
+            ] {
+                let text = String::from_utf8_lossy(&fs::read(d.join(&f)).unwrap()).into_owned();
+                assert!(!text.contains(donor_tree.to_str().unwrap()), "{f}: {text}");
+                assert!(!text.contains(prebuild.to_str().unwrap()), "{f}: {text}");
+                assert!(text.contains(&mine), "{f}: {text}");
+            }
+            assert!(Path::new(&mine).join("gen.rs").is_file());
+            let output =
+                fs::read_to_string(d.join(format!("build/foo-2d-bar-{bh}/output"))).unwrap();
+            assert!(output.contains(outside.to_str().unwrap()), "{output}");
+        }
+    }
+
+    #[test_id(tkx7p4o)]
+    #[test]
+    fn rehoming_a_record_keeps_its_modification_time() {
+        let t = testkit::TempDir::new("gate-warm-rehome-mtime");
+        let (from, to) = (t.path().join("w/.gate.h.a"), t.path().join("w/.gate.h.b"));
+        let d = t.path().join("debug");
+        fs::create_dir_all(d.join("deps")).unwrap();
+        let file = d.join("deps/reg-aaaa.d");
+        fs::write(
+            &file,
+            format!(
+                "x: c/registry/src/i/reg-1.0.0/src/lib.rs {}/out\n",
+                from.display()
+            ),
+        )
+        .unwrap();
+        let old = SystemTime::now() - Duration::from_secs(86_400 * 3);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(rehome_downloaded_units(&d, &from, &to), Ok(1));
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), old);
+        assert!(fs::read_to_string(&file)
+            .unwrap()
+            .contains(to.to_str().unwrap()));
     }
 
     #[test_id(tiffd0i)]

@@ -20,10 +20,11 @@ path = "src/bin/bdsim.rs"
 test = false
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "door_contract"
 path = "tests/door_contract.rs"

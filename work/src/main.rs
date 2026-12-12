@@ -316,7 +316,7 @@ fn main() {
     let runs_tool = work::LANE_VERBS.contains(&verb.as_str())
         || matches!(
             verb.as_str(),
-            "file-followup" | "split" | "submit" | "ack" | "verdict"
+            "file-followup" | "split" | "submit" | "ack" | "verdict" | "source-verdict"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let answer = answered(&send, &req, wait);

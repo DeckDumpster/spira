@@ -292,6 +292,20 @@ pub static ENTRIES: &[Entry] = &[
         ],
         refusals: &[],
     },
+    Entry {
+        verb: "source-verdict",
+        group: Group::Ask,
+        does: "The source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
+        when: "Source-check persona only, once for the pass's request.",
+        args: &["show", "match | gaps <n>   (the ledger on stdin: requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)"],
+        checks: &[
+            "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step or a finding; gaps <n> is refused unless n is the count of those",
+            "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
+            "a request that names no source, or one that does not resolve, is never a match",
+            "a draft or amendment takes one verdict over its title and digest",
+        ],
+        refusals: &[],
+    },
     lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
     Entry {
         verb: "blocked",
@@ -448,9 +462,10 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Submit,
         does: "Moves your bead to SUBMITTED; the landing pass certifies and lands it.",
         when: "The work is committed on your branch, its commit subject names your bead. A branch that conflicts with the landing ref is refused at submit: rebase or merge onto it, resolve, re-run your tests, and submit again. Do not run the full gate first.",
-        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)"],
+        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)", "[--refutes <test-id>:<question> -]   (your refutation of a test code reviewer's send-back, its text on stdin; at the tip you were returned at, after the gate passed it, the gate judge rules on it and no gate or review runs again; at a new tip the judge rules beside the gate run)"],
         checks: &[
             "the tip is read from your branch, never taken from you",
+            "a tip the gate turned red for is refused, a refutation or none: only a send-back of the test code reviewer on a tip the gate passed is answered at the same tip",
             "a tip whose merge onto the landing ref has a content conflict is refused, naming the conflicting paths and the bead ids landed on them since your branch forked (a remote landing ref is fetched first; a failed fetch is refused as cannot-tell); a tip that is only behind is submitted",
             "a submitted tip is compared with every other waiting item of its repository; the answer names those it conflicts with or contains, as advice — this never refuses",
             "in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line",

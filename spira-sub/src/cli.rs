@@ -11,6 +11,7 @@ usage: spira-sub run --as <name>
        spira-sub follow [--as <name>]
        spira-sub channel [--as <name>] [--resumed <version>]
        spira-sub hello [--as <name>]
+       spira-sub adopt --as <name> <session-id>
 
 verbs
   run      holds the broker connection and serves the control socket, until killed. The unit
@@ -40,6 +41,11 @@ verbs
            state topic it subscribes to. When the `spira-sub` its own command names becomes
            another binary while `run` is down, it execs that one with --resumed, keeping the
            client's session.
+  adopt    counts the values `run` has delivered as given to <session-id>, which the Concierge's
+           session record must name. It takes back no digest, replays nothing and saves the
+           id, so the next channel of that session is replayed nothing for a changed
+           reader. It prints the old and new ids; a session that already is <session-id>
+           is said so and nothing is written.
   hello    sends the attached channel a channel-attached delivery, to be acked like any
            other; fails when no acking reader is attached.
 
@@ -57,6 +63,7 @@ arguments
   --once             drop the subscription after its first delivery
   --batch <interval> deliver in batches, one per interval (10m, 90s, 2h); not with --once
 
+  <session-id>       (adopt) the session the record names
   --now              (set) deliver at once, starting with what the pending batch holds
   -h, --help         this text
 
@@ -109,6 +116,9 @@ pub enum Command {
         resumed: Option<String>,
     },
     Hello,
+    Adopt {
+        session: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -117,8 +127,8 @@ pub enum Parsed {
     Command { name: String, command: Command },
 }
 
-const VERBS: [&str; 8] = [
-    "run", "add", "set", "drop", "list", "follow", "channel", "hello",
+const VERBS: [&str; 9] = [
+    "run", "add", "set", "drop", "list", "follow", "channel", "hello", "adopt",
 ];
 
 fn interval(text: &str) -> Result<u64, String> {
@@ -151,6 +161,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
     let operand_flag = match verb.as_str() {
         "add" => Some("--filter"),
         "set" | "drop" => Some("--id"),
+        "adopt" => Some("--session"),
         _ => None,
     };
     let (mut name, mut note, mut at, mut operand, mut once) = (None, None, None, None, false);
@@ -227,6 +238,10 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         "list" => Command::List,
         "channel" => Command::Channel { resumed },
         "hello" => Command::Hello,
+        "adopt" if name.is_none() => return Err("adopt requires --as <name>".to_string()),
+        "adopt" => Command::Adopt {
+            session: operand.ok_or("adopt needs a <session-id>")?,
+        },
         _ => Command::Follow,
     };
     let name = segment(name.as_deref().unwrap_or(DEFAULT_NAME))?;
@@ -383,6 +398,24 @@ mod tests {
                 "{words:?}: {why}"
             );
         }
+    }
+
+    #[test_id(t7c01oe)]
+    #[test]
+    fn adopt_names_the_subscriber_and_the_session() {
+        assert_eq!(
+            of(&["adopt", "--as", "concierge", "abc-1"]),
+            Ok(Parsed::Command {
+                name: "concierge".into(),
+                command: Command::Adopt {
+                    session: "abc-1".into()
+                }
+            })
+        );
+        assert!(of(&["adopt", "--as", "concierge"])
+            .unwrap_err()
+            .contains("<session-id>"));
+        assert!(of(&["adopt", "abc-1"]).unwrap_err().contains("--as"));
     }
 
     #[test_id(tze2yvs)]

@@ -139,6 +139,8 @@ pub struct Settings {
     pub text_only: Vec<String>,
     /// `SPIRA_TEST_REVIEW_ARMED`: a submitted tip that adds or changes a test is read by the test code reviewer beside its gate.
     pub test_review_armed: bool,
+    /// `SPIRA_GATE_JUDGE_DEADLINE_SECS`: how long the gate judge has to rule on a refutation.
+    pub gate_judge_deadline_secs: u64,
 }
 
 impl Settings {
@@ -185,6 +187,7 @@ impl Settings {
             repo_map_ok: true,
             text_only: Vec::new(),
             test_review_armed: false,
+            gate_judge_deadline_secs: 600,
             run,
         }
     }

@@ -705,6 +705,48 @@ fn roster_new_personas(original: &[Table], rel: &Path, active: &Path, d: &mut De
     into.insert(ROSTER.into(), grown);
 }
 
+/// The roster the layers and `delta` leave, as names.
+fn roster_after(original: &[Table], delta: Option<&Delta>) -> Vec<String> {
+    const ROSTER: &str = "spira.runes";
+    let value = delta
+        .and_then(|d| d.replaced.get(ROSTER).or_else(|| d.added.get(ROSTER)))
+        .or_else(|| original.iter().rev().find_map(|t| get(t, ROSTER)));
+    match value {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(String::from)
+            .collect(),
+        Some(Value::String(s)) => s.split_whitespace().map(String::from).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The one line activation prints when the roster it leaves is explicit and does not hold the
+/// source-check persona `rel` ships: the check is off, and this is the command that turns it on.
+pub fn source_check_notice(cfg: &Config, rel: &Path, delta: Option<&Delta>) -> Option<String> {
+    use spira_config::roster::{declaring_layer, enabling_command, SOURCE_CHECK};
+    if !rel
+        .join("spira/runes")
+        .join(format!("{SOURCE_CHECK}.rune"))
+        .is_file()
+    {
+        return None;
+    }
+    let spec = cfg.toml_spec()?;
+    let (_, _, layers) = read_layers(&spec).ok()?;
+    let roster = roster_after(&layers, delta);
+    if roster.is_empty() || roster.iter().any(|r| r == SOURCE_CHECK) {
+        return None;
+    }
+    let file = declaring_layer(&spec)?;
+    Some(format!(
+        "the source check is off on this install: {SOURCE_CHECK} is not on the roster [{}]; turn it on with: {}",
+        roster.join(" "),
+        enabling_command(&roster, SOURCE_CHECK, &file)
+    ))
+}
+
 /// Whether `rel` carries a registry and `cfg` names the config to resolve it against: such a
 /// release is checked for resolving every key even when it declares no change.
 pub fn must_resolve(cfg: &Config, rel: &Path) -> bool {

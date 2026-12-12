@@ -29,43 +29,8 @@ name = "slay"
 path = "src/bin/slay.rs"
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "dwarves_config_lock"
-path = "tests/dwarves_config_lock.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "dwarves_holds"
-path = "tests/dwarves_holds.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "standing_topics"
-path = "tests/standing_topics.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_planes"
-path = "tests/world_planes.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_drain"
-path = "tests/world_drain.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "bias"
-path = "tests/bias.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "incoming_hold"
-path = "tests/incoming_hold.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [package.metadata.spira]

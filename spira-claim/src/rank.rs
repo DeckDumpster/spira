@@ -36,6 +36,12 @@ pub struct ReadyRow {
     pub defer_until: Option<String>,
     #[serde(default, deserialize_with = "null_vec")]
     pub dependencies: Vec<Dependency>,
+    /// Read only under a bias: the GitHub reference the item was filed from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<String>,
+    /// Read only under a bias: the Skuld request the item was drafted from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -129,6 +135,61 @@ pub fn epic_started(children: &[ReadyRow], lc: &HashMap<String, LifecycleRow>) -
     })
 }
 
+/// The operator's order of groups and the content of the parents the rows name that are not
+/// rows themselves, which a child's group is read from.
+#[derive(Debug, Clone, Copy)]
+pub struct Grouping<'a> {
+    pub rules: &'a [String],
+    pub parents: &'a BTreeMap<String, ReadyRow>,
+}
+
+/// The repository named by a `github:<owner>/<name>#<n>` reference.
+fn issue_repo(external_ref: &str) -> Option<&str> {
+    let (path, _) = external_ref.strip_prefix("github:")?.split_once('#')?;
+    path.split_once('/').map(|(_, name)| name)
+}
+
+fn rule_matches(rule: &str, facts: &ReadyRow) -> bool {
+    match rule.split_once(':') {
+        Some(("issues", repo)) => facts.external_ref.as_deref().and_then(issue_repo) == Some(repo),
+        Some(("request", id)) => facts.drafted_by.as_deref() == Some(id),
+        Some(("epic", id)) => facts.parent.as_deref() == Some(id),
+        Some(("label", l)) => facts.labels.iter().any(|x| x == l),
+        _ => false,
+    }
+}
+
+impl Grouping<'_> {
+    /// The place of `r`'s group in the order: the first rule `r` or its parent matches, else
+    /// one past the last rule (`rest`).
+    pub fn position(&self, r: &ReadyRow, rows: &[ReadyRow]) -> usize {
+        let parent = r.parent.as_deref().and_then(|p| {
+            self.parents
+                .get(p)
+                .or_else(|| rows.iter().find(|x| x.id == p))
+        });
+        self.rules
+            .iter()
+            .position(|rule| rule_matches(rule, r) || parent.is_some_and(|p| rule_matches(rule, p)))
+            .unwrap_or(self.rules.len())
+    }
+}
+
+/// What orders a bead: express, then REWORK (by bead priority), then fresh work by its group's
+/// place in the operator's bias, then bead priority, which is a floor within the group; the epic's
+/// priority and started-ness only break ties among equal bead priority
+/// (law-a-beads-priority-is-a-floor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Tier {
+    express: u8,
+    /// 0 = REWORK, 1 = fresh.
+    fresh: u8,
+    group: usize,
+    bead_priority: i64,
+    epic_priority: i64,
+    epic_started: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ranked {
     pub epic_priority: i64,
@@ -146,28 +207,34 @@ pub struct Ranked {
     pub age: String,
     pub id: String,
     pub epic_id: String,
+    /// The place of the bead's group in the bias; 0 with no bias.
+    #[serde(skip)]
+    pub group: usize,
 }
 
 impl Ranked {
-    /// Express first, then REWORK (by bead priority), then fresh work by bead priority. The
-    /// epic's priority and started-ness only break ties among equal bead priority
-    /// (law-a-beads-priority-is-a-floor). The last three fields mean different things in
-    /// the two arms; [`top_tier`] reads them back.
-    fn tier(&self) -> (u8, u8, i64, i64, i64) {
+    fn tier(&self) -> Tier {
         if self.rework == 0 {
-            (self.express, 0, 0, 0, self.bead_priority)
+            Tier {
+                express: self.express,
+                fresh: 0,
+                group: 0,
+                bead_priority: self.bead_priority,
+                epic_priority: 0,
+                epic_started: 0,
+            }
         } else {
-            (
-                self.express,
-                1,
-                self.bead_priority,
-                self.epic_priority,
-                self.epic_started.into(),
-            )
+            Tier {
+                express: self.express,
+                fresh: 1,
+                group: self.group,
+                bead_priority: self.bead_priority,
+                epic_priority: self.epic_priority,
+                epic_started: self.epic_started.into(),
+            }
         }
     }
-    #[allow(clippy::type_complexity)]
-    fn key(&self) -> ((u8, u8, i64, i64, i64), u8, &str, &str, &str) {
+    fn key(&self) -> (Tier, u8, &str, &str, &str) {
         (
             self.tier(),
             self.resumable,
@@ -195,6 +262,7 @@ pub fn rank_one(
     lookup: &EpicLookup,
     resumable: &BTreeSet<String>,
     rework: &BTreeSet<String>,
+    group: usize,
 ) -> Ranked {
     // The lookup lists only epics, so any other parent is no grouping at all.
     let epic = r
@@ -219,7 +287,12 @@ pub fn rank_one(
             .unwrap_or_default(),
         id: r.id.clone(),
         epic_id: epic.map_or(&r.id, |(id, _)| id).clone(),
+        group,
     }
+}
+
+fn group_of(r: &ReadyRow, rows: &[ReadyRow], grouping: Option<&Grouping>) -> usize {
+    grouping.map_or(0, |g| g.position(r, rows))
 }
 
 /// Best first. Epic/event rows are dropped defensively (READY_ARGS excludes them already).
@@ -228,11 +301,12 @@ pub fn rank(
     lookup: &EpicLookup,
     resumable: &BTreeSet<String>,
     rework: &BTreeSet<String>,
+    grouping: Option<&Grouping>,
 ) -> Vec<Ranked> {
     let mut v: Vec<Ranked> = rows
         .iter()
         .filter(|r| !is_container(r))
-        .map(|r| rank_one(r, lookup, resumable, rework))
+        .map(|r| rank_one(r, lookup, resumable, rework, group_of(r, rows, grouping)))
         .collect();
     v.sort_by(|a, b| a.key().cmp(&b.key()));
     v
@@ -243,36 +317,39 @@ pub fn is_container(r: &ReadyRow) -> bool {
 }
 
 /// dwarf.sh's band lines for the best tier — express first, then REWORK beads by bead
-/// priority, else the best (bead priority, epic priority, epic started):
+/// priority, else the best (group, bead priority, epic priority, epic started):
 /// `id|branch|repo|eprio|estarted|bprio`,
 /// in input order.
-pub fn top_tier(rows: &[ReadyRow], lookup: &EpicLookup, rework: &BTreeSet<String>) -> Vec<String> {
+pub fn top_tier(
+    rows: &[ReadyRow],
+    lookup: &EpicLookup,
+    rework: &BTreeSet<String>,
+    grouping: Option<&Grouping>,
+) -> Vec<String> {
     let none = BTreeSet::new();
-    let ranked: Vec<(&ReadyRow, Ranked)> = rows
+    let ranked: Vec<(&ReadyRow, Tier)> = rows
         .iter()
         .filter(|r| !is_container(r))
-        .map(|r| (r, rank_one(r, lookup, &none, rework)))
+        .map(|r| {
+            let k = rank_one(r, lookup, &none, rework, group_of(r, rows, grouping));
+            (r, k.tier())
+        })
         .collect();
-    let Some(best) = ranked.iter().map(|(_, k)| k.tier()).min() else {
+    let Some(best) = ranked.iter().map(|(_, t)| *t).min() else {
         return Vec::new();
-    };
-    let (eprio, estarted, bprio) = if best.1 == 0 {
-        (best.2, best.3, best.4)
-    } else {
-        (best.3, best.4, best.2)
     };
     ranked
         .iter()
-        .filter(|(_, k)| k.tier() == best)
+        .filter(|(_, t)| *t == best)
         .map(|(r, _)| {
             format!(
                 "{}|{}|{}|{}|{}|{}",
                 r.id,
                 r.label_value("branch:").unwrap_or(""),
                 r.label_value("repo:").unwrap_or(""),
-                eprio,
-                estarted,
-                bprio
+                best.epic_priority,
+                best.epic_started,
+                best.bead_priority
             )
         })
         .collect()
@@ -709,7 +786,7 @@ mod tests {
             started: vec![],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["a", "b"]
         );
     }
@@ -725,7 +802,7 @@ mod tests {
             prio: [("E".into(), 1)].into(),
             started: vec![],
         };
-        let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new());
+        let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None);
         assert_eq!(ids(&r), ["kid", "solo"]);
         assert_eq!(r[0].epic_priority, 0);
     }
@@ -742,7 +819,7 @@ mod tests {
             started: vec!["E1".into()],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["b", "a"]
         );
         let lk = EpicLookup {
@@ -750,7 +827,7 @@ mod tests {
             started: vec!["E1".into()],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["b", "a"]
         );
     }
@@ -767,7 +844,7 @@ mod tests {
             started: vec!["E2".into()],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["b", "a"]
         );
     }
@@ -787,7 +864,7 @@ mod tests {
         };
         let res: BTreeSet<String> = ["res".to_string()].into();
         assert_eq!(
-            ids(&rank(&rows, &lk, &res, &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &res, &BTreeSet::new(), None)),
             ["hi", "res", "old", "new"]
         );
     }
@@ -803,7 +880,7 @@ mod tests {
             prio: [("E".into(), 0)].into(),
             started: vec![],
         };
-        let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new());
+        let r = rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None);
         assert_eq!(ids(&r), ["solo", "kid"]);
         assert_eq!((r[0].epic_id.as_str(), r[0].epic_started), ("solo", 1));
     }
@@ -821,7 +898,7 @@ mod tests {
             started: vec!["E".into()],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["p1", "kid", "old"]
         );
     }
@@ -838,7 +915,7 @@ mod tests {
             started: vec!["E1".into()],
         };
         assert_eq!(
-            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new())),
+            ids(&rank(&rows, &lk, &BTreeSet::new(), &BTreeSet::new(), None)),
             ["b", "a"]
         );
     }
@@ -855,6 +932,7 @@ mod tests {
             &lk,
             &BTreeSet::new(),
             &BTreeSet::new(),
+            0,
         );
         assert_eq!(
             (r.epic_priority, r.epic_started, r.epic_id.as_str()),
@@ -874,7 +952,8 @@ mod tests {
                 &rows,
                 &EpicLookup::default(),
                 &BTreeSet::new(),
-                &BTreeSet::new()
+                &BTreeSet::new(),
+                None
             )),
             ["b", "a"]
         );
@@ -892,6 +971,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            0,
         );
         assert_eq!(
             (r.epic_priority, r.bead_priority, r.age.as_str()),
@@ -908,7 +988,8 @@ mod tests {
                 &rows,
                 &EpicLookup::default(),
                 &BTreeSet::new(),
-                &BTreeSet::new()
+                &BTreeSet::new(),
+                None
             )),
             ["a", "b"]
         );
@@ -923,10 +1004,11 @@ mod tests {
             &[e.clone()],
             &EpicLookup::default(),
             &BTreeSet::new(),
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            None
         )
         .is_empty());
-        assert!(top_tier(&[e], &EpicLookup::default(), &BTreeSet::new()).is_empty());
+        assert!(top_tier(&[e], &EpicLookup::default(), &BTreeSet::new(), None).is_empty());
     }
 
     #[test_id(tec0you)]
@@ -945,6 +1027,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
         );
         assert_eq!(ids(&r), ["p0-z", "p0-a", "p0-b", "p1-e"]);
     }
@@ -963,10 +1046,10 @@ mod tests {
             p1x,
         ];
         let rw: BTreeSet<String> = ["p2rw".to_string()].into();
-        let r = rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &rw);
+        let r = rank(&rows, &EpicLookup::default(), &BTreeSet::new(), &rw, None);
         assert_eq!(ids(&r), ["p1-x", "p2rw", "p0-a"]);
         assert_eq!(
-            top_tier(&rows, &EpicLookup::default(), &rw),
+            top_tier(&rows, &EpicLookup::default(), &rw, None),
             ["p1-x|spira/p1-x|spira|1|1|1"]
         );
     }
@@ -989,6 +1072,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
         );
         assert_eq!(ids(&r), ["sp-zzz", "sp-p1", "sp-aaa", "sp-bbb"]);
     }
@@ -1006,6 +1090,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
         );
         assert_eq!((ids(&r), r[1].bead_priority), (vec!["sp-p1", "sp-am"], 1));
         let amended = filed.replacen(r#""priority":1,"#, r#""priority":"0","#, 1);
@@ -1014,6 +1099,7 @@ mod tests {
             &EpicLookup::default(),
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
         );
         assert_eq!((ids(&r), r[0].bead_priority), (vec!["sp-am", "sp-p1"], 0));
     }
@@ -1030,12 +1116,13 @@ mod tests {
                 &rows,
                 &EpicLookup::default(),
                 &BTreeSet::new(),
-                &BTreeSet::new()
+                &BTreeSet::new(),
+                None
             )),
             ["z-old", "a-new"]
         );
         assert_eq!(
-            top_tier(&rows, &EpicLookup::default(), &BTreeSet::new()).len(),
+            top_tier(&rows, &EpicLookup::default(), &BTreeSet::new(), None).len(),
             2
         );
     }
@@ -1051,6 +1138,7 @@ mod tests {
             },
             &BTreeSet::new(),
             &BTreeSet::new(),
+            0,
         );
         assert_eq!(r.tsv(), "0\t0\t1\t1\t2026-01-01T00:00:00Z\tsp-a\tsp-E");
     }
@@ -1070,9 +1158,12 @@ mod tests {
             started: vec![],
         };
         let rw: BTreeSet<String> = ["p2rw", "p2rw-old", "p1rw"].map(String::from).into();
-        let r = rank(&rows, &lk, &BTreeSet::new(), &rw);
+        let r = rank(&rows, &lk, &BTreeSet::new(), &rw, None);
         assert_eq!(ids(&r), ["p1rw", "p2rw-old", "p2rw", "p0ready", "p1ready"]);
-        assert_eq!(top_tier(&rows, &lk, &rw), ["p1rw|spira/p1rw|spira|0|0|1"]);
+        assert_eq!(
+            top_tier(&rows, &lk, &rw, None),
+            ["p1rw|spira/p1rw|spira|0|0|1"]
+        );
     }
 
     #[test_id(tlwyx8w)]
@@ -1088,7 +1179,7 @@ mod tests {
             started: vec!["E".into()],
         };
         assert_eq!(
-            top_tier(&rows, &lk, &BTreeSet::new()),
+            top_tier(&rows, &lk, &BTreeSet::new(), None),
             ["a|spira/a|spira|0|0|1", "b|spira/b|spira|0|0|1"]
         );
     }
@@ -1939,5 +2030,243 @@ mod tests {
     fn a_candidate_blocked_on_an_open_epic_stays_blocked_and_is_admitted_once_the_epic_closes() {
         assert_eq!(epic_blocked_count("open"), 0);
         assert_eq!(epic_blocked_count("closed"), 1);
+    }
+
+    fn labelled(mut r: ReadyRow, labels: &[&str]) -> ReadyRow {
+        r.labels.extend(labels.iter().map(|l| l.to_string()));
+        r
+    }
+
+    fn rules(r: &[&str]) -> Vec<String> {
+        r.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn order(
+        rows: &[ReadyRow],
+        bias: &[&str],
+        parents: &[ReadyRow],
+        rework: &[&str],
+    ) -> Vec<String> {
+        let rules = rules(bias);
+        let parents = parents.iter().map(|p| (p.id.clone(), p.clone())).collect();
+        let grouping = Grouping {
+            rules: &rules,
+            parents: &parents,
+        };
+        let rework = rework.iter().map(|r| r.to_string()).collect();
+        let ranked = rank(
+            rows,
+            &EpicLookup::default(),
+            &BTreeSet::new(),
+            &rework,
+            Some(&grouping),
+        );
+        let top = top_tier(rows, &EpicLookup::default(), &rework, Some(&grouping));
+        assert!(
+            top.iter()
+                .any(|l| l.starts_with(&format!("{}|", ranked[0].id))),
+            "{top:?} does not hold the first ranked row {}",
+            ranked[0].id
+        );
+        ranked.into_iter().map(|k| k.id).collect()
+    }
+
+    #[test_id(tnrsdbd)]
+    #[test]
+    fn with_no_bias_rank_and_top_tier_print_what_they_always_printed() {
+        let mut express = row("e", 3, None, "2026-01-05");
+        express.express = true;
+        let rows = vec![
+            row("a", 2, None, "2026-01-02"),
+            row("b", 1, None, "2026-01-03"),
+            row("c", 2, Some("E"), "2026-01-01"),
+            row("d", 1, None, "2026-01-04"),
+            express,
+        ];
+        let lookup = EpicLookup {
+            prio: [("E".to_string(), 0)].into(),
+            started: vec!["E".into()],
+        };
+        let rework: BTreeSet<String> = ["d".to_string()].into();
+        let ranked = rank(&rows, &lookup, &BTreeSet::new(), &rework, None);
+        let tsv: Vec<String> = ranked.iter().map(Ranked::tsv).collect();
+        assert_eq!(
+            tsv,
+            [
+                "3\t1\t3\t1\t2026-01-05\te\te",
+                "1\t1\t1\t1\t2026-01-04\td\td",
+                "1\t1\t1\t1\t2026-01-03\tb\tb",
+                "0\t0\t2\t1\t2026-01-01\tc\tE",
+                "2\t1\t2\t1\t2026-01-02\ta\ta",
+            ]
+        );
+        assert_eq!(
+            serde_json::to_string(&ranked[3]).unwrap(),
+            r#"{"epic_priority":0,"express":1,"epic_started":0,"bead_priority":2,"rework":1,"resumable":1,"age":"2026-01-01","id":"c","epic_id":"E"}"#
+        );
+        assert_eq!(
+            top_tier(&rows, &lookup, &rework, None),
+            ["e|spira/e|spira|3|1|3"]
+        );
+        let fresh = &rows[..3];
+        assert_eq!(
+            top_tier(fresh, &lookup, &BTreeSet::new(), None),
+            ["b|spira/b|spira|1|1|1"]
+        );
+        assert_eq!(
+            top_tier(&rows[..4], &lookup, &rework, None),
+            ["d|spira/d|spira|0|0|1"]
+        );
+    }
+
+    #[test_id(tf2v7wq)]
+    #[test]
+    fn with_groups_a_and_b_both_claimable_the_first_claim_is_from_a() {
+        let rows = [
+            labelled(row("b0", 0, None, "2026-01-01"), &["b"]),
+            labelled(row("a2", 2, None, "2026-01-02"), &["a"]),
+        ];
+        assert_eq!(
+            order(&rows, &["label:a", "label:b"], &[], &[]),
+            ["a2", "b0"]
+        );
+        assert_eq!(
+            order(&rows, &["label:b", "label:a"], &[], &[]),
+            ["b0", "a2"]
+        );
+        let a = rules(&["label:a", "label:b"]);
+        let none = BTreeMap::new();
+        let g = Grouping {
+            rules: &a,
+            parents: &none,
+        };
+        assert_eq!(
+            top_tier(&rows, &EpicLookup::default(), &BTreeSet::new(), Some(&g)),
+            ["a2|spira/a2|spira|2|1|2"]
+        );
+    }
+
+    #[test_id(tj73803)]
+    #[test]
+    fn a_group_with_no_claimable_row_hands_the_claim_to_the_next() {
+        let rows = [
+            labelled(row("b1", 1, None, "2026-01-01"), &["b"]),
+            row("r3", 3, None, "2026-01-01"),
+        ];
+        assert_eq!(
+            order(&rows, &["label:a", "label:b"], &[], &[]),
+            ["b1", "r3"]
+        );
+    }
+
+    #[test_id(tb44d3v)]
+    #[test]
+    fn an_epic_rule_matches_the_parent_id_a_row_already_holds() {
+        let rows = [
+            row("sp-x", 1, None, "2026-01-01"),
+            row("sp-k", 3, Some("sp-e"), "2026-01-02"),
+        ];
+        assert_eq!(order(&rows, &["epic:sp-e"], &[], &[]), ["sp-k", "sp-x"]);
+    }
+
+    #[test_id(tuzpobg)]
+    #[test]
+    fn an_item_matching_two_rules_is_in_the_first() {
+        let rows = [
+            labelled(row("both", 3, None, "2026-01-01"), &["a", "b"]),
+            labelled(row("only-a", 3, None, "2026-01-01"), &["a"]),
+            labelled(row("only-b", 0, None, "2026-01-01"), &["b"]),
+        ];
+        assert_eq!(
+            order(&rows, &["label:b", "label:a"], &[], &[]),
+            ["only-b", "both", "only-a"]
+        );
+        assert_eq!(
+            order(&rows, &["label:a", "label:b"], &[], &[]),
+            ["both", "only-a", "only-b"]
+        );
+    }
+
+    #[test_id(tgy2grh)]
+    #[test]
+    fn a_child_is_in_its_parents_group_whether_or_not_the_parent_is_a_row() {
+        let rows = [
+            row("sp-x.1", 0, None, "2026-01-01"),
+            row("sp-abc.1", 3, Some("sp-abc"), "2026-01-02"),
+        ];
+        let parent = labelled(row("sp-abc", 2, None, "2026-01-01"), &["a"]);
+        assert_eq!(
+            order(&rows, &["label:a"], std::slice::from_ref(&parent), &[]),
+            ["sp-abc.1", "sp-x.1"]
+        );
+        let as_row = [rows[0].clone(), rows[1].clone(), parent];
+        assert_eq!(
+            order(&as_row, &["label:a"], &[], &[]),
+            ["sp-abc", "sp-abc.1", "sp-x.1"]
+        );
+    }
+
+    #[test_id(tvba4ld)]
+    #[test]
+    fn issue_and_request_rules_read_the_reference_and_the_drafting_request() {
+        let mut issue = row("i", 3, None, "2026-01-01");
+        issue.external_ref = Some("github:ryan/spira#12".into());
+        let mut other = row("o", 0, None, "2026-01-01");
+        other.external_ref = Some("github:ryan/elsewhere#3".into());
+        let mut drafted = row("d", 3, None, "2026-01-01");
+        drafted.drafted_by = Some("sp-r".into());
+        let rows = [other, issue, drafted];
+        assert_eq!(
+            order(&rows, &["issues:spira", "request:sp-r"], &[], &[]),
+            ["i", "d", "o"]
+        );
+        assert_eq!(
+            order(&rows, &["request:sp-r", "issues:spira"], &[], &[]),
+            ["d", "i", "o"]
+        );
+        assert_eq!(order(&rows, &["request:sp-"], &[], &[]), ["o", "d", "i"]);
+    }
+
+    #[test_id(tbcxmvf)]
+    #[test]
+    fn rework_of_a_rest_item_is_ahead_of_fresh_work_of_the_first_group() {
+        let rows = [
+            labelled(row("a1", 1, None, "2026-01-01"), &["a"]),
+            row("rest-rework", 3, None, "2026-01-02"),
+        ];
+        assert_eq!(
+            order(&rows, &["label:a"], &[], &["rest-rework"]),
+            ["rest-rework", "a1"]
+        );
+    }
+
+    #[test_id(tsv04kk)]
+    #[test]
+    fn express_is_ahead_of_everything() {
+        let mut express = row("x", 4, None, "2026-01-03");
+        express.express = true;
+        let rows = [
+            labelled(row("a0", 0, None, "2026-01-01"), &["a"]),
+            row("rework", 0, None, "2026-01-02"),
+            express,
+        ];
+        assert_eq!(
+            order(&rows, &["label:a"], &[], &["rework"]),
+            ["x", "rework", "a0"]
+        );
+    }
+
+    #[test_id(tcw894p)]
+    #[test]
+    fn inside_a_group_the_priority_order_is_unchanged() {
+        let rows = [
+            labelled(row("p2", 2, None, "2026-01-01"), &["a"]),
+            labelled(row("p1", 1, None, "2026-01-02"), &["a"]),
+            labelled(row("b0", 0, None, "2026-01-03"), &["b"]),
+        ];
+        assert_eq!(
+            order(&rows, &["label:a", "label:b"], &[], &[]),
+            ["p1", "p2", "b0"]
+        );
     }
 }

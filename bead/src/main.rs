@@ -5,6 +5,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -46,6 +47,7 @@ fn main() {
         "label" => cmd_label(&home, &rest),
         "drop" => cmd_drop(&rest),
         "decline-draft" => cmd_decline_draft(&rest),
+        "backfill-drafted-by" => cmd_backfill_drafted_by(&rest),
         "contract" => cmd_contract(&home),
         "lint" => cmd_lint(&home, &rest),
         "event" => cmd_event(&rest),
@@ -430,6 +432,9 @@ fn door_create_writes(
         if let Err(why) = record_filed(request, title, &new_id) {
             say_unrecorded(&new_id, title, request, &why);
         }
+        if let Err(why) = set_metadata(&new_id, drafts::DRAFTED_BY_KEY, request) {
+            complain(&format!("bead: {new_id} filed, but its drafting request {request} was not recorded on it: {why}; `request:{request}` will not match it until: bead.sh backfill-drafted-by --filed-before <ISO time after {new_id} was filed>"));
+        }
     }
     if through_bead {
         if let Err(why) = set_request_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
@@ -506,14 +511,14 @@ fn mark_express(id: &str) -> Result<(), String> {
 
 /// Records on `request`'s row that the draft titled `title` became `item`.
 fn record_filed(request: &str, title: &str, item: &str) -> Result<(), String> {
-    set_request_metadata(
+    set_metadata(
         request,
         &bead::draft_key(bead::DraftMark::Filed, title),
         item,
     )
 }
 
-fn set_request_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
+fn set_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
     let (code, _) = put_capture(
         &[
             "update",
@@ -3018,7 +3023,7 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         return 2;
     }
     let title = title.trim();
-    if let Err(why) = set_request_metadata(
+    if let Err(why) = set_metadata(
         &request,
         &bead::draft_key(bead::DraftMark::Declined, title),
         &reason,
@@ -3038,6 +3043,87 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         ));
     }
     rc
+}
+
+/// `backfill-drafted-by --filed-before <ISO>`: sets the drafting-request field of every open item
+/// filed before that time from the `filed` entry its request holds. An item that holds the field
+/// is left alone, so a second run writes nothing.
+fn cmd_backfill_drafted_by(args: &[String]) -> i32 {
+    let usage = "usage: bead.sh backfill-drafted-by --filed-before <YYYY-MM-DDTHH:MM:SSZ>";
+    let before = match args {
+        [flag, at] if flag == "--filed-before" && bead::claimdesc::parse_iso(at).is_some() => {
+            &at[..19]
+        }
+        _ => {
+            complain(usage);
+            return 2;
+        }
+    };
+    let (code, listing) = door(&s(&["list", "--limit", "0", "--json"])); // BDQ_READ_CONSIDERED="a once-run backfill reads the open items through the content door, as every read here"
+    let Ok(serde_json::Value::Array(listed)) = serde_json::from_str(&listing) else {
+        complain(&format!(
+            "bead: backfill-drafted-by: the listing could not be read (exit {code})"
+        ));
+        return 1;
+    };
+    let text = |row: &serde_json::Value, key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let created: BTreeMap<String, String> = listed
+        .iter()
+        .map(|r| (text(r, "id"), text(r, "created_at")))
+        .collect();
+    let skuld = cfg_label("SPIRA_SKULD_LABEL");
+    let filed_prefix = bead::draft_key(bead::DraftMark::Filed, "");
+    let filed_prefix = filed_prefix.split('.').next().unwrap_or_default();
+    let (mut set, mut kept, mut late, mut failed) = (0, 0, 0, 0);
+    for request in listed.iter().filter(|r| {
+        r.get("labels")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(skuld.as_str())))
+    }) {
+        let request = text(request, "id");
+        let Some(held) = shown_row(&request) else {
+            complain(&format!(
+                "bead: backfill-drafted-by: {request} could not be read"
+            ));
+            failed += 1;
+            continue;
+        };
+        for (key, item) in &held.metadata {
+            let item = item.as_str().unwrap_or_default();
+            if !key.starts_with(&format!("{filed_prefix}.")) || item.is_empty() {
+                continue;
+            }
+            match created.get(item) {
+                Some(at) if at.get(..19).is_some_and(|at| at < before) => {}
+                Some(_) => {
+                    late += 1;
+                    continue;
+                }
+                None => continue,
+            }
+            let holds_one = shown_row(item).is_some_and(|r| {
+                r.metadata
+                    .get(drafts::DRAFTED_BY_KEY)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())
+            });
+            if holds_one {
+                kept += 1;
+            } else if let Err(why) = set_metadata(item, drafts::DRAFTED_BY_KEY, &request) {
+                complain(&format!("bead: backfill-drafted-by: {item}: {why}"));
+                failed += 1;
+            } else {
+                set += 1;
+            }
+        }
+    }
+    println!("backfill-drafted-by: set {set}, already set {kept}, filed after {before} {late}, failed {failed}");
+    i32::from(failed > 0)
 }
 
 const DROPPED_LABEL: &str = "spira-dropped";
@@ -4753,6 +4839,99 @@ mod tests {
             "{:?}",
             sent(&d)
         );
+    }
+
+    #[test_id(tc2v3lv)]
+    #[test]
+    fn a_drafted_filing_records_its_request_on_the_item_as_a_field() {
+        let dir = testkit::TempDir::new("bead-file-drafted-field");
+        let d = install(vec![
+            ("content show sp-req", 0, DRAFT_REQUEST),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
+            0
+        );
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-new",
+                "--set-metadata",
+                "drafted_by=sp-req"
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+    }
+
+    /// Requests `sp-r` filed `sp-old`, `sp-late` and `sp-set`; `sp-set` holds the field, naming another request.
+    fn backfill_world(old_holds: bool) -> Arc<Door> {
+        let old_item: &'static str = if old_holds {
+            r#"[{"id":"sp-old","metadata":{"drafted_by":"sp-r"}}]"#
+        } else {
+            r#"[{"id":"sp-old","metadata":{}}]"#
+        };
+        install(vec![
+            (
+                "content list --limit 0 --json",
+                0,
+                r#"[
+                {"id":"sp-r","created_at":"2026-12-01T00:00:00Z","labels":["draft"]},
+                {"id":"sp-old","created_at":"2026-12-05T00:00:00Z","labels":["spira"]},
+                {"id":"sp-set","created_at":"2026-12-06T00:00:00Z","labels":["spira"]},
+                {"id":"sp-late","created_at":"2026-12-12T00:00:00Z","labels":["spira"]}]"#,
+            ),
+            (
+                "content show sp-r",
+                0,
+                r#"[{"id":"sp-r","labels":["draft"],"metadata":{"skuld_filed.aa":"sp-old","skuld_filed.bb":"sp-set","skuld_filed.cc":"sp-late","skuld_declined.dd":"no"}}]"#,
+            ),
+            ("content show sp-old", 0, old_item),
+            (
+                "content show sp-set",
+                0,
+                r#"[{"id":"sp-set","metadata":{"drafted_by":"sp-other"}}]"#,
+            ),
+        ])
+    }
+
+    #[test_id(tt8tugs)]
+    #[test]
+    fn backfill_sets_the_field_on_open_items_filed_before_the_time_and_only_those() {
+        let dir = testkit::TempDir::new("bead-backfill-drafted-by");
+        let _env = configured(dir.path());
+        let d = backfill_world(false);
+        let rc = spira_config::process::with_fresh(|| {
+            cmd_backfill_drafted_by(&argv(&["--filed-before", "2026-12-11T00:00:00Z"]))
+        })
+        .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(
+            sent(&d),
+            [argv(&[
+                "content",
+                "update",
+                "sp-old",
+                "--set-metadata",
+                "drafted_by=sp-r"
+            ])]
+        );
+    }
+
+    #[test_id(tjyt25h)]
+    #[test]
+    fn a_second_backfill_writes_nothing() {
+        let dir = testkit::TempDir::new("bead-backfill-drafted-by-twice");
+        let _env = configured(dir.path());
+        let d = backfill_world(true);
+        let rc = spira_config::process::with_fresh(|| {
+            cmd_backfill_drafted_by(&argv(&["--filed-before", "2026-12-11T00:00:00Z"]))
+        })
+        .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(sent(&d), Vec::<Vec<String>>::new());
     }
 
     #[test_id(td8j9zq)]

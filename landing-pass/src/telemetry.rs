@@ -45,6 +45,17 @@ pub fn moved(sink: &MetricsSink, n: u64) {
     );
 }
 
+/// One send-back of the test code reviewer the gate judge found wrong.
+pub fn wrong_send_back(sink: &MetricsSink) {
+    sink.push(
+        &[metrics::Point::Count {
+            name: "test_review_wrong_sendbacks",
+            value: 1,
+        }],
+        &[("component", COMPONENT)],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +95,18 @@ mod tests {
     #[test]
     fn the_pr_flag_is_the_pass_operation() {
         assert_eq!(operation(Some("--pass")), "pass");
+    }
+
+    #[test_id(tacz9ae)]
+    #[test]
+    fn a_wrong_send_back_is_counted_once_as_test_review_wrong_sendbacks() {
+        let (_, got) = fixture::capture(wrong_send_back);
+        let n: Vec<_> = got
+            .iter()
+            .filter(|c| c.name == "test_review_wrong_sendbacks")
+            .collect();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].value, 1.0);
     }
 
     #[test_id(t7i9t3s)]
