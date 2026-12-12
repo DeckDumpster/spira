@@ -4146,6 +4146,108 @@ fn eject_of_a_certified_unbatched_bead_delivers_then_returns_on_spira_lc() {
     );
 }
 
+const CONFLICT_EJECT: [&str; 6] = [
+    "eject",
+    "sp-c",
+    "--conflict",
+    "--reason",
+    "reconciler: needs rebase",
+    "spira",
+];
+
+/// A CERTIFIED, unbatched sp-c at `tc` on a landing ref at `b0`; `paths` conflict with it.
+fn unmergeable(paths: &[&str]) -> T {
+    let t = T::new(LandMode::Queue);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 5);
+    t.git.set("origin/main", "b0");
+    if !paths.is_empty() {
+        t.git
+            .conflict_with_base
+            .borrow_mut()
+            .insert("tc".into(), paths.iter().map(|p| p.to_string()).collect());
+    }
+    t
+}
+
+#[test_id(t4j2bk0)]
+#[test]
+fn a_conflict_eject_returns_batch_conflict_after_recording_the_conflict_at_the_tip() {
+    let t = unmergeable(&["spira-lc/src/control/served.rs"]);
+    assert_eq!(t.run(&CONFLICT_EJECT), 0, "{}", t.err());
+    let calls = t.lc.calls.borrow().clone();
+    let at = |prefix: &str| {
+        calls
+            .iter()
+            .position(|c| c.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix}: {calls:?}"))
+    };
+    let fact = at("fact sp-c send-back queue [tip tc\n\n");
+    let deliver = at("event bead sp-c CERTIFIED 3 \"Deliver\"");
+    let returned =
+        at("event bead sp-c IN_DELIVERY 4 {\"Returned\":{\"reason\":\"batch-conflict\"}}");
+    assert!(fact < deliver && deliver < returned, "{calls:?}");
+    for part in [
+        "reconciler: needs rebase",
+        "origin/main",
+        "b0",
+        "spira-lc/src/control/served.rs",
+    ] {
+        assert!(calls[fact].contains(part), "{part}: {}", calls[fact]);
+    }
+    assert!(t.lib.has("bead_reopen sp-c batch-conflict "));
+    assert!(
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-c ")
+            && c.contains("spira-lc/src/control/served.rs")),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+}
+
+#[test_id(tgdq8xb)]
+#[test]
+fn a_conflict_eject_leaves_a_branch_that_merges_alone() {
+    let t = unmergeable(&[]);
+    assert_ne!(t.run(&CONFLICT_EJECT), 0);
+    assert!(!t.lib.has("bead_reopen"));
+    assert!(!t.lc.has("event ") && !t.lc.has("fact "));
+}
+
+#[test_id(tpt58my)]
+#[test]
+fn a_conflict_eject_whose_send_back_cannot_be_recorded_moves_nothing() {
+    let t = unmergeable(&["a.rs"]);
+    t.lc.fact_refused.borrow_mut().push("sp-c".into());
+    assert_ne!(t.run(&CONFLICT_EJECT), 0);
+    assert!(!t.lib.has("bead_reopen"));
+    assert!(!t.lc.has("event "));
+}
+
+#[test_id(t3zmdnl)]
+#[test]
+fn a_conflict_eject_of_a_row_that_is_not_certified_is_refused() {
+    let t = T::new(LandMode::Queue);
+    t.lc_row("sp-c", "SUBMITTED", "tc", 5);
+    t.git.set("origin/main", "b0");
+    t.git
+        .conflict_with_base
+        .borrow_mut()
+        .insert("tc".into(), vec!["a.rs".into()]);
+    assert_ne!(t.run(&CONFLICT_EJECT), 0);
+    assert!(!t.lib.has("bead_reopen"));
+    assert!(!t.lc.has("event ") && !t.lc.has("fact "));
+}
+
+#[test_id(tfqp4fy)]
+#[test]
+fn a_conflict_eject_names_no_failing_check() {
+    let t = unmergeable(&["a.rs"]);
+    assert_eq!(
+        t.run(&["eject", "sp-c", "--conflict", "--red", "--suites", "t.sh"]),
+        crate::ops::USAGE
+    );
+    assert!(!t.lib.has("bead_reopen"));
+}
+
 #[test_id(tiohn96)]
 #[test]
 fn a_lock_held_past_the_deadline_refuses_naming_its_recorded_holder() {

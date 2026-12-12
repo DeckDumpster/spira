@@ -1,6 +1,10 @@
 //! The queue.forge open batch: eject, abandon, open-batch (DESIGN.md §2.2).
 
 use std::fs;
+use std::path::Path;
+
+use lifecycle::reason::ReturnedReason;
+use spira_config::fact_kind;
 
 use super::{
     actor, converge_orphans, czar_ok, idents, landing_log, lc_abandon, lc_eject_member,
@@ -10,7 +14,7 @@ use super::{
 use crate::cli::Text;
 use crate::ident::bounded_text;
 use crate::model::{EjectCause, LandMode, Member};
-use crate::ports::{ref_branch, Arm};
+use crate::ports::{ref_branch, Arm, RepoCtx};
 use crate::records::{self, one_line, write_atomic, Kv};
 
 /// A hand eject's walk on spira-lc: Deliver first when the row is still CERTIFIED or SUBMITTED (a requeue of a member delivered from SUBMITTED lands there; Returned is
@@ -18,15 +22,34 @@ use crate::records::{self, one_line, write_atomic, Kv};
 /// reported here and handed back: an eject that leaves the row where it was must exit non-zero.
 #[allow(clippy::result_unit_err)]
 pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
-    try_return(w, id, red).map_err(|why| {
-        w.err(format!(
-            "queue eject: spira-lc: {id}: {why} — not returned to REWORK on spira-lc"
-        ))
-    })
+    try_return(w, id, red).map_err(|why| report_unreturned(w, id, &why))
+}
+
+fn report_unreturned(w: &World, id: &str, why: &str) {
+    w.err(format!(
+        "queue eject: spira-lc: {id}: {why} — not returned to REWORK on spira-lc"
+    ))
 }
 
 /// [`lc_return`] that reports nothing: the refusal, for a caller that will try again.
 pub fn try_return(w: &World, id: &str, red: bool) -> Result<(), String> {
+    let cause = if red {
+        EjectCause::EjectRed
+    } else {
+        EjectCause::Eject
+    };
+    return_as(w, id, returned_reason(cause))
+}
+
+fn returned_reason(cause: EjectCause) -> ReturnedReason {
+    match cause {
+        EjectCause::Eject => ReturnedReason::BatchEjected,
+        EjectCause::EjectRed => ReturnedReason::BatchEjectedRed,
+        EjectCause::Conflict => ReturnedReason::BatchConflict,
+    }
+}
+
+fn return_as(w: &World, id: &str, reason: ReturnedReason) -> Result<(), String> {
     let Some((mut state, version)) = w.lc.bead_state(id) else {
         return Err("no lifecycle row".into());
     };
@@ -51,11 +74,7 @@ pub fn try_return(w: &World, id: &str, red: bool) -> Result<(), String> {
             "in state {state}, not SUBMITTED, CERTIFIED or IN_DELIVERY"
         ));
     }
-    let reason = if red {
-        "batch-ejected-red"
-    } else {
-        "batch-ejected"
-    };
+    let reason = reason.as_str();
     if let Err((rc, e)) = w.lc.bead_event(
         id,
         &state,
@@ -68,6 +87,40 @@ pub fn try_return(w: &World, id: &str, red: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Records why `tip` does not merge onto the landing ref, before the row moves, so no claim finds
+/// it returned and unexplained. Returns the sentence naming the base and the conflicting paths.
+/// Err moves nothing: a tip that merges, or one git cannot judge, is not withdrawn.
+fn record_conflict(
+    w: &World,
+    c: &RepoCtx,
+    path: &Path,
+    id: &str,
+    tip: &str,
+    reason: &str,
+) -> Result<String, String> {
+    let landref = c.landref.as_deref().ok_or("no landing ref resolves")?;
+    let base = w
+        .git
+        .rev_parse(path, landref)
+        .ok_or_else(|| format!("{landref} cannot be read"))?;
+    let paths = w
+        .git
+        .base_conflict_paths(path, &base, tip)
+        .ok_or_else(|| format!("tip {tip} merges onto {landref} ({base}), or git cannot say"))?;
+    let what = format!(
+        "Tip {tip} does not merge onto {landref} ({base}), in {}. The base moved: rebase onto {landref}.",
+        paths.join(", ")
+    );
+    w.lc.fact(
+        id,
+        fact_kind::SEND_BACK,
+        "queue",
+        &spira_config::send_back::encode(tip, &format!("{reason}\n\n{what}")),
+    )
+    .map_err(|(rc, e)| format!("its send-back fact was not recorded (rc={rc}): {e}"))?;
+    Ok(what)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn eject(
     w: &World,
@@ -77,6 +130,7 @@ pub fn eject(
     suites: &str,
     red: bool,
     harness_fault: bool,
+    conflict: bool,
     dry_run: bool,
 ) -> i32 {
     if !czar_ok(w) {
@@ -188,6 +242,16 @@ pub fn eject(
             ));
             return FAIL;
         }
+        // A batch member's conflict is the batch's eject: only this path withdraws as a conflict.
+        let cause = if conflict {
+            if st.as_ref().map(|s| s.state.as_str()) != Some("CERTIFIED") {
+                w.err(format!("queue eject: {id} is not CERTIFIED — only a certified branch is withdrawn as a conflict; nothing changed"));
+                return FAIL;
+            }
+            EjectCause::Conflict
+        } else {
+            cause
+        };
         if dry_run {
             let state = st.as_ref().map(|s| s.state.clone()).unwrap_or_default();
             let tip = st.and_then(|s| s.tip).unwrap_or_default();
@@ -206,6 +270,16 @@ pub fn eject(
             w.git.file_at(&path, &tip, gate::def::PATH).as_deref(),
         );
         let suites = forced.as_str();
+        let conflicted = match cause {
+            EjectCause::Conflict => match record_conflict(w, &c.r, &path, id, &tip, &reason) {
+                Ok(what) => Some(what),
+                Err(why) => {
+                    w.err(format!("queue eject: {id}: {why} — nothing changed"));
+                    return FAIL;
+                }
+            },
+            _ => None,
+        };
         let reopened = w.lib.bead_reopen(id, cause.as_str(), suites);
         if !reopened {
             w.err(format!(
@@ -213,13 +287,18 @@ pub fn eject(
                 cause.as_str()
             ));
         }
-        let returned = lc_return(w, id, cause == EjectCause::EjectRed).is_ok();
+        let returned = return_as(w, id, returned_reason(cause))
+            .map_err(|why| report_unreturned(w, id, &why))
+            .is_ok();
         let mut comment = format!(
             "Ejected while certified but not yet batched in {}.",
             c.r.name
         );
         if !reason.is_empty() {
             comment.push_str(&format!("\n\n{reason}"));
+        }
+        if let Some(what) = &conflicted {
+            comment.push_str(&format!("\n\n{what}"));
         }
         comment
             .push_str("\n\nWithdrawn from the queue. Recertify the branch before it can rejoin.");

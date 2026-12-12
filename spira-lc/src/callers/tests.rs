@@ -4476,6 +4476,27 @@ fn reopen_names_an_eject_as_the_batchs_and_keeps_a_hold() {
     );
 }
 
+#[test_id(t60de0n)]
+#[test]
+fn reopen_names_a_moved_base_as_a_batch_conflict_and_bars_no_tip() {
+    let mut f = Fake::default();
+    f.bead("sp-m", BeadState::Certified).tip = Some("tc".into());
+    assert_eq!(
+        reopen_cmd(
+            &v(&["sp-m", "batch-conflict"]),
+            &mut f,
+            &mut FakeBd::default()
+        )
+        .code,
+        APPLIED
+    );
+    assert_eq!(
+        reopen_kinds(&f).last().unwrap(),
+        r#"{"Returned":{"reason":"batch-conflict"}}"#
+    );
+    assert_eq!(f.beads["sp-m"].ejected_red_tip, None);
+}
+
 #[test_id(t4arrxf)]
 #[test]
 fn reopen_names_a_red_eject_so_the_tip_is_barred() {

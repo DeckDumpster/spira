@@ -30,6 +30,7 @@ pub fn argv(
             let words = [
                 "eject",
                 word(step, "bead", &s.id)?,
+                "--conflict",
                 "--reason",
                 EJECT_REASON,
                 word(step, "repository", &s.repo)?,
@@ -75,7 +76,9 @@ mod tests {
         run(&host, wire::QUEUE_EJECT, r#"{"repo":"r","id":"sp-a"}"#).unwrap();
         assert_eq!(
             host.ran(),
-            [format!("queue eject sp-a --reason {EJECT_REASON} r")]
+            [format!(
+                "queue eject sp-a --conflict --reason {EJECT_REASON} r"
+            )]
         );
     }
 

@@ -38,7 +38,7 @@ Verbs for submitting and for single beads:
 | Verb | What it does |
 |---|---|
 | `submit <branch> [<repo>]` | lint, gate and certify one branch; in `push` mode also land it |
-| `eject <id> [--reason T] [--suites csv] [--red] [--harness-fault] [--dry-run]` | take a bead out of the open round |
+| `eject <id> [--reason T] [--suites csv] [--red] [--harness-fault] [--conflict] [--dry-run]` | take a bead out of the open round |
 | `resubmit <id> --tip SHA --by concierge --reason T` | put a returned bead's new tip back in the pool |
 | `rework <id>`, `absolve <id>` | send a certified bead back to its dwarf; clear a red mark |
 | `regate --bead <id> --by batcher\|concierge\|operator --reason T` | clear the branch's gate back-off, so the next landing pass gates it again |
@@ -269,6 +269,12 @@ calls `round eject` for it with the suites that implicate it. `--red` marks the 
 later round takes that same tip; `--harness-fault` says the member is not to blame. The recorded cause is
 explicit and never inferred from the reason text: `eject-red` when `--red` is given or `--suites` names any
 suite, `eject` otherwise, and `--harness-fault` makes it `eject` whatever else is given.
+
+`--conflict` is the reconciler's withdrawal of a certified bead that no batch or round holds and whose tip
+does not merge onto the landing ref. It first records a send-back at that tip naming the landing-ref commit
+and the conflicting paths, then records the uncharged cause `batch-conflict`. A row that is not `CERTIFIED`,
+a tip that merges, or a send-back that cannot be recorded changes nothing. It refuses `--red`, `--suites` and
+`--harness-fault`.
 
 The top-level `eject` acts on the open forge batch: it returns the member to rework, requeues the
 survivors, closes the batch pull request and mails. Given a bead that is in no batch but is `SUBMITTED` or

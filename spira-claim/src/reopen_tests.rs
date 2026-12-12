@@ -6,7 +6,7 @@ use std::cell::RefCell;
 fn deliberate_causes_list() {
     assert_eq!(
         deliberate_causes_text(),
-        "work-close-converted 1\neject 0\n"
+        "work-close-converted 1\neject 0\nbatch-conflict 0\n"
     );
     assert!(admission_exempt("work-close-converted"));
     assert!(!admission_exempt("eject"));
