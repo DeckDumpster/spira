@@ -3889,6 +3889,24 @@ pub(in crate::tests) mod on_spira_lcs_rules {
     const TIP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const BOTH: [(&str, &str); 2] = [("sp-a", TIP_A), ("sp-b", TIP_B)];
 
+    struct Dispatch;
+
+    impl spira_lc::CallerMachine for Dispatch {
+        fn call(&mut self, args: &[String]) -> (i32, String) {
+            spira_lc::dispatch(args)
+        }
+    }
+
+    /// `args` as the binary serves them: `certify` is a caller verb, every other a primitive.
+    fn served(args: &[String]) -> (i32, String) {
+        if args.first().map(String::as_str) != Some("certify") {
+            return spira_lc::dispatch(args);
+        }
+        let answer = spira_lc::run_caller("certify", &args[1..], &mut Dispatch);
+        let text = format!("{}{}", answer.stdout, answer.stderr);
+        (answer.code, text)
+    }
+
     /// spira-lc's own dispatch, in this process, on a throwaway control store.
     struct SpiraLcProgram {
         toml: PathBuf,
@@ -3906,7 +3924,7 @@ pub(in crate::tests) mod on_spira_lcs_rules {
                 ("SPIRA_RELEASE", release.to_str()),
                 ("HOME", home.to_str()),
             ]);
-            let (code, out) = spira_config::process::with_fresh(|| spira_lc::dispatch(args))
+            let (code, out) = spira_config::process::with_fresh(|| served(args))
                 .expect("the fixture config resolves");
             if code == 0 {
                 (code, out, String::new())
@@ -4115,6 +4133,176 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         };
         the_ejected_member_is_in_rework_and_the_other_requeued(&t, line, false);
         assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
+    }
+
+    // -------------------------------- an ended judgement, on a batch held on the control store
+
+    const FIXED: &str = "ffffffffffffffffffffffffffffffffffffffff";
+
+    /// `bead` claimed and ended with no tip, as a judgement session leaves its own row.
+    fn lc_judgement_done(lc: &RealLc, id: &str) {
+        lc.create_bead_in(id, "spira");
+        let step = |state: &str, version: &str, kind: &str| {
+            lc.bead_event(id, state, version, "test", kind)
+                .unwrap_or_else(|e| panic!("{id} {kind}: {e:?}"))
+        };
+        step(
+            "READY",
+            "0",
+            r#"{"Claim":{"holder":"batcher-1","lease_until":4102444800}}"#,
+        );
+        step(
+            "WORKING",
+            "1",
+            r#"{"Done":{"delivers":"fixed it on the branch"}}"#,
+        );
+    }
+
+    /// The batcher's one-member forge batch `spira-1` as the store holds it after `batch open` and a
+    /// red call for judgement: the record names `sp-j1`, which has ended, and sp-a is IN_DELIVERY.
+    fn judged_store_world(head: &str) -> T {
+        judged_world_of(&[("sp-a", TIP_A, head)])
+    }
+
+    /// [`judged_store_world`] over `members` as `(id, recorded tip, branch head)`; sp-b is certified.
+    fn judged_world_of(of: &[(&str, &str, &str)]) -> T {
+        let mut t = T::new(LandMode::Queue);
+        let lc = rules_lc(&t);
+        for (id, tip, _) in of {
+            lc_bead(&lc, id, tip, *id == "sp-b");
+        }
+        lc_judgement_done(&lc, "sp-j1");
+        let members: Vec<String> = of
+            .iter()
+            .map(|(id, tip, _)| format!("{id}:{tip}"))
+            .collect();
+        let spaced = members.join(" ");
+        let members = members.join(",");
+        let mut kv = crate::records::Kv::default();
+        for (k, v) in [
+            ("batch_id", "spira-1"),
+            ("forge.phase", "armed"),
+            ("owner", "batcher"),
+            ("judgement", "sp-j1"),
+            ("pr", "12"),
+            ("branch", "spira/queue/x"),
+            ("head", "h1"),
+            ("base", "b0"),
+            ("members", &spaced),
+            ("opened", "500"),
+        ] {
+            kv.push(k, v);
+        }
+        lc.cut("spira-1", "spira", "h1", "b0", &members, "test", Some(&kv))
+            .expect("cut");
+        let (state, version) = lc.batch_state("spira-1").expect("the cut round");
+        lc.batch_event(
+            "spira-1",
+            &state,
+            &version,
+            "test",
+            r#"{"CiStarted":{"run":"77"}}"#,
+            None,
+        )
+        .expect("CI started");
+        let door = RealLc {
+            bin: None,
+            client: lc.client.clone(),
+        };
+        t.lc.rules_door.set(door).ok().expect("one door");
+        *t.lc.rules.borrow_mut() = Some(lc);
+        t.git.set("origin/main", "b0");
+        for (id, _, head) in of {
+            t.git.set(&format!("refs/heads/spira/{id}"), head);
+        }
+        t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
+        t.var("SPIRA_ROUND_LEASE_TTL_SECS", "300");
+        for _ in 0..4 {
+            t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+        }
+        t
+    }
+
+    fn settled_batch(t: &T) {
+        assert!(
+            has_call(&t.forge.calls, "pr-close"),
+            "{:?}",
+            t.forge.calls.borrow()
+        );
+        assert_eq!(
+            t.lc.batch_state("spira-1").map(|s| s.0).as_deref(),
+            Some("ABANDONED"),
+            "{} / {}",
+            t.out(),
+            t.err()
+        );
+    }
+
+    #[test_id(twckl48)]
+    #[test]
+    fn a_store_held_batch_whose_member_is_refused_stays_open_and_is_settled_by_the_next_verdict() {
+        let t = judged_store_world(FIXED);
+        t.lc.submit_only_refused.set(true);
+        assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
+        assert!(t.err().contains("sp-a"), "{}", t.err());
+        assert!(
+            !has_call(&t.forge.calls, "pr-close"),
+            "an unsettled batch keeps its PR"
+        );
+        t.lc.submit_only_refused.set(false);
+        let rc = t.run(&["verdict", "spira"]);
+        let a = the_row(&t, "sp-a");
+        assert_eq!(
+            (a.state.as_str(), a.tip.as_deref()),
+            ("SUBMITTED", Some(FIXED)),
+            "the second pass did not settle it: {a:?} / {} / {}",
+            t.out(),
+            t.err()
+        );
+        settled_batch(&t);
+        assert_eq!(rc, 0, "{}", t.err());
+    }
+
+    #[test_id(tkx29fr)]
+    #[test]
+    fn a_store_held_batch_whose_abandon_is_refused_keeps_its_pr_and_is_settled_by_the_next_verdict()
+    {
+        let t = judged_store_world(FIXED);
+        t.lc.abandon_refused.set(Some("refused: IllegalTransition"));
+        assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
+        assert!(!has_call(&t.forge.calls, "pr-close"), "{}", t.err());
+        t.lc.abandon_refused.set(None);
+        let rc = t.run(&["verdict", "spira"]);
+        settled_batch(&t);
+        assert_eq!(
+            the_row(&t, "sp-a").tip.as_deref(),
+            Some(FIXED),
+            "{}",
+            t.err()
+        );
+        assert_eq!(rc, 0, "{}", t.err());
+    }
+
+    #[test_id(trige8o)]
+    #[test]
+    fn a_store_held_batch_of_two_retips_the_moved_member_and_requeues_the_other_at_its_tip() {
+        let t = judged_world_of(&[("sp-a", TIP_A, FIXED), ("sp-b", TIP_B, TIP_B)]);
+        let rc = t.run(&["verdict", "spira"]);
+        settled_batch(&t);
+        let (a, b) = (the_row(&t, "sp-a"), the_row(&t, "sp-b"));
+        assert_eq!(
+            (a.state.as_str(), a.tip.as_deref()),
+            ("SUBMITTED", Some(FIXED)),
+            "{a:?} / {}",
+            t.err()
+        );
+        assert_eq!(
+            (b.state.as_str(), b.tip.as_deref()),
+            ("CERTIFIED", Some(TIP_B)),
+            "{b:?} / {}",
+            t.err()
+        );
+        assert_eq!(rc, 0, "{}", t.err());
     }
 
     #[test_id(tl9xr2k)]

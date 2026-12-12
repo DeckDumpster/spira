@@ -7151,7 +7151,7 @@ fn remerge_if_moved(
     Some((LandRefusal::BaseMoved, FAIL))
 }
 
-fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> Option<String> {
+pub(super) fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> Option<String> {
     let kind = serde_json::json!({"Requeued": {"tip": tip}}).to_string();
     let (mut state, mut version) = w.lc.bead_state(id)?;
     for attempt in 0..2 {
@@ -7167,7 +7167,7 @@ fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> Option<Strin
                 (state, version) = (s, v)
             }
             _ => {
-                w.err(format!("queue {label}: {id} is still IN_DELIVERY after the abandon and the requeue was refused (rc={rc}): {e}"));
+                w.err(format!("queue {label}: {id} is still IN_DELIVERY and the requeue was refused (rc={rc}): {e}"));
                 return None;
             }
         }
