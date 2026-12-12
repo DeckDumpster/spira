@@ -25,6 +25,7 @@ fn rig() -> TaskRig {
 fn state(forwarding: bool, why: &str) -> EventKind {
     let body = fh::FunnelState {
         forwarding,
+        unknown: false,
         why: why.into(),
     };
     EventKind::new(fh::FUNNEL_STATE, &serde_json::to_string(&body).unwrap())
@@ -107,4 +108,23 @@ fn a_return_the_scheduler_failed_to_tell_is_not_told_again_by_the_row_and_one_lo
     lost.reopen(registered().1).unwrap();
     lost.boot_again().unwrap();
     assert_eq!(asked(&lost, fh::FUNNEL_RETURNED).len(), 1);
+}
+
+#[test_id(tb5r0ey)]
+#[test]
+fn a_could_not_tell_between_two_forwardings_publishes_nothing_and_tells_no_return() {
+    let mut rig = rig();
+    rig.deliver(fh::FUNNEL_STREAM, state(true, "")).unwrap();
+    let body = fh::FunnelState {
+        forwarding: false,
+        unknown: true,
+        why: "not read".into(),
+    };
+    rig.deliver(
+        fh::FUNNEL_STREAM,
+        EventKind::new(fh::FUNNEL_STATE, &serde_json::to_string(&body).unwrap()),
+    )
+    .unwrap();
+    rig.deliver(fh::FUNNEL_STREAM, state(true, "")).unwrap();
+    assert!(rig.requested().is_empty(), "{:?}", rig.requested());
 }

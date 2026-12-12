@@ -56,7 +56,7 @@ pub async fn follow(mut tailnet: impl Tailnet, tx: mpsc::Sender<Submit>) {
         };
         if last
             .as_ref()
-            .is_some_and(|l| l.forwarding == now.forwarding)
+            .is_some_and(|l| (l.forwarding, l.unknown) == (now.forwarding, now.unknown))
         {
             continue;
         }
@@ -265,21 +265,23 @@ async fn judged(socket: &Path, io: Duration, funnel_port: u16, hook_port: u16) -
         Ok(Ok((status, serve))) => match judge(&status, &serve, funnel_port, hook_port) {
             Ok(()) => FunnelState {
                 forwarding: true,
+                unknown: false,
                 why: String::new(),
             },
             Err(gap) => FunnelState {
                 forwarding: false,
+                unknown: false,
                 why: gap.to_string(),
             },
         },
         Ok(Err(e)) => FunnelState {
             forwarding: false,
+            unknown: false,
             why: format!("tailscaled's state cannot be read: {e}"),
         },
-        Err(_) => FunnelState {
-            forwarding: false,
-            why: "tailscaled's state was not read within its deadline".into(),
-        },
+        Err(_) => {
+            FunnelState::could_not_tell("tailscaled's state was not read within its deadline")
+        }
     }
 }
 
@@ -345,6 +347,7 @@ impl LocalApi {
             None => match self.unwatched.take() {
                 Some(why) => Some(FunnelState {
                     forwarding: false,
+                    unknown: false,
                     why: format!("tailscaled's return cannot be heard: {why}"),
                 }),
                 None => std::future::pending().await,
@@ -364,6 +367,7 @@ impl Tailnet for LocalApi {
                         self.parked = true;
                         return FunnelState {
                             forwarding: false,
+                            unknown: false,
                             why: format!("tailscaled's notification stream ended: {why}"),
                         };
                     }
@@ -397,15 +401,13 @@ impl Tailnet for LocalApi {
                     self.parked = true;
                     FunnelState {
                         forwarding: false,
+                        unknown: false,
                         why: format!("tailscaled is not running: {e}"),
                     }
                 }
                 Err(_) => {
                     self.parked = true;
-                    FunnelState {
-                        forwarding: false,
-                        why: "tailscaled did not answer within its deadline".into(),
-                    }
+                    FunnelState::could_not_tell("tailscaled did not answer within its deadline")
                 }
             }
         })
@@ -441,6 +443,7 @@ mod tests {
     fn state(forwarding: bool, why: &str) -> FunnelState {
         FunnelState {
             forwarding,
+            unknown: false,
             why: why.into(),
         }
     }
@@ -479,6 +482,75 @@ mod tests {
         let ids: Vec<&str> = said.iter().map(|(i, _)| i.as_str()).collect();
         assert_eq!(ids, ["funnel.state/1", "funnel.state/2", "funnel.state/3"]);
         assert_eq!(said[1].1, state(false, "gone"));
+    }
+
+    /// A tailscaled that opens the notification stream (or never answers it) and answers nothing else.
+    /// Paused time advances whenever the runtime idles, so after opening the stream it keeps the runtime
+    /// busy until the client's next connection arrives: the deadline then runs on a read that gets no answer.
+    fn silent_tailscaled(dir: &Path, opens_stream: bool) -> PathBuf {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = dir.join("tailscaled.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let mut held = vec![];
+            let next_connected = std::sync::Arc::new(AtomicBool::new(false));
+            while let Ok((mut conn, _)) = listener.accept().await {
+                next_connected.store(true, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                if opens_stream && buf[..n].starts_with(b"GET /localapi/v0/watch-ipn-bus") {
+                    next_connected.store(false, Ordering::SeqCst);
+                    let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\n{}\n\r\n";
+                    conn.write_all(head.as_bytes()).await.unwrap();
+                    let seen = next_connected.clone();
+                    tokio::spawn(async move {
+                        while !seen.load(Ordering::SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
+                    });
+                }
+                held.push(conn);
+            }
+        });
+        path
+    }
+
+    async fn heard_once(socket: PathBuf) -> FunnelState {
+        let mut api = LocalApi::new(socket, 8443, 8123, Duration::from_secs(5), None);
+        api.heard().await
+    }
+
+    #[test_id(tdh4q7x)]
+    #[tokio::test(start_paused = true)]
+    async fn a_status_read_that_never_answers_is_could_not_tell_not_funnel_off() {
+        let dir = testkit::TempDir::new("funnel-read");
+        let said = heard_once(silent_tailscaled(dir.path(), true)).await;
+        assert_eq!(
+            said,
+            FunnelState::could_not_tell("tailscaled's state was not read within its deadline")
+        );
+    }
+
+    #[test_id(t8m2wzc)]
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_request_that_never_answers_is_could_not_tell_not_funnel_off() {
+        let dir = testkit::TempDir::new("funnel-open");
+        let said = heard_once(silent_tailscaled(dir.path(), false)).await;
+        assert_eq!(
+            said,
+            FunnelState::could_not_tell("tailscaled did not answer within its deadline")
+        );
+    }
+
+    #[test_id(tq9vn3e)]
+    #[tokio::test(start_paused = true)]
+    async fn could_not_tell_is_said_once_and_between_two_forwardings_is_said_too() {
+        let tell = || FunnelState::could_not_tell("slow");
+        let said = submitted(vec![state(true, ""), tell(), tell(), state(true, "")]).await;
+        let ids: Vec<&str> = said.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["funnel.state/1", "funnel.state/2", "funnel.state/3"]);
+        assert!(said[1].1.unknown && !said[1].1.forwarding);
     }
 
     fn cfg(

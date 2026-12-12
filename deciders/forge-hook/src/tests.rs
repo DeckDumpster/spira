@@ -18,6 +18,7 @@ fn state(forwarding: bool, why: &str) -> Event {
         tag: FUNNEL_STATE.into(),
         body: serde_json::to_string(&FunnelState {
             forwarding,
+            unknown: false,
             why: why.into(),
         })
         .unwrap(),
@@ -155,4 +156,39 @@ fn a_publish_lost_with_a_stopping_process_is_said_again_while_still_held() {
     let up = turn(state(true, ""), &down.carry, 2_000);
     let moved = turn(timed_out(&lost), &up.carry, 9_000);
     assert!(changes(&moved).is_empty());
+}
+
+fn could_not_tell() -> Event {
+    Event::Heard {
+        tag: FUNNEL_STATE.into(),
+        body: serde_json::to_string(&FunnelState {
+            forwarding: false,
+            unknown: true,
+            why: "not read".into(),
+        })
+        .unwrap(),
+    }
+}
+
+#[test_id(tl6c2ru)]
+#[test]
+fn could_not_tell_leaves_the_held_condition_and_the_return_cause_to_the_next_observation() {
+    let down = turn(state(false, "down"), &Carry::default(), 1_000);
+    let unsure = turn(could_not_tell(), &down.carry, 2_000);
+    assert!(unsure.effects.is_empty());
+    assert_eq!(unsure.carry, down.carry);
+    let up = turn(state(true, ""), &unsure.carry, 3_000);
+    assert_eq!(changes(&up)[0].clear, [SUBJECT]);
+    let cause = causes(&up);
+    assert_eq!(cause.len(), 1);
+    assert_eq!(cause[0].key, "forge-hook:returned:1");
+}
+
+#[test_id(tz1p8kd)]
+#[test]
+fn forwarding_then_could_not_tell_then_forwarding_says_nothing() {
+    let up = turn(state(true, ""), &Carry::default(), 1_000);
+    let unsure = turn(could_not_tell(), &up.carry, 2_000);
+    let again = turn(state(true, ""), &unsure.carry, 3_000);
+    assert!(unsure.effects.is_empty() && again.effects.is_empty());
 }

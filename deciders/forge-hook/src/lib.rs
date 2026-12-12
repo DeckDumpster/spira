@@ -23,6 +23,9 @@ const PUBLISH_DEADLINE_MS: u64 = 10_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunnelState {
     pub forwarding: bool,
+    /// Nothing was observed: the read did not finish. Leaves the judgement as it was.
+    #[serde(default)]
+    pub unknown: bool,
     pub why: String,
 }
 
@@ -121,6 +124,7 @@ impl Decider for Decide {
         match input.event {
             Event::Heard { tag, body } if tag == FUNNEL_STATE => {
                 match serde_json::from_str::<FunnelState>(body) {
+                    Ok(state) if state.unknown => self.unchanged(carry, vec![]),
                     Ok(state) => self.heard(input, &state),
                     Err(_) => self.unchanged(carry, vec![]),
                 }
