@@ -10,7 +10,8 @@
 # throwaway container of the backend SPIRA_CONTAINER_BACKEND names (podman's default store, never the
 # metrics store, or the rootless Docker daemon at SPIRA_DOCKER_HOST). The container has no network and no pull: the
 # image is the host's, the plugin is the live unit's installed copy, or absent (said on stderr) where the host keeps none, as in a round. Grafana's verdict is
-# read by `gate grafana-log`: any level=error line from the provisioners fails, printed verbatim.
+# read by `gate grafana-log` from the log as Grafana writes it: any level=error line from the
+# provisioners fails, printed verbatim; it passes once provisioning finished and the server listens.
 # A cause outside the tree (backend, image, plugin, Grafana not starting without a refusal) prints
 # `grafana-load: could not run: <cause>` and exits 75, which the gate records as no verdict.
 #
@@ -59,9 +60,10 @@ fi
 : "${GRAFANA_IMAGE:?grafana-load: stack.env gives no GRAFANA_IMAGE}" "${VL_PLUGIN:?grafana-load: stack.env gives no VL_PLUGIN}"
 
 name="spira-grafana-load-$$"
-log="" scratch="" started=0
+log="" scratch="" started=0 follow="" reader=""
 cleanup() {
     local out rc=$?
+    [ -z "$follow$reader" ] || kill $follow $reader 2>/dev/null
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs grafana-load "${INPUTS[@]}"
     [ "$started" = 1 ] && { out="$(timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$name" 2>&1)" || ! timeout 5 "${CTR[@]}" inspect "$name" >/dev/null 2>&1 || echo "grafana-load: could not remove $name: ${out:-no answer from $CTR_BACKEND}" >&2; }
     rm -rf ${scratch:+"$scratch"} ${log:+"$log"}
@@ -76,7 +78,7 @@ ctr_select grafana-load "$scratch" || exit 75
 ctr_image_present "$GRAFANA_IMAGE" || { echo "grafana-load: could not run: $CTR_BACKEND has no $GRAFANA_IMAGE and the fence pulls nothing" >&2; exit 75; }
 plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
 
-"${GATE[@]}" grafana-log </dev/null >/dev/null  # compiles the reader here, so no poll below waits on a build; exit 3 is its answer to an empty log
+"${GATE[@]}" grafana-log </dev/null >/dev/null  # compiles the reader here, so the time limit below is not spent on a build; exit 3 is its answer to an empty log
 [ $? = 3 ] || { echo "grafana-load: could not run: the gate binary cannot read a log" >&2; exit 75; }
 log="$(mktemp)" || exit 2
 
@@ -89,33 +91,29 @@ timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --p
     ${plugins:+-v "$plugins:/var/lib/grafana/plugins:ro"} -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
     "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: could not run: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 75; }
 
-verdict=3 deadline=$((SECONDS + LIMIT))
-# waits-on: Grafana's log, read each round; capped by $LIMIT
-while [ "$SECONDS" -lt "$deadline" ]; do
-    timeout 5 "${CTR[@]}" logs "$name" >"$log" 2>&1
-    "${GATE[@]}" grafana-log <"$log" >/dev/null; verdict=$?
-    [ "$verdict" != 3 ] && break
-    [ "$(timeout 5 "${CTR[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || break
-    sleep 2
-done
-timeout 5 "${CTR[@]}" logs "$name" >"$log" 2>&1
-"${GATE[@]}" grafana-log <"$log" >/dev/null; verdict=$?
+# batch-job: follows Grafana's log until it exits; $LIMIT is the fence's cutoff
+exec 3< <(exec timeout "$LIMIT" "${CTR[@]}" logs -f "$name" 2>&1)
+follow=$!
+# in the background so an interrupt's trap runs at once rather than after the verdict
+"${GATE[@]}" grafana-log --follow "$log" <&3 >"$scratch/refused" & reader=$!
+wait "$reader"; verdict=$?
+reader=""
 
-if [ "$verdict" = 1 ]; then
-    echo "grafana-load: Grafana $GRAFANA_IMAGE refused the tree's files:" >&2
-    "${GATE[@]}" grafana-log <"$log" >&2
-    exit 1
-fi
-if [ "$verdict" != 0 ]; then
-    state="still starting after ${LIMIT}s"
-    [ "$(timeout 5 "${CTR[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || state="exited during start"
-    echo "grafana-load: could not run: Grafana $GRAFANA_IMAGE $state without refusing the tree's files; last 40 lines:" >&2
-    tail -n 40 "$log" >&2
-    exit 75
-fi
-timeout 5 "${CTR[@]}" exec "$name" wget -q -O /dev/null http://127.0.0.1:3000/api/health || {
-    echo "grafana-load: could not run: Grafana finished provisioning but its health endpoint did not answer; last 40 lines:" >&2
-    tail -n 40 "$log" >&2
-    exit 75
-}
-echo "fence: grafana-load checked $n files"
+case "$verdict" in
+    0) echo "fence: grafana-load checked $n files" ;;
+    1)
+        echo "grafana-load: Grafana $GRAFANA_IMAGE refused the tree's files:" >&2
+        cat "$scratch/refused" >&2
+        exit 1 ;;
+    3)
+        wait "$follow"; ended=$?
+        follow=""
+        state="exited during start"
+        [ "$ended" != 124 ] || state="still starting after ${LIMIT}s"
+        echo "grafana-load: could not run: Grafana $GRAFANA_IMAGE $state without refusing the tree's files; last 40 lines:" >&2
+        tail -n 40 "$log" >&2
+        exit 75 ;;
+    *)
+        echo "grafana-load: could not run: the gate binary stopped reading Grafana's log (exit $verdict)" >&2
+        exit 75 ;;
+esac

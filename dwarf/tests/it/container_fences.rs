@@ -25,10 +25,24 @@ const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' 
 const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
+if [ "${2:-}" = --follow ]; then
+    finished="" listening=""
+    : > "$3"
+    while IFS= read -r line; do
+        echo "$line" >> "$3"
+        case "$line" in
+        *level=error*) echo "$line"; exit 1 ;;
+        *'finished provisioning'*) finished=1 ;;
+        *'HTTP Server Listen'*) listening=1 ;;
+        esac
+        [ -z "$finished" ] || [ -z "$listening" ] || exit 0
+    done
+    exit 3
+fi
 in="$(cat)"
 [ -n "$in" ] || exit 3
 if grep -q 'level=error' <<<"$in"; then grep 'level=error' <<<"$in"; exit 1; fi
-grep -q 'finished provisioning' <<<"$in" || exit 3
+grep -q 'finished provisioning' <<<"$in" && grep -q 'HTTP Server Listen' <<<"$in" || exit 3
 "#;
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash
@@ -78,12 +92,17 @@ run)
         done
     fi
     echo running > "$state/$name"
+    [ -z "${STUB_EXITS:-}" ] || echo exited > "$state/$name"
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
     echo exited > "$state/$name"
     exit "${STUB_RUN_RC:-0}" ;;
-logs) cat "$STUB_LOGS" ;;
+logs)
+    follow=""; for a; do [ "$a" != -f ] || follow=1; last="$a"; done
+    : > "$STUB_READING"
+    if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
+    cat "$STUB_LOGS" ;;
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
@@ -372,6 +391,7 @@ impl Rig {
             .env("STUB_TRIPWIRE", self.dir.join("tripwire"))
             .env("STUB_STATE", self.dir.join("state"))
             .env("STUB_LOGS", self.dir.join("logs"))
+            .env("STUB_READING", self.dir.join("reading"))
             .env("STUB_RUN_OUT", self.dir.join("run-out"))
             .env("STUB_PLAN", self.dir.join("plan"))
             .env("STUB_ENDPOINT", &self.endpoint)
@@ -546,17 +566,72 @@ fn grafana_load_removes_its_container_when_interrupted() {
 }
 
 // covers: UC-safety-fences-36
-#[test_id(tw6c0jb)]
+#[test_id(tpgvgbi)]
 #[test]
-fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
+fn grafana_load_probes_nothing_so_a_health_endpoint_that_is_down_is_no_red() {
     let mut rig = Rig::new(Backend::Docker);
     write(rig.dir.join("logs"), PROVISIONED);
     rig.set("STUB_HEALTH_DOWN", "1");
     let (rc, out) = rig.grafana(&["--force"]);
-    assert_eq!(rc, 75, "{out}");
-    assert!(out.contains("could not run: Grafana"), "{out}");
-    assert!(out.contains("health endpoint did not answer"), "{out}");
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("fence: grafana-load checked"), "{out}");
     assert!(rig.state().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(twytotf)]
+#[test]
+fn grafana_load_passes_on_lines_grafana_writes_after_the_fence_started_reading() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let child = rig
+            .command(
+                "grafana-load.sh",
+                &["--tree", &tree, "--gate-bin", &gate, "--force"],
+            )
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reading = rig.dir.join("reading");
+        for _ in 0..600 {
+            if reading.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: capped wait for the scripted client's marker
+        }
+        assert!(reading.exists(), "the fence never read the log");
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(rig.dir.join("logs"))
+            .unwrap();
+        std::io::Write::write_all(&mut log, PROVISIONED.as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{out}{err}");
+        assert!(out.contains("fence: grafana-load checked"), "{out}{err}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tlyii4f)]
+#[test]
+fn grafana_load_reports_a_grafana_that_exits_while_starting_as_exited() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        rig.set("STUB_EXITS", "1");
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "600"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(out.contains("exited during start"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
 }
 
 // covers: UC-safety-fences-36
