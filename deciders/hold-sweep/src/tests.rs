@@ -59,6 +59,7 @@ struct Store {
     holds: Vec<(Kind, String)>,
     history: BTreeMap<String, Vec<Value>>,
     rows: BTreeMap<String, String>,
+    issues: BTreeMap<String, String>,
     asks: Option<String>,
     down: Option<String>,
 }
@@ -101,6 +102,11 @@ impl Store {
             }
         });
         reads.insert(ROW.into(), row);
+        let issue = self.issues.get(cursor).cloned();
+        reads.insert(ISSUE.into(), issue.unwrap_or_else(|| match self.history.contains_key(cursor) {
+            true => json!([{"id": cursor}]).to_string(),
+            false => "[]".into(),
+        }));
         Ok(Facts {
             reads,
             ..Facts::default()
@@ -587,6 +593,8 @@ fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again(
         assert_eq!(stores[1][..2], ["work", "-"]);
         assert_eq!(stores[1][2], "file");
         assert_eq!(stores[1][4..8], ["--for", persona, "--repo", "spira"].map(String::from));
+        let stated = if persona == "skuld" { vec!["--no-issue".to_string()] } else { vec![] };
+        assert_eq!(stores[1][8..8 + stated.len()], stated[..], "{stores:?}");
         let cases = got.cases();
         assert_eq!(cases[0].op, CaseOp::Mark("note".into()));
         assert_eq!(cases[1].op, CaseOp::Mark("filing".into()));
@@ -597,6 +605,35 @@ fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again(
         let again = run.pass(NOW + 1600, ok);
         assert_eq!(again.names(), [OBSERVE], "the handled trip is not tripped or started again");
     }
+}
+
+#[test_id(tsh0u82)]
+#[test]
+fn a_rewrite_request_for_an_item_with_an_issue_states_that_issue() {
+    let mut store = tripped();
+    store.issues.insert("sp-x".into(), json!([{"id": "sp-x", "external_ref": "github:o/r#7"}]).to_string());
+    let mut run = run(store);
+    run.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Rewrite)), &[]));
+    let got = run.pass(NOW + 1000, ok);
+    let stores = got.stores();
+    assert_eq!(stores[1][8..10], ["--issue", "github:o/r#7"].map(String::from), "{stores:?}");
+}
+
+#[test_id(tih0n3e)]
+#[test]
+fn the_idle_cursor_reads_every_fact_as_the_store_answers_an_unknown_bead() {
+    let facts = Store::default().facts(NO_BEAD).expect("facts");
+    for fact in [HISTORY, ROW, ISSUE] {
+        facts.read(fact).unwrap_or_else(|e| panic!("{fact}: {e}"));
+    }
+    assert_eq!(facts.read(ISSUE), Ok("[]"));
+}
+
+#[test_id(tis0e4f)]
+#[test]
+fn a_held_bead_the_store_does_not_list_has_no_readable_issue() {
+    let diag = Diag { history: String::new(), row: String::new(), issue: "[]".into() };
+    assert!(diag.github_ref("sp-x").unwrap_err().contains("not listed"));
 }
 
 fn kind_word(kind: VerdictKind) -> &'static str {
@@ -890,7 +927,9 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
     let cursor = Arg::carried("/cursor", NO_BEAD); // not a path: a JSON pointer into the carry
     assert_eq!(named(HISTORY)[1], cursor);
     assert_eq!(named(ROW)[2], cursor);
-    assert_eq!(asks.len(), 7);
+    assert_eq!(named(ISSUE)[6], cursor);
+    assert!(!named(ISSUE).contains(&Arg::text("show")), "an unknown bead is an error from content show, and the cursor is none between beads");
+    assert_eq!(asks.len(), 8);
 }
 
 #[test_id(to76bxc)]

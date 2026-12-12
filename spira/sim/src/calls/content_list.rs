@@ -59,4 +59,11 @@ mod tests {
         ];
         assert_eq!(told(&asked), Ok("[]".to_string()));
     }
+
+    #[test_id(tcl1ux2)]
+    #[test]
+    fn an_id_the_world_does_not_file_is_listed_as_no_bead() {
+        let asked = ["content", "list", "--all", "--limit", "0", "--id", "none", "--json"];
+        assert_eq!(told(&asked), Ok("[]".to_string()));
+    }
 }
