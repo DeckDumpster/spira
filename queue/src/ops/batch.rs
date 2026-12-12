@@ -5,11 +5,12 @@ use std::path::Path;
 
 use lifecycle::reason::ReturnedReason;
 use spira_config::fact_kind;
+use spira_store::lc_call::REFUSED;
 
 use super::{
     actor, converge_orphans, czar_ok, idents, landing_log, lc_abandon, lc_eject_member,
     owner_refused, read_text, repo_path, require_lc, resolve, statute_gate, take_lock, title_line,
-    World, FAIL, LC_REFUSED, OK, USAGE,
+    World, FAIL, OK, USAGE,
 };
 use crate::cli::Text;
 use crate::ident::bounded_text;
@@ -344,9 +345,9 @@ pub fn eject(
     // Asked before any write of this verb's own, so a refusal leaves everything as it was.
     let answer = (!batch_id.is_empty())
         .then(|| lc_eject_member(w, &batch_id, id, "queue", &bounded_text(&why)));
-    if let Some(Err((LC_REFUSED, out))) = &answer {
+    if let Some(Err((REFUSED, out))) = &answer {
         w.err(format!(
-            "queue eject: spira-lc eject-member refused for {id} (rc={LC_REFUSED}): {out}"
+            "queue eject: spira-lc eject-member refused for {id} (rc={REFUSED}): {out}"
         ));
         w.err(format!(
             "queue eject: {id} stays in {} batch {batch_id} — nothing changed",

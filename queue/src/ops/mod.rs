@@ -26,6 +26,7 @@ pub mod steward;
 pub mod transition;
 pub mod verdict;
 
+use spira_store::lc_call::REFUSED;
 use std::path::{Path, PathBuf};
 
 use crate::cli::Text;
@@ -154,9 +155,6 @@ where
     last
 }
 
-/// spira-lc's "refused" exit: it wrote nothing.
-pub const LC_REFUSED: i32 = 3;
-
 /// A batch write that did not settle may have left members IN_DELIVERY behind a batch that is
 /// gone or never readable; the sweep returns them whether or not the batch row exists.
 pub fn converge_orphans(w: &World) {
@@ -241,7 +239,7 @@ pub fn lc_eject_member(
     )
     .inspect_err(|(rc, _)| {
         // A refusal is left as it stands: a sweep would requeue members of a batch still running.
-        if *rc != LC_REFUSED {
+        if *rc != REFUSED {
             converge_orphans(w);
         }
     })

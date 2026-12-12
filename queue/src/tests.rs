@@ -4134,6 +4134,16 @@ fn a_refused_eject_member_is_not_swept_and_a_cannot_tell_still_is() {
     }
 }
 
+#[test_id(tqte9zn)]
+#[test]
+fn an_abandon_that_did_not_apply_sweeps_the_orphans() {
+    let t = T::new(LandMode::Queue);
+    t.lc.no_batch_row.set(true);
+    let answer = t.with_world(|w| crate::ops::lc_abandon(w, "spira-1", "queue", "x"));
+    assert!(answer.is_err(), "{answer:?}");
+    assert!(t.lc.has("requeue-orphans"), "{:?}", t.lc.calls.borrow());
+}
+
 // covers: UC-landing-merge-queue-29
 #[test_id(tgwx30u)]
 #[test]
