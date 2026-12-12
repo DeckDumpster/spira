@@ -6,7 +6,6 @@
 //! move in this bead; wave 6a is `install.sh`, `systemd/install.sh`, `unit-ensure.sh`,
 //! `units.sh` and `render.py` only.
 
-use crate::guards;
 use crate::install_units::{self, Ctx};
 use crate::manifest::Manifest;
 use crate::systemctl::Systemctl;
@@ -45,58 +44,6 @@ pub fn fail(code: i32) -> Outcome {
     Outcome { code }
 }
 pub const READY: Outcome = Outcome { code: 0 };
-
-/// Everything phase 0.5's five conflict checks need, pre-resolved by the caller (real
-/// `/proc`, real `flock`, a real TCP probe) into the plain values [`crate::guards`] decides
-/// over.
-#[derive(Debug, Default)]
-pub struct ConflictInputs {
-    pub our_unit_dir: String,
-    pub installed_foreign_exec_dir: Option<String>,
-    pub our_home: String,
-    pub dwarf_cmdlines: Vec<(String, String)>,
-    pub gate_lock_path: String,
-    pub gate_lock_held: bool,
-    pub conf_instance: Option<String>,
-    pub conf_file: String,
-    pub our_sentinel_unit: String,
-    pub other_sentinel_run_dirs: Vec<(String, String)>,
-    pub run_dir: String,
-    pub dolt_data: String,
-    pub dolt_port: u16,
-    pub dolt_listening: bool,
-    pub dolt_servers: Vec<(String, String)>,
-}
-
-pub fn phase_0_5_conflicts(instance: &str, c: &ConflictInputs) -> Result<(), guards::Conflict> {
-    guards::conflict_foreign(
-        instance,
-        c.installed_foreign_exec_dir.as_deref(),
-        &c.our_home,
-    )?;
-    guards::conflict_dwarf(
-        &[c.our_home.as_str()],
-        c.dwarf_cmdlines
-            .iter()
-            .map(|(p, s)| (p.as_str(), s.as_str())),
-    )?;
-    guards::conflict_lock(&c.gate_lock_path, c.gate_lock_held)?;
-    guards::conflict_instance_arg(instance, c.conf_instance.as_deref(), &c.conf_file)?;
-    guards::conflict_instance_run(
-        &c.run_dir,
-        &c.our_sentinel_unit,
-        c.other_sentinel_run_dirs
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str())),
-    )?;
-    guards::conflict_dolt(
-        &c.dolt_data,
-        c.dolt_port,
-        c.dolt_listening,
-        c.dolt_servers.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-    )?;
-    Ok(())
-}
 
 /// Phase 3 waits for the server to answer a real query before it creates the store: the port
 /// accepts before dolt can serve.
@@ -390,34 +337,6 @@ pub fn default_unit_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_id(tcrftuu)]
-    #[test]
-    fn conflicts_run_in_order_and_the_first_hit_wins() {
-        let mut c = ConflictInputs {
-            our_home: "home".into(),
-            ..Default::default()
-        };
-        c.installed_foreign_exec_dir = Some("other".into());
-        c.dwarf_cmdlines = vec![("1".into(), "rel/bin/dwarf\0--home\0home\0builder".into())];
-        let err = phase_0_5_conflicts("prod", &c).unwrap_err();
-        assert!(
-            err.message.contains("foreign") || err.message.contains("exec from"),
-            "{}",
-            err.message
-        );
-    }
-
-    #[test_id(taqhhr6)]
-    #[test]
-    fn a_clean_box_has_no_conflicts() {
-        let c = ConflictInputs {
-            our_home: "home".into(),
-            our_unit_dir: "u".into(),
-            ..Default::default()
-        };
-        assert!(phase_0_5_conflicts("prod", &c).is_ok());
-    }
 
     struct FakeDeps {
         queries_ok_after: std::cell::Cell<u32>,

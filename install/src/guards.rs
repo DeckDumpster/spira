@@ -17,7 +17,7 @@ pub struct Conflict {
 }
 
 impl Conflict {
-    fn new(message: impl Into<String>, remedy: impl Into<String>) -> Conflict {
+    pub(crate) fn new(message: impl Into<String>, remedy: impl Into<String>) -> Conflict {
         Conflict {
             code: 5,
             message: message.into(),
@@ -159,9 +159,9 @@ pub fn conflict_dwarf<'a>(
         let Some(theirs) = dwarf_home(cmd).filter(|h| !h.is_empty()) else {
             continue;
         };
-        if homes.iter().any(|ours| trim(ours) == trim(theirs)) {
+        if let Some(ours) = homes.iter().find(|ours| trim(ours) == trim(theirs)) {
             return Err(Conflict::new(
-                format!("live dwarf running under this installation (pid {pid})"),
+                format!("live dwarf running under this installation (pid {pid}): its --home {theirs} is this installation's {ours}"),
                 "wait for it to finish, or run: world stop; then re-run install",
             ));
         }
@@ -179,21 +179,6 @@ pub fn conflict_lock(lock: &str, held: bool) -> Result<(), Conflict> {
         ))
     } else {
         Ok(())
-    }
-}
-
-/// Conflict 4a: the instance argument disagrees with the existing config's `SPIRA_INSTANCE`.
-pub fn conflict_instance_arg(
-    instance: &str,
-    conf_instance: Option<&str>,
-    conf_file: &str,
-) -> Result<(), Conflict> {
-    match conf_instance {
-        Some(v) if !v.is_empty() && v != instance => Err(Conflict::new(
-            format!("instance argument '{instance}' disagrees with config SPIRA_INSTANCE='{v}'"),
-            format!("re-run without an instance argument, or edit SPIRA_INSTANCE in {conf_file}"),
-        )),
-        _ => Ok(()),
     }
 }
 
@@ -279,7 +264,13 @@ pub fn prod_guard(
     override_set: bool,
     releases: &str,
 ) -> Result<(), String> {
-    if override_set || !is_git_checkout {
+    if override_set {
+        return Ok(());
+    }
+    if path.is_empty() {
+        return Err("REFUSING — SPIRA_PROD resolved empty, so there is nothing to judge; set spira.prod in the config".into());
+    }
+    if !is_git_checkout {
         return Ok(());
     }
     Err(format!(
@@ -485,15 +476,6 @@ mod tests {
         );
     }
 
-    #[test_id(tgscalc)]
-    #[test]
-    fn conflict_instance_arg_is_clear_unless_it_disagrees_with_the_existing_config() {
-        assert!(conflict_instance_arg("prod", None, "spira.conf").is_ok());
-        assert!(conflict_instance_arg("prod", Some("prod"), "spira.conf").is_ok());
-        let e = conflict_instance_arg("test", Some("prod"), "spira.conf").unwrap_err();
-        assert!(e.message.contains("disagrees"), "{}", e.message);
-    }
-
     #[test_id(towb8ty)]
     #[test]
     fn settle_instance_follows_the_config_and_refuses_a_disagreeing_request() {
@@ -535,6 +517,7 @@ mod tests {
         );
         let e = prod_guard("prod", true, false, "releases").unwrap_err();
         assert!(e.contains("git checkout"), "{e}");
+        assert!(prod_guard("", false, false, "releases").is_err());
     }
 
     #[test_id(t3w4nbi)]

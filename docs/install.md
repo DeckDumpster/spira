@@ -320,15 +320,15 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 
 | Phase | What it does and writes |
 |---|---|
+| Config | Ensures `spira.toml` exists and validates, writing it first when there is none. |
 | Dependencies | Fetches the pinned external programs and builds the tool environment from the release's `flake.nix`. |
 | Preflight | Runs `doctor`; a fatal finding ends the install. |
-| Conflicts | Refuses when another installation would collide: a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
-| Config | Ensures `spira.toml` exists and validates. |
+| Conflicts | Refuses when another installation would collide: units exec'ing from another installation, a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
 | Credential | Creates the lifecycle store's credential files, readable only by the owner. |
 | Database | Starts a temporary database server and creates the beads database. Refuses a database inside a git checkout. |
 | Units | Creates the operator's mailbox, renders every unit template with values from the configuration, writes the unit files into the user's systemd directory, and enables and starts them. |
 | Stores | Starts the control store, seeds the shipped statutes, and enables lingering so units run without a login. |
-| Hooks | Installs the git hooks in the home repository, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. Without the agent client (`claude`) it warns that the plugin was not installed and carries on; once the client is installed, run the command the warning prints, `SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install --channel-plugin`. |
+| Hooks | Installs the git hooks in the checkout registered as `[repo.<home_repo>].path`, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. Without the agent client (`claude`) it warns that the plugin was not installed and carries on; once the client is installed, run the command the warning prints, `SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install --channel-plugin`. |
 | Cockpit | Brings the cockpit layout up. |
 | Verify | Runs `spira/ready.sh`. |
 

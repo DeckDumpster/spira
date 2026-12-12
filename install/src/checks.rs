@@ -233,6 +233,20 @@ pub fn preflight_unless_forced(
     preflight(instance, host, systemctl)
 }
 
+/// `spira-install`'s preflight: its one config has no sibling `*.conf` to collide with, and a
+/// shared run directory is a conflict check of its own.
+pub fn preflight_install(
+    force: bool,
+    instance: &str,
+    host: &HostValues,
+    systemctl: &dyn Systemctl,
+) -> Result<(), Vec<String>> {
+    if force {
+        return Ok(());
+    }
+    refusals(Vec::new(), instance, host, systemctl)
+}
+
 /// Run all three, in the same order `units-install` does, `Err` naming every refusal line.
 pub fn preflight(
     instance: &str,
@@ -243,6 +257,15 @@ pub fn preflight(
     if let Err(l) = check_collisions(instance, host) {
         lines.extend(l.into_iter().map(|m| format!("refusing — {m}")));
     }
+    refusals(lines, instance, host, systemctl)
+}
+
+fn refusals(
+    mut lines: Vec<String>,
+    instance: &str,
+    host: &HostValues,
+    systemctl: &dyn Systemctl,
+) -> Result<(), Vec<String>> {
     if let Err(e) = check_landref(host) {
         lines.push(e);
     }
