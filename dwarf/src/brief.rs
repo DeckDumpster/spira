@@ -1483,8 +1483,8 @@ mod tests {
             "Under 400 words",
             "work note - <<",
             "work done --delivers",
-            "/proc/<pid>/environ", // not a path: prose the brief must say
-            "/proc/<pid>/cmdline", // not a path: prose the brief must say
+            "Read `/proc/<pid>/environ`",
+            "`/proc/<pid>/cmdline`",
             "root trace",
             "the brief",
         ] {
