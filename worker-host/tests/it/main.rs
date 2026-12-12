@@ -272,6 +272,10 @@ fn run_hour(up: bool) -> (Said, bool) {
     let program = Program {
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 toml.to_string_lossy().into_owned(),
             ),
@@ -286,7 +290,9 @@ fn run_hour(up: bool) -> (Said, bool) {
         .find(|d| d.program == PROGRAM)
         .map(|d| d.effects)
         .unwrap_or_default();
-    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(program)).running(PROGRAM, effects);
+    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(program))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(PROGRAM, effects);
     let world = task_kernel::world::World {
         lc_socket: store.socket().to_path_buf(),
         ask_label: fixture("SPIRA_ASK_LABEL"),
@@ -413,6 +419,10 @@ pub(crate) fn hour_of(
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let env = vec![
         (
+            spira_config::vtime::VAR,
+            spira_config::vtime::wall_epoch().to_string(),
+        ),
+        (
             spira_config::process::TOML_ENV,
             toml.to_string_lossy().into_owned(),
         ),
@@ -436,8 +446,9 @@ pub(crate) fn hour_of(
         .find(|d| d.program == PROGRAM)
         .map(|d| d.effects)
         .unwrap_or_default();
-    let programs =
-        Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up })).running(PROGRAM, effects);
+    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up }))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(PROGRAM, effects);
     let world = task_kernel::world::World {
         lc_socket: store.socket().to_path_buf(),
         run_dir: run.to_path_buf(),

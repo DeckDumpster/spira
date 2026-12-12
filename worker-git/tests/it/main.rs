@@ -227,6 +227,10 @@ fn hosted(w: &World, running: bool) -> Hosted {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
             ),
@@ -237,7 +241,9 @@ fn hosted(w: &World, running: bool) -> Hosted {
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    Hosted::new([WORKER.to_string()], Arc::new(start)).running(WORKER, ours.effects)
+    Hosted::new([WORKER.to_string()], Arc::new(start))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(WORKER, ours.effects)
 }
 
 /// `rows` run through the engine for an hour of virtual time, with the program running or never

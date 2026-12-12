@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use runtime::host::EffectRunner;
+use runtime::ports::VirtualClock;
 use runtime::EffectSpec;
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
@@ -41,6 +42,10 @@ pub(crate) fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Eff
     let program = Program {
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 toml.to_string_lossy().into_owned(),
             ),
@@ -62,7 +67,9 @@ pub(crate) fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Eff
             ..Default::default()
         },
         programs: Some(Arc::new(
-            Hosted::new([PROGRAM.to_string()], Arc::new(program)).running(PROGRAM, named),
+            Hosted::new([PROGRAM.to_string()], Arc::new(program))
+                .on_virtual_clock(VirtualClock::new(0))
+                .running(PROGRAM, named),
         )),
         ..Effects::default()
     }

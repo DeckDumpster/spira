@@ -189,6 +189,10 @@ fn run_day(w: &World, bin: &std::path::Path, drop_program: bool) -> Said {
         dir: bin.to_path_buf(),
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
             ),
@@ -197,7 +201,8 @@ fn run_day(w: &World, bin: &std::path::Path, drop_program: bool) -> Said {
         gone: gone.clone(),
         started: AtomicBool::new(false),
     };
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once));
+    let programs =
+        Hosted::new([WORKER.to_string()], Arc::new(once)).on_virtual_clock(VirtualClock::new(0));
     let programs = programs.running(
         WORKER,
         tasks::all()
@@ -287,6 +292,10 @@ fn effects_over(w: &World, bin: &std::path::Path, start: bool) -> (Effects, Arc<
         dir: bin.to_path_buf(),
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
             ),
@@ -295,7 +304,8 @@ fn effects_over(w: &World, bin: &std::path::Path, start: bool) -> (Effects, Arc<
         gone: gone.clone(),
         started: AtomicBool::new(!start),
     };
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once));
+    let programs =
+        Hosted::new([WORKER.to_string()], Arc::new(once)).on_virtual_clock(VirtualClock::new(0));
     let programs = programs.running(
         WORKER,
         tasks::all()

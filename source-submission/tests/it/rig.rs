@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use runtime::ports::VirtualClock;
 use runtime::programs::Programs;
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 
@@ -160,7 +161,8 @@ impl Rig {
                 PROGRAM,
                 declared.resident.as_deref().expect("it is resident"),
                 declared.effects,
-            ),
+            )
+            .on_virtual_clock(VirtualClock::new(0)),
         );
         let journals = Arc::new(AtomicBool::new(true));
         let seen = Arc::new(Mutex::new(vec![]));

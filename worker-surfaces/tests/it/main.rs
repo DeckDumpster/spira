@@ -473,6 +473,10 @@ fn effects_over(w: &World, running: bool) -> Effects {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
+                spira_config::vtime::VAR,
+                spira_config::vtime::wall_epoch().to_string(),
+            ),
+            (
                 spira_config::process::TOML_ENV,
                 w.toml.to_string_lossy().into_owned(),
             ),
@@ -484,7 +488,9 @@ fn effects_over(w: &World, running: bool) -> Effects {
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once))
+        .on_virtual_clock(VirtualClock::new(0))
+        .running(WORKER, ours.effects);
     Effects {
         programs: Some(Arc::new(programs)),
         ..Effects::default()
