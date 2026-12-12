@@ -1197,7 +1197,7 @@ fn publish(
             w.err(format!("queue open-batch: local pre-flight gate failed for {batch_br} — not opening a batch"));
             w.err(out.trim_end_matches('\n'));
             w.err("queue open-batch: retry with --skip-pregate to let CI be the gate");
-            w.git.branch_delete(path, &batch_br);
+            super::deleting(w, name, &batch_br, || w.git.branch_delete(path, &batch_br));
             return FAIL;
         }
     }
@@ -1229,14 +1229,14 @@ fn publish(
                 w.err(format!(
                     "queue open-batch: cannot read the PR body: {e} — nothing pushed"
                 ));
-                w.git.branch_delete(path, &batch_br);
+                super::deleting(w, name, &batch_br, || w.git.branch_delete(path, &batch_br));
                 return FAIL;
             }
         },
     };
     if let Err(e) = write_deny_list_variable(w, c, path, head) {
         w.err(format!("queue open-batch: {e} — nothing pushed"));
-        w.git.branch_delete(path, &batch_br);
+        super::deleting(w, name, &batch_br, || w.git.branch_delete(path, &batch_br));
         return FAIL;
     }
     let lc_id = a
@@ -1401,7 +1401,7 @@ impl PrRequest<'_> {
 
 /// A cut that answered "cannot tell" may yet apply, and the branch is the batch's head: only a
 /// definite refusal deletes it.
-fn cut_failed(w: &World, p: &PrRequest, lc_id: &str, rc: i32, out: &str) {
+fn cut_failed(w: &World, repo: &str, p: &PrRequest, lc_id: &str, rc: i32, out: &str) {
     if rc == 2 {
         w.err(format!(
             "queue open-batch: cannot tell whether {lc_id} was cut (rc={rc}): {out} — no PR opened; branch {} is kept",
@@ -1412,7 +1412,7 @@ fn cut_failed(w: &World, p: &PrRequest, lc_id: &str, rc: i32, out: &str) {
     w.err(format!(
         "queue open-batch: spira-lc cut refused for {lc_id} (rc={rc}): {out} — no PR opened"
     ));
-    w.git.branch_delete(p.path, p.branch);
+    super::deleting(w, repo, p.branch, || w.git.branch_delete(p.path, p.branch));
 }
 
 /// `batch open` with the batch machine on the control store: the record first, then the PR, so
@@ -1431,7 +1431,7 @@ fn open_on_store(
     rec.push(PHASE, OPENING);
     if let Err((rc, out)) = cut_settled(w, lc_id, name, p.head, base_sha, csv, "queue", Some(&rec))
     {
-        cut_failed(w, p, lc_id, rc, &out);
+        cut_failed(w, &c.r.name, p, lc_id, rc, &out);
         return Err(());
     }
     w.out(format!(
@@ -1487,13 +1487,15 @@ fn open_with_file(
     let version = match cut_settled(w, lc_id, &c.r.name, p.head, base_sha, csv, "queue", None) {
         Ok(v) => v,
         Err((rc, out)) => {
-            cut_failed(w, p, lc_id, rc, &out);
+            cut_failed(w, &c.r.name, p, lc_id, rc, &out);
             return Err(());
         }
     };
     let undo = |why: &str| {
         let _ = lc_abandon(w, lc_id, "queue", why);
-        w.git.branch_delete(p.path, p.branch);
+        super::deleting(w, &c.r.name, p.branch, || {
+            w.git.branch_delete(p.path, p.branch)
+        });
     };
     let pr = match p.push_and_create(w, c) {
         Ok(pr) => pr,
@@ -1750,7 +1752,9 @@ pub(super) fn sweep_opening(
                     Ok(()) => {
                         w.out(format!("queue {LABEL}: released batch {} — no PR exists on {branch}; its members go back to the pool", b.id));
                         if !branch.is_empty() && idents(w, LABEL, &[("branch", branch)]).is_ok() {
-                            w.git.branch_delete_sanctioned(path, branch);
+                            super::deleting(w, &c.r.name, branch, || {
+                                w.git.branch_delete_sanctioned(path, branch)
+                            });
                         }
                     }
                     Err((code, out)) => {
@@ -1770,9 +1774,11 @@ pub(super) fn sweep_opening(
 /// Deletes a batch branch on the landing remote and here.
 fn delete_branch(w: &World, c: &super::Ctx, path: &std::path::Path, branch: &str) {
     if let Some(remote) = c.r.landref.as_deref().and_then(|b| c.r.ref_remote(b)) {
-        w.lib.push(path, &remote, &format!(":refs/heads/{branch}"));
+        super::delete_remote(w, &c.r.name, path, &remote, branch);
     }
-    w.git.branch_delete_sanctioned(path, branch);
+    super::deleting(w, &c.r.name, branch, || {
+        w.git.branch_delete_sanctioned(path, branch)
+    });
 }
 
 /// The bd rows as the JSON array `queue_sort_rows` reads through PRIO_JSON.

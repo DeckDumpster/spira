@@ -505,6 +505,26 @@ pub(super) fn push(w: &World, repo: &str, path: &Path, remote: &str, spec: &str)
     saying(w, repo, path, &refname, || w.lib.push(path, remote, spec))
 }
 
+/// A delete of local `branch`, clearing its `ref/` topic when `delete` answers that it is gone.
+pub(super) fn deleting(w: &World, repo: &str, branch: &str, delete: impl FnOnce() -> bool) -> bool {
+    w.refs
+        .deleting(repo, &format!("refs/heads/{branch}"), delete)
+}
+
+/// Deletes `branch` on `remote`, clearing the remote-tracking ref's topic once the forge took it.
+pub(super) fn delete_remote(
+    w: &World,
+    repo: &str,
+    path: &Path,
+    remote: &str,
+    branch: &str,
+) -> bool {
+    w.refs
+        .deleting(repo, &format!("refs/remotes/{remote}/{branch}"), || {
+            w.lib.push(path, remote, &format!(":refs/heads/{branch}"))
+        })
+}
+
 /// The `update_ref` port, saying the move on `ref/<repo>/<refname>` once it has happened.
 pub(super) fn move_ref(
     w: &World,

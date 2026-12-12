@@ -43,14 +43,17 @@ path = "src/bin/queue-helpers.rs"
 test = false
 
 
+[[test]]
+name = "it"
+path = "tests/it.rs"
+required-features = ["integration"]
+
+[package.metadata.spira]
+test-bins = ["hel", "spira-config", "spira-lc"]
+
 [dev-dependencies]
 mail = { path = "../mail" }
 ports = { path = "../ports" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 spira-lc = { path = "../spira-lc" }
-
-[[test]]
-name = "it"
-path = "tests/it/main.rs"
-required-features = ["integration"]

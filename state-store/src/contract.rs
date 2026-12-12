@@ -1494,6 +1494,7 @@ impl<B: Backend> Contract<B> {
             }
         }
         let res = crate::phases::commit(|| self.backend.commit(head, &batch));
+        crate::phases::step("after_commit");
         {
             let mut d = crate::phases::time(crate::phases::Phase::DeadlinesWait, || {
                 self.deadlines.lock().unwrap_or_else(lock_err)

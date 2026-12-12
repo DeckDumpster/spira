@@ -242,6 +242,9 @@ pub struct Repo {
     /// The judgement the observe read terminal on its lifecycle row; empty while it is live or unreadable.
     #[serde(default)]
     pub judgement_ended: String,
+    /// What the ended judgement's leg reads of the batch's members, and the program that runs it.
+    #[serde(default)]
+    pub judged_inputs: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +417,9 @@ pub struct Driven {
     /// The batch, as `id:version`.
     pub batch: String,
     pub judgement: String,
+    /// The hash of [`Repo::judged_inputs`] the leg was started on.
+    #[serde(default)]
+    pub inputs: String,
     /// The leg's unit key.
     pub leg: String,
     /// The leg ended red, or never started.
@@ -524,6 +530,10 @@ impl Policy {
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
     table_step(NAME, TABLE, state, event)
+}
+
+fn inputs_of(repo: &Repo) -> String {
+    format!("{:016x}", fnv1a(&repo.judged_inputs))
 }
 
 fn id_of(b: &OpenBatch) -> String {
@@ -655,7 +665,7 @@ impl Machine<'_> {
                 (
                     format!("{}/{}", d.batch, d.judgement),
                     format!(
-                        "the queue's verdict pass on batch {} after judgement {} ended {cause}; it is not run again for this batch and judgement — the refusal is in the log of unit {unit}; once the refused member is put right, run `queue verdict {}` by hand",
+                        "the queue's verdict pass on batch {} after judgement {} ended {cause}; it is run again when a member's branch or row, or the release, changes — the refusal is in the log of unit {unit}; to run it now, `queue verdict {}`",
                         b.batch, d.judgement, self.repo
                     ),
                 )
@@ -834,7 +844,7 @@ impl Machine<'_> {
         }
         if (b.judged || b.flip == Flip::Judged) && !ended {
             if b.batcher_owned && repo.check == Check::Red && repo.judgement_ended_for(b) {
-                if self.judgement_spent(&id, b) {
+                if self.judgement_spent(&id, b, &inputs_of(repo)) {
                     self.rc.batch = None;
                     self.go(Trigger::Nothing);
                 } else {
@@ -984,14 +994,16 @@ impl Machine<'_> {
 
     /// The verdict leg for a red batch; `ended` is the batch's identity when it is driven because its judgement ended.
     fn start_judgement(&mut self, repo: &Repo, b: &OpenBatch, at: Step, ended: Option<&str>) {
+        let inputs = inputs_of(repo);
         let round = match ended {
-            Some(_) => format!("{}/{}/{}", b.id, b.sealed_head, b.judgement),
+            Some(_) => format!("{}/{}/{}/{inputs}", b.id, b.sealed_head, b.judgement),
             None => format!("{}/{}", b.id, b.sealed_head),
         };
         let unit = unit_key(self.repo, &round, "judgement", 1);
         self.rc.driven = ended.map(|batch| Driven {
             batch: batch.to_string(),
             judgement: b.judgement.clone(),
+            inputs,
             leg: unit.clone(),
             failed: false,
         });
@@ -1010,12 +1022,11 @@ impl Machine<'_> {
         );
     }
 
-    /// A leg already failed for this batch and this judgement: only a new input drives it again.
-    fn judgement_spent(&self, id: &str, b: &OpenBatch) -> bool {
-        self.rc
-            .driven
-            .as_ref()
-            .is_some_and(|d| d.failed && d.batch == id && d.judgement == b.judgement)
+    /// A leg already failed for this batch, judgement and inputs: only a new input drives it again.
+    fn judgement_spent(&self, id: &str, b: &OpenBatch, inputs: &str) -> bool {
+        self.rc.driven.as_ref().is_some_and(|d| {
+            d.failed && d.batch == id && d.judgement == b.judgement && d.inputs == inputs
+        })
     }
 
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, s: &Step) {
@@ -1371,6 +1382,8 @@ pub struct ObserveIn {
     pub tracked: Topics,
     /// Each repository's open batch's judgement, whose lifecycle row the observe reads.
     pub judgements: BTreeMap<String, String>,
+    /// That batch's members, read for [`Repo::judged_inputs`].
+    pub judged_members: BTreeMap<String, Vec<String>>,
 }
 
 /// What of one repository's forge the decider plans to read.
@@ -1647,7 +1660,7 @@ impl Decide {
     /// The observe, and a `unit.facts` read for each judgement leg in flight, so a leg whose
     /// `unit.ran` was lost still ends.
     fn observe(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let judgements = input
+        let judged: BTreeMap<String, OpenBatch> = input
             .facts
             .ok()
             .and_then(|f| f.read(BATCHES).ok())
@@ -1655,13 +1668,20 @@ impl Decide {
             .map(|open| {
                 open.into_iter()
                     .filter(|(_, (b, _))| !b.judgement.is_empty())
-                    .map(|(repo, (b, _))| (repo, b.judgement))
+                    .map(|(repo, (b, _))| (repo, b))
                     .collect()
             })
             .unwrap_or_default();
         let ask = ObserveIn {
             now_ms: input.now_ms,
-            judgements,
+            judgements: judged
+                .iter()
+                .map(|(repo, b)| (repo.clone(), b.judgement.clone()))
+                .collect(),
+            judged_members: judged
+                .into_iter()
+                .map(|(repo, b)| (repo, b.members))
+                .collect(),
             tracked: input
                 .carried
                 .repos

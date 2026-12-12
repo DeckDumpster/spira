@@ -170,9 +170,10 @@ pub fn queue_kv(
 /// The registry, files, host memory and git: per `queue`/`queue.local` repo, its mode, the
 /// standing publish record, the base the batch was sealed on and the land ref's head. What the
 /// forge says and what the store holds are the decider's to ask for.
-pub fn observe(e: &Env, input: &str, _: &EffectSpec) -> Result<String, String> {
+pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let reg = e.registry()?;
-    let asked: ObserveIn = serde_json::from_str(input).unwrap_or_default();
+    let asked: ObserveIn =
+        serde_json::from_str(&spec.input).map_err(|e| format!("{}: bad input: {e}", spec.name))?;
     let lc = queue::real::RealLc {
         bin: None,
         client: Some(lc(&e.lc_socket)),
@@ -198,6 +199,31 @@ pub fn observe(e: &Env, input: &str, _: &EffectSpec) -> Result<String, String> {
                     .unwrap_or_default()
             });
         let sealed_base = queue_kv(e, &name, "batch").and_then(|kv| kv.get("base").cloned());
+        let judgement_ended = asked
+            .judgements
+            .get(&name)
+            .filter(|j| queue::ops::verdict::judgement_ended(&lc, j))
+            .cloned()
+            .unwrap_or_default();
+        let judged_inputs = match asked.judged_members.get(&name) {
+            Some(members) if !judgement_ended.is_empty() => {
+                // The release `queue` resolves in: a leg its activation broke is run again.
+                let program = spira_config::release_env::tool("queue")?;
+                let program = std::fs::canonicalize(&program).unwrap_or(program.into());
+                queue::ops::verdict::judged_inputs(
+                    &lc,
+                    members,
+                    |id| {
+                        spira_config::git_refs::sha_of(
+                            std::path::Path::new(&dir),
+                            &format!("refs/heads/spira/{id}"),
+                        )
+                    },
+                    &program.display().to_string(),
+                )
+            }
+            _ => String::new(),
+        };
         snap.repos.insert(
             name.clone(),
             Repo {
@@ -205,12 +231,8 @@ pub fn observe(e: &Env, input: &str, _: &EffectSpec) -> Result<String, String> {
                 publish_rec,
                 base_sha,
                 sealed_base,
-                judgement_ended: asked
-                    .judgements
-                    .get(&name)
-                    .filter(|j| queue::ops::verdict::judgement_ended(&lc, j))
-                    .cloned()
-                    .unwrap_or_default(),
+                judgement_ended,
+                judged_inputs,
                 ..Repo::default()
             },
         );

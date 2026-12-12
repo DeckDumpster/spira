@@ -320,9 +320,15 @@ impl Ledger {
                 Some(Entry::InFlight(first)) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        if first.as_ref().is_some_and(|r| r.content_unreachable()) {
-                            if let Some(this) = phases::current() {
+                        // The work this send was cut waiting for is the original's, so
+                        // its line names where that work is.
+                        if let (Some(first), Some(this)) = (first, phases::current()) {
+                            if first.content_unreachable() {
                                 this.note_content_unreachable();
+                            }
+                            let at = first.snapshot();
+                            if let Some(step) = at.open.or(at.step) {
+                                this.set_step(step);
                             }
                         }
                         return Err(NoAnswer::Timeout);
@@ -1382,6 +1388,8 @@ pub(crate) struct Called {
     /// Every phase open then, with how long each had run: the span is written without waiting
     /// for the worker, so a step it has not ended has no other time on it.
     cut_steps: Vec<(&'static str, u64)>,
+    /// The step the request was in at the cut, named on the line when no phase was open.
+    cut_step: Option<&'static str>,
     /// Who held the store's writer at a cut that was waiting for it.
     pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
@@ -1414,6 +1422,20 @@ impl Called {
     }
 }
 
+fn request_recorder() -> state_store::phases::Recorder {
+    #[cfg(test)]
+    if let Some(observer) = STEP_HOLD.with(|h| h.borrow_mut().take()) {
+        return state_store::phases::Recorder::observed(observer);
+    }
+    Default::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Observes the steps of the next request called on this thread, so a test can hold it in one.
+    pub(crate) static STEP_HOLD: std::cell::RefCell<Option<state_store::phases::Observer>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `req` worked: who the caller is, the request's deadline and store scopes, then the work.
 pub(crate) fn call_request(
     req: Request,
@@ -1430,11 +1452,13 @@ pub(crate) fn call_request(
     let verb = req.argv.first().cloned().unwrap_or_default();
     let argv_seen = req.argv.clone();
     let task = req.task.clone();
-    let recorder = Arc::new(state_store::phases::Recorder::default());
+    let recorder = Arc::new(request_recorder());
+    recorder.set_step("queued");
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
     let mut cut_open = None;
     let mut cut_steps = Vec::new();
+    let mut cut_step = None;
     let mut cut_holder = None;
     let who = caller.clone();
     let holder_verb = crate::slow::logged_of(&verb, &crate::slow::method_of(&req.argv));
@@ -1466,6 +1490,7 @@ pub(crate) fn call_request(
     let named = late_name(&holder_verb, &req.argv);
     let run = move || {
         let mut req = req;
+        worker_rec.observe("queued");
         spend_watch_wait(&mut req.argv, received.elapsed());
         let _tracking = state_store::phases::track_scoped(worker_rec);
         let _holder = state_store::phases::holder_scoped(&holder_verb, &who);
@@ -1475,7 +1500,9 @@ pub(crate) fn call_request(
         let _deadline = bind_deadline(received, limit);
         let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
         let _request = crate::control::served::client_request_scoped(request_id);
+        state_store::phases::step("dispatch");
         let ans = work(req);
+        state_store::phases::step("deliver");
         if state_store::phases::deadline_passed() {
             late(finished_late_line(
                 &named,
@@ -1505,9 +1532,9 @@ pub(crate) fn call_request(
         cut_at = (lost == NoAnswer::Timeout).then_some(limit);
         if cut_at.is_some() {
             let at_cut = recorder.snapshot();
-            (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
+            (cut_open, cut_step, cut_steps) = (at_cut.open, at_cut.step, at_cut.open_for);
         }
-        if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
+        if cut_open.or(cut_step) == Some(state_store::phases::Phase::WriterWait.name()) {
             cut_holder = state_store::phases::writer_holder();
         }
         deadline_answer()
@@ -1537,6 +1564,7 @@ pub(crate) fn call_request(
         task,
         cut_at,
         cut_open,
+        cut_step,
         cut_holder,
         accepted,
         read_at,
@@ -1673,7 +1701,10 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let ending = crate::slow::Ending {
         subcommand: subcommand.as_deref(),
         cut: called.cut_at.is_some(),
-        open: called.cut_open,
+        // Only an `event` line takes the step: the incidents name other verbs as they are.
+        open: called
+            .cut_open
+            .or(called.cut_step.filter(|_| called.verb == "event")),
         holder: called.cut_holder.clone(),
         waited,
         restart: crate::slow::restarting_at(called.read_at),

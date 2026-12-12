@@ -568,6 +568,7 @@ fn answer(outcome: state_store::Result<Outcome>) -> (i32, String) {
 /// the txn that writes the record; a renewal is fenced on that lock; every other event is
 /// unfenced, and one that moves the record out of WORKING gives the lock back.
 fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    state_store::phases::step("judge");
     let Some(machine) = args.first() else {
         return (CANNOT_TELL, "event: missing <machine>".into());
     };
@@ -647,6 +648,7 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
             let claimed = store.claim(key, &ev, &req);
             let note = match (&claimed, flag(args, "--attempt")) {
                 (Ok((Outcome::Applied { .. }, Some(fence))), Some(attempt)) => {
+                    state_store::phases::step("bind_attempt");
                     attempts::bind_claim(store, &attempt, key, fence, call)
                 }
                 _ => None,
@@ -756,6 +758,7 @@ fn withdraw_dependents<B: Backend>(
     let Some(tip) = withdrawn_tip(before, after) else {
         return Ok(());
     };
+    state_store::phases::step("withdraw_dependents");
     let at = ev.at.unwrap_or_default();
     let ran = store
         .plan_base_withdrawn(&before.bead_id, tip, &ev.actor, at)

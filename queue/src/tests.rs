@@ -59,6 +59,8 @@ struct FGit {
     fetch_err: RefCell<Option<String>>,
     /// What a fetch brings in.
     arrives: RefCell<Option<(String, String)>>,
+    /// Where a ref stands from its second read on: a push that moved it.
+    after_read: RefCell<BTreeMap<String, String>>,
     /// Fetches that succeed before `fetch_err` applies.
     fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
@@ -141,11 +143,18 @@ impl Git for FGit {
             let sha = self.rev_parse(_repo, t)?;
             return self.trees.borrow().get(&sha).cloned();
         }
-        let refs = self.refs.borrow();
-        refs.get(rev)
-            .or_else(|| refs.get(&format!("refs/heads/{rev}")))
-            .cloned()
-            .or_else(|| self.commits.borrow().contains(rev).then(|| rev.to_string()))
+        let now = {
+            let refs = self.refs.borrow();
+            refs.get(rev)
+                .or_else(|| refs.get(&format!("refs/heads/{rev}")))
+                .cloned()
+                .or_else(|| self.commits.borrow().contains(rev).then(|| rev.to_string()))
+        };
+        let moved = self.after_read.borrow_mut().remove(rev);
+        if let Some(sha) = moved {
+            self.set(rev, &sha);
+        }
+        now
     }
     fn is_ancestor(&self, _: &Path, a: &str, b: &str) -> bool {
         a == b || self.anc.borrow().contains(&(a.to_string(), b.to_string()))
@@ -1757,6 +1766,8 @@ struct FLc {
     /// Set: the bead and batch machines are spira-lc's own, on a throwaway control store.
     rules: RefCell<Option<RealLc>>,
     /// The next return of a member to REWORK is refused before it reaches `rules`.
+    /// The rounds of [`FLc::rules`]'s store, so a record is held there as `batch open` leaves it.
+    rules_door: std::cell::OnceCell<RealLc>,
     return_refused_once: Cell<bool>,
     /// Every bead's facts as (bead, kind, cause), those written here and those planted.
     facts: RefCell<Vec<(String, String, String)>>,
@@ -1816,6 +1827,7 @@ impl Default for FLc {
             fact_refused: RefCell::default(),
             carried: RefCell::default(),
             rules: RefCell::default(),
+            rules_door: Default::default(),
             return_refused_once: Cell::new(false),
             facts: RefCell::default(),
             express: RefCell::default(),
@@ -1902,6 +1914,9 @@ impl Lc for FLc {
         )
     }
     fn rounds_door(&self) -> Option<&dyn crate::batches::Door> {
+        if let Some(real) = self.rules_door.get() {
+            return Some(real);
+        }
         self.store.get().map(|d| d as &dyn crate::batches::Door)
     }
     fn requeue_orphans(
@@ -2171,11 +2186,11 @@ impl Lc for FLc {
         self.calls
             .borrow_mut()
             .push(format!("abandon-batch {id} {s} {v} {r}"));
-        if let Some(real) = &*self.rules.borrow() {
-            return real.abandon_batch(id, s, v, a, r);
-        }
         if let Some(why) = self.abandon_refused.get() {
             return Err((3, why.into()));
+        }
+        if let Some(real) = &*self.rules.borrow() {
+            return real.abandon_batch(id, s, v, a, r);
         }
         self.store_step(id, "ABANDONED");
         self.moved_rows
@@ -2548,12 +2563,15 @@ impl Lc for FLc {
         }
         Ok(())
     }
-    fn submit_only(&self, bead: &str, tip: &str, _: &str) -> Result<(), (i32, String)> {
+    fn submit_only(&self, bead: &str, tip: &str, actor: &str) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("submit_only {bead} {tip}"));
         if self.submit_only_refused.get() {
             return Err((3, "refused".into()));
+        }
+        if let Some(real) = &*self.rules.borrow() {
+            return real.submit_only(bead, tip, actor);
         }
         Ok(())
     }
@@ -6325,16 +6343,7 @@ fn rollback_local_reactivates_the_previous_rounds_release_without_rebuilding() {
 /// A [`RefBus`](spira_pub::refs::RefBus) on the throwaway broker at `socket`, its connect waited for, not timed.
 #[cfg(feature = "integration")]
 fn refs_on(socket: &Path) -> spira_pub::refs::RefBus {
-    let socket = socket.to_path_buf();
-    spira_pub::refs::RefBus::with(move || {
-        let mut options = spira_pub::Options::new(
-            &socket,
-            std::sync::Arc::new(ports::VirtualClock::new(0)),
-            Box::new(ports::SeededRng::new(1)),
-        );
-        options.connect_deadline = std::time::Duration::from_secs(3600);
-        spira_pub::Publisher::with("queue-refs", options)
-    })
+    spira_pub::refs::RefBus::on_socket(socket, "queue-refs")
 }
 
 /// What the broker retains on `refname`'s topic once the verb's publisher is gone.

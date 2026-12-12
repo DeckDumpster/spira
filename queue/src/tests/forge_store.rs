@@ -1030,3 +1030,160 @@ fn a_store_batch_setup_red_is_rerun_once_across_verdict_passes() {
     assert_eq!(reruns, 1, "{}", t.out());
     assert!(record(&t, "deck-1").1.get("setup_rerun").is_some());
 }
+
+#[cfg(feature = "integration")]
+fn nothing() -> Vec<serde_json::Value> {
+    Vec::new()
+}
+
+/// A round opened by `batch open`, whose own branch write and push have said both its refs.
+#[cfg(feature = "integration")]
+fn an_open_round(broker: &testkit::broker::Broker) -> T {
+    let mut t = forge_world();
+    t.refs = refs_on(broker.socket());
+    t.git
+        .after_read
+        .borrow_mut()
+        .insert(format!("refs/remotes/origin/{BRANCH}"), "h1".into());
+    assert_eq!(t.run(&open_args()), 0, "{}", t.err());
+    t.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(broker.retained("ref/spira/#").len(), 2, "positive control");
+    t.refs = refs_on(broker.socket());
+    t
+}
+
+/// Says each of `refnames` as standing somewhere, for a ref no verb under test moved.
+#[cfg(feature = "integration")]
+fn said(broker: &testkit::broker::Broker, refnames: &[&str]) {
+    let mover = refs_on(broker.socket());
+    for refname in refnames {
+        mover.moved("spira", refname, None, "s1");
+    }
+}
+
+/// The round's end on a green verdict, with a stale queue ref already on the base.
+#[cfg(feature = "integration")]
+fn a_landed_round(broker: &testkit::broker::Broker) -> T {
+    let t = an_open_round(broker);
+    said(broker, &["refs/heads/spira/queue/stale"]);
+    t.git.set("refs/heads/spira/queue/stale", "s1");
+    t.git.ancestor("spira/queue/stale", "origin/main");
+    t.git
+        .branches
+        .borrow_mut()
+        .push(("spira/queue/stale".into(), "s1".into()));
+    t.forge
+        .status
+        .borrow_mut()
+        .push(Some("green\nhead-sha: h1\n".into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    t
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tb2nhg8)]
+#[test]
+fn a_round_branch_deleted_at_round_end_leaves_no_retained_ref() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = a_landed_round(&broker);
+    assert_eq!(
+        retained_ref(&mut t, &broker, &format!("refs/heads/{BRANCH}")),
+        nothing()
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(te8ytql)]
+#[test]
+fn a_forge_branch_deleted_on_the_remote_leaves_no_retained_tracking_ref() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = a_landed_round(&broker);
+    assert!(t.lib.has(&format!("push origin :refs/heads/{BRANCH}")));
+    assert_eq!(
+        retained_ref(&mut t, &broker, &format!("refs/remotes/origin/{BRANCH}")),
+        nothing()
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tdf232d)]
+#[test]
+fn a_delete_that_fails_leaves_the_retained_ref_in_place() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = forge_world();
+    let refs = [
+        "refs/heads/spira/queue/lost",
+        "refs/remotes/origin/spira/queue/lost",
+    ];
+    let mover = refs_on(broker.socket());
+    for refname in refs {
+        mover.moved("spira", refname, None, "h1");
+    }
+    drop(mover);
+    t.refs = refs_on(broker.socket());
+    t.lib.push_ok.set(false);
+    t.forge
+        .queue_prs
+        .borrow_mut()
+        .push(("9".into(), "spira/queue/lost".into()));
+    t.run(&["batch", "sweep", "--repo", "spira"]);
+    assert!(t.lib.has("push origin :refs/heads/spira/queue/lost"));
+    for refname in refs {
+        assert_eq!(retained_ref(&mut t, &broker, refname).len(), 1, "{refname}");
+    }
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tdtqegw)]
+#[test]
+fn a_stale_queue_ref_reaped_at_round_end_leaves_no_retained_ref() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = a_landed_round(&broker);
+    assert_eq!(
+        retained_ref(&mut t, &broker, "refs/heads/spira/queue/stale"),
+        nothing()
+    );
+}
+
+#[cfg(feature = "integration")]
+#[test_id(tfbfkvw)]
+#[test]
+fn a_round_the_reconciler_finds_merged_leaves_no_retained_ref_of_its_branch() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = an_open_round(&broker);
+    *t.forge.pr_state.borrow_mut() = Some("merged".into());
+    *t.forge.merge_commit.borrow_mut() = Some("h1".into());
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}{}", t.out(), t.err());
+    t.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(broker.retained("ref/spira/#"), []);
+}
+
+#[cfg(feature = "integration")]
+#[test_id(teynokn)]
+#[test]
+fn a_stray_branch_the_batch_sweep_deletes_leaves_no_retained_ref() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = forge_world();
+    said(
+        &broker,
+        &[
+            "refs/heads/spira/queue/lost",
+            "refs/remotes/origin/spira/queue/lost",
+        ],
+    );
+    assert_eq!(broker.retained("ref/spira/#").len(), 2, "positive control");
+    t.refs = refs_on(broker.socket());
+    t.git.set("refs/heads/spira/queue/lost", "s1");
+    t.forge
+        .queue_prs
+        .borrow_mut()
+        .push(("9".into(), "spira/queue/lost".into()));
+    assert_eq!(
+        t.run(&["batch", "sweep", "--repo", "spira"]),
+        0,
+        "{}",
+        t.err()
+    );
+    t.refs = spira_pub::refs::RefBus::off();
+    assert_eq!(broker.retained("ref/spira/#"), []);
+}

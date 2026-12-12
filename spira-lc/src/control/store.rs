@@ -297,7 +297,7 @@ impl<B: Backend> Store<B> {
     }
 
     /// This store hands each transition and claim it commits to `outbox`; the first one set stays.
-    pub(super) fn set_bridge(&self, outbox: bridge::Outbox) {
+    pub(crate) fn set_bridge(&self, outbox: bridge::Outbox) {
         let _ = self.bridge.set(outbox);
     }
 
@@ -758,6 +758,7 @@ impl<B: Backend> Store<B> {
         req: &Request,
         part: &str,
     ) -> Result<state_store::TxnResult> {
+        state_store::phases::step("txn");
         refuse_discontinuity(then)?;
         let sub = sub_request(req, part, evidence(then, els));
         t = self.enqueue_closeouts(t, then)?;
@@ -773,6 +774,7 @@ impl<B: Backend> Store<B> {
             t = t.or_put(&entry(id), history_value(id, els, None)?);
         }
         let r = self.contract.txn(&t, &sub)?;
+        state_store::phases::step("publish");
         if r.succeeded && !r.already_applied {
             self.ship_transitions(then);
             if let Some(bridge) = self.bridge.get() {
@@ -994,8 +996,10 @@ impl<B: Backend> Store<B> {
         let r = self.audited_txn(t, &applied, &[lost], req, "apply")?;
         if r.succeeded {
             let fence = r.fences.into_iter().next();
+            state_store::phases::step("reread");
             let record = self.record_at(id, r.rev)?.map_or(next, |r| r.value);
             if let (false, Some(bridge)) = (r.already_applied, self.bridge.get()) {
+                state_store::phases::step("publish");
                 bridge.claim(r.rev, &record.row, ev.at);
             }
             return Ok((
@@ -1006,6 +1010,7 @@ impl<B: Backend> Store<B> {
                 fence,
             ));
         }
+        state_store::phases::step("reread");
         // A request that already lost is spent: its answer is final whatever has moved since,
         // and the claimant tries again under a new request id.
         if r.already_applied || self.contract.get(&key)?.map(|i| i.mod_rev) != Some(cur.mod_rev) {
@@ -1145,6 +1150,7 @@ impl<B: Backend> Store<B> {
         // Whoever moved the record out of WORKING, the claim's lock goes with it. A lock
         // already gone needs no release, and one left behind expires on its TTL.
         if let (Outcome::Applied { .. }, true, Some(held)) = (&outcome, leaves, held) {
+            state_store::phases::step("release_lock");
             let _ = self
                 .contract
                 .release(&held, &sub_request(req, "release", Value::Null));
@@ -1209,12 +1215,14 @@ impl<B: Backend> Store<B> {
         }
         let r = self.audited_txn(t, &applied, &[lost], req, "apply")?;
         if r.succeeded {
+            state_store::phases::step("reread");
             let record = self.record_at(id, r.rev)?.map_or(next, |r| r.value);
             return Ok(Outcome::Applied {
                 rev: r.rev,
                 record: Box::new(record),
             });
         }
+        state_store::phases::step("reread");
         let moved = self.contract.get(&key)?.map(|i| i.mod_rev) != Some(cur.mod_rev);
         Ok(if fence.is_some() && !moved {
             Outcome::LockLost { rev: r.rev }

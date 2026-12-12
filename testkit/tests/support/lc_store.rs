@@ -107,6 +107,11 @@ impl LcStore {
         self.serve(Some(now));
     }
 
+    /// The config the store is served under, for another program that reads it.
+    pub fn toml(&self) -> &Path {
+        &self.toml
+    }
+
     /// The socket the store is served on.
     pub fn socket(&self) -> &Path {
         &self.socket

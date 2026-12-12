@@ -562,6 +562,23 @@ fn a_failed_ended_judgement_leg_is_reported_once_and_not_run_again_until_an_inpu
     assert_eq!(names(&versioned.look(&failed.carry, later)), [JUDGEMENT]);
 }
 
+#[test_id(tigeqpk)]
+#[test]
+fn a_failed_ended_judgement_leg_is_driven_again_under_a_new_unit_once_what_it_reads_moves() {
+    let mut w = judged("j1");
+    w.repo_mut().judged_inputs = "r1;sp-a=t1@IN_DELIVERY:4".into();
+    let first = w.look(&Carry::default(), NOW);
+    let leg = only(&first, JUDGEMENT).key.clone();
+    let failed = w.ran(NAME, &leg, Exit::Code(1), &first.carry, NOW + 1_000);
+    let later = NOW + 2 * CADENCE_MS;
+    assert!(w.look(&failed.carry, later).effects.is_empty());
+    for moved in ["r1;sp-a=t2@IN_DELIVERY:4", "r2;sp-a=t1@IN_DELIVERY:4"] {
+        w.repo_mut().judged_inputs = moved.into();
+        let again = w.look(&failed.carry, later);
+        assert_ne!(only(&again, JUDGEMENT).key, leg, "{moved}");
+    }
+}
+
 #[test_id(tw76ds3)]
 #[test]
 fn a_batch_already_settled_is_neither_waited_on_nor_acted_on() {

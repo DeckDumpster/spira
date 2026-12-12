@@ -550,6 +550,7 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
         Route::Sections => return Some(dispatch_sections(args)),
         Route::Store => {}
     }
+    state_store::phases::step("open_store");
     let path = match store_path() {
         Some(Ok(p)) => p,
         Some(Err(e)) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
