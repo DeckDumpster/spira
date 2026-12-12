@@ -152,7 +152,7 @@ if [ -n "$_concierge" ]; then
                 "$(printf '%s\n' "$_verdict" | sed -n 4p)" "$(printf '%s\n' "$_verdict" | sed -n 5p)"
             ;;
         own|own-hello)
-            _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/# review/#'
+            _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red duty/concierge/# review/# rework/#'
             _batched='pr/# issue/#'
             _batch=10m
             _sub="$(command -v spira-sub || printf spira-sub)"

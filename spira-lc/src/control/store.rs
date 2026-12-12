@@ -779,6 +779,11 @@ impl<B: Backend> Store<B> {
             self.ship_transitions(then);
             if let Some(bridge) = self.bridge.get() {
                 bridge.transitions(r.rev, then);
+                bridge.reworks(r.rev, then, |id| {
+                    self.record_at(id, r.rev)
+                        .map(|read| read.map(|r| r.value))
+                        .map_err(|e| e.to_string())
+                });
             }
         }
         Ok(r)

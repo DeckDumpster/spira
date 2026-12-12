@@ -54,6 +54,8 @@ pub const DUTIES: &str = "duty/concierge/#";
 pub const SESSION_AGES: &str = "session/+/age/#";
 pub const RED_TESTS: &str = "test/+/red";
 pub const REVIEWS: &str = "review/#";
+/// Each entry into REWORK, chatter on `rework/<repo>/<item>`: `{from, event, reason, actor, tip, at}`.
+pub const REWORKS: &str = "rework/#";
 /// The families that keep a finished thing's last state retained.
 pub const PRS: &str = "pr/+/+";
 pub const ISSUES: &str = "issue/+/+";
