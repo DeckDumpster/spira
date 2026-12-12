@@ -412,6 +412,37 @@ fn a_pass_over_a_tip_with_send_backs_is_kept_on_its_review_record() {
     assert!(!record::mark_gate_passed(&f.run(), "sp-x", "tnone"));
 }
 
+#[test_id(tye8hs7)]
+#[test]
+fn the_gate_tooling_dashboard_has_a_test_code_reviewer_panel_querying_each_counter_by_name() {
+    let dash: serde_json::Value = serde_json::from_str(include_str!(
+        "../../spira/metrics/grafana/dashboards/gate-tooling.json"
+    ))
+    .unwrap();
+    let panel = dash["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["title"] == "Test code reviewer")
+        .expect("the panel");
+    let exprs: Vec<&str> = panel["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["expr"].as_str())
+        .collect();
+    for counter in [
+        "test_review_sendbacks",
+        "test_review_refutations",
+        "test_review_wrong_sendbacks",
+    ] {
+        assert!(
+            exprs.iter().any(|e| e.contains(counter)),
+            "{counter}: {exprs:?}"
+        );
+    }
+}
+
 #[test_id(tdy4h8z)]
 #[test]
 fn a_session_past_its_cutoff_ends_the_review_as_cut_with_no_verdict() {
