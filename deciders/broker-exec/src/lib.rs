@@ -3,7 +3,7 @@
 //! recorded (the scheduler restarted while its runner was alive, or the runner was lost) is asked
 //! finished as stale. The next wake is the time the earliest running request not yet stale
 //! becomes so; a request's arrival wakes it, and nothing polls. Requests the store could not list
-//! are asked for again a cadence later.
+//! are read again at the next wake.
 
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -106,7 +106,8 @@ impl Default for Decide {
 }
 
 impl Decider for Decide {
-    type State = ();
+    /// The turns in a row whose facts could not be read.
+    type State = Option<u32>;
     type Config = ();
 
     fn min_gap_ms(_: &()) -> u64 {
@@ -121,26 +122,30 @@ impl Decider for Decide {
         &self.asks
     }
 
-    fn decide(&self, input: &Input<'_, (), ()>) -> Decision<()> {
-        let none = |next_wake_ms| Decision {
-            effects: vec![],
-            carry: (),
-            next_wake_ms,
-        };
+    fn decide(&self, input: &Input<'_, Option<u32>, ()>) -> Decision<Option<u32>> {
         if !matches!(input.event, Event::Woke) {
-            return none(None);
+            return Decision {
+                effects: vec![],
+                carry: *input.carried,
+                next_wake_ms: None,
+            };
         }
-        let again = Some(input.now_ms + CADENCE_MS);
-        let Ok(facts) = input.facts else {
-            return none(again);
-        };
-        let (Some(queued), Some(running)) = (list(facts, QUEUED), list(facts, RUNNING)) else {
-            return none(again);
+        let listed = input
+            .facts
+            .ok()
+            .and_then(|facts| Some((list(facts, QUEUED)?, list(facts, RUNNING)?)));
+        let Some((queued, running)) = listed else {
+            let failures = input.carried.unwrap_or(0).saturating_add(1);
+            return Decision {
+                effects: vec![],
+                carry: Some(failures),
+                next_wake_ms: decider::retry_at_ms(failures, input.now_ms),
+            };
         };
         let (effects, next_wake_ms) = decide(&queued, &running, input.now_ms);
         Decision {
             effects,
-            carry: (),
+            carry: None,
             next_wake_ms,
         }
     }

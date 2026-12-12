@@ -8,4 +8,4 @@
 
 **Library:** `deciders::steward_upkeep` (the decider); `git` and `steward`'s machinery for the observe, which `worker-git` runs
 
-**On failure:** Upkeep holds nothing: an observe that did not answer is read again at the next cadence, and the item stays `LANDED`.
+**On failure:** Upkeep holds nothing: an observe that did not answer is read again at the next wake, and the item stays `LANDED`.

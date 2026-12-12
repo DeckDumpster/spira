@@ -1,6 +1,6 @@
 ### `doomed-stop` (CORE)
 
-**Trigger:** A change under `lifecycle/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/`
 
 **Reads:** The live lifecycle rows
 

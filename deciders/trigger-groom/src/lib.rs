@@ -394,7 +394,7 @@ impl Decider for Decide {
                 Decision {
                     effects: vec![look_request(OBSERVE, &input.config.pinned, lastpass, DEADLINE_MS)],
                     carry: Carry { lastpass },
-                    next_wake_ms: Some(input.now_ms + input.config.cadence_ms),
+                    next_wake_ms: None,
                 }
             }
             Event::Answered {

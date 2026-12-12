@@ -235,6 +235,22 @@ fn window_of(cfg: &Config, now_s: i64) -> String {
     iso_utc(from - from.rem_euclid(3_600))
 }
 
+/// When the next bead passes the age at which it is a finding.
+fn next_overdue_ms(cfg: &Config, beads: &[TriggerBead], now_s: i64) -> Option<u64> {
+    beads
+        .iter()
+        .flat_map(|b| {
+            [
+                parse_iso_utc(&b.created_at).map(|t| t + cfg.unclaimed_mins * 60),
+                parse_iso_utc(&b.closed_at).map(|t| t + cfg.outcome_mins * 60),
+            ]
+        })
+        .flatten()
+        .filter(|at| *at > now_s)
+        .min()
+        .and_then(|at| u64::try_from(at.saturating_mul(1000)).ok())
+}
+
 fn findings(cfg: &Config, beads: &[TriggerBead], now_s: i64) -> (Vec<Alarm>, Vec<String>) {
     let mut alarms = vec![];
     let mut standing = vec![];
@@ -333,7 +349,6 @@ impl Decider for Decide {
         };
         match heard(input.event, ALARMS_HELD) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 match settled(input.config, input.carried, input.facts, now_s) {
                     Settled::Set(carry) => {
                         decision.carry = carry;
@@ -350,6 +365,7 @@ impl Decider for Decide {
                     settled(input.config, input.carried, input.facts, now_s),
                 ) {
                     let (alarms, standing) = findings(input.config, &beads, now_s);
+                    decision.next_wake_ms = next_overdue_ms(input.config, &beads, now_s);
                     let ended: Vec<String> = held
                         .noted
                         .into_iter()
@@ -621,7 +637,7 @@ mod tests {
             panic!("{:?}", third.effects)
         };
         assert_eq!(p.name, ALARMS_HELD);
-        assert_eq!(third.next_wake_ms, Some(NOW_S as u64 * 1000 + EVERY_MS));
+        assert_eq!(third.next_wake_ms, None);
     }
 
     #[test_id(txdh0gk)]

@@ -284,7 +284,7 @@ fn an_unreadable_answer_is_journaled_blind_with_its_reason_and_asked_again_a_cad
         assert!(!body.is_empty());
         assert_eq!(d.effects.len(), 1);
         assert_eq!(d.carry, carry);
-        assert_eq!(d.next_wake_ms, Some(7_000 + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
     let d = turn(&carry, &Event::Woke, Err("tally still filling"), 7_000);
     assert!(

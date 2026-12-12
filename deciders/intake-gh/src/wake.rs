@@ -10,7 +10,7 @@ use super::judge::{keeping_the_end, publication, retry_by, standing, unclaimable
 use super::text::{in_flight, BeadFact};
 use super::{
     not_created, Act, Carry, Close, Config, DoorRefused, Filing, Note, ObserveIn, Pages, Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NO_IDS, NOTE_SEEN, OBSERVE,
-    OBSERVE_DEADLINE_MS, PUBLISH, REFS, RETRY_MS,
+    OBSERVE_DEADLINE_MS, PUBLISH, REFS,
 };
 
 type In<'a> = Input<'a, Carry, Config>;
@@ -113,16 +113,16 @@ fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
         .collect()
 }
 
-/// The carry with its retry asked for `RETRY_MS` on, and the wake that is the earlier of it and a
-/// due still ahead.
+/// The carry marked as owing a read, so that the next cause reads GitHub and not only the store;
+/// it arms nothing but a due still ahead.
 fn retrying(input: &In, carry: Carry) -> Decision<Carry> {
     let next = Carry {
-        look_at: retry_by(input.carried, input.now_ms, input.now_ms + RETRY_MS),
+        look_at: retry_by(input.carried, input.now_ms, input.now_ms),
         ..carry
     };
     Decision {
         effects: vec![],
-        next_wake_ms: next.look_at,
+        next_wake_ms: input.carried.look_at.filter(|due| *due > input.now_ms),
         carry: next,
     }
 }
@@ -217,15 +217,22 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let rows = rows_given(input);
     let snap = &with_rows(snap, rows.as_deref());
     let (mut next, acts, refused) = super::judge(carry, snap);
+    let wait = (!snap.offline)
+        .then(|| super::judge::look_after_ms(&next, snap, refused.is_some()))
+        .flatten()
+        .map(|ms| input.now_ms + ms);
+    // A repo left unread is owed to the next cause, whatever deadline is armed meanwhile.
     next.look_at = if snap.offline {
         carry.look_at
+    } else if super::judge::unread(snap) {
+        Some(input.now_ms)
     } else {
-        super::judge::look_after_ms(&next, snap, refused.is_some()).map(|ms| input.now_ms + ms)
+        wait
     };
     let (asking, uncovered) = asking_of(snap, &carry.asking);
     next.asking = asking;
     if uncovered || (rows.is_none() && next.asking != NO_IDS) {
-        next.look_at = retry_by(&next, input.now_ms, input.now_ms + if uncovered { 0 } else { RETRY_MS });
+        next.look_at = retry_by(&next, input.now_ms, input.now_ms);
     }
     let scope = input
         .config
@@ -292,7 +299,12 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     }
     Decision {
         effects,
-        next_wake_ms: next.look_at,
+        // A look owed but due now waits for its next cause; a row not yet read is asked at once.
+        next_wake_ms: if uncovered {
+            next.look_at
+        } else {
+            wait.or(next.look_at).filter(|at| *at > input.now_ms)
+        },
         carry: next,
     }
 }

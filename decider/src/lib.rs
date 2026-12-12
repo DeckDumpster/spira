@@ -329,6 +329,30 @@ pub enum Outcome {
     Shadowed,
 }
 
+impl Outcome {
+    /// It was run and did not succeed. One lost with a stopping process is not known to have.
+    pub fn failed(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Failed(_)
+                | Outcome::TimedOut {
+                    lost_at_restart: false
+                }
+        )
+    }
+}
+
+/// The failures in a row a row retries on its own before it waits for its next cause.
+pub const RETRIES: u32 = 5;
+pub const RETRY_BASE_MS: u64 = 60_000;
+
+/// When to retry the `failures`th failure in a row: a minute on, doubling, then never.
+pub fn retry_at_ms(failures: u32, now_ms: u64) -> Option<u64> {
+    (1..=RETRIES)
+        .contains(&failures)
+        .then(|| now_ms + (RETRY_BASE_MS << (failures - 1)))
+}
+
 /// What woke the decider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {

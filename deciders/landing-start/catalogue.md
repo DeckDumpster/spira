@@ -8,4 +8,4 @@
 
 **Library:** `decider`
 
-**On failure:** A source that is down, or a fact it cannot answer, starts nothing; the next wake reads again a cadence later. Rows that cannot be read count as landable work.
+**On failure:** A source that is down, or a fact it cannot answer, starts nothing; the next wake reads again. Rows that cannot be read count as landable work.

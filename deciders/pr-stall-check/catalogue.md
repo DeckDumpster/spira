@@ -1,6 +1,6 @@
 #### `pr-stall-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/`; arms the instant a PR next turns old
 
 **Reads:** The certified rows from the store, and the `repo.branches` fact of `source-disk`: the repository holding each old row's branch, its landing mode and the held alarms
 

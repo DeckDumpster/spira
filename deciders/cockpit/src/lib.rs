@@ -54,6 +54,10 @@ fn judge(body: &str, dashboards: &[String], now: u64) -> Result<Judged, String> 
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    fn period_ms(config: &Config) -> u64 {
+        config.limits.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
 
     fn configure(values: &Values) -> Result<Config, String> {

@@ -212,7 +212,7 @@ fn a_start_shadowed_under_observe_is_not_a_refusal() {
 
 #[test_id(teazgoi)]
 #[test]
-fn an_unconfirmed_session_is_mailed_once_through_the_alert_effect_and_looked_at_again_a_cadence_on() {
+fn an_unconfirmed_session_is_mailed_once_through_the_alert_effect_and_arms_no_recheck() {
     let mut s = snap(held("a"));
     s.reading = Some(reading(ReadingState::Unconfirmed, Some(5)));
     let d = look(&Carry::default(), &s, 100);
@@ -220,10 +220,10 @@ fn an_unconfirmed_session_is_mailed_once_through_the_alert_effect_and_looked_at_
     assert_eq!(alert.len(), 1);
     assert!(alert[0].key.starts_with("concierge.ensure:reading:"));
     assert!(alert[0].input.contains("not reading its deliveries"));
-    assert_eq!(d.next_wake_ms, Some(100 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     let again = look(&d.carry, &s, 200);
     assert!(named(&again, ALERT).is_empty(), "one mail for the episode");
-    assert_eq!(again.next_wake_ms, Some(200 + CADENCE_MS));
+    assert_eq!(again.next_wake_ms, None);
 }
 
 #[test_id(t8m351c)]

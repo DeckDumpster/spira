@@ -387,14 +387,6 @@ fn raised(name: &str, input: &str, outcome: &Outcome) -> Option<(String, bool)> 
     }
 }
 
-/// Whether the answer to an escalation or an alarm says the ask must be made again.
-fn failed(name: &str, input: &str, outcome: &Outcome) -> bool {
-    match raised(name, input, outcome) {
-        Some((_, took)) => !took,
-        None => name == ALARM && !matches!(outcome, Outcome::Succeeded(_)),
-    }
-}
-
 /// The carry after the answer to an escalation or an alarm.
 pub fn answered(was: &State, name: &str, input: &str, outcome: &Outcome, now_ms: u64) -> State {
     let mut next = was.clone();
@@ -445,12 +437,11 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, State, Config>) -> Decision<State> {
-        let quiet = |carry: State, wake: Option<u64>| Decision {
+        let quiet = |carry: State| Decision {
             effects: vec![],
             carry,
-            next_wake_ms: wake,
+            next_wake_ms: None,
         };
-        let retry = Some(input.now_ms + EVERY_MS);
         let classified = input
             .facts
             .ok()
@@ -459,9 +450,9 @@ impl Decider for Decide {
             (Event::Woke, Some(Ok(c))) => {
                 pass(&c, input.carried, input.now_ms, input.config.grace_s)
             }
-            (Event::Woke, _) => quiet(input.carried.clone(), retry),
+            (Event::Woke, _) => quiet(input.carried.clone()),
             (Event::Answered { .. }, _) if input.facts.is_err() => {
-                quiet(input.carried.clone(), retry)
+                quiet(input.carried.clone())
             }
             (Event::Answered { asked, outcome }, _) => {
                 let next = answered(
@@ -476,10 +467,10 @@ impl Decider for Decide {
                 Decision {
                     effects,
                     carry: next,
-                    next_wake_ms: failed(&asked.name, &asked.input, outcome).then_some(input.now_ms + EVERY_MS),
+                    next_wake_ms: None,
                 }
             }
-            (Event::Heard { .. }, _) => quiet(input.carried.clone(), None),
+            (Event::Heard { .. }, _) => quiet(input.carried.clone()),
         }
     }
 }

@@ -81,9 +81,10 @@ fn every_store_read_a_republishing_turn_makes_falls_under_a_prefix_its_declarati
         "sp-gone": {"state": "READY", "at": 1},
     });
     let (mut rig, stream, tick) = rig(&store, held);
-    rig.tick(stream, tick).expect("the tick runs");
+    rig.tick(stream, tick.clone()).expect("the tick runs");
     rig.advance(BACKSTOP_SECS * 1000)
-        .expect("the backstop wake runs");
+        .expect("the clock reaches the backstop");
+    rig.tick(stream, tick).expect("the backstop wake runs");
     let republished: Vec<_> = rig
         .requested()
         .iter()

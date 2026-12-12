@@ -1,6 +1,6 @@
 ### `lc.ship` (b)
 
-**Trigger:** An object staged in the ship directory's `queue/revlog`, `queue/snapshot` or `queue/sum`, at least `SPIRA_LC_SHIP_SECS` apart; a failed drain a cadence later
+**Trigger:** An object staged in the ship directory's `queue/revlog`, `queue/snapshot` or `queue/sum`, at least `SPIRA_LC_SHIP_SECS` apart
 
 **Reads:** Counts of staged revlog runs, snapshots and snapshot sums in the control store's ship queue
 

@@ -1,6 +1,6 @@
 #### `report` (CORE)
 
-**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment a reading crosses its threshold with no write; a change to the run directory's `gate.log`, `dwarf-ledger.log` or `lapsed.swept`
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; the moment a reading crosses its threshold with no write; a change to the run directory's `gate.log`, `dwarf-ledger.log` or `lapsed.swept`, or to the world's halt or drain files
 
 **Reads:** The whole sweep's readings, the `sweep.report` fact of `source-tower`
 

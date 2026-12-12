@@ -28,7 +28,6 @@ pub const KEYS: &[&str] = &[MAP_KEY, BATCH_KEY];
 pub const CADENCE_MS: u64 = 1_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 pub const RUN_DEADLINE_MS: u64 = 600_000;
-pub const AFTER_FAILURE_MS: u64 = 60_000;
 
 /// One unfiled row: what it waits on, with what its repository admits now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,14 +147,10 @@ pub fn judge(snap: &Snapshot, now_ms: u64) -> Verdict {
     Verdict::Wait(due.min().map(|at| at.max(0) as u64 * 1_000))
 }
 
-/// When to look again after a pass that answered `passed` at `now_ms`; `None` for one that found
-/// nothing to take.
+/// When to look again after a pass that answered `passed` at `now_ms`; `None` for one that took
+/// nothing.
 pub fn after_pass(passed: &Passed, now_ms: u64) -> Option<u64> {
-    if passed.claimed > 0 {
-        Some(now_ms + CADENCE_MS)
-    } else {
-        (passed.failed > 0).then_some(now_ms + AFTER_FAILURE_MS)
-    }
+    (passed.claimed > 0).then_some(now_ms + CADENCE_MS)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -183,17 +178,33 @@ fn input(config: &Config) -> String {
     serde_json::to_string(&config.pinned).unwrap_or_default()
 }
 
-fn quiet(next_wake_ms: Option<u64>) -> Decision<()> {
+/// The carry is the looks and passes that failed in a row.
+fn quiet(next_wake_ms: Option<u64>) -> Decision<Option<u32>> {
     Decision {
         effects: vec![],
-        carry: (),
+        carry: None,
         next_wake_ms,
+    }
+}
+
+fn failed(carried: Option<u32>, now_ms: u64) -> Decision<Option<u32>> {
+    let failures = carried.unwrap_or(0).saturating_add(1);
+    Decision {
+        effects: vec![],
+        carry: Some(failures),
+        next_wake_ms: decider::retry_at_ms(failures, now_ms),
     }
 }
 
 /// The turn that judges the rows `rows` stands for, `lanes` saying what each refused row's
 /// repository admits now.
-fn judged(config: &Config, rows: Vec<Listed>, lanes: &Lanes, now: u64) -> Decision<()> {
+fn judged(
+    config: &Config,
+    rows: Vec<Listed>,
+    lanes: &Lanes,
+    carried: Option<u32>,
+    now: u64,
+) -> Decision<Option<u32>> {
     let rows = rows
         .into_iter()
         .map(|l| Waiting {
@@ -209,7 +220,7 @@ fn judged(config: &Config, rows: Vec<Listed>, lanes: &Lanes, now: u64) -> Decisi
                 input: input(config),
                 deadline_ms: RUN_DEADLINE_MS,
             })],
-            carry: (),
+            carry: carried,
             next_wake_ms: None,
         },
         Verdict::Wait(at) => quiet(at),
@@ -217,7 +228,7 @@ fn judged(config: &Config, rows: Vec<Listed>, lanes: &Lanes, now: u64) -> Decisi
 }
 
 impl Decider for Decide {
-    type State = ();
+    type State = Option<u32>;
     type Config = Config;
 
     fn min_gap_ms(_: &Config) -> u64 {
@@ -236,12 +247,13 @@ impl Decider for Decide {
         &self.asks
     }
 
-    fn decide(&self, input_: &Input<'_, (), Config>) -> Decision<()> {
+    fn decide(&self, input_: &Input<'_, Option<u32>, Config>) -> Decision<Option<u32>> {
+        let carried = *input_.carried;
         let now = input_.now_ms;
         let config = input_.config;
         match input_.event {
             Event::Woke => match listed(input_.facts) {
-                Err(_) => quiet(Some(now + AFTER_FAILURE_MS)),
+                Err(_) => failed(carried, now),
                 Ok(rows) if rows.iter().any(|l| l.waiting.state == "refused") => Decision {
                     effects: vec![Effect::Probe(Request {
                         name: OBSERVE.into(),
@@ -257,21 +269,24 @@ impl Decider for Decide {
                         .unwrap_or_default(),
                         deadline_ms: OBSERVE_DEADLINE_MS,
                     })],
-                    carry: (),
+                    carry: carried,
                     next_wake_ms: None,
                 },
-                Ok(rows) => judged(config, rows, &Lanes::default(), now),
+                Ok(rows) => judged(config, rows, &Lanes::default(), carried, now),
             },
             Event::Answered {
                 asked,
-                outcome: Outcome::Failed(_),
-            } if asked.name == OBSERVE || asked.name == RUN => quiet(Some(now + AFTER_FAILURE_MS)),
+                outcome,
+            } if outcome.failed() && (asked.name == OBSERVE || asked.name == RUN) => {
+                failed(carried, now)
+            }
             Event::Answered {
                 asked,
                 outcome: Outcome::Succeeded(body),
             } if asked.name == RUN => match serde_json::from_str::<Passed>(body) {
+                Ok(passed) if passed.failed > 0 && passed.claimed == 0 => failed(carried, now),
                 Ok(passed) => quiet(after_pass(&passed, now)),
-                Err(_) => quiet(None),
+                Err(_) => failed(carried, now),
             },
             Event::Answered {
                 asked,
@@ -280,9 +295,8 @@ impl Decider for Decide {
                 serde_json::from_str::<Lanes>(body),
                 listed(input_.facts),
             ) {
-                (Ok(lanes), Ok(rows)) => judged(config, rows, &lanes, now),
-                (Ok(_), Err(_)) => quiet(Some(now + AFTER_FAILURE_MS)),
-                (Err(_), _) => quiet(None),
+                (Ok(lanes), Ok(rows)) => judged(config, rows, &lanes, carried, now),
+                _ => failed(carried, now),
             },
             Event::Answered { .. } | Event::Heard { .. } => quiet(None),
         }

@@ -30,7 +30,7 @@ pub const PREEMPT: &str = "sentinel-call.preempt";
 pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
 pub const METRIC: &str = "sentinel-call.metric";
 pub const HOLD_LIFT: &str = "sentinel-call.hold_lift";
-/// The shortest time between two passes, and how long after a failure it looks again.
+/// The shortest time between two passes.
 pub const CADENCE_MS: u64 = 60_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 /// The control store's claim view, as the decider declares it.
@@ -699,15 +699,6 @@ impl Decide {
         asked: &Asked,
         outcome: &Outcome,
     ) {
-        if matches!(
-            outcome,
-            Outcome::Failed(_)
-                | Outcome::TimedOut {
-                    lost_at_restart: false
-                }
-        ) {
-            turn.wakes.push(input.now_ms + CADENCE_MS);
-        }
         match asked.name.as_str() {
             OBSERVE if rechecking(asked) => self.rechecked(input.now_ms, turn, outcome),
             OBSERVE => self.observed(input, turn, outcome),
@@ -762,7 +753,6 @@ impl Decide {
                     at_ms: now_ms,
                 });
                 turn.metric(&start.rune, false);
-                turn.wakes.push(now_ms + CADENCE_MS);
                 continue;
             }
             turn.carry

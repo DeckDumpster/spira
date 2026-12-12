@@ -69,7 +69,7 @@ fn say(text: String, d: &SweepData, now_ms: u64) -> Effect {
 
 impl Decide {
     fn pass(&self, config: &Config, carried: &Carry, d: &SweepData, now_ms: u64) -> Decision<Carry> {
-        let wake = Some(alarm::next_wake_ms(&alarm::Carry::default(), d, now_ms, &[]));
+        let wake = alarm::next_wake_ms(&alarm::Carry::default(), d, now_ms, &[]);
         if d.halted() {
             return Decision {
                 effects: vec![],
@@ -130,6 +130,8 @@ impl Decider for Decide {
         Watch::File(Root::Run, "gate.log"),
         Watch::File(Root::Run, "dwarf-ledger.log"),
         Watch::File(Root::Run, "lapsed.swept"),
+        alarm::WORLD[0],
+        alarm::WORLD[1],
     ];
 
     fn min_gap_ms(_: &Config) -> u64 {
@@ -150,32 +152,25 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let next = input.now_ms + CADENCE_MS;
-        let quiet = |carry: Carry, wake| Decision {
+        let quiet = |carry: Carry| Decision {
             effects: vec![],
             carry,
-            next_wake_ms: wake,
+            next_wake_ms: None,
         };
         match input.event {
             Event::Woke => match alarm::read_fact(&input.facts, fact::REPORT) {
                 Some(d) => self.pass(input.config, input.carried, &d, input.now_ms),
-                None => quiet(input.carried.clone(), Some(next)),
+                None => quiet(input.carried.clone()),
             },
             Event::Answered { asked, outcome } if asked.name == request::PROMPT => {
                 let lost = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
-                quiet(
-                    if lost {
-                        Carry { prompt: None }
-                    } else {
-                        input.carried.clone()
-                    },
-                    None,
-                )
+                quiet(if lost {
+                    Carry { prompt: None }
+                } else {
+                    input.carried.clone()
+                })
             }
-            Event::Answered { asked, .. } if alarm::is_read(asked) => {
-                quiet(input.carried.clone(), Some(next))
-            }
-            Event::Answered { .. } | Event::Heard { .. } => quiet(input.carried.clone(), None),
+            Event::Answered { .. } | Event::Heard { .. } => quiet(input.carried.clone()),
         }
     }
 }
@@ -365,7 +360,7 @@ mod tests {
         };
         let got = wake(&Decide, Err("source-tower exited"), &carried, NOW_MS, &config());
         assert!(got.effects.is_empty());
-        assert_eq!((got.carry, got.next_wake_ms), (carried, Some(NOW_MS + CADENCE_MS)));
+        assert_eq!((got.carry, got.next_wake_ms), (carried, None));
     }
 
     #[test_id(ti4ei7u)]

@@ -109,14 +109,10 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let next_wake = input.now_ms + input.config.interval_ms;
-        let (carry, change, next_wake_ms) = match input.event {
+        let (carry, change) = match input.event {
             Event::Woke => match input.facts {
-                Ok(facts) => {
-                    let (carry, change) = self.pass(input.config, input.carried, facts, input.now_ms);
-                    (carry, change, Some(next_wake))
-                }
-                Err(_) => (input.carried.clone(), None, Some(next_wake)),
+                Ok(facts) => self.pass(input.config, input.carried, facts, input.now_ms),
+                Err(_) => (input.carried.clone(), None),
             },
             Event::Answered {
                 asked,
@@ -124,17 +120,15 @@ impl Decider for Decide {
                     Outcome::TimedOut {
                         lost_at_restart: true,
                     },
-            } if asked.name == PUBLISH => (
-                input.carried.clone(),
-                self.lost_publish(asked, input.carried),
-                None,
-            ),
-            Event::Answered { .. } | Event::Heard { .. } => (input.carried.clone(), None, None),
+            } if asked.name == PUBLISH => {
+                (input.carried.clone(), self.lost_publish(asked, input.carried))
+            }
+            Event::Answered { .. } | Event::Heard { .. } => (input.carried.clone(), None),
         };
         Decision {
             effects: change.map(Effect::Publish).into_iter().collect(),
             carry,
-            next_wake_ms,
+            next_wake_ms: None,
         }
     }
 }
@@ -251,7 +245,7 @@ mod tests {
     #[test]
     fn the_next_wake_is_one_interval_after_the_time_it_was_given() {
         let d = turn(EVERY_N, vec![], &Carry::default(), 5_000);
-        assert_eq!(d.next_wake_ms, Some(5_000 + INTERVAL_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tm1x6hb)]
@@ -268,7 +262,7 @@ mod tests {
         });
         assert!(d.effects.is_empty());
         assert_eq!(d.carry, held.carry);
-        assert_eq!(d.next_wake_ms, Some(9_000 + INTERVAL_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tq8v3ky)]

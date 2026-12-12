@@ -553,15 +553,11 @@ fn a_rebase_that_failed_timed_out_or_answered_nonsense_ends_the_branch_quietly_a
     let timed_out = Outcome::TimedOut {
         lost_at_restart: false,
     };
-    for (outcome, wakes) in [
-        (Outcome::Failed("boom".into()), true),
-        (timed_out, true),
-        (ok("not json"), false),
-    ] {
+    for outcome in [Outcome::Failed("boom".into()), timed_out, ok("not json")] {
         let d = after(State::Rebasing, REBASE, PrState::None, outcome);
         assert!(d.effects.is_empty());
         assert_eq!(state_of(&d.carry, "spira/a"), Some(State::Done));
-        assert_eq!(d.next_wake_ms, wakes.then_some(NOW_MS + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -642,7 +638,7 @@ fn a_push_that_failed_ends_the_branch_and_wakes_a_cadence_on() {
     );
     assert!(d.effects.is_empty());
     assert_eq!(state_of(&d.carry, "spira/a"), Some(State::Done));
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(t3lg2kw)]
@@ -949,7 +945,7 @@ fn an_observe_that_cannot_be_decided_from_facts_wakes_a_cadence_on_and_changes_n
         assert!(d.effects.is_empty());
         assert_eq!(
             (d.carry.clone(), d.next_wake_ms),
-            (carry.clone(), Some(NOW_MS + CADENCE_MS))
+            (carry.clone(), None)
         );
     }
     let off = turn(&carry, &observed("{}"), Ok(&Facts::default()));
@@ -974,12 +970,12 @@ fn an_observe_that_failed_or_timed_out_wakes_a_cadence_on_and_one_lost_or_shadow
     };
     let carry = carry_of(&[]);
     let wake = |outcome| turn(&carry, &observe(outcome), Ok(&Facts::default())).next_wake_ms;
-    assert_eq!(wake(Outcome::Failed("x".into())), Some(NOW_MS + CADENCE_MS));
+    assert_eq!(wake(Outcome::Failed("x".into())), None);
     assert_eq!(
         wake(Outcome::TimedOut {
             lost_at_restart: false
         }),
-        Some(NOW_MS + CADENCE_MS)
+        None
     );
     assert_eq!(wake(lost()), None);
     assert_eq!(wake(Outcome::Shadowed), None);

@@ -1,6 +1,6 @@
 ### `open-children` (CORE)
 
-**Trigger:** A change under `lifecycle/` or `planning/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`
 
 **Reads:** The live lifecycle rows and the open content rows
 

@@ -1,6 +1,6 @@
 #### `release-currency-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change to the release directories or a unit's end
 
 **Reads:** The `release-currency.read` fact of `source-disk`: the current release and the units off it, each with the release it started from
 

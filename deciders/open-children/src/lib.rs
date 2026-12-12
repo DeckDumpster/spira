@@ -162,7 +162,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 }

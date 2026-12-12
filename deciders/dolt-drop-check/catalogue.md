@@ -1,6 +1,6 @@
 #### `dolt-drop-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A poll of two minutes
 
 **Reads:** The `dolt-log.read` fact of `source-disk`: the dolt log's client-drop warnings by minute, the release activation spans, the burst limits and the held alarms
 

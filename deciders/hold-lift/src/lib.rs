@@ -269,7 +269,7 @@ impl Decide {
                         sweep: None,
                         cursor: NO_BEAD.to_string(),
                     },
-                    next_wake_ms: Some(input.carried.keep.next_wake_ms(now, limits)),
+                    next_wake_ms: input.carried.keep.next_wake_ms(now, limits),
                 }
             }
         };
@@ -305,7 +305,7 @@ impl Decide {
                 sweep: None,
                 cursor: NO_BEAD.to_string(),
             },
-            next_wake_ms: Some(due),
+            next_wake_ms: due,
         }
     }
 
@@ -325,6 +325,10 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    fn period_ms(config: &Config) -> u64 {
+        config.limits.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
 
     fn configure(values: &Values) -> Result<Config, String> {
@@ -565,7 +569,7 @@ mod tests {
             let (d, effects, _) = sweep(now, &carried, &store);
             steps += lifted(&effects).len();
             raised.extend(incidents(&effects));
-            (carried, now) = (d.carry, d.next_wake_ms.unwrap());
+            (carried, now) = (d.carry, d.next_wake_ms.unwrap_or(now + BACKSTOP_MS));
         }
         assert_eq!(steps, HANDOFF as usize);
         assert_eq!(

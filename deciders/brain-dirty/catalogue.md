@@ -1,6 +1,6 @@
 #### `brain-dirty` (CORE)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_BRAIN_DIRTY_SECS`
+**Trigger:** No period. Wakes on a change to what it watches; arms the instant a dirty file next crosses its age
 
 **Reads:** Uncommitted paths in the wiki checkout with their modification times, the `wiki.dirty` fact of `source-disk`, the program the scheduler hosts over a local socket (its facts are declared in `source-disk/program.json`)
 

@@ -795,14 +795,14 @@ fn a_stop_or_reservation_past_its_review_age_is_overdue_with_its_release_conditi
 
 #[test_id(t31xffz)]
 #[test]
-fn the_next_wake_is_the_earliest_threshold_crossing_after_now_or_a_sweep_period() {
+fn the_next_wake_is_the_earliest_threshold_crossing_after_now_and_a_quiet_world_arms_none() {
     let s = snap(vec![row("sp-s", "SUBMITTED", 19.5)], vec![]);
     let since = NOW - 19.5 * 60.0;
     let batch = ((since + 20.0 * 60.0) * 1000.0) as u64 + 1;
     let d = judged(&s, None, &Repaired::default());
     assert_eq!(d.next_wake_ms, Some(batch));
     let quiet = judged(&snap(vec![], vec![]), None, &Repaired::default());
-    assert_eq!(quiet.next_wake_ms, Some(NOW_MS + 60_000));
+    assert_eq!(quiet.next_wake_ms, None);
 }
 
 #[test_id(tzw2oey)]
@@ -1020,7 +1020,7 @@ fn a_wake_asks_the_observe_with_what_the_row_holds_and_wakes_a_sweep_later() {
             conditions::carried(NAME, &carry.published)
         );
         assert_eq!(d.carry, carry, "the ids asked last stay carried");
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + 60_000));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -1047,7 +1047,7 @@ fn an_answer_naming_a_bead_the_ids_read_did_not_cover_asks_again_before_judging(
 #[test_id(ton3z05)]
 #[test]
 fn a_malformed_or_failed_observe_answer_decides_nothing() {
-    let s = snap(vec![], vec![]);
+    let s = snap(vec![row("sp-s", "SUBMITTED", 19.5)], vec![]);
     let facts = facts_of(&s, None);
     let whole = turn(
         answered(OBSERVE, "", Outcome::Succeeded(files_of(&s))),
@@ -1055,10 +1055,7 @@ fn a_malformed_or_failed_observe_answer_decides_nothing() {
         Ok(&facts),
         NOW_MS,
     );
-    assert!(
-        whole.next_wake_ms.is_some(),
-        "a well-formed answer is judged"
-    );
+    assert!(whole.next_wake_ms.is_some(), "a well-formed answer is judged");
     for outcome in [
         Outcome::Succeeded("{".into()),
         Outcome::Failed("x".into()),

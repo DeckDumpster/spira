@@ -1,6 +1,6 @@
 #### `inbox-health` (CORE)
 
-**Trigger:** Cadence of 300 s, or the moment a degraded row has been degraded for `SPIRA_NOTIFY_AGE`
+**Trigger:** A poll of 300 s, or the moment a degraded row has been degraded for `SPIRA_NOTIFY_AGE`
 
 **Reads:** Each `extern` row's unit state and health assertion, and the halt marker, from the `health` fact of `source-watchers`
 
@@ -8,4 +8,4 @@
 
 **Library:** `deciders` (the decision); `watcher-pure` (the ask's words); `source-watchers` (the read and the ask)
 
-**On failure:** A program that exited or did not answer in 5 s fails that message by name; nothing is asked and the next look is a cadence later. An ask that was refused leaves the stamp unset, so the next pass asks again.
+**On failure:** A program that exited or did not answer in 5 s fails that message by name; nothing is asked and the next look is a period later. An ask that was refused leaves the stamp unset, so the next pass asks again.

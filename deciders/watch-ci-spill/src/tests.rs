@@ -174,7 +174,7 @@ fn a_sha_is_taken_as_seen_only_for_a_repo_whose_workflows_were_read() {
 fn a_wake_asks_the_observe_with_nothing_seen_and_wakes_a_cadence_later() {
     let d = turn(Event::Woke, &Carry::default(), 5_000);
     assert_eq!(asked_input(&d), "{}");
-    assert_eq!(d.next_wake_ms, Some(5_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     let Effect::Probe(r) = &d.effects[0] else { panic!() };
     assert_eq!((r.key.as_str(), r.deadline_ms), (OBSERVE, 30_000));
 }

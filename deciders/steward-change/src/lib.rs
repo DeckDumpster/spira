@@ -449,7 +449,7 @@ impl Decide {
             ..carry.clone()
         }
         .with_reads();
-        kept(carry, next, vec![], Some(input.now_ms + CADENCE_MS))
+        kept(carry, next, vec![], None)
     }
 }
 
@@ -489,7 +489,7 @@ impl Decider for Decide {
                 .and_then(|f| self.woke(input, f));
             return woke.unwrap_or_else(|_| {
                 let next = carry.clone().with_reads();
-                kept(carry, next, vec![], Some(input.now_ms + CADENCE_MS))
+                kept(carry, next, vec![], None)
             });
         };
         match (asked.name.as_str(), outcome) {

@@ -248,6 +248,10 @@ impl Decider for Decide {
         EVERY_MS
     }
 
+    fn period_ms(_: &()) -> u64 {
+        EVERY_MS
+    }
+
     fn configure(_: &Values) -> Result<(), String> {
         Ok(())
     }

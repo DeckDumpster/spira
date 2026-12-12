@@ -392,7 +392,7 @@ mod tests {
             panic!("{:?}", woke.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(woke.next_wake_ms, Some(1_000_000 + EVERY_MS));
+        assert_eq!(woke.next_wake_ms, None);
         let first: Plan = serde_json::from_str(&p.input).unwrap();
         assert_eq!(first.created_after, None);
         let after = turn_at(

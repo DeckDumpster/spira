@@ -508,7 +508,7 @@ fn step(carry: &Carry, config: &Config, sig: &Sig, now: u64) -> Option<(Carry, V
     }
 }
 
-/// When the pass that just ended wants another: the pause's end after a refusal for it, a cadence
+/// When the pass that just ended wants another: the pause's end after a refusal for it, a turn's gap
 /// after a failed attempt, and at once after a session ended, whose count of live sessions moved.
 fn due(
     before: Phase,
@@ -529,14 +529,11 @@ fn due(
         {
             match snap.pause {
                 Pause::Paused { left_s } => Some(now + left_s * 1000),
-                Pause::Unknown => Some(now + interval_ms),
-                Pause::Open => None,
+                Pause::Unknown | Pause::Open => None,
             }
         }
-        (Phase::Briefing, Phase::Idle, _) => Some(now + interval_ms),
-        (Phase::Recording, Phase::Idle, _) => {
-            Some(now + if next.red > 0 { interval_ms } else { 0 })
-        }
+        (Phase::Recording, Phase::Idle, _) => (next.red < RED_ASK_AT)
+            .then(|| now + if next.red > 0 { interval_ms } else { 0 }),
         _ => None,
     }
 }

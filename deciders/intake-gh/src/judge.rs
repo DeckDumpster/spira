@@ -589,17 +589,24 @@ pub(crate) fn keeping_the_end(line: String) -> String {
     format!("{}{GAP}{}", &line[..head], &line[tail..])
 }
 
-/// How long after this pass the next must run for something it left undone, or none.
+/// Whether a repository's issues could not be read, which only a later read can mend.
+pub(crate) fn unread(snap: &Snapshot) -> bool {
+    snap.targets.iter().any(|t| match snap.pages.get(&t.slug) {
+        Some(Pages::Error(_)) => true,
+        Some(Pages::RateLimited { reset }) => *reset <= snap.now,
+        _ => false,
+    })
+}
+
+/// How long after this pass the next must run for a time it is waiting on, or none.
 pub(crate) fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
     let mut waits = vec![];
     for t in &snap.targets {
         match snap.pages.get(&t.slug) {
             Some(Pages::RateLimited { reset }) => {
-                waits.push(if *reset > snap.now {
-                    (reset - snap.now) * 1_000
-                } else {
-                    RETRY_MS
-                });
+                if *reset > snap.now {
+                    waits.push((reset - snap.now) * 1_000);
+                }
                 let last = next.last_ok_hour.map(|h| h * HOUR_S);
                 if let Some(last) = last.filter(|_| !alarmed) {
                     waits.push(
@@ -610,7 +617,7 @@ pub(crate) fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Opt
                     );
                 }
             }
-            Some(Pages::Error(_)) => waits.push(RETRY_MS),
+            Some(Pages::Error(_)) => {}
             Some(Pages::Issues(page))
                 if next.open.get(&t.slug).is_some_and(|open| {
                     open.iter().any(|n| !page.iter().any(|i| i.number == *n))

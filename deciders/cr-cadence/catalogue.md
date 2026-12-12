@@ -1,6 +1,6 @@
 ### `cr-cadence` (CORE)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_CR_CADENCE_SECS`
+**Trigger:** No period. A change to the review records under the run directory; arms the next review's due epoch, the instant a live review turns stale, and a bounded, doubling backoff after a failed open
 
 **Reads:** The scheduled code reviews and the epoch the next is due
 
@@ -8,4 +8,4 @@
 
 **Library:** `deciders::cr_cadence` (the decider); `cr` for the records the observe reads
 
-**On failure:** A failed open is held as a condition and retried on a later tick.
+**On failure:** A failed open is held as a condition and retried a few times, the wait doubling; after that the next change to the records looks again.

@@ -1,6 +1,6 @@
 #### `pressure-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes
 
 **Reads:** The `pressure.read` fact of `source-disk`: the temp directory's room and what its tmpfs holds, memory total, io and memory PSI, and the write counters of the host and each unit cgroup
 

@@ -258,7 +258,7 @@ fn a_wake_asks_the_host_program_for_the_pages_and_arms_the_next_wake() {
         panic!("{:?}", d.effects)
     };
     assert_eq!(request.name, OBSERVE);
-    assert_eq!(d.next_wake_ms, Some(NOW + INTERVAL_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tc13zy1)]

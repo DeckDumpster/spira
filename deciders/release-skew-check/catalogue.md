@@ -1,6 +1,6 @@
 #### `release-skew-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change to the release directories or a unit's end; arms the instant a reading next changes by time alone
 
 **Reads:** The `units.releases` fact of `source-disk`: the release each active `spira-*` unit runs, when `current` was last repointed, the two limits and the held alarms
 

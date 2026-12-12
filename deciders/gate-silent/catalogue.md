@@ -1,6 +1,6 @@
 #### `gate-silent` (CORE)
 
-**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold; a change to the run directory's `gate.log`
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold; a change to the run directory's `gate.log` or to the world's halt or drain files
 
 **Reads:** The `gate` reading of `source-tower`, with the references the intake holds an alarm for
 

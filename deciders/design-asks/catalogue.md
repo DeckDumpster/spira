@@ -1,6 +1,6 @@
 ### `design-asks` (CORE)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_DESIGN_ASKS_SECS`; early wake on `planning/`, `lifecycle/`, the wiki's design directories and every mailbox
+**Trigger:** No period. Wakes on `planning/`, `lifecycle/`, the wiki's design directories and every mailbox; arms the end of a store restart
 
 **Reads:** Open asks and the beads held on an ask (store), design pages in draft or review, the mail of held asks and the end of a store restart (`design-asks.observe` of `worker-host`)
 

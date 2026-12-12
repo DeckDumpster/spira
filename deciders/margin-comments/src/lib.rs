@@ -277,7 +277,6 @@ impl Decide {
         if carry.sweep_at.is_some_and(|due| now_ms < due) {
             return (next, effects);
         }
-        next.sweep_at = Some(now_ms + input.config.sweep_ms);
         for (key, f) in std::mem::take(&mut next.failed) {
             if f.attempts >= MAX_ATTEMPTS {
                 let line = format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts);
@@ -287,6 +286,7 @@ impl Decide {
                 next.failed.insert(key, f);
             }
         }
+        next.sweep_at = (!next.failed.is_empty()).then(|| now_ms + input.config.sweep_ms);
         effects.extend(say_again(&next.watch.published, now_ms));
         effects.extend(page(&mut next, None, now_ms).map(Effect::Publish));
         (next, effects)

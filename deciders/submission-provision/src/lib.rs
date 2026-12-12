@@ -592,6 +592,10 @@ impl Decider for Decide {
         MIN_GAP_MS
     }
 
+    fn period_ms(_: &bool) -> u64 {
+        MIN_GAP_MS
+    }
+
     fn configure(values: &Values) -> Result<bool, String> {
         KEYS.iter().try_for_each(|k| values.get(k).map(|_| ()))?;
         values.flag("SPIRA_TAILSCALE")

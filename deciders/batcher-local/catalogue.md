@@ -8,4 +8,4 @@
 
 **Library:** `deciders::batcher_local` (the decision); `batcher-cut`, `batcher`, `queue`, `round-vm` (the reads and writes it asks for); every write and leg start runs in the `worker-git` program
 
-**On failure:** Single-flight per repository. Each write refuses on a state mismatch (a member not in the round, a bead no longer certified). A leg lost with its unit is re-driven once per orphan, then filed. A failed pause alarm, pause clear or landed-registry clear is tried again on the next tick. A failed close of superseded reds never blocks the landing.
+**On failure:** Single-flight per repository. Each write refuses on a state mismatch (a member not in the round, a bead no longer certified). A leg lost with its unit is re-driven once per orphan, then filed. A failed pause alarm, pause clear or landed-registry clear is tried again at the next wake. A failed close of superseded reds never blocks the landing.

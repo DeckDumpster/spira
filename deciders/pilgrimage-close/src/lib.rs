@@ -165,10 +165,10 @@ pub fn parents_of(beads: &[Bead], labels: &[String]) -> String {
 impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let (now_ms, config, carried) = (input.now_ms, input.config, input.carried);
-        let idle = |carry: Carry, next: u64| Decision {
+        let idle = |carry: Carry, next: Option<u64>| Decision {
             effects: vec![],
             carry,
-            next_wake_ms: Some(next),
+            next_wake_ms: next,
         };
         let read = input.facts.map_err(str::to_string).and_then(|facts| {
             Ok((
@@ -180,7 +180,7 @@ impl Decide {
             ))
         });
         let Ok((live, terminal, mut beads, kids, seen)) = read else {
-            return idle(carried.clone(), now_ms + EVERY_MS);
+            return idle(carried.clone(), None);
         };
         let parents = parents_of(&beads, &config.epics);
         if parents != carried.parents {
@@ -189,7 +189,7 @@ impl Decide {
                     parents,
                     ..carried.clone()
                 },
-                now_ms + REREAD_MS,
+                Some(now_ms + REREAD_MS),
             );
         }
         let have: BTreeSet<String> = beads.iter().map(|b| b.id.clone()).collect();
@@ -208,7 +208,7 @@ impl Decide {
                     asking,
                     ..carried.clone()
                 },
-                now_ms + REREAD_MS,
+                Some(now_ms + REREAD_MS),
             );
         }
         let states: BTreeMap<&str, &str> = terminal
@@ -262,7 +262,7 @@ impl Decide {
         Decision {
             effects,
             carry,
-            next_wake_ms: Some(now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 
@@ -285,6 +285,7 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["ref/+/refs/heads/spira/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS

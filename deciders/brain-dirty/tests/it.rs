@@ -94,7 +94,7 @@ fn a_wake_sends_one_message_and_the_snapshot_it_is_answered_with_is_held() {
 
 #[test_id(twy9t14)]
 #[test]
-fn a_message_that_failed_holds_nothing_and_the_row_asks_again_at_its_next_tick() {
+fn a_message_that_failed_holds_nothing_and_the_row_asks_again_at_its_next_wake() {
     let mut rig = TaskRig::new(1, row())
         .expect("rig boots")
         .double(READ, |_| Err("source-disk exited: exit status: 3".into()))
@@ -103,6 +103,8 @@ fn a_message_that_failed_holds_nothing_and_the_row_asks_again_at_its_next_tick()
     rig.tick(stream, tick).unwrap();
     assert!(publishes(&rig).is_empty());
     rig.advance(INTERVAL_MS).unwrap();
+    assert_eq!(asked(&rig, READ), 1, "no timer asks again");
+    rig.tick(stream, boot().1).unwrap();
     assert_eq!(asked(&rig, READ), 2);
 }
 
@@ -127,6 +129,7 @@ fn a_message_open_at_a_restart_reaches_the_row_as_lost_at_restart_and_the_row_as
         .count();
     assert_eq!(lost, 1);
     rig.advance(INTERVAL_MS).unwrap();
+    rig.tick(stream, boot().1).unwrap();
     assert!(asked(&rig, READ) >= 2, "the row's next wake asks again");
 }
 
@@ -234,9 +237,11 @@ fn a_program_that_exited_fails_the_message_by_name_while_another_task_ticks_and_
             .then(Step::Exit("exit status: 3".into()))
             .then(Step::Answer(old.clone())),
     );
+    w.driver.run_until(NOW_MS + INTERVAL_MS).unwrap();
+    let (stream, tick) = boot();
+    w.driver.engine_mut().start(stream, tick);
     w.driver.run_until(NOW_MS + INTERVAL_MS + 5_000).unwrap();
 
-    let (stream, _) = boot();
     let failed: Vec<String> = w
         .journal
         .log()

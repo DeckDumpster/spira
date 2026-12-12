@@ -8,4 +8,4 @@
 
 **Library:** `deciders`; `incident` in `worker-host`, which runs the pass (`incident.file.run`) and the lanes look (`incident.file.observe`, asked only while a row stands refused)
 
-**On failure:** A look or a pass the store did not answer is tried again after one minute. A halt holds the run until resume.
+**On failure:** A look or a pass the store did not answer is tried again at the next wake. A halt holds the run until resume.

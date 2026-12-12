@@ -90,12 +90,11 @@ impl Decider for Decide {
         if !matches!(input.event, Event::Woke) {
             return quiet(None);
         }
-        let retry = Some(input.now_ms + EVERY_MS);
         let Ok(facts) = input.facts else {
-            return quiet(retry);
+            return quiet(None);
         };
         let Ok(seen) = facts.published::<Seen>(FACT) else {
-            return quiet(retry);
+            return quiet(None);
         };
         let Some(age) = seen.age_secs.filter(|_| !seen.running) else {
             return quiet(None);

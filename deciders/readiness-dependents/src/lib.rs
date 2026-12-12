@@ -133,14 +133,14 @@ impl Decide {
     }
 
     /// A look the scheduler could not make: a carry that lacks the arguments of its read is made
-    /// whole and asked again at once, any other failure after the interval.
+    /// whole and asked again at once.
     fn unread(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let whole = carry.clone().with_reads();
         if whole != *carry {
             return Self::kept(carry, whole, vec![], Some(input.now_ms));
         }
-        Self::unchanged(carry, Some(input.now_ms + input.config.interval_ms))
+        Self::unchanged(carry, None)
     }
 
     fn woke(input: &Input<'_, Carry, Config>, facts: &Facts) -> Result<Decision<Carry>, String> {
@@ -197,7 +197,7 @@ impl Decide {
                 judging: None,
                 ..carry.clone()
             };
-            return Self::kept(carry, next, vec![], Some(again));
+            return Self::kept(carry, next, vec![], None);
         }
         let left = &calls[1..];
         if let Some(ids) = left.first() {
@@ -410,7 +410,7 @@ mod tests {
         for why in ["store down", "event-seq timed out after 5s"] {
             let d = turn(&Event::Woke, Err(why), &at(70));
             assert_eq!(d.carry, at(70), "{why}");
-            assert_eq!(d.next_wake_ms, Some(NOW + GAP_MS), "{why}");
+            assert_eq!(d.next_wake_ms, None, "{why}");
             assert!(d.effects.is_empty(), "{why}");
         }
     }
@@ -438,7 +438,7 @@ mod tests {
             let d = judged(&carry, "sp-a", outcome.clone());
             assert_eq!(d.carry.through, Some(70), "{outcome:?}");
             assert_eq!(d.carry.judging, None, "{outcome:?}");
-            assert_eq!(d.next_wake_ms, Some(NOW + GAP_MS), "{outcome:?}");
+            assert_eq!(d.next_wake_ms, None, "{outcome:?}");
             assert!(unjournaled(&d));
         }
     }
@@ -469,7 +469,7 @@ mod tests {
         let failed = judged(&second.carry, &first[1], Outcome::Failed("boom".into()));
         assert_eq!(failed.carry.through, Some(70));
         assert_eq!(failed.carry.judging, None);
-        assert_eq!(failed.next_wake_ms, Some(NOW + GAP_MS));
+        assert_eq!(failed.next_wake_ms, None);
         let again = woke(&facts(0, 80, &named(MOST_PER_CALL * 2).iter().map(String::as_str).collect::<Vec<_>>()), &failed.carry);
         assert_eq!(calls(&again).len(), 1, "the same slice is asked for again");
     }

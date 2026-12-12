@@ -1,11 +1,12 @@
 //! REFLECT JUDGE: a plan with nothing claimable and nothing working, whose open beads are not
 //! parked, is judged by a model leg once per distinct stuck set.
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Request, Values};
+use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::sentinel_pure::{
-    parse_beads, plan_inprog, plan_labels, plan_open, plan_ready, View, REFLECT_IDS,
+    next_deferral_end_ms, parse_beads, plan_inprog, plan_labels, plan_open, plan_ready, View,
+    REFLECT_IDS,
 };
 use crate::sentinel_rows::parse_rows;
 use crate::sentinel_wire::EVERY_MS;
@@ -54,6 +55,24 @@ impl Default for Decide {
             ],
         }
     }
+}
+
+/// When the clock alone next changes what [`stuck`] reads: a deferral or a parked row's review.
+fn clock_change_ms(config: &Config, now_s: i64, facts: &Facts) -> Option<u64> {
+    let plan = plan_labels(&config.scope);
+    let deferred = facts
+        .read(CLAIMABLE)
+        .ok()
+        .and_then(|view| next_deferral_end_ms(view, &plan, now_s));
+    let parked = facts
+        .read(ROWS)
+        .and_then(parse_rows)
+        .ok()?
+        .iter()
+        .filter_map(|r| r.parked_until(now_s))
+        .filter_map(|due| u64::try_from(due.saturating_mul(1000)).ok())
+        .min();
+    deferred.into_iter().chain(parked).min()
 }
 
 /// The stuck plan beads when the plan is starved and nothing is parked among them; `None` when the
@@ -132,7 +151,10 @@ impl Decider for Decide {
             Some(Ok(None)) => carry.judged = None,
             _ => {}
         }
-        let next_wake_ms = matches!(read, Some(Err(_))).then_some(now_ms + EVERY_MS);
+        let next_wake_ms = match (input.event, input.facts) {
+            (Event::Woke, Ok(facts)) => clock_change_ms(config, (now_ms / 1000) as i64, facts),
+            _ => None,
+        };
         Decision {
             effects,
             carry,
@@ -292,7 +314,7 @@ mod tests {
             let d = turn_with(&config(), NOW_MS + HOUR_MS, ROWS_READY, BEADS_OPEN, claimable, &carried);
             assert!(judged(&d).is_empty());
             assert_eq!(d.carry, carried);
-            assert_eq!(d.next_wake_ms, Some(NOW_MS + HOUR_MS + EVERY_MS));
+            assert_eq!(d.next_wake_ms, None);
         }
         let down = Decide::default().decide(&Input {
             event: &Event::Woke,
@@ -302,6 +324,6 @@ mod tests {
             carried: &Carry::default(),
             config: &config(),
         });
-        assert_eq!((down.effects.len(), down.next_wake_ms), (0, Some(NOW_MS + EVERY_MS)));
+        assert_eq!((down.effects.len(), down.next_wake_ms), (0, None));
     }
 }

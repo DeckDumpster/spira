@@ -150,7 +150,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 }
@@ -258,7 +258,7 @@ mod tests {
         };
         let down = turn(Err("store down"));
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
         let bad = Facts {
             reads: [(ROWS.to_string(), "not json".to_string()), (BEADS.to_string(), "[]".to_string())].into(),
             ..Facts::default()

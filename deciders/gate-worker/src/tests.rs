@@ -509,7 +509,7 @@ fn a_claim_that_succeeded_asks_for_the_branch_tip_and_one_that_failed_frees_the_
     for outcome in [failed(), timed_out()] {
         let d = answer(&carried, CLAIM, &j, 0, outcome);
         assert_eq!((d.effects, d.carry), (vec![], carry(vec![Slot::default()])));
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -633,7 +633,7 @@ fn a_failed_tip_read_leaves_the_slot_for_the_watchdog() {
     let carried = carry(vec![slot(State::Claimed, &j)]);
     let d = answer(&carried, TIP, &j, 0, failed());
     assert_eq!((d.effects, d.carry), (vec![], carried));
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(teg9sla)]
@@ -662,7 +662,7 @@ fn a_completed_filing_frees_the_slot_and_asks_to_be_woken_at_once_and_a_failed_o
         let kept = answer(&carried, COMPLETE, &j, 0, outcome);
         assert_eq!(
             (kept.carry, kept.next_wake_ms),
-            (carried.clone(), Some(NOW + CADENCE_MS))
+            (carried.clone(), None)
         );
     }
 }
@@ -736,7 +736,7 @@ fn a_leg_start_that_was_refused_files_a_not_started_verdict_at_once() {
         );
         assert_eq!(filing.out_path, leg_paths("run-pin", 0, "gate", &j).0);
         assert_eq!(d.carry.slots[0].state, State::Filing);
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -797,7 +797,7 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
         );
         assert_eq!(
             (d.effects, d.carry, d.next_wake_ms),
-            (vec![], carried.clone(), Some(NOW + CADENCE_MS))
+            (vec![], carried.clone(), None)
         );
     }
     let unreadable = turn(
@@ -1007,7 +1007,7 @@ fn a_refused_withdrawal_stays_owed_and_is_asked_again_at_the_next_wake() {
         NOW,
     );
     assert!(refused.carry.owed.contains("sp-a"));
-    assert_eq!(refused.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(refused.next_wake_ms, None);
     let again = woke_hearing(&refused.carry, &[], NOW + CADENCE_MS);
     assert_eq!(withdrawals(&again), ["sp-a"]);
 }

@@ -350,14 +350,14 @@ impl Decide {
             None
         } else {
             next.waiting = again;
-            Some(input.now_ms + CADENCE_MS)
+            None
         };
         let next = next.with_reads();
         let wake = wake.or((!next.moved.is_empty()).then_some(input.now_ms));
         kept(carry, next, effects, wake)
     }
 
-    /// An observe that did not answer: its rows are put again at the next cadence.
+    /// An observe that did not answer: its rows are put again at the next wake.
     fn unanswered(&self, input: &Input<'_, Carry, Config>, asked: &str) -> Decision<Carry> {
         let carry = input.carried;
         let asked: Asked = serde_json::from_str(asked).unwrap_or_default();
@@ -365,7 +365,7 @@ impl Decide {
         next.observing = false;
         next.waiting.extend(asked.landed);
         let next = next.with_reads();
-        kept(carry, next, vec![], Some(input.now_ms + CADENCE_MS))
+        kept(carry, next, vec![], None)
     }
 }
 
@@ -420,7 +420,7 @@ impl Decider for Decide {
                     .and_then(|f| self.woke(input, f));
                 woke.unwrap_or_else(|_| {
                     let next = carry.clone().with_reads();
-                    kept(carry, next, vec![], Some(input.now_ms + CADENCE_MS))
+                    kept(carry, next, vec![], None)
                 })
             }
         }

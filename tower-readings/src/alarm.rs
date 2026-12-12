@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use decider::{Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Request, Values};
+use decider::{
+    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Request, Root, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::data::SweepData;
@@ -17,6 +19,12 @@ pub const REMIND_S: u64 = 86_400;
 /// The least time between two sweeps.
 pub const CADENCE_MS: u64 = 30 * 60_000;
 const REQUEST_DEADLINE_MS: u64 = 5_000;
+
+/// A halted or draining world changes what is raised.
+pub const WORLD: [Watch; 2] = [
+    Watch::File(Root::Run, "world.halted"),
+    Watch::File(Root::Run, "world.draining"),
+];
 
 pub const DB: &str = "SPIRA_DB";
 pub const HOME_REPO: &str = "SPIRA_HOME_REPO";
@@ -123,8 +131,8 @@ pub fn raise_and_clear(
 }
 
 /// When the verdict next changes with no write, in epoch milliseconds: an alarm's window ending or
-/// a reading the source says crosses a threshold; at the latest the next sweep.
-pub fn next_wake_ms(carry: &Carry, d: &SweepData, now_ms: u64, extra: &[u64]) -> u64 {
+/// a reading the source says crosses a threshold.
+pub fn next_wake_ms(carry: &Carry, d: &SweepData, now_ms: u64, extra: &[u64]) -> Option<u64> {
     let remind = carry.alarmed.values().map(|at| at.saturating_add(REMIND_S));
     let read = d.due_at.iter().filter_map(|due| u64::try_from(due.at).ok());
     remind
@@ -133,7 +141,6 @@ pub fn next_wake_ms(carry: &Carry, d: &SweepData, now_ms: u64, extra: &[u64]) ->
         .map(|s| s.saturating_mul(1000))
         .filter(|at| *at > now_ms)
         .min()
-        .map_or(now_ms + CADENCE_MS, |at| at.min(now_ms + CADENCE_MS))
 }
 
 /// Whether `asked` is the message that read the fact, not a request the decider made.
@@ -150,8 +157,8 @@ pub trait Rule: Send + Sync + 'static {
     const NAME: &'static str;
     const FACT: &'static str;
     const ASKS: &'static [Ask];
-    /// What on disk wakes the decider.
-    const WATCHES: &'static [decider::Watch] = &[];
+    /// What on disk wakes the decider; a rule that names its own keeps [`WORLD`]'s two.
+    const WATCHES: &'static [decider::Watch] = &WORLD;
     fn findings(d: &SweepData, who: &Who) -> Vec<Finding>;
     fn ended(d: &SweepData, reference: &str) -> bool;
     /// What else it asks of the outside when the readings are in.
@@ -191,34 +198,32 @@ impl<R: Rule> Decider for Escalates<R> {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let next = input.now_ms + CADENCE_MS;
-        let quiet = |wake| Decision {
+        let quiet = || Decision {
             effects: vec![],
             carry: input.carried.clone(),
-            next_wake_ms: wake,
+            next_wake_ms: None,
         };
         match input.event {
             Event::Woke => {
                 let Some(d) = read_fact(&input.facts, R::FACT) else {
-                    return quiet(Some(next));
+                    return quiet();
                 };
                 if d.halted() {
-                    return quiet(Some(next));
+                    return quiet();
                 }
                 let mut carry = input.carried.clone();
                 let findings = R::findings(&d, &input.config.who());
                 let mut effects =
                     raise_and_clear(&mut carry, R::NAME, &d, input.now_ms, &findings, R::ended);
                 effects.extend(R::also(&d, R::NAME, input.now_ms));
-                let wake = next_wake_ms(&carry, &d, input.now_ms, &[]);
+                let next_wake_ms = next_wake_ms(&carry, &d, input.now_ms, &[]);
                 Decision {
                     effects,
                     carry,
-                    next_wake_ms: Some(wake),
+                    next_wake_ms,
                 }
             }
-            Event::Answered { asked, .. } if is_read(asked) => quiet(Some(next)),
-            Event::Answered { .. } | Event::Heard { .. } => quiet(None),
+            Event::Answered { .. } | Event::Heard { .. } => quiet(),
         }
     }
 }
@@ -317,7 +322,7 @@ mod tests {
 
     #[test_id(tyxeuyu)]
     #[test]
-    fn a_source_that_is_down_asks_for_nothing_and_the_decider_wakes_again_at_its_cadence() {
+    fn a_source_that_is_down_asks_for_nothing_and_arms_no_wake() {
         let got = wake(
             &Escalates::<Idle>::default(),
             Err("source-tower exited"),
@@ -326,7 +331,7 @@ mod tests {
             &config(),
         );
         assert!(got.effects.is_empty());
-        assert_eq!(got.next_wake_ms, Some(NOW_MS + CADENCE_MS));
+        assert_eq!(got.next_wake_ms, None);
     }
 
     #[test_id(tmegv3p)]
@@ -341,7 +346,9 @@ mod tests {
         let got = wake_at(&d, &Carry::default(), NOW_MS);
         assert_eq!(got.next_wake_ms, Some(NOW_MS + 600_000));
         let raised = wake_at(&draining(20), &Carry::default(), NOW_MS);
-        assert_eq!(raised.next_wake_ms, Some(NOW_MS + CADENCE_MS));
+        assert_eq!(raised.next_wake_ms, Some(NOW_MS + REMIND_S * 1000));
+        let quiet = wake_at(&readings(NOW_MS), &Carry::default(), NOW_MS);
+        assert_eq!(quiet.next_wake_ms, None);
     }
 
     #[test_id(te5hgng)]

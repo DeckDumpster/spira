@@ -59,7 +59,7 @@ fn a_wake_probes_one_pass_and_asks_again_after_the_interval() {
     };
     assert_eq!((r.name.as_str(), r.deadline_ms), (APPLY, 120_000));
     assert_eq!(r.key, format!("overrides:apply:{NOW}"));
-    assert_eq!(d.next_wake_ms, Some(NOW + INTERVAL_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(toszu79)]
@@ -199,7 +199,7 @@ fn a_wake_inside_the_deadline_of_the_pass_it_asked_for_probes_again_only_after_i
     assert_eq!(first.carry.probing_until, NOW + 120_000);
     let inside = turn(&first.carry, &Event::Woke, &[]);
     assert!(inside.effects.is_empty(), "{:?}", inside.effects);
-    assert_eq!(inside.next_wake_ms, Some(NOW + INTERVAL_MS));
+    assert_eq!(inside.next_wake_ms, None);
     let landed = turn(&first.carry, &Event::Woke, &[landing_ended()]);
     assert!(matches!(&landed.effects[..], [Effect::Request(_)]), "{:?}", landed.effects);
     let past = Carry {
