@@ -11,12 +11,17 @@ fn hook_path(name: &str) -> PathBuf {
 /// The record a Concierge started by `concierge.sh` leaves: session `s1` in the brain directory.
 const RECORD_S1: &str = "s1\n/brain\n";
 
+/// The hook's per-call limit under test, far past anything a loaded host takes.
+const CALL_SECS: (&str, &str) = ("SPIRA_SESSION_HOOK_CALL_SECS", "3600");
+
 /// One run of the SessionStart hook beside an empty `conf.sh`, as the harness in force.
 struct Hook {
     env: Vec<(String, String)>,
     payload: String,
     sub: String,
     duty: Option<String>,
+    timeout: Option<String>,
+    call_secs: Option<String>,
     record: Option<String>,
     mail: String,
 }
@@ -31,6 +36,20 @@ struct Ran {
     dir: testkit::TempDir,
 }
 
+impl Ran {
+    /// The one `mail` call; a hook that made none says why on stdout.
+    fn one_mail(&self) -> &str {
+        assert_eq!(
+            self.mail.len(),
+            1,
+            "{:?}; hook said: {}",
+            self.mail,
+            self.out
+        );
+        &self.mail[0]
+    }
+}
+
 impl Hook {
     fn new(env: &[(&str, &str)], payload: &str) -> Hook {
         Hook {
@@ -41,6 +60,8 @@ impl Hook {
             payload: payload.to_string(),
             sub: "exit 0".to_string(),
             duty: None,
+            timeout: None,
+            call_secs: Some(CALL_SECS.1.to_string()),
             record: Some(RECORD_S1.to_string()),
             mail: "exit 0".to_string(),
         }
@@ -85,6 +106,9 @@ impl Hook {
         if let Some(body) = &self.duty {
             testkit::write_exe(d.join("bin/duty"), &format!("#!/bin/sh\n{body}\n"));
         }
+        if let Some(body) = &self.timeout {
+            testkit::write_exe(d.join("bin/timeout"), &format!("#!/bin/sh\n{body}\n"));
+        }
         let out = Command::new("bash")
             .arg(d.join("hooks/session.sh"))
             .env_clear()
@@ -99,6 +123,7 @@ impl Hook {
             .env("SPIRA_RUN", d.join("run"))
             .env("SPIRA_HOME", d)
             .env("SPIRA_TOML", d.join("fixture.toml"))
+            .envs(self.call_secs.iter().map(|v| (CALL_SECS.0, v)))
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::from(
                 std::fs::File::open(d.join("payload.json")).unwrap(),
@@ -179,7 +204,7 @@ fn a_compact_of_the_concierges_session_sends_one_hello_and_a_clear_to_another_se
     let ran = hook.run();
     assert_eq!(ran.sub, "", "{}", ran.out);
     assert_eq!(ran.record, "s0\n/brain\n");
-    assert_eq!(ran.mail.len(), 1, "{:?}", ran.mail);
+    ran.one_mail();
 }
 
 #[test_id(tnq4n0n)]
@@ -513,8 +538,7 @@ fn a_start_of_a_session_the_record_does_not_name_leaves_it_and_reports_it_to_the
             "{source}: the session is given no command: {}",
             ran.out
         );
-        assert_eq!(ran.mail.len(), 1, "{source}: {:?}", ran.mail);
-        let call = &ran.mail[0];
+        let call = ran.one_mail();
         assert!(call.starts_with("CALL send operator "), "{source}: {call}");
         assert!(call.contains("--kind alert"), "{source}: {call}");
         for want in ["B", source, "A", "concierge.sh designate B"] {
@@ -536,11 +560,10 @@ fn a_start_with_no_record_at_all_is_refused_and_says_none_is_recorded() {
     let ran = hook.run();
     assert_eq!(ran.record, "");
     assert!(ran.out.contains("no session is recorded"), "{}", ran.out);
-    assert_eq!(ran.mail.len(), 1, "{:?}", ran.mail);
+    let call = ran.one_mail();
     assert!(
-        ran.mail[0].contains("recorded Concierge session: no session is recorded"),
-        "{:?}",
-        ran.mail
+        call.contains("recorded Concierge session: no session is recorded"),
+        "{call}"
     );
 }
 
@@ -566,6 +589,7 @@ fn a_clear_is_refused_whichever_of_its_end_and_start_comes_first() {
         let mut hook = Hook::new(CONCIERGE, &started_as("C", "clear"));
         hook.record = Some(A_RECORD.to_string());
         let ran = hook.run();
+        ran.one_mail();
         let d = ran.dir.path();
         let end = |_: ()| {
             let payload = r#"{"hook_event_name":"SessionEnd","reason":"clear","session_id":"A","transcript_path":"/t/A.jsonl"}"#;
@@ -599,6 +623,7 @@ fn a_clear_is_refused_whichever_of_its_end_and_start_comes_first() {
                 )
                 .env("SPIRA_RUN", d.join("run"))
                 .env("SPIRA_TOML", d.join("fixture.toml"))
+                .env(CALL_SECS.0, CALL_SECS.1)
                 .stdin(Stdio::from(
                     std::fs::File::open(d.join("payload.json")).unwrap(),
                 ))
@@ -608,22 +633,25 @@ fn a_clear_is_refused_whichever_of_its_end_and_start_comes_first() {
         // The first run above was the start; run the end around a second start, so each order is seen.
         let log = d.join("mail.log");
         std::fs::remove_file(&log).unwrap();
-        if end_first {
+        let start = if end_first {
             end(());
-            assert!(again().status.success());
+            again()
         } else {
-            assert!(again().status.success());
+            let start = again();
             end(());
-        }
+            start
+        };
+        assert!(start.status.success());
+        let said = String::from_utf8_lossy(&start.stdout);
         assert_eq!(
             std::fs::read_to_string(d.join("run/concierge-session")).unwrap(),
             A_RECORD
         );
-        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(
             calls.matches("CALL send operator").count(),
             1,
-            "end_first={end_first}: {calls}"
+            "end_first={end_first}: {calls}; hook said: {said}"
         );
         assert_eq!(
             std::fs::read_to_string(d.join("sub.argv")).unwrap_or_default(),
@@ -663,5 +691,44 @@ fn a_payload_with_no_session_id_is_told_nothing_and_reports_nothing() {
         assert!(!ran.out.contains("not recorded"), "{}", ran.out);
         assert_eq!(ran.mail.len(), 0, "{payload}");
         assert_eq!(ran.sub, "");
+    }
+}
+
+#[test_id(tjfax4n)]
+#[test]
+fn every_call_the_hook_bounds_takes_the_configured_limit_and_none_is_made_without_one() {
+    let start = |record: &str, call_secs: Option<&str>| {
+        let mut hook = Hook::new(CONCIERGE, &started_by("compact"));
+        hook.record = Some(record.to_string());
+        hook.call_secs = call_secs.map(str::to_string);
+        hook.duty = Some("exit 0".to_string());
+        // Records the limit, then runs the command unbounded: no verdict rides on the clock.
+        hook.timeout = Some("echo \"$1 $2 $3\" >> \"$0.called\"; shift; exec \"$@\"".to_string());
+        let ran = hook.run();
+        let bounded = std::fs::read_to_string(ran.dir.path().join("bin/timeout.called"));
+        (bounded.unwrap_or_default(), ran)
+    };
+    let (bounded, ran) = start(RECORD_S1, Some("2"));
+    assert_eq!(
+        bounded, "2 spira-sub session-start\n2 duty list\n2 spira-sub hello\n",
+        "{}",
+        ran.out
+    );
+    let (bounded, ran) = start(A_RECORD, Some("2"));
+    assert_eq!(
+        bounded, "2 spira-sub session-start\n2 mail send\n",
+        "{}",
+        ran.out
+    );
+
+    for unusable in [None, Some(""), Some("0")] {
+        let (bounded, ran) = start(A_RECORD, unusable);
+        assert_eq!(bounded, "", "{unusable:?}");
+        assert_eq!(ran.mail.len(), 0, "{unusable:?}");
+        assert!(
+            ran.out.contains("SPIRA_SESSION_HOOK_CALL_SECS is missing"),
+            "{unusable:?}: {}",
+            ran.out
+        );
     }
 }
