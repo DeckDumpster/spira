@@ -184,8 +184,9 @@ verbatim (`work open-items` prints it), not the request's.
     ...
     REPLACE
 
-The body is a whole item as under `## The item`, with its `Depends:` line and, if needed, its
-`Open:` line: nothing of the old body is kept. The item is READY or REWORK in the same
+The body is a whole item as under `## The item`, `## Build` included, with its `Depends:` line
+and, if needed, its `Open:` line: nothing of the old body is kept. Applying it files no edge, so
+`Depends:` names only what the item already waits on, or `none`. The item is READY or REWORK in the same
 repository. One title takes a draft or a replacement, never both. `work done` notes nothing on the
 item; the Concierge applies the replacement, and only while the item waits. A resent note with the
 same heading replaces the earlier one.
