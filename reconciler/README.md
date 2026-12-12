@@ -54,4 +54,4 @@ The hold sweep decides in `deciders/hold-sweep`; this crate carries only what it
 
 ## How it is tested
 
-`tests/it/` (feature `integration`) judges the activation lag against a real repository. The deciders are driven by their own tests and the simulator's under `sim/tests/`. Remedies against a real unit manager, forge or container store are not exercised.
+`tests/it/` (feature `integration`) judges the activation lag against a real repository. Remedies against a real unit manager, forge or container store are not exercised.
