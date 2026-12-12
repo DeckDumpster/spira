@@ -945,18 +945,16 @@ impl Decide {
                         if !look.waiting.as_ref()?.contains(item) {
                             return None;
                         }
-                        ["work", "-", AMEND_VERB, &r.id, item, &t.title]
-                            .map(str::to_string)
-                            .to_vec()
+                        let amending = ["work", "-", AMEND_VERB, &r.id, item, &t.title];
+                        amending.map(str::to_string).to_vec()
                     }
                     None => {
-                        let mut argv = ["work", "-", FILE_VERB, &r.id, &t.title]
-                            .map(str::to_string)
-                            .to_vec();
+                        let filing = ["work", "-", FILE_VERB, &r.id, &t.title];
+                        let mut filing = filing.map(str::to_string).to_vec();
                         for on in r.waits_on(t)? {
-                            argv.extend(["--depends-on".to_string(), on]);
+                            filing.extend(["--depends-on".to_string(), on]);
                         }
-                        argv
+                        filing
                     }
                 };
                 Some((r.id.clone(), t.title.clone(), r.inputs.clone(), argv))

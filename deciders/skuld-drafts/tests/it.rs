@@ -3,12 +3,9 @@
 //! name, a request's content answered by a double (the served fixture holds no content store),
 //! and the conditions it holds published as `watch.publish`.
 //!
-//! The filing tests instead serve a real content store, with `spira-lc work-run` standing in for
-//! the scheduler, so the decider's `work skuld-*` calls reach `bead.sh` as they do in service.
+//! The filing tests instead serve a real content store (`testkit::filing_store`), so the decider's
+//! `work skuld-*` calls reach `bead.sh` as they do in service.
 
-use std::io::BufRead;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +17,7 @@ use runtime::facts::FactSource;
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND, STORE_CALL};
+use testkit::filing_store::FilingStore;
 use testkit::lc_store::LcStore;
 
 use super::{reads_and_undeclared, registration};
@@ -347,199 +345,22 @@ fn a_carry_with_no_revision_takes_the_head_as_its_baseline_and_holds_nothing_rai
 
 const FILING_ROSTER: &str = r#"["builder","skuld","source-check"]"#;
 
-/// A product repository, a content store on a private dolt, a control store, `spira-lc serve`
-/// over both and `spira-lc work-run` running what it records.
-struct Filer {
-    dir: testkit::TempDir,
-    toml: PathBuf,
-    socket: PathBuf,
-    fixture: String,
-    children: Vec<Child>,
-}
+/// The served content store, and what a filing test reads and writes in it.
+struct Filer(FilingStore);
 
-fn harness() -> PathBuf {
-    spira_config::resolve::locate_home_for_process().expect("run under `work test`")
-}
-
-fn dolt() -> String {
-    let declared = spira_config::process::cfg("SPIRA_PATH").unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::var("TESTDB_DOLT")
-        .ok()
-        .filter(|d| !d.is_empty())
-        .or_else(|| {
-            format!("{path}:{declared}:{home}/spira-env/bin")
-                .split(':')
-                .map(|d| Path::new(d).join("dolt"))
-                .find(|p| p.is_file())
-                .map(|p| p.display().to_string())
-        })
-        .expect("no dolt on PATH, spira.path or ~/spira-env/bin")
+impl std::ops::Deref for Filer {
+    type Target = FilingStore;
+    fn deref(&self) -> &FilingStore {
+        &self.0
+    }
 }
 
 impl Filer {
     fn new(tag: &str) -> Filer {
-        let dir = testkit::TempDir::new(tag);
-        let schema = testkit::manifest_dir().join("../spira-lc/beads-schema.sql");
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test scaffolding: no scheduler task starts it"
-        )]
-        let out = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "up", "--tag", "skuld-drafts", "--dolt", &dolt()])
-            .arg("--schema")
-            .arg(schema)
-            .arg("--root")
-            .arg(dir.join("db"))
-            .output()
-            .expect("testenv runs");
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(
-            out.status.success(),
-            "testdb up: {said}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let value = |key: &str| {
-            said.lines()
-                .find_map(|l| l.strip_prefix(&format!("{key}=")))
-                .unwrap_or_default()
-                .to_string()
-        };
-        for sub in ["run", "home", "release/bin", "repo"] {
-            std::fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        std::os::unix::fs::symlink(harness(), dir.join("release/spira")).unwrap();
-        for bin in ["bead", "spira-lc", "spira-config"] {
-            std::os::unix::fs::symlink(testkit::bin_exe(bin), dir.join("release/bin").join(bin))
-                .unwrap();
-        }
-        let repo = dir.join("repo").display().to_string();
-        std::fs::write(
-            dir.join("repos"),
-            format!("demo|{repo}|push|local/main||true|self\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("guards"),
-            "law-fixture | refuse | forbidden phrase\n",
-        )
-        .unwrap();
-        let socket = dir.join("lc.sock");
-        let scheduler = dir.join("scheduler.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&scheduler).expect("a socket");
-        std::thread::spawn(move || {
-            runtime::socket::answer(&listener, &|_| Ok(r#"{"halted":false,"tasks":[]}"#.into()))
-        });
-        let path = |p: &str| dir.join(p).display().to_string();
-        let declared = [
-            ("SPIRA_DB", value("TESTDB_DIR")),
-            ("SPIRA_BEADS_SQL_HOST", "127.0.0.1".into()),
-            ("SPIRA_BEADS_SQL_PORT", value("TESTDB_SERVER_PORT")),
-            ("SPIRA_BEADS_SQL_USER", "spira_lc_ro".into()),
-            ("SPIRA_BEADS_SQL_PASSWORD_FILE", path("reader.credential")),
-            ("SPIRA_BEADS_SQL_WRITER_PASSWORD_FILE", path("writer.credential")),
-            ("SPIRA_RUNES", FILING_ROSTER.into()),
-            ("SPIRA_SKULD_LABEL", "skuld".into()),
-            ("SPIRA_RUNES_DIR", harness().join("runes").display().to_string()),
-            ("SPIRA_STATUTE_GUARDS", path("guards")),
-            ("SPIRA_WORKSPACES", dir.path().display().to_string()),
-            ("SPIRA_RUN", path("run")),
-            ("SPIRA_LC_STORE_PATH", path("control.db")),
-            ("SPIRA_LC_SOCKET", socket.display().to_string()),
-            ("SPIRA_RUNTIME_SOCKET", scheduler.display().to_string()),
-            ("SPIRA_REPO_MAP", path("repos")),
-            ("SPIRA_HOME_REPO", "elsewhere".into()),
-            ("SPIRA_OPERATOR_ACTOR", "pat".into()),
-            ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9".into()),
-        ];
-        let all: Vec<(&str, &str)> = declared.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let toml = spira_config::process::fixture_toml(dir.path(), &all);
-        let mut filer = Filer {
-            toml,
-            socket,
-            fixture: value("TESTDB_FIXTURE"),
-            children: vec![],
-            dir,
-        };
-        for verb in [
-            "admin-create-store",
-            "admin-provision-reader",
-            "admin-provision-writer",
-        ] {
-            filer.ok(&[verb]);
-        }
-        filer.start("serve", Some(" ready after "));
-        filer.start("work-run", None);
-        filer
-    }
-
-    /// Starts `spira-lc <verb>`, returning once its stderr holds `ready`.
-    fn start(&mut self, verb: &str, ready: Option<&str>) {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test scaffolding: no scheduler task starts it"
-        )]
-        let mut child = self
-            .command(&testkit::bin_exe("spira-lc"))
-            .arg(verb)
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spira-lc runs");
-        let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
-        let (mut said, mut line) = (String::new(), String::new());
-        while let Some(ready) = ready.filter(|r| !line.contains(r)) {
-            line.clear();
-            assert!(
-                stderr.read_line(&mut line).expect("stderr reads") > 0,
-                "{verb} ended before it said {ready:?}: {said}"
-            );
-            said.push_str(&line);
-        }
-        std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::stderr()));
-        self.children.push(child);
-    }
-
-    fn command(&self, program: &Path) -> Command {
-        let mut c = Command::new(program);
-        let bins = testkit::bin_exe("bead");
-        c.env_clear()
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    bins.parent().expect("a bin dir").display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            )
-            .env("SPIRA_TOML", &self.toml)
-            .env("SPIRA_HOME", harness())
-            .env("SPIRA_RELEASE", self.dir.join("release"))
-            .env("SPIRA_REPO_MAP", self.dir.join("repos"))
-            .env("SPIRA_LC_BIN", testkit::bin_exe("spira-lc"))
-            .env("BEAD_CONTRACT_CONSIDERED", "a fixture repository")
-            .env("HOME", self.dir.join("home"))
-            .env("TMPDIR", self.dir.path());
-        c
-    }
-
-    fn ok(&self, args: &[&str]) -> String {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test scaffolding: no scheduler task starts it"
-        )]
-        let out = self
-            .command(&testkit::bin_exe("spira-lc"))
-            .args(args)
-            .output()
-            .expect("spira-lc runs");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(
-            out.status.success(),
-            "{args:?}: {stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        stdout
+        Filer(FilingStore::serving(
+            tag,
+            &[("SPIRA_RUNES", FILING_ROSTER), ("SPIRA_SKULD_LABEL", "skuld")],
+        ))
     }
 
     fn create(&self, title: &str, labels: &str, priority: &str) -> String {
@@ -637,22 +458,6 @@ impl Filer {
     }
 }
 
-impl Drop for Filer {
-    fn drop(&mut self) {
-        for child in self.children.iter_mut().rev() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test scaffolding: no scheduler task starts it"
-        )]
-        let _ = Command::new(testkit::bin_exe("testenv"))
-            .args(["testdb", "down", "--fixture", &self.fixture])
-            .output();
-    }
-}
-
 fn head_of(printed: &str) -> u64 {
     let seen: serde_json::Value = serde_json::from_str(printed).expect("event-seq is json");
     seen["seq"].as_u64().expect("event-seq names a seq")
@@ -667,7 +472,7 @@ struct Filing {
 
 fn filing_world(filer: &Filer, carried: u64) -> Filing {
     let (_, stream, tick) = task_kernel::decide::boot(sd::NAME);
-    let socket = filer.socket.clone();
+    let socket = filer.socket().to_path_buf();
     let called = Arc::new(Mutex::new(vec![]));
     let lose = Arc::new(AtomicBool::new(false));
     let (calls, lost) = (called.clone(), lose.clone());
@@ -872,18 +677,10 @@ fn a_draft_already_filed_is_not_filed_again_after_a_lost_answer_or_a_filing_by_h
     assert_eq!(filer.items().len(), 2);
 
     let (hand, carried) = filer.request(&[BY_HAND], false);
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "test scaffolding: no scheduler task starts it"
-    )]
-    let out = filer
-        .command(&filer.dir.join("release/spira/bead.sh"))
-        .env("SPIRA_CONCIERGE", "1")
-        .args(["file", "By hand", "--for", "builder", "--repo", "demo"])
-        .args(["--priority", "1", "--drafted-by", &hand])
-        .output()
-        .expect("bead.sh runs");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    filer.concierge(&[
+        "file", "By hand", "--for", "builder", "--repo", "demo", "--priority", "1", "--drafted-by",
+        &hand,
+    ]);
     let mut f = filing_world(&filer, carried);
     f.w.woken();
     assert_eq!(filer.items().len(), 3);

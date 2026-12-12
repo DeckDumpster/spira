@@ -647,7 +647,7 @@ fn requires_skuld(home: &str, rune: &str) -> bool {
 }
 
 fn is_concierge() -> bool {
-    env::var("SPIRA_CONCIERGE").as_deref() == Ok("1")
+    env::var(bead::CONCIERGE_ENV).as_deref() == Ok("1")
 }
 
 /// A request filed from a GitHub issue: its drafts carry the ref, so landing one closes the issue out.

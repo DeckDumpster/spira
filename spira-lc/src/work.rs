@@ -2625,7 +2625,7 @@ fn as_the_concierge(args: &[String]) -> (i32, String) {
         None,
         drafts::FILER,
         TOOL_SECS,
-        &[("SPIRA_CONCIERGE", "1")],
+        &[(::bead::CONCIERGE_ENV, "1")],
     )
 }
 

@@ -20,6 +20,8 @@ pub mod lc;
 pub mod statute;
 pub mod steward;
 pub use drafts::source_check;
+/// Set to `1` in the Concierge's session: its filings are held to the Skuld draft gates.
+pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
 pub mod verdicts;
 
 use std::collections::{BTreeMap, HashMap};
