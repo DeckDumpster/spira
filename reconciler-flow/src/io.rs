@@ -238,8 +238,48 @@ fn transitions(
     out
 }
 
+/// The deliberate holds in force on a bead, as its rows are read in order. `wait` and `poison`
+/// are not among them.
+#[derive(Default)]
+struct Holds {
+    manual: bool,
+    ask: bool,
+    /// A `Hold` row with no `hold_kind`: it could be `wait`, so it also ends with its stay.
+    unrecorded: bool,
+}
+
+impl Holds {
+    fn read(&mut self, row: &Value) {
+        let kind = tsd::query::text(row, "hold_kind");
+        match tsd::query::text(row, "event") {
+            Some("Hold") => match kind {
+                Some("manual") => self.manual = true,
+                Some("ask") => self.ask = true,
+                None => self.unrecorded = true,
+                Some(_) => {}
+            },
+            Some("Unhold") => {
+                self.unrecorded = false;
+                if kind == Some("manual") {
+                    self.manual = false;
+                }
+            }
+            Some("Reply" | "AskWithdrawn") => {
+                self.ask = false;
+                self.unrecorded = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.manual || self.ask || self.unrecorded
+    }
+}
+
 /// One `machine`'s completed stays in `states`, bucketed by state, each as (left at, seconds, key).
 /// A stay is entering a state to leaving it for a different one; a row re-recording the state continues it.
+/// A READY or REWORK stay's seconds leave out those under a deliberate hold.
 fn stays<'a>(
     rows: &'a [Value],
     of: &str,
@@ -247,23 +287,42 @@ fn stays<'a>(
 ) -> std::collections::BTreeMap<&'a str, Vec<(f64, f64, String)>> {
     let key = |r: &Value| tsd::query::text(r, "key").unwrap_or("").to_string();
     let mut out: std::collections::BTreeMap<&str, Vec<(f64, f64, String)>> = Default::default();
-    let mut entered: Option<(&str, Option<f64>)> = None;
+    // (state, entered at, the bead's held seconds by then)
+    let mut entered: Option<(&str, Option<f64>, f64)> = None;
+    let mut holds = Holds::default();
+    let mut held_secs = 0.0;
     for (r, before) in transitions(rows, key, |r| machine(r) == of) {
         if before.is_none() {
             entered = None;
+            holds = Holds::default();
         }
+        if let (true, Some((_, last)), Some(at)) = (holds.any(), before, ts_secs(r)) {
+            held_secs += at - last;
+        }
+        holds.read(r);
         let state = to_state(r);
-        if entered.is_some_and(|(held, _)| held == state) {
+        if entered.is_some_and(|(stayed, ..)| stayed == state) {
             continue;
         }
-        if let (Some((held, Some(since))), Some(left)) = (entered, ts_secs(r)) {
-            if states.contains(&held) {
-                out.entry(held)
+        if let (Some((stayed, Some(since), held_at_entry)), Some(left)) = (entered, ts_secs(r)) {
+            if states.contains(&stayed) {
+                let held = match stayed {
+                    "READY" | "REWORK" => held_secs - held_at_entry,
+                    _ => 0.0,
+                };
+                out.entry(stayed)
                     .or_default()
-                    .push((left, left - since, key(r)));
+                    .push((left, left - since - held, key(r)));
             }
         }
-        entered = Some((state, ts_secs(r)));
+        if entered.is_some() {
+            holds.unrecorded = false;
+        }
+        // The lifecycle drops a finished bead's holds with no lifting event.
+        if spira_store::lc_state::is_terminal(state) {
+            holds = Holds::default();
+        }
+        entered = Some((state, ts_secs(r), held_secs));
     }
     out
 }
@@ -1270,6 +1329,236 @@ mod dwell_tests {
             Some(d.baseline_p95_seconds),
         );
         assert!(matches!(raw, RawStatus::Gap { .. }), "{raw:?}");
+    }
+
+    const AT: u64 = 1_000_000;
+
+    /// One bead's recorded rows as (seconds after `AT`, to_state, event, hold_kind).
+    fn lived(key: &str, steps: &[(u64, &str, &str, Option<&str>)]) -> Vec<Value> {
+        steps
+            .iter()
+            .zip(0u64..)
+            .map(|(&(at, to, event, kind), seq)| {
+                let mut r = row(key, to, seq, AT + at);
+                r["event"] = event.into();
+                if let Some(kind) = kind {
+                    r["hold_kind"] = kind.into();
+                }
+                r
+            })
+            .collect()
+    }
+
+    /// READY (or `state`) entered at `AT`, one hold of `kind` from +60 lifted by `lift` at
+    /// +400000, claimed at +400100: 160 s of it unheld.
+    fn held_stay(state: &str, kind: Option<&str>, lift: &str) -> Vec<Value> {
+        lived(
+            "b-1",
+            &[
+                (0, state, "Release", None),
+                (60, state, "Hold", kind),
+                (400_000, state, lift, kind.filter(|_| lift == "Unhold")),
+                (400_100, "WORKING", "Claim", None),
+            ],
+        )
+    }
+
+    fn whole_window(rows: &[Value], state: &str) -> (u64, f64, Vec<(String, f64)>) {
+        let got = dwell_metrics(rows, AT + 500_000, 200.0, 24.0);
+        let d = reading(&got, state);
+        (d.n, d.p95_seconds, d.slowest.clone())
+    }
+
+    fn one_stay(secs: f64) -> (u64, f64, Vec<(String, f64)>) {
+        (1, secs, vec![("b-1".to_string(), secs)])
+    }
+
+    #[test_id(t4z5gzl)]
+    #[test]
+    fn a_manually_held_ready_stay_counts_only_its_unheld_seconds() {
+        let rows = held_stay("READY", Some("manual"), "Unhold");
+        assert_eq!(whole_window(&rows, "READY"), one_stay(160.0));
+    }
+
+    #[test_id(tqz1ypb)]
+    #[test]
+    fn a_ready_stay_waiting_on_an_answer_counts_only_its_unheld_seconds() {
+        for lift in ["Reply", "AskWithdrawn"] {
+            let rows = held_stay("READY", Some("ask"), lift);
+            assert_eq!(whole_window(&rows, "READY"), one_stay(160.0), "{lift}");
+        }
+    }
+
+    #[test_id(tmkh58i)]
+    #[test]
+    fn overlapping_holds_are_subtracted_once() {
+        let rows = lived(
+            "b-1",
+            &[
+                (0, "READY", "Release", None),
+                (100, "READY", "Hold", Some("manual")),
+                (200, "READY", "Hold", Some("ask")),
+                (300, "READY", "Unhold", Some("manual")),
+                (400, "READY", "Reply", None),
+                (450, "WORKING", "Claim", None),
+            ],
+        );
+        assert_eq!(whole_window(&rows, "READY"), one_stay(150.0));
+    }
+
+    #[test_id(tlg7u2n)]
+    #[test]
+    fn a_manually_held_rework_stay_counts_only_its_unheld_seconds() {
+        let rows = held_stay("REWORK", Some("manual"), "Unhold");
+        assert_eq!(whole_window(&rows, "REWORK"), one_stay(160.0));
+    }
+
+    #[test_id(tdf5kbk)]
+    #[test]
+    fn a_hold_still_in_force_when_a_stay_opens_is_not_counted_in_it() {
+        let rows = lived(
+            "b-1",
+            &[
+                (0, "WORKING", "Claim", None),
+                (10, "WORKING", "Hold", Some("manual")),
+                (20, "REWORK", "Release", None),
+                (500, "REWORK", "Unhold", Some("manual")),
+                (530, "WORKING", "Claim", None),
+            ],
+        );
+        assert_eq!(whole_window(&rows, "REWORK"), one_stay(30.0));
+    }
+
+    #[test_id(tbz9bds)]
+    #[test]
+    fn a_hold_ends_with_the_bead_it_was_on() {
+        let rows = lived(
+            "b-1",
+            &[
+                (0, "WORKING", "Claim", None),
+                (10, "WORKING", "Hold", Some("manual")),
+                (20, "LANDED", "FastForward", None),
+                (30, "REWORK", "Unland", None),
+                (130, "WORKING", "Claim", None),
+            ],
+        );
+        assert_eq!(whole_window(&rows, "REWORK"), one_stay(100.0));
+    }
+
+    #[test_id(tmkohov)]
+    #[test]
+    fn a_hold_of_unrecorded_kind_is_lifted_by_an_answer_or_a_withdrawal() {
+        for lift in ["Reply", "AskWithdrawn"] {
+            let rows = held_stay("READY", None, lift);
+            assert_eq!(whole_window(&rows, "READY"), one_stay(160.0), "{lift}");
+        }
+    }
+
+    #[test_id(ts62wqr)]
+    #[test]
+    fn a_hold_of_unrecorded_kind_ends_with_its_stay() {
+        let rows = lived(
+            "b-1",
+            &[
+                (0, "SUBMITTED", "Submit", None),
+                (10, "SUBMITTED", "Hold", None),
+                (20, "REWORK", "GateRed", None),
+                (120, "WORKING", "Claim", None),
+            ],
+        );
+        assert_eq!(whole_window(&rows, "REWORK"), one_stay(100.0));
+    }
+
+    #[test_id(tag8bie)]
+    #[test]
+    fn a_wait_or_poison_hold_and_a_held_working_stay_count_in_full() {
+        for (state, kind, lift) in [
+            ("READY", "wait", "Unhold"),
+            ("READY", "poison", "Unhold"),
+            ("WORKING", "ask", "Reply"),
+        ] {
+            let mut rows = held_stay(state, Some(kind), lift);
+            rows[3]["to_state"] = "SUBMITTED".into();
+            assert_eq!(
+                whole_window(&rows, state),
+                one_stay(400_100.0),
+                "{state} {kind}"
+            );
+        }
+    }
+
+    #[test_id(t6xcv6u)]
+    #[test]
+    fn a_held_stay_in_the_baseline_sample_counts_only_its_unheld_seconds() {
+        let got = dwell_metrics(
+            &held_stay("READY", Some("manual"), "Unhold"),
+            AT + 400_100 + 7200,
+            1.0,
+            200.0,
+        );
+        let d = reading(&got, "READY");
+        assert_eq!((d.n, d.baseline_n, d.baseline_p95_seconds), (0, 1, 160.0));
+    }
+
+    #[test_id(t7i98y7)]
+    #[test]
+    fn the_regression_reading_counts_only_unheld_seconds() {
+        let got = dwell_regression_metrics(
+            &held_stay("READY", Some("manual"), "Unhold"),
+            AT + 500_000,
+            200.0,
+            24.0,
+        );
+        let ready = got.iter().find(|s| s.state == "READY").unwrap();
+        assert_eq!(
+            (ready.n, ready.p90_seconds, ready.slowest.clone()),
+            one_stay(160.0)
+        );
+    }
+
+    #[test_id(ti338i2)]
+    #[test]
+    fn releasing_a_batch_held_before_hold_kinds_were_exported_reads_no_ready_gap() {
+        const NOW: u64 = AT + 600_000;
+        let mut rows = Vec::new();
+        for k in 0..8u64 {
+            let left = 600_000 - 7200 - k * 100;
+            rows.extend(lived(
+                &format!("b-{k}"),
+                &[
+                    (left - 600, "READY", "Release", None),
+                    (left, "WORKING", "Claim", None),
+                ],
+            ));
+        }
+        for (k, secs) in [472_028u64, 471_679, 470_500, 331_000]
+            .into_iter()
+            .enumerate()
+        {
+            let left = 600_000 - 100 - k as u64;
+            rows.extend(lived(
+                &format!("held-{k}"),
+                &[
+                    (left - secs, "READY", "Release", None),
+                    (left - secs + 30, "READY", "Hold", None),
+                    (left - 200, "READY", "Unhold", None),
+                    (left, "WORKING", "Claim", None),
+                ],
+            ));
+        }
+        let got = dwell_metrics(&rows, NOW, 0.5, 24.0);
+        let d = reading(&got, "READY");
+        assert_eq!((d.n, d.baseline_n), (4, 8), "{d:?}");
+        let raw = reconciler_pure::flow::dwell_raw(
+            &DwellObserved {
+                p95_seconds: d.p95_seconds,
+                n: d.n,
+                slowest: d.slowest.clone(),
+            },
+            None,
+            Some(d.baseline_p95_seconds),
+        );
+        assert_eq!(raw, RawStatus::Satisfied, "{d:?}");
     }
 }
 

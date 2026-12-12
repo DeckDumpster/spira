@@ -22,6 +22,8 @@ pub struct StageRow {
     pub applied: bool,
     pub refusal: Option<String>,
     pub reason: Option<String>,
+    /// A `Hold` or `Unhold` row's hold, in the lifecycle's stored names.
+    pub hold_kind: Option<String>,
     pub actor: String,
     pub source: String,
 }
@@ -156,6 +158,9 @@ pub fn stage_line(row: &StageRow, host: &str) -> Result<String, String> {
     if let Some(reason) = &row.reason {
         fields.push(tsd::parse_field_str(&format!("reason={reason}"))?);
     }
+    if let Some(kind) = &row.hold_kind {
+        fields.push(tsd::parse_field_str(&format!("hold_kind={kind}"))?);
+    }
     tsd::build_row(&row.ts, host, STAGE_FAMILY, &fields)
 }
 
@@ -267,6 +272,15 @@ fn reason_from_evidence(evidence: &serde_json::Value) -> Option<String> {
     None
 }
 
+fn hold_kind_from_evidence(event: &str, evidence: &serde_json::Value) -> Option<String> {
+    if !matches!(event, "Hold" | "Unhold") {
+        return None;
+    }
+    let name = evidence.get(event)?.get("kind")?.as_str()?;
+    let kind = spira_store::lc_state::hold_kind(&name.to_ascii_lowercase())?;
+    Some(kind.as_str().to_string())
+}
+
 pub fn map_lifecycle_row(ev: &LifecycleEventRow) -> StageRow {
     StageRow {
         ts: epoch_to_iso(ev.at),
@@ -279,6 +293,7 @@ pub fn map_lifecycle_row(ev: &LifecycleEventRow) -> StageRow {
         applied: ev.applied,
         refusal: ev.refusal.clone(),
         reason: reason_from_evidence(&ev.evidence),
+        hold_kind: hold_kind_from_evidence(&ev.event, &ev.evidence),
         actor: ev.actor.clone(),
         source: "lifecycle".to_string(),
     }
@@ -802,6 +817,37 @@ mod tests {
             .unwrap_err()
             .contains("601s"));
         assert!(lag_verdict(None, 1600, 600).is_err());
+    }
+
+    #[test_id(tdb1pkf)]
+    #[test]
+    fn a_hold_and_an_unhold_line_carry_the_holds_kind() {
+        for (event, evidence, want) in [
+            (
+                "Hold",
+                serde_json::json!({"Hold": {"kind": "Manual", "cause": "sequencing", "detail": "x"}}),
+                "manual",
+            ),
+            (
+                "Unhold",
+                serde_json::json!({"Unhold": {"kind": "Manual"}}),
+                "manual",
+            ),
+            (
+                "Hold",
+                serde_json::json!({"Hold": {"kind": "Ask", "cause": "operator_question"}}),
+                "ask",
+            ),
+        ] {
+            let row = map_lifecycle_row(&LifecycleEventRow {
+                event: event.into(),
+                evidence,
+                ..logged(1)
+            });
+            let line: serde_json::Value =
+                serde_json::from_str(&stage_line(&row, "h").unwrap()).unwrap();
+            assert_eq!(line["hold_kind"], want, "{event}: {line}");
+        }
     }
 
     #[test_id(tjh3fm4)]
