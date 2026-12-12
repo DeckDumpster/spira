@@ -146,13 +146,22 @@ pub fn duty_overdue(env: &Env, input: &str) -> Result<String, String> {
     )
 }
 
+/// The body line by which a fetch episode's notes are found again.
+fn episode_line(episode: &str) -> String {
+    format!("Episode: {episode}")
+}
+
 /// `queue.step.notify` and `publish.notify`: a note to the session mailbox about the repository
-/// the request's `repo` names, with its `subject` and `body`.
+/// the request's `repo` names, with its `subject` and `body`, and its `episode` when it has one.
 pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
     let asked: serde_json::Value =
         serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
     let field = |k: &str| asked[k].as_str().unwrap_or_default();
     let mailbox = (env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?;
+    let episode = match field("episode") {
+        "" => String::new(),
+        e => format!("{}\n", episode_line(e)),
+    };
     send(
         env.mails.base.as_ref(),
         Letter {
@@ -165,10 +174,39 @@ pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
             bead: "",
             digest: false,
             body: format!(
-                "## Note\nRepository: {}\n{}\n",
+                "## Note\nRepository: {}\n{episode}{}\n",
                 field("repo"),
                 field("body")
             ),
         },
     )
+}
+
+/// `publish.archive_notes`: the session mailbox's notes of the ended `episode`, read or not,
+/// moved to the archive mailbox. One already gone is not an error.
+pub fn archive_notes(env: &Env, input: &str) -> Result<String, String> {
+    let asked: serde_json::Value =
+        serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
+    let episode = asked["episode"]
+        .as_str()
+        .filter(|e| !e.is_empty())
+        .ok_or("bad input: no episode")?;
+    let root = &env
+        .mails
+        .base
+        .as_ref()
+        .ok_or("no mail environment configured")?
+        .mail_root;
+    let session = root.join((env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?);
+    let line = episode_line(episode);
+    let mut notes = vec![];
+    for sub in ["new", "cur"] {
+        for path in mail::maildir::sorted_entries(&session.join(sub)) {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.lines().any(|l| l == line) {
+                notes.push(path);
+            }
+        }
+    }
+    mail::tidy::archive(root, &notes).map(|moved| format!("archived {moved}"))
 }

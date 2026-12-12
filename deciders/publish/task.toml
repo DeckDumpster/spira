@@ -2,5 +2,5 @@ name = "publish"
 mode = "act"
 wakes = ["batches/", "lifecycle/", "planning/", "readiness/"]
 reads = ["deliveries/"]
-effects = ["publish.observe", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.settle", "publish.start_ci", "publish.pr_topic"]
+effects = ["publish.observe", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.archive_notes", "publish.settle", "publish.start_ci", "publish.pr_topic"]
 keys = ["SPIRA_PUBLISH_SETTLE_DEFER_MAX", "SPIRA_PUBLISH_NO_RUN_SECS", "SPIRA_FORGE", "SPIRA_QUEUE_DIR", "SPIRA_RUN", "SPIRA_MAIL_SESSION_MAILBOX", "SPIRA_QUEUE_LOCK_WAIT", "SPIRA_REPO_MAP"]

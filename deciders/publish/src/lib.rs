@@ -34,6 +34,8 @@ pub const RETIRE: &str = "publish.retire";
 pub const RERUN: &str = "publish.rerun";
 pub const RECORD: &str = "publish.record";
 pub const NOTIFY: &str = "publish.notify";
+/// The notes of an ended fetch episode moved from the session mailbox to the archive.
+pub const ARCHIVE_NOTES: &str = "publish.archive_notes";
 /// A green open publish PR merged: the forge branch fast-forwarded to its head (sp-hw3qio).
 pub const SETTLE: &str = "publish.settle";
 /// A publish PR with no gate run past the bound: its CI started once by dispatch on its branch.
@@ -59,6 +61,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (RERUN, 30_000),
     (RECORD, 60_000),
     (NOTIFY, 5_000),
+    (ARCHIVE_NOTES, 5_000),
     (SETTLE, 60_000),
     (START_CI, 30_000),
     (PR_TOPIC, 10_000),
@@ -77,6 +80,7 @@ pub const EFFECTS: &[&str] = &[
     RERUN,
     RECORD,
     NOTIFY,
+    ARCHIVE_NOTES,
     SETTLE,
     START_CI,
     PR_TOPIC,
@@ -250,6 +254,13 @@ pub struct FetchFailing {
     /// The message and count last mailed; a count of `None` could not be taken.
     #[serde(default)]
     pub noted: Option<(String, Option<u64>)>,
+}
+
+impl FetchFailing {
+    /// Names this episode in its notes, so its end can find them.
+    fn episode(&self, repo: &str) -> String {
+        format!("{repo}/fetch/{}", self.since)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +473,9 @@ pub struct Pub {
     /// PR_CLOSE: the closed PR's own title, which its `head` (the new one) does not give.
     #[serde(default)]
     pub title: String,
+    /// NOTIFY and ARCHIVE_NOTES: the fetch episode a note belongs to.
+    #[serde(default)]
+    pub episode: String,
 }
 
 impl Pub {
@@ -774,7 +788,7 @@ impl Machine<'_> {
         }
         let Some(why) = &r.fetch_error else {
             if !r.unfetched {
-                self.rc.fetch_failing = None;
+                self.end_fetch_episode();
             }
             return;
         };
@@ -817,11 +831,28 @@ impl Machine<'_> {
         self.acts.push(
             Pub {
                 key: format!("{}/fetch/{}", self.repo, r.observed_at),
+                episode: episode.episode(self.repo),
                 subject: format!("publish fetch failed for {}", self.repo),
                 body,
                 ..Pub::on(self.repo)
             }
             .act(NOTIFY),
+        );
+    }
+
+    /// Ends the fetch episode, and asks for whatever it mailed to be archived.
+    fn end_fetch_episode(&mut self) {
+        let Some(ended) = self.rc.fetch_failing.take().filter(|e| e.noted.is_some()) else {
+            return;
+        };
+        let episode = ended.episode(self.repo);
+        self.acts.push(
+            Pub {
+                key: format!("{episode}/ended"),
+                episode,
+                ..Pub::on(self.repo)
+            }
+            .act(ARCHIVE_NOTES),
         );
     }
 
@@ -1381,7 +1412,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, V
         m.rc.spent = m
             .acts
             .iter()
-            .any(|a| !matches!(a.effect.as_str(), NOTIFY | PR_TOPIC));
+            .any(|a| !matches!(a.effect.as_str(), NOTIFY | ARCHIVE_NOTES | PR_TOPIC));
         let before = next.clone();
         store(&mut next, name, m.rc);
         if !carry.repos.contains_key(name) && !admits(&next) {

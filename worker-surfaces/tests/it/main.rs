@@ -34,6 +34,11 @@ struct World {
 /// A maildir holding one unread message for `operator`, whose reader's wake command appends its
 /// last word to a marker file.
 fn world() -> World {
+    world_with(&[])
+}
+
+/// [`world`] with `extra` config over its own.
+fn world_with(extra: &[(&str, &str)]) -> World {
     let root = testkit::TempDir::new("surfaces-engine-path");
     let run = root.path().join("run");
     let mail = root.path().join("mail");
@@ -57,20 +62,20 @@ fn world() -> World {
             marker.display()
         ),
     );
-    let toml = spira_config::process::fixture_toml(
-        root.path(),
-        &[
-            ("SPIRA_RUN", &run.to_string_lossy()),
-            (
-                "SPIRA_LC_SOCKET",
-                &root.path().join("no-store.sock").to_string_lossy(),
-            ),
-            ("SPIRA_MAIL", &mail.to_string_lossy()),
-            ("SPIRA_MAIL_SESSION_MAILBOX", SESSION_MAILBOX),
-            ("SPIRA_MAIL_KINDS", &kinds.to_string_lossy()),
-            ("SPIRA_METRICS_ENDPOINT", ""),
-        ],
-    );
+    let (run, mail_dir) = (run.to_string_lossy(), mail.to_string_lossy());
+    let store = root.path().join("no-store.sock");
+    let store = store.to_string_lossy();
+    let kinds = kinds.to_string_lossy();
+    let mut pairs = vec![
+        ("SPIRA_RUN", &*run),
+        ("SPIRA_LC_SOCKET", &*store),
+        ("SPIRA_MAIL", &*mail_dir),
+        ("SPIRA_MAIL_SESSION_MAILBOX", SESSION_MAILBOX),
+        ("SPIRA_MAIL_KINDS", &*kinds),
+        ("SPIRA_METRICS_ENDPOINT", ""),
+    ];
+    pairs.extend_from_slice(extra);
+    let toml = spira_config::process::fixture_toml(root.path(), &pairs);
     World {
         root,
         toml,
@@ -612,6 +617,44 @@ fn the_notes_the_queue_step_and_publish_ask_are_mailed_by_the_running_program_an
         let why = ask(&down, name, "{}").unwrap_err();
         assert!(why.contains(WORKER), "{name}: {why}");
     }
+}
+
+#[test_id(t48df37)]
+#[test]
+fn the_archive_the_publish_decider_asks_moves_that_episodes_unread_notes_to_the_archive_and_keeps_anothers(
+) {
+    let w = world_with(&[("SPIRA_MAIL_MUTE", "false")]);
+    let up = effects_over(&w, true);
+    for (episode, body) in [
+        ("spira/fetch/1000", "the first failure"),
+        ("spira/fetch/2000", "the later failure"),
+    ] {
+        let input = serde_json::json!({
+            "repo": "spira", "subject": "publish fetch failed for spira",
+            "body": body, "episode": episode,
+        });
+        ask(&up, deciders::publish::NOTIFY, &input.to_string()).expect("the note is sent");
+    }
+    let notes = |mailbox: &str, sub: &str| -> Vec<String> {
+        std::fs::read_dir(w.mail.join(mailbox).join(sub))
+            .into_iter()
+            .flatten()
+            .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+            .collect()
+    };
+    assert_eq!(notes(SESSION_MAILBOX, "new").len(), 2, "both are unread");
+
+    let input = r#"{"repo":"spira","episode":"spira/fetch/1000"}"#;
+    for _ in 0..2 {
+        ask(&up, deciders::publish::ARCHIVE_NOTES, input).expect("the archive is answered");
+    }
+
+    let left = notes(SESSION_MAILBOX, "new");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("the later failure"), "{left:?}");
+    let archived = notes("archive", "cur");
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert!(archived[0].contains("the first failure"), "{archived:?}");
 }
 
 #[test_id(tu3wxxv)]
