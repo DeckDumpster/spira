@@ -744,8 +744,7 @@ fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
 /// with a product brief whose title and text hold no fitting steward verdict (express excepted).
 fn skuld_gate(
     op: &str,
-    kind: &bead::Kind,
-    title: &str,
+    (kind, title): (&bead::Kind, &str),
     body: Option<&str>,
     drafted_by: Option<&str>,
     repo: Option<&str>,
@@ -1514,8 +1513,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             ..
         } = match skuld_gate(
             "file",
-            &bead::Kind::Draft,
-            &title,
+            (&bead::Kind::Draft, &title),
             body.as_deref(),
             drafted_by.as_deref(),
             repo.as_deref(),
@@ -2312,8 +2310,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             // No express waiver: an amend files no pass to read the body once it lands.
             match skuld_gate(
                 "amend",
-                &kind,
-                &title,
+                (&kind, &title),
                 body.as_deref(),
                 drafted_by.as_deref(),
                 repo.as_deref(),
