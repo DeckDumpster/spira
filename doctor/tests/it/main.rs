@@ -188,3 +188,23 @@ fn a_config_that_sets_the_metrics_store_makes_an_absent_podman_fatal() {
         "{lines:?}"
     );
 }
+
+#[test_id(tddtjvy)]
+#[test]
+fn a_config_that_declares_docker_makes_an_absent_docker_fatal_for_the_metrics_store() {
+    let t = testkit::TempDir::new("doctor-metrics-stack-docker");
+    let toml = config(&t, "docker", ENDPOINT);
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("metrics_data = \"\"", "metrics_data = \"/fixture/metrics\"");
+    std::fs::write(&toml, text).unwrap();
+    pin(&toml);
+    let lines = doctor::check_metrics_stack(&real(&t));
+    assert!(
+        lines.len() == 1
+            && lines[0].level == doctor::Level::Fail
+            && lines[0].msg.contains("docker")
+            && !lines[0].msg.contains("podman"),
+        "{lines:?}"
+    );
+}

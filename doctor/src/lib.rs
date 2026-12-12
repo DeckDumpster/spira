@@ -777,19 +777,25 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
 
 // ============================================================================ metrics stack
 
-/// podman whatever the declared container backend: `metrics-stack.sh` runs nothing else.
+/// The declared backend's client, which the metrics units run. An unusable declaration is
+/// `check_disk_placement`'s to report.
 pub fn check_metrics_stack(w: &dyn World) -> Vec<Line> {
     if w.env("SPIRA_METRICS_DATA").is_none_or(|v| v.is_empty()) {
         return Vec::new();
     }
-    match w.which("podman") {
+    let (client, source) = match w.env("SPIRA_CONTAINER_BACKEND").as_deref() {
+        Some("podman") => ("podman", "the host's packages"),
+        Some("docker") => ("docker", "the pinned environment"),
+        _ => return Vec::new(),
+    };
+    match w.which(client) {
         Some(p) => vec![ok(format!(
-            "podman — {} (needed: spira.metrics_data is set)",
+            "{client} — {} (needed: spira.metrics_data is set)",
             p.display()
         ))],
         None => vec![fail(
-            "podman is not on PATH, and spira.metrics_data is set",
-            "the metrics stack's units run it and fail without it. Install podman from the host's packages, or leave that key empty so the stack stays idle.",
+            format!("{client} is not on PATH, and spira.metrics_data is set"),
+            format!("the metrics stack's units run it and fail without it. Install {client} from {source}, or leave that key empty so the stack stays idle."),
         )],
     }
 }

@@ -81,8 +81,8 @@ supplier:
   - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
   - The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
     toolchain `rust-toolchain.toml` pins.
-  - `podman`, wherever the metrics stack is configured (`spira.metrics_data` is set): the stack's units run
-    it, whichever container backend is declared, and `doctor` fails without it.
+  - `podman`, where the metrics stack is configured (`spira.metrics_data` is set) and the container backend is
+    `podman`: the stack's units run it, and `doctor` fails without it. With `docker` they run the Docker client.
   - For development, `bwrap` and `podman`.
   - Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
     `/nix/store` copy of `bwrap` or `podman` has no profile.
