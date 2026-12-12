@@ -155,6 +155,10 @@ mod tests {
                 "{zone} {days_after} days after {from}"
             );
         }
+        // 02:00 is skipped on 2026-03-08 and read as 03:00; 01:00 comes twice on 2026-11-01.
+        let zone = "America/Los_Angeles";
+        assert_eq!(cr_open_epoch(zone, 2, 1_772_974_800, 0), Ok(1_772_964_000));
+        assert_eq!(cr_open_epoch(zone, 1, 1_793_541_600, 0), Ok(1_793_520_000));
         let unknown = cr_open_epoch("Mars/Olympus_Mons", 6, 0, 0).unwrap_err();
         assert!(unknown.contains("SPIRA_CR_TZ"), "{unknown}");
     }

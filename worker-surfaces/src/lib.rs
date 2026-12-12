@@ -115,6 +115,25 @@ mod tests {
         serde_json::from_slice(&out).unwrap()
     }
 
+    #[test]
+    fn a_reviews_due_epoch_counts_from_the_now_the_request_was_asked_with_not_the_programs() {
+        let root = testkit::TempDir::new("surfaces-asked-now");
+        let mut env = crate::run::tests::env(root.path(), &Default::default(), &[]);
+        env.clock = Arc::new(At(0));
+        env.world.cr_tz = "UTC".into();
+        env.world.cr_open_hour = "6".into();
+        let request = Request {
+            id: 1,
+            fact: deciders::cr_cadence::OBSERVE.into(),
+            input: String::new(),
+            now_ms: 1_000_000_000_000,
+            deadline_ms: 5_000,
+        };
+        let snap: deciders::cr_cadence::Snapshot =
+            serde_json::from_str(&answer(&env, &request).unwrap()).unwrap();
+        assert_eq!(snap.due_at, 1_000_015_200);
+    }
+
     #[test_id(tk3l6sq)]
     #[test]
     fn a_message_is_answered_under_its_own_id_and_one_read_past_its_deadline_is_refused_unrun() {

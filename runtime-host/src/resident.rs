@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, Instant};
 
+use crate::programs::Wait;
 use crate::programs::{Child, Spawn, Stop};
 
 /// The wait before the first start again after the program ends, doubling to [`BACKOFF_CAP`] while
@@ -65,9 +66,9 @@ impl Handle {
         }
     }
 
-    /// Sends `m` and waits for the program's reply, for at most `block_for` or, when none, until
-    /// the reply or the program's end. A program that is not running fails the message naming it.
-    pub fn ask(&self, m: &runtime::programs::Message, block_for: Option<Duration>) -> Reply {
+    /// Sends `m` and waits for the program's reply under its deadline on `wait`'s clock. A program
+    /// that is not running fails the message naming it.
+    pub(crate) fn ask(&self, m: &runtime::programs::Message, wait: &Wait<'_>) -> Reply {
         if let Live::Down(stop) = &*lock(&self.live) {
             return Reply::Failed(format!("{} is not running: {}", self.program, stop.how));
         }
@@ -87,12 +88,17 @@ impl Handle {
         }
         *lock(&self.busy) += 1;
         // waits-on: the program's reply, or its end; cap the message's deadline
-        let got = match block_for {
+        let deadline = Duration::from_millis(m.deadline_ms);
+        let got = match wait.block_for(deadline) {
             Some(cap) => answer.recv_timeout(cap),
             None => answer
                 .recv()
                 .map_err(|_| std_mpsc::RecvTimeoutError::Disconnected),
         };
+        let got = got.and_then(|reply| match wait.lapsed(deadline) {
+            true => Err(std_mpsc::RecvTimeoutError::Timeout),
+            false => Ok(reply),
+        });
         *lock(&self.busy) -= 1;
         match got {
             Ok(Ok(ok)) => Reply::Answered(ok),
@@ -462,7 +468,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await; // clock-safe: paused time, waiting on the supervisor to see the end
         }
         let asked = handle.clone();
-        let reply = tokio::task::spawn_blocking(move || asked.ask(&message(), None))
+        let reply = tokio::task::spawn_blocking(move || asked.ask(&message(), &Wait::begin(None)))
             .await
             .unwrap();
         let Reply::Failed(why) = reply else {

@@ -211,6 +211,12 @@ impl<'a> Wait<'a> {
         deadline.saturating_sub(gone)
     }
 
+    /// Whether a reply now in hand is past `deadline` with no read timeout to have said so. On the
+    /// wall clock the read timeout is the judge.
+    pub(crate) fn lapsed(&self, deadline: Duration) -> bool {
+        matches!(self, Wait::Virtual(..)) && self.left(deadline).is_zero()
+    }
+
     /// How long a wait may block in real time with `left` to run. A virtual clock does not move
     /// with real time, so there only the reply or the program's end ends the wait.
     pub(crate) fn block_for(&self, left: Duration) -> Option<Duration> {
@@ -427,13 +433,16 @@ impl Hosted {
                 Ok(0) => return Err(ended(running, "exited", EXIT_GRACE)),
                 Ok(_) => match serde_json::from_str::<Response>(&reply) {
                     Ok(r) if r.id == id => {
+                        if wait.lapsed(deadline) {
+                            return Err(ended(running, &late, Duration::ZERO));
+                        }
                         return match (r.ok, r.err) {
                             (Some(ok), _) => Ok(ok),
                             (None, err) => Err(Failure::Said(format!(
                                 "{program}: {}",
                                 err.unwrap_or_default()
                             ))),
-                        }
+                        };
                     }
                     Ok(_) | Err(_) => continue,
                 },
@@ -480,7 +489,7 @@ impl Programs for Hosted {
     fn ask(&self, m: &Message) -> Reply {
         if let Some(resident) = self.residents.get(&m.program) {
             let wait = Wait::begin(self.clock.as_ref());
-            return resident.ask(m, wait.block_for(Duration::from_millis(m.deadline_ms)));
+            return resident.ask(m, &wait);
         }
         let Some(idle) = self.programs.get(&m.program) else {
             return Reply::Failed(format!("no program {} is hosted", m.program));
@@ -561,6 +570,8 @@ mod tests {
         ClosesUnread,
         /// Answers every message only after many times its deadline of real time.
         AnswersLate,
+        /// Advances the program's clock by the message's deadline, then answers it.
+        AnswersOnceItsClockHasMoved,
     }
 
     struct Fake(Arc<Mutex<Option<String>>>);
@@ -582,6 +593,7 @@ mod tests {
     struct Program {
         does: Mutex<Vec<Does>>,
         started: AtomicU64,
+        clock: VirtualClock,
     }
 
     impl Spawn for Program {
@@ -598,6 +610,7 @@ mod tests {
             let (ours, theirs) = UnixStream::pair().unwrap();
             let status = Arc::new(Mutex::new(None));
             let ends = status.clone();
+            let clock = self.clock.clone();
             std::thread::spawn(move || {
                 if matches!(does, Does::ClosesUnread) {
                     let mut byte = [0u8; 1];
@@ -637,6 +650,16 @@ mod tests {
                             // A host that gave up has closed its end.
                             let _ = writeln!(to, "{}", serde_json::to_string(&said).unwrap());
                         }
+                        Does::AnswersOnceItsClockHasMoved => {
+                            clock.advance(request.deadline_ms);
+                            let said = Response {
+                                id: request.id,
+                                ok: Some(String::new()),
+                                err: None,
+                            };
+                            // A host that gave up has closed its end.
+                            let _ = writeln!(to, "{}", serde_json::to_string(&said).unwrap());
+                        }
                         Does::DiesOnTheFirst => {
                             *ends.lock().unwrap() = Some("exit status: 3".into());
                             return;
@@ -667,6 +690,7 @@ mod tests {
         let program = Arc::new(Program {
             does: Mutex::new(does.to_vec()),
             started: AtomicU64::new(0),
+            clock: VirtualClock::new(0),
         });
         (
             Hosted::new(["source-fixture".to_string()], program.clone()),
@@ -727,24 +751,58 @@ mod tests {
     #[test]
     fn a_resident_programs_reply_is_waited_for_on_the_same_clock() {
         let (_, program) = hosted(&[Does::AnswersLate]);
+        let (host, _running) = hosted_resident(program, VirtualClock::new(0));
+        assert_eq!(
+            host.ask(&message(10)),
+            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
+        );
+    }
+
+    #[test]
+    fn a_reply_the_virtual_clock_has_left_behind_is_late_from_a_started_or_resident_program() {
+        let late = |reply: Reply| {
+            assert!(
+                matches!(&reply, Reply::Failed(why) if why.starts_with(
+                    "source-fixture did not answer within 10 ms (the deadline passed)"
+                )),
+                "{reply:?}"
+            )
+        };
+        let (host, program) = hosted(&[Does::AnswersOnceItsClockHasMoved]);
+        late(
+            host.on_virtual_clock(program.clock.clone())
+                .ask(&message(10)),
+        );
+        let (_, program) = hosted(&[Does::AnswersOnceItsClockHasMoved]);
+        let clock = program.clock.clone();
+        let (host, _running) = hosted_resident(program.clone(), clock);
+        late(host.ask(&message(10)));
+    }
+
+    /// `program` hosted as a resident on `clock`, once its supervisor has started it.
+    fn hosted_resident(
+        program: Arc<Program>,
+        clock: VirtualClock,
+    ) -> (Hosted, tokio::runtime::Runtime) {
         let host = Hosted::new([], program.clone())
             .resident("source-fixture", "listen", [])
-            .on_virtual_clock(VirtualClock::new(0));
+            .on_virtual_clock(clock);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        let _running = runtime.spawn(host.sources().remove(0).run(tx));
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let running = host.sources().remove(0).run(tx);
+        runtime.spawn(async move {
+            let _open = rx;
+            running.await
+        });
         // waits-on: the supervisor starting the program; cap the test's own deadline
         while program.started.load(Ordering::SeqCst) < 1 {
             std::thread::yield_now();
         }
-        assert_eq!(
-            host.ask(&message(10)),
-            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
-        );
+        (host, runtime)
     }
 
     #[test_id(tj8m3ra)]
