@@ -96,7 +96,7 @@ pub struct Config {
     pub runes: String,
     /// `SPIRA_INCIDENT_LABEL` — an incident never stacks on a fix that has not landed.
     pub incident_label: String,
-    /// The labels that mark an item a repair, or the first key that did not resolve; read only under a bias.
+    /// The labels that mark an item a repair; read only under a bias.
     pub repair_labels: RepairLabels,
     /// `SPIRA_PILGRIM_LABEL` — a pilgrimage never stacks on a fix that has not landed.
     pub pilgrim_label: String,
@@ -116,31 +116,45 @@ pub struct Config {
     pub control_store: bool,
 }
 
-/// `SPIRA_INCIDENT_LABEL`, `SPIRA_RED_TRACKER_LABEL` and `SPIRA_MENDER_LABEL`, which a claim
-/// under a bias reads and a claim with none does not.
-#[derive(Debug, Clone)]
-pub struct RepairLabels(pub Result<Vec<String>, String>);
+/// The labels that mark an item a repair, read from the configuration when asked for: a claim
+/// with no bias never asks.
+#[derive(Clone)]
+pub struct RepairLabels(std::sync::Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>);
+
+impl std::fmt::Debug for RepairLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("RepairLabels")
+    }
+}
 
 impl Default for RepairLabels {
     fn default() -> Self {
-        Self(Err("the repair labels are not configured".into()))
+        Self(std::sync::Arc::new(|| {
+            Self::KEYS
+                .iter()
+                .map(|key| spira_config::process::cfg(key))
+                .collect()
+        }))
     }
 }
 
 impl RepairLabels {
-    const KEYS: [&'static str; 3] = [
+    pub const KEYS: [&'static str; 3] = [
         "SPIRA_INCIDENT_LABEL",
         "SPIRA_RED_TRACKER_LABEL",
         "SPIRA_MENDER_LABEL",
     ];
 
-    fn load() -> Self {
-        Self(
-            Self::KEYS
-                .iter()
-                .map(|k| spira_config::process::cfg(k))
-                .collect(),
-        )
+    /// The labels as `read` answers, in place of the configuration.
+    pub fn answering(
+        read: impl Fn() -> Result<Vec<String>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(std::sync::Arc::new(read))
+    }
+
+    /// The labels, or the first key that does not resolve, named.
+    pub fn get(&self) -> Result<Vec<String>, String> {
+        (self.0)()
     }
 }
 
@@ -160,7 +174,7 @@ pub fn load_config() -> Result<Config, String> {
         open_children_label: spira_config::process::cfg("SPIRA_OPEN_CHILDREN_LABEL")?,
         runes: spira_config::process::cfg("SPIRA_RUNES")?,
         incident_label: spira_config::process::cfg("SPIRA_INCIDENT_LABEL")?,
-        repair_labels: RepairLabels::load(),
+        repair_labels: RepairLabels::default(),
         pilgrim_label: spira_config::process::cfg("SPIRA_PILGRIM_LABEL")?,
         skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
         steward_label: spira_config::process::cfg("SPIRA_STEWARD_LABEL")?,

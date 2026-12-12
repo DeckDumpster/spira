@@ -481,9 +481,6 @@ pub fn fetch_claim_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<
     fetch_rows(conn, cdb, ids, false, false, true)
 }
 
-/// Origin and parent links followed past the rows asked for.
-const ORIGIN_HOPS: usize = 4;
-
 /// The rows of `ids` through `read`, and those of every origin they name, and of the parent of
 /// each origin, whether or not it is open: the content a claim under a bias finds the group of
 /// an item that was filed as the fix of another from.
@@ -491,7 +488,7 @@ pub fn with_origins(ids: &[&str], read: &ItemLookup) -> Result<Vec<Value>, Strin
     let mut rows = read(ids)?;
     let mut seen: BTreeSet<String> = ids.iter().map(|id| id.to_string()).collect();
     let mut frontier = rows.clone();
-    for hop in 0..ORIGIN_HOPS {
+    for hop in 0..spira_claim::rank::LINEAGE_HOPS {
         let next: Vec<String> = frontier
             .iter()
             .flat_map(|r| {

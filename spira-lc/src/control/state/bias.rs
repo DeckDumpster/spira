@@ -122,7 +122,7 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
         .collect();
     origins.extend(read_items(call, &parent_ids)?);
     let parents = origins;
-    let repair_labels = repair_labels()?;
+    let repair_labels = spira_claim::store::RepairLabels::default().get()?;
     let items: Vec<Matchable> = live
         .iter()
         .filter_map(|rec| {
@@ -147,18 +147,6 @@ fn groups<B: Backend>(store: &Store<B>, call: &Call) -> Result<Option<Standing>,
         &items,
         call.now,
     )))
-}
-
-/// The labels that mark an item a repair; a key that does not resolve refuses, named.
-fn repair_labels() -> Result<Vec<String>, String> {
-    [
-        "SPIRA_INCIDENT_LABEL",
-        "SPIRA_RED_TRACKER_LABEL",
-        "SPIRA_MENDER_LABEL",
-    ]
-    .iter()
-    .map(|key| spira_config::process::cfg(key))
-    .collect()
 }
 
 fn read_items(call: &Call, ids: &[String]) -> Result<BTreeMap<String, ReadyRow>, String> {

@@ -1213,7 +1213,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         Some(b) => Some(Groups {
             rules: b.rules,
             parents,
-            repair_labels: env.config.repair_labels.0.clone().map_err(|why| {
+            repair_labels: env.config.repair_labels.get().map_err(|why| {
                 format!("a bias is set and its repair labels cannot be read: {why}")
             })?,
         }),

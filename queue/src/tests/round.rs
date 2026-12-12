@@ -3404,6 +3404,34 @@ fn open_admits_a_member_that_conflicts_mechanically_with_a_base_that_moved_witho
     assert_eq!(t.lc.bead_state("sp-b").unwrap().0, "CERTIFIED");
 }
 
+#[test_id(tz6n3rd)]
+#[test]
+fn a_merge_conflict_mender_bead_is_recorded_as_coming_from_the_member_it_mends() {
+    let t = round_world();
+    *t.lib.bug_id.borrow_mut() = Some("sp-mend".into());
+    t.git.merge_fail.borrow_mut().insert("tb".into());
+    t.git
+        .conflict_with_base
+        .borrow_mut()
+        .insert("tb".into(), vec!["a.rs".into()]);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let recorded: Vec<String> = t
+        .lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("record_origin"))
+        .cloned()
+        .collect();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(recorded[0].ends_with(" sp-mend sp-b"), "{recorded:?}");
+}
+
 #[test_id(tjgx8wg)]
 #[test]
 fn open_keeps_an_unresolved_conflict_as_a_pending_member_with_its_hunk_a_merge_row_and_a_mender_bead(

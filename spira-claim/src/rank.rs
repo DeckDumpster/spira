@@ -155,8 +155,9 @@ pub struct Place {
     pub group: usize,
 }
 
-/// Parent and origin links followed before an item is taken to have none further.
-const LINEAGE_HOPS: usize = 8;
+/// Parent and origin links followed before an item is taken to have none further; the claim's
+/// content read reaches as far.
+pub const LINEAGE_HOPS: usize = 8;
 
 /// The repository named by a `github:<owner>/<name>#<n>` reference.
 fn issue_repo(external_ref: &str) -> Option<&str> {

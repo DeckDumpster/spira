@@ -1440,9 +1440,11 @@ mod claim_view_read {
             stack_max_depth: 4,
             run: "nonexistent/run".into(),
             queue_dir: "nonexistent/queue".into(),
-            repair_labels: RepairLabels(Ok(["incident", "spira-red-tracker", "mender-failure"]
-                .map(String::from)
-                .to_vec())),
+            repair_labels: RepairLabels::answering(|| {
+                Ok(["incident", "spira-red-tracker", "mender-failure"]
+                    .map(String::from)
+                    .to_vec())
+            }),
             ..Config::default()
         };
         f(&mut Env {
@@ -1688,33 +1690,45 @@ mod claim_view_read {
 
     #[test_id(tm9s2wd)]
     #[test]
-    fn under_a_bias_a_repair_label_that_does_not_resolve_refuses_the_claim_naming_the_key() {
-        let st = Store {
+    fn a_repair_label_that_does_not_resolve_refuses_a_claim_under_a_bias_and_a_claim_with_none_never_asks(
+    ) {
+        let (_, plain) = setup(0);
+        let biased = Store {
             lc: LcClient::over(Arc::new(Biased), true),
             lc_bin: "nonexistent/spira-lc".into(),
             timeout: Duration::from_secs(1),
             views: None,
             readiness_alert: Default::default(),
         };
-        let mut stdin = std::io::empty();
-        let none = |_: &str| None;
-        let env = Env {
-            stdin: &mut stdin,
-            config: Config {
-                control_store: true,
-                run: "nonexistent/run".into(),
-                queue_dir: "nonexistent/queue".into(),
-                repair_labels: RepairLabels(Err(
-                    "SPIRA_MENDER_LABEL is not a registered config key".into(),
-                )),
-                ..Config::default()
-            },
-            lookup: &none,
+        let read = |st: &Store, labels: RepairLabels| {
+            let mut stdin = std::io::empty();
+            let none = |_: &str| None;
+            let mut env = Env {
+                stdin: &mut stdin,
+                config: Config {
+                    control_store: true,
+                    run: "nonexistent/run".into(),
+                    queue_dir: "nonexistent/queue".into(),
+                    repair_labels: labels,
+                    ..Config::default()
+                },
+                lookup: &none,
+            };
+            viewed(&Args::parse(&[]).unwrap(), &mut env, st).map(|_| ())
         };
-        let refused = viewed(&Args::parse(&[]).unwrap(), &env, &st)
-            .map(|_| ())
-            .unwrap_err();
+        let refused = read(
+            &biased,
+            RepairLabels::answering(|| {
+                Err("SPIRA_MENDER_LABEL is not a registered config key".into())
+            }),
+        )
+        .unwrap_err();
         assert!(refused.contains("SPIRA_MENDER_LABEL"), "{refused}");
+        read(
+            &plain,
+            RepairLabels::answering(|| panic!("a claim with no bias read the repair labels")),
+        )
+        .expect("a claim with no bias reads none of the three keys");
     }
 
     struct BadBias;
