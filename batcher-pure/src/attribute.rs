@@ -21,6 +21,9 @@ pub enum Attribution {
     },
     /// Nothing lands; why.
     Blocked(String),
+    /// Nothing lands because an eject was refused: the member, the round and the refusal's text.
+    /// No suite's red is the cause.
+    EjectRefused(String),
     /// Every member was ejected: no red stands, and nothing is left to land.
     Emptied(String),
     /// The harness failed (no VM, a dead container): the round was not judged, red or green.
@@ -51,6 +54,7 @@ impl Attribution {
                 json!({ "end": "land", "members": members, "attribution_secs": attribution_secs, "mended": mended, "head": head })
             }
             Attribution::Blocked(why) => json!({ "end": "blocked", "why": why }),
+            Attribution::EjectRefused(why) => json!({ "end": "eject-refused", "why": why }),
             Attribution::Emptied(why) => json!({ "end": "emptied", "why": why }),
             Attribution::Fault(why) => json!({ "end": "fault", "why": why }),
             Attribution::Faulted(why) => json!({ "end": "faulted", "why": why }),
@@ -92,6 +96,9 @@ impl Attribution {
                 })
             }
             "blocked" => Some(Attribution::Blocked(body.get("why")?.as_str()?.to_string())),
+            "eject-refused" => Some(Attribution::EjectRefused(
+                body.get("why")?.as_str()?.to_string(),
+            )),
             "emptied" => Some(Attribution::Emptied(body.get("why")?.as_str()?.to_string())),
             "fault" => Some(Attribution::Fault(body.get("why")?.as_str()?.to_string())),
             "faulted" => Some(Attribution::Faulted(body.get("why")?.as_str()?.to_string())),

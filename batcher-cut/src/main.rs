@@ -474,6 +474,19 @@ impl LiveOps<'_> {
         Ok(returned)
     }
 
+    fn eject_failed(&self, id: &str, batch: &str, e: String) -> String {
+        let said = io::eject_failure(id, batch, e);
+        if io::HeldEject::parse(&said).is_some() {
+            println!(
+                "batcher {}: eject of {id} from {batch} held: a pass of the round is running",
+                self.repo.name
+            );
+        } else {
+            println!("batcher {}: {said}", self.repo.name);
+        }
+        said
+    }
+
     fn eject_with(
         &mut self,
         member: &Member,
@@ -525,13 +538,7 @@ impl LiveOps<'_> {
                     ),
                 };
                 if let Err(e) = ejected {
-                    if io::HeldEject::parse(&e).is_some() {
-                        println!("batcher {}: eject of {} from {batch} held: a pass of the round is running", self.repo.name, member.id);
-                        return Err(e);
-                    }
-                    let refusal = format!("eject of {} from {batch} refused: {e}", member.id);
-                    println!("batcher {}: {refusal}", self.repo.name);
-                    return Err(refusal);
+                    return Err(self.eject_failed(&member.id, batch, e));
                 }
             }
             None => io::eject_member(
@@ -643,9 +650,17 @@ impl drive::RoundOps for LiveOps<'_> {
             .batch
             .ok_or_else(|| format!("{} has no round to leave", member.id))?;
         let note = format!("{} leaves round {batch}: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
-        io::bead_note(self.env, &member.id, &note)?;
-        io::send_back_unmerged(self.env, &member.id, &member.tip)?;
+        let unissued = |step: &str, e: String| {
+            let said = io::eject_unissued(&member.id, batch, step, &e);
+            println!("batcher {}: {said}", self.repo.name);
+            said
+        };
+        io::bead_note(self.env, &member.id, &note)
+            .map_err(|e| unissued("its note was not written", e))?;
+        io::send_back_unmerged(self.env, &member.id, &member.tip)
+            .map_err(|e| unissued("it was not sent back", e))?;
         io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
+            .map_err(|e| self.eject_failed(&member.id, batch, e))
     }
 
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
@@ -1333,7 +1348,7 @@ fn stabilize_round(
                 }),
             }))
         }
-        drive::RoundEnd::Blocked(why) => {
+        drive::RoundEnd::Blocked(why) | drive::RoundEnd::EjectRefused(why) => {
             println!("batcher {}: round blocked — {why}", repo.name);
             Ok(Stabilized::Blocked)
         }
