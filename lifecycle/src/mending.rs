@@ -86,7 +86,32 @@ pub struct MendingRow {
     /// The whole-crate runs of `work test` that ended green in this mending session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<CheckRun>,
+    /// The tests the failure is laid to as depending on something outside themselves, each with
+    /// whether it passed the test code reviewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_outside: Vec<TestOutside>,
     pub version: Version,
+}
+
+/// Whether a test passed the test code reviewer: the newest review naming it decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestReview {
+    Passed,
+    SentBack,
+    Unreviewed,
+}
+
+impl TestReview {
+    pub fn is_miss(self) -> bool {
+        self == TestReview::Passed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestOutside {
+    pub test: String,
+    pub review: TestReview,
 }
 
 /// A verdict recorded while the mender still works. `Mended` is not one: a mend is its commit.
@@ -352,6 +377,7 @@ impl MendingRow {
             report: None,
             compile: None,
             checked: Vec::new(),
+            test_outside: Vec::new(),
             version: 0,
         }
     }
@@ -431,6 +457,11 @@ pub enum MendingEventKind {
     /// Replaces the diagnosis written so far. Moves no state and no deadline.
     Diagnosis {
         text: String,
+    },
+    /// While MENDING: the failure is these tests depending on something outside themselves.
+    /// Replaces the causes recorded before. Moves no state and no deadline.
+    TestOutside {
+        tests: Vec<TestOutside>,
     },
     /// While MENDING, before the deadline: the verdict the failure settles at if none comes in
     /// time, with the diagnosis that goes with it. Replaces the one recorded before.
@@ -559,6 +590,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         new.provisional = None;
         new.compile = None;
         new.checked.clear();
+        new.test_outside.clear();
         return Outcome::applied(new);
     }
     if row.state.is_terminal() {
@@ -700,6 +732,10 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
         }
+        (MendingState::Mending, MendingEventKind::TestOutside { tests }) if !tests.is_empty() => {
+            new.test_outside = tests.clone();
+            Outcome::applied(new)
+        }
         (MendingState::Mending, MendingEventKind::Provisional { verdict, diagnosis }) => {
             new.provisional = Some(verdict.clone());
             new.diagnosis = Some(diagnosis.clone());
@@ -773,6 +809,7 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Pickup { .. } => "Pickup",
         MendingEventKind::TriageEnded { .. } => "TriageEnded",
         MendingEventKind::Diagnosis { .. } => "Diagnosis",
+        MendingEventKind::TestOutside { .. } => "TestOutside",
         MendingEventKind::Provisional { .. } => "Provisional",
         MendingEventKind::Mended { .. } => "Mended",
         MendingEventKind::Environment { .. } => "Environment",
@@ -801,6 +838,12 @@ fn event_probes() -> Vec<MendingEventKind> {
         },
         MendingEventKind::TriageEnded { at: 50 },
         MendingEventKind::Diagnosis { text: "d".into() },
+        MendingEventKind::TestOutside {
+            tests: vec![TestOutside {
+                test: "t".into(),
+                review: TestReview::Passed,
+            }],
+        },
         MendingEventKind::Provisional {
             verdict: Provisional::Flaky,
             diagnosis: "d".into(),
@@ -1356,6 +1399,33 @@ mod tests {
                 deadline_s: 300,
             },
         )
+    }
+
+    #[test_id(t1nmhwc)]
+    #[test]
+    fn a_test_outside_cause_is_kept_while_mending_moves_nothing_and_an_empty_one_is_refused() {
+        let cause = |review| MendingEventKind::TestOutside {
+            tests: vec![TestOutside {
+                test: "t1".into(),
+                review,
+            }],
+        };
+        let r = step(&picked(1000), cause(TestReview::Passed));
+        assert_eq!(r.state, MendingState::Mending);
+        assert_eq!(r.deadline, picked(1000).deadline);
+        let r = step(&r, cause(TestReview::SentBack));
+        assert_eq!(r.test_outside.len(), 1);
+        assert_eq!(r.test_outside[0].review, TestReview::SentBack);
+        let empty = apply(
+            &r,
+            &MendingEvent {
+                expect: r.state,
+                version: r.version,
+                kind: MendingEventKind::TestOutside { tests: vec![] },
+                actor: "t".into(),
+            },
+        );
+        assert!(!empty.applied);
     }
 
     fn step(r: &MendingRow, kind: MendingEventKind) -> MendingRow {

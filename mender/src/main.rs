@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> [<environment|flaky|return|unsure> [--member <bead>]...] (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure|unreached> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> [<environment|flaky|return|unsure> [--member <bead>]...] (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure|unreached> [--checks <text>] [--member <bead>]... [--cause test-outside --test <id>...] (diagnosis on stdin)";
 
 struct Real;
 
@@ -57,6 +57,10 @@ impl World for Real {
 
     fn sleep(&self, secs: u64) {
         std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+
+    fn count(&self, name: &str, value: u64) {
+        mender::telemetry::count(&mender::telemetry::sink(), name, value);
     }
 
     fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String> {
@@ -118,10 +122,10 @@ fn stdin() -> String {
     s
 }
 
-type Flags<'a> = (Option<&'a str>, Vec<&'a str>);
+type Flags<'a> = (Option<&'a str>, Vec<&'a str>, Option<&'a str>, Vec<&'a str>);
 
 fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
-    let (mut checks, mut members) = (None, Vec::new());
+    let (mut checks, mut members, mut cause, mut tests) = (None, Vec::new(), None, Vec::new());
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         let value = |it: &mut std::slice::Iter<'_, &'a str>| -> Result<&'a str, String> {
@@ -136,16 +140,19 @@ fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
         match *flag {
             "--checks" => checks = Some(value(&mut it)?),
             "--member" => members.push(value(&mut it)?),
+            "--cause" => cause = Some(value(&mut it)?),
+            "--test" => tests.push(value(&mut it)?),
             other => return Err(format!("outcome: unknown flag {other:?}; usage: {USAGE}")),
         }
     }
-    Ok((checks, members))
+    Ok((checks, members, cause, tests))
 }
 
 fn provisional_members<'a>(flags: &[&'a str]) -> Result<Vec<&'a str>, String> {
     match outcome_flags(flags)? {
-        (Some(_), _) => Err("--checks belongs to mended alone".into()),
-        (None, members) => Ok(members),
+        (Some(_), _, _, _) => Err("--checks belongs to mended alone".into()),
+        (None, members, None, tests) if tests.is_empty() => Ok(members),
+        _ => Err("--cause belongs to an outcome, not a leaning".into()),
     }
 }
 
@@ -198,8 +205,12 @@ fn run(args: &[String]) -> Result<String, String> {
             verbs::provisional(&w, spec, kind, &stdin(), &members)
         }
         ["outcome", spec, kind, flags @ ..] => {
-            let (checks, members) = outcome_flags(flags)?;
-            verbs::finish(&w, spec, kind, &stdin(), checks, &members)
+            let (checks, members, name, tests) = outcome_flags(flags)?;
+            let cause = verbs::Cause {
+                name,
+                tests: &tests,
+            };
+            verbs::finish_caused(&w, spec, kind, &stdin(), checks, &members, &cause)
         }
         _ => Err(format!("usage: {USAGE}")),
     }
