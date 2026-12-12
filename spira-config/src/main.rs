@@ -26,12 +26,10 @@
 //!                                       reads PATH, HOME, SPIRA_PATH from this
 //!                                       process's own environment, same as `resolve` reads
 //!                                       SPIRA_HOME/SPIRA_REPO from its own
-//!   spira-config set [--by C] <path> <v> <file>
-//!                                       write one value into <file> in place, recording C
-//!                                       (operator, the default; install; program) as its
-//!                                       writer
-//!   spira-config unset [--by C] <path> <file>
-//!                                       remove one value, and its record, from <file>
+//!   spira-config set <path> <v> <file>  write one value into <file> in place
+//!   spira-config unset <path> <file>    remove one value, and its record, from <file>
+//!                                       both take --by operator|install|program, the
+//!                                       writer recorded; absent, the operator
 //!   spira-config writer <path>|--all [file]
 //!                                       who last wrote a key: operator, install, program,
 //!                                       or none
