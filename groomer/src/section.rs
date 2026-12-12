@@ -110,7 +110,6 @@ pub fn section_body(status: &Value, now: u64, interval_secs: u64) -> Value {
         "status": status,
         "flow": { "consumes": [], "produces": ["supply/landable"] },
         "distance": { "fn": kind::DISTANCE, "open": kind::OPEN, "close": 0.0 },
-        "actions": [],
     })
 }
 

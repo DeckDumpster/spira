@@ -59,7 +59,6 @@ mod tests {
                 host::CERTIFY_PAR: { "value": 2.0, "window": "level" },
             },
             "distance": { "fn": host::DISTANCE, "open": host::OPEN, "close": host::CLOSE },
-            "actions": host::actions(),
         })
     }
 

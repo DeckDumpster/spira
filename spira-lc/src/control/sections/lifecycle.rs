@@ -495,7 +495,6 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
             &dwell,
             spec_value(prev, "certified_dwell_p95_secs"),
         ),
-        actions: Vec::new(),
     };
     section.status.observed_generation = prev.and_then(|s| s.metadata.generation).unwrap_or(0);
     section.status.fields = fields;

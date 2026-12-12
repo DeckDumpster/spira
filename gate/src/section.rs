@@ -158,7 +158,6 @@ pub fn section_body(status: &Value, now: u64) -> Value {
         "status": status,
         "flow": { "consumes": ["host/scratch", "host/io"], "produces": ["gate/verdicts"] },
         "distance": { "fn": kind::DISTANCE, "open": kind::OPEN, "close": 0.0 },
-        "actions": [],
     })
 }
 

@@ -261,10 +261,6 @@ pub fn section_body(status: &Value, now: u64) -> Value {
         "metadata": { "name": alarms::SECTION, "owner": alarms::OWNER, "observedAt": format_rfc3339(now), "target_latency": "5m", "max_age": "15m" },
         "status": status,
         "distance": { "fn": alarms::UNDELIVERED_OPEN, "open": 0.5, "close": 0.25 },
-        "actions": [{
-            "name": alarms::RETRY_DELIVERY, "class": "local", "step": "one failed alarm", "moves": alarms::UNDELIVERED_OPEN,
-            "addresses": [alarms::UNDELIVERED], "expected_effect": -1.0, "horizon": "10m",
-        }],
     })
 }
 

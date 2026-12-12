@@ -88,7 +88,6 @@ mod tests {
             },
             "flow": { "consumes": [], "produces": ["supply/landable"] },
             "distance": { "fn": DISTANCE, "open": OPEN, "close": 0.0 },
-            "actions": [],
         })
     }
 

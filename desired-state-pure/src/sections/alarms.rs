@@ -1,5 +1,4 @@
-//! `Alarms`: whether every alarm reached someone, written by `incident alarms-pass`. Its one
-//! lever re-sends one failed alarm.
+//! `Alarms`: whether every alarm reached someone, written by `incident alarms-pass`.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -15,7 +14,6 @@ pub const SECTION: &str = "all";
 pub const UNDELIVERED: &str = "Undelivered";
 /// No longer raised; declared so a stored section that carries it still decodes.
 pub const RECONCILER_PASS_STALE: &str = "ReconcilerPassStale";
-pub const RETRY_DELIVERY: &str = "retry-delivery";
 pub const UNDELIVERED_OPEN: &str = "undelivered_open";
 
 #[derive(Deserialize)]

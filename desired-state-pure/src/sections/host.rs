@@ -1,6 +1,5 @@
 //! `Host`: how much room and IO the box has left for the gate and the builders, written by the
-//! watchtower. Its levers shed and restore one gate slot, and reap the oldest tenth of what is
-//! stale.
+//! watchtower.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,18 +18,13 @@ pub const IO_PRESSURE: &str = "IoPressure";
 pub const HOST_SHEDDING: &str = "HostShedding";
 pub const SHED: &str = "Shed";
 
-pub const SHED_SLOT: &str = "shed-gate-slot";
-pub const RESTORE_SLOT: &str = "restore-gate-slot";
-pub const REAP_SCRATCH: &str = "reap-stale-scratch";
-pub const REAP_TARGETS: &str = "reap-stale-targets";
-
 pub const SCRATCH: &str = "scratch_free_share";
 pub const WORKTREES: &str = "worktree_free_share";
 pub const ROOT: &str = "root_free_share";
 pub const IO: &str = "io_full_avg300";
 pub const CERTIFY_PAR: &str = "certify_par";
 pub const SHED_FROM: &str = "shed_from";
-/// Stale entries each reap would take a tenth of.
+/// How many entries are stale.
 pub const STALE_SCRATCH: &str = "stale_scratch";
 pub const STALE_TARGETS: &str = "stale_targets";
 
@@ -46,12 +40,12 @@ pub const OPEN: f64 = 0.05;
 /// A shed is `Shed` (ready to be undone) once the distance is under this.
 pub const CLOSE: f64 = 0.02;
 
-/// A sample closer than this to the stored value reads as the stored one. Each is under the
-/// smallest `expected_effect` on its field, and the distance error it adds is under `CLOSE`.
+/// A sample closer than this to the stored value reads as the stored one. The distance error it
+/// adds is under `CLOSE`.
 pub const SHARE_RESOLUTION: f64 = 0.002;
 pub const IO_RESOLUTION: f64 = 0.5;
 
-/// The config key the gate actions step, as `spira-config` names it.
+/// The gate's concurrency, as `spira-config` names it.
 pub const CERTIFY_PAR_KEY: &str = "spira.certify_par";
 
 /// The readings the conditions and the distance already carry: a task decides from them through those, so a
@@ -68,7 +62,7 @@ pub fn decision(s: &crate::section::Section) -> Value {
     let distance = s
         .distance_value(&KIND)
         .map(|d| d.map_or_else(|e| json!(e), |v| json!(v)));
-    json!({ "metadata": meta, "spec": s.spec, "status": status, "flow": s.flow, "distance": s.distance, "distance_value": distance, "actions": s.actions })
+    json!({ "metadata": meta, "spec": s.spec, "status": status, "flow": s.flow, "distance": s.distance, "distance_value": distance })
 }
 
 #[derive(Deserialize)]
@@ -92,20 +86,6 @@ pub struct Status {
     pub shed_from: Option<Numeric>,
     pub stale_scratch: Option<Numeric>,
     pub stale_targets: Option<Numeric>,
-}
-
-/// The levers the owner publishes with every status.
-pub fn actions() -> Value {
-    json!([
-        { "name": SHED_SLOT, "class": "capacity-lower", "step": "-1", "moves": IO,
-          "addresses": [IO_PRESSURE, SCRATCH_SHORT], "expected_effect": -5.0, "horizon": "15m" },
-        { "name": RESTORE_SLOT, "class": "capacity-raise", "step": "+1", "moves": CERTIFY_PAR,
-          "addresses": [SHED], "expected_effect": 1.0, "horizon": "15m" },
-        { "name": REAP_SCRATCH, "class": "destructive", "step": "10% fewer", "moves": SCRATCH,
-          "addresses": [SCRATCH_SHORT, DISK_SHORT], "expected_effect": 0.01, "horizon": "15m" },
-        { "name": REAP_TARGETS, "class": "destructive", "step": "10% fewer", "moves": WORKTREES,
-          "addresses": [SCRATCH_SHORT, DISK_SHORT], "expected_effect": 0.01, "horizon": "15m" },
-    ])
 }
 
 fn check_spec(v: &Value) -> Result<(), SchemaError> {
@@ -170,7 +150,6 @@ mod tests {
             "status": status,
             "flow": { "consumes": [], "produces": ["host/scratch", "host/io"] },
             "distance": { "fn": DISTANCE, "open": OPEN, "close": CLOSE },
-            "actions": actions(),
         })
     }
 

@@ -83,7 +83,7 @@ mod tests {
     use super::*;
     use crate::section::{admit_publish, parse_section};
 
-    fn section(status: Value, actions: Value) -> Value {
+    fn section(status: Value) -> Value {
         json!({
             "apiVersion": "spira/v1",
             "kind": NAME,
@@ -91,7 +91,6 @@ mod tests {
             "status": status,
             "flow": { "consumes": ["host/io"], "produces": ["vm-pool/slots"] },
             "distance": { "fn": DISTANCE, "open": OPEN, "close": 0.0 },
-            "actions": actions,
         })
     }
 
@@ -108,7 +107,7 @@ mod tests {
     #[test_id(tpd16qm)]
     #[test]
     fn the_kind_admits_a_term_whose_distance_sums_both_shares_over_their_targets() {
-        let s = parse_section(&section(status(), json!([]))).unwrap();
+        let s = parse_section(&section(status())).unwrap();
         let kind = admit_publish(&s).unwrap();
         assert_eq!(kind.name, NAME);
         assert!((s.distance_value(kind).unwrap().unwrap() - 0.28).abs() < 1e-9);
@@ -120,7 +119,7 @@ mod tests {
         let mut st = status();
         st[INFRA_INCOMPLETE]["value"] = json!(0.02);
         st[OVER_CAP]["value"] = json!(0.0);
-        let s = parse_section(&section(st, json!([]))).unwrap();
+        let s = parse_section(&section(st)).unwrap();
         assert_eq!(
             s.distance_value(admit_publish(&s).unwrap())
                 .unwrap()
@@ -134,7 +133,7 @@ mod tests {
     fn a_field_the_kind_does_not_declare_is_refused_by_name() {
         let mut st = status();
         st["free_slots"] = json!({ "value": 1.0, "window": "level" });
-        let r = admit_publish(&parse_section(&section(st, json!([]))).unwrap()).unwrap_err();
+        let r = admit_publish(&parse_section(&section(st)).unwrap()).unwrap_err();
         assert!(r.rule.contains("free_slots"), "{r:?}");
     }
 }

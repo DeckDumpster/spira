@@ -1,5 +1,5 @@
 //! `Gate`: how much of the last hour's gating ended without a verdict, written by the
-//! gate-worker. A term only: its concurrency is `host`'s shedding lever, not its own.
+//! gate-worker. A term only: its concurrency is `certify_par`, which `Host` reports.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -105,7 +105,6 @@ mod tests {
             },
             "flow": { "consumes": ["host/scratch", "host/io"], "produces": ["gate/verdicts"] },
             "distance": { "fn": DISTANCE, "open": OPEN, "close": 0.0 },
-            "actions": [],
         })
     }
 

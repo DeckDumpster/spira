@@ -6,7 +6,6 @@ functions = [
     "admit_publish",
     "registered",
     "parse_section",
-    "parse_step",
     "parse_duration",
     "parse_rfc3339",
     "freshness",

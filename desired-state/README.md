@@ -31,22 +31,22 @@ Library modules:
 | `producer` | `Fragment` and `Provenance`; `parse_fragment`. |
 | `compose` | `compose`, `Composite`, `ComposeError`, `section_specs`, `publish_specs`. |
 | `store` | `FsStore`, `MaterializeOutcome`, RFC 3339 helpers. |
-| `section` | `Section`, `Status`, `Condition`, `Flow`, `Distance`, `Action`, `ActionClass`, `admit`, `admit_publish`, `freshness`, `caught_up`, and the store key constants. |
+| `section` | `Section`, `Status`, `Condition`, `Flow`, `Distance`, `admit`, `admit_publish`, `freshness`, `caught_up`, and the store key constants. |
 | `sections` | The registry of section kinds and each kind's typed spec and status. |
 | `distance` | The expression grammar for a section's distance. |
 
 Registered section kinds and their owners:
 
-| Kind | Published by | Actions |
-|---|---|---|
-| `Lifecycle` | the lifecycle store | none; goodput ratio and rate |
-| `DwarfFleet` | the sentinel's call pass | step the live-dwarf ceiling up or down by one |
-| `Host` | `watchtower` | shed or restore one gate slot; reap stale build output |
-| `Alarms` | `incident` | re-send one failed alarm |
-| `Gate` | the gate worker | none |
-| `VmPool` | `round-vm` | none |
-| `Supply` | the groomer | none |
-| `Probe` | nothing; used by conformance tests | exercises every schema rule |
+| Kind | Published by |
+|---|---|
+| `Lifecycle` | the lifecycle store |
+| `DwarfFleet` | the sentinel's call pass |
+| `Host` | `watchtower` |
+| `Alarms` | `incident` |
+| `Gate` | the gate worker |
+| `VmPool` | `round-vm` |
+| `Supply` | the groomer |
+| `Probe` | nothing; used by conformance tests, it exercises every schema rule |
 
 `examples/` holds the canonical default fragment (`default.toml`) and one fragment per section kind.
 
@@ -75,16 +75,13 @@ After materialising, the program sends each section spec in the composite to the
 `spira-lc section apply-spec --actor compose`, body on stdin, bounded by the lifecycle call deadline, and
 prints how many were published.
 
-A section follows the same object model plus three fields of its own. `flow` names the terms it consumes
+A section follows the same object model plus two fields of its own. `flow` names the terms it consumes
 and produces. `distance` is an expression over the section's own numeric status fields, in a closed grammar:
 numbers, field names, `+ - * /`, `max`, `min` and parentheses, so it cannot reach outside the section.
-`actions` are the levers a section declares, each with a class (`Local`, `CapacityRaise`,
-`CapacityLower`, `Destructive`), a closed-form step (`+N`, `-N`, `N% fewer|more` with N at most 25, or
-`one <thing>`), the status field it moves, an expected effect and a horizon.
 
 `section::admit` is the schema every write passes: the kind must be registered, spec and status must fit
 the kind's types, conditions must be among those the kind declares, the distance must parse over declared
-numeric fields, and a section with actions may not use a window longer than an hour. `admit_publish` adds
+numeric fields. `admit_publish` adds
 that an owner's publish states when it observed and how long that stays good. `freshness` is the one rule
 readers use: fresh while `now - observedAt <= max_age`. The store keeps the `observedAt` of a publish
 that moves nothing else in memory and commits nothing, so an owner keeps an unchanged section fresh by
