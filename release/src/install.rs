@@ -134,6 +134,8 @@ pub struct Installed {
     pub restart_failed: Vec<String>,
     pub pruned: Vec<String>,
     pub prune_failed: Vec<String>,
+    /// One line for each config key kept at a value the new release no longer ships.
+    pub notices: Vec<String>,
 }
 
 /// The release name a tarball's own filename promises: `spira-<timestamp>`, extension
@@ -249,9 +251,15 @@ pub fn install(
             .map_err(|e| format!("could not make {} read-only: {e}", dir.display()))?;
     }
 
+    // Before the swap, while `current` still names the release being replaced.
+    let cur_link = cfg.releases.join(crate::activate::CURRENT);
+    let notices = match cur_link.exists() {
+        true => crate::config_delta::converge_in_place(cfg, &dir, &cur_link),
+        false => Vec::new(),
+    };
+
     // Atomically swap the current symlink via rename(2): a temp symlink beside `current`,
     // then renamed over it (same directory, same filesystem).
-    let cur_link = cfg.releases.join(crate::activate::CURRENT);
     fsutil::atomic_symlink(&cur_link, &name)?;
     eprintln!("release: current -> {name}");
 
@@ -327,6 +335,7 @@ pub fn install(
         restart_failed,
         pruned,
         prune_failed,
+        notices,
     })
 }
 

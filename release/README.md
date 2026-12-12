@@ -154,8 +154,9 @@ Before the `current` link moves, in this order:
    plain activation is refused unless the new release and the landed ref both contain the hotfix commit; if
    they do, the hotfix record is cleared as superseded.
 2. The config delta is completed against the release's registry and prepared as a transaction. Keys the
-   release adds get their registered defaults; a new key with no usable default is refused. The added keys
-   are then written to `spira.toml`.
+   release adds get their registered defaults; a new key with no usable default is refused. Keys nobody set
+   move to the release's defaults (see "Shipped defaults"). The added and moved keys are then written to
+   `spira.toml`.
 3. The manifest check: the release tree must match its `MANIFEST`.
 4. Render. Every unit file already installed that the release has a template for is rendered against the
    new release and compared with the file on disk, ignoring `Documentation=` lines. A unit whose gating key
@@ -229,6 +230,29 @@ Details of those steps that an operator meets:
 - **Window indexes.** On an activation, not a rollback, the new release's `spira-lc admin-ensure-indexes` runs
   under a time bound and its answer is printed. It is skipped, with a line saying why, when `spira-lc` runs as
   a system service or `SPIRA_INSTALL_LC_STORE_CONSIDERED` is set. A failure is a warning.
+
+### Shipped defaults
+
+A release's shipped default for a key is the literal default in its registry; a key whose default is
+computed on the box or by procedure has none and is never moved. For each key with one that `spira.toml`
+holds at another value, the writer record (`spira-config writer`) decides:
+
+| Writer record | Value | Result |
+|---|---|---|
+| `operator` or `install` | any | kept |
+| `program` | any | the new default |
+| none | the replaced release's default | the new default |
+| none | any other | kept |
+
+A kept key whose default differs between the replaced release and the new one gets one `release:` line
+naming the key, the kept value, the new default and the record. A key whose record cannot be read, or whose
+value is of another type than the default, is kept and named with the reason. None of this refuses.
+
+`activate` does this with the rest of its config changes, so `rollback` puts a moved value back.
+`install-tarball` does it over the release `current` named before the swap, writing no undo record:
+installing the earlier tarball again moves unrecorded and `program` keys to that release's defaults. It
+adds, drops and renames no key. `config-stage` shows the values an activation would write. Activating or
+installing the release already current changes no default and moves nothing.
 
 ### Deployment adapter
 
@@ -360,7 +384,8 @@ hotfix, and any release a git hook or a live process still refers to.
 
 `install-tarball` is the path for a machine with no checkout. It unpacks a tarball named `spira-<timestamp>`
 beside the other releases, swaps `current`, restarts active harness services and prunes. On a fresh machine
-it first produces `spira.toml` from `--answers` or by asking.
+it first produces `spira.toml` from `--answers` or by asking; over an existing release it moves the keys
+nobody set to the new release's defaults (see "Shipped defaults").
 
 The tarball must be named `spira-<timestamp>.tar.gz` or `.tgz`, and the release directory takes that name
 without the extension; any other name is refused (exit 1) before anything is touched. A release of that name
