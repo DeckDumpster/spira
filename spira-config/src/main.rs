@@ -1713,6 +1713,9 @@ fn cmd_init(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
+        return ExitCode::SUCCESS;
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     let endpoint =
         env_nonempty("SPIRA_METRICS_ENDPOINT").or_else(spira_config::process::metrics_endpoint);
@@ -1731,122 +1734,138 @@ fn main() -> ExitCode {
     spira_otel::metrics::process::finish_exit(code)
 }
 
+type Verb = fn(&[String]) -> ExitCode;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("validate", |args| {
+        cmd_validate(args.get(1).map(String::as_str))
+    }),
+    ("get", |args| {
+        if args.get(1).map(String::as_str) == Some("--running") {
+            match args.get(2) {
+                Some(key) => cmd_get_running(key),
+                None => {
+                    eprintln!("usage: spira-config get --running <KEY>");
+                    ExitCode::FAILURE
+                }
+            }
+        } else {
+            match args.get(1) {
+                Some(path) => cmd_get(path, args.get(2).map(String::as_str)),
+                None => {
+                    eprintln!("usage: spira-config get <path> [file]");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }),
+    ("export", |args| {
+        if args.get(1).map(String::as_str) == Some("--sh") {
+            cmd_export_sh(args.get(2).map(String::as_str))
+        } else {
+            eprintln!("usage: spira-config export --sh [file]");
+            ExitCode::FAILURE
+        }
+    }),
+    ("resolve", |args| {
+        let all = match args.get(1).map(String::as_str) {
+            Some("--sh") => false,
+            Some("--sh-all") => true,
+            _ => {
+                eprintln!("usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut conf_d: Option<String> = None;
+        let mut file: Option<String> = None;
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--conf-d" => {
+                    conf_d = args.get(i + 1).cloned();
+                    if conf_d.is_none() {
+                        eprintln!(
+                            "usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                    i += 2;
+                }
+                other => {
+                    file = Some(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        cmd_resolve_sh(all, file.as_deref(), conf_d.as_deref())
+    }),
+    ("env-bootstrap", |args| {
+        if args.get(1).map(String::as_str) == Some("--sh") {
+            cmd_env_bootstrap_sh()
+        } else {
+            eprintln!("usage: spira-config env-bootstrap --sh");
+            ExitCode::FAILURE
+        }
+    }),
+    ("repo", |args| cmd_repo(&args[1..])),
+    ("retire", |args| cmd_retire(&args[1..])),
+    ("set", |args| match split_release(&args[1..]) {
+        Ok((reg, [path, value, file])) => tell_scheduler(
+            cmd_set(reg.as_ref(), path, value, file),
+            reg.is_none(),
+            path,
+        ),
+        Ok(_) => {
+            eprintln!("usage: spira-config set [--release <dir>] <dotted.path> <value> <file>");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("spira-config set: {e}");
+            ExitCode::FAILURE
+        }
+    }),
+    ("unset", |args| match split_release(&args[1..]) {
+        Ok((reg, [path, file])) => {
+            tell_scheduler(cmd_unset(reg.as_ref(), path, file), reg.is_none(), path)
+        }
+        Ok(_) => {
+            eprintln!("usage: spira-config unset [--release <dir>] <dotted.path> <file>");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("spira-config unset: {e}");
+            ExitCode::FAILURE
+        }
+    }),
+    ("link-model-bin", |args| match args.get(1) {
+        Some(release) => cmd_link_model_bin(release),
+        None => {
+            eprintln!("usage: spira-config link-model-bin <release>");
+            ExitCode::FAILURE
+        }
+    }),
+    ("registry-index", |args| match args.get(1) {
+        Some(home) => cmd_registry_index(home),
+        None => {
+            eprintln!("usage: spira-config registry-index <home>");
+            ExitCode::FAILURE
+        }
+    }),
+    ("init", |args| cmd_init(&args[1..])),
+    ("schema", |_| cmd_schema()),
+    ("rune", |args| cmd_rune(&args[1..])),
+    ("unit", |args| cmd_unit(&args[1..])),
+    ("deps", |args| cmd_deps(&args[1..])),
+    ("local-pass", |args| cmd_local_pass(&args[1..])),
+];
+
 fn dispatch(args: &[String]) -> ExitCode {
-    match args.first().map(String::as_str) {
-        Some("validate") => cmd_validate(args.get(1).map(String::as_str)),
-        Some("get") if args.get(1).map(String::as_str) == Some("--running") => match args.get(2) {
-            Some(key) => cmd_get_running(key),
-            None => {
-                eprintln!("usage: spira-config get --running <KEY>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("get") => match args.get(1) {
-            Some(path) => cmd_get(path, args.get(2).map(String::as_str)),
-            None => {
-                eprintln!("usage: spira-config get <path> [file]");
-                ExitCode::FAILURE
-            }
-        },
-        Some("export") => {
-            if args.get(1).map(String::as_str) == Some("--sh") {
-                cmd_export_sh(args.get(2).map(String::as_str))
-            } else {
-                eprintln!("usage: spira-config export --sh [file]");
-                ExitCode::FAILURE
-            }
-        }
-        Some("resolve") => {
-            let all = match args.get(1).map(String::as_str) {
-                Some("--sh") => false,
-                Some("--sh-all") => true,
-                _ => {
-                    eprintln!("usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let mut conf_d: Option<String> = None;
-            let mut file: Option<String> = None;
-            let mut i = 2;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--conf-d" => {
-                        conf_d = args.get(i + 1).cloned();
-                        if conf_d.is_none() {
-                            eprintln!(
-                                "usage: spira-config resolve --sh|--sh-all [--conf-d DIR] [file]"
-                            );
-                            return ExitCode::FAILURE;
-                        }
-                        i += 2;
-                    }
-                    other => {
-                        file = Some(other.to_string());
-                        i += 1;
-                    }
-                }
-            }
-            cmd_resolve_sh(all, file.as_deref(), conf_d.as_deref())
-        }
-        Some("env-bootstrap") => {
-            if args.get(1).map(String::as_str) == Some("--sh") {
-                cmd_env_bootstrap_sh()
-            } else {
-                eprintln!("usage: spira-config env-bootstrap --sh");
-                ExitCode::FAILURE
-            }
-        }
-        Some("repo") => cmd_repo(&args[1..]),
-        Some("retire") => cmd_retire(&args[1..]),
-        Some("set") => match split_release(&args[1..]) {
-            Ok((reg, [path, value, file])) => tell_scheduler(
-                cmd_set(reg.as_ref(), path, value, file),
-                reg.is_none(),
-                path,
-            ),
-            Ok(_) => {
-                eprintln!("usage: spira-config set [--release <dir>] <dotted.path> <value> <file>");
-                ExitCode::FAILURE
-            }
-            Err(e) => {
-                eprintln!("spira-config set: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        Some("unset") => match split_release(&args[1..]) {
-            Ok((reg, [path, file])) => {
-                tell_scheduler(cmd_unset(reg.as_ref(), path, file), reg.is_none(), path)
-            }
-            Ok(_) => {
-                eprintln!("usage: spira-config unset [--release <dir>] <dotted.path> <file>");
-                ExitCode::FAILURE
-            }
-            Err(e) => {
-                eprintln!("spira-config unset: {e}");
-                ExitCode::FAILURE
-            }
-        },
-        Some("link-model-bin") => match args.get(1) {
-            Some(release) => cmd_link_model_bin(release),
-            None => {
-                eprintln!("usage: spira-config link-model-bin <release>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("registry-index") => match args.get(1) {
-            Some(home) => cmd_registry_index(home),
-            None => {
-                eprintln!("usage: spira-config registry-index <home>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("init") => cmd_init(&args[1..]),
-        Some("schema") => cmd_schema(),
-        Some("rune") => cmd_rune(&args[1..]),
-        Some("unit") => cmd_unit(&args[1..]),
-        Some("deps") => cmd_deps(&args[1..]),
-        Some("local-pass") => cmd_local_pass(&args[1..]),
-        _ => {
+    let serve = args
+        .first()
+        .and_then(|v| spira_config::verbs::find(VERBS, v));
+    match serve {
+        Some(serve) => serve(args),
+        None => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
                  \x20       set|unset|schema|rune|unit|deps|repo> ...\n\
@@ -1889,6 +1908,18 @@ mod contract_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t5p0zsa)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        for v in spira_config::verbs::names(crate::VERBS) {
+            assert!(spira_config::verbs::find(crate::VERBS, v).is_some(), "{v}");
+        }
+        assert_eq!(
+            format!("{:?}", crate::dispatch(&["no-such-verb".to_string()])),
+            format!("{:?}", ExitCode::FAILURE)
+        );
+    }
+
     use super::exit_for_told;
     use std::process::ExitCode;
 

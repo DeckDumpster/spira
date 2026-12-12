@@ -23,6 +23,42 @@ fn fatal(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+type Subcommand = fn(&[String]) -> i32;
+
+/// Answered before the metrics begin, so it has no row below.
+const PIN_EXEC: &str = "pin-exec";
+/// Parsed with the rune modes ([`parse`]), so it has no row below.
+const DIRECT: &str = "direct";
+
+/// The subcommands that take no rune; each is handed the words after its own.
+const SUBCOMMANDS: &[(&str, Subcommand)] = &[
+    // `dwarf dwarf-named <pidfile>` (wave 4.23, sp-0ffox): lib.sh's own one-line shim target
+    // for `dwarf_named` — the only caller left after dwarf_name_take's in-process switch is
+    // cockpit-collect, across the crate boundary, so this stays a real subcommand rather
+    // than an in-process call. Stateless: no --home/conf resolution needed.
+    ("dwarf-named", run_dwarf_named),
+    ("fast-tier", run_fast_tier),
+    ("search-fence", run_search_fence),
+    ("bash-stdin", |_| run_bash_stdin()),
+    ("stop", run_stop),
+    ("capacity", run_capacity),
+];
+
+/// Every top-level verb `dwarf` dispatches; a rune is not one.
+fn verbs() -> impl Iterator<Item = &'static str> {
+    [PIN_EXEC, DIRECT]
+        .into_iter()
+        .chain(spira_config::verbs::names(SUBCOMMANDS))
+}
+
+fn run_dwarf_named(args: &[String]) -> i32 {
+    let Some(pf) = args.first() else {
+        fatal("usage: dwarf dwarf-named <pidfile>");
+    };
+    print!("{}", dwarf::naming::dwarf_named(Path::new(pf)));
+    0
+}
+
 /// Parsed argv, or the usage error.
 pub struct Cli {
     pub home: Option<String>,
@@ -69,7 +105,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             direct: None,
         });
     }
-    if a.first().map(String::as_str) == Some("direct") {
+    if a.first().map(String::as_str) == Some(DIRECT) {
         let req = dwarf::direct::parse_request(&a[1..])?;
         return Ok(Cli {
             home,
@@ -245,7 +281,10 @@ fn run_bash_stdin() -> i32 {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("pin-exec") {
+    if spira_config::verbs::answered(verbs()) {
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(PIN_EXEC) {
         let args: Vec<String> = std::env::args().skip(2).collect();
         let Some((release, cmd)) = args.split_first() else {
             fatal("usage: dwarf pin-exec <release> <command> [args…]")
@@ -263,55 +302,13 @@ fn main() {
         &std::env::args().skip(1).collect::<Vec<_>>(),
     ));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `dwarf dwarf-named <pidfile>` (wave 4.23, sp-0ffox): lib.sh's own one-line shim target
-    // for `dwarf_named` — the only caller left after dwarf_name_take's in-process switch is
-    // cockpit-collect, across the crate boundary, so this stays a real subcommand rather
-    // than an in-process call. Stateless: no --home/conf resolution needed.
-    if args.first().map(String::as_str) == Some("dwarf-named") {
-        let Some(pf) = args.get(1) else {
-            fatal("usage: dwarf dwarf-named <pidfile>");
-        };
-        print!("{}", dwarf::naming::dwarf_named(Path::new(pf)));
-        {
-            let code = 0;
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if args.first().map(String::as_str) == Some("fast-tier") {
-        {
-            let code = run_fast_tier(&args[1..]);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if args.first().map(String::as_str) == Some("search-fence") {
-        {
-            let code = run_search_fence(&args[1..]);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if args.first().map(String::as_str) == Some("bash-stdin") {
-        {
-            let code = run_bash_stdin();
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if args.first().map(String::as_str) == Some("stop") {
-        {
-            let code = run_stop(&args[1..]);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if args.first().map(String::as_str) == Some("capacity") {
-        {
-            let code = run_capacity(&args[1..]);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
+    let subcommand = args
+        .first()
+        .and_then(|v| spira_config::verbs::find(SUBCOMMANDS, v));
+    if let Some(serve) = subcommand {
+        let code = serve(&args[1..]);
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
     }
     let mut cli = match parse(&args) {
         Ok(c) => c,
@@ -508,11 +505,7 @@ fn main() {
 /// The bounded operation label of an argv: a subcommand, `escape`, or the run mode.
 fn operation_of(args: &[String]) -> String {
     match args.first().map(String::as_str) {
-        Some(
-            c @ ("dwarf-named" | "fast-tier" | "search-fence" | "bash-stdin" | "stop" | "capacity"
-            | "pin-exec"),
-        ) => c.to_string(),
-        Some("direct") => "direct".into(),
+        Some(c) if verbs().any(|v| v == c) => c.to_string(),
         _ if args.iter().any(|a| a == "--directed") => "directed".into(),
         _ if args.iter().any(|a| a == "--escape") => "escape".into(),
         _ if args.iter().any(|a| a == "--sweep") => "sweep".into(),
@@ -539,6 +532,24 @@ fn own_unit_in(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(txf6inl)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        for v in crate::verbs() {
+            let served = v == crate::PIN_EXEC
+                || v == crate::DIRECT
+                || spira_config::verbs::find(crate::SUBCOMMANDS, v).is_some();
+            assert!(served, "{v}");
+        }
+        let argv = ["no-such-verb".to_string()];
+        assert!(spira_config::verbs::find(crate::SUBCOMMANDS, &argv[0]).is_none());
+        let cli = crate::parse(&argv).unwrap();
+        assert_eq!(
+            (cli.rune.as_str(), cli.direct.is_none()),
+            ("no-such-verb", true)
+        );
+    }
+
     use super::*;
 
     fn a(v: &[&str]) -> Vec<String> {

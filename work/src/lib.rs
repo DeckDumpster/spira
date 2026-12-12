@@ -604,17 +604,38 @@ pub const VERBS: &[&str] = &[
     "pass-done",
 ];
 
+/// What serves a verb answered in this process.
+#[derive(Clone, Copy)]
+pub enum Local {
+    Crates,
+    Test,
+    StatuteCheck,
+    Review,
+    Law,
+    Checks,
+    Prime,
+    Help,
+}
+
 /// Verbs answered in this process, never sent to the socket.
-pub const LOCAL_VERBS: &[&str] = &[
-    "crates",
-    "test",
-    "statute-check",
-    "review",
-    "law",
-    "checks",
-    "prime",
-    "help",
+pub const LOCAL_VERBS: &[(&str, Local)] = &[
+    ("crates", Local::Crates),
+    ("test", Local::Test),
+    ("statute-check", Local::StatuteCheck),
+    ("review", Local::Review),
+    ("law", Local::Law),
+    ("checks", Local::Checks),
+    ("prime", Local::Prime),
+    ("help", Local::Help),
 ];
+
+/// Every top-level verb `work` dispatches.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    VERBS
+        .iter()
+        .copied()
+        .chain(spira_config::verbs::names(LOCAL_VERBS))
+}
 
 /// The `-p` selection for a branch's diff: every workspace member it touches plus its direct
 /// dependents — the gate's own selection (`gate::compose`), never `--workspace`. A
@@ -1604,5 +1625,20 @@ mod tests {
         .unwrap();
         advance(3);
         assert_eq!(clock.secs(), 21);
+    }
+
+    #[test_id(tgu21eb)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        let accepts = |verb: &str| {
+            spira_config::verbs::find(LOCAL_VERBS, verb).is_some()
+                || !build_request("sp", "sp-abc12", verb, &[], None, "a")
+                    .err()
+                    .is_some_and(|e| e.contains("unknown verb"))
+        };
+        for v in verbs() {
+            assert!(accepts(v), "{v}");
+        }
+        assert!(!accepts("no-such-verb"));
     }
 }

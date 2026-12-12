@@ -137,7 +137,8 @@ pub enum Parsed {
     Command { name: String, command: Command },
 }
 
-const VERBS: [&str; 10] = [
+/// Every top-level verb `spira-sub` dispatches.
+pub const VERBS: [&str; 10] = [
     "run",
     "add",
     "set",
@@ -277,6 +278,16 @@ mod tests {
 
     fn of(words: &[&str]) -> Result<Parsed, String> {
         parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test_id(tlhmre0)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        let accepts = |verb: &str| !of(&[verb]).is_err_and(|e| e.contains("unknown verb"));
+        for v in VERBS {
+            assert!(accepts(v), "{v}");
+        }
+        assert!(!accepts("no-such-verb"));
     }
 
     #[test_id(tj5ow00)]

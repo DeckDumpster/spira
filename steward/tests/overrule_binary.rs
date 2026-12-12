@@ -6,6 +6,8 @@ use std::process::Command;
 const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\n- 2026-12-05: \"approved\"\n## Known departures\nnone\n";
 #[path = "overrule_binary/draft_notes.rs"]
 mod draft_notes;
+#[path = "overrule_binary/verbs.rs"]
+mod verbs;
 
 const DRAFT: &str = "## Build\nthe thing";
 

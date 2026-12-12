@@ -5,6 +5,9 @@ use spira_test_id::test_id;
 use std::time::Duration;
 use testenv::docker::{DockerCli, ProcDocker};
 
+#[path = "docker_client/verbs.rs"]
+mod verbs;
+
 #[test_id(tp2971l)]
 #[test]
 fn the_client_reaches_the_configured_daemon_whatever_docker_host_and_context_say() {

@@ -154,22 +154,49 @@ fn look_verb(args: &[String]) -> i32 {
     out.code
 }
 
+type Verb = fn(&[String]) -> i32;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("brief-check", brief_check),
+    ("look", look_verb),
+    ("rule", rule_verb),
+    ("overrule", overrule_verb),
+    ("machinery", cli::run),
+];
+
 fn main() {
+    if spira_config::verbs::answered(spira_config::verbs::names(VERBS)) {
+        return;
+    }
     spira_otel::metrics::process::begin_with("steward", || {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args.first().map(String::as_str) {
-        Some("brief-check") => brief_check(&args[1..]),
-        Some("look") => look_verb(&args[1..]),
-        Some("rule") => rule_verb(&args[1..]),
-        Some("overrule") => overrule_verb(&args[1..]),
-        Some("machinery") => cli::run(&args[1..]),
-        _ => {
+    let serve = args
+        .first()
+        .and_then(|v| spira_config::verbs::find(VERBS, v));
+    let code = match serve {
+        Some(serve) => serve(&args[1..]),
+        None => {
             eprintln!("{USAGE}");
             rule::CANNOT_TELL
         }
     };
     spira_otel::metrics::process::finish(code);
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(t6f1mvn)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        for v in spira_config::verbs::names(VERBS) {
+            assert!(spira_config::verbs::find(VERBS, v).is_some(), "{v}");
+        }
+        assert!(spira_config::verbs::find(VERBS, "no-such-verb").is_none());
+    }
 }

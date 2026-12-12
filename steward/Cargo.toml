@@ -9,7 +9,6 @@ description = "steward — a product's brief and the rulings that change it (`br
 [[bin]]
 name = "steward"
 path = "src/main.rs"
-test = false
 
 [features]
 integration = ["bead/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration", "decider/integration", "deciders/integration"]

@@ -8,3 +8,4 @@ mod fences;
 mod session_clock;
 mod session_descendants;
 mod session_tmp_ignored;
+mod verbs;

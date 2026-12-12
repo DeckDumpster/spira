@@ -29,7 +29,6 @@ tsd = { path = "../tsd" }
 [[bin]]
 name = "mail"
 path = "src/main.rs"
-test = false
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

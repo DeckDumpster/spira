@@ -60,8 +60,6 @@ fn margin_surface() -> String {
 
 const HELP: &str = "design-review — put a brain design page in front of the operator and say what became of it on review/<key>\n\n  post    --page <path under the wiki>   post the page to Margin (cover note on stdin the first time), or its new text as a new version\n  post    --page <path> --doc <link>     open it for review in a claude.ai doc (the ask on stdin the first time)\n  reply   --page <path> --thread <id>    answer a Margin thread with stdin\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the review (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed [--last-comment <id>|--no-comments]   execute the verdict; a doc review needs the comment read\n  close   --page <path>                  close a Margin review\n  status                                 one line per posted page\n";
 
-const VERBS: &str = "post, reply, comment, seen, verdict, close, status";
-
 /// A page's review id: its topic `review/<key>` and its record's file name.
 pub fn key(page: &str) -> String {
     page.replace('/', "__")
@@ -207,37 +205,63 @@ fn title_of(page: &str, text: &str) -> String {
         })
 }
 
-pub fn run(argv: &[String], ports: &Ports) -> Outcome {
-    let verb = argv.first().map(String::as_str);
-    let result = match verb {
-        Some("-h" | "--help") => return out(HELP.to_string()),
-        Some("post") => flags("post", argv, &["--page", "--doc"], &[])
-            .map(|f| post(f.get("--page"), f.get("--doc"), ports)),
-        Some("reply") => flags("reply", argv, &["--page", "--thread"], &[])
-            .map(|f| reply(f.get("--page"), f.get("--thread"), ports)),
-        Some("comment") => flags(
+type Verb = fn(&[String], &Ports) -> Result<Outcome, String>;
+
+const VERBS: &[(&str, Verb)] = &[
+    ("post", |argv, ports| {
+        flags("post", argv, &["--page", "--doc"], &[])
+            .map(|f| post(f.get("--page"), f.get("--doc"), ports))
+    }),
+    ("reply", |argv, ports| {
+        flags("reply", argv, &["--page", "--thread"], &[])
+            .map(|f| reply(f.get("--page"), f.get("--thread"), ports))
+    }),
+    ("comment", |argv, ports| {
+        flags(
             "comment",
             argv,
             &["--page", "--id", "--author", "--anchor"],
             &[],
         )
-        .map(|f| comment(&f, ports)),
-        Some("seen") => flags("seen", argv, &["--page"], &[]).map(|f| seen(f.get("--page"), ports)),
-        Some("verdict") => flags(
+        .map(|f| comment(&f, ports))
+    }),
+    ("seen", |argv, ports| {
+        flags("seen", argv, &["--page"], &[]).map(|f| seen(f.get("--page"), ports))
+    }),
+    ("verdict", |argv, ports| {
+        flags(
             "verdict",
             argv,
             &["--page", "--last-comment"],
             &["--approved", "--closed", "--no-comments"],
         )
-        .map(|f| verdict(&f, ports)),
-        Some("close") => {
-            flags("close", argv, &["--page"], &[]).map(|f| close(f.get("--page"), ports))
-        }
-        Some("status") => flags("status", argv, &[], &[]).map(|_| status(ports)),
-        Some(other) => Err(format!(
-            "unknown command `{other}`; the commands are {VERBS} (see -h)"
-        )),
-        None => Err(format!("no command; use one of {VERBS} (see -h)")),
+        .map(|f| verdict(&f, ports))
+    }),
+    ("close", |argv, ports| {
+        flags("close", argv, &["--page"], &[]).map(|f| close(f.get("--page"), ports))
+    }),
+    ("status", |argv, ports| {
+        flags("status", argv, &[], &[]).map(|_| status(ports))
+    }),
+];
+
+/// Every top-level verb `design-review` dispatches.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    spira_config::verbs::names(VERBS)
+}
+
+pub fn run(argv: &[String], ports: &Ports) -> Outcome {
+    let listed = || verbs().collect::<Vec<_>>().join(", ");
+    let result = match argv.first().map(String::as_str) {
+        Some("-h" | "--help") => return out(HELP.to_string()),
+        Some(verb) => match spira_config::verbs::find(VERBS, verb) {
+            Some(serve) => serve(argv, ports),
+            None => Err(format!(
+                "unknown command `{verb}`; the commands are {} (see -h)",
+                listed()
+            )),
+        },
+        None => Err(format!("no command; use one of {} (see -h)", listed())),
     };
     result.unwrap_or_else(|e| refuse(2, &e))
 }

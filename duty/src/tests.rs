@@ -286,3 +286,17 @@ fn instants_round_trip_and_a_zone_is_required() {
     assert_eq!(instant::parse("2026-12-05T17:00:00.5Z"), Some(t));
     assert_eq!(instant::parse("2026-12-05T17:00:00"), None);
 }
+
+#[test_id(tllgb32)]
+#[test]
+fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+    let accepts = |verb: &str| {
+        let argv = [verb.to_string()];
+        let done = crate::run(&argv, &mut |_| Err("no store in this test".into()));
+        !done.err.contains("is not a verb")
+    };
+    for v in crate::verbs() {
+        assert!(accepts(v), "{v}");
+    }
+    assert!(!accepts("no-such-verb"));
+}

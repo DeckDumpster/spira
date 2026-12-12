@@ -407,34 +407,33 @@ pub fn planning_watermark() -> Option<Result<Option<u64>, String>> {
     })
 }
 
+type Watermark = fn(&[String]) -> (i32, String);
+
 /// `planning-watermark`, `plane-watermarks` and `skew-check`, which answer with or without a
 /// control store.
+const WATERMARK: &[(&str, Watermark)] = &[
+    (crate::skew::BOTH_VERB, |args| {
+        let control = match planning_watermark() {
+            None => Ok(None),
+            Some(r) => r,
+        };
+        let planning = crate::callers::Bd::planning_watermark(&mut crate::bd::LiveBd);
+        let manifest = args.iter().any(|a| a == "--manifest");
+        crate::skew::both(control, planning, manifest)
+    }),
+    (crate::skew::VERB, |_| match planning_watermark() {
+        None | Some(Ok(None)) => (0, "null".into()),
+        Some(Ok(Some(seq))) => (0, serde_json::json!({ "seq": seq }).to_string()),
+        Some(Err(e)) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+    }),
+    (crate::skew::CHECK_VERB, |_| {
+        let max = spira_config::process::cfg_parse::<u64>("SPIRA_PLANE_SKEW_MAX");
+        crate::skew::served(planning_watermark(), &mut crate::bd::LiveBd, max)
+    }),
+];
+
 fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
-    match args[0].as_str() {
-        crate::skew::BOTH_VERB => {
-            let control = match planning_watermark() {
-                None => Ok(None),
-                Some(r) => r,
-            };
-            let planning = crate::callers::Bd::planning_watermark(&mut crate::bd::LiveBd);
-            let manifest = args.iter().any(|a| a == "--manifest");
-            Some(crate::skew::both(control, planning, manifest))
-        }
-        crate::skew::VERB => Some(match planning_watermark() {
-            None | Some(Ok(None)) => (0, "null".into()),
-            Some(Ok(Some(seq))) => (0, serde_json::json!({ "seq": seq }).to_string()),
-            Some(Err(e)) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
-        }),
-        crate::skew::CHECK_VERB => {
-            let max = spira_config::process::cfg_parse::<u64>("SPIRA_PLANE_SKEW_MAX");
-            Some(crate::skew::served(
-                planning_watermark(),
-                &mut crate::bd::LiveBd,
-                max,
-            ))
-        }
-        _ => None,
-    }
+    spira_config::verbs::find(WATERMARK, &args[0]).map(|serve| serve(args))
 }
 
 /// The verb that says whether a rune is on this install's roster.
@@ -482,27 +481,60 @@ enum Kind {
     Primitive,
 }
 
+/// The verbs served from a store by one kind each; the lifecycle's are [`state`]'s and the two
+/// groups beside it.
+const KINDS: &[(&str, Kind)] = &[
+    (super::gh_closeout::VERB, Kind::Closeout),
+    (super::git_facts::VERB, Kind::GitFact),
+    (super::work_requests::VERB, Kind::WorkRequest),
+];
+
+fn lifecycle_verbs() -> impl Iterator<Item = &'static str> {
+    state::verbs()
+        .chain(readiness::VERBS.iter().copied())
+        .chain(claimable::VERBS.iter().copied())
+}
+
 fn kind_of(verb: &str) -> Option<Kind> {
-    if state::is_verb(verb) || readiness::VERBS.contains(&verb) || claimable::VERBS.contains(&verb)
-    {
+    if lifecycle_verbs().any(|v| v == verb) {
         Some(Kind::Lifecycle)
-    } else if verb == super::gh_closeout::VERB {
-        Some(Kind::Closeout)
-    } else if verb == super::git_facts::VERB {
-        Some(Kind::GitFact)
-    } else if verb == super::work_requests::VERB {
-        Some(Kind::WorkRequest)
     } else if verbs::VERBS.contains(&verb) {
         Some(Kind::Primitive)
     } else {
-        None
+        spira_config::verbs::find(KINDS, verb).copied()
     }
 }
 
+const SECTIONS: &[&[&str]] = &[
+    sections::VERBS,
+    &[sections::lifecycle::VERB, spira_lc::rc::VERB],
+];
+
+fn section_verbs() -> impl Iterator<Item = &'static str> {
+    SECTIONS.iter().copied().flatten().copied()
+}
+
 fn is_sections(verb: &str) -> bool {
-    sections::VERBS.contains(&verb)
-        || verb == sections::lifecycle::VERB
-        || verb == spira_lc::rc::VERB
+    section_verbs().any(|v| v == verb)
+}
+
+/// Whether [`dispatch`] takes `verb`, asked without opening a store.
+#[cfg(test)]
+pub(crate) fn answers(verb: &str) -> bool {
+    spira_config::verbs::find(WATERMARK, verb).is_some()
+        || verb == ROSTERED_VERB
+        || is_sections(verb)
+        || kind_of(verb).is_some()
+}
+
+/// Every verb [`dispatch`] answers.
+pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
+    spira_config::verbs::names(WATERMARK)
+        .chain(std::iter::once(ROSTERED_VERB))
+        .chain(section_verbs())
+        .chain(lifecycle_verbs())
+        .chain(verbs::VERBS.iter().copied())
+        .chain(spira_config::verbs::names(KINDS))
 }
 
 /// The control store's answer to `args`, or `None` for a verb it does not serve.
