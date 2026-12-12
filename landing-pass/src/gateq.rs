@@ -471,25 +471,24 @@ impl GateQueue {
             held.extend(self.read_dir_jobs(&self.dir(Where::Claimed)));
         }
         for (p, j) in held {
-            let _ = fs::create_dir_all(self.dir(Where::Inbox));
-            if fs::rename(&p, self.dir(Where::Inbox).join(j.file())).is_ok() {
-                self.said(&j, QUEUED, json!({}));
-            }
+            self.return_to_inbox(&p, &j);
         }
     }
 
     /// Return one job this slot holds to the inbox, recorded as queued.
     pub fn release(&self, slot: usize, repo: &str, branch: &str, tip: &str) -> Option<Job> {
         let job = self.claimed_job(slot, repo, branch, tip)?;
-        let inbox = self.dir(Where::Inbox);
-        let _ = fs::create_dir_all(&inbox);
-        fs::rename(
-            self.claimed_slot(slot).join(job.file()),
-            inbox.join(job.file()),
-        )
-        .ok()?;
-        self.said(&job, QUEUED, json!({}));
-        Some(job)
+        self.return_to_inbox(&self.claimed_slot(slot).join(job.file()), &job)
+            .then_some(job)
+    }
+
+    fn return_to_inbox(&self, from: &Path, job: &Job) -> bool {
+        let _ = fs::create_dir_all(self.dir(Where::Inbox));
+        let moved = fs::rename(from, self.dir(Where::Inbox).join(job.file())).is_ok();
+        if moved {
+            self.said(job, QUEUED, json!({}));
+        }
+        moved
     }
 
     /// Take the next job for this slot: base fixes first, then express, then lowest
@@ -1328,6 +1327,24 @@ mod tests {
         fs::write(d.join("gate-worker/inbox/junk.json"), "{").unwrap();
         assert_eq!(q.queued().len(), 1);
         assert!(d.join("gate-worker/refused/junk.json").exists());
+    }
+
+    #[test_id(tj0whp1)]
+    #[test]
+    fn releasing_one_claimed_job_returns_it_and_leaves_the_slots_other_claim() {
+        let d = tmpdir("gq-release");
+        let q = GateQueue::new(&d);
+        q.enqueue(&Job::new("r", "spira/sp-1", "sp-1", "t1", false))
+            .unwrap();
+        q.enqueue(&Job::new("s", "spira/sp-2", "sp-2", "t2", false))
+            .unwrap();
+        q.claim_job(0, "r", "spira/sp-1", "t1").unwrap();
+        q.claim_job(0, "s", "spira/sp-2", "t2").unwrap();
+        assert!(q.release(0, "s", "spira/sp-2", "t2").is_some());
+        assert_eq!(q.find("s", "spira/sp-2", "t2"), Some(Where::Inbox));
+        assert_eq!(q.find("r", "spira/sp-1", "t1"), Some(Where::Claimed));
+        assert_eq!(q.running_by_repo().get("s"), None);
+        assert!(q.release(0, "s", "spira/sp-2", "t2").is_none());
     }
 
     #[test_id(tcmzwp9)]
