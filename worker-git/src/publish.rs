@@ -141,7 +141,6 @@ fn read(
     at_forge: bool,
     stopped: bool,
     rec: Option<&PublishRec>,
-    run_dir: &std::path::Path,
 ) -> Result<Seen, String> {
     let mut fetch_began = None;
     let forged = target.map(|(remote, branch)| {
@@ -228,7 +227,7 @@ fn read(
         forge_sha,
         fetch_error,
         fetch_began,
-        fetch_in_activation,
+        fetch_in_activation: false,
         trail,
         diverged,
         pr,
@@ -296,7 +295,7 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
             }
             Some(s) => s,
             None => {
-                let s = read(
+                let mut s = read(
                     (&e.refs, &name),
                     std::path::Path::new(&dir),
                     target.as_ref(),
@@ -304,8 +303,10 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                     at_forge,
                     stopped,
                     publish_rec.as_ref(),
-                    &e.run_dir,
                 )?;
+                s.fetch_in_activation = s.fetch_error.is_some()
+                    && s.fetch_began
+                        .is_some_and(|at| activating_since(&e.run_dir, at));
                 kept().insert(name.clone(), s.clone());
                 s
             }
