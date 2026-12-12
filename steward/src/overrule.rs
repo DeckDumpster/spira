@@ -54,6 +54,14 @@ pub trait Ports: rule::Ports {
         priority: u8,
     ) -> Result<String, String>;
     fn count(&self, product: &str);
+    /// The Skuld request that holds the follow-up `item`, or `item` itself when it is one.
+    fn holder(&self, _item: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Applies the reviews and amendments of `request` that its source check allows.
+    fn apply_held(&self, _request: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -487,7 +495,10 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
     }
     let authority = authority(p, &why, ask)?;
     let why = why.replace('"', "'");
+    let held_by = p.holder(item).map_err(tell)?;
+    let item = held_by.as_deref().unwrap_or(item);
     let content = p.content(item).map_err(tell)?;
+    let held = bead::held(&content.notes, &content.metadata);
     let facts = p.facts(item).map_err(Failure::CannotTell)?;
     let lacking: Vec<_> = bead::source_check::lacking_a_match(&content.notes, &content.metadata)
         .into_iter()
@@ -498,14 +509,21 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
         None => returned_draft(item, &content, request.draft),
     };
     let source_only = matches!(steward, Err(Failure::Refused(Refused::NoReturn(_))));
-    if !lacking.is_empty() && (steward.is_ok() || source_only) {
-        let source = Overruled {
-            judged: lacking,
-            why: why.replace('"', "'"),
-            by: authority.by.clone(),
-            authority: authority.name.clone(),
-        };
-        record_source_overrule(p, item, &source).map_err(Failure::CannotTell)?;
+    if (!lacking.is_empty() || !held.is_empty()) && (steward.is_ok() || source_only) {
+        if !lacking.is_empty() {
+            let source = Overruled {
+                judged: lacking,
+                why: why.replace('"', "'"),
+                by: authority.by.clone(),
+                authority: authority.name.clone(),
+            };
+            record_source_overrule(p, item, &source).map_err(Failure::CannotTell)?;
+        }
+        p.apply_held(item).map_err(|e| {
+            Failure::CannotTell(format!(
+                "the overrule is recorded but the held reviews and amendments of {item} were not applied (run the same command again): {e}"
+            ))
+        })?;
         if source_only {
             return Ok(String::new());
         }
