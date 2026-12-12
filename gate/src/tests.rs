@@ -9978,6 +9978,7 @@ fn fences_fake(paths: &[&str]) -> Fake {
     f.prints("spira/build-fence.sh", &["build-fence"]);
     f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config", "spawn-tally"]);
     f.prints("spira/round-image-preflight.sh", &["round-image-preflight"]);
+    f.prints("spira/testenv-image.sh", &["testenv-image"]);
     f.prints("spira/grafana-load.sh", &["grafana-load"]);
     f.prints("spira/metrics-ready.sh", &["metrics-ready"]);
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
@@ -9992,6 +9993,93 @@ fn fences_fake(paths: &[&str]) -> Fake {
         .collect());
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f
+}
+
+fn image_record(f: &Fake, record: &crate::testenv_image::Record) {
+    f.files.borrow_mut().insert(
+        PathBuf::from(format!("{RUN}/gate-image/{MERGE_SHA}.json")),
+        serde_json::to_string(record).unwrap(),
+    );
+}
+
+const DOCTOR_RED: &str = "STEP 7/9: RUN doctor-check\n26 ok, 3 waived, 1 FAIL\nFAIL docker — not found on PATH and not waived (add to waivers with a reason)\ndoctor-check: image build FAILED";
+
+#[test_id(taobara)]
+#[test]
+fn a_tree_whose_testenv_image_does_not_build_is_the_gates_red_image_build_with_its_step() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    image_record(
+        &f,
+        &crate::testenv_image::Record::Red {
+            evidence: DOCTOR_RED.into(),
+        },
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    let said = f.stderr();
+    assert!(said.contains("reason=image-build"), "{said}");
+    assert!(said.contains("STEP 7/9: RUN doctor-check"), "{said}");
+    assert!(said.contains("FAIL docker — not found on PATH"), "{said}");
+}
+
+#[test_id(t8haf1p)]
+#[test]
+fn an_image_build_still_running_when_the_tests_end_leaves_a_pass_naming_the_batcher() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    image_record(
+        &f,
+        &crate::testenv_image::Record::Building {
+            image: String::new(),
+        },
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.stderr().contains("left to the batcher"), "{}", f.stderr());
+}
+
+#[test_id(th341hl)]
+#[test]
+fn an_image_build_the_host_could_not_run_is_no_verdict_never_a_red() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    image_record(
+        &f,
+        &crate::testenv_image::Record::Fault {
+            cause: "the host is out of disk space for the image build".into(),
+        },
+    );
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(!f.stderr().contains("reason=image-build"), "{}", f.stderr());
+    assert!(f.stderr().contains("out of disk space"), "{}", f.stderr());
+}
+
+#[test_id(twffkek)]
+#[test]
+fn a_step_that_could_not_reach_the_backend_is_no_verdict_naming_it() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            75,
+            "testenv-image: could not run: testenv: the docker container backend does not answer"
+                .into(),
+        ),
+    );
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    let said = f.stderr();
+    assert!(said.contains("the testenv-image fence could not run — testenv: the docker container backend does not answer"), "{said}");
+    assert!(!said.contains("reason=image-build"), "{said}");
+}
+
+#[test_id(tnt20tf)]
+#[test]
+fn a_built_image_leaves_a_plain_pass() {
+    let f = fences_fake(&["spira/deps.toml"]);
+    image_record(
+        &f,
+        &crate::testenv_image::Record::Ready {
+            image: String::new(),
+        },
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(!f.stderr().contains("batcher"), "{}", f.stderr());
 }
 
 #[test_id(tl6wvtd)]

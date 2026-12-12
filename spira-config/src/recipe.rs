@@ -24,6 +24,11 @@ pub const TAG_INPUTS: [&str; 5] = [
 
 pub use round_codes::HAND_BUILD;
 
+/// What `testenv container image --no-build` exits with when only a build would give the image.
+pub const IMAGE_ABSENT_RC: i32 = 66;
+/// What it exits with when the selected container backend does not answer.
+pub const IMAGE_BACKEND_UNREACHABLE_RC: i32 = 69;
+
 pub fn touches_tag_input<S: AsRef<str>>(changed: &[S]) -> bool {
     changed.iter().any(|p| TAG_INPUTS.contains(&p.as_ref()))
 }
@@ -89,6 +94,40 @@ fn is_directive(comment: &str) -> bool {
         c.strip_prefix(k)
             .is_some_and(|r| r.trim_start().starts_with('='))
     })
+}
+
+/// Whether `line` opens a build step: `STEP n/m:` or, in a multi-stage build, `[i/n] STEP n/m:`.
+pub fn is_step_header(line: &str) -> bool {
+    let line = line
+        .strip_prefix('[')
+        .and_then(|r| r.split_once("] "))
+        .map_or(line, |(_, rest)| rest);
+    let Some((count, _)) = line.strip_prefix("STEP ").and_then(|r| r.split_once(':')) else {
+        return false;
+    };
+    count.split_once('/').is_some_and(|(a, b)| {
+        !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+    })
+}
+
+/// The log from its last STEP header to the end; the last 40 lines when it holds none.
+pub fn failing_step(log: &str) -> &str {
+    let mut at = 0;
+    let mut last = None;
+    for l in log.split_inclusive('\n') {
+        if is_step_header(l) {
+            last = Some(at);
+        }
+        at += l.len();
+    }
+    let from = last.unwrap_or_else(|| {
+        let lines: Vec<&str> = log.split_inclusive('\n').collect();
+        lines[..lines.len().saturating_sub(40)]
+            .iter()
+            .map(|l| l.len())
+            .sum()
+    });
+    &log[from..]
 }
 
 #[cfg(test)]

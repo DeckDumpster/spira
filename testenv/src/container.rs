@@ -4,7 +4,6 @@
 
 use crate::prune::Landing;
 use crate::settings::Source;
-use regex::Regex;
 use spira_config::bounded::Counted as _;
 use spira_config::container_backend::Backend;
 use spira_config::process::{cfg, cfg_parse};
@@ -52,7 +51,9 @@ pub const DEFAULT_NAME: &str = "spira-testenv";
 pub const TESTENV_LABEL: &str = "spira.testenv=1";
 
 /// `up --no-build` found no image: the trial ends NO_VERDICT image-not-ready.
-pub const RC_IMAGE_NOT_READY: i32 = 66;
+pub const RC_IMAGE_NOT_READY: i32 = spira_config::recipe::IMAGE_ABSENT_RC;
+/// `image --no-build`: the selected backend does not answer.
+pub const RC_BACKEND_UNREACHABLE: i32 = spira_config::recipe::IMAGE_BACKEND_UNREACHABLE_RC;
 
 fn user_runtime() -> String {
     format!("{}/{SPIRA_UID}", system_paths::RUN_USER)
@@ -205,7 +206,7 @@ pub const USAGE: &[&str] = &[
     "  probe   [--name NAME]",
     "  running  # the name of every running container on the selected backend, one per line",
     "  tag     [--tree PATH]  # print the computed image tag (the build closure hash) of PATH's Containerfile",
-    "  image   [--tree PATH]  # acquire the image (pull if configured, else build); print its ref",
+    "  image   [--tree PATH] [--keep-log FILE | --no-build]  # acquire the image (pull if configured, else build); print its ref; --no-build never builds: 66 absent, 69 backend unreachable",
     "  publish          # push the image to SPIRA_TESTENV_REGISTRY under that tag",
     "  prune   [--current REF]  # remove superseded and dangling images; sweep the unit target volumes to their cap",
 ];
@@ -748,6 +749,28 @@ impl Driver<'_> {
                 0
             }
             None => 1,
+        }
+    }
+
+    /// Present or pulled, never built: [`RC_IMAGE_NOT_READY`] when only a build would give it,
+    /// [`RC_BACKEND_UNREACHABLE`] when the backend cannot say.
+    pub fn cmd_image_no_build(&self) -> i32 {
+        if self.host.engine(&sv(&["info"]), Io::Quiet).0 != 0 {
+            self.err(&format!(
+                "testenv: the {} container backend does not answer",
+                self.host.backend().name()
+            ));
+            return RC_BACKEND_UNREACHABLE;
+        }
+        if self.image_tag().is_none() {
+            return 1;
+        }
+        match self.acquire_image(false) {
+            Some(i) => {
+                self.host.out(&i);
+                0
+            }
+            None => RC_IMAGE_NOT_READY,
         }
     }
 
@@ -1551,27 +1574,23 @@ impl Driver<'_> {
 
     pub fn dispatch(&self, args: &[String]) -> i32 {
         let rest = args.get(1..).unwrap_or(&[]);
-        let tree_args = match rest {
-            [flag, tree] if flag == "--tree" => Some((tree, None)),
-            [flag, tree, kflag, path] if flag == "--tree" && kflag == "--keep-log" => {
-                Some((tree, Some(path)))
-            }
-            _ => None,
-        };
-        if let (Some(verb @ ("tag" | "image")), Some((tree, keep))) =
-            (args.first().map(String::as_str), tree_args)
+        if let (Some(verb @ ("tag" | "image")), Some((tree, keep, no_build))) =
+            (args.first().map(String::as_str), tree_flags(rest))
         {
-            if !tree.is_empty() && keep.is_none_or(|k| !k.is_empty() && verb == "image") {
+            let usable = !tree.is_empty()
+                && keep.is_none_or(|k| !k.is_empty() && verb == "image")
+                && (!no_build || verb == "image");
+            if usable {
                 let mut conf = self.conf_for_tree(Path::new(tree));
                 conf.keep_log = keep.map(PathBuf::from);
                 let d = Driver {
                     host: self.host,
                     conf: &conf,
                 };
-                return if verb == "tag" {
-                    d.cmd_tag()
-                } else {
-                    d.cmd_image()
+                return match (verb, no_build) {
+                    ("tag", _) => d.cmd_tag(),
+                    (_, true) => d.cmd_image_no_build(),
+                    _ => d.cmd_image(),
                 };
             }
         }
@@ -1595,33 +1614,19 @@ impl Driver<'_> {
     }
 }
 
-pub fn is_step_header(line: &str) -> bool {
-    static STEP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    STEP.get_or_init(|| {
-        Regex::new(r"^(\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+:").expect("static regex")
-    })
-    .is_match(line)
+/// `--tree PATH [--keep-log FILE | --no-build]`.
+fn tree_flags(rest: &[String]) -> Option<(&String, Option<&String>, bool)> {
+    match rest {
+        [flag, tree] if flag == "--tree" => Some((tree, None, false)),
+        [flag, tree, kflag, path] if flag == "--tree" && kflag == "--keep-log" => {
+            Some((tree, Some(path), false))
+        }
+        [flag, tree, nb] if flag == "--tree" && nb == "--no-build" => Some((tree, None, true)),
+        _ => None,
+    }
 }
 
-/// The log from its last STEP header to the end; the last 40 lines when it holds none.
-pub fn failing_step(log: &str) -> &str {
-    let mut at = 0;
-    let mut last = None;
-    for l in log.split_inclusive('\n') {
-        if is_step_header(l) {
-            last = Some(at);
-        }
-        at += l.len();
-    }
-    let from = last.unwrap_or_else(|| {
-        let lines: Vec<&str> = log.split_inclusive('\n').collect();
-        lines[..lines.len().saturating_sub(40)]
-            .iter()
-            .map(|l| l.len())
-            .sum()
-    });
-    &log[from..]
-}
+pub use spira_config::recipe::{failing_step, is_step_header};
 
 /// The `executable` cargo reports for the binary target `name`, from
 /// `--message-format=json-render-diagnostics` output: wherever the target directory is.

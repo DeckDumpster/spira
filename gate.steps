@@ -33,6 +33,7 @@ own gate/
 own spira/lint-staged.sh
 own spira/build-fence.sh
 own spira/round-image-preflight.sh
+own spira/testenv-image.sh
 own spira/grafana-load.sh
 own spira/metrics-ready.sh
 own spira/container-client.sh
@@ -68,6 +69,8 @@ step bash spira/build-fence.sh
 # The merged tree's complete test fixture config must resolve every key the tree reads: a tip
 # that retires a key the landing ref still reads cannot compute a round's image.
 bin SPIRA_FIXTURE_BIN gate
+# The image step runs the same build of the gate under a name of its own, so its fence is not named for the gate.
+bin GATE_IMAGE_BIN gate
 # spawn-tally: library code spira-runtime links starts no program past the starts tally. It shares the
 # line above's step because a round names a step after its bin, and two steps reading one bin collide.
 # A release gate older than the subcommand would read its name as a branch, so only a gate that
@@ -75,6 +78,8 @@ bin SPIRA_FIXTURE_BIN gate
 step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE" && { ! "$SPIRA_FIXTURE_BIN" -h | grep -q 'gate spawn-tally ' || "$SPIRA_FIXTURE_BIN" spawn-tally --tree . --base "$SPIRA_GATE_BASE"; }
 # A branch touching a round-image recipe input runs the image setup in a base-OS container; any other branch skips it.
 step bash spira/round-image-preflight.sh
+# A branch touching an input of the testenv image tag gets that image: present, pulled or built; a build that fails on the tree is the gate's red image-build. Any other branch pays the diff.
+step bash spira/testenv-image.sh --base "$SPIRA_GATE_BASE"
 # A branch touching Grafana provisioning, dashboards or the pinned image starts that Grafana on them; any other skips.
 step bash spira/grafana-load.sh --base "$SPIRA_GATE_BASE"
 # A branch touching stack.env or metrics-stack.sh starts each pinned image and waits for the ready text the launcher waits for; any other skips.
