@@ -334,7 +334,7 @@ fn a_wake_probes_with_the_pass_it_heard_carries_it_and_asks_again_a_cadence_on()
     let look: Look = serde_json::from_str(&p.input).unwrap();
     assert_eq!((look.lastpass, look.config), (90, config().pinned));
     assert_eq!(d.carry, Carry { lastpass: 90 });
-    assert_eq!(d.next_wake_ms, Some(4_000 + 3_600_000));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(t1fetwm)]

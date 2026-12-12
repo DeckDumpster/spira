@@ -225,19 +225,19 @@ fn the_ref_read_asks_the_store_for_every_github_ref_and_nothing_else() {
 
 #[test_id(tu71v0e)]
 #[test]
-fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_looks_again_a_retry_later() {
+fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_owes_a_read_to_the_next_cause() {
     let carry = seen(&[1]);
     let d = turn_with(Event::Woke, &carry, NOW_MS, Err("the store is down"), &[]);
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
-    assert_eq!(d.carry.look_at, d.next_wake_ms);
+    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.carry.look_at, Some(NOW_MS), "a read is owed");
     let unreadable = Facts {
         reads: [(REFS.to_string(), "not json".to_string())].into(),
         ..Facts::default()
     };
     let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&unreadable), &[]);
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tfluuqf)]
@@ -505,7 +505,7 @@ fn a_rate_limited_read_wakes_at_the_reset_and_a_retry_apart_when_it_names_none_a
     assert!(requests(&d).is_empty());
     for reset in [0, NOW - 1] {
         let d = observed(&Carry::default(), &rate_limited(reset));
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
+        assert_eq!(d.next_wake_ms, Some(10_008_001_000), "only the alarm's own bound");
     }
 }
 
@@ -554,7 +554,7 @@ fn a_page_that_errored_or_is_missing_leaves_the_slug_untouched_and_a_failed_read
     let d = observed(&carry, &s);
     assert!(requests(&d).is_empty());
     assert_eq!(d.carry.seen, carry.seen);
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(d.next_wake_ms, None);
     s.pages.clear();
     let d = observed(&carry, &s);
     assert_eq!((d.carry.seen, d.next_wake_ms), (carry.seen, None));
@@ -791,7 +791,7 @@ fn a_failed_declared_read_leaves_the_reopen_for_a_later_turn_and_decides_the_res
     let d = observed_with(&carry, &s, &facts);
     let filed: Vec<_> = requests(&d).iter().filter(|r| r.name == FILE_WORK).map(|r| r.key.clone()).collect();
     assert_eq!(filed, ["github:org/repo#10"]);
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tlcy52b)]
@@ -890,7 +890,7 @@ fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_looked_at_
     let failed = filed_answer(FILE_WORK, "github:org/repo#1", Outcome::Failed("no".into()), NOW_MS);
     let r = &failed.carry.refused["github:org/repo#1"];
     assert_eq!((r.why.as_str(), r.door, r.bead_repo.as_str()), ("no", false, "brepo"));
-    assert_eq!(failed.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(failed.next_wake_ms, None);
     let door = filed_answer(
         FILE_UNTRUSTED,
         "github-untrusted:org/repo#2",
@@ -903,7 +903,7 @@ fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_looked_at_
     assert!(fine.carry.refused.is_empty() && fine.next_wake_ms.is_none());
     let untrusted_failed = filed_answer(FILE_UNTRUSTED, "github-untrusted:org/repo#4", Outcome::Failed("x".into()), NOW_MS);
     assert!(untrusted_failed.carry.refused.is_empty());
-    assert_eq!(untrusted_failed.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(untrusted_failed.next_wake_ms, None);
 }
 
 fn said(carry: &Carry, name: &str, repo: &str, outcome: Outcome) -> Carry {
@@ -988,14 +988,13 @@ fn an_answer_that_failed_or_timed_out_is_looked_at_again_at_the_earlier_of_a_ret
         turn_with(answer(decider::STORE_CALL, "", outcome), carry, 100, Ok(&Facts::default()), &[])
     };
     let mut carry = Carry::default();
-    assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, Some(100 + RETRY_MS));
+    assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, None);
     carry.look_at = Some(300);
     let d = failed(&carry, Outcome::TimedOut { lost_at_restart: false });
-    assert_eq!((d.next_wake_ms, d.carry.look_at), (Some(300), Some(300)));
-    carry.look_at = Some(100 + RETRY_MS + 5);
-    assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, Some(100 + RETRY_MS));
+    assert_eq!((d.next_wake_ms, d.carry.look_at), (Some(300), Some(100)));
     carry.look_at = Some(50);
-    assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, Some(100 + RETRY_MS));
+    let d = failed(&carry, Outcome::Failed("no".into()));
+    assert_eq!((d.next_wake_ms, d.carry.look_at), (None, Some(100)));
 }
 
 #[test_id(tifqcii)]
@@ -1007,7 +1006,7 @@ fn a_lost_observe_a_success_or_a_request_lost_at_restart_asks_for_nothing_it_did
     let lost = ask(decider::STORE_CALL, Outcome::TimedOut { lost_at_restart: true });
     assert!(lost.effects.is_empty() && lost.next_wake_ms.is_none());
     let observe_failed = ask(OBSERVE, Outcome::Failed("no token".into()));
-    assert_eq!(observe_failed.next_wake_ms, Some(100 + RETRY_MS));
+    assert_eq!(observe_failed.next_wake_ms, None);
     let not_a_snapshot = ask(OBSERVE, Outcome::Succeeded("garbage".into()));
     assert!(not_a_snapshot.effects.is_empty() && not_a_snapshot.next_wake_ms.is_none());
 }

@@ -120,7 +120,7 @@ fn a_wake_with_no_refused_row_asks_nothing_but_files_what_is_pending() {
 
 #[test_id(t8g3ze4)]
 #[test]
-fn rows_the_store_cannot_list_are_tried_again_a_minute_later() {
+fn rows_the_store_cannot_list_arm_no_retry() {
     let d = Decide::default().decide(&Input {
         event: &Event::Woke,
         now_ms: 5,
@@ -129,13 +129,13 @@ fn rows_the_store_cannot_list_are_tried_again_a_minute_later() {
         carried: &(),
         config: &config(),
     });
-    assert_eq!((d.effects.len(), d.next_wake_ms), (0, Some(5 + AFTER_FAILURE_MS)));
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
     let garbled = Facts {
         reads: [(INCIDENTS.to_string(), "not json".to_string())].into(),
         ..Facts::default()
     };
     let d = turn_on(Event::Woke, 5, &garbled);
-    assert_eq!((d.effects.len(), d.next_wake_ms), (0, Some(5 + AFTER_FAILURE_MS)));
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
 }
 
 #[test_id(txl7rot)]
@@ -231,16 +231,16 @@ fn a_pass_that_claimed_rows_is_looked_at_again_in_a_second_and_one_that_only_fai
     };
     assert_eq!(pass(2, 0).next_wake_ms, Some(10 + CADENCE_MS));
     assert_eq!(pass(1, 3).next_wake_ms, Some(10 + CADENCE_MS));
-    assert_eq!(pass(0, 1).next_wake_ms, Some(10 + AFTER_FAILURE_MS));
+    assert_eq!(pass(0, 1).next_wake_ms, None);
     assert_eq!(pass(0, 0).next_wake_ms, None);
 }
 
 #[test_id(tzym7zn)]
 #[test]
-fn a_failed_look_or_pass_is_tried_again_a_minute_later() {
+fn a_failed_look_or_pass_arms_no_retry() {
     for effect in [OBSERVE, RUN] {
         let d = turn(answered(effect, Outcome::Failed("no".into())), 1_000);
-        assert_eq!(d.next_wake_ms, Some(1_000 + AFTER_FAILURE_MS), "{effect}");
+        assert_eq!(d.next_wake_ms, None, "{effect}");
         assert!(d.effects.is_empty());
     }
 }

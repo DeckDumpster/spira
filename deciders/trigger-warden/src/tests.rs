@@ -238,7 +238,7 @@ fn a_wake_probes_with_the_pinned_config_and_asks_again_a_cadence_on() {
         serde_json::from_str::<BTreeMap<String, String>>(&p.input).unwrap(),
         config().pinned
     );
-    assert_eq!(d.next_wake_ms, Some(4_000 + 600_000));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tb7gpc4)]

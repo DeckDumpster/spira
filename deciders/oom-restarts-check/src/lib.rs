@@ -101,6 +101,15 @@ impl Probe for Decide {
         })
     }
 
+    fn due(body: &str, own: &Rows, now_s: i64) -> Option<i64> {
+        let seen: Seen = serde_json::from_str(body).ok()?;
+        own.values()
+            .filter(|r| r.last_oom > 0)
+            .map(|r| r.last_oom + seen.hold_secs)
+            .filter(|end| *end > now_s)
+            .min()
+    }
+
     fn max_file(cfg: &Config) -> usize {
         cfg.max_file
     }
@@ -109,6 +118,7 @@ impl Probe for Decide {
 impl Decider for Decide {
     type State = Carry<Rows>;
     type Config = Config;
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS
@@ -297,7 +307,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(d.next_wake_ms, Some(T0 as u64 * 1000 + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(txj2ph2)]

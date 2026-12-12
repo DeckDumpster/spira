@@ -217,5 +217,5 @@ fn an_observe_that_did_not_answer_asks_nothing_and_puts_its_rows_again_at_the_ca
     assert!(acts(&d).is_empty() && asked_of(&d).is_empty());
     assert!(!d.carry.observing);
     assert_eq!(d.carry.waiting.len(), 1);
-    assert_eq!(d.next_wake_ms, Some(10_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }

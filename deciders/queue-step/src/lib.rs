@@ -1621,10 +1621,6 @@ fn close_call(a: &Act) -> Option<Effect> {
     )))
 }
 
-fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    [a, b].into_iter().flatten().min()
-}
-
 fn ran_from_facts(input: &str, body: &str) -> Option<UnitRan> {
     let handle: UnitHandle = serde_json::from_str(input).ok()?;
     let facts: UnitFacts = serde_json::from_str(body).ok()?;
@@ -1820,8 +1816,6 @@ impl Decide {
                 lost_at_restart: true
             }
         );
-        let retry = (!matches!(outcome, Answer::Succeeded(_)) && !lost)
-            .then_some(input.now_ms + CADENCE_MS);
         let name = asked.name.as_str();
         if name == UNIT_FACTS {
             return match outcome {
@@ -1831,10 +1825,7 @@ impl Decide {
             };
         }
         if name == decider::STORE_CALL {
-            return self.unchanged(
-                input,
-                earliest(next_due(input.carried, input.now_ms), retry),
-            );
+            return self.unchanged(input, next_due(input.carried, input.now_ms));
         }
         if name == WATCH_PUBLISH {
             let again = lost
@@ -1851,7 +1842,7 @@ impl Decide {
             (OBSERVE, Answer::Succeeded(body)) => {
                 return match serde_json::from_str::<Snapshot>(body) {
                     Ok(snap) => self.observed(input, snap),
-                    Err(_) => self.unchanged(input, Some(input.now_ms + CADENCE_MS)),
+                    Err(_) => self.unchanged(input, None),
                 };
             }
             (FORGE_READ, Answer::Succeeded(body)) => {
@@ -1860,14 +1851,14 @@ impl Decide {
                     .zip(serde_json::from_str::<ForgeAnswer>(body).ok());
                 return match read {
                     Some((ask, answer)) => self.settled(input, &ask, &answer),
-                    None => self.unchanged(input, Some(input.now_ms + CADENCE_MS)),
+                    None => self.unchanged(input, None),
                 };
             }
-            (OBSERVE | FORGE_READ, _) => return self.unchanged(input, retry),
+            (OBSERVE | FORGE_READ, _) => return self.unchanged(input, None),
             _ => {}
         }
         let Ok(step) = serde_json::from_str::<Step>(&asked.input) else {
-            return self.unchanged(input, retry);
+            return self.unchanged(input, None);
         };
         let (ok, body) = match outcome {
             Answer::Succeeded(body) => (true, body.clone()),
@@ -1877,7 +1868,7 @@ impl Decide {
             Answer::TimedOut { .. } => (false, format!("timed out after {} ms", deadline_of(name))),
         };
         let (next, acts) = on_outcome(input.carried, name, ok, &body, &step, input.now_ms);
-        let wake = earliest(next_due(&next, input.now_ms), retry);
+        let wake = next_due(&next, input.now_ms);
         Decision {
             effects: effects_of(acts),
             carry: next,

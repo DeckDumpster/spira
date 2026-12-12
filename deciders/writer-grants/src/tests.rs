@@ -217,7 +217,7 @@ fn an_unreadable_fact_or_answer_changes_nothing_and_the_wake_is_still_armed() {
         config: &config(),
     });
     assert!(refused.effects.is_empty() && refused.carry == held.carry);
-    assert_eq!(refused.next_wake_ms, Some(NOW_MS + INTERVAL_MS));
+    assert_eq!(refused.next_wake_ms, None);
     let facts = Facts {
         reads: [(VERDICT.to_string(), "not a verdict".to_string())].into(),
         ..Facts::default()
@@ -258,7 +258,7 @@ fn a_failed_probe_changes_nothing() {
 #[test]
 fn a_wake_asks_again_a_period_later_and_an_answer_arms_none() {
     let d = woke(&snap(|_| {}), &Carry::default(), NOW_MS);
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + INTERVAL_MS));
+    assert_eq!(d.next_wake_ms, None);
     let verdict = snap(|s| s.error = Some("boom".into()));
     assert_eq!(beside_activation(&verdict, &Carry::default(), false).next_wake_ms, None);
 }
@@ -325,5 +325,5 @@ fn the_decider_asks_the_stores_verdict_and_wakes_at_the_interval_of_its_declared
         carried: &Carry::default(),
         config: &config,
     });
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + 90_000));
+    assert_eq!(d.next_wake_ms, None);
 }

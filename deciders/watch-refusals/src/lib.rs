@@ -251,7 +251,7 @@ fn woke(carry: &Carry, facts: Result<&Facts, &str>, now_ms: u64, cfg: &Config) -
                 body: why,
             }],
             carry: carry.clone(),
-            next_wake_ms: Some(now_ms + CADENCE_MS),
+            next_wake_ms: None,
         },
     }
 }

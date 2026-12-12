@@ -262,8 +262,8 @@ fn lost(carry: &Carry, asked: &Asked) -> Turn {
 }
 
 /// The observe's reading with the declared sections: the turn, and the second after the Alarms
-/// section reaches its target latency. A snapshot that cannot be read is looked at again a
-/// cadence later; a reading that does not decode changes nothing.
+/// section reaches its target latency. A snapshot that cannot be read or a reading that does not
+/// decode changes nothing.
 fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
     let (carry, now_ms) = (input.carried, input.now_ms);
     let snapshot = input
@@ -275,10 +275,7 @@ fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
                 .map_err(|e| format!("section snapshot answered non-JSON: {e}"))
         });
     let Ok(snapshot) = snapshot else {
-        return (
-            Ok((carry.clone(), vec![])),
-            Some(now_ms + input.config.cadence_ms),
-        );
+        return (Ok((carry.clone(), vec![])), None);
     };
     let Ok(reading) = serde_json::from_str::<ap::AttemptReading>(body) else {
         return (Ok((carry.clone(), vec![])), None);
@@ -291,19 +288,17 @@ fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
     )
 }
 
-/// What an answer asks: the observe's reading decides; a floor ask's answer moves the floor; a
-/// publish that failed is asked again a cadence later, since nothing else would before the
-/// section's deadline; anything else answered changes nothing.
+/// What an answer asks: the observe's reading decides; a floor ask's answer moves the floor;
+/// anything else answered changes nothing.
 fn answered(
     input: &Input<'_, Carry, Config>,
     asked: &Asked,
     outcome: &Outcome,
 ) -> (Turn, Option<u64>) {
-    let (carry, now_ms) = (input.carried, input.now_ms);
-    let again = Some(now_ms + input.config.cadence_ms);
+    let carry = input.carried;
     match (asked.name.as_str(), outcome) {
         (OBSERVE, Outcome::Succeeded(body)) => read(input, body),
-        (OBSERVE, _) => (Ok((carry.clone(), vec![])), again),
+        (OBSERVE, _) => (Ok((carry.clone(), vec![])), None),
         (_, Outcome::Shadowed) => (Ok((carry.clone(), vec![])), None),
         (
             _,
@@ -314,9 +309,6 @@ fn answered(
         (FLOOR_ASK, Outcome::Succeeded(body)) => (floor_answered(carry, true, body), None),
         (FLOOR_ASK, Outcome::Failed(body)) => (floor_answered(carry, false, body), None),
         (FLOOR_ASK, Outcome::TimedOut { .. }) => (floor_answered(carry, false, ""), None),
-        (PUBLISH, Outcome::Failed(_) | Outcome::TimedOut { .. }) => {
-            (Ok((carry.clone(), vec![])), again)
-        }
         (PAGE | PUBLISH | ATTEMPT, _) => (Ok((carry.clone(), vec![])), None),
         (other, _) => (
             Err(format!("{NAME}: no answer of {other} is expected")),

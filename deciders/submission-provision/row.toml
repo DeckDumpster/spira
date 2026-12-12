@@ -2,3 +2,6 @@ stream = "task.submission-provision"
 
 [pools]
 "submission-provision.observe" = "store"
+[period]
+duty = "poll"
+why = "the tailnet coming up, which the certificate waits on, sends no event"

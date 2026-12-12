@@ -16,7 +16,11 @@ impl alarm::Rule for Rule {
     const ASKS: &'static [Ask] = &[Ask::Published {
         fact: fact::GATE,
     }];
-    const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, "gate.log")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, "gate.log"),
+        alarm::WORLD[0],
+        alarm::WORLD[1],
+    ];
 
     fn findings(d: &SweepData, who: &Who) -> Vec<Finding> {
         escalate::gate_slow(d, who)

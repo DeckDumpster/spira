@@ -154,7 +154,7 @@ fn facts_the_store_could_not_give_or_that_are_unreadable_run_nothing_and_ask_aga
     let missing = turn(&Event::Woke, Ok(&Facts::default()), NOW_MS);
     for d in [down, garbled, missing] {
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 

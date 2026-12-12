@@ -1,0 +1,3 @@
+[period]
+duty = "sampler"
+why = "tmpfs and PSI counters no event reports"

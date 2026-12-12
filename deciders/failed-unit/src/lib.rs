@@ -31,8 +31,8 @@ pub struct Carry {
 }
 
 /// When a run not yet escalated reaches its warning age, or an alarm's window ends, in epoch
-/// seconds past `now_ms`; at the latest the next sweep.
-fn next_wake_ms(carry: &Carry, d: &SweepData, now_ms: u64) -> u64 {
+/// seconds past `now_ms`.
+fn next_wake_ms(carry: &Carry, d: &SweepData, now_ms: u64) -> Option<u64> {
     let warn = u64::try_from(d.limits.failed_units_warn_mins).unwrap_or(0) * 60;
     let ages: Vec<u64> = carry
         .rows
@@ -104,7 +104,7 @@ impl Decide {
         Decision {
             effects,
             carry,
-            next_wake_ms: Some(wake),
+            next_wake_ms: wake,
         }
     }
 }
@@ -112,6 +112,9 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    const UNITS: &'static [&'static str] = &["*"];
+    const WATCHES: &'static [decider::Watch] = &alarm::WORLD;
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS
@@ -128,19 +131,17 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let next = input.now_ms + CADENCE_MS;
-        let quiet = |wake| Decision {
+        let quiet = || Decision {
             effects: vec![],
             carry: input.carried.clone(),
-            next_wake_ms: wake,
+            next_wake_ms: None,
         };
         match input.event {
             Event::Woke => match alarm::read_fact(&input.facts, fact::FAILED_UNITS) {
                 Some(d) if !d.halted() => self.pass(input.config, input.carried, &d, input.now_ms),
-                _ => quiet(Some(next)),
+                _ => quiet(),
             },
-            Event::Answered { asked, .. } if alarm::is_read(asked) => quiet(Some(next)),
-            Event::Answered { .. } | Event::Heard { .. } => quiet(None),
+            Event::Answered { .. } | Event::Heard { .. } => quiet(),
         }
     }
 }

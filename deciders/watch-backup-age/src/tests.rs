@@ -169,19 +169,19 @@ fn a_wake_probes_the_stamps_and_arms_the_next_wake_a_cadence_later() {
         panic!("one probe: {:?}", d.effects)
     };
     assert_eq!((probe.name.as_str(), probe.input.as_str(), probe.deadline_ms), (OBSERVE, "", 5_000));
-    assert_eq!(d.next_wake_ms, Some(5_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     assert_eq!(d.carry, Carry::Ok);
 }
 
 #[test_id(tp7rerc)]
 #[test]
-fn an_answer_wakes_at_the_first_fresh_stamps_expiry_when_that_is_before_the_cadence_and_at_the_cadence_otherwise() {
+fn an_answer_wakes_at_the_first_fresh_stamps_expiry_and_never_for_a_stale_one() {
     let soon = observed(&dbs(&[("a", Db::Ok { age: 990 })]), Carry::Ok, 5_000);
     assert_eq!(soon.next_wake_ms, Some(5_000 + 10_000 + 1_000));
     let far = observed(&dbs(&[("a", Db::Ok { age: 100 })]), Carry::Ok, 5_000);
-    assert_eq!(far.next_wake_ms, Some(5_000 + CADENCE_MS));
+    assert_eq!(far.next_wake_ms, Some(906_000));
     let stale = observed(&dbs(&[("a", Db::Stale { age: 5_000 })]), Carry::Red, 5_000);
-    assert_eq!(stale.next_wake_ms, Some(5_000 + CADENCE_MS));
+    assert_eq!(stale.next_wake_ms, None);
 }
 
 #[test_id(tfffalh)]
@@ -199,7 +199,7 @@ fn a_failed_late_lost_or_shadowed_observe_decides_nothing_and_wakes_a_cadence_on
         let d = turn(answered(OBSERVE, outcome.clone()), Carry::Ok, 9_000);
         assert_eq!(d.effects, vec![], "{outcome:?}");
         assert_eq!(d.carry, Carry::Ok);
-        assert_eq!(d.next_wake_ms, Some(9_000 + CADENCE_MS), "{outcome:?}");
+        assert_eq!(d.next_wake_ms, None, "{outcome:?}");
     }
 }
 

@@ -69,7 +69,7 @@ fn a_wake_asks_whether_the_world_is_halted_as_a_probe_and_wakes_a_cadence_on() {
         panic!("expected one probe: {:?}", d.effects)
     };
     assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tcdm5rv)]
@@ -127,7 +127,7 @@ fn a_row_tried_again_moves_the_drain_key() {
 fn a_drain_that_succeeded_wakes_the_task_a_cadence_on_and_one_that_did_not_wakes_nothing() {
     let d = turn(&drain_answered(Outcome::Succeeded("done".into())), Ok(&Facts::default()));
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     for outcome in [
         Outcome::Failed("github down".into()),
         Outcome::TimedOut { lost_at_restart: false },

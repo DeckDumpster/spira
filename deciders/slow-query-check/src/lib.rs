@@ -474,6 +474,10 @@ impl Decider for Decide {
         EVERY_MS
     }
 
+    fn period_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             threshold_ms: values.positive(THRESHOLD_MS)?,

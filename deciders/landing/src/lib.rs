@@ -820,12 +820,8 @@ impl Decide {
         if !snap.forge_enabled {
             return unchanged();
         }
-        let retry = Some(input.now_ms + CADENCE_MS);
         let Ok(facts) = input.facts else {
-            return Decision {
-                next_wake_ms: retry,
-                ..unchanged()
-            };
+            return unchanged();
         };
         let want = snap.ids();
         let have: BTreeSet<&str> = base.asking.split(',').collect();
@@ -845,10 +841,7 @@ impl Decide {
             .and_then(states_of)
             .and_then(|states| beads_of(facts.read(CONTENT)?, &states, &input.config.home_repo));
         let Ok(beads) = read else {
-            return Decision {
-                next_wake_ms: retry,
-                ..unchanged()
-            };
+            return unchanged();
         };
         let (carry, acts) = decide_with(
             base,
@@ -871,22 +864,15 @@ impl Decide {
         asked: &Asked,
         outcome: &Outcome,
     ) -> Decision<Carry> {
-        let retry = |ms: Option<u64>| Decision {
+        let kept = || Decision {
             effects: vec![],
             carry: base.clone(),
-            next_wake_ms: ms,
+            next_wake_ms: None,
         };
         if asked.name == OBSERVE {
             return match outcome {
                 Outcome::Succeeded(body) => self.observed(input, base, body),
-                Outcome::Failed(_)
-                | Outcome::TimedOut {
-                    lost_at_restart: false,
-                } => retry(Some(input.now_ms + CADENCE_MS)),
-                Outcome::TimedOut {
-                    lost_at_restart: true,
-                }
-                | Outcome::Shadowed => retry(None),
+                Outcome::Failed(_) | Outcome::TimedOut { .. } | Outcome::Shadowed => kept(),
             };
         }
         let ended = match outcome {
@@ -904,7 +890,7 @@ impl Decide {
         Decision {
             effects: acts.into_iter().map(Effect::Request).collect(),
             carry,
-            next_wake_ms: (ended == Ended::Failed).then_some(input.now_ms + CADENCE_MS),
+            next_wake_ms: None,
         }
     }
 }

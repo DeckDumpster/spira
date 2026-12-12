@@ -1,4 +1,5 @@
 name = "session-leftover-check"
 mode = "act"
+wakes = ["lifecycle/"]
 effects = ["source-disk.leftovers.read", "sentinel-pass.alarm"]
 keys = []

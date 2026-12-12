@@ -201,7 +201,7 @@ fn an_escalation_that_was_withheld_or_failed_is_asked_again_on_the_next_turn() {
         );
         assert_eq!(
             unmarked.next_wake_ms,
-            Some(ms(NOW_S + 1) + EVERY_MS),
+            None,
             "a refused escalation is asked again a cadence later"
         );
         assert_eq!(
@@ -277,7 +277,7 @@ fn a_source_reported_down_reaches_it_with_no_action_and_keeps_what_it_carries() 
     assert_eq!(d.carry, carried);
     assert_eq!(
         d.next_wake_ms,
-        Some(ms(NOW_S) + EVERY_MS),
+        None,
         "it reads again a pass later"
     );
     let positive = woke(&c, &carried, NOW_S);

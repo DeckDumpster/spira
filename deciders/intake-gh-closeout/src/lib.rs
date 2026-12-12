@@ -82,11 +82,11 @@ impl Default for Decide {
     }
 }
 
-fn again(input: &Input<'_, Carry, Config>, effects: Vec<Effect>) -> Decision<Carry> {
+fn turn(effects: Vec<Effect>) -> Decision<Carry> {
     Decision {
         effects,
         carry: Carry {},
-        next_wake_ms: Some(input.now_ms + input.config.cadence_ms),
+        next_wake_ms: None,
     }
 }
 
@@ -138,39 +138,19 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         match input.event {
-            Event::Woke => again(
-                input,
-                vec![Effect::Probe(Request {
-                    name: OBSERVE.into(),
-                    key: OBSERVE.into(),
-                    input: String::new(),
-                    deadline_ms: OBSERVE_DEADLINE_MS,
-                })],
-            ),
+            Event::Woke => turn(vec![Effect::Probe(Request {
+                name: OBSERVE.into(),
+                key: OBSERVE.into(),
+                input: String::new(),
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            })]),
             Event::Answered {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
-            } if name == OBSERVE => match serde_json::from_str::<Halt>(body) {
-                Ok(halt) => Decision {
-                    effects: drained(input, halt),
-                    carry: Carry {},
-                    next_wake_ms: None,
-                },
-                Err(_) => Decision {
-                    effects: vec![],
-                    carry: Carry {},
-                    next_wake_ms: None,
-                },
-            },
-            Event::Answered {
-                asked: Asked { name, .. },
-                outcome: Outcome::Succeeded(_),
-            } if name == DRAIN => again(input, vec![]),
-            Event::Answered { .. } | Event::Heard { .. } => Decision {
-                effects: vec![],
-                carry: Carry {},
-                next_wake_ms: None,
-            },
+            } if name == OBSERVE => turn(
+                serde_json::from_str::<Halt>(body).map_or(vec![], |halt| drained(input, halt)),
+            ),
+            Event::Answered { .. } | Event::Heard { .. } => turn(vec![]),
         }
     }
 }

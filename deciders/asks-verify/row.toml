@@ -1,5 +1,3 @@
-stream = "task.asks.verify"
-
-[pools]
-"asks.verify.close" = "store"
-"asks.verify.withdraw" = "store"
+[period]
+duty = "poll"
+why = "an open ask's check command looks at state that no event reports"

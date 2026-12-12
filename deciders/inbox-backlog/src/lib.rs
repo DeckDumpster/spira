@@ -183,6 +183,10 @@ impl Decider for Decide {
         CADENCE_MS
     }
 
+    fn period_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         let raw = values.get(NOTIFY_AGE)?;
         Ok(Config {

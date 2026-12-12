@@ -459,8 +459,8 @@ fn a_merge_that_settled_tells_the_pull_request_merged_and_one_that_failed_is_mai
         .subject
         .contains("green but not merged"));
     assert_eq!(state_in(&failed), State::Refused);
-    assert_eq!(failed.carry.repos[R].retry_at_ms, NOW + CADENCE_MS);
-    assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(failed.carry.repos[R].retry_at_ms, 0);
+    assert_eq!(failed.next_wake_ms, None);
 }
 
 #[test_id(t8lzywo)]
@@ -496,7 +496,7 @@ fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_loo
         &quiet(),
     );
     assert!(failed.effects.is_empty());
-    assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(failed.next_wake_ms, None);
     let d = Decide::default().decide(&Input {
         event: &observed(repo()),
         now_ms: NOW,
@@ -506,7 +506,7 @@ fn an_observe_that_failed_or_a_store_that_did_not_answer_decides_nothing_and_loo
         config: &config(),
     });
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(ti3xlxd)]
@@ -517,8 +517,8 @@ fn an_observe_of_a_repo_the_forge_could_not_answer_arms_a_retry_and_a_kept_read_
         ..repo()
     };
     let d = turn(observed(unanswered), &Kept::default(), &quiet());
-    assert_eq!(d.carry.repos[R].retry_at_ms, NOW + CADENCE_MS);
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.carry.repos[R].retry_at_ms, 0);
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(t2lbbga)]
@@ -600,7 +600,7 @@ fn a_look_that_failed_is_mailed_as_not_merged_and_retried_a_cadence_later() {
         note.subject
     );
     assert_eq!(failed.carry.repos[R].state, State::Refused);
-    assert_eq!(failed.carry.repos[R].retry_at_ms, NOW + CADENCE_MS);
+    assert_eq!(failed.carry.repos[R].retry_at_ms, 0);
 }
 
 fn pins(pairs: &[(&str, &str)]) -> Config {
@@ -1218,7 +1218,7 @@ fn a_failed_push_or_pr_create_refuses_the_repo_tells_a_hand_what_failed_and_retr
         assert_eq!(note.body, "boom");
         assert!(note.subject.contains(effect.trim_start_matches("publish.")));
         assert_eq!(state_in(&d), State::Refused, "{effect}");
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "{effect}");
+        assert_eq!(d.next_wake_ms, None, "{effect}");
     }
 }
 
@@ -1361,7 +1361,7 @@ fn a_request_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadenc
         "{:?}",
         shadowed.carry.asked
     );
-    assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(shadowed.next_wake_ms, None);
 }
 
 fn plan() -> Pub {
@@ -1478,7 +1478,7 @@ fn missing_evidence_is_mailed_once_per_head_naming_the_command_that_produces_it(
         note.body.contains("queue hand-land --evidence-full-suite") && note.body.contains("h2"),
         "{note:?}"
     );
-    assert_eq!(d.carry.repos[R].retry_at_ms, NOW + CADENCE_MS);
+    assert_eq!(d.carry.repos[R].retry_at_ms, 0);
     let again = turn(missing(), &pushing_with(&d), &quiet());
     assert!(names(&again).is_empty(), "{:?}", names(&again));
     let moved = Pub {

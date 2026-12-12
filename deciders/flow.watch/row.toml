@@ -1,3 +1,7 @@
+[period]
+duty = "backstop"
+why = "a flow that has stopped sends no event"
+
 [pools]
 "flow.watch.observe" = "store"
 "flow.watch.status" = "store"

@@ -148,8 +148,8 @@ fn a_failed_or_timed_out_drain_is_asked_again_a_cadence_later_and_a_successful_o
         snapshot: None,
     };
     let wake = |outcome| turn(&busy, &answer(DRAIN, outcome)).next_wake_ms;
-    assert_eq!(wake(Outcome::Failed("no".into())), Some(NOW + CADENCE_MS));
-    assert_eq!(wake(Outcome::TimedOut { lost_at_restart: false }), Some(NOW + CADENCE_MS));
+    assert_eq!(wake(Outcome::Failed("no".into())), None);
+    assert_eq!(wake(Outcome::TimedOut { lost_at_restart: false }), None);
     assert_eq!(wake(Outcome::Succeeded("0 object(s) uploaded".into())), None);
     assert_eq!(wake(Outcome::TimedOut { lost_at_restart: true }), None);
 }

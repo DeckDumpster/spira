@@ -186,8 +186,6 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let next_wake = input.now_ms + input.config.interval_ms;
-        let read = |asked: &Asked| asked.name != PUBLISH;
         let (carry, change, next_wake_ms) = match (input.event, input.facts) {
             (
                 Event::Woke,
@@ -196,9 +194,8 @@ impl Decider for Decide {
                 }),
             ) => {
                 let (carry, change) = self.pass(input.config, input.carried, wiki, input.now_ms);
-                let wake = crossing(input.config, wiki, input.now_ms / 1000)
-                    .map_or(next_wake, |at| at.min(next_wake));
-                (carry, change, Some(wake))
+                let wake = crossing(input.config, wiki, input.now_ms / 1000);
+                (carry, change, wake)
             }
             (
                 Event::Answered {
@@ -214,11 +211,9 @@ impl Decider for Decide {
                 self.lost_publish(asked, input.carried),
                 None,
             ),
-            (Event::Answered { asked, .. }, _) if read(asked) => {
-                (input.carried.clone(), None, Some(next_wake))
+            (Event::Woke | Event::Answered { .. } | Event::Heard { .. }, _) => {
+                (input.carried.clone(), None, None)
             }
-            (Event::Answered { .. } | Event::Heard { .. }, _) => (input.carried.clone(), None, None),
-            (Event::Woke, _) => (input.carried.clone(), None, Some(next_wake)),
         };
         Decision {
             effects: change.map(Effect::Publish).into_iter().collect(),
@@ -302,7 +297,7 @@ mod tests {
     fn a_clean_wiki_publishes_nothing() {
         let d = turn(Wiki::default(), &Carry::default(), 1_000);
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(1_000 + INTERVAL_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tvoosg7)]
@@ -312,7 +307,7 @@ mod tests {
         assert_eq!(crossing(&cfg(), &w, 120), Some((50 + 600 + 1) * 1000));
         assert_eq!(crossing(&cfg(), &w, 10_000), None);
         let d = turn(w, &Carry::default(), 120_000);
-        assert_eq!(d.next_wake_ms, Some(120_000 + INTERVAL_MS));
+        assert_eq!(d.next_wake_ms, Some(651_000));
         let d = turn(wiki(false, &[("b", 50)]), &Carry::default(), 600_000);
         assert_eq!(d.next_wake_ms, Some(651_000));
     }
@@ -353,7 +348,7 @@ mod tests {
                 config: &cfg(),
             });
             assert!(d.effects.is_empty());
-            assert_eq!(d.next_wake_ms, Some(5_000 + INTERVAL_MS));
+            assert_eq!(d.next_wake_ms, None);
         }
     }
 

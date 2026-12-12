@@ -28,7 +28,6 @@ pub const KEYS: &[&str] = &[MAP_KEY, BATCH_KEY];
 pub const CADENCE_MS: u64 = 1_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 pub const RUN_DEADLINE_MS: u64 = 600_000;
-pub const AFTER_FAILURE_MS: u64 = 60_000;
 
 /// One unfiled row: what it waits on, with what its repository admits now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,14 +147,10 @@ pub fn judge(snap: &Snapshot, now_ms: u64) -> Verdict {
     Verdict::Wait(due.min().map(|at| at.max(0) as u64 * 1_000))
 }
 
-/// When to look again after a pass that answered `passed` at `now_ms`; `None` for one that found
-/// nothing to take.
+/// When to look again after a pass that answered `passed` at `now_ms`; `None` for one that took
+/// nothing.
 pub fn after_pass(passed: &Passed, now_ms: u64) -> Option<u64> {
-    if passed.claimed > 0 {
-        Some(now_ms + CADENCE_MS)
-    } else {
-        (passed.failed > 0).then_some(now_ms + AFTER_FAILURE_MS)
-    }
+    (passed.claimed > 0).then_some(now_ms + CADENCE_MS)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -241,7 +236,7 @@ impl Decider for Decide {
         let config = input_.config;
         match input_.event {
             Event::Woke => match listed(input_.facts) {
-                Err(_) => quiet(Some(now + AFTER_FAILURE_MS)),
+                Err(_) => quiet(None),
                 Ok(rows) if rows.iter().any(|l| l.waiting.state == "refused") => Decision {
                     effects: vec![Effect::Probe(Request {
                         name: OBSERVE.into(),
@@ -265,7 +260,7 @@ impl Decider for Decide {
             Event::Answered {
                 asked,
                 outcome: Outcome::Failed(_),
-            } if asked.name == OBSERVE || asked.name == RUN => quiet(Some(now + AFTER_FAILURE_MS)),
+            } if asked.name == OBSERVE || asked.name == RUN => quiet(None),
             Event::Answered {
                 asked,
                 outcome: Outcome::Succeeded(body),
@@ -281,7 +276,7 @@ impl Decider for Decide {
                 listed(input_.facts),
             ) {
                 (Ok(lanes), Ok(rows)) => judged(config, rows, &lanes, now),
-                (Ok(_), Err(_)) => quiet(Some(now + AFTER_FAILURE_MS)),
+                (Ok(_), Err(_)) => quiet(None),
                 (Err(_), _) => quiet(None),
             },
             Event::Answered { .. } | Event::Heard { .. } => quiet(None),

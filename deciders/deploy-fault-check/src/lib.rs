@@ -395,6 +395,19 @@ fn fault(
 }
 
 /// One reading: what each fault asks for, and the held alarms of faults no longer standing cleared.
+/// When the next standing fault's retry falls due.
+fn next_retry_ms(seen: &Seen, now_ms: u64) -> Option<u64> {
+    seen.repos
+        .iter()
+        .filter_map(|r| match &r.marker {
+            Marker::Fault(f) => last_attempt(&f.stamp, &f.head),
+            _ => None,
+        })
+        .filter_map(|last| u64::try_from((last + seen.retry_secs).saturating_mul(1000)).ok())
+        .filter(|at| *at > now_ms)
+        .min()
+}
+
 fn pass(seen: &Seen, was: &State, now_ms: u64) -> (Vec<Effect>, State) {
     let mut state = was.clone();
     let mut out = vec![];
@@ -469,6 +482,11 @@ impl Decider for Decide {
     type State = State;
     type Config = ();
 
+    const WATCHES: &'static [decider::Watch] = &[
+        decider::Watch::EachRepo(decider::Root::Queue, ""),
+        decider::Watch::ReleaseDirs,
+    ];
+
     fn min_gap_ms(_: &()) -> u64 {
         EVERY_MS
     }
@@ -490,12 +508,12 @@ impl Decider for Decide {
         };
         match heard(input.event, READ) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 decision.effects = vec![read(READ, &())];
                 return decision;
             }
             Heard::Read { body: Ok(body), .. } => {
                 if let Ok(seen) = serde_json::from_str::<Seen>(body) {
+                    decision.next_wake_ms = next_retry_ms(&seen, input.now_ms);
                     (decision.effects, decision.carry) = pass(&seen, &state, input.now_ms);
                 }
                 return decision;
@@ -655,7 +673,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(d.next_wake_ms, Some(NOW_S as u64 * 1000 + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
         assert_eq!(Decide::min_gap_ms(&()), EVERY_MS);
     }
 

@@ -843,16 +843,12 @@ impl Decide {
     ) -> Decision<Carry> {
         let mut next = input.carried.clone();
         let mut effects = vec![];
-        let mut wake = None;
         let lost = matches!(
             outcome,
             Answer::TimedOut {
                 lost_at_restart: true
             }
         );
-        if !matches!(outcome, Answer::Succeeded(_)) && !lost {
-            wake = Some(input.now_ms + CADENCE_MS);
-        }
         let write = serde_json::from_str::<Write>(&asked.input)
             .ok()
             .filter(|_| asked.name != decider::STORE_CALL);
@@ -884,7 +880,7 @@ impl Decide {
             }
             (OBSERVE, Answer::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
                 Ok(snap) => return self.observed(input, &snap),
-                Err(_) => wake = Some(input.now_ms + CADENCE_MS),
+                Err(_) => {}
             },
             (FETCH_BASE, Answer::Succeeded(_)) => return self.observe(input),
             (RECORD_PASS, Answer::Succeeded(_)) => {
@@ -922,7 +918,7 @@ impl Decide {
         Decision {
             effects,
             carry: next,
-            next_wake_ms: wake,
+            next_wake_ms: None,
         }
     }
 

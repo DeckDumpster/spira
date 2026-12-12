@@ -160,6 +160,10 @@ fn wake_at(carry: &Carry, now: u64, limits: &Limits) -> u64 {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    fn period_ms(config: &Config) -> u64 {
+        config.limits.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::JobQueued, ForgeKind::JobLeftQueue];
     const HEARS: &'static [&'static str] = &[FORGE_CHANGED];

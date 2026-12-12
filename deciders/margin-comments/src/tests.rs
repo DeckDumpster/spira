@@ -244,7 +244,7 @@ fn the_wake_past_the_grace_pages_the_run_still_standing_and_holds_it() {
     );
     let before = turn(Event::Woke, &standing, 100_000);
     assert!(!before.carry.paged && changes(&before).is_empty());
-    assert_eq!(before.next_wake_ms, Some(100_000 + SWEEP_MS));
+    assert_eq!(before.next_wake_ms, Some(190_000));
     let failing = turn(
         answered(DELIVER, &delivery("c1"), Outcome::Failed("x".into())),
         &standing,
@@ -406,9 +406,20 @@ fn a_sweep_that_moves_only_its_own_time_hands_the_carry_on_unjournaled() {
         ..Carry::default()
     };
     let d = turn(Event::Woke, &quiet, 1_000);
-    assert_eq!(d.carry.sweep_at, Some(1_000 + SWEEP_MS));
+    assert_eq!((d.carry.sweep_at, d.next_wake_ms), (None, None), "nothing waits, nothing is armed");
+    let spec = Spec {
+        name: DELIVER.into(),
+        input: delivery("c0"),
+        deadline_ms: 1,
+        key: "k".into(),
+    };
+    let waiting = Carry {
+        failed: [("k".to_string(), Failed { spec, attempts: 1 })].into(),
+        ..quiet
+    };
+    let d = turn(Event::Woke, &waiting, 1_000);
     assert_eq!(d.carry.rev, 3, "no new revision for the sweep's time alone");
-    assert_eq!(d.effects, [Effect::CarryUnjournaled]);
+    assert!(d.effects.contains(&Effect::CarryUnjournaled), "{:?}", d.effects);
     assert_eq!(d.next_wake_ms, Some(1_000 + SWEEP_MS));
     let failed = turn(
         answered(DELIVER, &delivery("c1"), Outcome::Failed("x".into())),

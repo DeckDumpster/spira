@@ -391,7 +391,7 @@ fn a_failed_publish_is_asked_again_a_cadence_on_and_any_other_answer_or_event_ch
         let d = answered(&c, &answer(PUBLISH, "", outcome));
         assert_eq!(
             (d.effects, d.carry, d.next_wake_ms),
-            (vec![], c.clone(), Some(NOW + CADENCE_MS))
+            (vec![], c.clone(), None)
         );
     }
     for (name, outcome) in [
@@ -436,7 +436,7 @@ fn a_failed_observe_or_an_unreadable_snapshot_is_looked_at_again_a_cadence_on() 
         let d = turn_at(&asking(), &event, facts, NOW);
         assert_eq!(
             (d.effects, d.carry, d.next_wake_ms),
-            (vec![], asking(), Some(NOW + CADENCE_MS)),
+            (vec![], asking(), None),
             "{event:?}"
         );
     }
@@ -465,5 +465,5 @@ fn a_decider_built_from_its_cadence_declares_the_section_snapshot_and_waits_that
         carried: &Carry::default(),
         config: &config,
     });
-    assert_eq!(d.next_wake_ms, Some(NOW + 45_000));
+    assert_eq!(d.next_wake_ms, None);
 }

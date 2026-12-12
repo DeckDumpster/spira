@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Request, Values};
+use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Request, Values, Watch};
 
 use crate::sentinel_pure::{is_closed, parse_beads, View};
 use crate::sentinel_rows::{parse_rows, LcRow};
@@ -124,6 +124,7 @@ impl Default for Decide {
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const WATCHES: &'static [Watch] = &[Watch::RepoMap];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS
@@ -142,7 +143,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
         let config = input.config;
-        let mut next = input.now_ms + EVERY_MS;
+        let mut next = None;
         let mut effects = vec![];
         if let (Event::Woke, Ok(facts)) = (input.event, input.facts) {
             let read = (|| {
@@ -175,13 +176,13 @@ impl Decider for Decide {
                         )));
                     }
                 }
-                next = next_due(&rows, input.now_ms, config.grace_secs).map_or(next, |d| d.min(next));
+                next = next_due(&rows, input.now_ms, config.grace_secs);
             }
         }
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(next),
+            next_wake_ms: next,
         }
     }
 }
@@ -300,7 +301,7 @@ mod tests {
     fn a_source_or_a_store_read_that_is_down_withdraws_nothing_and_the_next_look_is_a_cadence_on() {
         let down = turn(&held_row(UNMAPPED, 5), &bead(""), &[("docs", true)], true);
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
     }
 
     #[test_id(tjwkogd)]

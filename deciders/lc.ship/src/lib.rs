@@ -63,7 +63,7 @@ pub struct Carry {
     pub snapshot: Option<u64>,
 }
 
-/// The cadence in milliseconds: the least time between two wakes, and how long a failed drain waits
+/// The cadence in milliseconds: the least time between two wakes
 /// before it is asked again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -158,10 +158,6 @@ impl Decider for Decide {
                     decision.carry.revlog = None;
                 } else {
                     decision.carry.snapshot = None;
-                }
-                let refused = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false });
-                if refused {
-                    decision.next_wake_ms = Some(now_ms + input.config.cadence_ms);
                 }
             }
             Event::Answered { .. } | Event::Heard { .. } => {}

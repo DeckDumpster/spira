@@ -492,7 +492,7 @@ fn a_push_that_failed_tells_a_hand_and_one_lost_at_a_restart_is_asked_again_unch
     assert_eq!(names(&refused), [NOTIFY]);
     assert_eq!(
         refused.next_wake_ms,
-        Some(NOW + CADENCE_MS),
+        None,
         "an own request that fails is looked at again a cadence later"
     );
     let lost = turn(
@@ -618,7 +618,7 @@ fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lo
         &Carry::default(),
         &listed(vec![]),
     );
-    assert_eq!(observe.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(observe.next_wake_ms, None);
     let forge = turn(
         answered(
             FORGE_READ,
@@ -630,7 +630,7 @@ fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lo
         &Carry::default(),
         &listed(vec![]),
     );
-    assert_eq!(forge.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(forge.next_wake_ms, None);
     let lost = turn(
         answered(
             OBSERVE,
@@ -738,5 +738,5 @@ fn a_push_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadence_l
         &listed(vec![]),
     );
     assert!(!names(&shadowed).contains(&PUSH), "{:?}", names(&shadowed));
-    assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(shadowed.next_wake_ms, None);
 }

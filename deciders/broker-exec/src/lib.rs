@@ -122,20 +122,19 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, (), ()>) -> Decision<()> {
-        let none = |next_wake_ms| Decision {
+        let none = || Decision {
             effects: vec![],
             carry: (),
-            next_wake_ms,
+            next_wake_ms: None,
         };
         if !matches!(input.event, Event::Woke) {
-            return none(None);
+            return none();
         }
-        let again = Some(input.now_ms + CADENCE_MS);
         let Ok(facts) = input.facts else {
-            return none(again);
+            return none();
         };
         let (Some(queued), Some(running)) = (list(facts, QUEUED), list(facts, RUNNING)) else {
-            return none(again);
+            return none();
         };
         let (effects, next_wake_ms) = decide(&queued, &running, input.now_ms);
         Decision {

@@ -75,6 +75,22 @@ pub fn count_by_release(seen: &Seen, now: i64) -> BTreeMap<String, usize> {
     counts
 }
 
+/// When skew passes its bound, or a dwarf's excuse for its old release ends.
+fn next_change_ms(seen: &Seen, carry: &State, now_s: i64) -> Option<u64> {
+    let bound = carry.since.map(|s| s + seen.max_secs + 1);
+    let excuses = seen
+        .units
+        .iter()
+        .filter(|u| excused(u, seen, now_s))
+        .filter_map(|u| Some(u.started? + seen.dwarf_max_secs + 1));
+    bound
+        .into_iter()
+        .chain(excuses)
+        .filter(|at| *at > now_s)
+        .min()
+        .and_then(|at| u64::try_from(at.saturating_mul(1000)).ok())
+}
+
 /// What one reading does to the carried `since`, and the alarm it raises or clears.
 pub fn pass(seen: &Seen, was: &State, now: i64) -> (State, Option<Alarm>) {
     let counts = count_by_release(seen, now);
@@ -114,6 +130,8 @@ pub struct Decide;
 impl Decider for Decide {
     type State = State;
     type Config = ();
+    const WATCHES: &'static [decider::Watch] = &[decider::Watch::ReleaseDirs];
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &()) -> u64 {
         EVERY_MS
@@ -135,12 +153,13 @@ impl Decider for Decide {
         };
         match heard(input.event, READ) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 decision.effects = vec![read(READ, &())];
             }
             Heard::Read { body: Ok(body), .. } => {
                 if let Ok(seen) = serde_json::from_str::<Seen>(body) {
-                    let (carry, alarm) = pass(&seen, input.carried, (input.now_ms / 1000) as i64);
+                    let now_s = (input.now_ms / 1000) as i64;
+                    let (carry, alarm) = pass(&seen, input.carried, now_s);
+                    decision.next_wake_ms = next_change_ms(&seen, &carry, now_s);
                     decision.carry = carry;
                     decision.effects = alarm
                         .map(|a| a.effect(input.now_ms))
@@ -235,7 +254,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(d.next_wake_ms, Some(NOW_S as u64 * 1000 + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(teoijo9)]

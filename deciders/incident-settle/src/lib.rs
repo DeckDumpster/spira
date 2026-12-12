@@ -758,7 +758,7 @@ impl Decide {
                     } => (lost(carry, &write), true),
                     o => {
                         let ok = matches!(o, Outcome::Succeeded(_));
-                        (written(config, carry, &write, ok, now), !ok)
+                        (written(config, carry, &write, ok, now), false)
                     }
                 }
             }

@@ -200,7 +200,6 @@ impl Decider for Decide {
         };
         match heard(input.event, QUEUE_READ) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 if let Ok(g) = input
                     .facts
                     .map_err(|_| ())
@@ -220,6 +219,10 @@ impl Decider for Decide {
                     input.facts.map(gathered),
                     serde_json::from_str::<QueueSeen>(body),
                 ) {
+                    decision.next_wake_ms = g
+                        .landed
+                        .and_then(|at| u64::try_from((at + input.config.stall_mins * 60) * 1000).ok())
+                        .filter(|at| *at > input.now_ms);
                     decision.effects = pass(
                         input.config,
                         &g,

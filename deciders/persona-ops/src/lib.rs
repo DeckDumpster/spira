@@ -529,14 +529,11 @@ fn due(
         {
             match snap.pause {
                 Pause::Paused { left_s } => Some(now + left_s * 1000),
-                Pause::Unknown => Some(now + interval_ms),
-                Pause::Open => None,
+                Pause::Unknown | Pause::Open => None,
             }
         }
-        (Phase::Briefing, Phase::Idle, _) => Some(now + interval_ms),
-        (Phase::Recording, Phase::Idle, _) => {
-            Some(now + if next.red > 0 { interval_ms } else { 0 })
-        }
+        (Phase::Recording, Phase::Idle, _) => (next.red < RED_ASK_AT)
+            .then(|| now + if next.red > 0 { interval_ms } else { 0 }),
         _ => None,
     }
 }

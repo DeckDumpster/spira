@@ -583,7 +583,7 @@ impl Decide {
     }
 
     /// A read the scheduler could not make: a carry that lacks the arguments of its reads is made
-    /// whole and asked again at once, any other failure after the cadence.
+    /// whole and asked again at once.
     fn unread(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let whole = Carry {
@@ -596,7 +596,7 @@ impl Decide {
         if whole != *carry {
             return Self::kept(carry, whole, vec![], Some(input.now_ms));
         }
-        Self::unchanged(carry, Some(input.now_ms + CADENCE_MS))
+        Self::unchanged(carry, None)
     }
 
     /// The look moved on to its next round of states, or ended.
@@ -712,8 +712,8 @@ impl Decide {
             }))
             .filter(|at| *at > now)
             .min();
-        let retry = (blind || full || look.list_failed).then_some(now + CADENCE_MS);
-        let wake = [deadline, retry].into_iter().flatten().min();
+        let more = full.then_some(now + CADENCE_MS);
+        let wake = [deadline, more].into_iter().flatten().min();
         if next.watch != carry.watch || next.raised != carry.raised {
             return Decision {
                 effects,
@@ -1412,7 +1412,7 @@ mod tests {
         let d = look(&at(40), 70, &["sp-a", "sp-b"], &world, NOW);
         assert_eq!(held(&d), ["sp-b"]);
         assert_eq!(d.carry.through, Some(40), "the revision does not move past it");
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "it is read again");
+        assert_eq!(d.next_wake_ms, None, "it is read again");
         assert!(!unjournaled(&d), "what is held changed");
     }
 
@@ -1431,7 +1431,7 @@ mod tests {
     fn a_look_that_failed_is_asked_again_after_a_cadence_and_moves_nothing() {
         let d = turn(&Event::Woke, Err("store down"), &at(40), NOW);
         assert_eq!(d.carry, at(40));
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
         assert!(d.effects.is_empty());
         let mid = Carry {
             look: Some(Look {
@@ -1443,7 +1443,7 @@ mod tests {
             ..at(40)
         };
         let again = turn(&Event::Woke, Err("states unread"), &mid, NOW);
-        assert_eq!((again.carry, again.next_wake_ms), (mid, Some(NOW + CADENCE_MS)));
+        assert_eq!((again.carry, again.next_wake_ms), (mid, None));
     }
 
     #[test_id(tiqfo3p)]
@@ -1722,7 +1722,7 @@ mod tests {
         let mut world = five();
         world.listing = "not json".into();
         let d = catchup_turn(&at(40), &world, NOW);
-        assert!(!d.carry.catchup.listed && d.next_wake_ms == Some(NOW + CADENCE_MS));
+        assert!(!d.carry.catchup.listed && d.next_wake_ms.is_none());
     }
 
     fn gaps_over(titles: &[&str], n: u32) -> (String, String) {
@@ -1933,7 +1933,7 @@ mod tests {
         let d = look(&at(40), 60, &["sp-r1"], &broken, NOW);
         assert_eq!(held(&d), ["sp-r1"]);
         assert!(line_of(&d, "sp-r1").contains("--redraft-of sp-r1"));
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "the listing is asked for again");
+        assert_eq!(d.next_wake_ms, None, "the listing is asked for again");
         assert!(asks(&d).is_empty());
     }
 }
