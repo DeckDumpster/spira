@@ -205,7 +205,8 @@ pub enum NotClaimed {
 /// Takes the exclusion without waiting for another run.
 pub fn claim(state: &Path) -> Result<Run, NotClaimed> {
     claim_with(state, &|| {
-        std::thread::sleep(SETTLE_PAUSE) // clock-safe: a reader's share lock lasts microseconds
+        // waits-on: a reader dropping its share lock; cap SETTLE_TRIES
+        std::thread::sleep(SETTLE_PAUSE) // clock-safe: it lasts microseconds
     })
 }
 
