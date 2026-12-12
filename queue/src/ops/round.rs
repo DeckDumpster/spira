@@ -3844,6 +3844,7 @@ fn faulted_run(c: &Ctx, id: &str) -> usize {
 }
 
 /// The members of open round `batch`'s pass; none once it has ended. Err: the store could not say.
+#[cfg(test)]
 pub(crate) fn pass_members(w: &World, c: &Ctx, batch: &str) -> Result<Vec<String>, String> {
     Ok(record_of(w, c, batch)?.map_or_else(Vec::new, |kv| ids_of(&kv)))
 }
@@ -4014,7 +4015,7 @@ fn deny_list_unresolved(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, 
         pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
     );
     w.err(format!("queue {label}: {why}; the round is not judged"));
-    faulted_pass(w, by, label, c, batch, &why)
+    faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED)
 }
 
 /// round-vm judged the pass but the queue cannot read it: the reader is at fault, so no member is
@@ -4046,31 +4047,182 @@ fn unread_verdict_pass(
     FAULT
 }
 
+pub(super) const STEP_INPUTS_RECORD: &str = "step-inputs.jsonl";
+
+/// What one step that ended a pass without a verdict judges: the paths of its inputs, its own
+/// program among them.
+#[derive(serde::Deserialize)]
+struct StepInputs {
+    step: String,
+    inputs: Vec<String>,
+}
+
+fn step_inputs(results: &Path) -> Result<Vec<StepInputs>, String> {
+    let Ok(text) = fs::read_to_string(results.join(STEP_INPUTS_RECORD)) else {
+        return Ok(Vec::new());
+    };
+    let mut steps = Vec::new();
+    for l in text.lines() {
+        let step: StepInputs = serde_json::from_str(l).map_err(|e| {
+            format!("{STEP_INPUTS_RECORD} holds a line that is not a step's inputs ({e}): {l}")
+        })?;
+        if !step.inputs.is_empty() {
+            steps.push(step);
+        }
+    }
+    Ok(steps)
+}
+
+fn reaches(input: &str, path: &str) -> bool {
+    let dir = input.trim_end_matches('/');
+    path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// The step, input and changed path through which `changed` reaches a reported input.
+fn first_reach<'a>(
+    steps: &'a [StepInputs],
+    changed: &'a [String],
+) -> Option<(&'a str, &'a str, &'a str)> {
+    steps.iter().find_map(|s| {
+        s.inputs.iter().find_map(|i| {
+            changed
+                .iter()
+                .find(|p| reaches(i, p))
+                .map(|p| (s.step.as_str(), i.as_str(), p.as_str()))
+        })
+    })
+}
+
+/// The paths `tip` changes against the round's base; None when git cannot say.
+fn member_changes(w: &World, path: &Path, base: &str, tip: &str) -> Option<Vec<String>> {
+    let from = w
+        .git
+        .merge_base(path, base, tip)
+        .unwrap_or_else(|| base.to_string());
+    w.git
+        .numstat(path, &from, tip)
+        .ok()
+        .map(|v| v.into_iter().map(|(p, ..)| p).collect())
+}
+
+fn inputs_shown(steps: &[StepInputs]) -> String {
+    steps
+        .iter()
+        .map(|s| format!("{}: {}", s.step, s.inputs.join(" ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// The pass of `batch` ended without a verdict: remember it, and eject each member that has now
 /// been aboard for [`FAULTED_PASSES_RED`] such passes. When every member of a multi-member pass
-/// qualifies, nothing separates them from the host, so none is ejected. Returns [`FAULT`] either way.
-fn faulted_pass(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
-    let ids = match pass_members(w, c, batch) {
-        Ok(ids) => ids,
+/// qualifies, nothing separates them from the host, so none is ejected. When `results` reports the
+/// inputs of the steps that faulted, only a suspect whose diff reaches one is ejected; none
+/// reaching is the host's. Returns [`FAULT`] either way.
+#[allow(clippy::too_many_arguments)]
+fn faulted_pass(
+    w: &World,
+    by: &str,
+    label: &str,
+    c: &Ctx,
+    batch: &str,
+    why: &str,
+    results: Option<&Path>,
+    suite: &str,
+) -> i32 {
+    let members = match record_of(w, c, batch) {
+        Ok(kv) => kv.map_or_else(Vec::new, |kv| kv.members()),
         Err(e) => {
             w.err(format!("queue {label}: cannot tell which members rode the faulted pass of {batch}: {e} — the fault is counted against no member"));
             return FAULT;
         }
     };
+    let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
     note_pass_end(c, &ids, PassEnd::Faulted);
-    let suspects: Vec<(&String, usize)> = ids
+    let suspects: Vec<(&Member, usize)> = members
         .iter()
-        .map(|id| (id, faulted_run(c, id)))
+        .map(|m| (m, faulted_run(c, &m.id)))
         .filter(|(_, n)| *n >= FAULTED_PASSES_RED)
         .collect();
-    if suspects.len() == ids.len() && ids.len() > 1 {
+    let steps = match results.map(step_inputs).transpose() {
+        Ok(steps) => steps.unwrap_or_default(),
+        Err(e) => {
+            w.err(format!(
+                "queue {label}: {e} — the fault is counted against no member"
+            ));
+            return FAULT;
+        }
+    };
+    let mut evidence: BTreeMap<String, String> = BTreeMap::new();
+    let mut charged: Vec<(&Member, usize)> = suspects.clone();
+    if !steps.is_empty() {
+        let base = record_of(w, c, batch)
+            .ok()
+            .flatten()
+            .and_then(|kv| kv.get("base").map(str::to_string))
+            .filter(|b| !b.is_empty())
+            .or_else(|| c.r.landref.clone());
+        let (Some(base), Some(path)) = (base, c.r.path.as_deref()) else {
+            w.err(format!("queue {label}: cannot resolve the round's base or the repository of {} to attribute the fault — the fault is counted against no member", c.r.name));
+            return FAULT;
+        };
+        let mut reaching = 0;
+        charged.clear();
+        let mut kept = Vec::new();
+        for m in &members {
+            let Some(changed) = member_changes(w, path, &base, &m.tip) else {
+                w.err(format!("queue {label}: cannot read what {} changes against {base} to attribute the fault — it is counted against no member", m.id));
+                return FAULT;
+            };
+            let reach = first_reach(&steps, &changed);
+            reaching += usize::from(reach.is_some());
+            let Some(n) = suspects.iter().find(|(s, _)| s.id == m.id).map(|(_, n)| *n) else {
+                continue;
+            };
+            match reach {
+                Some((step, input, p)) => {
+                    evidence.insert(
+                        m.id.clone(),
+                        format!("{}'s diff changes {p}, which reaches {input}, an input of {step}, the step that left the pass without a verdict.", m.id),
+                    );
+                    charged.push((m, n));
+                }
+                None => kept.push(m),
+            }
+        }
+        for m in kept {
+            w.lib.comment(
+                &m.id,
+                &format!(
+                    "{} kept in the queue: a pass of {} ended without a verdict with it aboard, and its diff reaches none of the inputs the faulting step reports ({}), so the fault is not its evidence.\nThe latest pass: {why}",
+                    m.id,
+                    c.r.name,
+                    inputs_shown(&steps)
+                ),
+            );
+        }
+        if reaching == 0 {
+            let named: Vec<&str> = steps.iter().map(|s| s.step.as_str()).collect();
+            let host = format!(
+                "{} [{}: no member's diff reaches its inputs ({}); the fault is the host's]\n{why}",
+                why.lines().next().unwrap_or_default(),
+                named.join(", "),
+                inputs_shown(&steps)
+            );
+            return infra_pass(w, label, c, batch, &host);
+        }
+    }
+    if charged.len() == ids.len() && ids.len() > 1 {
         return FAULT;
     }
-    for (id, n) in suspects {
-        let reason = format!(
-            "{id} was aboard {n} consecutive passes of {} that ended without a verdict, and no pass without it faulted: the member is the cause, not the infrastructure.\nThe latest pass: {why}",
-            c.r.name
-        );
+    for (m, n) in charged {
+        let id = &m.id;
+        let reason = match evidence.get(id) {
+            Some(e) => format!("{e}\nIt was aboard {n} consecutive passes of {} that ended without a verdict, and no pass without it faulted.\nThe latest pass: {why}", c.r.name),
+            None => format!(
+                "{id} was aboard {n} consecutive passes of {} that ended without a verdict, and no pass without it faulted: the member is the cause, not the infrastructure.\nThe latest pass: {why}",
+                c.r.name
+            ),
+        };
         let rc = eject(
             w,
             by,
@@ -4078,7 +4230,7 @@ fn faulted_pass(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, why: &st
             id,
             Some(&c.r.name),
             &Text::Arg(reason),
-            UNIT_RED,
+            suite,
             true,
             false,
             true,
@@ -4647,6 +4799,8 @@ fn native_round_pass(
             c,
             batch,
             &format!("{why}\n{shown}"),
+            Some(&results),
+            &unjudged[0],
         ));
     }
     let record = p.round_check_record();
@@ -5128,7 +5282,7 @@ fn certify_pass_run(
             );
             w.err(format!("queue {label}: {why}; the round is not judged"));
             say_fault(w, &why);
-            return faulted_pass(w, by, label, c, batch, &why);
+            return faulted_pass(w, by, label, c, batch, &why, None, UNIT_RED);
         };
         let deny_path = results.join(DENY_LIST);
         if let Err(e) = w
@@ -5228,7 +5382,7 @@ fn certify_pass_run(
                     ));
                 }
             }
-            return faulted_pass(w, by, label, c, batch, &why_shown);
+            return faulted_pass(w, by, label, c, batch, &why_shown, None, UNIT_RED);
         }
     } else if attest.is_none() {
         let results = rounds_dir(c).join(format!("{batch}.results"));
@@ -5429,9 +5583,27 @@ fn certify_pass_run(
                 if let Some(key) = &f.settings_key {
                     return settings_refused(w, by, label, c, path, batch, f, key);
                 }
-                return faulted_pass(w, by, label, c, batch, &format!("{why}\n{}", f.tail));
+                return faulted_pass(
+                    w,
+                    by,
+                    label,
+                    c,
+                    batch,
+                    &format!("{why}\n{}", f.tail),
+                    Some(&results),
+                    UNIT_RED,
+                );
             }
-            return faulted_pass(w, by, label, c, batch, &format!("{why}\n{shown}"));
+            return faulted_pass(
+                w,
+                by,
+                label,
+                c,
+                batch,
+                &format!("{why}\n{shown}"),
+                Some(&results),
+                UNIT_RED,
+            );
         }
         reds.extend(
             found

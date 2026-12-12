@@ -4,7 +4,7 @@
 #
 #   metrics-ready.sh --base REF [--tree DIR] [--head REF] [--timeout SECS] | --force
 #
-# Runs only when the diff base...head touches spira/metrics/stack.env or spira/metrics-stack.sh; any
+# Runs only when the diff base...head touches spira/metrics/stack.env, spira/metrics-stack.sh, spira/container-client.sh or this script; any
 # other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
 # (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run on the
 # backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit. Nothing is
@@ -29,10 +29,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 PARTS=(vm logs collector grafana)
+INPUTS=(spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/metrics-ready.sh)
 
 if [ "$FORCE" != 1 ]; then
     [ -n "$BASE" ] || { echo "metrics-ready: no base given (--base)" >&2; exit 2; }
-    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh)" || exit 2
+    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- "${INPUTS[@]}")" || exit 2
     if [ -z "$touched" ]; then
         echo "metrics-ready: skipped; the diff touches neither stack.env nor metrics-stack.sh, no container started"
         echo "fence: metrics-ready checked ${#PARTS[@]} services (0 touched, no container started)"
@@ -47,6 +48,8 @@ work="$(mktemp -d)" || exit 2
 run_id="spira-metrics-ready-$$"
 CTR=()
 cleanup() {
+    local rc=$?
+    [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs metrics-ready "${INPUTS[@]}"
     [ "${#CTR[@]}" -gt 0 ] && timeout 5 "${CTR[@]}" ps -a --filter "name=^$run_id-" --format '{{.Names}}' 2>/dev/null | while IFS= read -r c; do timeout 5 "${CTR[@]}" rm -f -v "$c" >/dev/null 2>&1; done
     rm -rf "$work"
 }

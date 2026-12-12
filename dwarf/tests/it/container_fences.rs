@@ -1100,3 +1100,70 @@ fn metrics_ready_on_podman_binds_the_trees_config_and_scratch_data_as_before() {
     }
     rig.assert_nothing_left();
 }
+
+// covers: UC-safety-fences-36
+#[test_id(t9d94bk)]
+#[test]
+fn a_fence_that_could_not_judge_a_touched_input_reports_its_inputs_and_its_own_program() {
+    for fence in ["grafana", "metrics", "preflight"] {
+        let mut rig = Rig::new(Backend::Podman);
+        let record = rig.dir.join("step-inputs.jsonl");
+        rig.set("STEP_INPUTS_FILE", &record.display().to_string());
+        rig.set("STUB_IMAGE_ABSENT", "1");
+        rig.set("STUB_DOWN", "1");
+        write(
+            rig.dir.join("plan"),
+            "plan=full\nnpaths=2\ntouched=flake.nix\ninputs=flake.nix round-vm/ami-setup.sh\n",
+        );
+        rig.commit(match fence {
+            "grafana" | "metrics" => "spira/container-client.sh",
+            _ => "flake.nix",
+        });
+        let (rc, out) = match fence {
+            "grafana" => rig.grafana(&["--base", "HEAD~1"]),
+            "metrics" => rig.metrics(&["--base", "HEAD~1"]),
+            _ => rig.preflight(&["--base", "HEAD~1"]),
+        };
+        assert_eq!(rc, 75, "{fence}: {out}");
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&record)
+            .unwrap_or_else(|e| panic!("{fence}: no record: {e}\n{out}"))
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1, "{fence}: {lines:?}");
+        let (step, own) = match fence {
+            "grafana" => ("grafana-load", "spira/grafana-load.sh"),
+            "metrics" => ("metrics-ready", "spira/metrics-ready.sh"),
+            _ => ("round-image-preflight", "spira/round-image-preflight.sh"),
+        };
+        assert_eq!(lines[0]["step"], step);
+        let inputs: Vec<&str> = lines[0]["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(inputs.contains(&own), "{fence}: {inputs:?}");
+        assert!(
+            inputs.contains(&if fence == "preflight" {
+                "flake.nix"
+            } else {
+                "spira/container-client.sh"
+            }),
+            "{fence}: {inputs:?}"
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tkwqz9p)]
+#[test]
+fn a_fence_that_judged_or_skipped_reports_no_inputs() {
+    let mut rig = Rig::new(Backend::Podman);
+    let record = rig.dir.join("step-inputs.jsonl");
+    rig.set("STEP_INPUTS_FILE", &record.display().to_string());
+    rig.commit("README");
+    let (rc, out) = rig.metrics(&["--base", "HEAD~1"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(!record.exists(), "a skipped fence reports nothing");
+}

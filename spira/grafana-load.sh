@@ -5,7 +5,7 @@
 #   grafana-load.sh --base REF [--tree DIR] [--head REF] [--gate-bin PATH] [--timeout SECS] | --force
 #
 # Runs only when the diff base...head touches spira/metrics/grafana/, spira/metrics/stack.env,
-# spira/metrics-stack.sh or spira/container-client.sh; any other branch pays one git diff. The image and plugin are the
+# spira/metrics-stack.sh, spira/container-client.sh or this script; any other branch pays one git diff. The image and plugin are the
 # ones stack.env gives the live unit, and the mounts are the live unit's, read-only, in a
 # throwaway container of the backend SPIRA_CONTAINER_BACKEND names (podman's default store, never the
 # metrics store, or the rootless Docker daemon at SPIRA_DOCKER_HOST). The container has no network and no pull: the
@@ -38,6 +38,7 @@ if [ ${#GATE[@]} = 0 ]; then
     # batch-job: compiles the tree's own gate, which a release older than this step lacks the subcommand of
     GATE=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
+INPUTS=(spira/metrics/grafana/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh)
 PROV="spira/metrics/grafana/provisioning" DASH="spira/metrics/grafana/dashboards"
 
 n="$(find "$TREE/$PROV" "$TREE/$DASH" -type f 2>/dev/null | wc -l)"
@@ -45,7 +46,7 @@ n="$(find "$TREE/$PROV" "$TREE/$DASH" -type f 2>/dev/null | wc -l)"
 
 if [ "$FORCE" != 1 ]; then
     [ -n "$BASE" ] || { echo "grafana-load: no base given (--base)" >&2; exit 2; }
-    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- spira/metrics/grafana/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh)" || exit 2
+    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- "${INPUTS[@]}")" || exit 2
     if [ -z "$touched" ]; then
         echo "grafana-load: skipped; the diff touches no Grafana input, no container started"
         echo "fence: grafana-load checked $n files (0 touched, Grafana not started)"
@@ -60,7 +61,8 @@ fi
 name="spira-grafana-load-$$"
 log="" scratch="" started=0
 cleanup() {
-    local out
+    local out rc=$?
+    [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs grafana-load "${INPUTS[@]}"
     [ "$started" = 1 ] && { out="$(timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$name" 2>&1)" || ! timeout 5 "${CTR[@]}" inspect "$name" >/dev/null 2>&1 || echo "grafana-load: could not remove $name: ${out:-no answer from $CTR_BACKEND}" >&2; }
     rm -rf ${scratch:+"$scratch"} ${log:+"$log"}
 }
