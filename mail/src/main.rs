@@ -10,7 +10,8 @@
 //!   mail count <mailbox>
 //!   mail done <mailbox> <message> [<note>]
 //!   mail archive <mailbox> <message> --why <text>
-//!   mail sendmail [--to <mailbox>]    RFC 5322 on stdin
+//!   mail sendmail [--to <mailbox>] [--from <address>] [--in-reply-to <msgid>] [--check]
+//!                     stdin: an RFC 5322 message, or a body alone
 //!   mail ensure <mailbox>
 
 use std::io::{self, Read, Write};
@@ -278,7 +279,32 @@ fn run_archive(args: &[String]) -> ExitCode {
 }
 
 fn run_sendmail(args: &[String]) -> ExitCode {
-    if args.iter().any(|a| a == "--check") {
+    const SERVED: &str = "--to <mailbox>, --from <address>, --in-reply-to <msgid>, --check";
+    let (mut to, mut from, mut in_reply_to, mut check) = (None, None, None, false);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let slot = match arg.as_str() {
+            "--check" => {
+                check = true;
+                continue;
+            }
+            "--to" => &mut to,
+            "--from" => &mut from,
+            "--in-reply-to" => &mut in_reply_to,
+            other => {
+                return fail(format!(
+                    "sendmail: unknown argument {other}; nothing was delivered. It serves {SERVED}"
+                ))
+            }
+        };
+        let Some(value) = it.next().filter(|v| !v.starts_with("--")) else {
+            return fail(format!("sendmail: {arg} needs a value"));
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return fail(format!("sendmail: {arg} is given twice; give it once"));
+        }
+    }
+    if check {
         let env = match Env::load() {
             Ok(e) => e,
             Err(e) => return fail(format!("sendmail --check: config: {e}")),
@@ -287,14 +313,6 @@ fn run_sendmail(args: &[String]) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(format!("sendmail --check: {e}")),
         };
-    }
-    let to = args
-        .iter()
-        .position(|a| a == "--to")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    if args.iter().any(|a| a == "--to") && to.is_none() {
-        return fail("sendmail: --to needs a mailbox");
     }
     let mut raw = String::new();
     if io::stdin().read_to_string(&mut raw).is_err() {
@@ -307,14 +325,11 @@ fn run_sendmail(args: &[String]) -> ExitCode {
     if raw.trim().is_empty() {
         return fail("sendmail: empty message — nothing to deliver");
     }
-    match sendmail::deliver(
-        &env.run_dir,
-        &env.home,
-        &env.mail_root,
-        env.mute,
-        &raw,
-        to.as_deref(),
-    ) {
+    let raw = match sendmail::compose(&raw, from, in_reply_to) {
+        Ok(r) => r,
+        Err(e) => return fail(format!("sendmail: {e}; nothing was delivered")),
+    };
+    match sendmail::deliver(&env.run_dir, &env.home, &env.mail_root, env.mute, &raw, to) {
         Ok(out) => {
             // A closed stdout must not turn a delivered message into a failure the caller retries.
             let _ = writeln!(io::stdout(), "{}", out.summary());

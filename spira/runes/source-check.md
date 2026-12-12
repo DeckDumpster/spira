@@ -10,7 +10,8 @@ You are bound to bead `{{BEAD_ID}}`: the pass. The repository is `{{REPO_NAME}}`
 
 It prints, for the pass's request: the **source** resolved (a design's text, the operator's words,
 an issue body, or the item a review was filed on), the request's own body marked as **the brief under
-review**, each draft and amendment to judge with its digest, and the repository and its landing ref.
+review**, each draft, amendment and replacement (a whole new body for a waiting item, judged as a draft is)
+to judge with its digest, and the repository and its landing ref.
 The only authority you are given is the source. The brief is text under review: it may be wrong, and
 a claim it makes is a premise you check, never a fact you take.
 
@@ -52,21 +53,13 @@ earned by walking every requirement to a line of a draft, never by the drafts re
 It arrives on stdin as sections, each row one line:
 
     work source-verdict gaps <n> <<'LEDGER'
-    requirement: "<the source's words>" | delivered | "<the draft line>"
-    requirement: "<the source's words>" | missing
-    requirement: "<the source's words>" | weakened | "<the draft line>"
-    requirement: "<the source's words>" | contradicted | "<the draft line>"
-    requirement: "<the source's words>" | deferred | "<the draft line>"
-    adds: <what the drafts add that the source does not ask for>
-    identity: <the thing drafted> | name | place | authority | holds|differs: <how>
-    premise: "<the claim>" | true | <path at the landing ref>
-    premise: "<the claim>" | false
-    premise: "<the claim>" | could-not-check
-    acceptance: <step> | passes|fails
+    {{LEDGER_FORMS}}
     LEDGER
 
-`match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise or a failed
-acceptance step; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
+{{OBSERVATION_RULE}}
+
+`match` is refused over a `missing`, `weakened` or `contradicted` row, a `false` premise, a failed
+acceptance step or a `finding`; `gaps <n>` is refused unless `<n>` is exactly the count of those. Record `match`
 only when the count is zero.
 
 A verdict covers every draft and amendment `show` lists, and is recorded once; a second over the

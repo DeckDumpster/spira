@@ -223,8 +223,12 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         row.description.trim()
     );
     for (judged, text) in owed(&row) {
+        let replaces = ::bead::replaced_by(&row.notes, &judged.title)
+            .map_or(String::new(), |item| {
+                format!("A replacement: the whole new body of the waiting item {item}.\n\n")
+            });
         out.push_str(&format!(
-            "\n# To judge: {} (digest {})\n\n{}\n",
+            "\n# To judge: {} (digest {})\n\n{replaces}{}\n",
             judged.title,
             judged.digest,
             text.trim()
@@ -388,9 +392,10 @@ pub fn verdict(
     let source = source_of(&pass.request, &row, world)?;
     let text = stdin.ok_or_else(|| refused("the ledger arrives on stdin"))?;
     if text.trim().is_empty() {
-        return Err(refused(
-            "the ledger is empty: pipe the ledger rows on stdin (requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)",
-        ));
+        return Err(refused(format!(
+            "the ledger is empty: pipe the ledger rows on stdin, one a line, in the forms {}",
+            sc::LEDGER_FORMS.join("; ")
+        )));
     }
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
@@ -399,7 +404,8 @@ pub fn verdict(
     match call {
         Call::Match if failures > 0 => {
             return Err(refused(format!(
-                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`"
+                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`. {}",
+                sc::OBSERVATION_RULE
             )))
         }
         Call::Gaps(n) if n as usize != failures => {

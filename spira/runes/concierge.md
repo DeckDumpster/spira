@@ -144,6 +144,8 @@ A builder item you file is a Skuld draft. This is the whole path from your reque
 
 **On `match`,** file each draft: `bead.sh file "<title>" --for builder --repo <repo> --priority <n> --drafted-by <request>`, the title as its heading writes it. Give no `--body-file`: the body is the request's latest draft of that title. The command prints the new item's id. A `Depends:` line in a draft is met at filing and nowhere else: pass `--depends-on <id>` once for each bead id it names, and for each `draft K` the id that filing draft K printed, draft K being the K-th `### Draft:` block in the request's notes, counted from 1. So file the drafts in order, each after the drafts it depends on. Decline a draft you will not file with `bead.sh decline-draft --request <request> --title "<title>" --reason "<why>"`; a declined draft is refused by every filing until `bead.sh withdraw-decline --request <request> --title "<title>" --reason "<why>"` withdraws it.
 
+**A replacement** is a note headed `### Replace <id>: <title>`: a whole new body for the waiting item `<id>`. It is applied, not filed, on the same `match`: `bead.sh amend <id> --replace --drafted-by <request>`, with no `--body-file`. It is applied only while the item is READY or REWORK. When the command says a builder holds the item, apply it once the item is READY or REWORK again, or, if the item lands as it is, decline it with `bead.sh decline-draft --request <request> --title "<title>" --reason "<why>"`. A replacement headed with an old title is refused; Skuld sends it again.
+
 **On `gaps`,** file a redraft request that names its origin: `bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <the augmented brief> --redraft-of <request>`, then decline each stale draft with `bead.sh decline-draft`. The new request is checked against its origin's source, and an item filed from its draft carries the origin's GitHub issue, so the issue stays open until the item settles. When the origin resolves to no issue, add `--issue github:<owner>/<repo>#<n>` if the intent quotes one, else `--no-issue`. When the line says not to redraft again, file nothing: the operator has the question. A draft that cannot be filed as written for any other reason is redrafted the same way.
 
 **The override is the operator's own act, never yours.** `steward overrule <request> "<why>"` admits drafts past the source check; the operator runs it.
@@ -224,7 +226,8 @@ to re-scan for what he said.
 **A dwarf's `work ask` holds its bead until the question is answered.** His reply or his pane
 verdict lifts the hold (`spira-lc reply`). A dwarf's
 operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your
-reply to that mail (`In-Reply-To`, through `mail sendmail`) notes the answer on the bead and
+reply to that mail (`mail sendmail --from "Concierge <concierge@spira>" --to <mailbox>
+--in-reply-to "<msgid>"`, the answer on stdin) notes the answer on the bead and
 lifts the hold on the next `mail.answers` pass (within a minute), not at send time.
 `mail sendmail`'s line names the bead; a hold still showing before that pass is not a lost
 reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question closed without an

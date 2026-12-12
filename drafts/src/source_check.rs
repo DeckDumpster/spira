@@ -4,9 +4,29 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::{digest, draft_dispositions, last_headed, last_note, Disposition};
+use crate::{draft_dispositions, last_note, listing, Disposition, Kind};
 
 pub const RUNE: &str = "source-check";
+
+/// The ledger rows the verdict accepts, one a line: its refusals and the pass's prompt list these.
+pub const LEDGER_FORMS: &[&str] = &[
+    "requirement: \"<the source's words>\" | delivered | \"<the draft line>\"",
+    "requirement: \"<the source's words>\" | missing",
+    "requirement: \"<the source's words>\" | weakened | \"<the draft line>\"",
+    "requirement: \"<the source's words>\" | contradicted | \"<the draft line>\"",
+    "requirement: \"<the source's words>\" | deferred | \"<the draft line>\"",
+    "adds: <what the drafts add that the source does not ask for>",
+    "identity: <the thing drafted> | name: holds|differs | place: holds|differs | authority: holds|differs",
+    "premise: \"<the claim>\" | true | <path at the landing ref>",
+    "premise: \"<the claim>\" | false",
+    "premise: \"<the claim>\" | could-not-check",
+    "observation: \"<the draft line>\" | <why it is stale and harmless>",
+    "acceptance: <step> | passes|fails",
+    "finding: <text>",
+];
+
+/// Which row a draft's line about another item takes; the reviewer decides, never the check.
+pub const OBSERVATION_RULE: &str = "A draft's statement about another item's state or branch is a dated observation. Record it as an `observation` row, which is not counted, when it would not change what the builder builds. Record it as a `false` premise when it would mislead the builder about what to build (a file that has moved, a test that does not exist, a branch the Acceptance relies on). An Acceptance step that depends on another item's unlanded branch is a failed `acceptance` row.";
 
 /// Opens the reason of the hold a held review places; only a hold so reasoned is lifted on apply.
 pub const HOLD_WHY: &str = "its Skuld review";
@@ -36,7 +56,8 @@ pub struct Judged {
     pub digest: String,
 }
 
-/// The drafts neither filed nor declined, and the amendments, of a request, by title and digest.
+/// The drafts and replacements neither filed nor declined, and the amendments, of a request, by
+/// title and digest.
 pub fn judgeable(
     notes: &str,
     metadata: &serde_json::Map<String, serde_json::Value>,
@@ -57,14 +78,14 @@ pub fn judgeable_texts(
         .filter(|(_, d)| *d == Disposition::Unfiled)
         .map(|(t, _)| t)
         .collect();
-    last_headed(notes)
+    listing(notes)
         .into_iter()
-        .filter(|(h, _)| h.survivor.is_some() || unfiled.contains(&h.title))
-        .filter_map(|(h, _)| {
-            let (_, note) = last_note(notes, &h.title)?;
+        .filter(|l| matches!(l.kind, Kind::Amend(_)) || unfiled.contains(&l.title))
+        .filter_map(|l| {
+            let (_, note) = last_note(notes, &l.title)?;
             let judged = Judged {
-                digest: digest(&note.body),
-                title: h.title,
+                title: l.title,
+                digest: l.digest,
             };
             Some((judged, note.body))
         })

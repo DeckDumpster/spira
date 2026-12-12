@@ -283,9 +283,11 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     };
     if matches!(pass.target, Target::Request(_)) {
         for title in unfiled(&row) {
-            if let Some(draft) = ::bead::draft_body(&row.notes, &title) {
+            if let Some(draft) = ::bead::proposed_body(&row.notes, &title) {
                 let open = draft.open.map(|o| format!("\n\n{o}")).unwrap_or_default();
-                out.push_str(&format!("\n# Draft: {title}\n\n{}{open}\n", draft.body));
+                let of = ::bead::replaced_by(&row.notes, &title)
+                    .map_or("Draft".to_string(), |item| format!("Replacement of {item}"));
+                out.push_str(&format!("\n# {of}: {title}\n\n{}{open}\n", draft.body));
             }
         }
     }
@@ -333,6 +335,7 @@ fn parse(args: &[String], stdin: Option<&str>) -> Result<(String, Said), (i32, S
 
 fn redraft_body(
     request: &str,
+    replacing: Option<&str>,
     title: &str,
     verdict: &Verdict,
     quote: &str,
@@ -346,8 +349,14 @@ fn redraft_body(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let again = replacing.map_or("Draft it again under that title".to_string(), |item| {
+        format!(
+            "Send it again as `{}`",
+            ::bead::replace_heading(item, title)
+        )
+    });
     format!(
-        "The steward returned the draft \"{title}\" of {request}. Draft it again under that title, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
+        "The steward returned the draft \"{title}\" of {request}. {again}, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
         verdict.text,
         filed.trim(),
         quoted(draft)
@@ -387,7 +396,7 @@ pub fn verdict(
     let (origin, filed) = as_filed(target, &row, world)?;
     let (draft, request_body) = match &pass.target {
         Target::Request(_) => {
-            let draft = ::bead::draft_body(&row.notes, &title).ok_or_else(|| {
+            let draft = ::bead::proposed_body(&row.notes, &title).ok_or_else(|| {
                 refused(format!(
                     "{target} holds no draft titled \"{title}\"; {}",
                     ::bead::draft_titles_held(&row.notes)
@@ -434,6 +443,7 @@ pub fn verdict(
     if let (Target::Request(request), steward::Call::Return) = (&pass.target, verdict.call) {
         let body = redraft_body(
             request,
+            ::bead::replaced_by(&row.notes, &title).as_deref(),
             &title,
             &verdict,
             said.quote.as_deref().unwrap_or_default(),
@@ -975,6 +985,33 @@ mod tests {
         assert!(
             dispatch("sp-req", &mut w).unwrap().is_some(),
             "a redraft on the same request is read again"
+        );
+    }
+
+    #[test_id(t6vv4q9)]
+    #[test]
+    fn a_replacement_is_read_by_the_steward_and_a_return_asks_for_it_again() {
+        let mut w = requested(true);
+        w.rows.get_mut("sp-req").unwrap().notes =
+            "### Replace sp-x: A\n\n## Build\nthe A thing\n".into();
+        let pass = dispatch("sp-req", &mut w).unwrap().expect("a pass");
+        let shown = say(&mut w, &pass, &["show"], None).unwrap();
+        assert!(
+            shown.contains("# Replacement of sp-x: A") && shown.contains("the A thing"),
+            "{shown}"
+        );
+        assert!(unjudged(&pass, &w).is_some());
+        say(
+            &mut w,
+            &pass,
+            &["A", "return", "--quote", "the A thing"],
+            Some("brief: \"use the helper\""),
+        )
+        .unwrap();
+        let (_, _, _, body) = w.filed.last().unwrap();
+        assert!(
+            body.contains("Send it again as `### Replace sp-x: A`"),
+            "{body}"
         );
     }
 

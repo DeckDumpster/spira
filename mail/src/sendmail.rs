@@ -1,6 +1,7 @@
 //! `sendmail`: RFC 5322 mail on stdin. Routes the reply to the sender's mailbox (or
 //! `concierge` for a runes persona, or when there is nobody to route to) and delivers the
-//! raw message unchanged. Its bead side effects belong to `reconcile`.
+//! message as given; [`compose`] adds the headers a caller names apart from it. Its bead
+//! side effects belong to `reconcile`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,59 @@ pub fn spool_message(run_dir: &Path, raw: &str) -> Option<PathBuf> {
 
 fn strip_angle_brackets(s: &str) -> String {
     s.chars().filter(|c| *c != '<' && *c != '>').collect()
+}
+
+/// The message to deliver for `raw` under the caller's `--from` and `--in-reply-to`. Stdin
+/// that does not open with a header is all body. A header stdin already carries is never
+/// overridden, and a message with a `Message-ID` and no flag comes back byte for byte.
+pub fn compose(raw: &str, from: Option<&str>, in_reply_to: Option<&str>) -> Result<String, String> {
+    let headed = raw.lines().next().is_some_and(message::is_header_line);
+    let carried = |name: &str| headed.then(|| message::header_ci_opt(raw, name)).flatten();
+    // An answer read as headers would lift the hold and leave its text nowhere.
+    let has_mail_header = || {
+        let (headers, _) = message::split_headers_body(raw);
+        headers.lines().any(message::is_mail_header)
+    };
+    if headed
+        && (from.is_some() || in_reply_to.is_some())
+        && (whole_body(raw).is_empty() || !has_mail_header())
+    {
+        return Err(format!(
+            "stdin's first line ({:?}) reads as a header, so the text would not reach the answer; put a blank line before the answer",
+            raw.lines().next().unwrap_or_default()
+        ));
+    }
+
+    let in_reply_to = in_reply_to.map(|v| format!("<{}>", strip_angle_brackets(v.trim())));
+    let mut added = String::new();
+    for (flag, name, value) in [
+        ("--from", "From", from.map(str::to_string)),
+        ("--in-reply-to", "In-Reply-To", in_reply_to),
+    ] {
+        let Some(value) = value else { continue };
+        let value = value.trim();
+        if value.is_empty() || value == "<>" {
+            return Err(format!("{flag} is empty; give it a value or drop it"));
+        }
+        match carried(&name.to_ascii_lowercase()) {
+            None => added.push_str(&message::header(name, value)?),
+            Some(own) if strip_angle_brackets(own.trim()) == strip_angle_brackets(value) => {}
+            Some(own) => {
+                return Err(format!(
+                "{flag} says {value:?} but stdin's {name} header says {own:?}; drop one of the two"
+            ))
+            }
+        }
+    }
+    if carried("message-id").is_none_or(|id| id.trim().is_empty()) {
+        added.push_str(&format!("Message-ID: <{}@spira>\n", maildir::mint_msgid()));
+    }
+
+    if added.is_empty() {
+        return Ok(raw.to_string());
+    }
+    let separator = if headed { "" } else { "\n" };
+    Ok(format!("{added}{separator}{raw}"))
 }
 
 /// `_find_message_by_id`: scans every mailbox's `new/` (mailbox-name order), then every
@@ -137,7 +191,7 @@ impl SendmailOutcome {
             original,
         }) = &self.answered
         else {
-            return to;
+            return format!("{to}; answers nothing: no ask hold is lifted");
         };
         let Some(Orig {
             work_bead,
@@ -427,14 +481,17 @@ mod tests {
 
     #[test_id(tau9b6a)]
     #[test]
-    fn a_message_answering_nothing_says_only_where_it_went() {
+    fn a_message_answering_nothing_says_no_hold_is_lifted() {
         let d = testkit::TempDir::new("mail-sendmail");
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
         let raw =
             "From: Operator <operator@spira>\nSubject: S\nX-Spira-Work-Bead: sp-work1\n\nbody\n";
         let out = sendmail(&home, d.path(), false, raw).unwrap();
-        assert_eq!(out.summary(), "delivered to concierge");
+        assert_eq!(
+            out.summary(),
+            "delivered to concierge; answers nothing: no ask hold is lifted"
+        );
     }
 
     #[test_id(t0ro428)]
@@ -458,6 +515,35 @@ mod tests {
             assert!(sendmail(d.path(), &root, false, raw).is_err());
         }
         assert_eq!((snap("tmp"), snap("new"), snap("cur")), before);
+    }
+
+    #[test_id(tzrtqej)]
+    #[test]
+    fn the_flags_add_headers_only_where_stdin_has_none() {
+        let id = Some("a@spira");
+        let out = compose("X-Spira-Kind: note\n\nbody\n", None, id).unwrap();
+        assert!(out.starts_with("In-Reply-To: <a@spira>\n"), "{out}");
+        let out = compose("http://x is up\n", None, id).unwrap();
+        assert!(out.ends_with("\n\nhttp://x is up\n"), "{out}");
+        let raw = "From: A <a@a>\nIn-Reply-To: <a@spira>\nMessage-ID: <m@spira>\n\nb\n";
+        assert_eq!(compose(raw, Some("A <a@a>"), id).unwrap(), raw);
+        assert!(compose(raw, Some("B <b@b>"), None).is_err());
+        assert!(compose("b\n", None, Some("")).is_err());
+        let tight = "From:a@b\nIn-Reply-To:<a@spira>\nMessage-ID:<m@spira>\n\nb\n";
+        assert_eq!(compose(tight, None, None).unwrap(), tight);
+        assert_eq!(compose(tight, None, id).unwrap(), tight);
+    }
+
+    #[test_id(tiow8wm)]
+    #[test]
+    fn an_answer_that_would_be_read_as_headers_alone_is_refused() {
+        for raw in [
+            "Yes: go ahead.\n",
+            "Yes: go ahead.\n\nDetails.\n",
+            "Subject: s\n",
+        ] {
+            assert!(compose(raw, None, Some("a@spira")).is_err(), "{raw:?}");
+        }
     }
 
     #[test_id(t81q3bg)]

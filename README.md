@@ -81,8 +81,11 @@ supplier:
   - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
   - The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
     toolchain `rust-toolchain.toml` pins.
-  - For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
-    profiles name may create them, and a `/nix/store` copy has no profile.
+  - `podman`, wherever the metrics stack is configured (`spira.metrics_data` is set): the stack's units run
+    it, whichever container backend is declared, and `doctor` fails without it.
+  - For development, `bwrap` and `podman`.
+  - Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
+    `/nix/store` copy of `bwrap` or `podman` has no profile.
 - **Test fixtures only:** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a CGO build
   of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 

@@ -3,4 +3,5 @@ extern crate spira_test_id;
 
 mod metrics_stack;
 mod no_build;
+mod no_config;
 mod owned;

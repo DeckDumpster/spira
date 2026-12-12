@@ -65,6 +65,11 @@ pub fn header_line_sed(text: &str, name: &str) -> String {
 /// Headers-only (stops at the first empty line; a whitespace-only line is a fold, not the
 /// end), case-insensitive — `sendmail`'s reply-header reads.
 pub fn header_ci_before_blank(text: &str, name_lower: &str) -> String {
+    header_ci_opt(text, name_lower).unwrap_or_default()
+}
+
+/// [`header_ci_before_blank`], telling an absent header from an empty one.
+pub fn header_ci_opt(text: &str, name_lower: &str) -> Option<String> {
     let want = format!("{name_lower}:");
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -72,10 +77,47 @@ pub fn header_ci_before_blank(text: &str, name_lower: &str) -> String {
             break;
         }
         if line.to_lowercase().starts_with(&want) {
-            return value_after_colon(&unfolded(line, lines.clone()));
+            return Some(value_after_colon(&unfolded(line, lines.clone())));
         }
     }
-    String::new()
+    None
+}
+
+const MAIL_HEADERS: [&str; 13] = [
+    "from",
+    "to",
+    "cc",
+    "subject",
+    "date",
+    "message-id",
+    "in-reply-to",
+    "references",
+    "reply-to",
+    "sender",
+    "mime-version",
+    "content-type",
+    "content-transfer-encoding",
+];
+
+fn field_name(line: &str) -> Option<(&str, &str)> {
+    line.split_once(':')
+        .filter(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+/// Whether `line` is a header that mail itself defines, as opposed to prose with a colon.
+pub fn is_mail_header(line: &str) -> bool {
+    field_name(line).is_some_and(|(name, _)| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("x-") || MAIL_HEADERS.contains(&name.as_str())
+    })
+}
+
+/// Whether `line` opens a header block: `Name: value`, or a mail header written without the
+/// space. `http://x` is neither.
+pub fn is_header_line(line: &str) -> bool {
+    is_mail_header(line)
+        || field_name(line)
+            .is_some_and(|(_, value)| value.is_empty() || value.starts_with([' ', '\t']))
 }
 
 #[cfg(test)]

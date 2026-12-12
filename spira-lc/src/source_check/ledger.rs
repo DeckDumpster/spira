@@ -2,7 +2,7 @@
 //! separated by ` | `. A row it cannot read refuses the whole ledger, so no count rests on a
 //! guess about what a line meant.
 
-use ::bead::source_check::row_fails;
+use ::bead::source_check::{row_fails, LEDGER_FORMS, OBSERVATION_RULE};
 use serde_json::{json, Value};
 
 /// A recorded ledger (the shape of [`Ledger::json`]), every row whole and on its own line; a row
@@ -50,6 +50,13 @@ pub fn printed(ledger: &Value) -> Vec<String> {
             fields.push(text(&p["path"]));
         }
         out.push(line("premises", p, fields));
+    }
+    for o in each("observations") {
+        out.push(line(
+            "observations",
+            o,
+            vec!["observation".into(), quoted(&o["quote"]), text(&o["why"])],
+        ));
     }
     for a in each("acceptance") {
         let failed = row_fails("acceptance", a);
@@ -115,6 +122,7 @@ pub struct Ledger {
     adds: Vec<String>,
     identity: Vec<(String, [String; 3])>,
     premises: Vec<(String, Premise, Option<String>)>,
+    observations: Vec<(String, String)>,
     acceptance: Vec<(String, bool)>,
     findings: Vec<String>,
 }
@@ -131,8 +139,6 @@ fn squeezed(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-const FORMS: &str = "requirement: \"<the source's words>\" | delivered|missing|weakened|contradicted|deferred [| \"<the draft line>\"]; adds: <text>; identity: <thing> | name: holds|differs | place: holds|differs | authority: holds|differs; premise: \"<claim>\" | true | <path at the landing ref>, or false, or could-not-check; acceptance: <step> | passes|fails; finding: <text>";
-
 impl Ledger {
     /// The ledger `text` holds. A quoted draft line must be one of the judged `bodies`, and a premise
     /// marked true must name a path `path_exists` finds.
@@ -143,12 +149,14 @@ impl Ledger {
     ) -> Result<Ledger, String> {
         let mut ledger = Ledger::default();
         let held: Vec<String> = bodies.iter().map(|b| squeezed(b)).collect();
+        let drafted = |line: &str| held.iter().any(|b| b.contains(&squeezed(line)));
+        let forms = LEDGER_FORMS.join("; ");
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (kind, rest) = line.split_once(':').ok_or_else(|| {
-                format!("cannot read the ledger row {line:?}; the forms are {FORMS}")
+                format!("cannot read the ledger row {line:?}; the forms are {forms}")
             })?;
             let fields: Vec<&str> = rest.split(" | ").map(str::trim).collect();
-            let bad = |why: &str| format!("the ledger row {line:?}: {why}; the forms are {FORMS}");
+            let bad = |why: &str| format!("the ledger row {line:?}: {why}; the forms are {forms}");
             match kind.trim() {
                 "requirement" => {
                     let [quote, mark, tail @ ..] = fields.as_slice() else {
@@ -161,12 +169,8 @@ impl Ledger {
                             "a delivered requirement quotes the draft line that delivers it",
                         ));
                     }
-                    if let Some(line) = &said {
-                        if !held.iter().any(|b| b.contains(&squeezed(line))) {
-                            return Err(bad(
-                                "the draft line quoted is in none of the drafts judged",
-                            ));
-                        }
+                    if said.as_deref().is_some_and(|l| !drafted(l)) {
+                        return Err(bad("the draft line quoted is in none of the drafts judged"));
                     }
                     if unquoted(quote).is_empty() {
                         return Err(bad("an empty quote of the source"));
@@ -216,6 +220,21 @@ impl Ledger {
                     }
                     ledger.premises.push((unquoted(claim), mark, path));
                 }
+                "observation" => {
+                    let [quote, why] = fields.as_slice() else {
+                        return Err(bad("an observation names its draft line and why"));
+                    };
+                    let quote = unquoted(quote);
+                    if quote.is_empty() {
+                        return Err(bad("an observation quotes a draft line"));
+                    }
+                    if !drafted(&quote) {
+                        return Err(bad(&format!(
+                            "the draft line quoted is in none of the drafts judged. {OBSERVATION_RULE}"
+                        )));
+                    }
+                    ledger.observations.push((quote, (*why).to_string()));
+                }
                 "acceptance" => {
                     let [step, mark] = fields.as_slice() else {
                         return Err(bad("an acceptance step names itself and passes or fails"));
@@ -264,6 +283,7 @@ impl Ledger {
             "adds": self.adds,
             "identity": self.identity.iter().map(|(t, [n, p, a])| json!({"thing": t, "name": n, "place": p, "authority": a})).collect::<Vec<_>>(),
             "premises": self.premises.iter().map(|(c, p, path)| json!({"claim": c, "mark": match p { Premise::True => "true", Premise::False => "false", Premise::CouldNotCheck => "could-not-check" }, "path": path})).collect::<Vec<_>>(),
+            "observations": self.observations.iter().map(|(q, w)| json!({"quote": q, "why": w})).collect::<Vec<_>>(),
             "acceptance": self.acceptance.iter().map(|(s, ok)| json!({"step": s, "passes": ok})).collect::<Vec<_>>(),
             "findings": self.findings,
         })

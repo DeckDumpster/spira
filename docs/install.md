@@ -35,8 +35,12 @@ from anywhere else.
 - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
 - The Rust toolchain (`rustup`, `cargo`, `rustc`, `rustfmt`), to build or test the harness: `rustup` installs the
   toolchain `rust-toolchain.toml` pins.
-- For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
-  profiles name may create them, and a `/nix/store` copy has no profile.
+- `podman`, wherever the metrics stack is configured (`spira.metrics_data` is set): the stack's units run
+  it, whichever container backend is declared, and `doctor` fails without it.
+- For development, `bwrap` and `podman`.
+
+Where AppArmor restricts user namespaces, only the binaries its profiles name may create them, and a
+`/nix/store` copy of `bwrap` or `podman` has no profile.
 
 **The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` or `docker`; `init` asks which. With `docker`,
 `SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
@@ -56,9 +60,9 @@ a tier, a purpose and a version probe. The tier does not say who supplies it.
 | Tier | Meaning | Examples |
 |---|---|---|
 | `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
-| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` |
+| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude`, `podman` |
 | `operator` | Needed by the person at the cockpit. | `inotifywait`, `sccache` |
-| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
+| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `bwrap`, `clang` |
 | `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 
 `spira-config deps list [tier]` prints the list, and `spira-config deps absent <bin>` says whether one
@@ -144,7 +148,7 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs 12 answers and derives the rest. No value stands in for one you leave out:
+`init` needs 14 answers and derives the rest. No value stands in for one you leave out:
 
 - `instance`: the installation's name, `prod` for the only one on a machine.
 - `id_prefix`: the prefix of bead ids, without the hyphen.
@@ -157,6 +161,10 @@ The commands you will use:
 - `cr_open_hour`: the local hour (0 to 23) the next scheduled review opens.
 - `gate_target_cap_mib`: the MiB the gate's build directories and warm pool may hold together.
 - `metrics_flush_minutes`: minutes between flushes of the metrics and logs stores to disk.
+- `metrics_data`: the absolute directory the metrics stack keeps its data in. The stack needs `podman` on the
+  machine, whatever `container_backend` says.
+- `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
+  wildcard is refused.
 - `container_backend`: `podman` or `docker` (see the container backend above).
 
 With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
@@ -178,6 +186,8 @@ cr_tz = Etc/UTC
 cr_open_hour = 9
 gate_target_cap_mib = 81920
 metrics_flush_minutes = 60
+metrics_data = /srv/spira/metrics
+metrics_grafana_addr = 127.0.0.1:3000
 container_backend = podman
 ```
 
@@ -320,15 +330,15 @@ SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
 
 | Phase | What it does and writes |
 |---|---|
+| Config | Ensures `spira.toml` exists and validates, writing it first when there is none. |
 | Dependencies | Fetches the pinned external programs and builds the tool environment from the release's `flake.nix`. |
 | Preflight | Runs `doctor`; a fatal finding ends the install. |
-| Conflicts | Refuses when another installation would collide: a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
-| Config | Ensures `spira.toml` exists and validates. |
+| Conflicts | Refuses when another installation would collide: units exec'ing from another installation, a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
 | Credential | Creates the lifecycle store's credential files, readable only by the owner. |
 | Database | Starts a temporary database server and creates the beads database. Refuses a database inside a git checkout. |
 | Units | Creates the operator's mailbox, renders every unit template with values from the configuration, writes the unit files into the user's systemd directory, and enables and starts them. |
 | Stores | Starts the control store, seeds the shipped statutes, and enables lingering so units run without a login. |
-| Hooks | Installs the git hooks in the home repository, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. Without the agent client (`claude`) it warns that the plugin was not installed and carries on; once the client is installed, run the command the warning prints, `SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install --channel-plugin`. |
+| Hooks | Installs the git hooks in the checkout registered as `[repo.<home_repo>].path`, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. Without the agent client (`claude`) it warns that the plugin was not installed and carries on; once the client is installed, run the command the warning prints, `SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install --channel-plugin`. |
 | Cockpit | Brings the cockpit layout up. |
 | Verify | Runs `spira/ready.sh`. |
 
