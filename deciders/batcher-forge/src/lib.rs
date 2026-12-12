@@ -610,7 +610,6 @@ impl Machine<'_> {
                 &kept,
                 &a.details,
                 &leg.below,
-                true,
             )
             .map(|leg| leg.act(NOTE_LEFT_OUT)),
         );

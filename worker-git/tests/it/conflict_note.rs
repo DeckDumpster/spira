@@ -39,7 +39,6 @@ fn a_conflict_note_is_written_and_leaves_other_beads_records_alone() {
                 ..Default::default()
             },
             stacked: false,
-            per_tip: true,
         },
     }];
     let leg = serde_json::json!({
