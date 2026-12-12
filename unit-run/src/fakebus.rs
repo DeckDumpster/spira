@@ -5,33 +5,33 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
-pub(crate) const P: &str = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
-pub(crate) const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
+pub const P: &str = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
+pub const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
 
 /// What the peer answers: the state `ListUnits` reports for the unit (`None`: the manager has
 /// dropped it) and whether its properties say it has ended.
-pub(crate) struct Bus {
+pub struct Bus {
     pub listed: Option<&'static str>,
     pub props_ended: bool,
     pub started_us: u64,
     pub ended_us: u64,
 }
 
-pub(crate) fn pad(b: &mut Vec<u8>, n: usize) {
+pub fn pad(b: &mut Vec<u8>, n: usize) {
     while !b.len().is_multiple_of(n) {
         b.push(0);
     }
 }
-pub(crate) fn u32_(b: &mut Vec<u8>, v: u32) {
+pub fn u32_(b: &mut Vec<u8>, v: u32) {
     pad(b, 4);
     b.extend_from_slice(&v.to_le_bytes());
 }
-pub(crate) fn str_(b: &mut Vec<u8>, s: &str) {
+pub fn str_(b: &mut Vec<u8>, s: &str) {
     u32_(b, s.len() as u32);
     b.extend_from_slice(s.as_bytes());
     b.push(0);
 }
-pub(crate) fn array(b: &mut Vec<u8>, elem_align: usize, fill: impl FnOnce(&mut Vec<u8>)) {
+pub fn array(b: &mut Vec<u8>, elem_align: usize, fill: impl FnOnce(&mut Vec<u8>)) {
     pad(b, 4);
     let at = b.len();
     u32_(b, 0);
@@ -41,7 +41,7 @@ pub(crate) fn array(b: &mut Vec<u8>, elem_align: usize, fill: impl FnOnce(&mut V
     let n = (b.len() - start) as u32;
     b[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
-pub(crate) fn entry(b: &mut Vec<u8>, key: &str, sig: &str, put: impl FnOnce(&mut Vec<u8>)) {
+pub fn entry(b: &mut Vec<u8>, key: &str, sig: &str, put: impl FnOnce(&mut Vec<u8>)) {
     pad(b, 8);
     str_(b, key);
     b.push(sig.len() as u8);
@@ -54,7 +54,7 @@ pub(crate) fn entry(b: &mut Vec<u8>, key: &str, sig: &str, put: impl FnOnce(&mut
     }
     put(b);
 }
-pub(crate) fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
+pub fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
     let mut f = vec![5, 1, b'u', 0];
     f.extend_from_slice(&reply_serial.to_le_bytes());
     pad(&mut f, 8);
@@ -70,7 +70,7 @@ pub(crate) fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> V
     m.extend_from_slice(body);
     m
 }
-pub(crate) fn list_units(b_: &Bus) -> Vec<u8> {
+pub fn list_units(b_: &Bus) -> Vec<u8> {
     let mut b = Vec::new();
     array(&mut b, 8, |b| {
         let Some(state) = b_.listed else { return };
@@ -85,7 +85,7 @@ pub(crate) fn list_units(b_: &Bus) -> Vec<u8> {
     });
     b
 }
-pub(crate) fn unit_props(bus: &Bus) -> Vec<u8> {
+pub fn unit_props(bus: &Bus) -> Vec<u8> {
     let mut b = Vec::new();
     array(&mut b, 8, |b| {
         entry(b, "ActiveState", "s", |b| {
@@ -113,7 +113,7 @@ pub(crate) fn unit_props(bus: &Bus) -> Vec<u8> {
     b
 }
 
-pub(crate) fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle<()> {
+pub fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || loop {
         let mut head = [0u8; 16];
         if b.read_exact(&mut head).is_err() {

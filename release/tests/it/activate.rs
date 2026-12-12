@@ -1,5 +1,6 @@
-// `release activate` run as a real child while `<queue dir>/<repo>/lock.activate` is held the way
-// each of its callers holds it: the landing path and the child redrive from an open file in their
+// The built `release` run as a real child: its exit status and `activating`'s answer while
+// another activation runs, and `release activate` while `<queue dir>/<repo>/lock.activate` is held
+// the way each of its callers holds it: the landing path and the child redrive from an open file in their
 // own process, the own-unit redrive from a shell's fd 9 the child inherits. A real process
 // because what is under test is which lock the built binary takes: an in-process call cannot
 // inherit a descriptor, nor show what `main` locks.
@@ -14,6 +15,7 @@ use std::process::{Command, Output};
 use release::manifest::Manifest;
 use testkit::TempDir;
 use unit_run::dbus::{decode, encode_empty_return, encode_signal, message_len, unit_object_path};
+use unit_run::fakebus::{array, entry, pad, reply, str_};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UNITS: [&str; 2] = ["spira-tool-prod.service", "spira-other-prod.service"];
@@ -102,6 +104,7 @@ impl Install {
             .env("HOME", self.dir.join("home"))
             .env("SPIRA_UNIT_DIR", self.dir.join("units"))
             .env("SPIRA_UNITS", "scripted")
+            .env("SPIRA_RELEASE", self.dir.join("releases").join(SHA))
             .env("SPIRA_SYSTEMCTL", self.dir.join("systemctl"))
             .env(
                 "SPIRA_TOML",
@@ -139,6 +142,12 @@ impl Install {
         self.isolated(command).output().unwrap()
     }
 
+    fn release(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(testkit::bin_exe("release"));
+        command.args(args);
+        self.isolated(command).output().unwrap()
+    }
+
     fn assert_activated(&self, out: Output) {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{}: {said}", out.status);
@@ -153,6 +162,28 @@ impl Install {
             Some(release::machine::ReleaseState::Activated)
         );
     }
+}
+
+#[test_id(tyrtrrq)]
+#[test]
+fn activate_and_rollback_beside_a_running_activation_exit_75_and_activating_names_it() {
+    let install = Install::new();
+    let state = install.dir.join("run/release");
+    let _running = release::waiting::begin_run(&state, SHA).unwrap();
+
+    for argv in [vec!["activate", SHA], vec!["rollback"]] {
+        let out = install.release(&argv);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(75), "{argv:?}: {said}");
+        assert!(said.contains(SHA), "{said}");
+        assert!(said.contains("run `release activating`"), "{said}");
+    }
+    assert!(!install.dir.join("restarts").exists());
+    assert_eq!(release::machine::load(&state, SHA).unwrap(), None);
+
+    let out = install.release(&["activating"]);
+    let answered: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answered["sha"], SHA);
 }
 
 /// The hold must be one a second locker is refused by, or the case proves nothing.
@@ -234,18 +265,17 @@ fn answer(mut s: UnixStream) {
         let out = match call.member.as_deref() {
             Some("LoadUnit") => {
                 let mut body = Vec::new();
-                string(&mut body, &unit_object_path(arg));
+                str_(&mut body, &unit_object_path(arg));
                 reply(serial, call.serial, "o", &body)
             }
             Some("GetAll") if arg.ends_with(".Unit") => {
-                let mut out = reply(serial, call.serial, "a{sv}", &unit_properties(1));
+                let mut running = Vec::new();
+                unit_properties(&mut running, 1);
+                let mut out = reply(serial, call.serial, "a{sv}", &running);
                 let mut body = Vec::new();
-                string(&mut body, arg);
-                body.extend(padded(body.len(), 4));
-                let at = body.len();
-                body.extend(unit_properties_at(at, 2));
-                body.extend(padded(body.len(), 4));
-                body.extend(0u32.to_le_bytes());
+                str_(&mut body, arg);
+                unit_properties(&mut body, 2);
+                array(&mut body, 4, |_| {});
                 serial += 1;
                 out.extend(encode_signal(
                     serial,
@@ -257,7 +287,16 @@ fn answer(mut s: UnixStream) {
                 ));
                 out
             }
-            Some("GetAll") => reply(serial, call.serial, "a{sv}", &stop_bound()),
+            Some("GetAll") => {
+                let mut body = Vec::new();
+                array(&mut body, 8, |b| {
+                    entry(b, "TimeoutStopUSec", "t", |b| {
+                        pad(b, 8);
+                        b.extend(5_000_000u64.to_le_bytes());
+                    });
+                });
+                reply(serial, call.serial, "a{sv}", &body)
+            }
             _ => encode_empty_return(serial, call.serial),
         };
         if s.write_all(&out).is_err() {
@@ -266,80 +305,12 @@ fn answer(mut s: UnixStream) {
     }
 }
 
-fn padded(len: usize, to: usize) -> Vec<u8> {
-    vec![0; len.next_multiple_of(to) - len]
-}
-
-fn pad(b: &mut Vec<u8>, to: usize) {
-    b.extend(padded(b.len(), to));
-}
-
-fn string(b: &mut Vec<u8>, v: &str) {
-    pad(b, 4);
-    b.extend((v.len() as u32).to_le_bytes());
-    b.extend(v.as_bytes());
-    b.push(0);
-}
-
-/// Appends an array to `b`, whose offsets are those of the message body.
-fn array(b: &mut Vec<u8>, element_alignment: usize, fill: impl FnOnce(&mut Vec<u8>)) {
-    pad(b, 4);
-    let at = b.len();
-    b.extend(0u32.to_le_bytes());
-    pad(b, element_alignment);
-    let start = b.len();
-    fill(b);
-    let n = (b.len() - start) as u32;
-    b[at..at + 4].copy_from_slice(&n.to_le_bytes());
-}
-
-fn entry(b: &mut Vec<u8>, key: &str, signature: &str) {
-    pad(b, 8);
-    string(b, key);
-    b.push(signature.len() as u8);
-    b.extend(signature.as_bytes());
-    b.push(0);
-}
-
-fn unit_properties(invocation: u8) -> Vec<u8> {
-    unit_properties_at(0, invocation)
-}
-
-/// The `a{sv}` as it stands `offset` bytes into a body.
-fn unit_properties_at(offset: usize, invocation: u8) -> Vec<u8> {
-    let mut b = vec![0; offset];
-    array(&mut b, 8, |b| {
-        entry(b, "ActiveState", "s");
-        string(b, "active");
-        entry(b, "InvocationID", "ay");
-        array(b, 1, |b| b.extend([invocation; 16]));
+/// Appends the unit's `a{sv}`: `active`, in the invocation numbered `invocation`.
+fn unit_properties(body: &mut Vec<u8>, invocation: u8) {
+    array(body, 8, |b| {
+        entry(b, "ActiveState", "s", |b| str_(b, "active"));
+        entry(b, "InvocationID", "ay", |b| {
+            array(b, 1, |b| b.extend([invocation; 16]))
+        });
     });
-    b.split_off(offset)
-}
-
-fn stop_bound() -> Vec<u8> {
-    let mut b = Vec::new();
-    array(&mut b, 8, |b| {
-        entry(b, "TimeoutStopUSec", "t");
-        pad(b, 8);
-        b.extend(5_000_000u64.to_le_bytes());
-    });
-    b
-}
-
-fn reply(serial: u32, answers: u32, signature: &str, body: &[u8]) -> Vec<u8> {
-    let mut fields = vec![5, 1, b'u', 0];
-    fields.extend(answers.to_le_bytes());
-    pad(&mut fields, 8);
-    fields.extend([8, 1, b'g', 0, signature.len() as u8]);
-    fields.extend(signature.as_bytes());
-    fields.push(0);
-    let mut m = vec![b'l', unit_run::dbus::METHOD_RETURN, 0, 1];
-    m.extend((body.len() as u32).to_le_bytes());
-    m.extend(serial.to_le_bytes());
-    m.extend((fields.len() as u32).to_le_bytes());
-    m.extend(fields);
-    pad(&mut m, 8);
-    m.extend(body);
-    m
 }
