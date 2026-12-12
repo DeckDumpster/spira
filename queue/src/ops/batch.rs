@@ -732,34 +732,31 @@ fn abandon_locked(
     OK
 }
 
-/// The first prerequisite in `row`'s recorded stack, transitively, that is held, ejected at its
-/// current tip, batch-red at its current or recorded tip, or whose row cannot be read; its
-/// dependent would carry that prerequisite's commits into a batch.
+/// The first unfinished prerequisite in `row`'s recorded stack, transitively, that is held,
+/// ejected or batch-red at its current tip, or whose row cannot be read; its dependent would carry
+/// that prerequisite's commits into a batch.
 fn barred_prereq(w: &World, c: &Ctx, row: &crate::model::LcBeadRow) -> Option<String> {
-    let red = |id: &str, tip: &str| super::round::batch_red_at(c, id, tip);
     let mut seen = std::collections::HashSet::new();
-    let mut todo: Vec<(String, String)> = row.stack.clone().into_iter().collect();
-    while let Some((p, at)) = todo.pop() {
-        if red(&p, &at) {
-            return Some(p);
-        }
+    let mut todo: Vec<String> = row.stack.keys().cloned().collect();
+    while let Some(p) = todo.pop() {
         if !seen.insert(p.clone()) {
             continue;
         }
-        match w.lc.bead_row(&p) {
-            None => return Some(p),
-            Some(pr)
-                if !pr.holds.is_empty()
-                    || (pr.ejected_red_tip.is_some() && pr.ejected_red_tip == pr.tip)
-                    || pr
-                        .tip
-                        .as_deref()
-                        .is_some_and(|t| !t.is_empty() && red(&p, t)) =>
-            {
-                return Some(p)
-            }
-            Some(pr) => todo.extend(pr.stack),
+        let Some(pr) = w.lc.bead_row(&p) else {
+            return Some(p);
+        };
+        let state = lifecycle::bead::BeadState::from_str(&pr.state);
+        if spira_config::edges::blocker_finished(state, None) {
+            continue;
         }
+        let tip = pr.tip.as_deref().filter(|t| !t.is_empty());
+        if !pr.holds.is_empty()
+            || (pr.ejected_red_tip.is_some() && pr.ejected_red_tip == pr.tip)
+            || tip.is_some_and(|t| super::round::batch_red_at(c, &p, t))
+        {
+            return Some(p);
+        }
+        todo.extend(pr.stack.into_keys());
     }
     None
 }
