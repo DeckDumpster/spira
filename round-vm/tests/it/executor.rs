@@ -530,6 +530,21 @@ fn pinning_a_repository_with_an_executor_to_the_host_is_refused_naming_both() {
     assert!(!f.executor().join("calls").exists());
 }
 
+#[test_id(thk55n0)]
+#[test]
+fn a_preflight_refusal_says_the_refusal_line_the_queue_reads() {
+    let f = Fixture::new("exec-refusal");
+    let gone = f.dir.path().join("not-a-tree");
+    let out = f.round_vm(&["run", gone.to_str().unwrap(), "--round-repo", REPO]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("round-vm: REFUSED: not a git checkout: ")),
+        "{err}"
+    );
+}
+
 #[test_id(ttpgcj0)]
 #[test]
 fn an_attribution_rerun_for_the_repository_runs_through_the_adapter() {

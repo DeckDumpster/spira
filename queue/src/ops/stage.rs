@@ -548,6 +548,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         Err(e) => return unsnapshotted(w, &c, &batch, &head, &e),
     };
     let _ = fs::remove_file(handle_of(&c, &batch));
+    super::round::keep_vm_stderr(&results, &out.err);
     let mut found = Vec::new();
     suite_statuses(&results, &mut found, 0);
     let mut reds: Vec<String> = Vec::new();
@@ -569,7 +570,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
             None
         }
         124 | 137 => Some(format!("round-vm exceeded the {}s wall", c.s.round_wall_secs)),
-        rc => Some(format!("round-vm exited {rc}")),
+        rc => Some(super::round::vm_exit_cause(rc, &out.err)),
     };
     reds.extend(
         found
@@ -696,9 +697,9 @@ fn stage_test_native(
     } = run_round_checks(w, c, batch, wt, &p, &results, &deny_path, None);
     if !unjudged.is_empty() {
         return fault(format!(
-            "round check {} left no verdict (round-vm exited {}){}",
+            "round check {} left no verdict ({})\n{}",
             unjudged.join(","),
-            out.rc,
+            super::round::vm_exit_cause(out.rc, &out.err),
             tail(&out.err, 20)
         ));
     }

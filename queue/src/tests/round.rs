@@ -4130,6 +4130,40 @@ fn certify_never_reads_a_harness_fault_as_green_or_red() {
     );
 }
 
+#[test_id(tq0x91z)]
+#[test]
+fn a_preflight_refusal_is_the_recorded_cause_and_the_stderr_is_kept() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    let err = "round-vm: REFUSED: this host's address is unresolved\nround-vm run: warning: release of 7 failed\n";
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 2,
+        out: String::new(),
+        err: err.into(),
+    };
+    *t.scripts.round_vm_results.borrow_mut() = vec![];
+    assert_eq!(t.run(&["round", "certify", &batch]), 4);
+    let events = events_of(&t, &batch);
+    assert!(
+        events.iter().any(|e| e.contains("PassIncomplete")
+            && e.contains(
+                "round-vm exited 2: round-vm: REFUSED: this host's address is unresolved"
+            )),
+        "{events:?}"
+    );
+    let results = t.lib.s.run.join("rounds").join(format!("{batch}.results"));
+    assert_eq!(
+        std::fs::read_to_string(results.join("round-vm.stderr")).unwrap_or_default(),
+        err
+    );
+}
+
 #[test_id(tjih5of)]
 #[test]
 fn a_round_vm_exit_names_the_failure_the_vm_logged() {

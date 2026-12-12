@@ -10,7 +10,7 @@ use crate::pool::{Attempt, Deps, Pool};
 use crate::procs::block_termination_signals;
 use crate::provider::Timing;
 use crate::pve::{HttpTransport, Pve};
-use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
+use crate::run::{parse_run_args, refuse, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
 pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--ack]";
@@ -101,7 +101,9 @@ pub fn no_panic(f: impl FnOnce() -> i32) -> i32 {
                 .map(|s| s.to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            eprintln!("round-vm: internal fault (panic): {what} — exit {PANIC_EXIT}, no verdict");
+            refuse(format_args!(
+                "internal fault (panic): {what} — exit {PANIC_EXIT}, no verdict"
+            ));
             PANIC_EXIT
         }
     }
@@ -299,10 +301,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
     let run_args = if verb == "run" {
         match parse_run_args(&rest) {
             Ok(a) => Some(a),
-            Err(e) => {
-                eprintln!("{e}");
-                return 2;
-            }
+            Err(e) => return refuse(format_args!("{e}")),
         }
     } else {
         None
@@ -316,10 +315,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .transpose()
             {
                 Ok(executor) => a.executor = executor.flatten(),
-                Err(e) => {
-                    eprintln!("round-vm run: {e}");
-                    return 2;
-                }
+                Err(e) => return refuse(format_args!("{e}")),
             }
             Some(a)
         }
@@ -338,14 +334,19 @@ pub fn main_with(args: Vec<String>) -> i32 {
     };
     let cfg = match Config::load() {
         Ok(c) => c,
+        Err(e) if verb == "run" => return refuse(format_args!("{e}")),
         Err(e) => {
             eprintln!("{e}");
-            return if verb == "run" { 2 } else { 1 };
+            return 1;
         }
     };
     if let Err(e) = std::fs::create_dir_all(&cfg.state_dir) {
-        eprintln!("round-vm: {}: {e}", cfg.state_dir.display());
-        return if verb == "run" { 2 } else { 1 };
+        let why = format!("{}: {e}", cfg.state_dir.display());
+        if verb == "run" {
+            return refuse(format_args!("{why}"));
+        }
+        eprintln!("round-vm: {why}");
+        return 1;
     }
     let pool = pool_for(&cfg);
     let alarm = MailAlarm {
@@ -462,14 +463,13 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 port: cfg.ssh_port,
                 key: cfg.host_key.clone(),
             };
-            let Some(a) = run_args.as_ref() else { return 2 };
+            let Some(a) = run_args.as_ref() else {
+                return refuse(format_args!("run was given no arguments"));
+            };
             let host_plan =
                 match crate::host::HostPlan::from_config(&cfg.run_dir, &crate::config::declared) {
                     Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return 2;
-                    }
+                    Err(e) => return refuse(format_args!("{e}")),
                 };
             let env = RunEnv {
                 cfg: &cfg,
