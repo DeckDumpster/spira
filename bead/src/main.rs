@@ -78,7 +78,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--issue github:<owner>/<repo>#<n> | --no-issue] [--redraft-of <request>] [--json]\n       a --for skuld filing states its issue: --issue, --redraft-of naming a request that resolves to one, or --no-issue\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --replace --drafted-by <request> [--body-file F]   (applies the request's `### Replace <id>:` note while the item is READY or REWORK; exit 2 refused)\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh external-ref <id> --set github:<owner>/<repo>#<n> --why \"<why>\"\n       bead.sh external-ref <id> --clear --why \"<why>\"   (exit 0 changed or nothing to change, 2 refused)\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh withdraw-decline --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -680,22 +680,91 @@ struct Drafted {
     unchecked: Option<String>,
 }
 
+/// Counts and says a refusal of a Skuld draft or replacement; the exit is always 2.
+fn skuld_refusal(op: &str, why: &str) -> i32 {
+    spira_otel::metrics::process::count("spira_skuld_refusals", 1, &[("op", op)]);
+    complain(&format!("bead: refusing: {why}"));
+    2
+}
+
+/// The ids the shown item is blocked by.
+fn blocks_of(shown: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(shown).unwrap_or_default();
+    let item = v.get(0).unwrap_or(&v);
+    item["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["type"] == "blocks")
+        .filter_map(|d| d["depends_on_id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The lifecycle row of `item`, `None` when it has none.
+fn row_of_item(item: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
+    spira_store::lc_state::row_on(&lc()?, item)
+}
+
+/// Why `item` cannot take a replacement from `request` now, or `None` while it waits. Read from
+/// its lifecycle row: a builder never holds an item whose body changed under it.
+fn not_waiting(item: &str, title: &str, request: &str) -> Option<String> {
+    let row = match row_of_item(item) {
+        Ok(Some(r)) if r.claimable() => return None,
+        Ok(row) => row,
+        Err(e) => {
+            return Some(format!(
+                "cannot tell what state {item} is in, so the replacement waits: {e}; retry"
+            ))
+        }
+    };
+    let (state, holder) = row.map_or(("unknown".to_string(), None), |r| (r.state, r.holder));
+    let holder = holder
+        .filter(|h| !h.is_empty())
+        .unwrap_or("no one".to_string());
+    Some(format!("{item} is {state}, held by {holder}; a replacement is applied only while the item waits: apply it once {item} is READY or REWORK again (bead.sh amend {item} --replace --drafted-by {request}), or, if {item} lands as it is, decline it: bead.sh decline-draft --request {request} --title \"{title}\" --reason \"<why>\""))
+}
+
+/// What `request` holds to replace `item`, titled `title`: `Ok(true)` when it holds a
+/// replacement of it, `Ok(false)` when the draft of that title is the body to read.
+fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
+    let Some(row) = shown_row(request) else {
+        return Ok(false);
+    };
+    let held = bead::replacements(&row.notes);
+    let Some(mine) = held.iter().find(|r| r.id == item) else {
+        if held.is_empty() || bead::draft_body(&row.notes, title).is_some() {
+            return Ok(false);
+        }
+        let named: Vec<String> = held
+            .iter()
+            .map(|r| format!("`{}`", bead::replace_heading(&r.id, &r.title)))
+            .collect();
+        return Err(skuld_refusal(
+            "amend",
+            &format!(
+                "{request} holds no replacement naming {item}; it holds {}",
+                named.join(", ")
+            ),
+        ));
+    };
+    if mine.title != title.trim() {
+        return Err(skuld_refusal("amend", &format!("the replacement of {item} on {request} is headed \"{}\", but {item} is titled \"{}\"; Skuld sends the replacement again under the item's title", mine.title, title.trim())));
+    }
+    Ok(true)
+}
+
 /// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one for a repository
 /// with a product brief whose title and text hold no fitting steward verdict (express excepted).
 fn skuld_gate(
     op: &str,
-    title: &str,
+    (kind, title): (&bead::Kind, &str),
     body: Option<&str>,
     drafted_by: Option<&str>,
     repo: Option<&str>,
     express: bool,
     stop: bool,
 ) -> Result<Drafted, i32> {
-    let refuse = |why: String| {
-        spira_otel::metrics::process::count("spira_skuld_refusals", 1, &[("op", op)]);
-        complain(&format!("bead: refusing: {why}"));
-        Err(2)
-    };
+    let refuse = |why: String| Err(skuld_refusal(op, &why));
     let Some(id) = drafted_by else {
         return refuse(bead::SKULD_NEEDS_DRAFT.to_string());
     };
@@ -714,7 +783,7 @@ fn skuld_gate(
     let taken;
     let body = match body {
         Some(b) => b,
-        None => match bead::draft_to_file(title, id, &row.notes) {
+        None => match bead::text_to_file(kind, title, id, &row.notes) {
             Ok(t) => {
                 taken = t;
                 &taken
@@ -724,7 +793,8 @@ fn skuld_gate(
     };
     let verdict = bead::steward::recorded(&row.metadata, title);
     let plain = bead::steward::without_section(body, verdict.as_ref());
-    if let Err(why) = bead::skuld_drafted(
+    if let Err(why) = bead::held_verbatim(
+        kind,
         title,
         &plain,
         &cfg_label("SPIRA_SKULD_LABEL"),
@@ -799,7 +869,7 @@ fn standing_return(row: &bead::ShowRow, title: &str) -> bool {
         v.call == bead::steward::Call::Return
             && bead::steward::Overrule::recorded(&row.metadata, title)
                 .is_none_or(|o| o.draft != v.draft)
-            && bead::draft_body(&row.notes, title)
+            && bead::proposed_body(&row.notes, title)
                 .is_some_and(|d| bead::steward::digest(&d.body) == v.draft)
     })
 }
@@ -1456,7 +1526,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             ..
         } = match skuld_gate(
             "file",
-            &title,
+            (&bead::Kind::Draft, &title),
             body.as_deref(),
             drafted_by.as_deref(),
             repo.as_deref(),
@@ -2177,6 +2247,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         return 2;
     }
     if note.is_none()
+        && !(replace && drafted_by.is_some())
         && body_file.is_none()
         && append_file.is_none()
         && !express
@@ -2195,17 +2266,20 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         eprintln!("bead: amend: --body-file REPLACES the description of {id}; pass --replace to do that, or --append-body F to keep the old text and add F under a dated separator");
         return 2;
     }
-    if replace && body_file.is_none() {
+    // With --drafted-by, the request's note is the body when no file gives it.
+    let from_note = replace && drafted_by.is_some();
+    if replace && body_file.is_none() && !from_note {
         eprintln!("bead: amend: --replace only qualifies --body-file");
         return 2;
     }
 
     let mut drafted: Option<(String, String)> = None;
     let mut admitted_body: Option<String> = None;
+    let mut replacing = false;
     if replace && is_concierge() {
         let (_, shown) = door(&s(&["show", &id, "--json"]));
         let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
-        let skuld_bound = rune_names(home).iter().any(|r| {
+        let skuld_bound = rune_names(home).into_iter().find(|r| {
             let own: Vec<String> = rune_label(home, r)
                 .split(',')
                 .map(|l| l.trim().to_string())
@@ -2213,30 +2287,66 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 .collect();
             requires_skuld(home, r) && bead::is_builder_bead(&labels, &own)
         });
-        if skuld_bound {
+        if let Some(rune) = skuld_bound {
             let body = body_file
                 .as_deref()
-                .map(|f| std::fs::read_to_string(f).unwrap_or_default())
-                .unwrap_or_default();
+                .map(|f| std::fs::read_to_string(f).unwrap_or_default());
             let title = bead::parse_title(&shown).unwrap_or_default();
             let repo = parse_show_row(&shown).and_then(|r| {
                 r.labels
                     .iter()
                     .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
             });
+            if let Some(request) = drafted_by.as_deref() {
+                replacing = match replacement_of(&id, &title, request) {
+                    Ok(r) => r,
+                    Err(rc) => return rc,
+                };
+                if replacing {
+                    if let Some(why) = not_waiting(&id, &title, request) {
+                        return skuld_refusal("amend", &why);
+                    }
+                }
+            }
+            let kind = if replacing {
+                bead::Kind::Replace(id.clone())
+            } else {
+                bead::Kind::Draft
+            };
+            // Only a replacement's body is read from its note; a draft is applied from a file.
+            if let (false, None, Some(request)) = (replacing, &body, &drafted_by) {
+                return skuld_refusal(
+                    "amend",
+                    &format!("{request} holds no replacement naming {id}, and a draft of its title is applied only from --body-file"),
+                );
+            }
             // No express waiver: an amend files no pass to read the body once it lands.
             match skuld_gate(
                 "amend",
-                &title,
-                Some(&body),
+                (&kind, &title),
+                body.as_deref(),
                 drafted_by.as_deref(),
                 repo.as_deref(),
                 false,
                 false,
             ) {
                 Ok(d) => {
+                    if replacing {
+                        if let Some(why) =
+                            bead::replace_depends_refusal(&id, &d.body, &blocks_of(&shown))
+                        {
+                            return skuld_refusal("amend", &why);
+                        }
+                        if requires_build_spec(home, &rune) && !bead::has_build_spec(&d.body) {
+                            return skuld_refusal("amend", &format!("a replacement for a {rune} item must name what to build under a `{}` heading; Skuld sends the replacement again with one", bead::BUILD_HEADING));
+                        }
+                    }
+                    admitted_body = if replacing {
+                        Some(format!("Drafted by Skuld: {}\n\n{}", d.id, d.body))
+                    } else {
+                        d.sectioned.then_some(d.body)
+                    };
                     drafted = Some((d.id, title));
-                    admitted_body = d.sectioned.then_some(d.body);
                 }
                 Err(rc) => return rc,
             }
@@ -2253,8 +2363,23 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         return 2;
     }
 
+    let writes_text = note.is_some() || body_file.is_some() || append_file.is_some() || replacing;
+    let mut written = note.clone().unwrap_or_default();
+    match admitted_body.as_ref().filter(|_| replacing) {
+        Some(body) => {
+            written.push('\n');
+            written.push_str(body);
+        }
+        None => {
+            for f in [&body_file, &append_file].into_iter().flatten() {
+                written.push('\n');
+                written.push_str(&std::fs::read_to_string(f).unwrap_or_default());
+            }
+        }
+    }
+
     let mut override_note: Option<String> = None;
-    if note.is_some() || body_file.is_some() || append_file.is_some() {
+    if writes_text {
         let (_, shown) = door(&s(&["show", &id, "--json"]));
         let repo = bead::parse_show_row(&shown).and_then(|r| {
             r.labels
@@ -2262,12 +2387,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
         });
         if let Some(repo) = repo {
-            let mut text = note.clone().unwrap_or_default();
-            for f in [&body_file, &append_file].into_iter().flatten() {
-                text.push('\n');
-                text.push_str(&std::fs::read_to_string(f).unwrap_or_default());
-            }
-            match identity_guard(&repo, &text) {
+            match identity_guard(&repo, &written) {
                 Err(rc) => return rc,
                 Ok(line) => override_note = line,
             }
@@ -2275,13 +2395,8 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     }
 
     let mut statute_note: Option<String> = None;
-    if note.is_some() || body_file.is_some() || append_file.is_some() {
-        let mut text = note.clone().unwrap_or_default();
-        for f in [&body_file, &append_file].into_iter().flatten() {
-            text.push('\n');
-            text.push_str(&std::fs::read_to_string(f).unwrap_or_default());
-        }
-        match statute_guard(&text) {
+    if writes_text {
+        match statute_guard(&written) {
             Err(rc) => return rc,
             Ok(line) => statute_note = line,
         }
@@ -2306,9 +2421,6 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     let mut applied: Vec<String> = Vec::new();
     let mut rc = 0;
     if let Some(line) = &override_note {
-        rc |= put_note(&id, line);
-    }
-    if let Some(line) = &statute_note {
         rc |= put_note(&id, line);
     }
     if let Some(line) = &statute_note {
@@ -2358,7 +2470,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             applied.push("note added".into());
         }
     }
-    if body_file.is_some() || append_file.is_some() {
+    if body_file.is_some() || append_file.is_some() || replacing {
         let (_, out) = door(&s(&["show", &id, "--json"]));
         let Some(old) = bead::parse_description(&out) else {
             eprintln!("bead: amend: cannot read the current description of {id}; refusing");
@@ -2392,17 +2504,25 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 }
             }
         };
-        let replaced = put(
-            &[
-                "update",
-                &id,
-                "--body-file",
-                "-",
-                bead::claimdesc::FORCE_FLAG,
-                "bead.sh amend",
-            ],
-            Some(&new_body),
-        );
+        let mut write = vec!["update", id.as_str(), "--body-file", "-"];
+        // A replacement is not forced past a claim: the door refuses one taken since the read above.
+        if !replacing {
+            write.extend([bead::claimdesc::FORCE_FLAG, "bead.sh amend"]);
+        }
+        // The door refuses only a live claim; any other state the item has left for is read here.
+        if replacing {
+            let (request, title) = drafted.as_ref().expect("a replacement has a request");
+            if let Some(why) = not_waiting(&id, title, request) {
+                return skuld_refusal("amend", &why);
+            }
+        }
+        let replaced = put(&write, Some(&new_body));
+        if replacing && replaced != 0 {
+            let (request, title) = drafted.as_ref().expect("a replacement has a request");
+            if let Some(why) = not_waiting(&id, title, request) {
+                return skuld_refusal("amend", &why);
+            }
+        }
         rc |= replaced;
         if let (0, Some((request, title))) = (replaced, &drafted) {
             if let Err(why) = record_filed(request, title, &id) {
@@ -3267,9 +3387,9 @@ fn draft_ask(verb: &str, why_reason: &str, args: &[String]) -> Result<DraftAsk, 
         return refuse(format!("{request}: no such bead"));
     };
     let title = title.trim().to_string();
-    if bead::draft_body(&row.notes, &title).is_none() {
+    if bead::proposed_body(&row.notes, &title).is_none() {
         return refuse(format!(
-            "{request} holds no `### Draft: {title}` ({})",
+            "{request} holds no `### Draft: {title}` or replacement of that title ({})",
             bead::draft_titles_held(&row.notes)
         ));
     }
@@ -6158,6 +6278,370 @@ mod tests {
         })
         .expect("the fixture resolves");
         (rc, d)
+    }
+
+    #[test_id(tdu6pk2)]
+    #[test]
+    fn the_skuld_persona_names_the_replacement_heading_the_readers_parse() {
+        let persona =
+            std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/skuld.md"))
+                .unwrap();
+        let heading = bead::replace_heading("<id>", "<the item's title>");
+        assert!(persona.contains(&heading), "persona lacks {heading}");
+    }
+
+    const REPLACEMENT: &str =
+        "## Outcome\nthe new outcome\n\n## Build\nthe new thing\n\n## Acceptance\n- the new one";
+
+    /// A request replacing `target`, titled T, with a source-check match over it when `matched`.
+    fn replacing_request(target: &str, matched: bool) -> &'static str {
+        replacing_with(target, REPLACEMENT, matched)
+    }
+
+    fn replacing_with(target: &str, body: &str, matched: bool) -> &'static str {
+        let notes = format!("{}\n\n{body}", bead::replace_heading(target, "T"));
+        let mut metadata = serde_json::Map::new();
+        if matched {
+            let record = bead::source_check::Record {
+                call: bead::source_check::Call::Match,
+                judged: bead::source_check::judgeable(&notes, &metadata),
+                ledger: serde_json::json!({}),
+            };
+            metadata.insert(record.key(), record.encode().into());
+        }
+        let row = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": notes, "metadata": metadata}]);
+        Box::leak(row.to_string().into_boxed_str())
+    }
+
+    const READY_ROW: &str = r#"{"bead":{"bead_id":"sp-x","state":"READY"}}"#;
+    const WORKING_ROW: &str =
+        r#"{"bead":{"bead_id":"sp-x","state":"WORKING","holder":"dwarf-regin"}}"#;
+
+    /// `amend sp-x --replace --drafted-by sp-req` as the Concierge, sp-x titled `title`, with
+    /// `body` as its --body-file when given. `first` answers once, before the standing answers.
+    fn apply_replacement(
+        request: &'static str,
+        title: &str,
+        state: &'static str,
+        first: Vec<(&'static str, i32, &'static str)>,
+        body: Option<&str>,
+    ) -> (i32, Arc<Door>) {
+        apply_to_item(request, title, &[], state, first, body)
+    }
+
+    /// [`apply_replacement`] on an sp-x blocked by `blocks`.
+    fn apply_to_item(
+        request: &'static str,
+        title: &str,
+        blocks: &[&str],
+        state: &'static str,
+        first: Vec<(&'static str, i32, &'static str)>,
+        body: Option<&str>,
+    ) -> (i32, Arc<Door>) {
+        let dir = testkit::TempDir::new("bead-amend-replacement");
+        let spira_home = testkit::manifest_dir()
+            .join("../spira")
+            .to_string_lossy()
+            .into_owned();
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some(&toml.to_string_lossy())),
+            ("SPIRA_HOME", Some(&spira_home)),
+            ("SPIRA_CONCIERGE", Some("1")),
+            ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes"))),
+        ]);
+        TEST_BRIEF.with(|b| b.set(Some("")));
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let item = serde_json::json!([{"id": "sp-x", "title": title, "issue_type": "task", "description": "old", "labels": ["spira", "plan", "repo:r"], "dependencies": blocks.iter().map(|b| serde_json::json!({"depends_on_id": b, "type": "blocks"})).collect::<Vec<_>>()}]);
+        let d = install(vec![
+            ("content show sp-req", 0, request),
+            (
+                "content show sp-x",
+                0,
+                Box::leak(item.to_string().into_boxed_str()),
+            ),
+            ("show sp-x", 0, state),
+        ]);
+        d.first.lock().unwrap().extend(first);
+        let mut args = argv(&["sp-x", "--replace", "--drafted-by", "sp-req"]);
+        if let Some(body) = body {
+            let file = dir.path().join("body.md");
+            std::fs::write(&file, body).unwrap();
+            args.extend(argv(&["--body-file", &file.to_string_lossy()]));
+        }
+        let rc = spira_config::process::with_fresh(|| cmd_amend(&spira_home, &args))
+            .expect("the fixture resolves");
+        (rc, d)
+    }
+
+    /// The content writes sent, as argv and body.
+    fn content_writes(d: &Door) -> Sent {
+        writes(d)
+            .into_iter()
+            .filter(|(a, _)| a[0] == "content")
+            .collect()
+    }
+
+    #[test_id(ta0meh7)]
+    #[test]
+    fn a_replacement_becomes_the_body_alone_and_is_recorded_applied_from_the_note_or_a_file() {
+        rostered();
+        for file in [None, Some(REPLACEMENT)] {
+            let (rc, d) = apply_replacement(
+                replacing_request("sp-x", true),
+                "T",
+                READY_ROW,
+                vec![],
+                file,
+            );
+            assert_eq!(rc, 0, "{file:?}: {}", said());
+            let sent = content_writes(&d);
+            let update = sent
+                .iter()
+                .find(|(a, _)| a[1] == "update" && a.contains(&"--body-file".to_string()))
+                .expect("the body write");
+            assert_eq!(
+                update.0,
+                argv(&["content", "update", "sp-x", "--body-file", "-"]),
+                "never forced past a claim"
+            );
+            assert_eq!(
+                update.1.as_deref().map(str::trim_end),
+                Some(format!("Drafted by Skuld: sp-req\n\n{REPLACEMENT}").as_str())
+            );
+            assert!(
+                sent.iter().any(|(a, _)| *a
+                    == argv(&[
+                        "content",
+                        "update",
+                        "sp-req",
+                        "--set-metadata",
+                        &format!("{}=sp-x", filed_key())
+                    ])),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test_id(tjo7gog)]
+    #[test]
+    fn an_edited_body_or_a_replacement_of_another_item_is_refused_and_changes_nothing() {
+        let edited = REPLACEMENT.replace("new outcome", "newer outcome");
+        let (rc, d) = apply_replacement(
+            replacing_request("sp-x", true),
+            "T",
+            READY_ROW,
+            vec![],
+            Some(&edited),
+        );
+        assert_eq!(rc, 2, "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        for file in [None, Some(REPLACEMENT)] {
+            let (rc, d) = apply_replacement(
+                replacing_request("sp-y", true),
+                "T",
+                READY_ROW,
+                vec![],
+                file,
+            );
+            assert_eq!(rc, 2, "{file:?}: {}", said());
+            assert!(said().contains("sp-y"), "{}", said());
+            assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tpl4jmo)]
+    #[test]
+    fn a_held_item_keeps_its_body_and_the_refusal_names_the_holder_and_both_exits() {
+        let claimed_in_between = vec![
+            ("show sp-x", 0, READY_ROW),
+            ("show sp-x", 0, READY_ROW),
+            ("content update sp-x", 1, "sp-x is claimed"),
+        ];
+        for (first, writes_tried) in [(vec![], 0), (claimed_in_between, 1)] {
+            let (rc, d) = apply_replacement(
+                replacing_request("sp-x", true),
+                "T",
+                WORKING_ROW,
+                first,
+                None,
+            );
+            assert_eq!(rc, 2, "{}", said());
+            let said = said();
+            for part in [
+                "WORKING",
+                "dwarf-regin",
+                "bead.sh decline-draft",
+                "once sp-x is READY or REWORK",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            let sent = content_writes(&d);
+            assert_eq!(sent.len(), writes_tried, "{sent:?}");
+            assert!(
+                sent.iter()
+                    .all(|(a, _)| !a.contains(&bead::claimdesc::FORCE_FLAG.to_string())),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test_id(txbcd96)]
+    #[test]
+    fn a_replacement_depends_line_names_only_what_the_item_already_waits_on() {
+        rostered();
+        let body = format!("{REPLACEMENT}\n\nDepends: sp-a");
+        let request = replacing_with("sp-x", &body, true);
+        let (rc, d) = apply_to_item(request, "T", &[], READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("bead.sh dep add sp-x"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        let (rc, _) = apply_to_item(request, "T", &["sp-a"], READY_ROW, vec![], None);
+        assert_eq!(rc, 0, "{}", said());
+        let prose = format!("{REPLACEMENT}\n\nDepends: the other work");
+        let request = replacing_with("sp-x", &prose, true);
+        let (rc, d) = apply_to_item(request, "T", &["sp-a"], READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(tq69bvo)]
+    #[test]
+    fn a_replacement_without_a_build_section_is_refused_for_a_builder_item() {
+        rostered();
+        let body = "## Outcome\nnew\n\n## Acceptance\n- new";
+        let request = replacing_with("sp-x", body, true);
+        let (rc, d) = apply_replacement(request, "T", READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("## Build"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(t6uv5gn)]
+    #[test]
+    fn an_item_that_stops_waiting_before_the_write_keeps_its_body() {
+        rostered();
+        for later in [
+            r#"{"bead":{"bead_id":"sp-x","state":"SUBMITTED"}}"#,
+            r#"{"bead":{"bead_id":"sp-x","state":"DROPPED"}}"#,
+        ] {
+            let (rc, d) = apply_replacement(
+                replacing_request("sp-x", true),
+                "T",
+                later,
+                vec![("show sp-x", 0, READY_ROW)],
+                None,
+            );
+            assert_eq!(rc, 2, "{}", said());
+            assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tei1tme)]
+    #[test]
+    fn an_amend_writes_its_statute_note_once() {
+        let dir = testkit::TempDir::new("bead-amend-statute");
+        let guards = dir.path().join("guards");
+        std::fs::write(&guards, "law-touched | show | widget\n").unwrap();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_STATUTE_GUARDS", &guards.to_string_lossy())],
+        );
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy()))]);
+        let d = install(vec![("content show sp-a", 0, BEAD)]);
+        let args = argv(&["sp-a", "--note", "the widget"]);
+        let rc = spira_config::process::with_fresh(|| cmd_amend("", &args))
+            .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        let statute = writes(&d)
+            .iter()
+            .filter(|(a, body)| {
+                a.iter()
+                    .chain(body.iter())
+                    .any(|t| t.contains("law-touched"))
+            })
+            .count();
+        assert_eq!(statute, 1, "{:?}", writes(&d));
+    }
+
+    #[test_id(t5k8cp8)]
+    #[test]
+    fn a_replacement_headed_with_an_old_title_is_refused_naming_both() {
+        let (rc, d) = apply_replacement(
+            replacing_request("sp-x", true),
+            "T2",
+            READY_ROW,
+            vec![],
+            None,
+        );
+        assert_eq!(rc, 2, "{}", said());
+        assert!(
+            said().contains("\"T\"") && said().contains("\"T2\""),
+            "{}",
+            said()
+        );
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(twzr2c4)]
+    #[test]
+    fn a_replacement_with_no_source_check_match_is_refused() {
+        rostered();
+        let (rc, d) = apply_replacement(
+            replacing_request("sp-x", false),
+            "T",
+            READY_ROW,
+            vec![],
+            None,
+        );
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("no source-check verdict"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(tj9sqaf)]
+    #[test]
+    fn a_declined_replacement_is_not_applied() {
+        let declined = with_metadata(
+            replacing_request("sp-x", true),
+            &bead::draft_key(bead::DraftMark::Declined, "T"),
+            "it lands as it is",
+        );
+        let (rc, d) = apply_replacement(declined, "T", READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("declined"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(t0cafeg)]
+    #[test]
+    fn a_declined_replacement_is_recorded_under_its_title() {
+        let d = install(vec![(
+            "content show sp-req",
+            0,
+            replacing_request("sp-x", false),
+        )]);
+        let args = [
+            "--request",
+            "sp-req",
+            "--title",
+            "T",
+            "--reason",
+            "it lands as it is",
+        ];
+        assert_eq!(cmd_decline_draft(&argv(&args)), 0, "{}", said());
+        let key = bead::draft_key(bead::DraftMark::Declined, "T");
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-req",
+                "--set-metadata",
+                &format!("{key}=it lands as it is")
+            ])),
+            "{:?}",
+            sent(&d)
+        );
     }
 
     #[test_id(tcr3dox)]

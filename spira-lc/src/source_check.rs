@@ -223,8 +223,12 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         row.description.trim()
     );
     for (judged, text) in owed(&row) {
+        let replaces = ::bead::replaced_by(&row.notes, &judged.title)
+            .map_or(String::new(), |item| {
+                format!("A replacement: the whole new body of the waiting item {item}.\n\n")
+            });
         out.push_str(&format!(
-            "\n# To judge: {} (digest {})\n\n{}\n",
+            "\n# To judge: {} (digest {})\n\n{replaces}{}\n",
             judged.title,
             judged.digest,
             text.trim()

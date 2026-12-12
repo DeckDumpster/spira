@@ -412,6 +412,29 @@ fn an_empty_or_blank_ledger_is_refused_as_empty_and_records_nothing() {
     assert!(recorded(&fake).is_empty());
 }
 
+#[test_id(ti2yrqh)]
+#[test]
+fn a_request_holding_only_a_replacement_is_shown_to_the_pass_and_takes_a_verdict() {
+    let mut fake = Fake::pass("Source: words\n\n## Intent\n\"Fix x.\"");
+    fake.rows.get_mut("sp-req").unwrap().notes =
+        "### Replace sp-x: Fix x\n\nwhole new body\n".into();
+    let out = shown(&fake);
+    assert!(
+        out.contains("# To judge: Fix x (digest ")
+            && out.contains("the whole new body of the waiting item sp-x")
+            && out.contains("whole new body"),
+        "{out}"
+    );
+    assert!(unjudged("sp-pass", &fake).is_some());
+    say(
+        &mut fake,
+        &["match"],
+        "requirement: \"Fix x.\" | delivered | \"whole new body\"\n",
+    )
+    .unwrap();
+    assert!(unjudged("sp-pass", &fake).is_none());
+}
+
 fn work(fake: &mut Fake, argv: &[&str]) -> (i32, String) {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     crate::work::dispatch_in(&argv, false, fake)

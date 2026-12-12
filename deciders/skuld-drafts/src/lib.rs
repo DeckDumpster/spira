@@ -71,6 +71,9 @@ pub struct Req {
     /// The follow-ups and items whose review or amendment waits for the source check.
     #[serde(default)]
     pub held: Vec<String>,
+    /// The items whose replacement is neither applied nor declined; each is one of `unfiled`.
+    #[serde(default)]
+    pub replacing: Vec<String>,
     /// The fingerprint a source-check pass recorded on the request was called for.
     pub called: String,
     /// Where the source check stands over the drafts.
@@ -337,8 +340,18 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
 fn ready(r: &Req, head: &str, note: &str) -> String {
     let (id, n) = (&r.id, r.priority);
     let note = if note.is_empty() { String::new() } else { format!(" — {note}") };
+    let file = if r.replacing.is_empty() || r.unfiled > r.replacing.len() {
+        format!("; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id} [--depends-on <id>]...")
+    } else {
+        String::new()
+    };
+    let apply: String = r
+        .replacing
+        .iter()
+        .map(|item| format!("; apply the replacement of {item} while it is READY or REWORK: bead.sh amend {item} --replace --drafted-by {id}"))
+        .collect();
     format!(
-        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id} [--depends-on <id>]...; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
+        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}{file}{apply}; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
         r.drafts, r.unfiled
     )
 }
@@ -467,7 +480,10 @@ fn held_ids(notes: &str, metadata: &serde_json::Map<String, Value>) -> Vec<Strin
     let mut ids = BTreeSet::new();
     for (title, id) in drafts::held(notes, metadata) {
         ids.insert(id);
-        ids.extend(heads.iter().filter(|(h, _)| h.title == title).filter_map(|(h, _)| h.survivor.clone()));
+        ids.extend(heads.iter().filter(|(h, _)| h.title == title).filter_map(|(h, _)| match &h.kind {
+            drafts::Kind::Amend(survivor) => Some(survivor.clone()),
+            drafts::Kind::Draft | drafts::Kind::Replace(_) => None,
+        }));
     }
     ids.into_iter().collect()
 }
@@ -540,7 +556,13 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         .filter(|(_, d)| matches!(d, Disposition::Unfiled))
         .map(|(t, _)| t)
         .collect();
+    let replacing = drafts::replacements(notes)
+        .into_iter()
+        .filter(|r| unfiled_titles.contains(&&r.title))
+        .map(|r| r.id)
+        .collect();
     Ok(Some(Req {
+        replacing,
         id: id.to_string(),
         title: row["title"].as_str().unwrap_or("").to_string(),
         priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
@@ -1310,6 +1332,27 @@ mod tests {
         assert_eq!(published(&d)[0].prefix, "watch/skuld-drafts");
         assert!(!unjournaled(&d));
         assert_eq!(d.carry.look, None);
+    }
+
+    #[test_id(tat6d0b)]
+    #[test]
+    fn an_unapplied_replacement_counts_as_unfiled_and_names_the_amend_until_applied_or_declined() {
+        let replacement = |metadata: Value| content(&["skuld"], "### Replace sp-x: T\n\nthe text\n", metadata);
+        let world = World::default().with("sp-r", "DONE", Ok(replacement(Value::Null)));
+        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+        assert_eq!(held(&d), ["sp-r"]);
+        let line = &d.carry.watch.held[0].line;
+        assert!(line.contains("1 unfiled")
+                && line.contains("bead.sh amend sp-x --replace --drafted-by sp-r")
+                && !line.contains("bead.sh file"),
+            "{line}"
+        );
+        for mark in [DraftMark::Filed, DraftMark::Declined] {
+            let md = serde_json::json!({ (draft_key(mark, "T")): "sp-x" });
+            let done = World::default().with("sp-r", "DONE", Ok(replacement(md)));
+            let cleared = look(&d.carry, 90, &["sp-r"], &done, NOW);
+            assert!(held(&cleared).is_empty(), "{mark:?}");
+        }
     }
 
     #[test_id(t7g3n2j)]
