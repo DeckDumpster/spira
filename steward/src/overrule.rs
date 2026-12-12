@@ -361,16 +361,10 @@ fn standing(p: &dyn Ports, item: &str, tip: &str, record: &ItemRecord) -> Result
     Ok(())
 }
 
-/// The drafts side of the item's notes. An item no drafts were ever recorded on holds none,
-/// whatever its notes' writers.
+/// The drafts side of the item's notes.
 fn session_of(item: &str, content: &Content) -> Result<bead::Session, Failure> {
-    match bead::Session::read(&content.notes, &content.metadata) {
-        Ok(session) => Ok(session),
-        Err(bead::Unreadable::Imported) if !bead::marks_drafts(&content.metadata) => {
-            Ok(bead::Session::default())
-        }
-        Err(e) => Err(Failure::CannotTell(e.why(item))),
-    }
+    bead::Session::read(&content.notes, &content.metadata)
+        .map_err(|e| Failure::CannotTell(e.why(item)))
 }
 
 fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<Returned, Failure> {

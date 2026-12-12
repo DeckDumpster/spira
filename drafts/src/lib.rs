@@ -402,20 +402,6 @@ pub fn held_marks(metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<
         .collect()
 }
 
-/// Whether the metadata records a verdict, hold or filing over drafts, so the bead has had some.
-pub fn marks_drafts(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
-    metadata.keys().any(|k| {
-        [
-            "skuld_",
-            "steward_verdict.",
-            "steward_overrule.",
-            "source_check",
-        ]
-        .iter()
-        .any(|p| k.starts_with(p))
-    })
-}
-
 /// The reviews and amendments of a request not yet applied, by title: the id each waits on.
 pub fn held(
     session: &Session,

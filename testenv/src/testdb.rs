@@ -796,7 +796,8 @@ pub fn evict_templates(cache: &Path, keep: usize) -> Vec<String> {
 /// A workspace's `.beads` as far as lc-serve reads it: the database a store names.
 const SCHEMA_METADATA: &str = "{\n  \"database\": \"dolt\",\n  \"backend\": \"dolt\",\n  \"dolt_mode\": \"server\",\n  \"dolt_server_host\": \"127.0.0.1\",\n  \"dolt_server_port\": 0,\n  \"dolt_database\": \"sptest\"\n}\n";
 
-fn dolt_sql(dolt: &Path, port: u16, db: Option<&str>, arg: [&str; 2]) -> Result<(), String> {
+/// One `dolt sql` call against a fixture's private server, `arg` being its flag and value.
+pub fn dolt_sql(dolt: &Path, port: u16, db: Option<&str>, arg: [&str; 2]) -> Result<(), String> {
     let mut c = Command::new(dolt); // batch-job: loading a schema file runs as long as the file takes
     c.args([
         "--host",
