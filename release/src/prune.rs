@@ -174,17 +174,17 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
     Ok(out)
 }
 
-/// Activate `sha`, then prune; a prune failure is reported and never fails the activation.
+/// `release activate`: activate `sha`, then prune, all under the exclusion; a prune failure is
+/// reported and never fails the activation.
 pub fn activate_and_prune(
     ctx: &activate::Ctx,
     sha: &str,
     hotfix_reason: Option<&str>,
-) -> Result<(activate::Switched, Pruned), String> {
-    let _run = ctx
-        .cfg
-        .state_dir()
-        .ok()
-        .and_then(|state| crate::waiting::begin_run(&state, sha));
+) -> Result<(activate::Switched, Pruned), activate::Refusal> {
+    let state = ctx.cfg.state_dir()?;
+    let mut run = activate::exclusive(&state)?;
+    run.start(sha)?;
+    activate::settle_record(ctx.cfg, &state, sha)?;
     let switched = activate::activate(ctx, sha, hotfix_reason)?;
     let pruned = prune(ctx.cfg).unwrap_or_else(|e| Pruned {
         failed: vec![e],

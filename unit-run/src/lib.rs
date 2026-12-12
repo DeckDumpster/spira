@@ -9,8 +9,8 @@ mod cli;
 pub mod dbus;
 pub mod watch;
 
-#[cfg(test)]
-mod fakebus;
+#[cfg(any(test, feature = "integration"))]
+pub mod fakebus;
 
 pub use cli::run_cli;
 

@@ -33,7 +33,8 @@ const USAGE: &str = "usage:
   release session-hook install|status|uninstall|prune <substring>
   release intake install|status|uninstall
   release round-recert --batch <id> --repo <repo>   (drive one certification pass of an open round in its own unit)
-every subcommand also takes --releases D and --run D";
+every subcommand also takes --releases D and --run D
+activate and rollback exit 75, having changed nothing, while another activation or rollback is running (see `release activating`); they fail otherwise with 1 or 2";
 
 struct Args {
     pos: Vec<String>,
@@ -722,18 +723,9 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 if a.require_ready {
                     return Err(usage_err("--require-ready belongs to `release rollback`; activation always undoes an unready release".into()));
                 }
-                if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {
-                    record(
-                        &cfg,
-                        &rest[0],
-                        ReleaseState::Published,
-                        "activation started",
-                    )
-                    .map_err(fail)?;
-                }
                 let (s, p) =
                     release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref())
-                        .map_err(fail)?;
+                        .map_err(|r| (r.status, r.message))?;
                 println!("release: {} active; {} unit file(s) rewritten, restarted [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
                 for notice in &s.notices {
                     println!("release: {notice}");
@@ -753,21 +745,8 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 }
             } else {
                 want(0)?;
-                let from = activate::current(&cfg);
-                let sha = match a.require_ready {
-                    true => activate::rollback_requiring_ready(&ctx),
-                    false => activate::rollback(&ctx),
-                }
-                .map_err(fail)?;
-                if let Some(from) = from {
-                    record(
-                        &cfg,
-                        &from,
-                        ReleaseState::RolledBack,
-                        &format!("rolled back to {sha}"),
-                    )
-                    .map_err(fail)?;
-                }
+                let sha = activate::rollback_recording(&ctx, a.require_ready)
+                    .map_err(|r| (r.status, r.message))?;
                 println!("release: rolled back to {sha}");
             }
         }
@@ -790,7 +769,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         "activating" => {
             want(0)?;
             let state = cfg.state_dir().map_err(fail)?;
-            match release::waiting::query(&state).map_err(fail)? {
+            match release::waiting::activating(&state).map_err(fail)? {
                 None => println!("none"),
                 Some(w) => println!(
                     "{}",

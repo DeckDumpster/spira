@@ -2044,6 +2044,7 @@ dependencies = [
  "task-declaration",
  "testkit",
  "toml",
+ "unit-run",
 ]
 
 [[package]]
