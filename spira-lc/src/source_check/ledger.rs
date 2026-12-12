@@ -2,6 +2,7 @@
 //! separated by ` | `. A row it cannot read refuses the whole ledger, so no count rests on a
 //! guess about what a line meant.
 
+use ::bead::source_check::row_fails;
 use serde_json::{json, Value};
 
 /// A recorded ledger (the shape of [`Ledger::json`]), every row whole and on its own line; a row
@@ -10,27 +11,30 @@ pub fn printed(ledger: &Value) -> Vec<String> {
     let each = |key: &str| ledger[key].as_array().into_iter().flatten();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let quoted = |v: &Value| format!("\"{}\"", text(v));
-    let line = |fails: bool, fields: Vec<String>| {
-        let mark = if fails { "FAIL " } else { "     " };
+    let line = |key: &str, row: &Value, fields: Vec<String>| {
+        let mark = if row_fails(key, row) {
+            "FAIL "
+        } else {
+            "     "
+        };
         format!("{mark}{}", fields.join(" | "))
     };
     let mut out = Vec::new();
     for r in each("requirements") {
-        let mark = text(&r["mark"]);
-        let fails = Mark::parse(&mark).is_some_and(Mark::fails);
-        let mut fields = vec!["requirement".into(), mark, quoted(&r["quote"])];
+        let mut fields = vec!["requirement".into(), text(&r["mark"]), quoted(&r["quote"])];
         if r["draft_line"].is_string() {
             fields.push(format!("draft line: {}", quoted(&r["draft_line"])));
         }
-        out.push(line(fails, fields));
+        out.push(line("requirements", r, fields));
     }
     for a in each("adds") {
-        out.push(line(false, vec!["adds".into(), text(a)]));
+        out.push(line("adds", a, vec!["adds".into(), text(a)]));
     }
     for i in each("identity") {
         let held = |k: &str| format!("{k}: {}", text(&i[k]));
         out.push(line(
-            false,
+            "identity",
+            i,
             vec![
                 "identity".into(),
                 text(&i["thing"]),
@@ -41,24 +45,23 @@ pub fn printed(ledger: &Value) -> Vec<String> {
         ));
     }
     for p in each("premises") {
-        let mark = text(&p["mark"]);
-        let fails = mark == "false";
-        let mut fields = vec!["premise".into(), mark, quoted(&p["claim"])];
+        let mut fields = vec!["premise".into(), text(&p["mark"]), quoted(&p["claim"])];
         if p["path"].is_string() {
             fields.push(text(&p["path"]));
         }
-        out.push(line(fails, fields));
+        out.push(line("premises", p, fields));
     }
     for a in each("acceptance") {
-        let fails = a["passes"] == Value::Bool(false);
-        let mark = if fails { "fails" } else { "passes" };
+        let failed = row_fails("acceptance", a);
+        let mark = if failed { "fails" } else { "passes" };
         out.push(line(
-            fails,
+            "acceptance",
+            a,
             vec!["acceptance".into(), mark.into(), text(&a["step"])],
         ));
     }
     for f in each("findings") {
-        out.push(line(true, vec!["finding".into(), text(f)]));
+        out.push(line("findings", f, vec!["finding".into(), text(f)]));
     }
     out
 }

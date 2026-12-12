@@ -414,7 +414,7 @@ fn an_empty_or_blank_ledger_is_refused_as_empty_and_records_nothing() {
 
 fn work(fake: &mut Fake, argv: &[&str]) -> (i32, String) {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    crate::work::dispatch_in(&argv, fake)
+    crate::work::dispatch_in(&argv, false, fake)
 }
 
 fn read_ledger(fake: &mut Fake, persona: &str, request: &str) -> (i32, String) {
@@ -583,18 +583,12 @@ fn only_the_source_check_persona_records_a_verdict_through_the_broker() {
     }
 }
 
-#[test_id(tr8pml8)]
+#[test_id(t10bhgp)]
 #[test]
-fn the_ledger_read_is_answered_in_the_service_and_the_other_forms_are_recorded_for_the_scheduler() {
-    let rest = |words: &[&str]| -> Vec<String> { words.iter().map(|s| s.to_string()).collect() };
-    assert!(!crate::work::recorded_for_scheduler(
-        "source-verdict",
-        &rest(&["show", "sp-req", "--actor", "dwarf"])
-    ));
-    for words in [&["show"][..], &["match", "--stdin", "l"], &["gaps", "1"]] {
-        assert!(
-            crate::work::recorded_for_scheduler("source-verdict", &rest(words)),
-            "{words:?}"
-        );
-    }
+fn a_serving_broker_answers_the_ledger_read_itself_and_queues_nothing() {
+    let mut fake = designed();
+    let argv = ["-", "source-verdict", "show", "sp-req", "--actor", "dwarf"].map(String::from);
+    let (code, out) = crate::work::dispatch_in(&argv, true, &mut fake);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no verdict is recorded on sp-req"), "{out}");
 }

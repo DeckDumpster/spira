@@ -17,12 +17,14 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 pub mod submit_steps;
 
 pub fn dispatch(args: &[String]) -> (i32, String) {
-    dispatch_in(args, &mut crate::source_check::Live)
+    dispatch_in(args, crate::plan::serving(), &mut crate::source_check::Live)
 }
 
-/// [`dispatch`], with what the source check reads and writes named by the caller.
+/// [`dispatch`], with whether this process is the serving one, and what the source check reads
+/// and writes, named by the caller.
 pub(crate) fn dispatch_in(
     args: &[String],
+    serving: bool,
     checked: &mut dyn crate::source_check::World,
 ) -> (i32, String) {
     let Some(bead_id) = args.first() else {
@@ -36,7 +38,7 @@ pub(crate) fn dispatch_in(
     if let Err(refusal) = gate(verb, rest) {
         return refusal;
     }
-    if crate::plan::serving() && recorded_for_scheduler(verb, rest) {
+    if serving && recorded_for_scheduler(verb, rest) {
         return record(bead_id, args);
     }
     run(bead_id, verb, rest, checked)
@@ -4099,7 +4101,7 @@ fn is_ledger_read(verb: &str, args: &[String]) -> bool {
 
 /// Whether a serving lc-serve leaves this call to the scheduler: a recorded verb, other than the
 /// ledger read, which starts no program.
-pub(crate) fn recorded_for_scheduler(verb: &str, rest: &[String]) -> bool {
+fn recorded_for_scheduler(verb: &str, rest: &[String]) -> bool {
     exec_verb(verb) && !is_ledger_read(verb, &split_reserved(rest).args)
 }
 
@@ -8207,6 +8209,60 @@ mod tests {
         );
     }
 
+    /// The `work` operations a prompt `line` names that `persona` may not run.
+    fn refused_ops(persona: &str, line: &str) -> Vec<String> {
+        let bare = |w: &str| {
+            w.trim_matches(|c: char| "`'\"(),.:;".contains(c))
+                .to_string()
+        };
+        let mut words = line.split_whitespace();
+        let mut refused = vec![];
+        while let Some(w) = words.next() {
+            if bare(w) != "work" {
+                continue;
+            }
+            let Some(verb) = words.next().map(bare) else {
+                break;
+            };
+            let verb = verb.as_str();
+            if !BOUND_VERBS.contains(&verb) && !LANE_VERBS.contains(&verb) {
+                continue;
+            }
+            let mut after = words.clone();
+            let mut sub: Vec<String> = vec![];
+            if let Some(first) = after.next() {
+                sub.push(bare(first));
+                // Only a `<placeholder>` inside the same code span is an argument; prose is not.
+                let second = after.next().filter(|_| !first.ends_with('`'));
+                sub.extend(second.map(bare).filter(|w| w.starts_with('<')));
+            }
+            let op = super::op_key(verb, &sub);
+            let op = if ALLOW.iter().any(|(k, _)| *k == op) {
+                op
+            } else {
+                verb.to_string()
+            };
+            if super::permitted(&op, Some(persona)).is_err() {
+                refused.push(op);
+            }
+        }
+        refused
+    }
+
+    #[test_id(t3p81zl)]
+    #[test]
+    fn a_pass_show_named_in_prose_is_still_checked_as_the_pass_show() {
+        for line in [
+            "`work source-verdict show` prints the packet",
+            "run work source-verdict show then judge",
+            "`work source-verdict show` <request> is yours",
+        ] {
+            assert_eq!(refused_ops("builder", line), ["source-verdict"], "{line}");
+        }
+        let read = "what `work source-verdict show <request>` prints.";
+        assert!(refused_ops("builder", read).is_empty());
+    }
+
     #[test_id(tiifcmo)]
     #[test]
     fn every_work_verb_a_persona_prompt_names_is_in_that_personas_allow_row() {
@@ -8221,30 +8277,11 @@ mod tests {
             }
             let persona = path.file_stem().unwrap().to_string_lossy().into_owned();
             for line in std::fs::read_to_string(&path).unwrap().lines() {
-                let mut words = line
-                    .split_whitespace()
-                    .map(|w| w.trim_matches(|c: char| "`'\"(),.:;".contains(c)));
-                while let Some(w) = words.next() {
-                    if w != "work" {
-                        continue;
-                    }
-                    let Some(verb) = words.next() else { break };
-                    let is_verb = BOUND_VERBS.contains(&verb) || LANE_VERBS.contains(&verb);
-                    if !is_verb {
-                        continue;
-                    }
-                    // Two words: `source-verdict show <request>` is another operation than `show`.
-                    let sub: Vec<String> = words.clone().take(2).map(str::to_string).collect();
-                    let op = super::op_key(verb, &sub);
-                    let op = if ALLOW.iter().any(|(k, _)| *k == op) {
-                        op
-                    } else {
-                        verb.to_string()
-                    };
-                    if super::permitted(&op, Some(&persona)).is_err() {
-                        bad.push(format!("{persona}.md: `work {op}`"));
-                    }
-                }
+                bad.extend(
+                    refused_ops(&persona, line)
+                        .into_iter()
+                        .map(|op| format!("{persona}.md: `work {op}`")),
+                );
             }
         }
         bad.sort();
