@@ -9619,3 +9619,293 @@ fn install_that_cannot_subscribe_to_the_managers_events_restarts_nothing_and_sti
     install_restarting_every_active_unit(&sc, &cfg, &sb);
     assert!(sc.restarts.borrow().is_empty());
 }
+
+// ---------------------------------------------------------------- one activation or rollback at a time
+
+/// Releases `A` and `B`, each shipping the changed unit.
+fn world_with_releases_a_and_b() -> World {
+    let w = world_activating_a_changed_unit();
+    let rel = w.cfg.releases.join(B);
+    file(&rel.join("systemd/spira-tool.service"), NEW_UNIT);
+    let m = Manifest {
+        commit: B.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    w
+}
+
+/// The activation `release activate` runs.
+fn enter_activation(
+    w: &World,
+    sc: &FakeSystemctl,
+    reads: &FakeReads,
+    sha: &str,
+) -> Result<(activate::Switched, crate::prune::Pruned), activate::Refusal> {
+    let nix = FakeNix::default();
+    crate::prune::activate_and_prune(&ctx_with_nix(w, sc, &nix, reads), sha, None)
+}
+
+/// The rollback `release rollback` runs.
+fn enter_rollback(w: &World, sc: &FakeSystemctl) -> Result<String, activate::Refusal> {
+    let (nix, reads) = (FakeNix::default(), FakeReads::serving());
+    activate::rollback_recording(&ctx_with_nix(w, sc, &nix, &reads), false)
+}
+
+fn recorded(w: &World, sha: &str, to: ReleaseState) {
+    crate::machine::enter(&w.cfg.state_dir().unwrap(), sha, to, "fixture").unwrap();
+}
+
+fn events_of(w: &World, sha: &str) -> Vec<(ReleaseState, String)> {
+    crate::machine::load(&w.cfg.state_dir().unwrap(), sha)
+        .unwrap()
+        .map_or_else(Vec::new, |r| {
+            r.events.into_iter().map(|e| (e.to, e.reason)).collect()
+        })
+}
+
+fn link_current(w: &World, sha: &str) {
+    std::os::unix::fs::symlink(sha, w.cfg.releases.join("current")).unwrap();
+}
+
+/// The bytes of every release record and the history, and the installed unit.
+fn durable(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let state = w.cfg.state_dir().unwrap();
+    let mut files = vec![
+        state.join("history"),
+        w.cfg.unit_dir.join("spira-tool-prod.service"),
+    ];
+    files.extend(
+        fs::read_dir(crate::machine::dir(&state))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path()),
+    );
+    files
+        .into_iter()
+        .filter_map(|p| Some((p.clone(), fs::read(p).ok()?)))
+        .collect()
+}
+
+fn holding(w: &World, sha: &str) -> crate::waiting::Run {
+    crate::waiting::begin_run(&w.cfg.state_dir().unwrap(), sha).expect("nothing else holds it")
+}
+
+fn assert_refused_as_busy(refused: &activate::Refusal, running: &str) {
+    assert_eq!(refused.status, activate::BUSY_STATUS, "{}", refused.message);
+    for needed in [
+        running,
+        "`release activating`",
+        "run this again when it prints `none`",
+    ] {
+        assert!(refused.message.contains(needed), "{}", refused.message);
+    }
+}
+
+#[test_id(ttdsx6i)]
+#[test]
+fn a_second_activation_is_refused_before_it_changes_anything() {
+    let w = world_with_releases_a_and_b();
+    recorded(&w, B, ReleaseState::Accepted);
+    let _running = holding(&w, A);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let before = durable(&w);
+    let refused = enter_activation(&w, &sc, &FakeReads::serving(), B).unwrap_err();
+    assert_refused_as_busy(&refused, A);
+    assert!(sc.restarts.borrow().is_empty());
+    assert_eq!(*sc.reloads.borrow(), 0);
+    assert_eq!(durable(&w), before);
+}
+
+#[test_id(tk5qz80)]
+#[test]
+fn a_rollback_beside_a_running_activation_is_refused_and_records_nothing() {
+    let w = world_rolling_back_to_a();
+    recorded(&w, B, ReleaseState::Activated);
+    let _running = holding(&w, B);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let before = durable(&w);
+    let refused = enter_rollback(&w, &sc).unwrap_err();
+    assert_refused_as_busy(&refused, B);
+    assert!(sc.restarts.borrow().is_empty());
+    assert_eq!(current_of(&w), B);
+    assert_eq!(durable(&w), before);
+}
+
+#[test_id(t4teqnz)]
+#[test]
+fn a_rollback_records_the_release_it_left_as_rolled_back() {
+    let w = world_rolling_back_to_a();
+    recorded(&w, B, ReleaseState::Activated);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    assert_eq!(enter_rollback(&w, &sc).unwrap(), A);
+    assert_eq!(
+        events_of(&w, B).last().unwrap(),
+        &(ReleaseState::RolledBack, format!("rolled back to {A}"))
+    );
+}
+
+/// What a second activation would be told at each restart.
+fn refused_at_each_restart(w: &World) -> FakeSystemctl {
+    let state = w.cfg.state_dir().unwrap();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.on_restart = Some(Box::new(move || {
+        match crate::waiting::begin_run(&state, B) {
+            Ok(_) => "free".into(),
+            Err(e) => format!("{e:?}"),
+        }
+    }));
+    sc
+}
+
+#[test_id(tet73f7)]
+#[test]
+fn a_rollback_holds_the_exclusion_while_it_restarts_units() {
+    let w = world_rolling_back_to_a();
+    let sc = refused_at_each_restart(&w);
+    enter_rollback(&w, &sc).unwrap();
+    assert_eq!(*sc.at_restart.borrow(), [format!("Held(\"{A}\")")]);
+}
+
+#[test_id(trgmnls)]
+#[test]
+fn an_activation_holds_the_exclusion_while_it_restarts_units() {
+    let w = world_activating_a_changed_unit();
+    let sc = refused_at_each_restart(&w);
+    enter_activation(&w, &sc, &FakeReads::serving(), A).unwrap();
+    assert_eq!(*sc.at_restart.borrow(), [format!("Held(\"{A}\")")]);
+}
+
+#[test_id(tp1978z)]
+#[test]
+fn an_activation_beside_a_running_rollback_is_refused_before_any_restart() {
+    let w = world_with_releases_a_and_b();
+    let mut running =
+        crate::waiting::claim(&w.cfg.state_dir().unwrap()).expect("nothing else holds it");
+    running.start(A).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let refused = enter_activation(&w, &sc, &FakeReads::serving(), B).unwrap_err();
+    assert_refused_as_busy(&refused, A);
+    assert!(sc.restarts.borrow().is_empty());
+}
+
+#[test_id(t5ngsm1)]
+#[test]
+fn a_reader_looking_at_the_run_record_never_gets_a_run_refused() {
+    let d = TempDir::new("waiting-reader");
+    let reader = fs::File::create(d.path().join("activation-run")).unwrap();
+    reader.lock_shared().unwrap();
+    crate::waiting::claim_with(d.path(), &|| reader.unlock().unwrap())
+        .expect("a share lock is not a run");
+}
+
+#[test_id(tcc6vry)]
+#[test]
+fn release_activating_names_a_run_that_is_not_yet_waiting_on_units() {
+    let d = TempDir::new("waiting-early");
+    assert_eq!(crate::waiting::activating(d.path()), Ok(None));
+    let run = crate::waiting::begin_run(d.path(), A).expect("nothing else holds it");
+    assert_eq!(
+        crate::waiting::activating(d.path()),
+        Ok(Some(crate::waiting::Waiting {
+            sha: A.into(),
+            units: Vec::new()
+        }))
+    );
+    drop(run);
+    assert_eq!(crate::waiting::activating(d.path()), Ok(None));
+}
+
+/// Activates `A` once with a store that refuses its reads, so it is undone, then again.
+fn fail_then_activate_again(w: &World) {
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let failing = FakeReads {
+        refuses: Some("list"),
+        ..FakeReads::serving()
+    };
+    enter_activation(w, &sc, &failing, A).unwrap_err();
+    assert_eq!(recorded_state(w).as_deref(), Some("rolled_back"));
+    enter_activation(w, &sc, &FakeReads::serving(), A).unwrap();
+    let states: Vec<ReleaseState> = events_of(w, A).into_iter().map(|e| e.0).collect();
+    assert!(
+        states.ends_with(&[ReleaseState::Published, ReleaseState::Activated]),
+        "{states:?}"
+    );
+}
+
+#[test_id(tfwfxxt)]
+#[test]
+fn a_rolled_back_release_activates_again() {
+    fail_then_activate_again(&world_activating_a_changed_unit());
+}
+
+#[test_id(tmedin9)]
+#[test]
+fn a_rolled_back_release_that_current_already_names_activates_again() {
+    let w = world_activating_a_changed_unit();
+    link_current(&w, A);
+    fail_then_activate_again(&w);
+}
+
+#[test_id(tyx913e)]
+#[test]
+fn a_cut_release_is_refused_before_any_unit_changes_and_names_verify() {
+    let w = world_activating_a_changed_unit();
+    recorded(&w, A, ReleaseState::Cut);
+    link_current(&w, A);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let before = durable(&w);
+    let refused = enter_activation(&w, &sc, &FakeReads::serving(), A).unwrap_err();
+    assert_eq!(refused.status, 1, "{}", refused.message);
+    assert_eq!(
+        refused.message,
+        format!("release {A} is cut; it cannot become activated; run `release verify {A}`, then activate it again")
+    );
+    assert!(sc.restarts.borrow().is_empty());
+    assert_eq!(*sc.reloads.borrow(), 0);
+    assert_eq!(durable(&w), before);
+}
+
+#[test_id(tg396ee)]
+#[test]
+fn an_accepted_release_that_current_already_names_ends_activated() {
+    let w = world_activating_a_changed_unit();
+    recorded(&w, A, ReleaseState::Accepted);
+    link_current(&w, A);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    enter_activation(&w, &sc, &FakeReads::serving(), A).unwrap();
+    assert_eq!(recorded_state(&w).as_deref(), Some("activated"));
+}
+
+#[test_id(tgzgbya)]
+#[test]
+fn re_activating_the_current_activated_release_restarts_its_services_and_adds_no_event() {
+    let w = world_activating_a_changed_unit();
+    recorded(&w, A, ReleaseState::Activated);
+    link_current(&w, A);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let before = events_of(&w, A);
+    enter_activation(&w, &sc, &FakeReads::serving(), A).unwrap();
+    assert_eq!(*sc.restarts.borrow(), ["spira-tool-prod.service"]);
+    assert_eq!(events_of(&w, A), before);
+}
+
+#[test_id(tjqn3z8)]
+#[test]
+fn a_release_with_no_record_activates_and_is_backfilled() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    enter_activation(&w, &sc, &FakeReads::serving(), A).unwrap();
+    assert_eq!(*sc.restarts.borrow(), ["spira-tool-prod.service"]);
+    assert_eq!(recorded_state(&w).as_deref(), Some("activated"));
+    let events = events_of(&w, A);
+    assert_eq!(
+        events[0],
+        (
+            ReleaseState::Cut,
+            "backfilled: the release predates its record".to_string()
+        )
+    );
+}

@@ -15,7 +15,7 @@ pub const RECORD: &str = "activating";
 /// `start <epoch>` and `end <epoch>` lines, one pair per wait; the newest [`MARKS_KEPT`].
 const SPANS: &str = "activation-spans";
 const MARKS_KEPT: usize = 100;
-/// The lock held from an activation's first step to its last, and the `start <epoch> <sha>` /
+/// The lock held from an activation's or rollback's first step to its last, and the `start <epoch> <sha>` /
 /// `end <epoch>` lines of the runs that have ended.
 const RUN_RECORD: &str = "activation-run";
 const RUNS: &str = "activation-runs";
@@ -185,60 +185,140 @@ pub fn spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
     Ok(spans)
 }
 
-/// Held for the whole of one `release activate`, its first step to its last; dropping it ends
-/// the run.
+/// Held for the whole of one `release activate` or `release rollback`: the exclusion between
+/// them. Dropping it ends the run.
 pub struct Run {
     file: File,
     state: PathBuf,
+    started: bool,
 }
 
-/// Records that `sha`'s activation is running. `None` when the record cannot be taken or
-/// written: the activation goes on, only unrecorded.
-pub fn begin_run(state: &Path, sha: &str) -> Option<Run> {
-    let said =
-        |e: &dyn std::fmt::Display| eprintln!("release: WARN: activation run not recorded: {e}");
-    if let Err(e) = fs::create_dir_all(state) {
-        said(&e);
-        return None;
-    }
-    let mut file = match OpenOptions::new()
+/// Why a run could not be claimed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotClaimed {
+    /// Another run holds it; its release, empty while it has not yet named one.
+    Held(String),
+    /// The record cannot be used, so no other run could be excluded.
+    Unusable(String),
+}
+
+/// Takes the exclusion without waiting for another run.
+pub fn claim(state: &Path) -> Result<Run, NotClaimed> {
+    claim_with(state, &|| {
+        std::thread::sleep(SETTLE_PAUSE) // clock-safe: a reader's share lock lasts microseconds
+    })
+}
+
+/// [`claim`], `pause` between the looks that find only a reader's share lock.
+pub fn claim_with(state: &Path, pause: &dyn Fn()) -> Result<Run, NotClaimed> {
+    let path = state.join(RUN_RECORD);
+    let unusable =
+        |e: &dyn std::fmt::Display| NotClaimed::Unusable(format!("{}: {e}", path.display()));
+    fs::create_dir_all(state).map_err(|e| unusable(&e))?;
+    let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(state.join(RUN_RECORD))
-    {
-        Ok(f) => f,
-        Err(e) => {
-            said(&e);
-            return None;
+        .open(&path)
+        .map_err(|e| unusable(&e))?;
+    let mut tries = 0;
+    while let Err(e) = lock(&file, libc::LOCK_EX) {
+        if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(unusable(&e));
         }
-    };
-    if let Err(e) = lock(&file, libc::LOCK_EX) {
-        said(&e);
-        return None;
+        if let Some(sha) = holder(&file, &path).map_err(NotClaimed::Unusable)? {
+            return Err(NotClaimed::Held(sha));
+        }
+        let _ = lock(&file, libc::LOCK_UN);
+        tries += 1;
+        if tries >= SETTLE_TRIES {
+            return Err(unusable(&"readers never let it go"));
+        }
+        pause();
     }
-    if let Err(e) = file
-        .set_len(0)
-        .and_then(|()| file.rewind())
-        .and_then(|()| file.write_all(sha.as_bytes()))
-        .and_then(|()| file.sync_data())
-    {
-        said(&e);
-        return None;
-    }
-    mark_in(state, RUNS, &format!("start {} {sha}", wall()));
-    Some(Run {
+    // A killed run leaves its sha behind; a contender must not be told that one.
+    file.set_len(0).map_err(|e| unusable(&e))?;
+    Ok(Run {
         file,
         state: state.to_path_buf(),
+        started: false,
     })
+}
+
+impl Run {
+    /// Names the release the claimed run is putting in force and records its start.
+    pub fn start(&mut self, sha: &str) -> Result<(), String> {
+        let path = self.state.join(RUN_RECORD);
+        self.file
+            .rewind()
+            .and_then(|()| self.file.write_all(sha.as_bytes()))
+            .and_then(|()| self.file.sync_data())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        mark_in(&self.state, RUNS, &format!("start {} {sha}", wall()));
+        self.started = true;
+        Ok(())
+    }
+}
+
+/// [`claim`] and [`Run::start`] in one.
+pub fn begin_run(state: &Path, sha: &str) -> Result<Run, NotClaimed> {
+    let mut run = claim(state)?;
+    run.start(sha).map_err(NotClaimed::Unusable)?;
+    Ok(run)
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        mark_in(&self.state, RUNS, &format!("end {}", wall()));
+        if self.started {
+            mark_in(&self.state, RUNS, &format!("end {}", wall()));
+        }
         let _ = self.file.set_len(0);
         let _ = lock(&self.file, libc::LOCK_UN);
+    }
+}
+
+/// The release named by the run holding the record open in `file`; `None` when none holds it,
+/// leaving `file` share-locked.
+fn holder(file: &File, path: &Path) -> Result<Option<String>, String> {
+    if lock(file, libc::LOCK_SH).is_ok() {
+        return Ok(None);
+    }
+    for _ in 0..SETTLE_TRIES {
+        let sha = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !sha.is_empty() {
+            return Ok(Some(sha));
+        }
+        if lock(file, libc::LOCK_SH).is_ok() {
+            return Ok(None);
+        }
+        std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
+    }
+    Ok(Some(String::new()))
+}
+
+/// What `release activating` answers: the units wait of the activation running now, else the
+/// run itself, which waits on none yet. It says "none" only when another run would be let in.
+pub fn activating(state: &Path) -> Result<Option<Waiting>, String> {
+    if let Some(waiting) = query(state)? {
+        return Ok(Some(waiting));
+    }
+    let path = state.join(RUN_RECORD);
+    let file = match File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    match holder(&file, &path)? {
+        None => Ok(None),
+        Some(sha) if sha.is_empty() => Err(format!(
+            "{}: an activation holds it but names no release",
+            path.display()
+        )),
+        Some(sha) => Ok(Some(Waiting {
+            sha,
+            units: Vec::new(),
+        })),
     }
 }
 
@@ -249,22 +329,7 @@ pub fn ran_between(state: &Path, from: u64, to: u64) -> Result<Option<String>, S
     let path = state.join(RUN_RECORD);
     let mut found = None;
     match File::open(&path) {
-        Ok(file) => {
-            if lock(&file, libc::LOCK_SH).is_err() {
-                for _ in 0..SETTLE_TRIES {
-                    let sha = fs::read_to_string(&path)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    if !sha.is_empty() {
-                        found = Some(sha);
-                        break;
-                    }
-                    if lock(&file, libc::LOCK_SH).is_ok() {
-                        break;
-                    }
-                    std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
-                }
-            }
-        }
+        Ok(file) => found = holder(&file, &path)?.filter(|sha| !sha.is_empty()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }

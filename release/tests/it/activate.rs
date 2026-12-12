@@ -1,0 +1,345 @@
+// `release activate` run as a real child while `<queue dir>/<repo>/lock.activate` is held the way
+// each of its callers holds it: the landing path and the child redrive from an open file in their
+// own process, the own-unit redrive from a shell's fd 9 the child inherits. A real process
+// because what is under test is which lock the built binary takes: an in-process call cannot
+// inherit a descriptor, nor show what `main` locks.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use release::manifest::Manifest;
+use testkit::TempDir;
+use unit_run::dbus::{decode, encode_empty_return, encode_signal, message_len, unit_object_path};
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const UNITS: [&str; 2] = ["spira-tool-prod.service", "spira-other-prod.service"];
+
+/// An install holding release `SHA`, both units installed and up.
+struct Install {
+    dir: TempDir,
+    bus: PathBuf,
+}
+
+impl Install {
+    fn new() -> Install {
+        let dir = TempDir::new("activate-child");
+        for d in ["home", "run", "units", "repo", "queue/spira"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let repo_spira = testkit::manifest_dir().join("../spira");
+        let rel = dir.join("releases").join(SHA);
+        for d in ["bin", "systemd", "spira"] {
+            std::fs::create_dir_all(rel.join(d)).unwrap();
+        }
+        for registry in ["conf.d", "conf.toml.d"] {
+            std::os::unix::fs::symlink(repo_spira.join(registry), rel.join("spira").join(registry))
+                .unwrap();
+        }
+        for unit in UNITS {
+            let template = unit.replace("-prod", "");
+            std::fs::write(
+                rel.join("systemd").join(template),
+                "[Service]\nType=simple\nExecStart=@SPIRA_RUN@/serve\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("units").join(unit), "[Service]\nType=simple\n").unwrap();
+        }
+        testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(
+            rel.join("bin/spira-lc"),
+            "#!/bin/sh\ncase \"$1\" in list) echo '[]' ;; *) echo ok ;; esac\n",
+        );
+        let manifest = Manifest {
+            commit: SHA.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        std::fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
+
+        testkit::write_exe(
+            dir.join("systemctl"),
+            &format!(
+                "#!/bin/sh\nshift\ncase \"$1\" in\nshow) case \"$*\" in *--value*) ;; *) printf 'ActiveState=active\\nResult=success\\nType=simple\\n' ;; esac ;;\nrestart) echo \"$2\" >> {}/restarts ;;\nesac\n",
+                dir.path().display()
+            ),
+        );
+        std::fs::write(
+            dir.join("override.toml"),
+            format!(
+                "[spira]\nreleases = \"{d}/releases\"\nrun = \"{d}/run\"\ninstance = \"prod\"\ntailscale = false\ndeploy_adapter = \"\"\nunits = \"scripted\"\n",
+                d = dir.path().display()
+            ),
+        )
+        .unwrap();
+        let bus = dir.join("bus");
+        serve_user_manager(UnixListener::bind(&bus).unwrap());
+        Install { dir, bus }
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.dir.join("queue/spira/lock.activate")
+    }
+
+    fn lock_file(&self) -> File {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.lock_path())
+            .unwrap()
+    }
+
+    /// `command` with the fixture's environment and no other but `PATH`.
+    fn isolated(&self, mut command: Command) -> Command {
+        let complete = testkit::manifest_dir().join("../spira/testlib/complete.toml");
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.dir.join("home"))
+            .env("SPIRA_UNIT_DIR", self.dir.join("units"))
+            .env("SPIRA_UNITS", "scripted")
+            .env("SPIRA_SYSTEMCTL", self.dir.join("systemctl"))
+            .env(
+                "SPIRA_TOML",
+                format!(
+                    "{}:{}",
+                    complete.display(),
+                    self.dir.join("override.toml").display()
+                ),
+            )
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", self.bus.display()),
+            );
+        command
+    }
+
+    fn activate_argv(&self) -> Vec<std::ffi::OsString> {
+        let repo = self.dir.join("repo");
+        [
+            testkit::bin_exe("release").into_os_string(),
+            "activate".into(),
+            SHA.into(),
+            "--repo".into(),
+            repo.into_os_string(),
+            "--settle".into(),
+            "0".into(),
+        ]
+        .into()
+    }
+
+    fn activate(&self) -> Output {
+        let argv = self.activate_argv();
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        self.isolated(command).output().unwrap()
+    }
+
+    fn assert_activated(&self, out: Output) {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{}: {said}", out.status);
+        let restarts = std::fs::read_to_string(self.dir.join("restarts")).unwrap();
+        for unit in UNITS {
+            assert!(restarts.lines().any(|l| l == unit), "{restarts}: {said}");
+        }
+        let state = self.dir.join("run/release");
+        let record = release::machine::load(&state, SHA).unwrap().unwrap();
+        assert_eq!(
+            record.state(),
+            Some(release::machine::ReleaseState::Activated)
+        );
+    }
+}
+
+/// The hold must be one a second locker is refused by, or the case proves nothing.
+fn assert_held(path: &Path) {
+    let other = File::open(path).unwrap();
+    assert!(other.try_lock().is_err(), "{} is not held", path.display());
+}
+
+#[test_id(tis51j5)]
+#[test]
+fn an_activation_under_the_landing_paths_hold_of_lock_activate_succeeds() {
+    let install = Install::new();
+    let lock = install.lock_file();
+    // SAFETY: flock on a descriptor this test owns.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    assert_held(&install.lock_path());
+    install.assert_activated(install.activate());
+}
+
+#[test_id(to3zpiy)]
+#[test]
+fn an_activation_under_the_child_redrives_hold_of_lock_activate_succeeds() {
+    let install = Install::new();
+    let lock = install.lock_file();
+    lock.try_lock().unwrap();
+    assert_held(&install.lock_path());
+    install.assert_activated(install.activate());
+}
+
+#[test_id(t83hkef)]
+#[test]
+fn an_activation_inheriting_the_own_unit_redrives_locked_fd_succeeds() {
+    let install = Install::new();
+    let lock = install.lock_path();
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        // `flock -n 8` on a second open proves fd 9 holds it, in the same shell the child has.
+        .arg(r#"exec 9>>"$1"; flock -n 9 || exit 90; (exec 8>>"$1"; flock -n 8) && exit 91; shift; exec "$@""#)
+        .arg("activate-retry")
+        .arg(&lock)
+        .args(install.activate_argv());
+    let out = install.isolated(command).output().unwrap();
+    install.assert_activated(out);
+}
+
+/// Enough of the user manager's bus for `release` to watch a restart: every unit is `active`, and
+/// reading one is followed by the signal that a new invocation of it is up.
+fn serve_user_manager(listener: UnixListener) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || answer(stream));
+        }
+    });
+}
+
+fn answer(mut s: UnixStream) {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    while !line.ends_with(b"\r\n") {
+        s.read_exact(&mut b).unwrap();
+        line.push(b[0]);
+    }
+    s.write_all(b"OK 0123456789abcdef\r\n").unwrap();
+    let mut begin = [0u8; 7];
+    s.read_exact(&mut begin).unwrap();
+    let mut serial = 0;
+    loop {
+        let mut head = [0u8; 16];
+        if s.read_exact(&mut head).is_err() {
+            return;
+        }
+        let total = message_len(&head).unwrap().unwrap();
+        let mut rest = vec![0u8; total - 16];
+        s.read_exact(&mut rest).unwrap();
+        let call = decode(&[head.to_vec(), rest].concat()).unwrap();
+        serial += 1;
+        let arg = call.body.first().and_then(|v| v.as_str()).unwrap_or("");
+        let out = match call.member.as_deref() {
+            Some("LoadUnit") => {
+                let mut body = Vec::new();
+                string(&mut body, &unit_object_path(arg));
+                reply(serial, call.serial, "o", &body)
+            }
+            Some("GetAll") if arg.ends_with(".Unit") => {
+                let mut out = reply(serial, call.serial, "a{sv}", &unit_properties(1));
+                let mut body = Vec::new();
+                string(&mut body, arg);
+                body.extend(padded(body.len(), 4));
+                let at = body.len();
+                body.extend(unit_properties_at(at, 2));
+                body.extend(padded(body.len(), 4));
+                body.extend(0u32.to_le_bytes());
+                serial += 1;
+                out.extend(encode_signal(
+                    serial,
+                    call.path.as_deref().unwrap(),
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    "sa{sv}as",
+                    &body,
+                ));
+                out
+            }
+            Some("GetAll") => reply(serial, call.serial, "a{sv}", &stop_bound()),
+            _ => encode_empty_return(serial, call.serial),
+        };
+        if s.write_all(&out).is_err() {
+            return;
+        }
+    }
+}
+
+fn padded(len: usize, to: usize) -> Vec<u8> {
+    vec![0; len.next_multiple_of(to) - len]
+}
+
+fn pad(b: &mut Vec<u8>, to: usize) {
+    b.extend(padded(b.len(), to));
+}
+
+fn string(b: &mut Vec<u8>, v: &str) {
+    pad(b, 4);
+    b.extend((v.len() as u32).to_le_bytes());
+    b.extend(v.as_bytes());
+    b.push(0);
+}
+
+/// Appends an array to `b`, whose offsets are those of the message body.
+fn array(b: &mut Vec<u8>, element_alignment: usize, fill: impl FnOnce(&mut Vec<u8>)) {
+    pad(b, 4);
+    let at = b.len();
+    b.extend(0u32.to_le_bytes());
+    pad(b, element_alignment);
+    let start = b.len();
+    fill(b);
+    let n = (b.len() - start) as u32;
+    b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+}
+
+fn entry(b: &mut Vec<u8>, key: &str, signature: &str) {
+    pad(b, 8);
+    string(b, key);
+    b.push(signature.len() as u8);
+    b.extend(signature.as_bytes());
+    b.push(0);
+}
+
+fn unit_properties(invocation: u8) -> Vec<u8> {
+    unit_properties_at(0, invocation)
+}
+
+/// The `a{sv}` as it stands `offset` bytes into a body.
+fn unit_properties_at(offset: usize, invocation: u8) -> Vec<u8> {
+    let mut b = vec![0; offset];
+    array(&mut b, 8, |b| {
+        entry(b, "ActiveState", "s");
+        string(b, "active");
+        entry(b, "InvocationID", "ay");
+        array(b, 1, |b| b.extend([invocation; 16]));
+    });
+    b.split_off(offset)
+}
+
+fn stop_bound() -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        entry(b, "TimeoutStopUSec", "t");
+        pad(b, 8);
+        b.extend(5_000_000u64.to_le_bytes());
+    });
+    b
+}
+
+fn reply(serial: u32, answers: u32, signature: &str, body: &[u8]) -> Vec<u8> {
+    let mut fields = vec![5, 1, b'u', 0];
+    fields.extend(answers.to_le_bytes());
+    pad(&mut fields, 8);
+    fields.extend([8, 1, b'g', 0, signature.len() as u8]);
+    fields.extend(signature.as_bytes());
+    fields.push(0);
+    let mut m = vec![b'l', unit_run::dbus::METHOD_RETURN, 0, 1];
+    m.extend((body.len() as u32).to_le_bytes());
+    m.extend(serial.to_le_bytes());
+    m.extend((fields.len() as u32).to_le_bytes());
+    m.extend(fields);
+    pad(&mut m, 8);
+    m.extend(body);
+    m
+}

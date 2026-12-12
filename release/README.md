@@ -13,7 +13,8 @@ and the deploy scripts call this program; it calls `git` and `cargo` to build, `
 
 `release` and `round-recert`. Every `release` verb accepts `--releases D` and `--run D`; without them the
 directories come from `SPIRA_RELEASES` and `SPIRA_RUN`. Exit codes are 0 for success, 1 for failure and 2
-for a usage error.
+for a usage error; `activate` and `rollback` also exit 75 when another of either is running (see "One at a
+time").
 
 | Verb | What it does |
 |---|---|
@@ -22,7 +23,7 @@ for a usage error.
 | `activate <sha> [--hotfix <reason>] [--landed-ref REF] [--settle S] [--drain-wait S] [--read-limit-ms MS] [--warm-wait S]` | Makes the release current and restarts what changed. |
 | `rollback [--require-ready] [--settle S] [--drain-wait S]` | Returns to the previous activation; with `--require-ready`, only onto a target that comes up and is ready. Exit 0 when the target stands, 1 when it does not (see Rollback). |
 | `status [--json]` | Prints the current and previous release and any standing hotfix. |
-| `activating` | Prints `none`, or as JSON the sha of the activation running now and the units it waits on. A crashed or killed activation answers `none`; an activation whose record cannot be read is an error. |
+| `activating` | Prints `none`, or as JSON the sha of the activation or rollback running now and the units it waits on (none yet, early or late in the run). A crashed or killed activation answers `none`; an activation whose record cannot be read is an error. |
 | `prune [--keep N]` | Deletes old releases. |
 | `install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]` | Unpacks a published tarball as a release and makes it current. |
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
@@ -133,9 +134,19 @@ release passes its manifest check, the process replaces itself with that program
 resolved against the target release's registry, with its config delta applied in scratch layers, so a new
 key the release adds is visible before the operator's document has it.
 
+### One at a time
+
+`activate` and `rollback` hold an exclusive `flock` on `<run>/release/activation-run` from before their first
+record to their last, an undo included. A second one does not wait: it changes nothing, names the release
+being activated and exits 75; run `release activating`, and run it again when that prints `none`. The lock
+goes with the process. `release` never takes `<queue dir>/<repo>/lock.activate`: its callers hold that one
+while they run `release activate`.
+
 ### Activate
 
-The command line records the release as `published` ("activation started") and then runs the steps below.
+Before anything changes, the release's record is made able to become `activated`: `accepted` and
+`rolled_back` move to `published` ("activation started"), as does any release `current` does not name; a `cut`
+release is refused, naming `release verify <sha>`. Then the steps below run.
 
 Before the `current` link moves, in this order:
 

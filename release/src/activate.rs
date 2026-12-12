@@ -13,6 +13,7 @@ use crate::spira_env;
 use crate::systemctl::{Settled, Systemctl, Watch};
 use crate::units;
 use crate::verify;
+use crate::waiting;
 use spira_config::bounded::Counted as _;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -861,7 +862,7 @@ fn switch(
     } else {
         match cfg
             .state_dir()
-            .and_then(|state| crate::waiting::begin(&state, sha, &held))
+            .and_then(|state| waiting::begin(&state, sha, &held))
         {
             Ok(held) => Some(held),
             Err(e) => {
@@ -2331,6 +2332,76 @@ fn undone_in_record(state: &Path, sha: &str, judged: &Judged) -> Result<(), Stri
         }
         Some(_) => Ok(()),
     }
+}
+
+/// `release activate`'s and `release rollback`'s exit status while another of either runs.
+/// No other failure of those commands uses it.
+pub const BUSY_STATUS: u8 = 75;
+
+/// Why `release activate` or `release rollback` did not succeed, with its exit status.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u8,
+    pub message: String,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Refusal {
+        Refusal { status: 1, message }
+    }
+}
+
+/// Takes the exclusion between activations and rollbacks, or refuses before anything changes.
+/// It is never `<queue dir>/<repo>/lock.activate`: callers hold that one while running us.
+pub(crate) fn exclusive(state: &Path) -> Result<waiting::Run, Refusal> {
+    waiting::claim(state).map_err(|e| match e {
+        waiting::NotClaimed::Held(sha) => Refusal {
+            status: BUSY_STATUS,
+            message: format!(
+                "an activation of {} is running; nothing changed; run `release activating`, and run this again when it prints `none`",
+                if sha.is_empty() { "a release not yet named" } else { &sha }
+            ),
+        },
+        waiting::NotClaimed::Unusable(why) => Refusal::from(format!(
+            "cannot exclude another activation, so nothing changed: {why}; make the file usable, then run this again"
+        )),
+    })
+}
+
+/// Leaves `sha`'s record able to become `activated`, or refuses before any unit changes.
+pub(crate) fn settle_record(cfg: &Config, state: &Path, sha: &str) -> Result<(), String> {
+    let recorded = machine::load(state, sha)?.and_then(|r| r.state());
+    if recorded == Some(ReleaseState::Cut) {
+        return Err(format!(
+            "release {sha} is cut; it cannot become activated; run `release verify {sha}`, then activate it again"
+        ));
+    }
+    let unpublished = matches!(
+        recorded,
+        Some(ReleaseState::Accepted | ReleaseState::RolledBack)
+    );
+    if unpublished || current(cfg).as_deref() != Some(sha) {
+        machine::enter(state, sha, ReleaseState::Published, "activation started")?;
+    }
+    Ok(())
+}
+
+/// `release rollback`: [`rollback`] or [`rollback_requiring_ready`] under the exclusion, the
+/// release left then recorded `rolled_back`.
+pub fn rollback_recording(ctx: &Ctx, require_ready: bool) -> Result<String, Refusal> {
+    let state = ctx.cfg.state_dir()?;
+    let mut run = exclusive(&state)?;
+    let history = read_history(&state)?;
+    if let Some(target) = history.len().checked_sub(2).map(|i| &history[i].sha) {
+        run.start(target)?;
+    }
+    let from = current(ctx.cfg);
+    let sha = rollback_with(ctx, require_ready)?;
+    if let Some(from) = from {
+        let why = format!("rolled back to {sha}");
+        machine::enter(&state, &from, ReleaseState::RolledBack, &why)?;
+    }
+    Ok(sha)
 }
 
 /// `release rollback`: activate the release below the top of the history stack, leaving it
