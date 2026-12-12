@@ -1932,9 +1932,7 @@ fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let source = ::bead::steward::redraft_of(&crate::bd::description(bead_id)?)
-        .map_or(bead_id.to_string(), str::to_string);
-    let reviewed: Vec<String> = crate::bd::blocked_dependents(&source)?
+    let reviewed: Vec<String> = crate::bd::blocked_dependents(bead_id)?
         .into_iter()
         .map(|d| d.title.trim().to_string())
         .collect();
@@ -2108,6 +2106,8 @@ struct Review {
     filed: Option<(String, String)>,
     /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
     dependents: Vec<(String, String)>,
+    /// The origin a redraft descends from and what it still holds, which the redraft's apply settles.
+    origin: Option<(String, Vec<(String, String)>)>,
 }
 
 fn review_of(request: &str) -> Result<Review, String> {
@@ -2132,12 +2132,20 @@ fn review_of(request: &str) -> Result<Review, String> {
         })
         .map(|d| (d.id, d.title))
         .collect();
+    let origin = match origin {
+        Some(o) => {
+            let held = ::bead::held(&crate::bd::notes(&o)?, &crate::bd::metadata(&o)?);
+            Some((o, held))
+        }
+        None => None,
+    };
     Ok(Review {
         request: request.to_string(),
         notes,
         metadata,
         filed,
         dependents,
+        origin,
     })
 }
 
@@ -2348,15 +2356,19 @@ impl Review {
         }
         let mut released = Vec::new();
         for (title, id) in &held {
-            let cleared = w
-                .record(&self.request, &self.held_value(title, ""))
-                .and_then(|()| {
-                    if self.dependents.iter().any(|(d, _)| d == id) {
-                        w.release(id)
-                    } else {
-                        Ok(())
-                    }
-                });
+            let cleared = if self.dependents.iter().any(|(d, _)| d == id) {
+                w.release(id)
+            } else {
+                Ok(())
+            }
+            .and_then(|()| w.record(&self.request, &self.held_value(title, "")))
+            .and_then(|()| {
+                self.origin
+                    .iter()
+                    .flat_map(|(origin, marks)| marks.iter().map(move |m| (origin, m)))
+                    .filter(|(_, (_, marked))| marked == id)
+                    .try_for_each(|(origin, (t, _))| w.record(origin, &self.held_value(t, "")))
+            });
             if let Err(e) = cleared {
                 return Err((
                     CANNOT_TELL,
@@ -2371,6 +2383,9 @@ impl Review {
         Ok(released)
     }
 }
+
+/// How the reason of the hold a held review places begins, so that only that hold is lifted.
+const HOLD_WHY: &str = "its Skuld review";
 
 struct LiveHeld;
 
@@ -2398,7 +2413,7 @@ impl Applying for LiveHeld {
         if row.is_none_or(|r| r.state.is_terminal() || r.holds.contains(&HoldKind::Manual)) {
             return Ok(());
         }
-        let why = format!("its Skuld review {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`");
+        let why = format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`");
         match crate::plane::apply(
             dep,
             SKULD_PERSONA,
@@ -2414,7 +2429,14 @@ impl Applying for LiveHeld {
     }
     fn release(&self, dep: &str) -> Result<(), String> {
         let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
-        if row.is_none_or(|r| r.state.is_terminal() || !r.holds.contains(&HoldKind::Manual)) {
+        let ours = |r: &lifecycle::bead::LifecycleRow| {
+            r.holds.contains(&HoldKind::Manual)
+                && r.manual_hold
+                    .as_ref()
+                    .and_then(|h| h.detail.as_deref())
+                    .is_some_and(|d| d.starts_with(HOLD_WHY))
+        };
+        if row.is_none_or(|r| r.state.is_terminal() || !ours(&r)) {
             return Ok(());
         }
         match crate::plane::apply(
@@ -6331,6 +6353,8 @@ mod tests {
         noted: std::cell::RefCell<Vec<(String, String)>>,
         passes: std::cell::RefCell<Vec<(String, String)>>,
         metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
+        recorded: std::cell::RefCell<Vec<String>>,
+        release_fails: std::cell::Cell<bool>,
         express: bool,
     }
 
@@ -6358,9 +6382,14 @@ mod tests {
         fn supersede(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn record(&self, _: &str, key_value: &str) -> Result<(), String> {
+        fn record(&self, request: &str, key_value: &str) -> Result<(), String> {
             let (k, v) = key_value.split_once('=').unwrap();
-            self.metadata.borrow_mut().insert(k.into(), v.into());
+            self.recorded
+                .borrow_mut()
+                .push(format!("{request} {k}={v}"));
+            if request == "sp-r1" || request == "sp-r2" {
+                self.metadata.borrow_mut().insert(k.into(), v.into());
+            }
             Ok(())
         }
         fn hold(&self, dep: &str, _: &str) -> Result<(), String> {
@@ -6368,6 +6397,9 @@ mod tests {
             Ok(())
         }
         fn release(&self, dep: &str) -> Result<(), String> {
+            if self.release_fails.replace(false) {
+                return Err("the store is away".into());
+            }
             self.held.borrow_mut().remove(dep);
             Ok(())
         }
@@ -6397,6 +6429,7 @@ mod tests {
                 .iter()
                 .map(|(d, t)| (d.to_string(), t.to_string()))
                 .collect(),
+            origin: None,
         }
     }
 
@@ -6461,6 +6494,48 @@ mod tests {
                 world.noted.borrow().clone(),
                 world.metadata.borrow().clone()
             )
+        );
+    }
+
+    #[test_id(tn1ksl8)]
+    #[test]
+    fn an_application_cut_short_at_the_release_is_finished_by_applying_again() {
+        let world = Held::default();
+        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
+        matching(&world, DRAFT, ::bead::source_check::Call::Match);
+        world.release_fails.set(true);
+        let (code, said) = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP)
+            .on_allowed(&world)
+            .unwrap_err();
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert!(world.held.borrow().contains("sp-f1"));
+        assert_eq!(
+            ::bead::held(DRAFT, &world.metadata.borrow()).len(),
+            1,
+            "the mark stands until the release"
+        );
+        assert_eq!(
+            reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_allowed(&world),
+            Ok(vec!["sp-f1".to_string()])
+        );
+        assert!(world.held.borrow().is_empty());
+    }
+
+    #[test_id(t5r2qwc)]
+    #[test]
+    fn a_redraft_that_applies_clears_what_its_origin_still_held() {
+        let world = Held::default();
+        let better = "### Draft: Fix it\n\nthe better body\n";
+        reviewing("sp-r2", better, &world, &FOLLOWUP).on_done(true, &world);
+        matching(&world, better, ::bead::source_check::Call::Match);
+        let mut redraft = reviewing("sp-r2", better, &world, &FOLLOWUP);
+        redraft.origin = Some(("sp-r0".into(), vec![("Fix it".into(), "sp-f1".into())]));
+        assert_eq!(redraft.on_allowed(&world), Ok(vec!["sp-f1".to_string()]));
+        let key = ::bead::draft_key(::bead::DraftMark::Held, "Fix it");
+        assert!(
+            world.recorded.borrow().contains(&format!("sp-r0 {key}=")),
+            "{:?}",
+            world.recorded.borrow()
         );
     }
 

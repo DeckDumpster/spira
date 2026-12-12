@@ -462,7 +462,12 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
 
 /// The ids of the follow-ups and items a request's unapplied reviews and amendments wait on.
 fn held_ids(notes: &str, metadata: &serde_json::Map<String, Value>) -> Vec<String> {
-    let ids: BTreeSet<String> = drafts::held(notes, metadata).into_iter().map(|(_, id)| id).collect();
+    let heads = drafts::last_headed(notes);
+    let mut ids = BTreeSet::new();
+    for (title, id) in drafts::held(notes, metadata) {
+        ids.insert(id);
+        ids.extend(heads.iter().filter(|(h, _)| h.title == title).filter_map(|(h, _)| h.survivor.clone()));
+    }
     ids.into_iter().collect()
 }
 
