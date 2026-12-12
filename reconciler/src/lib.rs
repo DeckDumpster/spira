@@ -3,6 +3,7 @@
 
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::{clock, mail, paths};
+use spira_config::git_refs::{first_arrival, ARRIVAL_REFLOG};
 pub mod hold_sweep;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
@@ -989,22 +990,21 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
     if contained.as_deref() != Some("false") {
         return None;
     }
-    let oldest = cfg
-        .remembered(Some(format!("oldest:{repo}:{release}:{sha}")), || {
-            Some(run_cmd(
-                git,
-                &[
-                    "-C",
-                    repo,
-                    "log",
-                    "--reverse",
-                    "--format=%ct",
-                    &format!("{}..{}", release, sha),
-                ],
-            ))
-        })
-        .unwrap_or_default();
-    let landed: u64 = oldest.lines().next()?.trim().parse().ok()?;
+    // Not %ct: a land commit is made well before the ref moves to it.
+    let arrived = cfg.remembered(Some(format!("arrived:{repo}:{release}:{sha}")), || {
+        let range = run_cmd(git, &["-C", repo, "rev-list", &format!("{release}..{sha}")]);
+        let mut args = vec!["-C", repo];
+        args.extend(ARRIVAL_REFLOG);
+        args.push(MAIN_REF);
+        first_arrival(&range, &run_cmd(git, &args)).map(|at| at.to_string())
+    });
+    let Some(landed) = arrived.and_then(|at| at.parse::<u64>().ok()) else {
+        return Some(RawStatus::Unobservable {
+            reason: format!(
+                "lint not judged: {MAIN_REF} is {sha} but the active release is {release}, and no reflog entry of {MAIN_REF} dates when it moved there"
+            ),
+        });
+    };
     let lag = cfg.now_secs.saturating_sub(landed);
     if lag <= cfg.activation_grace_secs {
         return Some(RawStatus::Deliberate {

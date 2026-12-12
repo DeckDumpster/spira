@@ -1,6 +1,7 @@
 //! How far a queue.local repo's forge trails its landing ref, measured from the checkout.
 //! `read_at` is when the forge tip was last known current, so a failed refresh ages the measure.
 
+use spira_config::git_refs::{first_arrival, ARRIVAL_REFLOG};
 use std::path::Path;
 use std::time::Duration;
 
@@ -137,31 +138,11 @@ fn range_facts(
     if count == 0 {
         return Ok((0, None));
     }
-    let reflog = git_with(
-        git,
-        repo,
-        &["log", "-g", "--date=unix", "--format=%H %gd", base],
-        GIT_DEADLINE,
-    )
-    .map_err(|e| format!("the landing ref has no readable reflog: {e}"))?;
-    Ok((count, Some(arrival_in(&range, &reflog)?)))
+    let mut args = ARRIVAL_REFLOG.to_vec();
+    args.push(base);
+    let reflog = git_with(git, repo, &args, GIT_DEADLINE)
+        .map_err(|e| format!("the landing ref has no readable reflog: {e}"))?;
+    let arrived = first_arrival(&range, &reflog)
+        .ok_or("no reflog entry of the landing ref lands on the unpublished range")?;
+    Ok((count, Some(arrived)))
 }
-
-/// The oldest reflog update (`<tip> <ref>@{<unix>}` per line, newest first) whose tip is a commit of the range.
-fn arrival_in(range: &str, reflog: &str) -> Result<u64, String> {
-    let range: std::collections::HashSet<&str> = range.split_whitespace().collect();
-    reflog
-        .lines()
-        .rev()
-        .filter_map(|l| {
-            let (tip, gd) = l.split_once(' ')?;
-            let secs = gd.rsplit_once('{')?.1.strip_suffix('}')?.parse().ok()?;
-            range.contains(tip).then_some(secs)
-        })
-        .next()
-        .ok_or_else(|| "no reflog entry of the landing ref lands on the unpublished range".into())
-}
-
-#[cfg(test)]
-#[path = "unpublished_tests.rs"]
-mod tests;

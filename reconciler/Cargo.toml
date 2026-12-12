@@ -4,10 +4,16 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 description = "Structural-invariant control loop: desired state vs observed state, gaps and deterministic remedies."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
 
 
 [features]
-integration = ["incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-otel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-desired-state/integration", "tsd/integration"]
+integration = ["incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-otel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-desired-state/integration", "tsd/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
@@ -22,4 +28,6 @@ sentinel = { path = "../sentinel" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
-
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
