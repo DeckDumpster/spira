@@ -1174,7 +1174,10 @@ pub fn build_request_in(
             {
                 return Err(refusal(R::SubmitTipArg, "submit", &[("flag", t)]));
             }
-            req.extend(verb_args.iter().cloned());
+            req.extend(verb_args.iter().filter(|a| a.as_str() != "-").cloned());
+            if let Some(b) = body {
+                req.extend(["--stdin".to_string(), b.to_string()]);
+            }
             req.extend(["--tip".to_string(), tip.to_string()]);
             if let Some(d) = build_dir {
                 req.extend(["--build-dir".to_string(), d.to_string()]);
@@ -1347,6 +1350,30 @@ mod tests {
         let err = build_request("sp", "sp-3m1p9", "no-such-verb", &[], None, "dwarf")
             .expect_err("unknown verb");
         assert!(err.contains("no-such-verb"), "{err}");
+    }
+
+    #[test_id(tlm84sz)]
+    #[test]
+    fn a_submit_with_a_refutation_carries_its_stdin_text_beside_the_flag_and_not_the_dash() {
+        let args: Vec<String> = ["--refutes", "tnew0001:3", "-"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        let req = build_request_with_body(
+            "sp",
+            "sp-3m1p9",
+            "submit",
+            &args,
+            Some("abc"),
+            "dwarf",
+            Some("the clock is a parameter"),
+        )
+        .unwrap();
+        let at = |f: &str| req.iter().position(|a| a == f).unwrap();
+        assert_eq!(req[at("--refutes") + 1], "tnew0001:3");
+        assert_eq!(req[at("--stdin") + 1], "the clock is a parameter");
+        assert!(!req.iter().any(|a| a == "-"), "{req:?}");
+        assert_eq!(req[at("--tip") + 1], "abc");
     }
 
     fn selection_fixture() -> (testkit::TempDir, String) {

@@ -396,6 +396,63 @@ fn submit_preflight(
     None
 }
 
+/// A submit's refutation of a send-back of the test code reviewer: `--refutes <test-id>:<question>`
+/// with its text as `--stdin`. It is kept for the landing pass beside the item's note and counted
+/// once; a submit with none clears one left by an earlier submit.
+fn record_refutation(
+    run: Option<&std::path::Path>,
+    bead_id: &str,
+    tip: &str,
+    args: &[String],
+    note: &dyn Fn(&str) -> Result<(), String>,
+    count: &dyn Fn(),
+) -> Result<(), (i32, String)> {
+    let Some(named) = flag(args, "--refutes") else {
+        if let Some(run) = run {
+            spira_config::test_review_ledger::spend_refutation(run, bead_id);
+        }
+        return Ok(());
+    };
+    let usage = || {
+        (
+            REFUSED,
+            "work submit: --refutes names the send-back as <test-id>:<question 1-3>, with the refutation's text on stdin (`-`)".to_string(),
+        )
+    };
+    let (test_id, question) = named.rsplit_once(':').ok_or_else(usage)?;
+    let question: u8 = question
+        .parse()
+        .ok()
+        .filter(|q| (1..=3).contains(q))
+        .ok_or_else(usage)?;
+    let text = flag(args, "--stdin")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && !test_id.is_empty())
+        .ok_or_else(usage)?;
+    let run = run.ok_or((
+        CANNOT_TELL,
+        "cannot tell: SPIRA_RUN is not set, so the refutation has nowhere to be kept".to_string(),
+    ))?;
+    spira_config::test_review_ledger::put_refutation(
+        run,
+        &spira_config::test_review_ledger::Refutation {
+            bead: bead_id.to_string(),
+            test_id: test_id.to_string(),
+            question,
+            text: text.clone(),
+            tip: tip.to_string(),
+            at: crate::db::now_epoch() as u64,
+        },
+    )
+    .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}")))?;
+    note(&format!(
+        "Refutation of the test code reviewer's send-back on {test_id} question {question}, at {tip}:\n{text}"
+    ))
+    .map_err(|e| (CANNOT_TELL, format!("cannot tell: {e}")))?;
+    count();
+    Ok(())
+}
+
 fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
@@ -421,6 +478,16 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         .ok()
         .filter(|r| !r.is_empty())
         .map(std::path::PathBuf::from);
+    if let Err(refusal) = record_refutation(
+        run.as_deref(),
+        bead_id,
+        &tip,
+        args,
+        &|text| crate::bd::note(bead_id, text).map(|_| ()),
+        &|| crate::bd::record_event("test_review_refutations", "submit"),
+    ) {
+        return refusal;
+    }
     let gates =
         |prep: &submit_steps::Preparation| -> Result<Vec<submit_steps::Evidence>, (i32, String)> {
             let mut evidence = Vec::new();
@@ -507,6 +574,11 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         &actor,
         gates,
     );
+    if done.0 != 0 {
+        if let Some(run) = &run {
+            spira_config::test_review_ledger::spend_refutation(run, bead_id);
+        }
+    }
     let done = with_pair_advice(done, || {
         submit_pair_advice(bead_id, &tip, &stack.keys().cloned().collect::<Vec<_>>())
     });
@@ -8179,6 +8251,27 @@ mod tests {
         row
     }
 
+    #[test_id(tvnuzh1)]
+    #[test]
+    fn a_return_whose_only_cause_was_a_send_back_is_admitted_at_its_tip_and_a_red_tip_is_not() {
+        let tip = "abc";
+        let mut row = working_row("builder");
+        assert_eq!(
+            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            None,
+            "no red recorded at the tip: the send-back was the only cause"
+        );
+        row.ejected_red_tip = Some(tip.to_string());
+        let (code, _) = super::submit_preflight("sp-x", &row, tip, "builder", false).unwrap();
+        assert_eq!(code, REFUSED);
+        row.ejected_red_tip = Some("another".to_string());
+        assert_eq!(
+            super::submit_preflight("sp-x", &row, tip, "builder", false),
+            None,
+            "a red at an older tip does not stop a resubmit of this one"
+        );
+    }
+
     #[test_id(t99l63s)]
     #[test]
     fn the_shipped_runes_send_a_spike_to_done_and_a_builder_to_submitted() {
@@ -8220,6 +8313,100 @@ mod tests {
             args: v(args),
             stdin: None,
         }
+    }
+
+    // ---- a refutation of a send-back ----
+
+    fn refuting(text: &str) -> Vec<String> {
+        v(&["--refutes", "tnew0001:3", "--stdin", text])
+    }
+
+    #[test_id(tv4q1ft)]
+    #[test]
+    fn a_refutation_is_kept_for_the_pass_noted_on_the_item_and_counted_once() {
+        let run = testkit::TempDir::new("submit-refutation");
+        let notes = std::cell::RefCell::new(Vec::new());
+        let counted = std::cell::Cell::new(0);
+        super::record_refutation(
+            Some(run.path()),
+            "sp-a",
+            "abc",
+            &refuting("the clock is a parameter"),
+            &|t| {
+                notes.borrow_mut().push(t.to_string());
+                Ok(())
+            },
+            &|| counted.set(counted.get() + 1),
+        )
+        .unwrap();
+        let kept = spira_config::test_review_ledger::refutation(run.path(), "sp-a").unwrap();
+        assert_eq!(
+            (kept.test_id.as_str(), kept.question, kept.tip.as_str()),
+            ("tnew0001", 3, "abc")
+        );
+        assert_eq!(kept.text, "the clock is a parameter");
+        assert_eq!(counted.get(), 1);
+        assert!(notes.borrow()[0].contains("the clock is a parameter"));
+    }
+
+    #[test_id(t0lw5tl)]
+    #[test]
+    fn a_submit_with_no_refutation_clears_one_an_earlier_submit_left() {
+        let run = testkit::TempDir::new("submit-refutation-clear");
+        super::record_refutation(
+            Some(run.path()),
+            "sp-a",
+            "abc",
+            &refuting("x"),
+            &|_| Ok(()),
+            &|| {},
+        )
+        .unwrap();
+        super::record_refutation(Some(run.path()), "sp-a", "def", &[], &|_| Ok(()), &|| {
+            panic!("nothing to count")
+        })
+        .unwrap();
+        assert_eq!(
+            spira_config::test_review_ledger::refutation(run.path(), "sp-a"),
+            None
+        );
+    }
+
+    #[test_id(tfb252e)]
+    #[test]
+    fn a_refutation_without_a_send_back_named_or_without_text_is_refused_and_keeps_nothing() {
+        let run = testkit::TempDir::new("submit-refutation-bad");
+        for args in [
+            v(&["--refutes", "tnew0001", "--stdin", "x"]),
+            v(&["--refutes", "tnew0001:9", "--stdin", "x"]),
+            v(&["--refutes", "tnew0001:3"]),
+            v(&["--refutes", "tnew0001:3", "--stdin", "  "]),
+        ] {
+            let got = super::record_refutation(
+                Some(run.path()),
+                "sp-a",
+                "abc",
+                &args,
+                &|_| Ok(()),
+                &|| panic!("counted"),
+            );
+            assert_eq!(got.unwrap_err().0, super::REFUSED, "{args:?}");
+        }
+        assert_eq!(
+            spira_config::test_review_ledger::refutation(run.path(), "sp-a"),
+            None
+        );
+    }
+
+    #[test_id(t5jcvmi)]
+    #[test]
+    fn a_same_tip_resubmit_after_a_gate_fail_is_refused_because_the_gate_turned_red() {
+        let gate = super::GateRedAt {
+            step: Some("unit-tests".into()),
+            message: None,
+        };
+        let said = super::red_tip_refusal("sp-a", "abc", None, Some(&gate));
+        assert!(said.contains("the gate turned red"), "{said}");
     }
 
     // ---- the gate ----
