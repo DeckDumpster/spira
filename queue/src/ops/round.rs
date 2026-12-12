@@ -1037,7 +1037,12 @@ fn mender_marker(dir: &Path, batch: &str, pass: impl std::fmt::Display, suite: &
     ))
 }
 
-fn spec_file(dir: &Path, batch: &str, pass: impl std::fmt::Display, suite: &str) -> PathBuf {
+pub(super) fn spec_file(
+    dir: &Path,
+    batch: &str,
+    pass: impl std::fmt::Display,
+    suite: &str,
+) -> PathBuf {
     dir.join(format!(
         "{}.spec-{pass}-{suite}.json",
         batch.replace('/', "%2F")
