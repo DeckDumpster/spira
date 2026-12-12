@@ -105,7 +105,6 @@ pub struct LcRow {
     pub stack: Vec<String>,
     pub version: Option<String>,
     pub reason: Option<String>,
-    pub updated_at: Option<i64>,
     pub stack_tips: std::collections::BTreeMap<String, String>,
     pub known_red: bool,
     pub takeover_owner: Option<String>,
@@ -178,9 +177,6 @@ pub fn parse_lc_rows(s: &str) -> Result<Vec<LcRow>, String> {
             stack: parse_stack(r.get("stack")),
             version: scalar(r.get("version")),
             reason: scalar(r.get("reason")).filter(|x| !x.is_empty()),
-            updated_at: scalar(r.get("updated_at"))
-                .and_then(|x| x.trim().parse::<f64>().ok())
-                .map(|f| f as i64),
             stack_tips: parse_stack_tips(r.get("stack")),
             known_red: matches!(scalar(r.get("known_red")).as_deref(), Some("1" | "true")),
             takeover_owner: r

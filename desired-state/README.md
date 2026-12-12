@@ -40,7 +40,6 @@ Registered section kinds and their owners:
 | Kind | Published by | Actions |
 |---|---|---|
 | `Lifecycle` | the lifecycle store | none; goodput ratio and rate |
-| `DwarfFleet` | the sentinel's call pass | step the live-dwarf ceiling up or down by one |
 | `Host` | `watchtower` | shed or restore one gate slot; reap stale build output |
 | `Alarms` | `incident` | re-send one failed alarm |
 | `Gate` | the gate worker | none |

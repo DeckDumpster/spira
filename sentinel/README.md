@@ -19,7 +19,6 @@ Library modules:
 | `pass_checks` | Stale ask holds and landed red trackers. |
 | `pilgrimage` | What an epic's close tells its subscribers: the reason, the note on a held-open epic, and where an address delivers. |
 | `reflect` | The reflection pass: a model judges recent failures and names escalations or recurring checks. |
-| `section` | The dwarf-fleet section of the desired-state document and the applier that steps the fleet ceiling. |
 | `tower` | The watchtower detectors, run in-process. |
 | `ask`, `edge`, `model` | Sending a question by mail, strand and incident edges, and parsers for bead and lifecycle rows. |
 
@@ -29,9 +28,7 @@ and the scope label. The planner's fill cap defaults to 4 starts per rune per pa
 
 ## State it owns
 
-The dwarf-fleet section of the desired-state document (status and the `max_live_dwarves` ceiling), written
-with a revision compare. Nothing on disk of its own; the scheduler task that calls the planner owns the
-ready-count cache.
+Nothing: the scheduler task that calls the planner owns the ready-count cache.
 
 ## How it works
 
@@ -91,9 +88,6 @@ A line beginning `CHECK:` is appended to the ledger `SPIRA_REFLECT_LEDGER`; one 
 `SPIRA_REFLECT_RECUR_HITS` times within `SPIRA_REFLECT_RECUR_DAYS` files a single bead, at most
 `SPIRA_REFLECT_RECUR_WEEKLY_CAP` per week.
 
-**Fleet section.** `section` publishes how many dwarves are live against the ceiling, with a keep-alive of 300
-seconds so an unchanged section is still refreshed.
-
 ## How it fails
 
 | Trigger | Result | Clears with |
@@ -104,14 +98,12 @@ seconds so an unchanged section is still refreshed.
 | Ready count unreadable for a rune | That rune is not called: `CLAIM-ERROR … not counted as zero` | The store answering. |
 | Urgent read unanswered | Reactive runes on a bounded class yield | The store answering. |
 | Reflection session times out or prints nothing parseable | No escalation, no bead; logged | The next pass. |
-| Section revision moved under the write | `Err`; the next pass measures again | The next pass. |
 
 ## How it is tested
 
 Unit tests sit in each module and are pure: the planner is tested over hand-built `CallWorld` snapshots,
-the checks over literal rows, reflection over canned model output. `coverage-scope.toml` names the
-`section.rs` functions whose branches must each be taken by a test. The simulator runs the same planner
-against its own world to check fleet behaviour under load. Not covered here: the store reads, which belong
-to the scheduler tasks.
+the checks over literal rows, reflection over canned model output. The simulator
+runs the same planner against its own world to check fleet behaviour under load. Not covered here: the store
+reads, which belong to the scheduler tasks.
 
 See also [the group document](../docs/components/dwarves-and-work.md).
