@@ -1003,24 +1003,24 @@ mod tests {
         };
         let mut registry = Registry::default();
         for (name, kind, family) in [
-            ("lc-serve", topics::Ended::Keeps, "bead/+/state"),
-            ("other", topics::Ended::Clears, "bead/#"),
-            ("lc-serve", topics::Ended::Keeps, "bead/+/state"),
+            ("lc-serve", topics::Ended::Keeps, "pr/+/+"),
+            ("other", topics::Ended::Clears, "pr/#"),
+            ("lc-serve", topics::Ended::Keeps, "pr/+/+"),
         ] {
             registry.heard_presence(name, declaring(name, kind, family).as_bytes(), 1);
         }
-        registry.saw("bead/sp-a/state", true, Some("lc-serve"), true, 1);
+        registry.saw("pr/spira/7", true, Some("lc-serve"), true, 1);
         registry.saw("ask/sp-a", true, Some("lc-serve"), true, 1);
 
         assert_eq!(
-            registry.rows["bead/+/state"].ended,
+            registry.rows["pr/+/+"].ended,
             BTreeMap::from([
                 ("lc-serve".to_string(), topics::Ended::Keeps),
                 ("other".to_string(), topics::Ended::Clears)
             ])
         );
         assert!(registry.rows["ask/+"].ended.is_empty());
-        let stored = serde_json::to_value(&registry.rows["bead/+/state"]).unwrap();
+        let stored = serde_json::to_value(&registry.rows["pr/+/+"]).unwrap();
         assert_eq!(stored["ended"]["lc-serve"], "keeps");
     }
 

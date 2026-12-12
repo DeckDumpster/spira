@@ -767,7 +767,7 @@ mod declared {
         declare(&publisher);
         assert_eq!(
             publisher.up_record()["ended"],
-            serde_json::json!({"bead/+/state": "keeps", "ask/#": "clears"}),
+            serde_json::json!({(spira_pub::topics::BEAD_STATES): "keeps", "ask/#": "clears"}),
         );
     }
 }
