@@ -11,6 +11,8 @@ use lifecycle::bead::BeadState;
 use spira_config::bounded::Bounded;
 use spira_store::lc_call::LcClient;
 
+use crate::ports::flip_test_id;
+
 /// How a built command is run, for a caller that starts its children through a port of its own.
 pub type Runner<'a> = &'a dyn Fn(&mut Bounded) -> io::Result<Output>;
 
@@ -193,12 +195,23 @@ pub fn registry_disable_via(
 
 /// `test-registry history` of `test`: its past rows and their fix beads.
 pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, String> {
-    let out = Bounded::output(
-        spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
-            .args(["history", "--test", test])
-            .env(crate::real::HOME_ENV, home)
-            .stdin(Stdio::null()),
-    )
+    let out = run_history(&Bounded::output, bin, home, test, &[])?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn run_history(
+    run: Runner,
+    bin: &str,
+    home: &Path,
+    test: &str,
+    flags: &[&str],
+) -> Result<Vec<u8>, String> {
+    let out = run(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+        .arg("history")
+        .args(flags)
+        .args(["--test", test])
+        .env(crate::real::HOME_ENV, home)
+        .stdin(Stdio::null()))
     .map_err(|e| format!("{bin} history: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -207,7 +220,7 @@ pub fn registry_history(bin: &str, home: &Path, test: &str) -> Result<String, St
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
 }
 
 pub use spira_store::FLIP_TEST_KEY;
@@ -280,6 +293,14 @@ impl FixRecords for MemoryRecords {
     }
 }
 
+/// What a test a PR's red named is known by. Only the home repository's names end in test ids.
+pub fn pr_test_key(home_repo: bool, test: &str) -> String {
+    home_repo
+        .then(|| flip_test_id(test))
+        .flatten()
+        .unwrap_or_else(|| test.to_string())
+}
+
 /// The open item among the latest registry row's bead and those filed for `test`.
 fn open_item(records: &dyn FixRecords, repo: &str, test: &str) -> Result<Option<String>, String> {
     let mut ids: Vec<String> = records.row_beads(test)?.pop().into_iter().collect();
@@ -350,20 +371,9 @@ struct HistoryRow {
 
 /// The beads `test-registry history --json` of `test` names, oldest first.
 fn history_beads(run: Runner, bin: &str, home: &Path, test: &str) -> Result<Vec<String>, String> {
-    let out = run(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
-        .args(["history", "--json", "--test", test])
-        .env(crate::real::HOME_ENV, home)
-        .stdin(Stdio::null()))
-    .map_err(|e| format!("{bin} history: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{bin} history --test {test} exited {}: {}",
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let said: History = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("{bin} history: unparsed answer: {e}"))?;
+    let out = run_history(run, bin, home, test, &["--json"])?;
+    let said: History =
+        serde_json::from_slice(&out).map_err(|e| format!("{bin} history: unparsed answer: {e}"))?;
     Ok(said
         .history
         .into_iter()
@@ -588,6 +598,41 @@ mod tests {
             let at = args.iter().position(|a| a == "--flip-test").expect("named");
             assert_eq!(args[at + 1], "a::x");
         }
+    }
+
+    struct Rows(i32);
+
+    impl spira_store::lc_call::Transport for Rows {
+        fn exchange(
+            &self,
+            _: &[String],
+            _: Option<&str>,
+            _: Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            let out = r#"[{"bead_id":"sp-a","state":"LANDED"},{"bead_id":"sp-b","state":"READY"}]"#;
+            Ok(spira_store::lc_call::Reply {
+                code: self.0,
+                out: out.into(),
+                err: "store down".into(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(t7cv0ha)]
+    #[test]
+    fn the_stores_lifecycle_states_pick_the_open_item_and_a_failed_read_is_refused() {
+        let over =
+            |code| StoreRecords::over(PathBuf::new(), LcClient::over(Arc::new(Rows(code)), false));
+        let ids = ["sp-a".to_string(), "sp-b".to_string()];
+        assert_eq!(
+            over(0).states(&ids).unwrap(),
+            [
+                ("sp-a".into(), "LANDED".into()),
+                ("sp-b".into(), "READY".into())
+            ]
+        );
+        assert!(over(3).states(&ids).is_err());
     }
 
     struct Lc(Mutex<Vec<String>>);

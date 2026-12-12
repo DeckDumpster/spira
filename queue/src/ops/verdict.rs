@@ -2654,11 +2654,7 @@ pub(super) fn file_flips(
         let body = format!(
             "{test} was red on batch PR {pr} and run {run} was rerun once on the same tree (law-a-flipping-test-is-disabled-by-a-registry-row). No registry row was written, so it can flip again on a later batch.\n\nFirst run: {first}\nRerun:     {second}\n\n## Build\n\nFind the nondeterminism in {test} in {name}, then fix the test or replace it with a deterministic one.\n"
         );
-        // Only the home repository's test names end in test ids; another's are the whole name.
-        let key = (name == c.s.home_repo)
-            .then(|| gate::ports::flip_test_id(test))
-            .flatten()
-            .unwrap_or_else(|| test.to_string());
+        let key = gate::flip::pr_test_key(name == c.s.home_repo, test);
         let records = w.lib.fix_records();
         let id = gate::flip::fix_item(&*records, name, &key, &mut || {
             w.lib.file_flip_fix(&c.s.run, name, &title, &body, &key)
