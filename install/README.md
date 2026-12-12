@@ -95,7 +95,7 @@ order. A failed phase stops the run.
 | 4.7 desired state | Composes the default desired-state document with any fragments. |
 | 4.8 round records | Removes leftover per-repository round record files, refusing while one names a round the store still holds open. |
 | 4.9 funnel mapping | With `spira.tailscale` true and the `forge.changed` listener configured, maps Tailscale Funnel's `/github` on `spira.forge_hook_funnel_port` to the listener's loopback port. Refuses a port that already serves another handler, since Funnel is per port; warns and continues while tailscale is down. With `spira.tailscale` false it runs no `tailscale` and says it skipped the phase. |
-| 5 hooks | Installs the bead-exclusion hook in the home repository, the session hook, the channel plugin, and alert intake when a glob is configured. |
+| 5 hooks | Installs the bead-exclusion hook in the home repository, the session hook, the channel plugin (without `claude` on `PATH`, a warning naming the later command instead), and alert intake when a glob is configured. |
 | 6 cockpit | Brings the cockpit layout up. |
 | 7 verify | Runs the readiness script and restarts the loom. Not ready gives exit 3. |
 
@@ -185,6 +185,7 @@ a running service, and enables only units that are new or were deferred.
 | Round record names an open round | A refusal naming the batch | Let the round finish or abandon it. |
 | Units not active after install | A list; fatal units fail the phase, others warn | `systemctl --user status <unit>`. |
 | Readiness check fails | The readiness output; exit 3 | The install is complete; fix what readiness names. |
+| `--channel-plugin` with no `claude` on `PATH` | `claude is not on PATH`, then what to do; exit 2 | Install the agent client and run it again. |
 | Agent client refuses the plugin | The client's message; exit 2 from `--channel-plugin` | Update or sign in to the client. |
 
 ## How it is tested

@@ -32,18 +32,23 @@ pub enum Mode {
 pub const CLIENT_ABSENT: &str =
     "claude is not on PATH, so the spira-sub channel plugin cannot be installed";
 
-/// What an install says in place of the plugin, when `mode` has no client to give it to.
-pub fn absent_warning(mode: Mode) -> Option<String> {
+fn client_absent(mode: Mode) -> bool {
     matches!(
         mode,
         Mode::Run {
             claude_on_path: false
         }
     )
-    .then(|| {
+}
+
+/// What an install says in place of the plugin, when `mode` has no client to give it to. The
+/// command carries both variables `spira-install` refuses to run without.
+pub fn absent_warning(mode: Mode, releases: &Path, toml: &str) -> Option<String> {
+    let current = releases.join("current").display().to_string();
+    client_absent(mode).then(|| {
         format!(
             "{CLIENT_ABSENT}; it was not installed. Once the agent client is installed, run: \
-             spira-install --channel-plugin"
+             SPIRA_TOML={toml} SPIRA_RELEASE={current} {current}/bin/spira-install --channel-plugin"
         )
     })
 }
@@ -56,7 +61,7 @@ pub fn phase(
     would: &mut dyn FnMut(&str),
     claude: &mut dyn FnMut(&[String]) -> i32,
 ) -> Result<bool, String> {
-    if absent_warning(mode).is_some() {
+    if client_absent(mode) {
         return Ok(false);
     }
     for argv in commands(releases) {
@@ -164,9 +169,13 @@ mod tests {
             &mut |argv| panic!("ran {argv:?}"),
         );
         assert_eq!(changed, Ok(false));
-        let warning = absent_warning(mode).expect("a warning");
+        let warning =
+            absent_warning(mode, Path::new("releases"), "config.toml").expect("a warning");
         assert!(
-            warning.contains("spira-install --channel-plugin"),
+            warning.contains(
+                "SPIRA_TOML=config.toml SPIRA_RELEASE=releases/current \
+                 releases/current/bin/spira-install --channel-plugin"
+            ),
             "{warning}"
         );
     }

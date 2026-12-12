@@ -644,6 +644,8 @@ struct ChannelPlugin<'a> {
     /// The client's program, when it is on `PATH`.
     claude: Option<&'a str>,
     managed: &'a Path,
+    /// The config the later command has to be given.
+    toml: &'a str,
     /// The plugin is all the caller asked for, so an absent client fails rather than warns.
     required: bool,
 }
@@ -665,9 +667,12 @@ fn channel_plugin_phase(it: ChannelPlugin, warn: &mut dyn FnMut(&str)) -> Result
             claude_on_path: it.claude.is_some(),
         }
     };
-    if let Some(warning) = claude_channel::absent_warning(mode) {
+    if let Some(warning) = claude_channel::absent_warning(mode, Path::new(it.releases), it.toml) {
         if it.required {
-            return Err(claude_channel::CLIENT_ABSENT.into());
+            return Err(format!(
+                "{}; install the agent client, then run this command again",
+                claude_channel::CLIENT_ABSENT
+            ));
         }
         warn(&warning);
         return Ok(false);
@@ -799,6 +804,7 @@ struct ChannelHost<'a> {
     home: Option<String>,
     releases: String,
     managed: &'a Path,
+    toml: String,
     put_local_bin_on_path: &'a dyn Fn(&str),
     /// Asked after `put_local_bin_on_path`: the client lives in that directory.
     claude: &'a dyn Fn() -> Option<String>,
@@ -809,6 +815,7 @@ fn real_channel_host() -> ChannelHost<'static> {
         home: std::env::var("HOME").ok(),
         releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
         managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+        toml: nonempty_env("SPIRA_TOML").unwrap_or_default(),
         put_local_bin_on_path: &|home| {
             put_local_bin_on_path(home);
         },
@@ -829,6 +836,7 @@ fn host_channel_plugin(
         releases: &host.releases,
         claude: claude.as_deref(),
         managed: host.managed,
+        toml: &host.toml,
         required,
     };
     channel_plugin_phase(it, warn)
@@ -3724,6 +3732,7 @@ mod channel_plugin_tests {
             releases: "releases",
             claude: stub.to_str(),
             managed: &file,
+            toml: "config.toml",
             required: false,
         };
         let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
@@ -3753,6 +3762,7 @@ mod channel_plugin_tests {
             home: Some("home".into()),
             releases: "releases".into(),
             managed: &td.path().join("managed.json"),
+            toml: "config.toml".into(),
             put_local_bin_on_path: &|home| *on_path.borrow_mut() = Some(home.to_string()),
             claude: &|| {
                 (on_path.borrow().as_deref() == Some("home")).then(|| stub.display().to_string())
@@ -3775,6 +3785,7 @@ mod channel_plugin_tests {
             home: Some("home".into()),
             releases: "releases".into(),
             managed: Path::new("managed.json"),
+            toml: "config.toml".into(),
             put_local_bin_on_path: &|_| {},
             claude: &|| None,
         }
@@ -3799,6 +3810,11 @@ mod channel_plugin_tests {
     #[test]
     fn the_standalone_mode_fails_naming_the_absent_client() {
         let opts = parse_args_from(["--channel-plugin".to_string()]).unwrap();
+        let why = host_channel_plugin(&opts, &clientless_host(), true, &mut |_| {}).unwrap_err();
+        assert!(
+            why.contains("claude is not on PATH") && why.contains("install the agent client"),
+            "{why}"
+        );
         let code = channel_plugin_or(opts, clientless_host(), &mut |_| {}, |_| {
             panic!("the rest of install ran")
         });
