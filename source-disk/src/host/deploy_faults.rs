@@ -162,7 +162,7 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
     let identity = attempt_identity(&ctx.release_bin, &ctx.spec, &runs, &head);
     let checkout = ctx.env.repos.checkout(name);
     let (standing, cause) = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
-        .map_or_else(|e| (Standing::Cannot(e), None), |(s, c)| (s, c));
+        .unwrap_or_else(|e| (Standing::Cannot(e), None));
     let (waiting, live) = match &standing {
         Standing::Behind { state, .. } => (
             (state == "rolled_back")
