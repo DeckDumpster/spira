@@ -125,8 +125,13 @@ fn rework_message(a: &Audit, record: &LifecycleRecord) -> Message {
     }
 }
 
+/// A hold or a mark on a REWORK row is not an entry; a second red on it is.
 fn entered_rework(a: &Audit) -> bool {
-    a.applied && a.machine == "bead" && a.to_state == BeadState::Rework.as_str()
+    let rework = BeadState::Rework.as_str();
+    a.applied
+        && a.machine == "bead"
+        && a.to_state == rework
+        && (a.from_state != rework || a.event == "RejudgeRed")
 }
 
 fn sessions_message(row: &LifecycleRow, at: Option<i64>) -> Message {
@@ -528,8 +533,8 @@ fn open_messages<B: Backend>(
 
 #[cfg(test)]
 mod tests {
-    use lifecycle::bead::{BeadEvent, BeadEventKind};
-    use lifecycle::reason::GateRedReason;
+    use lifecycle::bead::{BeadEvent, BeadEventKind, HoldKind};
+    use lifecycle::reason::{GateRedReason, HoldCause};
     use runtime::ports::VirtualClock;
     use state_store::{Config, Contract, MemBackend, Ports, Request};
 
@@ -937,6 +942,21 @@ mod tests {
         assert_eq!(reworks(&drain(&rx)).len(), 1, "positive control");
         assert!(!apply(&store, 300, gate_red("t1")));
         assert!(drain(&rx).is_empty());
+
+        let hold = BeadEventKind::Hold {
+            kind: HoldKind::Wait,
+            cause: HoldCause::ManualHold,
+            detail: None,
+        };
+        let unhold = BeadEventKind::Unhold {
+            kind: HoldKind::Wait,
+            break_glass: Default::default(),
+        };
+        for (at, kind) in [(310, hold), (320, unhold), (330, BeadEventKind::Express)] {
+            assert!(apply(&store, at, kind), "{at}");
+        }
+        let annotated = drain(&rx);
+        assert!(reworks(&annotated).is_empty(), "{annotated:?}");
 
         let mut again = Vec::new();
         open_messages(&store, |_, m| again.push(m)).unwrap();
