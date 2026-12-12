@@ -31,7 +31,23 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
     // A database inside a git checkout is refused, which ends the run before anything serves.
     std::fs::create_dir_all(dir.join("checkout/.git")).unwrap();
     let spira = testkit::manifest_dir().join("../spira");
-    let config = testkit::config_fixture::fixture(&spira, dir.path(), &[]);
+    for entry in std::fs::read_dir(&spira).unwrap() {
+        let name = entry.unwrap().file_name();
+        let to = release.join("spira").join(&name);
+        if !to.exists() {
+            std::os::unix::fs::symlink(spira.join(&name), to).unwrap();
+        }
+    }
+    let path = |p: &str| dir.join(p).display().to_string();
+    let config = testkit::config_fixture::fixture(
+        &spira,
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &path("run")),
+            ("SPIRA_DB", &path("checkout/db")),
+            ("SPIRA_DOLT_DATA", &path("dolt")),
+        ],
+    );
 
     let out = Command::new(testkit::bin_exe("spira-install"))
         .env_clear()
@@ -42,12 +58,8 @@ fn an_install_reaches_the_database_phase_without_building_anything() {
         )
         .env("SPIRA_TOML", &config)
         .env("SPIRA_RELEASE", &release)
-        .env("SPIRA_HOME", &spira)
         // The conflict checks read this host's own processes and ports.
         .env("SPIRA_INSTALL_CONFLICT_CONSIDERED", "1")
-        .env("SPIRA_RUN", dir.join("run"))
-        .env("SPIRA_DB", dir.join("checkout/db"))
-        .env("SPIRA_DOLT_DATA", dir.join("dolt"))
         .env("SPIRA_LC_PASSWORD_FILE", dir.join("lc-password"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .output()
