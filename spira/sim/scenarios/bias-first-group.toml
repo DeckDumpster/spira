@@ -1,0 +1,37 @@
+# Proof 2 of the bias design: with `bias set label:a label:b`, every fresh claim is from group A
+# while A holds claimable work, though B's bead has the better priority.
+id = "thctoij"
+driver = "loop"
+goal = "sp-b1:LANDED"
+until = 9000000
+
+[[bias]]
+at = 0
+rules = ["label:a", "label:b"]
+
+[[bead]]
+id = "sp-a1"
+at = 30000
+priority = 2
+labels = ["a"]
+
+[[bead]]
+id = "sp-a2"
+at = 30000
+priority = 2
+labels = ["a"]
+
+[[bead]]
+id = "sp-b1"
+at = 30000
+priority = 0
+labels = ["b"]
+
+[[claim]]
+bead = "sp-a1"
+
+[[claim]]
+bead = "sp-a2"
+
+[[claim]]
+bead = "sp-b1"

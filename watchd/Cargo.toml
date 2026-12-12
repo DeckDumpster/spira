@@ -7,23 +7,8 @@ autotests = false
 description = "watchd — the watcher manifest, and the face over the logs and cursors systemd fills. Replaces spira/watchd.sh (sp-48f6g)."
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "concierge_hooks"
-path = "tests/concierge_hooks.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "concierge_launcher"
-path = "tests/concierge_launcher.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "release_manifest"
-path = "tests/release_manifest.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

@@ -22,6 +22,7 @@ const STATE: &str = "skuld-drafts.state";
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
     ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
+    ("SPIRA_SOURCE_CHECK_CATCHUP_MAX", "2"),
 ];
 
 /// The store's facts, remembering the revision each read of what moved started from.
@@ -169,6 +170,10 @@ impl World {
     }
 }
 
+fn without_source_check(tag: &str) -> LcStore {
+    LcStore::serving_with(tag, &[("SPIRA_RUNES", r#"["builder","skuld"]"#)])
+}
+
 fn head(store: &LcStore) -> u64 {
     let seen: serde_json::Value =
         serde_json::from_str(&store.ok(&["event-seq", "--head"])).expect("event-seq is json");
@@ -194,7 +199,7 @@ fn done(store: &LcStore, id: &str) {
 #[test_id(tlkt6km)]
 #[test]
 fn a_done_request_with_an_unfiled_draft_is_held_on_its_topic_and_the_reads_are_the_tasks() {
-    let store = LcStore::serving("skuld-drafts-held");
+    let store = without_source_check("skuld-drafts-held");
     store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
     let carried = head(&store);
     done(&store, "sp-r");
@@ -221,7 +226,7 @@ fn a_done_request_with_an_unfiled_draft_is_held_on_its_topic_and_the_reads_are_t
 #[test]
 fn a_turn_that_moves_only_the_revision_journals_nothing_and_the_next_reads_from_it_and_a_changed_condition_journals(
 ) {
-    let store = LcStore::serving("skuld-drafts-journal");
+    let store = without_source_check("skuld-drafts-journal");
     store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
     let carried = head(&store);
     store.ok(&["create-bead", "sp-q", "--repo", "spira", "--ready"]);
@@ -248,7 +253,7 @@ fn a_turn_that_moves_only_the_revision_journals_nothing_and_the_next_reads_from_
 #[test]
 fn a_carry_main_journaled_with_a_held_request_is_resumed_neither_dropping_nor_repeating_its_condition(
 ) {
-    let store = LcStore::serving("skuld-drafts-resume");
+    let store = without_source_check("skuld-drafts-resume");
     store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
     let carried = head(&store);
     done(&store, "sp-r");
@@ -274,7 +279,7 @@ fn a_carry_main_journaled_with_a_held_request_is_resumed_neither_dropping_nor_re
 #[test_id(tpd48sa)]
 #[test]
 fn a_carry_with_no_revision_takes_the_head_as_its_baseline_and_holds_nothing_raised_before_it() {
-    let store = LcStore::serving("skuld-drafts-baseline");
+    let store = without_source_check("skuld-drafts-baseline");
     store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
     done(&store, "sp-r");
     let mut w = world(&store, request(false));

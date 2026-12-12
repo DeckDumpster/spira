@@ -67,6 +67,26 @@ pub struct Answer<'a> {
     /// The members a return sends back, and the members of the round it may name.
     pub members: &'a [&'a str],
     pub round: &'a [&'a str],
+    /// The cause named with `--cause`, and the failing test ids named with `--test`.
+    pub cause: Option<&'a str>,
+    pub tests: &'a [&'a str],
+}
+
+pub const TEST_OUTSIDE: &str = "test-outside";
+
+fn validate_cause(a: &Answer) -> Result<(), String> {
+    match (a.cause, a.tests.is_empty()) {
+        (None, true) => Ok(()),
+        (None, false) => Err(format!("--test belongs to --cause {TEST_OUTSIDE}")),
+        (Some(c), _) if c != TEST_OUTSIDE => Err(format!("{c:?} is not a cause: {TEST_OUTSIDE}")),
+        (Some(_), _) if a.kind == Kind::Unsure => {
+            Err(format!("{TEST_OUTSIDE}: unsure settles no cause"))
+        }
+        (Some(_), true) => Err(format!(
+            "{TEST_OUTSIDE}: name the failing test ids with --test <id>"
+        )),
+        (Some(_), false) => Ok(()),
+    }
 }
 
 /// The diagnosis to record, or why the outcome cannot be recorded yet.
@@ -77,6 +97,7 @@ pub fn validate(a: &Answer) -> Result<String, String> {
             "an outcome carries its diagnosis on stdin: what the failure is and why".into(),
         );
     }
+    validate_cause(a)?;
     match a.kind {
         Kind::Return if !cites_file_line(d) => Err("return: the diagnosis must cite the defect as <file>:<line>, so the builder never starts blind".into()),
         Kind::Return => match a.members.iter().find(|m| !a.round.contains(m)) {
@@ -139,6 +160,8 @@ mod tests {
             checks,
             members: if kind == Kind::Return { &["sp-a"] } else { &[] },
             round: &["sp-a", "sp-b"],
+            cause: None,
+            tests: &[],
         }
     }
 
@@ -218,6 +241,8 @@ mod tests {
                 checks: None,
                 members,
                 round: &["sp-a", "sp-b"],
+                cause: None,
+                tests: &[],
             })
         };
         assert!(ret(&["sp-b"]).is_ok());
@@ -237,6 +262,8 @@ mod tests {
                 checks: None,
                 members: &[],
                 round: &["sp-a", "sp-b"],
+                cause: None,
+                tests: &[],
             })
         };
         assert!(
@@ -257,6 +284,8 @@ mod tests {
             checks: None,
             members: &["sp-a"],
             round: &["sp-a"],
+            cause: None,
+            tests: &[],
         });
         assert!(flaky.is_err());
     }
@@ -268,5 +297,47 @@ mod tests {
             terminal_event(Kind::Return, "d", &["sp-b"]),
             json!({"Return": {"at": 0, "diagnosis": "d", "members": ["sp-b"]}})
         );
+    }
+
+    fn caused<'a>(kind: Kind, cause: Option<&'a str>, tests: &'a [&'a str]) -> Answer<'a> {
+        Answer {
+            cause,
+            tests,
+            diagnosis: "bad at x/y.rs:9; sp-a sp-b",
+            checks: if kind == Kind::Mended {
+                Some("ok")
+            } else {
+                None
+            },
+            ..a(kind, "", None)
+        }
+    }
+
+    #[test_id(t7yhynw)]
+    #[test]
+    fn test_outside_is_accepted_on_every_kind_that_names_a_cause_and_refused_on_unsure() {
+        for k in [
+            Kind::Mended,
+            Kind::Environment,
+            Kind::Flaky,
+            Kind::Return,
+            Kind::Unreached,
+        ] {
+            assert!(
+                validate(&caused(k, Some("test-outside"), &["t1"])).is_ok(),
+                "{k:?}"
+            );
+        }
+        let err = validate(&caused(Kind::Unsure, Some("test-outside"), &["t1"])).unwrap_err();
+        assert!(err.contains("unsure settles no cause"), "{err}");
+    }
+
+    #[test_id(tsia4hn)]
+    #[test]
+    fn test_outside_naming_no_test_and_tests_without_the_cause_are_refused() {
+        let err = validate(&caused(Kind::Flaky, Some("test-outside"), &[])).unwrap_err();
+        assert!(err.contains("--test"), "{err}");
+        assert!(validate(&caused(Kind::Flaky, None, &["t1"])).is_err());
+        assert!(validate(&caused(Kind::Flaky, Some("load"), &["t1"])).is_err());
     }
 }

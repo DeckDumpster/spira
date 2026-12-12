@@ -60,10 +60,10 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 
 | UC | Existing tests (file::case) | Now / cost | Verdict |
 |---|---|---|---|
-| 01 | `dwarf/tests/fences.rs` (dwarf-fence payload tables) | T1 | DONE (sp-dede1o) |
+| 01 | `dwarf/tests/it/fences.rs` (dwarf-fence payload tables) | T1 | DONE (sp-dede1o) |
 | 01 (static half) | test-dwarf-fence::D0–D3 (grep the rune briefs for prohibitions) | source grep | SOURCE-GREP → move to the UC-33 runes lint (T0) or delete; the prose is not the fence |
-| 02 | `dwarf/tests/fences.rs` (prod, queue, config and pattern-kill tables) | T1 | DONE (sp-dede1o) |
-| 03 | `dwarf/tests/fences.rs` (bd refused in three tables, allowed prose and overrides in one) | T1 | DONE (sp-dede1o) |
+| 02 | `dwarf/tests/it/fences.rs` (prod, queue, config and pattern-kill tables) | T1 | DONE (sp-dede1o) |
+| 03 | `dwarf/tests/it/fences.rs` (bd refused in three tables, allowed prose and overrides in one) | T1 | DONE (sp-dede1o) |
 | 04 | test-bd-close-unacked-guard::guard blocks…, names id, names override, exits 2, ACK note, env/inline override, pre-claim, self-comment, fails-open baseline | T3-ish (real Dolt, 6× `sleep 2`), 39 s | DEMOTE-TO-T1 (stub bd with canned timestamps; removes 12 s of sleeps and the double `run_guard`) |
 | 05 | test-bd-close-unacked-guard::deliver outputs additionalContext…, second deliver empty, pre-claim/self not delivered | (in 39 s) | DEMOTE-TO-T1, kept as its own rows (PostToolUse, not PreToolUse) |
 | 06 | test-bd-delivers-label-guard::PC, A1–A3, B1–B2, D1 | T2 (testdb), 6 s | DEMOTE-TO-T1 + MERGE-INTO test-guards.sh. DELETE "label remains after blocked remove" (vacuous: the guard never runs the command) |
@@ -74,15 +74,15 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | 11 | test-mail-fence::all | T1, 4 s | MERGE-INTO test-guards.sh (add exit-code column) |
 | 12 | test-testenv-batch-fence::all | T1, 3 s | MERGE-INTO test-guards.sh (add exit-code column) |
 | 13 | test-schema-migration-guard::all (secondary); bdq create schema-delete rows (Rust: `bead::bdq` and `spira-lc` content tests) | T1, 3 s + (in 4 s) | MERGE schema-migration-guard INTO test-guards.sh. The bdq rows live in the Rust tests (a different mechanism). Fix the vacuous `want(...,'')` / unconditional `ok` rows |
-| 15 | `dwarf/tests/fences.rs` (one test: protocol, scope, prose, override, malformed payload) | T1 | DONE (sp-dede1o) |
+| 15 | `dwarf/tests/it/fences.rs` (one test: protocol, scope, prose, override, malformed payload) | T1 | DONE (sp-dede1o) |
 | 16 | none | — | GAP → new T1 rows in test-guards.sh (call `dwarf_settings` with a tmp `SPIRA_HOME`) |
-| 17 | `dwarf/tests/fences.rs` (through the composed worktree hook) | T2 | DONE (sp-dede1o) |
-| 18 | `dwarf/tests/fences.rs` (`branch-guard.sh staged`, base branch, SPIRA_WORK, local landing ref) | T2 | DONE (sp-dede1o) |
-| 19 | `dwarf/tests/fences.rs` (`branch-guard.sh check`) | T2 | DONE (sp-dede1o) |
-| 20 | `dwarf/tests/fences.rs` (`reference-transaction` in the main checkout and a dwarf worktree) | T2 | DONE (sp-dede1o) |
-| 21 | `dwarf/tests/fences.rs` (composed hook order) and `dwarf::worktree::tests` (install failure is reported) | T2 | DONE (sp-dede1o) |
-| 22 | `dwarf/tests/fences.rs` (the tracked `hooks/pre-commit` in a clone armed by `exclude.sh install`) | T2 | DONE (sp-dede1o) |
-| 23 | `dwarf/tests/fences.rs` (`filter` and `staged`) | T1 | DONE (sp-dede1o) |
+| 17 | `dwarf/tests/it/fences.rs` (through the composed worktree hook) | T2 | DONE (sp-dede1o) |
+| 18 | `dwarf/tests/it/fences.rs` (`branch-guard.sh staged`, base branch, SPIRA_WORK, local landing ref) | T2 | DONE (sp-dede1o) |
+| 19 | `dwarf/tests/it/fences.rs` (`branch-guard.sh check`) | T2 | DONE (sp-dede1o) |
+| 20 | `dwarf/tests/it/fences.rs` (`reference-transaction` in the main checkout and a dwarf worktree) | T2 | DONE (sp-dede1o) |
+| 21 | `dwarf/tests/it/fences.rs` (composed hook order) and `dwarf::worktree::tests` (install failure is reported) | T2 | DONE (sp-dede1o) |
+| 22 | `dwarf/tests/it/fences.rs` (the tracked `hooks/pre-commit` in a clone armed by `exclude.sh install`) | T2 | DONE (sp-dede1o) |
+| 23 | `dwarf/tests/it/fences.rs` (`filter` and `staged`) | T1 | DONE (sp-dede1o) |
 | 24 | test-scratch-fence::empty index … sp-* in subdirectory | T2, 3 s | KEEP. Replace the gate-spira grep row with the UC-22 / gate-fence-list behaviour row |
 | 25 | test-inventory::empty index … --patterns | T2, 3 s | KEEP. DELETE "every shipped file passes inventory" (re-runs the gate's own fence). SOURCE-GREP "gate-spira.sh names inventory.sh" → covered by the gate-fence-list row |
 | 26 | the retired orphaned-assertion suite | T2, 12 s | KEEP. DELETE "broken matcher does not refuse" and "real fence still refuses after restoration" (they swap in a stub script, a tautological control) |
@@ -90,10 +90,10 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | 29 | test-set-state-writers::scanner controls + 2 static rows; ::set-state semantics rows | T2 (testdb), 8 s | Split: lint rows → T0 (keep as a lint); bd set-state rows → MERGE-INTO the retired bd-contract suite |
 | 30 | dwarf::persona_tools_tests | T1 | Rust (sp-706kgd): ops and czar runes through spira-config's rune parser. TI: `ops_allows` reimplements the CLI matcher (see Gaps) |
 | 31 | test-czar-shadow::all (secondary) | T1, 1 s | KEEP; fix the positive-control bug (below). Move the 11 conf/rune/brief grep rows to T0 lint |
-| 32 | `dwarf/tests/fences.rs` (`confine.sh` path prefixes) and `landing_pass::tests::confinement_is_asked_before_the_gate` | T2 | DONE (sp-dede1o) |
+| 32 | `dwarf/tests/it/fences.rs` (`confine.sh` path prefixes) and `landing_pass::tests::confinement_is_asked_before_the_gate` | T2 | DONE (sp-dede1o) |
 | 32 (partition rows) | spira-lc::`the_shipped_spike_partition_takes_its_own_bead_and_no_other_kind` | T1 | DONE (sp-dede1o.1) |
 | 33 | none: the spike suite is retired | — | GAP: see UC-safety-fences-33 in the toml |
-| 34 | spira-config/tests/fresh_clone.rs | T0 | PORTED: the syntax sweep covers the runes and `confine.sh` |
+| 34 | spira-config/tests/it/fresh_clone.rs | T0 | PORTED: the syntax sweep covers the runes and `confine.sh` |
 
 ---
 
@@ -130,7 +130,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 
 **D8 — syntax sweep.**
 - **Evidence:** the retired test-freshclone ran `bash -n` over all shipped scripts, and test-spike runs `bash -n` over runes and `confine.sh` again (a subset).
-- **Keep:** `spira-config/tests/fresh_clone.rs`, whose sweep includes `runes/*.rune`.
+- **Keep:** `spira-config/tests/it/fresh_clone.rs`, whose sweep includes `runes/*.rune`.
 
 ---
 
@@ -281,7 +281,7 @@ as their brief:**
   composed pre-commit hook, and drive the canonical `hooks/pre-commit` directly.
 - **sp-rv8jt** — D4/D7/D8 lint consolidation (UC 22's wiring-grep half, UC 28, UC 33,
   UC 34): a `gate-fences.sh` module exposing `gate_fence_list`, widening
-  `spira-config/tests/fresh_clone.rs`'s syntax sweep to absorb test-spike's `bash -n` rows, extracting the
+  `spira-config/tests/it/fresh_clone.rs`'s syntax sweep to absorb test-spike's `bash -n` rows, extracting the
   runes-integrity lints into a standalone T0 stage, and merging
   test-suite-state-fence's structural rows into test-suite-state.
 - **sp-av1xy** — Persona scoping and spike confinement (UC 24, 26, 27, 29–32; gaps 10,

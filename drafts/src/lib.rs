@@ -7,6 +7,8 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod source_check;
+
 pub fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-")
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
@@ -240,6 +242,9 @@ pub fn draft_dispositions(
         })
         .collect()
 }
+
+/// The item-metadata key naming the Skuld request an item was drafted from.
+pub const DRAFTED_BY_KEY: &str = "drafted_by";
 
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";

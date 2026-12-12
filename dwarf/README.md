@@ -284,7 +284,7 @@ A failed `sync` is the same failure. The cap (124) and a stop (128 plus the sign
 itself from the adapter's process. When `stop` fails there, the recorded failure says the remote stop was not confirmed and quotes the adapter. Before any adapter verb for its bead, dwarf records the executor's name on its attempt (`DWARF_ATTEMPT`, through `spira-lc executor-attempt`); if the store refuses or does not answer, no verb runs and the item is released as for any executor failure.
 
 **Slots.** An attempt on a registered executor keeps its slot until `status` answers `ended` for it: the controller unit going away, a `stop` that exits 0, a restart and an executor that no longer resolves are not that answer, and no timer frees the slot. The one way past an adapter that never answers is an operator act, `spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who and why. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
-`dwarf/tests/executor.rs`; it places the session in its own namespaces when the host allows them.
+`dwarf/tests/it/executor.rs`; it places the session in its own namespaces when the host allows them.
 
 **Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
 side thread renews, the statutes plus the given prompt (or the rune's prompt) as the brief, and a `done`

@@ -100,7 +100,9 @@ arrive, `unconfirmed` once a line has waited fifteen minutes, `gone` when no ack
 Other components read this topic to decide whether the Concierge can be reached this way.
 
 **Session change.** The acking reader names the session it feeds. When that changes (the session was cleared
-or replaced) `run` forgets every delivered digest, so the new session is told every standing value once.
+or replaced) `run` forgets every delivered digest, so the new session is told every standing value once. `spira-sub adopt --as <name> <session-id>` puts the
+saved session right without that replay: when the session record names `<session-id>`, the delivered digests
+count as given to it, none is taken back and nothing is delivered. It refuses any other id.
 
 **Publishers going away.** `run` reads from the lifecycle store the record of topic families and which
 *resident* (long-lived) publishers feed each. When `publisher/<name>` for a resident publisher of a watched

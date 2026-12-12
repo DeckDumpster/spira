@@ -12,18 +12,8 @@ test-bins = ["install"]
 test-wrapper = true
 
 [[test]]
-name = "admit_cli"
-path = "tests/admit_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "fresh_clone"
-path = "tests/fresh_clone.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "set_release"
-path = "tests/set_release.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

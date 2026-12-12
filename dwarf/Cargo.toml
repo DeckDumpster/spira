@@ -42,36 +42,7 @@ testkit = { path = "../testkit" }
 spira-claim = { path = "../spira-claim" }
 
 [[test]]
-name = "session_tmp_ignored"
-path = "tests/session_tmp_ignored.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "capacity_topics"
-path = "tests/capacity_topics.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "fences"
-path = "tests/fences.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "session_descendants"
-path = "tests/session_descendants.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "session_clock"
-path = "tests/session_clock.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "executor"
-path = "tests/executor.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "container_fences"
-path = "tests/container_fences.rs"
-required-features = ["integration"]

@@ -67,6 +67,8 @@ menders of this round), `work mender passes <spec>` (earlier passes), `work mend
 | `unsure` | you cannot tell | what you ruled out |
 | `unreached` | the reach reading and the diffs show no member's change reaches the failing tests | a diagnosis naming every member of the round and why its change does not reach them; the round reruns the failing tests once on the same tree, and lands the round if they pass; refused for a `merge:` failure and for a red the round has already rerun |
 
+On any outcome but `unsure`, if the failure is a test depending on something outside itself (time, load, order, the host, another test), also give `--cause test-outside --test <id>` for each failing test, naming the id of its `#[test_id]`.
+
 A guess never ejects anyone. Only `return` sends a member back, and only with a diagnosis a
 builder can act on without starting blind.
 

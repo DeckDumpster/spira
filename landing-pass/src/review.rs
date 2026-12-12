@@ -63,3 +63,27 @@ pub fn end(bead: &str, tip: &str, by: EndedBy) {
         &|_, _| None,
     );
 }
+
+/// Keeps that the gate passed `tip` while its review's send-backs stood.
+pub fn gate_passed(bead: &str, tip: &str) {
+    if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {
+        record::mark_gate_passed(Path::new(&run), bead, tip);
+    }
+}
+
+pub fn keep(rec: &Record) {
+    if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {
+        let _ = record::write(Path::new(&run), rec);
+    }
+}
+
+/// The gate judge's ruling on a refutation, under its own model and the pass's deadline.
+pub fn judge(ask: &gate::ports::RefuteAsk) -> Result<gate::ports::Refuted, String> {
+    let cfg = |k: &str| spira_config::process::cfg(k);
+    let (agent, model, run) = (
+        cfg("SPIRA_AGENT")?,
+        cfg("SPIRA_GATE_JUDGE_MODEL")?,
+        cfg("SPIRA_RUN")?,
+    );
+    gate::judge::ask_refutation(&agent, &model, &Path::new(&run).join("gate-judge"), ask)
+}

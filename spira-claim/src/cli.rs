@@ -479,13 +479,17 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
         Err(o) => return o,
     };
     let mut machine_lc: Option<HashMap<String, LifecycleRow>> = None;
+    let mut groups: Option<Groups> = None;
     if machine {
         let st = match store(a) {
             Ok(s) => s,
             Err(e) => return Outcome::usage(e),
         };
         match machine_filter(a, env, &st, &mut rows) {
-            Ok(lc) => machine_lc = Some(lc),
+            Ok((lc, g)) => {
+                machine_lc = Some(lc);
+                groups = g;
+            }
             Err(o) => return o,
         }
     }
@@ -515,15 +519,17 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
         })
         .map(|r| r.bead_id.clone())
         .collect();
+    let grouping = groups.as_ref().map(Groups::grouping);
     if a.has("--top-tier") {
-        return Outcome::ok(rank::top_tier(&rows, &lookup, &rework).iter().fold(
-            String::new(),
-            |mut s, l| {
-                s.push_str(l);
-                s.push('\n');
-                s
-            },
-        ));
+        return Outcome::ok(
+            rank::top_tier(&rows, &lookup, &rework, grouping.as_ref())
+                .iter()
+                .fold(String::new(), |mut s, l| {
+                    s.push_str(l);
+                    s.push('\n');
+                    s
+                }),
+        );
     }
     let resumable = match a.get("--resumable") {
         Some(p) => match read_source(p, env.stdin) {
@@ -532,7 +538,7 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
         },
         None => BTreeSet::new(),
     };
-    let ranked = rank::rank(&rows, &lookup, &resumable, &rework);
+    let ranked = rank::rank(&rows, &lookup, &resumable, &rework, grouping.as_ref());
     if a.has("--json") {
         return Outcome::ok(format!(
             "{}\n",
@@ -553,7 +559,7 @@ fn machine_filter(
     env: &mut Env,
     st: &Store,
     rows: &mut Vec<rank::ReadyRow>,
-) -> Result<HashMap<String, LifecycleRow>, Outcome> {
+) -> Result<(HashMap<String, LifecycleRow>, Option<Groups>), Outcome> {
     if a.get("--lifecycle").is_none() && a.get("--blocker-records").is_none() {
         let v = viewed(a, env, st).map_err(|e| {
             Outcome::cannot_tell(format!(
@@ -565,7 +571,7 @@ fn machine_filter(
         let claimable: BTreeSet<&str> = v.rows.iter().map(|r| r.id.as_str()).collect();
         rows.retain(|r| claimable.contains(r.id.as_str()));
         rank::mark_express(rows, &v.express);
-        return Ok(v.lifecycle);
+        return Ok((v.lifecycle, v.groups));
     }
     let rune = a.get("--rune").unwrap_or("");
     let stack_max = a
@@ -638,7 +644,7 @@ fn machine_filter(
     ) {
         return Err(Outcome::cannot_tell(format!("{rune}: integrations: {e}")));
     }
-    Ok(lc)
+    Ok((lc, None))
 }
 
 /// `stack <bead>`: the same claimability rule `select --blockers machine` applies, but for
@@ -1097,6 +1103,24 @@ struct Viewed {
     dropped: Vec<Dropped>,
     /// The rows [`withhold_full`] took a rune off.
     leased_out: BTreeSet<String>,
+    /// The operator's order of groups, with the parents' content its rules read; with no bias, none.
+    groups: Option<Groups>,
+}
+
+/// What the groups of a bias are decided from.
+#[derive(Debug, Clone)]
+struct Groups {
+    rules: Vec<String>,
+    parents: BTreeMap<String, rank::ReadyRow>,
+}
+
+impl Groups {
+    fn grouping(&self) -> rank::Grouping<'_> {
+        rank::Grouping {
+            rules: &self.rules,
+            parents: &self.parents,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1118,7 +1142,11 @@ fn dropped_by(ids: impl IntoIterator<Item = String>, rule: &str) -> Vec<Dropped>
 /// content rows are fetched only for those, for ranking. An unreadable view is the read's error:
 /// nothing here judges in its place.
 fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
-    let view = st.claim_view()?;
+    let crate::store::ClaimView {
+        rows: view,
+        bias,
+        parents,
+    } = st.claim_view()?;
     let (scope, no_loop) = (scope_label(a, env), no_loop_label(a, env));
     let mut rows: Vec<rank::ReadyRow> = Vec::new();
     for v in view
@@ -1186,6 +1214,10 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         express,
         dropped,
         leased_out: BTreeSet::new(),
+        groups: bias.map(|b| Groups {
+            rules: b.rules,
+            parents,
+        }),
     })
 }
 
