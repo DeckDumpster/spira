@@ -1856,11 +1856,18 @@ impl<'a> Run<'a> {
         }
         self.s.branch = br;
 
-        // ---- identity on disk, and the attempt's segment ----
+        self.record_identity(&c.id);
+        Ok(())
+    }
+
+    /// The dwarf's identity on disk, and the attempt's segment. The start record is written before
+    /// the pidfile, so no reader sees a pidfile ahead of its record.
+    pub(crate) fn record_identity(&mut self, bead: &str) {
         let pidfile = self
             .run_dir()
-            .join(format!("dwarf-{}-{}.pid", self.f(), c.id));
-        let logf = self.run_dir().join(format!("{}.log", c.id));
+            .join(format!("dwarf-{}-{bead}.pid", self.f()));
+        let logf = self.run_dir().join(format!("{bead}.log"));
+        self.record_start(&pidfile, Some(bead));
         let _ = std::fs::write(&pidfile, format!("{}\n", self.pid));
         strand::probe::write_lease(&pidfile, self.now() + self.rune.lease_seconds());
         let _ = std::fs::write(pidfile.with_extension("name"), &self.s.dwarf);
@@ -1869,7 +1876,35 @@ impl<'a> Run<'a> {
         append(&logf, &format!("{mark}\n"));
         self.s.pidfile = Some(pidfile);
         self.s.logf = Some(logf);
-        Ok(())
+    }
+
+    /// Writes the start record beside `pidfile`; a dwarf whose record fails is counted unrecorded.
+    pub(crate) fn record_start(&self, pidfile: &Path, bead: Option<&str>) {
+        let direction = match &self.mode {
+            Mode::Directed(d) => Some(unit_model::fleet::Direction {
+                by: d.by.clone(),
+                reason: d.reason.clone(),
+            }),
+            _ => None,
+        };
+        let record = unit_model::fleet::StartRecord {
+            rune: self.f().to_string(),
+            bead: bead.map(str::to_string),
+            direction,
+        };
+        let path = unit_model::fleet::start_record(pidfile);
+        let tmp = path.with_extension("start.tmp");
+        let written = serde_json::to_vec(&record)
+            .map_err(std::io::Error::from)
+            .and_then(|body| std::fs::write(&tmp, body))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            self.log(&format!(
+                "{}: start record {} not written: {e}",
+                self.f(),
+                path.display()
+            ));
+        }
     }
 
     /// Other live dwarves' pidfile names; a pidfile whose lease has run out is removed.
@@ -1890,6 +1925,7 @@ impl<'a> Run<'a> {
             if !strand::probe::dwarf_alive(&pf) {
                 let _ = std::fs::remove_file(&pf);
                 let _ = std::fs::remove_file(strand::probe::lease_file(&pf));
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(&pf));
                 continue;
             }
             names.push(

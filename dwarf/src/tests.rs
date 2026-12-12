@@ -1444,6 +1444,8 @@ pub(crate) mod verdict_run {
         let dir = testkit::TempDir::new("dwarf-settle");
         let pidfile = dir.path().join("sp-x.pid");
         std::fs::write(&pidfile, "1").unwrap();
+        let record = unit_model::fleet::start_record(&pidfile);
+        std::fs::write(&record, "{}").unwrap();
         let ledger = dir.path().join("ledger");
         let exec = Settle(Default::default(), code, stderr);
         let sink = Mute::default();
@@ -1470,7 +1472,58 @@ pub(crate) mod verdict_run {
         let calls = exec.0.lock().unwrap().clone();
         let said = sink.0.lock().unwrap().join("\n");
         let ledger = std::fs::read_to_string(&ledger).unwrap_or_default();
-        (calls, said, pidfile.exists(), ledger)
+        (calls, said, pidfile.exists() || record.exists(), ledger)
+    }
+
+    #[test_id(tk8mtiv)]
+    #[test]
+    fn a_dwarf_starting_records_who_directed_it_or_that_nobody_did() {
+        let directed = Mode::Directed(crate::direct::Direct {
+            bead: "sp-x".into(),
+            by: "concierge".into(),
+            reason: "r".into(),
+            replaced: None,
+        });
+        let by_concierge = unit_model::fleet::Direction {
+            by: "concierge".into(),
+            reason: "r".into(),
+        };
+        for (mode, direction) in [(directed, Some(by_concierge)), (Mode::Claim, None)] {
+            let dir = testkit::TempDir::new("dwarf-start-record");
+            let mut vars = crate::tests::complete_vars();
+            vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+            let sink = Mute::default();
+            let rune = with_run_sink(
+                vars,
+                &NoBd,
+                Dirty(vec![]),
+                &Settle(Default::default(), 0, ""),
+                &|| 0,
+                &Seams(Default::default()),
+                &sink,
+                "",
+                |r| {
+                    r.mode = mode;
+                    r.record_identity("sp-x");
+                    r.f().to_string()
+                },
+            );
+            let pidfile = dir.path().join(format!("dwarf-{rune}-sp-x.pid"));
+            assert!(
+                pidfile.is_file(),
+                "positive control: the pidfile is written"
+            );
+            let written =
+                std::fs::read_to_string(unit_model::fleet::start_record(&pidfile)).unwrap();
+            assert_eq!(
+                serde_json::from_str::<unit_model::fleet::StartRecord>(&written).unwrap(),
+                unit_model::fleet::StartRecord {
+                    rune,
+                    bead: Some("sp-x".into()),
+                    direction,
+                }
+            );
+        }
     }
 
     #[test_id(tz4im77)]

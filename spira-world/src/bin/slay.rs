@@ -280,6 +280,7 @@ impl Dwarf for RealDwarf {
             if let Some(pf) = pf {
                 let _ = std::fs::remove_file(pf);
                 let _ = std::fs::remove_file(pf.with_extension("name"));
+                let _ = std::fs::remove_file(unit_model::fleet::start_record(pf));
             }
         };
         if s.pid.is_empty() || !proc_dir(&s.pid) {

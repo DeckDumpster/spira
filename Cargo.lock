@@ -646,6 +646,7 @@ dependencies = [
  "strand",
  "system-paths",
  "testkit",
+ "unit-model",
 ]
 
 [[package]]
@@ -2963,6 +2964,7 @@ dependencies = [
  "tokio",
  "toml",
  "tsd",
+ "unit-model",
  "ureq",
 ]
 
@@ -3101,6 +3103,7 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+ "unit-model",
  "watcher-pure",
 ]
 

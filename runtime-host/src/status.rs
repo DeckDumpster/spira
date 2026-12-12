@@ -268,7 +268,7 @@ impl Control {
                 if let Some(answer) = self.verbs.iter().find_map(|v| v(&self.board, &argv)) {
                     return answer;
                 }
-                Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|programs|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)")))
+                Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|programs|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|fleet|state <task>|tasks <name>…)")))
             }
         }
     }

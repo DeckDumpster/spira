@@ -766,7 +766,7 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
             continue;
         };
         let bead = stem[unit.len() + 1..].to_string();
-        if bead.starts_with("sweep-") || !sentinel::dwarf_alive(&entry.path()) {
+        if !sentinel::dwarf_alive(&entry.path()) {
             continue;
         }
         let started_ms = entry
@@ -780,17 +780,47 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
             rune: rune.clone(),
             bead,
             started_ms,
+            directed: read_start(&entry.path()),
         };
+        if dwarf.bead.starts_with("sweep-") {
+            snap.sweep_dwarves.push(LiveUnit {
+                bead: String::new(),
+                ..dwarf
+            });
+            continue;
+        }
         if snap.runes[rune].reactive {
             snap.reactive_dwarves.push(dwarf.clone());
         }
         snap.live_dwarves.push(dwarf);
     }
-    snap.live_dwarves.sort_by(|a, b| {
-        b.started_ms
-            .cmp(&a.started_ms)
-            .then_with(|| a.unit.cmp(&b.unit))
-    });
+    for dwarves in [&mut snap.live_dwarves, &mut snap.sweep_dwarves] {
+        dwarves.sort_by(|a, b| {
+            b.started_ms
+                .cmp(&a.started_ms)
+                .then_with(|| a.unit.cmp(&b.unit))
+        });
+    }
+}
+
+/// How the dwarf whose pidfile is `pidfile` says it was started; a record that cannot be read
+/// says nothing.
+fn read_start(pidfile: &Path) -> Directed {
+    let path = unit_model::fleet::start_record(pidfile);
+    let read = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Directed::Unrecorded,
+        Err(e) => Err(e.to_string()),
+        Ok(body) => {
+            serde_json::from_str::<unit_model::fleet::StartRecord>(&body).map_err(|e| e.to_string())
+        }
+    };
+    match read {
+        Ok(record) => record.direction.map_or(Directed::No, Directed::Yes),
+        Err(e) => {
+            eprintln!("{NAME}: start record {}: {e}", path.display());
+            Directed::Unrecorded
+        }
+    }
 }
 
 /// The dwarf call's unit properties, and `stop_post`, the reap of its session's containers, when
@@ -1158,5 +1188,66 @@ mod tests {
         s.express_ready = Some(0);
         s.ready_by_rune.insert("x".into(), None);
         assert!(!answered(true, &s));
+    }
+
+    #[test_id(t08uhw5)]
+    #[test]
+    fn a_live_dwarfs_start_record_says_whether_it_was_directed_and_none_is_unrecorded() {
+        let dir = testkit::TempDir::new("sentinel-call-start-records");
+        let plant = |name: &str, record: Option<&str>| {
+            let pidfile = dir.path().join(format!("dwarf-{name}.pid"));
+            std::fs::write(&pidfile, "1").unwrap();
+            std::fs::write(pidfile.with_extension("lease"), i64::MAX.to_string()).unwrap();
+            if let Some(body) = record {
+                std::fs::write(unit_model::fleet::start_record(&pidfile), body).unwrap();
+            }
+        };
+        plant(
+            "builder-sp-directed",
+            Some(
+                r#"{"rune":"builder","bead":"sp-directed","direction":{"by":"concierge","reason":"r"}}"#,
+            ),
+        );
+        plant(
+            "builder-sp-pool",
+            Some(r#"{"rune":"builder","bead":"sp-pool","direction":null}"#),
+        );
+        plant("builder-sp-old", None);
+        plant(
+            "builder-sweep-7",
+            Some(r#"{"rune":"builder","bead":null,"direction":null}"#),
+        );
+        let mut snap = Snapshot {
+            roster: vec!["builder".into()],
+            runes: [("builder".to_string(), RuneCfg::default())].into(),
+            ..Snapshot::default()
+        };
+        scan_pidfiles(dir.path(), &mut snap, &|r| r.to_string());
+        let directed: BTreeMap<&str, &Directed> = snap
+            .live_dwarves
+            .iter()
+            .map(|d| (d.bead.as_str(), &d.directed))
+            .collect();
+        assert_eq!(
+            directed,
+            [
+                (
+                    "sp-directed",
+                    &Directed::Yes(unit_model::fleet::Direction {
+                        by: "concierge".into(),
+                        reason: "r".into()
+                    })
+                ),
+                ("sp-old", &Directed::Unrecorded),
+                ("sp-pool", &Directed::No),
+            ]
+            .into()
+        );
+        let sweeps: Vec<(&str, &Directed)> = snap
+            .sweep_dwarves
+            .iter()
+            .map(|d| (d.bead.as_str(), &d.directed))
+            .collect();
+        assert_eq!(sweeps, [("", &Directed::No)]);
     }
 }

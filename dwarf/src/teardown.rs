@@ -1186,6 +1186,7 @@ impl Run<'_> {
             let _ = std::fs::remove_file(p);
             let _ = std::fs::remove_file(strand::probe::lease_file(p));
             let _ = std::fs::remove_file(p.with_extension("name"));
+            let _ = std::fs::remove_file(unit_model::fleet::start_record(p));
         }
         let mail = self.conf.s("SPIRA_MAIL");
         if !self.s.bead.is_empty() {

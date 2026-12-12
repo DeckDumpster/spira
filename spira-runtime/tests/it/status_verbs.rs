@@ -1,4 +1,4 @@
-//! `scheduler bound`, `scheduler holds` and `scheduler uncalled` on the control socket's own
+//! `scheduler bound`, `holds`, `uncalled` and `fleet` on the control socket's own
 //! path: answered from the carry `sentinel-call` leaves on the status board, and "cannot tell"
 //! until it has made a pass.
 
@@ -14,7 +14,7 @@ use spira_runtime::Effects;
 use testkit::lc_store::LcStore;
 
 const NO_PASS: &str = "cannot tell: no call pass has run yet";
-const VERBS: [&str; 3] = ["bound", "holds", "uncalled"];
+const VERBS: [&str; 4] = ["bound", "holds", "uncalled", "fleet"];
 
 struct Observing(String);
 
@@ -94,6 +94,10 @@ fn each_verb_cannot_tell_before_the_first_call_pass_and_answers_the_documents_th
     let uncalled: serde_json::Value =
         serde_json::from_str(&ask(&after, "uncalled").unwrap()).unwrap();
     assert!(uncalled.is_object(), "{uncalled}");
+    let split: unit_model::fleet::Split =
+        serde_json::from_str(&ask(&after, "fleet").unwrap()).unwrap();
+    assert!(split.at_ms >= 1_700_000_000_000, "{split:?}");
+    assert_eq!(split.total(), 0, "{split:?}");
     assert!(
         after
             .respond(&["scheduler".into(), "nothing-of-sentinel-call".into()])

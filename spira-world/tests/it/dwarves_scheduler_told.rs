@@ -1,4 +1,5 @@
-//! `dwarves pool|set|unset` tell the running scheduler which key changed and print its answer.
+//! `dwarves pool|set|unset` tell the running scheduler which key changed and print its answer,
+//! and `dwarves` status prints the live split the scheduler serves.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -49,6 +50,11 @@ fn run(args: &[&str], answer: Answer) -> Ran {
 }
 
 fn run_with(args: &[&str], answer: Answer, writable: bool, socket_named: bool) -> Ran {
+    run_over(args, Some(answer), writable, socket_named)
+}
+
+/// `answer` of `None` leaves nothing listening on the socket.
+fn run_over(args: &[&str], answer: Option<Answer>, writable: bool, socket_named: bool) -> Ran {
     let d = testkit::TempDir::new("dwarves-told");
     let target = if writable {
         d.path().join("target.toml")
@@ -59,7 +65,7 @@ fn run_with(args: &[&str], answer: Answer, writable: bool, socket_named: bool) -
         std::fs::write(&target, TARGET).unwrap();
     }
     let sock = d.path().join("scheduler.sock");
-    let sched = serve(UnixListener::bind(&sock).unwrap(), answer);
+    let sched = answer.map(|a| serve(UnixListener::bind(&sock).unwrap(), a));
     let named = sock.display().to_string();
     let declared: &[(&str, &str)] = if socket_named {
         &[("SPIRA_RUNTIME_SOCKET", &named)]
@@ -78,7 +84,7 @@ fn run_with(args: &[&str], answer: Answer, writable: bool, socket_named: bool) -
         .args(args)
         .output()
         .unwrap();
-    let asked = sched.asked.lock().unwrap().clone();
+    let asked = sched.map_or_else(Vec::new, |s| s.asked.lock().unwrap().clone());
     Ran {
         code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -274,4 +280,77 @@ fn a_write_that_fails_fails_the_verb_and_tells_the_scheduler_nothing() {
     let ran = run_with(&["pool", "3"], takes_three, false, true);
     assert_ne!(ran.code, 0);
     assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+}
+
+fn serves_a_split(argv: &[String]) -> Option<(i32, String)> {
+    let class = |count: u32, beads: &[&str]| serde_json::json!({"count": count, "beads": beads});
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["scheduler", "fleet"] => ok(serde_json::json!({
+            "at_ms": now_ms - 90_000,
+            "pool": class(2, &["sp-a", "sp-b"]),
+            "directed": class(1, &["sp-c"]),
+            "lane": class(1, &["sp-d"]),
+            "other": class(0, &[]),
+            "unrecorded": class(0, &[]),
+        })),
+        _ => Some((1, "unknown".into())),
+    }
+}
+
+// covers: UC-dispatch-25
+#[test_id(tuiv6vu)]
+#[test]
+fn status_prints_the_live_split_the_scheduler_counted_with_each_classs_beads_and_the_pass_age() {
+    let ran = run(&["status"], serves_a_split);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    let live = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("live now"))
+        .unwrap_or_else(|| panic!("no live line: {}", ran.stdout));
+    assert!(
+        lines[live].contains("4   (2 pool + 1 directed + 1 lane + 0 other; counted 9"),
+        "{}",
+        lines[live]
+    );
+    let named: Vec<Vec<&str>> = lines[live + 1..live + 5]
+        .iter()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            vec!["pool", "sp-a,", "sp-b"],
+            vec!["directed", "sp-c"],
+            vec!["lane", "sp-d"],
+            vec!["other", "-"],
+        ]
+    );
+    assert!(!ran.stdout.contains("unrecorded"), "{}", ran.stdout);
+    assert_eq!(ran.code, 0);
+}
+
+#[test_id(txfp5ht)]
+#[test]
+fn status_with_no_scheduler_listening_says_so_and_prints_no_live_count() {
+    let ran = run_over(&["status"], None, true, true);
+    let live = ran
+        .stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("live now"))
+        .unwrap_or_else(|| panic!("no live line: {}", ran.stdout));
+    assert!(
+        live.contains("live now          ?")
+            && live.contains("not answering on")
+            && live.contains("scheduler.sock"),
+        "{live}"
+    );
+    assert!(!ran.stdout.contains(" directed + "), "{}", ran.stdout);
+    for line in ["fleet ceiling", "task pool"] {
+        assert!(ran.stdout.contains(line), "{line}: {}", ran.stdout);
+    }
+    assert_eq!(ran.code, 0);
 }
