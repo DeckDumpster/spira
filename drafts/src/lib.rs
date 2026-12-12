@@ -374,6 +374,13 @@ pub fn draft_dispositions(
         .collect()
 }
 
+/// Whether the metadata marks any review or amendment as held: only then do the notes say what.
+pub fn holds_any(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
+    metadata
+        .iter()
+        .any(|(k, v)| k.starts_with("skuld_held.") && v.as_str().is_some_and(|v| !v.is_empty()))
+}
+
 /// The held marks not declined, as (mark key, id waited on), read without the notes that title
 /// them.
 pub fn held_marks(metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {

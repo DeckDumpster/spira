@@ -2147,9 +2147,14 @@ trait Reading {
     fn blocked_dependents(&self, id: &str) -> Result<Vec<crate::bd::Dependent>, String>;
 }
 
-/// What `id` holds unapplied, from its metadata alone: unreadable notes must not refuse a redraft.
-fn held_by(id: &str, r: &dyn Reading) -> Result<Vec<(String, String)>, String> {
-    Ok(drafts::held_marks(&r.metadata(id)?))
+/// What `id` holds unapplied; notes are read only when the metadata marks something held, so an
+/// origin with nothing held needs no writer record.
+fn held_by(id: &str) -> Result<Vec<(String, String)>, String> {
+    let metadata = crate::bd::metadata(id)?;
+    if !drafts::holds_any(&metadata) {
+        return Ok(Vec::new());
+    }
+    Ok(::bead::held(&session_of(id)?, &metadata))
 }
 
 /// A Skuld request's notes as it applies them: the reviews and amendments its follow-ups and
@@ -2188,10 +2193,11 @@ fn review_of(request: &str, r: &dyn Reading) -> Result<Review, String> {
         })
         .map(|d| (d.id, d.title))
         .collect();
+    // Metadata alone: an origin's unreadable notes must not refuse its redraft.
     let origin = match origin {
         Some(o) => {
-            let held = held_by(&o, r)?;
-            Some((o, held))
+            let marks = drafts::held_marks(&r.metadata(&o)?);
+            Some((o, marks))
         }
         None => None,
     };
@@ -2626,7 +2632,7 @@ fn held_request(id: &str) -> Result<Option<String>, String> {
         if kind != "blocks" || !is_request(&on)? {
             continue;
         }
-        let held = held_by(&on, &LiveHeld)?;
+        let held = held_by(&on)?;
         if held.iter().any(|(_, held_id)| held_id == id) {
             return Ok(Some(on));
         }
