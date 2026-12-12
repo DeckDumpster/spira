@@ -226,3 +226,8 @@ statement = "a P0 submit-blocked page is retained with exactly level, text, sinc
 reason = "its broker test flipped under host load (a publish past its one-second deadline is never retried) and was deleted; the page's wording is held at T1 by taqz5tw, its since and the page staying in its first words by t0iob5k and thh59mi"
 date = "2026-11-28"
 bead = "sp-4oahof"
+
+[[use_case]]
+id = "UC-dwarf-execution-28"
+tier = "T1"
+statement = "a builder's session is read back with every credential blanked, to stdout only"

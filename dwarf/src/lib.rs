@@ -37,6 +37,7 @@ pub mod stop;
 pub mod sweep;
 pub mod teardown;
 pub mod trace;
+pub mod transcript;
 pub mod usage_tail;
 pub mod util;
 pub mod verdict;

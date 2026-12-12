@@ -13,7 +13,10 @@
 //! serves dwarf, cockpit-collect and sentinel without each reimplementing a git adapter.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::io::{self, BufRead, Write};
 use std::path::Path;
+
+use spira_config::redact::redact_line;
 
 use crate::ledger::{self, SessionFields};
 use crate::ports::Exec;
@@ -77,6 +80,10 @@ pub struct Scan {
     /// Offsets of the `result` events still inside the tail window, and how many have left it.
     results: VecDeque<u64>,
     results_before_window: u64,
+    /// Blank credentials in every tail moment, before it is clipped.
+    redact: bool,
+    /// Keep every moment, not only those within [`TAIL_WINDOW`] of the end.
+    unwindowed: bool,
 }
 
 impl Scan {
@@ -85,6 +92,25 @@ impl Scan {
         Scan {
             tail_len,
             ..Scan::default()
+        }
+    }
+
+    /// A fold for `dwarf transcript`: redacted, and reaching as far back as it is fed.
+    fn for_transcript(tail_len: usize) -> Scan {
+        Scan {
+            redact: true,
+            unwindowed: true,
+            ..Scan::new(tail_len)
+        }
+    }
+
+    /// `text` as a tail moment shows it. Redaction comes first: a clipped credential is no
+    /// longer recognisable as one.
+    fn shown(&self, text: &str, n: usize) -> String {
+        if self.redact {
+            redact_line(text).chars().take(n).collect()
+        } else {
+            text.chars().take(n).collect()
         }
     }
 
@@ -171,7 +197,7 @@ impl Scan {
             Some("result") => {
                 self.results.push_back(at);
                 let index = self.results_before_window + self.results.len() as u64;
-                let subtype = obj_str(&e, "subtype").unwrap_or("?").to_string();
+                let subtype = self.shown(obj_str(&e, "subtype").unwrap_or("?"), usize::MAX);
                 self.moment(at, Moment::TurnEnd(index, subtype));
             }
             _ => {}
@@ -192,12 +218,8 @@ impl Scan {
         let arg = obj_str(input, "command").or_else(|| obj_str(input, "file_path"));
         let short: String = arg.unwrap_or("").chars().take(200).collect();
         self.act = format!("{name} {short}");
-        let shown: String = arg
-            .or_else(|| obj_str(input, "pattern"))
-            .unwrap_or("")
-            .chars()
-            .take(150)
-            .collect();
+        let shown = self.shown(arg.or_else(|| obj_str(input, "pattern")).unwrap_or(""), 150);
+        let name = self.shown(name, usize::MAX);
         self.moment(at, Moment::Line(format!("  $ {name} {shown}")));
     }
 
@@ -205,7 +227,7 @@ impl Scan {
         let Some(t) = obj_str(c, "text").map(str::trim).filter(|t| !t.is_empty()) else {
             return;
         };
-        let t: String = t.replace('\n', " ").chars().take(200).collect();
+        let t = self.shown(&t.replace('\n', " "), 200);
         self.said = t.clone();
         self.moment(at, Moment::Line(format!("  {t}")));
         self.act = t;
@@ -224,7 +246,7 @@ impl Scan {
         };
         let body = body.trim().replace('\n', " ");
         if !body.is_empty() {
-            let body: String = body.chars().take(160).collect();
+            let body = self.shown(&body, 160);
             self.moment(at, Moment::Line(format!("    -> {body}")));
         }
     }
@@ -238,6 +260,9 @@ impl Scan {
     }
 
     fn window_start(&self) -> u64 {
+        if self.unwindowed {
+            return 0;
+        }
         self.bytes.saturating_sub(TAIL_WINDOW)
     }
 
@@ -295,14 +320,18 @@ impl Scan {
             .tail
             .iter()
             .filter(|(at, _)| *at >= window)
-            .map(|(_, m)| match m {
-                Moment::Line(l) => l.clone(),
-                Moment::TurnEnd(index, subtype) => {
-                    format!("  [turn {}: {subtype}]", index - self.results_before_window)
-                }
-            })
+            .map(|(_, m)| self.render(m))
             .collect();
         shown.join("\n")
+    }
+
+    fn render(&self, m: &Moment) -> String {
+        match m {
+            Moment::Line(l) => l.clone(),
+            Moment::TurnEnd(index, subtype) => {
+                format!("  [turn {}: {subtype}]", index - self.results_before_window)
+            }
+        }
     }
 }
 
@@ -350,6 +379,54 @@ pub fn trace_tail(path: &Path, mark: &str, n: usize) -> String {
         return NO_SESSION_LOG.to_string();
     }
     Scan::of_segment(&ledger::attempt_trace(path, TAIL_WINDOW, mark), n).render_tail()
+}
+
+/// How far back [`transcript`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The last `n` moments of the current attempt.
+    Last(usize),
+    /// Every moment of every attempt, each attempt led by its mark line.
+    All,
+}
+
+/// Writes the session in `path` to `out`, moments as [`trace_tail`] renders them, redacted.
+pub fn transcript(path: &Path, mark: &str, reach: Reach, out: &mut dyn Write) -> io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    match reach {
+        Reach::Last(n) => {
+            let mut scan = Scan::for_transcript(n);
+            for line in ledger::attempt_trace(path, 0, mark).split_inclusive(|&b| b == b'\n') {
+                scan.feed_bytes(line);
+            }
+            writeln!(out, "{}", scan.render_tail())
+        }
+        Reach::All => whole_transcript(io::BufReader::new(file), mark, out),
+    }
+}
+
+fn whole_transcript(mut log: impl BufRead, mark: &str, out: &mut dyn Write) -> io::Result<()> {
+    let mut scan = Scan::for_transcript(usize::MAX);
+    let (mut line, mut wrote) = (Vec::new(), false);
+    while log.read_until(b'\n', &mut line)? > 0 {
+        if line.starts_with(mark.as_bytes()) {
+            scan = Scan::for_transcript(usize::MAX);
+            let head = String::from_utf8_lossy(&line);
+            writeln!(out, "{}", redact_line(head.trim_end()))?;
+            wrote = true;
+        } else {
+            scan.feed_bytes(&line);
+            while let Some((_, m)) = scan.tail.pop_front() {
+                writeln!(out, "{}", scan.render(&m))?;
+                wrote = true;
+            }
+        }
+        line.clear();
+    }
+    if !wrote {
+        writeln!(out, "{}", scan.render_tail())?;
+    }
+    Ok(())
 }
 
 /// `wiki_write_paths <logfile> <wiki-dir>` -> paths under `wiki` (one per line in the
@@ -850,6 +927,119 @@ mod tests {
             "r".repeat(160)
         );
         assert_eq!(trace_tail(&p, MARK, 10), want);
+    }
+
+    // ---- transcript (`dwarf transcript`) ----
+
+    fn said(text: &str) -> String {
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}})
+            .to_string()
+            + "\n"
+    }
+
+    fn ran(command: &str) -> String {
+        serde_json::json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","name":"Bash","input":{"command":command}}]}})
+        .to_string()
+            + "\n"
+    }
+
+    fn got(body: &str) -> String {
+        serde_json::json!({"type":"user","message":{"content":[
+            {"type":"tool_result","content":body}]}})
+        .to_string()
+            + "\n"
+    }
+
+    fn read_back(path: &Path, reach: Reach) -> String {
+        let mut out = Vec::new();
+        transcript(path, MARK, reach, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // covers: UC-dwarf-execution-28
+    #[test_id(t2mcg9z)]
+    #[test]
+    fn a_transcript_blanks_every_credential_in_both_reaches() {
+        let d = tmp("tr-redact");
+        let p = d.join("sp-a.log");
+        let gh = format!("ghp_{}", "g".repeat(36));
+        let bearer = "b".repeat(40);
+        let sk = format!("sk-ant-{}", "s".repeat(40));
+        std::fs::write(
+            &p,
+            format!(
+                "{MARK} 1 token={gh}\n{}{}{}",
+                ran(&format!("GH_TOKEN={gh} gh pr list")),
+                got(&format!("Authorization: Bearer {bearer}")),
+                said(&format!("the key is {sk} then")),
+            ),
+        )
+        .unwrap();
+        let body = "  $ Bash GH_TOKEN=*** gh pr list\n    -> Authorization: Bearer ***\n  the key is *** then\n";
+        assert_eq!(read_back(&p, Reach::Last(20)), body);
+        assert_eq!(
+            read_back(&p, Reach::All),
+            format!("{MARK} 1 token=***\n{body}")
+        );
+    }
+
+    #[test_id(ts6cbn1)]
+    #[test]
+    fn a_credential_crossing_the_clip_leaves_no_fragment() {
+        let d = tmp("tr-clip");
+        let p = d.join("sp-a.log");
+        let command = format!("{} ghp_{}", "x".repeat(139), "g".repeat(36));
+        assert_eq!(command.find("ghp_"), Some(140));
+        std::fs::write(&p, ran(&command)).unwrap();
+        for reach in [Reach::Last(20), Reach::All] {
+            let out = read_back(&p, reach);
+            assert!(!out.contains("ghp_"), "{out}");
+            assert!(out.ends_with("x ***\n"), "{out}");
+        }
+    }
+
+    #[test_id(t12v4yn)]
+    #[test]
+    fn a_transcript_reaches_the_last_moments_of_the_attempt_or_the_whole_log() {
+        let d = tmp("tr-reach");
+        let p = d.join("sp-a.log");
+        let turn_end = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
+        let first = format!("{MARK} 1\n{}{turn_end}", said("first one"));
+        // More than the tail window after the earliest moments of the second attempt.
+        let wide = got(&"w".repeat(1_000));
+        let second: String = (0..25)
+            .map(|i| said(&format!("s{i}")))
+            .chain(std::iter::repeat_n(wide, 250))
+            .chain((25..50).map(|i| said(&format!("s{i}"))))
+            .collect();
+        std::fs::write(&p, format!("{first}{MARK} 2\n{second}{turn_end}")).unwrap();
+
+        let want = |from: usize| -> String {
+            (from..50).map(|i| format!("  s{i}\n")).collect::<String>() + "  [turn 1: success]\n"
+        };
+        assert_eq!(read_back(&p, Reach::Last(20)), want(31));
+        assert_eq!(read_back(&p, Reach::Last(3)), want(48));
+
+        let w = format!("    -> {}\n", "w".repeat(160));
+        let all = format!(
+            "{MARK} 1\n  first one\n  [turn 1: success]\n{MARK} 2\n{}{}{}",
+            (0..25).map(|i| format!("  s{i}\n")).collect::<String>(),
+            w.repeat(250),
+            want(25),
+        );
+        assert_eq!(read_back(&p, Reach::All), all);
+    }
+
+    #[test_id(tzb27h1)]
+    #[test]
+    fn a_transcript_of_a_log_with_no_moments_says_so() {
+        let d = tmp("tr-empty");
+        let p = d.join("sp-a.log");
+        std::fs::write(&p, "not json\n").unwrap();
+        for reach in [Reach::Last(20), Reach::All] {
+            assert_eq!(read_back(&p, reach), "(trace had no readable events)\n");
+        }
     }
 
     // ---- wiki_write_paths / wiki_commit_paths ----
