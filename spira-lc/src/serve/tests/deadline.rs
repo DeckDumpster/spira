@@ -751,13 +751,19 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
     let door = Arc::new(super::Door {
         ledger: super::Ledger::new(Duration::from_secs(60)),
         work,
-        deadlines: three_seconds(),
+        deadlines: super::super::Deadlines::of(Duration::from_secs(3600)),
         task_reads: None,
     });
     for request_id in [None, Some("req-panic")] {
-        send(&door, &["content", "label", "add", "sp-a", "x"], request_id);
+        send_cut_after(
+            &door,
+            &["content", "label", "add", "sp-a", "x"],
+            request_id,
+            || crate::slow::set_threshold_ms(0),
+        );
     }
-    assert_eq!(logged_fields(&log), []);
+    let uncut = ("content:label-add".to_string(), "REQUEST".to_string());
+    assert_eq!(logged_fields(&log), [uncut.clone(), uncut]);
 }
 
 #[test_id(tuoucbj)]
