@@ -1,14 +1,15 @@
 //! A fresh box's first `spira.toml`, produced from the operator's answers (per Ryan
 //! 2026-10-07: install PRODUCES spira.toml from user-provided inputs when none exists).
 //!
-//! The handful of values that genuinely vary per box are asked for — [`REQUIRED`]; every
+//! What is asked for is [`missing`]'s one set: [`REQUIRED`], every typed key the registry gives
+//! no default, the container backend, and Docker's endpoint when the backend is `docker`. Every
 //! other key keeps its registered default. Every path is pinned explicitly in the file, so
 //! nothing silently falls back to a default store. An existing file is validated and used,
 //! never overwritten. With an input missing and nobody to ask, the refusal names exactly
 //! which inputs are missing.
 //!
 //! Answers come from an answers file (`key = value` lines, `#` comments, values optionally
-//! quoted — the `[spira]` key names), from flags, or from a prompt. Beyond [`REQUIRED`] and
+//! quoted — the `[spira]` key names), from flags, or from a prompt. Beyond the answers asked for and
 //! the home repository's row ([`HOME_REPO_ROW`]), an answers file may carry any other
 //! registered `[spira]` key; it is written as given and validated like every other.
 
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 type Ask<'a> = dyn FnMut(&str, &str, &str) -> Option<String> + 'a;
 
-/// The inputs every fresh install must name: `(key, what it is)`.
+/// The inputs every fresh install must name whatever the registry says: `(key, what it is)`.
 pub const REQUIRED: &[(&str, &str)] = &[
     ("instance", "the name of this installation (prod for the only one on a box)"),
     ("id_prefix", "the prefix of this installation's bead ids (e.g. sp)"),
@@ -29,6 +30,16 @@ pub const REQUIRED: &[(&str, &str)] = &[
     ("cr_open_hour", "the local hour (0 to 23) the next scheduled review opens"),
     ("dolt_data", "the Dolt server's data directory"),
 ];
+
+/// Strings, so an empty registry default would be written silently; asked by name.
+const BACKEND: (&str, &str) = (
+    "container_backend",
+    "what testenv runs tiers on: podman or docker",
+);
+const DOCKER_HOST: (&str, &str) = (
+    "docker_host",
+    "the rootless Docker daemon's unix:// URL, with an absolute path",
+);
 
 /// The home repository's row in the repo map: `(key, what it is, default)`. Asked only when
 /// `home_repo_path` is answered — a box whose repo map already carries the row skips it.
@@ -105,15 +116,6 @@ pub fn parse_answers(text: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
-/// The inputs `answers` still lacks, in [`REQUIRED`] order.
-pub fn missing(answers: &BTreeMap<String, String>) -> Vec<&'static str> {
-    REQUIRED
-        .iter()
-        .map(|(k, _)| *k)
-        .filter(|k| answers.get(*k).is_none_or(|v| v.trim().is_empty()))
-        .collect()
-}
-
 /// What a fresh config's other keys are computed from: the release's key registry
 /// (`spira/conf.d`) and the ambient `HOME`/`XDG_*` the registered defaults are written in.
 pub struct Registry<'a> {
@@ -131,19 +133,35 @@ fn key_path(key: &str) -> String {
     )
 }
 
-/// The `spira.toml` text for `answers`: the answers themselves, `repo_map` pinned (default:
-/// `repo-map` beside `out`), and every other registered key at its registered default as it
-/// resolves on this box — every key declared, because a process reads nothing else. The
-/// result must resolve under the reading rule (no defaults), or this refuses naming why.
-pub fn render(
+fn answered<'a>(answers: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    answers
+        .get(key)
+        .map(String::as_str)
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// Every answer a fresh install still needs, in the order it is asked and named.
+pub fn missing(
+    answers: &BTreeMap<String, String>,
+    reg: &Registry<'_>,
+) -> Result<Vec<String>, String> {
+    // Where the file goes decides only `repo_map`, which no answer depends on.
+    Ok(draft(answers, Path::new(crate::FILE_NAME), reg)?.gone)
+}
+
+/// The `[spira]` table `answers` make as far as they go, with what they still lack.
+struct Draft {
+    a: BTreeMap<String, String>,
+    doc: crate::SpiraToml,
+    gone: Vec<String>,
+    unset: Vec<String>,
+}
+
+fn draft(
     answers: &BTreeMap<String, String>,
     out: &Path,
     reg: &Registry<'_>,
-) -> Result<String, String> {
-    let gone = missing(answers);
-    if !gone.is_empty() {
-        return Err(format!("missing required input(s): {}", gone.join(", ")));
-    }
+) -> Result<Draft, String> {
     let mut a = answers.clone();
     if a.get("repo_map").is_none_or(|v| v.is_empty()) {
         let dir = out.parent().unwrap_or(Path::new("."));
@@ -173,24 +191,24 @@ pub fn render(
     // The control store lc-serve opens: pinned under the run directory, because an empty path
     // leaves every store-served verb (create-bead among them) answering cannot-tell.
     if a.get("lc_store_path").is_none_or(|v| v.is_empty()) {
-        a.insert(
-            "lc_store_path".into(),
-            PathBuf::from(&a["run"])
+        if let Some(run) = answered(&a, "run") {
+            let store = PathBuf::from(run)
                 .join("lc-control.db")
                 .display()
-                .to_string(),
-        );
+                .to_string();
+            a.insert("lc_store_path".into(), store);
+        }
     }
     // The tasks that read SPIRA_RELEASE from the config resolve the installed release through
     // the stable `current` link; a declaration left empty makes each of them refuse every tick.
     if a.get("release").is_none_or(|v| v.is_empty()) {
-        a.insert(
-            "release".into(),
-            PathBuf::from(&a["releases"])
+        if let Some(releases) = answered(&a, "releases") {
+            let current = PathBuf::from(releases)
                 .join("current")
                 .display()
-                .to_string(),
-        );
+                .to_string();
+            a.insert("release".into(), current);
+        }
     }
     let row_keys: Vec<&str> = HOME_REPO_ROW.iter().map(|(k, _, _)| *k).collect();
     let mut doc = crate::SpiraToml::default();
@@ -198,25 +216,18 @@ pub fn render(
         if row_keys.contains(&k.as_str()) {
             continue;
         }
-        doc = crate::set_path(&doc, &format!("spira.{k}"), v)
-            .map_err(|e| format!("answer {k} = {v:?}: {e}"))?;
+        match crate::set_path(&doc, &format!("spira.{k}"), v) {
+            Ok(d) => doc = d,
+            // A blank that no typed key can hold is no answer: it is named with the missing.
+            Err(_) if v.trim().is_empty() => {}
+            Err(e) => return Err(format!("answer {k} = {v:?}: {e}")),
+        }
     }
     // The installed release's own tree is where every release-relative default points: the
     // stable `current` link, never the directory this file happened to be generated from.
-    let home = PathBuf::from(&a["releases"]).join("current/spira");
+    let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
-    macro_rules! input {
-        ($toml:expr) => {
-            crate::resolve::ResolveInput {
-                env: reg.env,
-                home: &home,
-                repo: &repo,
-                toml: $toml,
-                conf_d: reg.conf_d,
-            }
-        };
-    }
-    let all = crate::resolve::resolve_with_defaults(input!(Some(&doc)))
+    let all = crate::resolve::resolve_with_defaults(input(reg, &home, &repo, Some(&doc)))
         .map_err(|e| format!("cannot compute the registered defaults: {e}"))?;
     let declared = crate::spira_value_map(&doc, true);
     let mut unset = Vec::new();
@@ -249,6 +260,79 @@ pub fn render(
             Err(e) => unset.push(format!("{path} = {v:?} ({e})")),
         }
     }
+    // A typed key with no registered default cannot be declared empty, and its readers need a
+    // value: it is the operator's to answer, never this function's to invent.
+    let mut gone: Vec<String> = REQUIRED
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .filter(|k| answered(answers, k).is_none())
+        .collect();
+    gone.extend(
+        no_default
+            .into_iter()
+            .filter(|k| !REQUIRED.iter().any(|(r, _)| r == k)),
+    );
+    if answered(answers, BACKEND.0).is_none() {
+        gone.push(BACKEND.0.into());
+    }
+    if answered(answers, BACKEND.0).is_some_and(|b| b.trim() == "docker")
+        && answered(answers, DOCKER_HOST.0).is_none()
+    {
+        gone.push(DOCKER_HOST.0.into());
+    }
+    Ok(Draft {
+        a,
+        doc,
+        gone,
+        unset,
+    })
+}
+
+/// The installed release's own tree, where every release-relative default points.
+fn home_of(a: &BTreeMap<String, String>) -> PathBuf {
+    PathBuf::from(a.get("releases").map_or("", String::as_str)).join("current/spira")
+}
+
+fn input<'a>(
+    reg: &Registry<'a>,
+    home: &'a Path,
+    repo: &'a Path,
+    toml: Option<&'a crate::SpiraToml>,
+) -> crate::resolve::ResolveInput<'a> {
+    crate::resolve::ResolveInput {
+        env: reg.env,
+        home,
+        repo,
+        toml,
+        conf_d: reg.conf_d,
+    }
+}
+
+/// The `spira.toml` text for `answers`: the answers themselves, `repo_map` pinned (default:
+/// `repo-map` beside `out`), and every other registered key at its registered default as it
+/// resolves on this box — every key declared, because a process reads nothing else. The
+/// result must resolve under the reading rule (no defaults), or this refuses naming why.
+pub fn render(
+    answers: &BTreeMap<String, String>,
+    out: &Path,
+    reg: &Registry<'_>,
+) -> Result<String, String> {
+    let Draft {
+        a,
+        mut doc,
+        gone,
+        unset,
+    } = draft(answers, out, reg)?;
+    if !gone.is_empty() {
+        return Err(format!("missing required input(s): {}", gone.join(", ")));
+    }
+    crate::container_backend::Backend::parse(
+        &a[BACKEND.0],
+        a.get(DOCKER_HOST.0).map_or("", String::as_str),
+    )?;
+    let home = home_of(&a);
+    let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
+
     // The personas: one [persona.<name>] per `*.rune` the release ships beside its registry
     // (spira/runes), read the way convert reads them, against the [spira] just written.
     let runes_dir = reg.conf_d.parent().unwrap_or(Path::new("/")).join("runes");
@@ -275,14 +359,6 @@ pub fn render(
         }
         doc.persona.insert(name, section);
     }
-    // A typed key with no registered default cannot be declared empty, and its readers need a
-    // value: it is the operator's to answer, never this function's to invent.
-    if !no_default.is_empty() {
-        return Err(format!(
-            "no registered default for typed key(s) — answer them: {}",
-            no_default.join(", ")
-        ));
-    }
     if let Some(path) = a.get("home_repo_path").filter(|p| !p.is_empty()) {
         let get = |k: &str, d: &str| {
             a.get(k)
@@ -299,7 +375,7 @@ pub fn render(
     let text = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
     let checked = crate::validate(&text)?;
     crate::require_id_prefix(&checked)?;
-    crate::resolve::resolve(input!(Some(&checked))).map_err(|e| {
+    crate::resolve::resolve(input(reg, &home, &repo, Some(&checked))).map_err(|e| {
         format!(
             "the generated config does not resolve: {e}; defaults the schema refused: {}",
             unset.join("; ")
@@ -338,8 +414,24 @@ fn map_home_repo(doc: &crate::SpiraToml) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", map.display()))
 }
 
+/// What the prompt says `key` is.
+fn describe(key: &str, reg: &Registry<'_>) -> Result<String, String> {
+    if let Some((_, what)) = REQUIRED
+        .iter()
+        .chain([&BACKEND, &DOCKER_HOST])
+        .find(|(k, _)| *k == key)
+    {
+        return Ok(what.to_string());
+    }
+    Ok(crate::registry::load(reg.conf_d)?
+        .into_values()
+        .find(|k| k.field == key)
+        .map(|k| k.doc)
+        .unwrap_or_default())
+}
+
 /// Make sure the config at `out` exists: validate and use one already there, else ask
-/// `ask` (a prompt, or `None` with nobody to ask) for each required input `answers` lacks,
+/// `ask` (a prompt, or `None` with nobody to ask) for each answer [`missing`] names,
 /// then write the file — and, when the home repository's checkout was named, its
 /// `[repo.<name>]` table and the repo-map row mirroring it.
 pub fn ensure(
@@ -368,11 +460,17 @@ pub fn ensure(
         ));
     }
     if let Some(ask) = ask {
-        for (k, what) in REQUIRED {
-            if answers.get(*k).is_none_or(|v| v.trim().is_empty()) {
-                if let Some(v) = ask(k, what, "") {
-                    answers.insert(k.to_string(), v);
+        let mut asked = Vec::new();
+        // Twice: answering `docker` makes its endpoint one more answer.
+        for _ in 0..2 {
+            for k in missing(&answers, reg)? {
+                if asked.contains(&k) {
+                    continue;
                 }
+                if let Some(v) = ask(&k, &describe(&k, reg)?, "") {
+                    answers.insert(k.clone(), v);
+                }
+                asked.push(k);
             }
         }
         // The row's path first; land mode and base only when a path was given.
@@ -388,7 +486,7 @@ pub fn ensure(
             }
         }
     }
-    let gone = missing(&answers);
+    let gone = missing(&answers, reg)?;
     if !gone.is_empty() {
         return Err(format!(
             "no config at {} and missing required input(s): {} — answer them (spira-config init --answers FILE, or --<key> VALUE)",
@@ -506,7 +604,7 @@ mod tests {
         parse_answers(
             concat!(
                 "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
-                "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\n",
+                "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\ncontainer_backend = podman\n",
             ),
         )
         .unwrap()
@@ -541,10 +639,10 @@ mod tests {
         let mut a = full();
         a.remove("db");
         a.insert("run".into(), " ".into());
-        assert_eq!(missing(&a), vec!["db", "run"]);
+        assert_eq!(missing(&a, &reg()).unwrap(), ["db", "run"]);
         let mut b = full();
         b.remove("cr_tz");
-        assert_eq!(missing(&b), vec!["cr_tz"]);
+        assert_eq!(missing(&b, &reg()).unwrap(), ["cr_tz"]);
     }
 
     #[test_id(t5cadm7)]
@@ -829,5 +927,149 @@ mod tests {
             first,
             "configuring again must not rewrite the file"
         );
+    }
+
+    /// The answers a fresh install needs on podman: docker adds `docker_host`.
+    const NEEDED: [&str; 12] = [
+        "instance",
+        "id_prefix",
+        "home_repo",
+        "db",
+        "run",
+        "releases",
+        "cr_tz",
+        "cr_open_hour",
+        "dolt_data",
+        "gate_target_cap_mib",
+        "metrics_flush_minutes",
+        "container_backend",
+    ];
+
+    fn refusal(a: BTreeMap<String, String>) -> String {
+        let d = testkit::TempDir::new("spira-config-init-needed");
+        let out = d.path().join("spira.toml");
+        let e = ensure(&out, a, None, &reg()).unwrap_err();
+        assert!(!out.exists(), "a refusal writes nothing");
+        e
+    }
+
+    #[test_id(t34wsi1)]
+    #[test]
+    fn an_install_with_no_answers_is_refused_once_naming_every_answer_it_needs() {
+        let e = refusal(BTreeMap::new());
+        assert!(e.contains(&NEEDED.join(", ")), "{e}");
+        assert!(!e.contains("docker_host"), "{e}");
+    }
+
+    #[test_id(trb3txu)]
+    #[test]
+    fn answering_only_the_listed_inputs_names_the_other_answers_together() {
+        let mut a = full();
+        a.retain(|k, _| REQUIRED.iter().any(|(r, _)| r == k));
+        let e = refusal(a);
+        assert!(
+            e.contains("gate_target_cap_mib, metrics_flush_minutes, container_backend"),
+            "{e}"
+        );
+    }
+
+    #[test_id(t8lsizc)]
+    #[test]
+    fn a_blank_answer_to_a_typed_key_is_named_as_missing() {
+        let mut a = full();
+        a.insert("metrics_flush_minutes".into(), " ".into());
+        let e = refusal(a);
+        assert!(
+            e.contains("missing required input(s): metrics_flush_minutes"),
+            "{e}"
+        );
+    }
+
+    #[test_id(tvru024)]
+    #[test]
+    fn the_docker_backend_needs_its_daemon_named() {
+        let mut a = full();
+        a.insert("container_backend".into(), "docker".into());
+        let e = refusal(a.clone());
+        assert!(e.contains("docker_host"), "{e}");
+        a.insert(
+            "docker_host".into(),
+            "unix:///run/user/1000/docker.sock".into(),
+        );
+        render(&a, Path::new("x/spira.toml"), &reg()).unwrap();
+    }
+
+    #[test_id(tvfn24v)]
+    #[test]
+    fn a_backend_no_tier_can_run_on_is_refused_at_install() {
+        let mut a = full();
+        a.insert("container_backend".into(), "containerd".into());
+        let e = refusal(a);
+        assert!(e.contains("containerd"), "{e}");
+    }
+
+    #[test_id(tqo88h5)]
+    #[test]
+    fn the_prompt_asks_for_every_answer_and_offers_no_backend_default() {
+        let d = testkit::TempDir::new("spira-config-init-prompt");
+        let out = d.path().join("spira.toml");
+        let given = full();
+        let mut asked = Vec::new();
+        let mut ask = |k: &str, _: &str, default: &str| {
+            asked.push((k.to_string(), default.to_string()));
+            match k {
+                "container_backend" => Some("docker".to_string()),
+                "docker_host" => Some("unix:///run/user/1000/docker.sock".to_string()),
+                "home_repo_path" => Some(String::new()),
+                _ => given.get(k).cloned(),
+            }
+        };
+        ensure(&out, BTreeMap::new(), Some(&mut ask), &reg()).unwrap();
+        for k in NEEDED.iter().chain(["docker_host"].iter()) {
+            assert!(
+                asked.contains(&(k.to_string(), String::new())),
+                "{k}: {asked:?}"
+            );
+        }
+    }
+
+    /// The guide's fenced block of answers, marked by the comment on the line above it.
+    fn guide() -> (String, String) {
+        let text =
+            std::fs::read_to_string(testkit::manifest_dir().join("../docs/install.md")).unwrap();
+        let block = text
+            .split_once("<!-- init-answers -->\n```ini\n")
+            .and_then(|(_, rest)| rest.split_once("\n```"))
+            .map(|(block, _)| block.to_string())
+            .expect("docs/install.md shows a complete answers file");
+        (text, block)
+    }
+
+    #[test_id(tkmsajf)]
+    #[test]
+    fn the_install_guides_answers_file_renders_a_fresh_config() {
+        let answers = parse_answers(&guide().1).unwrap();
+        render(&answers, Path::new("x/spira.toml"), &reg()).unwrap();
+    }
+
+    #[test_id(t2i4ay5)]
+    #[test]
+    fn the_install_guide_counts_and_names_exactly_the_answers_init_needs() {
+        let (text, block) = guide();
+        let shown: std::collections::BTreeSet<String> =
+            parse_answers(&block).unwrap().into_keys().collect();
+        let needed: std::collections::BTreeSet<String> = missing(&BTreeMap::new(), &reg())
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(shown, needed);
+        let said = format!("`init` needs {} answers", needed.len());
+        assert!(text.contains(&said), "the guide does not say {said:?}");
+        for k in &needed {
+            assert!(
+                text.contains(&format!("- `{k}`:")),
+                "the guide does not list {k}"
+            );
+        }
     }
 }

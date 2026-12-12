@@ -38,7 +38,7 @@ from anywhere else.
 - For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
   profiles name may create them, and a `/nix/store` copy has no profile.
 
-**The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` (the shipped value) or `docker`. With `docker`,
+**The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` or `docker`; `init` asks which. With `docker`,
 `SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
 `unix:///run/user/1000/docker.sock`. `DOCKER_HOST`, `DOCKER_CONTEXT` and the Docker client's own configuration never
 choose the daemon. The client comes from `flake.nix`; the daemon is the host's, because it needs your user's cgroup v2
@@ -144,10 +144,43 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs seven answers and derives the rest: `instance` (the installation's name, `prod` for the only
-one on a machine), `id_prefix` (the prefix of bead ids, without the hyphen), `home_repo`, `db`, `run`,
-`releases` and `dolt_data`. Give them as flags, in an answers file of `key = value` lines (`#` starts a
-comment), or at the prompt. With an answer missing and nobody to ask, the refusal names what is missing.
+`init` needs 12 answers and derives the rest. No value stands in for one you leave out:
+
+- `instance`: the installation's name, `prod` for the only one on a machine.
+- `id_prefix`: the prefix of bead ids, without the hyphen.
+- `home_repo`: the name of the repository the harness works on.
+- `db`: the beads database directory.
+- `run`: the runtime state directory.
+- `releases`: the directory releases are installed under.
+- `dolt_data`: the Dolt server's data directory.
+- `cr_tz`: the time zone, as the tz database names it, the review cadence reads its hour in.
+- `cr_open_hour`: the local hour (0 to 23) the next scheduled review opens.
+- `gate_target_cap_mib`: the MiB the gate's build directories and warm pool may hold together.
+- `metrics_flush_minutes`: minutes between flushes of the metrics and logs stores to disk.
+- `container_backend`: `podman` or `docker` (see the container backend above).
+
+With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
+
+Give them as flags, in an answers file of `key = value` lines (`#` starts a comment), or at the prompt.
+With answers missing and nobody to ask, one refusal names every one of them. This is a complete answers
+file; change each value to suit the machine:
+
+<!-- init-answers -->
+```ini
+instance = prod
+id_prefix = sp
+home_repo = myrepo
+db = /srv/spira/db
+run = /srv/spira/run
+releases = /srv/spira/releases
+dolt_data = /srv/spira/dolt
+cr_tz = Etc/UTC
+cr_open_hour = 9
+gate_target_cap_mib = 81920
+metrics_flush_minutes = 60
+container_backend = podman
+```
+
 Three optional answers register the home repository in the same step: `home_repo_path` (its checkout),
 `home_repo_land` (`push`, `pr` or `queue.local`; `push` when omitted) and `home_repo_base` (`origin/main`
 when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest.
