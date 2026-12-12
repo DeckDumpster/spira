@@ -358,7 +358,7 @@ fn a_judgement_leg_that_failed_is_published_and_driven_again_once_a_row_or_the_r
     let w = World::new();
     // a second release: what `observe` resolves is its `queue`
     std::fs::create_dir_all(w.dir.join("release2/bin")).unwrap();
-    testkit::write_exe(&w.dir.join("release2/bin/queue"), "#!/bin/sh\n");
+    testkit::write_exe(w.dir.join("release2/bin/queue"), "#!/bin/sh\n");
     let later = NOW_MS + 1_000_000;
 
     let (leg, failed) = {
