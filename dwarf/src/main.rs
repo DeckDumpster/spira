@@ -200,7 +200,7 @@ fn run_transcript(args: &[String]) -> i32 {
             mark: spira_config::process::cfg("SPIRA_TRACE_MARK")
                 .ok()
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "=== spira attempt".to_string()),
+                .unwrap_or_else(|| conf::DEFAULT_TRACE_MARK.to_string()),
             prefix: spira_config::process::cfg("SPIRA_ID_PREFIX")?,
         })
     };

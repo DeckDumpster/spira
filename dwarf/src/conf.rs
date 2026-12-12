@@ -123,6 +123,8 @@ pub fn fenced(name: &str, labels: &str, scope: &str) -> Result<(), Vec<String>> 
     ])
 }
 
+pub const DEFAULT_TRACE_MARK: &str = "=== spira attempt";
+
 /// conf.sh's resolution, with dwarf.sh's inline defaults.
 #[derive(Debug, Clone, Default)]
 pub struct Conf {
@@ -210,7 +212,7 @@ impl Conf {
         PathBuf::from(self.s("SPIRA_RUNES_OVERLAY"))
     }
     pub fn trace_mark(&self) -> String {
-        self.or("SPIRA_TRACE_MARK", "=== spira attempt")
+        self.or("SPIRA_TRACE_MARK", DEFAULT_TRACE_MARK)
     }
     /// No Rust-side default: SPIRA_AGENT is registered (its `spira/conf.d` entry is
     /// PROCEDURAL — conf-gen.sh could not auto-extract conf.sh's own inline default — but
