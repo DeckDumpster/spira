@@ -1096,8 +1096,18 @@ mod tests {
             .expect("a lost-the-broker line");
         let id = &p.inner.client_id;
         assert!(
-            line.contains("2025-12-11T12:00:00Z") && line.contains(id.as_str()),
+            line.contains("lost the broker with 1 message(s) undelivered: Mqtt state")
+                && line.contains("2025-12-11T12:00:00Z")
+                && line.contains(id.as_str()),
             "{line}"
         );
+    }
+
+    #[test_id(tpl0st2)]
+    #[test]
+    fn the_utc_stamp_is_right_at_the_epoch_a_leap_day_and_a_year_end() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400_000 + 3_661_000), "2000-02-29T01:01:01Z");
+        assert_eq!(utc(1_767_225_599_000), "2025-12-31T23:59:59Z");
     }
 }
