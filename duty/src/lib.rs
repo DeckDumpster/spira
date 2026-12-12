@@ -71,25 +71,62 @@ struct Spec {
     word: &'static str,
 }
 
-fn spec(verb: &str) -> Option<Spec> {
-    let (valued, bare, word): (&[&str], &[&str], &str) = match verb {
-        "add" => (
-            &["--text", "--by", "--when", "--item", "--owner"],
-            &[],
-            "--text",
-        ),
-        "list" => (
-            &["--owner", "--item", "--state", "--limit", "--after"],
-            &["--overdue", "--json"],
-            "--owner",
-        ),
-        "show" => (&["--id"], &[], "--id"),
-        "change" => (&["--id", "--by", "--when", "--text"], &[], "--id"),
-        "done" => (&["--id", "--did"], &[], "--id"),
-        "withdraw" => (&["--id", "--reason"], &[], "--id"),
-        _ => return None,
-    };
-    Some(Spec { valued, bare, word })
+/// The dispatch table: a verb's flags, or `None` for the one that only prints the manual.
+const VERBS: &[(&str, Option<Spec>)] = &[
+    (
+        "add",
+        Some(Spec {
+            valued: &["--text", "--by", "--when", "--item", "--owner"],
+            bare: &[],
+            word: "--text",
+        }),
+    ),
+    (
+        "list",
+        Some(Spec {
+            valued: &["--owner", "--item", "--state", "--limit", "--after"],
+            bare: &["--overdue", "--json"],
+            word: "--owner",
+        }),
+    ),
+    (
+        "show",
+        Some(Spec {
+            valued: &["--id"],
+            bare: &[],
+            word: "--id",
+        }),
+    ),
+    (
+        "change",
+        Some(Spec {
+            valued: &["--id", "--by", "--when", "--text"],
+            bare: &[],
+            word: "--id",
+        }),
+    ),
+    (
+        "done",
+        Some(Spec {
+            valued: &["--id", "--did"],
+            bare: &[],
+            word: "--id",
+        }),
+    ),
+    (
+        "withdraw",
+        Some(Spec {
+            valued: &["--id", "--reason"],
+            bare: &[],
+            word: "--id",
+        }),
+    ),
+    ("help", None),
+];
+
+/// Every top-level verb `duty` dispatches.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    spira_config::verbs::names(VERBS)
 }
 
 struct Args {
@@ -173,26 +210,27 @@ pub fn run(argv: &[String], lc: &mut dyn FnMut(&[String]) -> LcAnswer) -> Done {
     let Some(verb) = argv.first().map(String::as_str) else {
         return bad("a verb is required: add, list, show, change, done or withdraw; `duty -h` documents them".into());
     };
-    if matches!(verb, "-h" | "--help" | "help") {
-        return Done {
-            code: OK,
-            out: HELP.into(),
-            err: String::new(),
-        };
+    let manual = || Done {
+        code: OK,
+        out: HELP.into(),
+        err: String::new(),
+    };
+    if matches!(verb, "-h" | "--help") {
+        return manual();
     }
-    let Some(spec) = spec(verb) else {
-        return bad(format!(
-            "{verb:?} is not a verb: add, list, show, change, done or withdraw"
-        ));
+    let spec = match spira_config::verbs::find(VERBS, verb) {
+        Some(Some(spec)) => spec,
+        Some(None) => return manual(),
+        None => {
+            return bad(format!(
+                "{verb:?} is not a verb: add, list, show, change, done or withdraw"
+            ))
+        }
     };
     if argv[1..].iter().any(|a| a == "-h" || a == "--help") {
-        return Done {
-            code: OK,
-            out: HELP.into(),
-            err: String::new(),
-        };
+        return manual();
     }
-    let args = match parse_flags(verb, &spec, &argv[1..]) {
+    let args = match parse_flags(verb, spec, &argv[1..]) {
         Ok(a) => a,
         Err(d) => return d,
     };

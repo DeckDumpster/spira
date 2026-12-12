@@ -26,6 +26,9 @@ const REPLY_WAIT: Duration = Duration::from_secs(30);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
 
 fn main() {
+    if spira_config::verbs::answered(work::verbs()) {
+        return;
+    }
     spira_otel::metrics::process::begin_with("work", || {
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
     });
@@ -34,7 +37,9 @@ fn main() {
         eprintln!(
             "usage: work <verb> [args...] (verbs: {}, {})",
             work::VERBS.join(", "),
-            work::LOCAL_VERBS.join(", ")
+            spira_config::verbs::names(work::LOCAL_VERBS)
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         {
             let code = CANNOT_TELL;
@@ -43,13 +48,11 @@ fn main() {
         };
     };
     let verb_args = args[1..].to_vec();
-    spira_otel::metrics::process::operation(
-        if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) {
-            &verb
-        } else {
-            "unknown"
-        },
-    );
+    spira_otel::metrics::process::operation(if work::verbs().any(|v| v == verb) {
+        &verb
+    } else {
+        "unknown"
+    });
     if let Some(t) = work::help::help_requested(&verb, &verb_args) {
         print!("{t}");
         {
@@ -57,79 +60,19 @@ fn main() {
             std::process::exit(0)
         };
     }
-    if verb == "prime" {
-        print!("{}", work::help::prime());
-        for w in unresolved_programs() {
-            println!("\nwork prime: warning: {w}");
-        }
-        {
-            spira_otel::metrics::process::finish(0);
-            std::process::exit(0)
+    if let Some(local) = spira_config::verbs::find(work::LOCAL_VERBS, &verb) {
+        let code = match local {
+            work::Local::Prime => prime(),
+            work::Local::Help => help(&verb_args),
+            work::Local::StatuteCheck => statute_check(&verb_args),
+            work::Local::Review => review(&verb_args),
+            work::Local::Law => law(&verb_args),
+            work::Local::Checks => checks(&verb_args, "checks"),
+            work::Local::Test => test(&verb_args),
+            work::Local::Crates => crates(&verb_args),
         };
-    }
-    if verb == "help" {
-        let code = match verb_args.as_slice() {
-            [v] => match work::help::help(v) {
-                Ok(t) => {
-                    print!("{t}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    REFUSED
-                }
-            },
-            _ => {
-                eprintln!("{}", work::help::refusal(R::HelpUsage, "help", &[]));
-                REFUSED
-            }
-        };
-        {
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if verb == "statute-check" {
-        {
-            let code = statute_check(&verb_args);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if verb == "review" {
-        {
-            let code = review(&verb_args);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if verb == "law" {
-        {
-            let code = law(&verb_args);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if verb == "checks" {
-        {
-            let code = checks(&verb_args, "checks");
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if verb == "test" {
-        {
-            let code = test(&verb_args);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
-    }
-    if work::LOCAL_VERBS.contains(&verb.as_str()) {
-        {
-            let code = crates(&verb_args);
-            spira_otel::metrics::process::finish(code);
-            std::process::exit(code)
-        };
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
     }
 
     // A lane verb (sp-st0mm) runs unbound too — a lane persona has no bead of its own — and
@@ -329,6 +272,33 @@ fn main() {
             let code = report_unsent(e);
             spira_otel::metrics::process::finish(code);
             std::process::exit(code)
+        }
+    }
+}
+
+fn prime() -> i32 {
+    print!("{}", work::help::prime());
+    for w in unresolved_programs() {
+        println!("\nwork prime: warning: {w}");
+    }
+    0
+}
+
+fn help(verb_args: &[String]) -> i32 {
+    match verb_args {
+        [v] => match work::help::help(v) {
+            Ok(t) => {
+                print!("{t}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                REFUSED
+            }
+        },
+        _ => {
+            eprintln!("{}", work::help::refusal(R::HelpUsage, "help", &[]));
+            REFUSED
         }
     }
 }

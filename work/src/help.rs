@@ -640,7 +640,7 @@ pub fn help(verb: &str) -> Result<String, String> {
 
 /// The verb's entry when its arguments ask for help; the client prints it and does nothing else.
 pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
-    let served = crate::VERBS.contains(&verb) || crate::LOCAL_VERBS.contains(&verb);
+    let served = crate::verbs().any(|v| v == verb);
     if !served || !args.iter().any(|a| a == "--help" || a == "-h") {
         return None;
     }

@@ -74,16 +74,19 @@ fn load_config(who: &str) -> Option<spira_config::SpiraToml> {
 }
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some(testenv::sandbox::SUPERVISE_ARG) {
+    if spira_config::verbs::answered(verbs()) {
+        return ExitCode::SUCCESS;
+    }
+    if matches!(route(std::env::args().nth(1).as_deref()), Route::Supervise) {
         let argv: Vec<String> = std::env::args().skip(2).collect();
         return ExitCode::from(testenv::sandbox::supervise(&argv).clamp(0, 255) as u8);
     }
     testenv::scope::mark_start();
     testenv::util::drop_activation_env();
     let first = std::env::args().nth(1).unwrap_or_default();
-    let op = match first.as_str() {
-        o @ ("lint" | "owed" | "shots" | "ui" | "preflight" | "status" | "testdb" | "wait"
-        | "container" | "warm" | "test-bins" | "session-reap") => o,
+    // The container-side `plan` step meters as part of the run it sets up.
+    let op = match route(Some(&first)) {
+        Route::Serve(_) if first != testenv::plan::PLAN_ARG => first.as_str(),
         _ => "run",
     };
     let meter = spira_otel::metrics::Run::begin(
@@ -98,12 +101,16 @@ fn main() -> ExitCode {
     code
 }
 
-fn real_main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+type Verb = fn(&[String]) -> ExitCode;
+
+const WARM: &str = "warm";
+
+/// The dispatch table: a first argument outside it is a branch to run.
+const VERBS: &[(&str, Verb)] = &[
     // `testenv test-bins <package>…` — the workspace crates whose binaries those packages' tests launch, one per line.
-    if args.first().map(String::as_str) == Some("test-bins") {
+    ("test-bins", |args| {
         let tree = std::env::current_dir().unwrap_or_default();
-        return match testenv::unit::tree_test_bins(&tree, &args[1..]) {
+        match testenv::unit::tree_test_bins(&tree, &args[1..]) {
             Ok(bins) => {
                 bins.iter().for_each(|b| println!("{b}"));
                 ExitCode::SUCCESS
@@ -112,11 +119,11 @@ fn real_main() -> ExitCode {
                 eprintln!("test-bins: {e}");
                 ExitCode::from(2)
             }
-        };
-    }
+        }
+    }),
     // `testenv lint [--verify] <tip> [<repo>]` — the fast compile-and-lint check a tip passes
     // before it may be submitted.
-    if args.first().map(String::as_str) == Some("lint") {
+    ("lint", |args| {
         let env = |k: &str| std::env::var(k).ok();
         let run = match spira_config::resolve::declared_run_dir_for_process() {
             Ok(r) => r,
@@ -130,11 +137,11 @@ fn real_main() -> ExitCode {
         let rc = testenv::lint::main(&args[1..], &run, &|n| {
             registry.root(n).map(std::path::PathBuf::from)
         });
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv session-reap (--bead <id> | --unit <name>)` — remove the containers one builder
     // session started; run by slay, the dwarf's teardown and the session unit's ExecStopPost.
-    if args.first().map(String::as_str) == Some("session-reap") {
+    ("session-reap", |args| {
         let run = match spira_config::resolve::declared_run_dir_for_process() {
             Ok(r) => r,
             Err(e) => {
@@ -153,10 +160,10 @@ fn real_main() -> ExitCode {
             }
         };
         let rc = testenv::session_reap::main(&args[1..], &run, rt.as_ref());
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv owed <tip> <repo>` — the declared tiers a tip's diff obliges it to have passed.
-    if args.first().map(String::as_str) == Some("owed") {
+    ("owed", |args| {
         let env = |k: &str| std::env::var(k).ok();
         let home = Harness::locate(&env).map(|h| h.root).unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
@@ -171,10 +178,10 @@ fn real_main() -> ExitCode {
             })
         };
         let rc = testenv::owed::main(&args[1..], &resolve);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv shots …` — viewport captures of a tree's pages, and the submission guard that asks for them.
-    if args.first().map(String::as_str) == Some("shots") {
+    ("shots", |args| {
         let env = |k: &str| std::env::var(k).ok();
         let run = match testenv::settings::Settings::load(
             &testenv::settings::Source { env: &env },
@@ -219,10 +226,10 @@ fn real_main() -> ExitCode {
             rt.as_deref(),
             harness.as_deref(),
         );
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv ui <repo> [spec...]` — a repository's Playwright specs, run in the official browser image.
-    if args.first().map(String::as_str) == Some("ui") {
+    ("ui", |args| {
         let env = |k: &str| std::env::var(k).ok();
         let run = match testenv::settings::Settings::load(
             &testenv::settings::Source { env: &env },
@@ -256,43 +263,76 @@ fn real_main() -> ExitCode {
             &|n| registry.root(n).map(std::path::PathBuf::from),
             rt.as_deref(),
         );
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv preflight --suites <list>` — the selected suites' host dependencies, before any build.
-    if args.first().map(String::as_str) == Some("preflight") {
+    ("preflight", |args| {
         let rc = testenv::preflight::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv status [--json] <results-dir>` — a run's recorded phases, suites and verdict.
-    if args.first().map(String::as_str) == Some("status") {
+    ("status", |args| {
         let rc = testenv::phase::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv testdb …` — server-mode test databases (DESIGN-testdb.md).
-    if args.first().map(String::as_str) == Some("testdb") {
+    ("testdb", |args| {
         let rc = testenv::testdb::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv wait <out>` — block on a backgrounded run's own pid, not its VERDICT marker
     // (sp-tcarr): a run SIGKILLed mid-flight never writes one.
-    if args.first().map(String::as_str) == Some("wait") {
+    ("wait", |args| {
         let rc = testenv::wait::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv container …` — the fixture container's driver (DESIGN.md §12, sp-s0e1k). A
     // branch literally named `container` is `testenv -- container`.
-    if args.first().map(String::as_str) == Some("container") {
+    ("container", |args| {
         let env = |k: &str| std::env::var(k).ok();
         let harness = Harness::locate(&env).map(|h| h.root);
         let rc = testenv::container::main(&args[1..], harness);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
-    }
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
     // `testenv plan <json>` — the container setup in one exec, run inside the container
     // (DESIGN.md §11.4, sp-t26yx).
-    if args.first().map(String::as_str) == Some(testenv::plan::PLAN_ARG) {
+    (testenv::plan::PLAN_ARG, |args| {
         let rc = testenv::plan::main(&args[1..]);
-        return ExitCode::from(rc.clamp(0, 255) as u8);
+        ExitCode::from(rc.clamp(0, 255) as u8)
+    }),
+    (WARM, run_or_warm),
+];
+
+/// Every top-level verb `testenv` dispatches; the sandbox's own is answered before the table.
+fn verbs() -> impl Iterator<Item = &'static str> {
+    std::iter::once(testenv::sandbox::SUPERVISE_ARG).chain(spira_config::verbs::names(VERBS))
+}
+
+enum Route {
+    Supervise,
+    Serve(Verb),
+    Branch,
+}
+
+/// What a first argument asks for, for [`main`] and [`real_main`] alike.
+fn route(first: Option<&str>) -> Route {
+    match first {
+        Some(testenv::sandbox::SUPERVISE_ARG) => Route::Supervise,
+        first => first
+            .and_then(|v| spira_config::verbs::find(VERBS, v))
+            .map_or(Route::Branch, |serve| Route::Serve(*serve)),
     }
+}
+
+fn real_main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match route(args.first().map(String::as_str)) {
+        Route::Serve(serve) => serve(&args),
+        Route::Supervise | Route::Branch => run_or_warm(&args),
+    }
+}
+
+fn run_or_warm(args: &[String]) -> ExitCode {
     // `testenv warm refill <slot>` — boot a warm slot's spare (DESIGN.md §11.2); spawned
     // detached by the trial that used the slot.
     let warm_refill = args.first().map(String::as_str) == Some("warm");
@@ -308,7 +348,7 @@ fn real_main() -> ExitCode {
     let inv = if warm_refill {
         None
     } else {
-        Some(match cli::parse(&args) {
+        Some(match cli::parse(args) {
             Ok(i) => i,
             Err(cli::UsageError(lines)) => {
                 for l in lines {
@@ -408,7 +448,7 @@ fn real_main() -> ExitCode {
             testenv::scope::Start::Reexec(bound) => {
                 eprintln!(
                     "batch: cannot start in its own scope, running without one: {}",
-                    testenv::scope::confine(&args, bound)
+                    testenv::scope::confine(args, bound)
                 );
             }
             testenv::scope::Start::Refuse(why) => {
@@ -450,4 +490,21 @@ fn real_main() -> ExitCode {
         None => run::warm_refill(args[2].parse().unwrap_or(0), &deps),
     };
     ExitCode::from(rc.clamp(0, 255) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tz7ys3b)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        for v in verbs() {
+            assert!(!matches!(route(Some(v)), Route::Branch), "{v}");
+        }
+        assert!(matches!(route(Some("no-such-verb")), Route::Branch));
+        let branch = cli::parse(&["no-such-verb".to_string()]);
+        assert!(matches!(branch, Ok(cli::Invocation::Run(r)) if r.branch == "no-such-verb"));
+    }
 }

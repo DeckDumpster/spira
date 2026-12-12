@@ -23,15 +23,19 @@ use mail::env::Env;
 use mail::sendmail;
 
 fn main() -> ExitCode {
+    if spira_config::verbs::answered(spira_config::verbs::names(COMMANDS)) {
+        return ExitCode::SUCCESS;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut it = argv.iter();
     let cmd = it.next().map(String::as_str).unwrap_or("");
     let rest: Vec<String> = it.cloned().collect();
 
-    const OPS: [&str; 8] = [
-        "send", "list", "read", "count", "done", "archive", "sendmail", "ensure",
-    ];
-    let op = if OPS.contains(&cmd) { cmd } else { "unknown" };
+    let op = if spira_config::verbs::find(COMMANDS, cmd).is_some() {
+        cmd
+    } else {
+        "unknown"
+    };
     let run = spira_otel::metrics::Run::begin(
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
             .ok()
@@ -44,19 +48,28 @@ fn main() -> ExitCode {
     code
 }
 
+type Verb = fn(&[String]) -> ExitCode;
+
+const COMMANDS: &[(&str, Verb)] = &[
+    ("send", run_send),
+    ("list", run_list),
+    ("read", run_read),
+    ("count", run_count),
+    ("done", run_done),
+    ("archive", run_archive),
+    ("sendmail", run_sendmail),
+    ("ensure", run_ensure),
+];
+
+fn route(cmd: &str) -> Option<Verb> {
+    spira_config::verbs::find(COMMANDS, cmd).copied()
+}
+
 fn dispatch(cmd: &str, rest: &[String]) -> ExitCode {
-    let rest = rest.to_vec();
-    match cmd {
-        "send" => run_send(&rest),
-        "list" => run_list(&rest),
-        "read" => run_read(&rest),
-        "count" => run_count(&rest),
-        "done" => run_done(&rest),
-        "archive" => run_archive(&rest),
-        "sendmail" => run_sendmail(&rest),
-        "ensure" => run_ensure(&rest),
-        other => {
-            eprintln!("mail: unknown command: {other}");
+    match route(cmd) {
+        Some(serve) => serve(rest),
+        None => {
+            eprintln!("mail: unknown command: {cmd}");
             ExitCode::FAILURE
         }
     }
@@ -352,5 +365,23 @@ fn run_ensure(args: &[String]) -> ExitCode {
     match cmds::ensure(&env, &mailbox) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(format!("ensure: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(twcde05)]
+    #[test]
+    fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+        for v in spira_config::verbs::names(COMMANDS) {
+            assert!(route(v).is_some(), "{v}");
+        }
+        assert_eq!(
+            format!("{:?}", dispatch("no-such-verb", &[])),
+            format!("{:?}", ExitCode::FAILURE)
+        );
     }
 }

@@ -138,6 +138,7 @@ pub mod ticked;
 pub mod unit;
 pub mod unit_tier;
 pub mod upkeep;
+pub mod verbs;
 pub mod vtime;
 
 pub use locate::LocateOutcome;

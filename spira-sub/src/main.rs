@@ -27,6 +27,9 @@ fn fail(code: u8, why: &str) -> u8 {
 }
 
 fn main() -> ExitCode {
+    if spira_config::verbs::answered(cli::VERBS) {
+        return ExitCode::SUCCESS;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let parsed = cli::parse(&argv);
     if parsed == Ok(Parsed::Help) {

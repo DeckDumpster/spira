@@ -9,12 +9,15 @@ use queue::real::*;
 use queue::conf::harness_home;
 
 fn main() -> ExitCode {
+    if spira_config::verbs::answered(cli::verbs()) {
+        return ExitCode::SUCCESS;
+    }
     if let Err(e) = spira_config::release_env::ensure_release_path() {
         eprintln!("queue: {e}");
         std::process::exit(2);
     }
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.len() == 1 && argv[0] == "check-config" {
+    if argv.len() == 1 && argv[0] == cli::CHECK_CONFIG {
         let rc = spira_config::process::check_config_verb("queue", queue::real::CONFIG_KEYS);
         return ExitCode::from(u8::try_from(rc).unwrap_or(1));
     }

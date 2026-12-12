@@ -52,6 +52,11 @@ pub const SWEEPS: &[&str] = &[
     "drop-orphans",
 ];
 
+/// Every verb this module or the caller verbs answer.
+pub fn verbs() -> impl Iterator<Item = &'static str> {
+    OWN.iter().chain(callers::VERBS).copied()
+}
+
 /// Whether `verb` is answered by [`run`].
 pub fn is_served(verb: &str) -> bool {
     OWN.contains(&verb) || (callers::is_verb(verb) && !CALLER_SIDE.contains(&verb))

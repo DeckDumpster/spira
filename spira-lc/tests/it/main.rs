@@ -10,6 +10,7 @@ mod hold;
 mod lc_backup_drill;
 mod serve;
 mod submit;
+mod verbs;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};

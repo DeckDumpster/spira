@@ -261,3 +261,14 @@ fn a_post_the_broker_does_not_take_keeps_the_collection_and_says_to_post_again()
     assert_eq!(f.fake.collections_posted(), 1);
     assert_eq!(f.said.borrow()[0].1["ask"], "cover");
 }
+
+#[test_id(tennj26)]
+#[test]
+fn the_verbs_stated_are_the_verbs_dispatch_accepts() {
+    let f = fx();
+    let accepts = |verb: &str| !go(&f, &[verb], "").stderr.contains("unknown command");
+    for v in crate::verbs() {
+        assert!(accepts(v), "{v}");
+    }
+    assert!(!accepts("no-such-verb"));
+}

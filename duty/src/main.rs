@@ -3,6 +3,9 @@
 use spira_store::lc_call::LcClient;
 
 fn main() {
+    if spira_config::verbs::answered(duty::verbs()) {
+        return;
+    }
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let client = LcClient::configured();
     let mut lc = |args: &[String]| -> Result<(i32, String), String> {

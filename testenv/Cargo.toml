@@ -14,7 +14,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "testenv"
 path = "src/main.rs"
-test = false
 
 [[bin]]
 name = "bd-meter"

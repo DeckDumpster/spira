@@ -40,3 +40,8 @@ strand = { path = "../strand" }
 spira-test-id = { path = "../spira-test-id" }
 system-paths = { path = "../system-paths" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
