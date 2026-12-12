@@ -185,22 +185,28 @@ pub fn hostname() -> String {
 pub fn close_inherited_fds(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     unsafe {
-        cmd.pre_exec(|| {
-            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-            let r = libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                libc::c_uint::MAX,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            if r != 0 {
-                for fd in 3..4096 {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                }
-            }
-            Ok(())
-        });
+        cmd.pre_exec(cloexec_above_stderr);
     }
+}
+
+/// The pre-exec hook [`close_inherited_fds`] installs: only async-signal-safe calls.
+pub fn cloexec_above_stderr() -> std::io::Result<()> {
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    // SAFETY: close_range and fcntl take integers and touch only this process's fd table.
+    unsafe {
+        let r = libc::syscall(
+            libc::SYS_close_range,
+            3u32,
+            libc::c_uint::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        );
+        if r != 0 {
+            for fd in 3..4096 {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

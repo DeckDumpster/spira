@@ -3,7 +3,7 @@
 //! host goes through [`Host`], so the orchestration is unit-tested against a fake.
 
 mod reclaim;
-pub use reclaim::{STAGE_LOCK, STAGE_MARK};
+pub use reclaim::{Watch, STAGE_LOCK, STAGE_MARK};
 
 use crate::prune::Landing;
 use crate::settings::Source;
@@ -93,6 +93,12 @@ pub trait Host {
     fn build(&self, args: &[String], log: &Path, tmp: &Path, lease: &Lease) -> Box<dyn Build + '_>;
     /// Makes `lock` (and its directory) and holds it; no other process ever sees it unheld.
     fn hold(&self, lock: &Path) -> Result<Lease, String>;
+    /// Gives up this process's hold on `lock`; whatever the build left running keeps its own.
+    fn release(&self, lock: &Path, lease: Lease);
+    /// Starts the process that reclaims `stage` if this one is killed.
+    fn reap_after(&self, stage: &str) -> Watch;
+    /// In that process: blocks until the build holding `lock` is over.
+    fn await_build_end(&self, lock: &Path);
     /// Whether some process holds `lock`; `None` when there is no such file.
     fn held(&self, lock: &Path) -> Option<bool>;
     /// The names of the directories directly in `root`, sorted.
@@ -638,17 +644,17 @@ impl Driver<'_> {
         ));
         self.err("testenv: silence past that means stuck, not slow.");
         self.reclaim_dead_builds();
-        let stage = self
-            .conf
-            .scratch_root
-            .join(reclaim::stage_name(self.host.pid(), self.host.now()));
-        let lease = match self.host.hold(&stage.join(STAGE_LOCK)) {
+        let name = reclaim::stage_name(self.host.pid(), self.host.now());
+        let stage = self.conf.scratch_root.join(&name);
+        let lock = stage.join(STAGE_LOCK);
+        let lease = match self.host.hold(&lock) {
             Ok(l) => l,
             Err(why) => {
                 self.err(&format!("testenv: could not lock the build stage: {why}"));
                 return false;
             }
         };
+        let _reaper = self.host.reap_after(&name);
         let context = stage.join("context");
         if let Err(why) = self.host.make_context(&dir, &context) {
             self.host.remove_tree(&stage);
@@ -712,7 +718,8 @@ impl Driver<'_> {
             self.heartbeat(start, &read_log());
         };
         let text = read_log();
-        self.host.remove_tree(&stage);
+        self.host.release(&lock, lease);
+        self.reclaim_ended(&name);
         if rc == 0 {
             if self.conf.keep_log.is_some() {
                 self.host.remove(&log);
@@ -808,6 +815,21 @@ impl Driver<'_> {
                 0
             }
             None => 1,
+        }
+    }
+
+    fn cmd_detach_reaper(&self, stage: &str) -> i32 {
+        let started = self
+            .host
+            .current_exe()
+            .ok_or_else(|| std::io::Error::other("cannot find this executable"))
+            .and_then(|exe| reclaim::detach_reaper(&exe, stage));
+        match started {
+            Ok(()) => 0,
+            Err(e) => {
+                self.err(&format!("testenv: cannot start the reaper of {stage}: {e}"));
+                1
+            }
         }
     }
 
@@ -1623,6 +1645,8 @@ impl Driver<'_> {
         }
         match args.first().map(String::as_str) {
             Some("up") => self.cmd_up(rest),
+            Some(reclaim::DETACH_VERB) if rest.len() == 1 => self.cmd_detach_reaper(&rest[0]),
+            Some(reclaim::REAP_VERB) if rest.len() == 1 => self.cmd_reap(&rest[0]),
             Some("down") => self.cmd_down(rest),
             Some("exec") => self.cmd_exec(rest),
             Some("probe") => self.cmd_probe(rest),
@@ -1979,6 +2003,23 @@ impl Host for RealHost {
             .ok_or_else(|| format!("{}: cannot be locked", taking.display()))?;
         std::fs::rename(&taking, lock).map_err(say)?;
         Ok(Lease(Some(file)))
+    }
+    fn release(&self, _: &Path, lease: Lease) {
+        drop(lease);
+    }
+    fn reap_after(&self, stage: &str) -> Watch {
+        let started = self
+            .current_exe()
+            .and_then(|exe| reclaim::start_reaper(&exe, &self.scratch_root, stage));
+        started.unwrap_or_else(|| {
+            self.err(
+                "testenv: cannot start the reaper — a killed build waits for the next cold build",
+            );
+            Watch::default()
+        })
+    }
+    fn await_build_end(&self, lock: &Path) {
+        reclaim::await_build_end(lock);
     }
     fn held(&self, lock: &Path) -> Option<bool> {
         lock.is_file()
