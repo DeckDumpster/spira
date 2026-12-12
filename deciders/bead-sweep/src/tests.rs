@@ -1253,3 +1253,19 @@ fn delivery_that_cannot_be_read_is_said_once_and_no_hold_is_called_unanswered() 
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].starts_with("SUSPECT - ASK HOLDS cannot tell"), "{got:?}");
 }
+
+#[test_id(tm1rofa)]
+#[test]
+fn an_ask_line_already_said_stands_while_delivery_cannot_be_read() {
+    let s = ask_held();
+    let mut carry = Carry::default();
+    let readable = Known::new(Ok(BTreeMap::new()), &mail_of(vec![]), Some(NOW as u64));
+    let unreadable = Known::new(Err("gone".into()), &mail_of(vec![]), Some(NOW as u64));
+    let mut seen = vec![];
+    for asks in [readable, unreadable] {
+        let snap = Snapshot { asks, ..s.clone() };
+        carry = pass(&sweep(), &carry, &snap, None, &Repaired::default(), NOW).0;
+        seen.push(carry.seen.contains(UNANSWERED));
+    }
+    assert_eq!(seen, [true, true], "{:?}", carry.seen);
+}

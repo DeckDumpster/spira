@@ -23,7 +23,6 @@ pub struct Question {
 
 /// What an observe read of the Concierge's mail about the beads held on an ask.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Looked {
     pub questions: Vec<Question>,
     /// Why the mail could not be read; an empty list then says nothing.

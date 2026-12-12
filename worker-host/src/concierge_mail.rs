@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use deciders::hold_sweep::delivered::{Looked, Question, CONCIERGE, PLACED_WITHIN_SECS};
-use mail::message::header_ci_before_blank;
+use mail::message::{ask_about, header_ci_before_blank};
 use runtime::ports::Clock;
 use serde_json::Value;
 
@@ -33,8 +33,12 @@ impl Letter {
 /// after.
 pub fn looked(lc_socket: &Path, mail_root: &Path) -> Looked {
     let at = crate::ProgramClock.now_ms() / 1000;
-    let read = task_kernel::world::lc_call(lc_socket, &["list", "--hold", "ask", "--live"])
-        .map_err(|e| e.to_string())
+    let rows = task_kernel::world::lc_call(lc_socket, &["list", "--hold", "ask", "--live"]);
+    looked_in(at, rows.map_err(|e| e.to_string()), mail_root)
+}
+
+fn looked_in(at: u64, rows: Result<String, String>, mail_root: &Path) -> Looked {
+    let read = rows
         .and_then(|rows| ask_holds(&rows))
         .and_then(|holds| questions(mail_root, &holds));
     let (questions, unreadable) = match read {
@@ -157,16 +161,12 @@ pub fn questions(
         .filter(|l| {
             l.mailbox == CONCIERGE || l.mailbox == ARCHIVE && l.header("x-spira-bead").is_empty()
         })
-        .filter(|l| matches!(l.header("x-spira-kind").as_str(), "question" | "decision"))
         .filter_map(|l| {
-            let bead = l.header("x-spira-work-bead");
-            let id = l.id("message-id");
-            (holds.contains_key(&bead) && !id.is_empty() && seen.insert(id.clone())).then(|| {
-                Question {
-                    bead,
-                    at: l.at,
-                    answered_at: answered.get(&id).copied(),
-                }
+            let (bead, id) = ask_about(&l.text)?;
+            (holds.contains_key(&bead) && seen.insert(id.clone())).then(|| Question {
+                bead,
+                at: l.at,
+                answered_at: answered.get(&id).copied(),
             })
         })
         .collect())
@@ -269,5 +269,20 @@ mod tests {
         assert_eq!(holds["sp-b"], None);
         assert_eq!(holds["sp-c"], Some(9));
         assert!(ask_holds("cannot tell").is_err());
+    }
+
+    #[test_id(tkhj309)]
+    #[test]
+    fn a_read_carries_the_questions_and_a_failed_list_is_unreadable() {
+        let d = testkit::TempDir::new("concierge-mail");
+        put(d.path(), "concierge/new/a", &asked("sp-a", "100.0.1"));
+        let rows = r#"[{"bead_id":"sp-a","ask_since":"100"}]"#;
+        let read = looked_in(7, Ok(rows.into()), d.path());
+        assert_eq!(
+            (read.questions.len(), read.unreadable, read.at),
+            (1, None, Some(7))
+        );
+        let failed = looked_in(7, Err("socket gone".into()), d.path());
+        assert_eq!(failed.unreadable.as_deref(), Some("socket gone"));
     }
 }

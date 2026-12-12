@@ -918,6 +918,15 @@ mod manual_hold_columns {
         assert_eq!(row(&rec, None, &Value::Null, SHOWN)["manual_hold"], want);
     }
 
+    #[test_id(tktqtkz)]
+    #[test]
+    fn list_prints_when_the_ask_hold_was_placed() {
+        let mut rec = LifecycleRecord::born("sp-a", Some("spira"), None, 100);
+        rec.row.ask_since = Some(7);
+        assert_eq!(listed(&rec, None)["ask_since"], number(Some(7)));
+        assert_ne!(listed(&rec, None)["ask_since"], Value::Null);
+    }
+
     #[test_id(tn9y8gy)]
     #[test]
     fn list_and_show_print_the_tip_and_deny_list_of_a_red_a_record_carries() {

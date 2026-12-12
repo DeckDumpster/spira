@@ -853,6 +853,7 @@ fn pass(
 ) -> (Carry, Option<Change>) {
     let found: Vec<Suspect> = suspects(p, snap, room, &repaired.claimed, now)
         .into_iter()
+        .chain(unchecked(carry, snap))
         .filter(|s| {
             !repaired
                 .ids
@@ -870,6 +871,26 @@ fn pass(
 }
 
 
+/// The ask holds already named whose delivery cannot be read now: they stand, since dropping
+/// one would say it again when the read recovers.
+fn unchecked<'a>(carry: &'a Carry, snap: &'a Snapshot) -> impl Iterator<Item = Suspect> + 'a {
+    carry
+        .seen
+        .iter()
+        .filter(|key| {
+            key.contains(" ASK HOLD unanswered")
+                && snap.rows.iter().any(|r| {
+                    key.split_whitespace().nth(1) == Some(r.id.as_str())
+                        && r.holds.iter().any(|h| h == "ask")
+                        && snap.asks.delivery(&r.id, r.ask_since).is_err()
+                })
+        })
+        .map(|key| Suspect {
+            key: key.clone(),
+            line: key.clone(),
+        })
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` of an epoch second.
 fn iso(secs: u64) -> String {
     crate::sentinel_wire::iso_utc(secs as i64)
@@ -883,8 +904,8 @@ pub struct Files {
     /// Open integrations and their members, in record order.
     pub carried: Vec<(String, Vec<String>)>,
     pub pr_repos: BTreeSet<String>,
-    /// The Concierge's mail about the beads held on an ask.
-    #[serde(default)]
+    /// The Concierge's mail about the beads held on an ask. Required: an answer without it is
+    /// not one that read no questions.
     pub concierge: Looked,
 }
 

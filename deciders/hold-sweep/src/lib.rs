@@ -101,8 +101,8 @@ pub struct Observed {
     pub mailboxes: Vec<String>,
     /// The diagnosis cases there are, by [`stem`].
     pub cases: BTreeMap<String, CaseView>,
-    /// The Concierge's mail about the beads held on an ask.
-    #[serde(default)]
+    /// The Concierge's mail about the beads held on an ask. Required: an answer without it is
+    /// not one that read no questions.
     pub concierge: Looked,
 }
 
