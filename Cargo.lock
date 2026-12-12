@@ -775,6 +775,7 @@ version = "0.1.0"
 dependencies = [
  "incident",
  "libc",
+ "lifecycle",
  "rebase-stale",
  "runtime",
  "serde",
@@ -783,6 +784,7 @@ dependencies = [
  "source-reads",
  "spira-config",
  "spira-desired-state",
+ "spira-lc",
  "spira-otel",
  "spira-pub",
  "spira-test-id",

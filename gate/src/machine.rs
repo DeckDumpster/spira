@@ -3,6 +3,7 @@
 //! back and nothing else; `gate cancel <bead>` leaves a request the run honours, so no
 //! operator tool scans processes or signals a pid.
 
+use crate::recording::Recording;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -69,6 +70,8 @@ pub struct Run {
     pub branch: String,
     pub repo: String,
     pub events: Vec<GateEvent>,
+    /// Whether the verdict was recorded in the lifecycle, set once the certify answer is in.
+    pub recording: Option<Recording>,
 }
 
 impl Run {
@@ -78,6 +81,7 @@ impl Run {
             branch: branch.into(),
             repo: repo.into(),
             events: Vec::new(),
+            recording: None,
         }
     }
 
@@ -121,6 +125,7 @@ impl Run {
             "branch": self.branch,
             "repo": self.repo,
             "events": self.events.iter().map(|e| json!({"to": e.to.as_str(), "reason": e.reason, "at": e.at})).collect::<Vec<_>>(),
+            "recording": self.recording.as_ref().map(Recording::to_json),
         })
     }
 
@@ -158,6 +163,7 @@ impl Run {
             branch: s("branch")?,
             repo: s("repo")?,
             events,
+            recording: v.get("recording").and_then(Recording::from_json),
         })
     }
 
@@ -174,6 +180,7 @@ impl Run {
             "age_s": last.map_or(0, |e| now.saturating_sub(e.at)),
             "cancel_requested": false,
             "events": self.to_json()["events"].clone(),
+            "recording": self.to_json()["recording"].clone(),
         })
     }
 }

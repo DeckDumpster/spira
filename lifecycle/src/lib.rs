@@ -10,6 +10,7 @@ pub mod ask;
 pub mod attempt;
 pub mod batch;
 pub mod bead;
+pub mod certify_answer;
 pub mod delivery;
 pub mod duty;
 pub mod mending;

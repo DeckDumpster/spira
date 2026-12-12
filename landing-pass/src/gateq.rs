@@ -654,6 +654,26 @@ impl GateQueue {
         }
     }
 
+    /// What the gate's own run record says the lifecycle held of this job's tip. A record with
+    /// none for that tip is a gate that died before it said, whose write may have applied.
+    fn recording_of(&self, job: &Job) -> gate::recording::Recording {
+        self.root
+            .parent()
+            .and_then(|run| gate::machine::load(run, &gate::machine::id_for(&job.bead, "")).ok())
+            .flatten()
+            .and_then(|r| r.recording)
+            .filter(|r| r.tip == job.tip)
+            .unwrap_or_else(|| {
+                gate::recording::Recording::unavailable(
+                    &job.tip,
+                    &format!(
+                        "the gate recorded no outcome for {}; whether its write applied is not known",
+                        job.tip
+                    ),
+                )
+            })
+    }
+
     pub fn complete(&self, slot: usize, d: &Done) -> std::io::Result<()> {
         let d = &Done {
             gate: self.gate.clone(),
@@ -662,22 +682,27 @@ impl GateQueue {
         let body = serde_json::to_string(d).map_err(std::io::Error::other)?;
         atomic_write(&self.dir(Where::Done).join(d.job.file()), &body)?;
         let _ = fs::remove_file(self.claimed_slot(slot).join(d.job.file()));
-        self.said(&d.job, VERDICT, verdict_payload(d));
+        self.said(
+            &d.job,
+            VERDICT,
+            verdict_payload(d, &self.recording_of(&d.job)),
+        );
         Ok(())
     }
 }
 
 /// The fields the gate's own trial publishes on this topic, from the run being filed.
-fn verdict_payload(d: &Done) -> Value {
+fn verdict_payload(d: &Done, recording: &gate::recording::Recording) -> Value {
     let run = gate::telemetry::GateRun {
         status: d.run.outcome.word().to_string(),
         rc: d.run.rc,
         reason: d.run.reason.clone().unwrap_or_default(),
         ..Default::default()
     };
-    gate::publish::gate_payload(
+    gate::publish::gate_payload_recorded(
         &run,
         gate::stopped::Stopped::in_verdict(&d.run.out).as_ref(),
+        Some(recording),
     )
 }
 
@@ -793,7 +818,69 @@ mod tests {
         let verdict = &said[4].1;
         assert_eq!(
             *verdict,
-            json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null, "phase": "verdict", "branch": "spira/sp-a", "tip": "t1"})
+            json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null, "recording": {"outcome": "unavailable", "tip": "t1", "evidence": "the gate recorded no outcome for t1; whether its write applied is not known"}, "phase": "verdict", "branch": "spira/sp-a", "tip": "t1"})
+        );
+    }
+
+    fn verdict_said(d: &Path, tip: &str) -> Value {
+        let (q, said) = heard(GateQueue::new(d).with_gate(""));
+        let job = Job::new("r", "spira/sp-a", "sp-a", tip, false);
+        q.enqueue(&job).unwrap();
+        q.claim(0).unwrap();
+        let ok = "gate: VERDICT=PASS reason=- branch=spira/sp-a repo=r suite=-\n";
+        q.settle(
+            0,
+            &Done {
+                job,
+                run: GateRun::parse(0, ok.into()),
+                started_ms: 1,
+                finished_ms: 2,
+                gate: String::new(),
+            },
+        )
+        .unwrap();
+        let said = said.lock().unwrap();
+        let (_, v) = said.iter().find(|(_, p)| p["phase"] == "verdict").unwrap();
+        v.clone()
+    }
+
+    #[test_id(tbalp8s)]
+    #[test]
+    fn a_verdict_carries_the_recording_the_gates_own_record_holds_for_that_tip() {
+        let d = tmpdir("said-recording");
+        let held = gate::recording::Recording {
+            outcome: gate::recording::Outcome::Refused,
+            tip: "t1".into(),
+            held: Some("t2".into()),
+            evidence: Some("tip mismatch".into()),
+            why: None,
+            cause: None,
+        };
+        let mut r = gate::machine::Run::new("sp-a", "spira/sp-a", "r");
+        r.record(gate::machine::GateState::Queued, "q", 1).unwrap();
+        r.recording = Some(held.clone());
+        gate::machine::save(&d, &r).unwrap();
+        assert_eq!(verdict_said(&d, "t1")["recording"], held.to_json());
+    }
+
+    #[test_id(tjkuf9m)]
+    #[test]
+    fn a_verdict_whose_gate_recorded_nothing_for_its_tip_says_unavailable_not_not_attempted() {
+        let d = tmpdir("said-no-recording");
+        let said = verdict_said(&d, "t1");
+        assert_eq!(said["recording"]["outcome"], "unavailable");
+        assert!(said["recording"]["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("recorded no outcome for t1"));
+        let mut r = gate::machine::Run::new("sp-a", "spira/sp-a", "r");
+        r.record(gate::machine::GateState::Queued, "q", 1).unwrap();
+        r.recording = Some(gate::recording::Recording::not_attempted("t0", "no tip"));
+        gate::machine::save(&d, &r).unwrap();
+        assert_eq!(
+            verdict_said(&d, "t3")["recording"]["outcome"],
+            "unavailable",
+            "another tip's record is not this tip's"
         );
     }
 

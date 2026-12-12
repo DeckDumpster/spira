@@ -3,6 +3,7 @@
 //! the trial.
 
 use crate::compose::{self, Changed, Class, Member};
+use crate::recording::Recording;
 use crate::stopped::Stopped;
 use crate::telemetry::GateRun;
 use serde_json::{json, Value};
@@ -22,13 +23,26 @@ pub struct RedTest {
 }
 
 pub fn gate_payload(run: &GateRun, killed_by: Option<&Stopped>) -> Value {
-    json!({
+    gate_payload_recorded(run, killed_by, None)
+}
+
+/// The payload with the run's `recording`, for a run that has a bead and a tip.
+pub fn gate_payload_recorded(
+    run: &GateRun,
+    killed_by: Option<&Stopped>,
+    recording: Option<&Recording>,
+) -> Value {
+    let mut payload = json!({
         "status": run.status,
         "rc": run.rc,
         "reason": run.reason,
         "over_cap": is_cap_reason(&run.reason),
         "killed_by": killed_by.map(|s| json!({"sig": s.sig, "by_pid": s.by_pid, "cmd": s.cmd, "cgroup": s.cgroup})),
-    })
+    });
+    if let Some(r) = recording {
+        payload["recording"] = r.to_json();
+    }
+    payload
 }
 
 pub fn test_payload(tree: &str, touches_crate: Option<bool>, at: u64) -> Value {
@@ -48,6 +62,7 @@ pub fn touches(changed: &[Changed], members: &[Member], package: &str) -> bool {
 pub fn messages(
     run: &GateRun,
     killed_by: Option<&Stopped>,
+    recording: Option<&Recording>,
     tree: &str,
     reds: &[RedTest],
     at: u64,
@@ -56,7 +71,7 @@ pub fn messages(
     if !run.bead.is_empty() {
         out.push((
             format!("gate/{}/{}", run.repo, run.bead),
-            gate_payload(run, killed_by),
+            gate_payload_recorded(run, killed_by, recording),
         ));
     }
     out.extend(reds.iter().map(|r| {
@@ -151,6 +166,7 @@ mod tests {
                 bead: String::new(),
                 ..run("branch-red")
             },
+            None,
             None,
             "tr",
             &reds,

@@ -25,6 +25,8 @@ pub mod forced;
 pub mod grafana_log;
 pub mod judge;
 pub mod key;
+#[cfg(test)]
+mod lc_fixture;
 pub mod lint_run;
 pub mod machine;
 pub mod own;
@@ -33,6 +35,7 @@ pub mod ports;
 pub mod publish;
 pub mod real;
 pub mod rebuilt;
+pub mod recording;
 pub mod redcache;
 pub mod section;
 pub mod spawn_tally;

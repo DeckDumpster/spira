@@ -17,13 +17,14 @@ use std::collections::BTreeMap;
 use lifecycle::bead::{
     BeadEventKind, BeadState, BreakGlass, DispositionStatus, DwarfPhase, HoldKind,
 };
+use lifecycle::certify_answer::{CertifyAnswer, CertifyCause, CertifyResult};
 use lifecycle::reason::{DropReason, GateRedReason, HoldCause, ReturnedReason};
 use serde_json::Value;
 use spira_store::lc_state;
 
 /// Exit codes, the shell library's own: 0 applied · 1 no row · 2 cannot tell · 3 refused.
 pub const APPLIED: i32 = 0;
-pub const NO_ROW: i32 = 1;
+pub const NO_ROW: i32 = lifecycle::certify_answer::EXIT_NO_ROW;
 pub const CANNOT_TELL: i32 = 2;
 pub const REFUSED: i32 = 3;
 
@@ -977,9 +978,58 @@ pub fn gate_red_reason(raw: &str) -> GateRedReason {
 }
 
 fn state_version(m: &mut dyn Machine, id: &str) -> Option<(String, String, Value)> {
-    let v = show(m, id).ok()?;
+    state_version_cause(m, id).ok()
+}
+
+/// [`state_version`] telling a row that is absent from one that could not be read.
+fn state_version_cause(
+    m: &mut dyn Machine,
+    id: &str,
+) -> Result<(String, String, Value), CertifyAnswer> {
+    let v = match show_cause(m, id) {
+        Ok(v) => v,
+        Err((NO_ROW, _)) => {
+            return Err(CertifyAnswer::new(CertifyResult::Refused)
+                .because(CertifyCause::NoRow, "no lifecycle row yet"))
+        }
+        Err((_, why)) => {
+            let why = if why.trim().is_empty() {
+                "the row could not be read"
+            } else {
+                &why
+            };
+            return Err(CertifyAnswer::new(CertifyResult::Unavailable)
+                .because(CertifyCause::RowUnreadable, why));
+        }
+    };
     let (st, ver) = (bead_field(&v, "state"), bead_field(&v, "version"));
-    (!st.is_empty() && !ver.is_empty()).then_some((st, ver, v))
+    if st.is_empty() || ver.is_empty() {
+        return Err(CertifyAnswer::new(CertifyResult::Unavailable).because(
+            CertifyCause::RowUnreadable,
+            "the row has no state or version",
+        ));
+    }
+    Ok((st, ver, v))
+}
+
+/// A certify answer: the typed answer on stdout, the exit code its result implies.
+fn typed(verb: &str, detail: String, a: CertifyAnswer) -> Answer {
+    let code = match a.result {
+        CertifyResult::Applied | CertifyResult::Already => 0,
+        CertifyResult::Refused
+            if matches!(
+                a.cause,
+                Some(CertifyCause::NoRow | CertifyCause::UnknownOutcome)
+            ) =>
+        {
+            CANNOT_TELL
+        }
+        CertifyResult::Refused => REFUSED,
+        CertifyResult::Unavailable => CANNOT_TELL,
+    };
+    let mut ans = Answer::cert(code, verb, detail);
+    ans.stdout = a.to_line();
+    ans
 }
 
 fn submit_kind(tip: &str) -> String {
@@ -1044,16 +1094,20 @@ fn reach_submitted(
     outcome: &str,
     detail: &str,
     actor: &str,
-) -> Option<Result<(String, String), String>> {
-    let (mut st, mut ver, row) = state_version(m, id)?;
+) -> Result<Result<(String, String), String>, CertifyAnswer> {
+    let unread = || {
+        CertifyAnswer::new(CertifyResult::Unavailable)
+            .because(CertifyCause::RowUnreadable, "the row could not be read")
+    };
+    let (mut st, mut ver, row) = state_version_cause(m, id)?;
     let held = bead_field(&row, "tip");
     if st == "CERTIFIED" && held != tip && actor == GATE_ACTOR && detail != BRANCH_TIP_DETAIL {
-        return Some(Err(held));
+        return Ok(Err(held));
     }
     let branch_tip = matches!(outcome, "pass" | "submit") && detail == BRANCH_TIP_DETAIL;
     let reworked = st == "REWORK" && bead_field(&row, "ejected_red_tip") != tip;
     if (st == "READY" || reworked) && branch_tip {
-        (st, ver) = claim_unheld(m, id, &st, &ver, &row, actor)?;
+        (st, ver) = claim_unheld(m, id, &st, &ver, &row, actor).ok_or_else(unread)?;
     }
     let resubmit = match st.as_str() {
         "WORKING" => branch_tip,
@@ -1063,9 +1117,9 @@ fn reach_submitted(
     };
     if resubmit {
         let _ = event(m, "bead", id, &st, &ver, actor, &submit_kind(tip));
-        (st, ver, _) = state_version(m, id)?;
+        (st, ver, _) = state_version_cause(m, id)?;
     }
-    Some(Ok((st, ver)))
+    Ok(Ok((st, ver)))
 }
 
 /// Where a red gate failed: the fence or suite and its last output line, either possibly empty.
@@ -1083,6 +1137,56 @@ impl RedAt {
     }
 }
 
+/// The answer to a verdict's event: applied, or what the machine said of it. Only a refusal is a
+/// refusal; any other failure is the store not answering.
+fn written(
+    id: &str,
+    tip: &str,
+    outcome: &str,
+    wrote: (i32, String),
+    applied_detail: String,
+    held: impl FnOnce() -> String,
+) -> Answer {
+    let (code, text) = wrote;
+    if code == 0 {
+        return typed(
+            "applied",
+            applied_detail,
+            CertifyAnswer::new(CertifyResult::Applied),
+        );
+    }
+    if code == REFUSED {
+        let held = held();
+        let stale = !held.is_empty() && held != tip;
+        let mut a = if stale {
+            let mut a = typed(
+                "refused",
+                format!("{outcome} tip={tip}"),
+                CertifyAnswer::new(CertifyResult::Refused)
+                    .because(CertifyCause::Stale, &tip_mismatch(id, &held, tip))
+                    .holding(&held),
+            );
+            a.stderr = tip_mismatch(id, &held, tip);
+            a
+        } else {
+            typed(
+                "refused",
+                format!("{outcome} tip={tip}"),
+                CertifyAnswer::new(CertifyResult::Refused).because(CertifyCause::Rejected, &text),
+            )
+        };
+        if !stale {
+            a.stderr = format!("spira-lc certify: {id} refused: {}\n", text.trim());
+        }
+        return a;
+    }
+    typed(
+        "cannot-tell",
+        format!("{outcome} tip={tip} — the write was not answered"),
+        CertifyAnswer::new(CertifyResult::Unavailable).because(CertifyCause::WriteFailed, &text),
+    )
+}
+
 /// The verdict of a re-judge of a REWORK row's red tip: the machine alone decides whether the
 /// row still waits for one, so a row claimed meanwhile records nothing.
 fn rejudge(
@@ -1094,8 +1198,9 @@ fn rejudge(
     actor: &str,
     red_at: &RedAt,
 ) -> Answer {
-    let Some((state, version, _)) = state_version(m, id) else {
-        return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
+    let (state, version, _) = match state_version_cause(m, id) {
+        Ok(at) => at,
+        Err(a) => return unread(a),
     };
     let kind = match outcome {
         "rejudged" => BeadEventKind::Rejudged { tip: tip.into() },
@@ -1107,7 +1212,7 @@ fn rejudge(
             deny: RedAt::bounded(&red_at.deny),
         },
     };
-    if event(
+    let wrote = event(
         m,
         "bead",
         id,
@@ -1115,16 +1220,26 @@ fn rejudge(
         &version,
         actor,
         &serde_json::to_string(&kind).unwrap_or_default(),
-    )
-    .0 == 0
-    {
-        return Answer::cert(APPLIED, "applied", format!("{outcome} tip={tip}"));
-    }
-    let mut a = Answer::cert(REFUSED, "refused", format!("{outcome} tip={tip}"));
-    a.stderr = format!(
-        "spira-lc certify: {id} is {state}; {outcome} of {tip} refused — nothing recorded\n"
     );
+    let refusal = format!("{id} is {state}; {outcome} of {tip} refused — nothing recorded");
+    let mut a = written(
+        id,
+        tip,
+        outcome,
+        wrote.clone(),
+        format!("{outcome} tip={tip}"),
+        String::new,
+    );
+    if wrote.0 == REFUSED {
+        a.stderr = format!("spira-lc certify: {refusal}\n");
+    }
     a
+}
+
+/// A row that could not be had, as the answer: nothing was recorded.
+fn unread(a: CertifyAnswer) -> Answer {
+    let detail = a.evidence.clone().unwrap_or_default();
+    typed("cannot-tell", detail, a)
 }
 
 fn certify(
@@ -1140,47 +1255,55 @@ fn certify(
         return rejudge(m, id, tip, outcome, detail, actor, red_at);
     }
     let (state, version) = match reach_submitted(m, id, tip, outcome, detail, actor) {
-        Some(Ok(at)) => at,
-        Some(Err(held)) => {
-            let mut a = Answer::cert(
-                REFUSED,
+        Ok(Ok(at)) => at,
+        Ok(Err(held)) => {
+            let line = tip_mismatch(id, &held, tip);
+            let mut a = typed(
                 "skip",
                 format!("{outcome} tip={tip} — stale, row is at {held}"),
+                CertifyAnswer::new(CertifyResult::Refused)
+                    .because(CertifyCause::Stale, &line)
+                    .holding(&held),
             );
-            a.stderr = tip_mismatch(id, &held, tip);
+            a.stderr = line;
             return a;
         }
-        None => {
-            return Answer::cert(CANNOT_TELL, "cannot-tell", "no lifecycle row yet".into());
-        }
+        Err(a) => return unread(a),
     };
     // A pass on a row already CERTIFIED at this tip (reach_submitted resubmits or refuses any
     // other tip) is the same verdict again: idempotent success, no event. Answering "skip" made a
     // fail-closed caller treat a certified bead as uncertified (sp-e9o2y's CHECK6).
     if state == "CERTIFIED" && matches!(outcome, "pass" | "submit") {
-        return Answer::cert(
-            APPLIED,
+        return typed(
             "already",
             format!("{outcome} tip={tip} — already CERTIFIED"),
+            CertifyAnswer::new(CertifyResult::Already),
         );
     }
     if outcome == "submit" {
         return if state == "SUBMITTED" {
-            Answer::cert(APPLIED, "submitted", format!("submitted tip={tip}"))
+            typed(
+                "submitted",
+                format!("submitted tip={tip}"),
+                CertifyAnswer::new(CertifyResult::Applied),
+            )
         } else {
-            Answer::cert(
-                REFUSED,
+            let why = format!("state={state} tip={tip} outcome=submit — not SUBMITTED");
+            typed(
                 "skip",
-                format!("state={state} tip={tip} outcome=submit — not SUBMITTED"),
+                why.clone(),
+                CertifyAnswer::new(CertifyResult::Refused)
+                    .because(CertifyCause::NotSubmitted, &why),
             )
         };
     }
     let in_round = state == "IN_DELIVERY" && outcome == "red";
     if state != "SUBMITTED" && !in_round {
-        let mut a = Answer::cert(
-            REFUSED,
+        let why = format!("state={state} tip={tip} outcome={outcome} — not SUBMITTED");
+        let mut a = typed(
             "skip",
-            format!("state={state} tip={tip} outcome={outcome} — not SUBMITTED"),
+            why.clone(),
+            CertifyAnswer::new(CertifyResult::Refused).because(CertifyCause::NotSubmitted, &why),
         );
         a.stderr = format!(
             "spira-lc certify: {id} is {state}, not SUBMITTED; gated {tip} — nothing recorded\n"
@@ -1191,28 +1314,33 @@ fn certify(
         // The stale-tip check is a read: one that could not tell refuses to apply, never skips
         // the check (sp-cxfgj5).
         let Some((_, _, row)) = state_version(m, id) else {
-            return Answer::cert(
-                CANNOT_TELL,
+            let why = format!("{outcome} tip={tip} — the row's tip could not be read");
+            return typed(
                 "cannot-tell",
-                format!("{outcome} tip={tip} — the row's tip could not be read"),
+                why.clone(),
+                CertifyAnswer::new(CertifyResult::Unavailable)
+                    .because(CertifyCause::TipUnreadable, &why),
             );
         };
         let row_tip = bead_field(&row, "tip");
         if row_tip != tip {
-            return Answer::cert(
-                REFUSED,
+            let why = format!("{outcome} tip={tip} — stale, row is at {row_tip}");
+            return typed(
                 "skip",
-                format!("{outcome} tip={tip} — stale, row is at {row_tip}"),
+                why.clone(),
+                CertifyAnswer::new(CertifyResult::Refused)
+                    .because(CertifyCause::Stale, &why)
+                    .holding(&row_tip),
             );
         }
         let reason = bead_field(&row, "reason");
         if outcome == "nothing"
             && lifecycle::bead::certifies_nothing(BeadState::Submitted, Some(&reason))
         {
-            return Answer::cert(
-                APPLIED,
+            return typed(
                 "already",
                 format!("nothing tip={tip} — already recorded"),
+                CertifyAnswer::new(CertifyResult::Already),
             );
         }
     }
@@ -1231,14 +1359,16 @@ fn certify(
         "infra" => BeadEventKind::GateInfra { tip: tip.into() },
         "nothing" => BeadEventKind::GateNothing { tip: tip.into() },
         other => {
-            return Answer::cert(
-                CANNOT_TELL,
+            let why = format!("unknown outcome {other}");
+            return typed(
                 "cannot-tell",
-                format!("unknown outcome {other}"),
-            )
+                why.clone(),
+                CertifyAnswer::new(CertifyResult::Refused)
+                    .because(CertifyCause::UnknownOutcome, &why),
+            );
         }
     };
-    if event(
+    let wrote = event(
         m,
         "bead",
         id,
@@ -1246,25 +1376,27 @@ fn certify(
         &version,
         actor,
         &serde_json::to_string(&kind).unwrap_or_default(),
+    );
+    let marked = if in_round {
+        " (in delivery — marked for eject)"
+    } else {
+        ""
+    };
+    written(
+        id,
+        tip,
+        outcome,
+        wrote,
+        format!("{outcome} tip={tip}{marked}"),
+        || {
+            state_version(m, id)
+                .map(|(_, _, row)| bead_field(&row, "tip"))
+                .unwrap_or_default()
+        },
     )
-    .0 == 0
-    {
-        let marked = if in_round {
-            " (in delivery — marked for eject)"
-        } else {
-            ""
-        };
-        return Answer::cert(APPLIED, "applied", format!("{outcome} tip={tip}{marked}"));
-    }
-    let held = state_version(m, id)
-        .map(|(_, _, row)| bead_field(&row, "tip"))
-        .unwrap_or_default();
-    let mut a = Answer::cert(REFUSED, "refused", format!("{outcome} tip={tip}"));
-    a.stderr = tip_mismatch(id, &held, tip);
-    a
 }
 
-/// The gate finds a stale verdict in this answer by the words "tip mismatch".
+/// The human's line for a stale verdict; nothing decides on its words.
 fn tip_mismatch(id: &str, held: &str, tip: &str) -> String {
     format!("spira-lc certify: {id} refused: tip mismatch: held {held}, gated {tip}\n")
 }
