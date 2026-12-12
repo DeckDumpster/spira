@@ -158,8 +158,5 @@ up to `--max`.
 ## How it is tested
 
 Unit tests cover argument parsing, the refusals, the mirror, the audit's extraction and the store protocol
-of `Book` against a scripted store. The integration tests (feature `integration`) are `tests/code.rs` for
-generation, drift, pointers and frontmatter; `tests/law_synth.rs` and
-`tests/wiki_commit.rs`, which run the two scripts against temporary git repositories, including lock
-contention and a refused push; and `tests/prompt_paths.rs` for the rune audit. An end-to-end `enact` against
-a live store and a real wiki remote is not run here.
+of `Book` against a scripted store. An end-to-end `enact` against a live store and a real wiki remote is not run here.
+The tree's own persona prompts are checked by the `persona-prompt-refs` rule of `spira-lint`, not here.

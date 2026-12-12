@@ -29,6 +29,7 @@ pub mod rules;
 pub mod rust_test;
 #[cfg(test)]
 mod rustfmt_tests;
+pub mod tool_refs;
 
 /// One file in the walk.
 pub struct Entry {
@@ -379,6 +380,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "bare-unit-name",
     "test-real-clock",
     "workspace-license",
+    "persona-prompt-refs",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -969,6 +971,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::payload_argv::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/payload_argv.rs", r)),
+    );
+    all.extend(
+        rules::persona_prompt_refs::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/persona_prompt_refs.rs", r)),
     );
     all.extend(
         rules::plan_matrix::rules()

@@ -60,8 +60,8 @@ source files kept in the tree under `spira-lint/`, and of the other declaration 
 The walk asks git for the tracked files and for the untracked files that are not ignored, and remembers which
 is which. File contents are read on first use and cached, so a file read by ten rules is read once.
 
-A rule is one module under `src/rules/`. The build script collects every module in that directory, so adding
-a file adds a rule with no list to edit. A rule states its name, which files it applies to, how to check the
+A rule is one module under `src/rules/`, listed in `rules/mod.rs` and `all_rules_with_source`; a test holds
+that list to the directory. A rule states its name, which files it applies to, how to check the
 walk, a text (required: `Rule::hint` has no default), and optionally an allow file, a checked count, and a report. The dwarf shows every rule's text to a builder working an item in the home repository, so the text is the craft to follow, in one to three sentences.
 Rules are independent and are checked on up to eight threads; output order is fixed by rule order, never by
 which thread finished first.
@@ -115,15 +115,15 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Twelve rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock` and `workspace-license`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock`, `workspace-license` and `persona-prompt-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
-The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+Each module holds one rule, except `config_delta.rs` and `round_record_readers.rs`, which define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |
@@ -180,6 +180,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
 | `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow` (a count of crates) |
 | `payload-argv-lint` | A JSON payload handed to an interpreter through argv or the environment instead of stdin. An argument or environment string over the kernel's size limit fails the exec, and the caller reads empty output. | `spira/payload-argv-lint-allow` (one case-insensitive regex per line, matched against `<path>:<line>: <source line>`; a regex that does not compile is an error) |
+| `persona-prompt-refs` | A `spira/runes/*.md` line naming a tool, verb or `{{…}}` path the tree does not ship. With a base, also a bare `tool verb` whose bin the branch renamed or dropped. `rule audit` asks the same matcher (`tool_refs`) of an installed release. | none |
 | `plan-matrix` | A Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |
 | `process-exit-in-library` | A call to `process::exit` outside `fn main`. | `spira-lint/process-exit-in-library-allow` |
