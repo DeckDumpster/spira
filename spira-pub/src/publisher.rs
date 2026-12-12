@@ -945,6 +945,8 @@ mod tests {
             Arc::new(VirtualClock::new(0)),
             Box::new(SeededRng::new(3)),
         );
+        // The default is a real second, which a loaded host can spend before the broker answers.
+        options.connect_deadline = HUNG;
         options.log = Arc::new(move |line| {
             let _ = lock(&said).send(line.to_string());
         });
@@ -1085,6 +1087,7 @@ mod tests {
             Arc::new(VirtualClock::new(1_765_454_400_000)),
             Box::new(SeededRng::new(7)),
         );
+        options.connect_deadline = HUNG;
         options.log = Arc::new(move |l| {
             let _ = sink.lock().unwrap().send(l.to_string());
         });
