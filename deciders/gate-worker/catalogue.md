@@ -4,7 +4,7 @@
 
 **Reads:** The local gate queue and the admission slots (`gate.worker.observe` of `worker-git`)
 
-**Writes or publishes:** Claims a job, starts the gate as a transient unit, keeps the newest output files, files the verdict (`complete`), discards a job it should not hold, withdraws the gate of a bead sent back from `SUBMITTED` to `REWORK` (`gate.worker.withdraw`: its queued job is dropped, its running gate is cancelled), recovers a slot after a restart
+**Writes or publishes:** Claims a job, starts the gate as a transient unit, keeps the newest output files, files the verdict (`complete`), discards a job it should not hold, withdraws the gate of a bead sent back from `SUBMITTED` to `REWORK` (`gate.worker.withdraw`: its queued job is dropped, its running gate is cancelled), recovers a slot after a restart, returns a claimed file its slot does not hold to the inbox (`gate.worker.return`)
 
 **Library:** `deciders` (the decision and the messages to the program); `worker-git` (the queue, tip and verdict work); `worker-host` (`unit.start`)
 

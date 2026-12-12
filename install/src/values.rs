@@ -49,8 +49,6 @@ pub struct HostValues {
     pub toml: String,
     /// `SPIRA_WATCHDOG_EVERY_SECS`: seconds between the watchdog's passes on its timer.
     pub watchdog_every_s: String,
-    /// `SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`: seconds between `spira-heimdall`'s passes on its timer.
-    pub heimdall_every_s: String,
     /// The MQTT broker's Unix socket, its only listener (`spira_config::broker::socket_path`).
     pub broker_socket: String,
     /// The Unix user a SYSTEM unit runs as (`@SPIRA_UNIT_USER@`); set only by the phase that installs one.
@@ -222,7 +220,6 @@ mod tests {
             sccache_dav_root: "run/sccache-dav".into(),
             repo_map: "".into(),
             watchdog_every_s: "60".into(),
-            heimdall_every_s: "120".into(),
             unit_user: String::new(),
             broker_socket: "run/fixture-broker.sock".into(),
         }

@@ -86,10 +86,9 @@ pub fn build(inputs: &Inputs) -> Manifest {
     // wedged or absent. Rendered from watchdog::render, not from a template file.
     m.units.push(t("spira-watchdog.service", false));
     m.units.push(t("spira-watchdog.timer", true));
-    // heimdall's checks run in `spira-heimdall`, on a timer of their own, so they go on while the
-    // scheduler is down. Rendered from watchdog::render, not from a template file.
-    m.units.push(t("spira-heimdall-watch.service", false));
-    m.units.push(t("spira-heimdall-watch.timer", true));
+    // heimdall's checks run in `spira-heimdall serve`, a resident unit of its own, so they go on
+    // while the scheduler is down.
+    m.units.push(t("spira-heimdall-watch.service", true));
 
     // spira-lc.service: a SYSTEM unit installed by the root installer's --system-user phase,
     // never by the per-instance flow this manifest drives.

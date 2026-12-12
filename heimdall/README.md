@@ -3,8 +3,8 @@
 `heimdall` is the library that judges whether the work loop itself is running. It turns a set of readings
 (when the sentinel task last fired, how old the bead mirror is, the newest gate results, which builders have
 gone silent) into named alert causes, debounces them so one bad sample raises nothing, and describes the
-writes that announce them. It repairs nothing. Its program, `spira-heimdall pass`, runs on its own timer
-(`SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`), apart from the scheduler, so it goes on watching while the scheduler is down.
+writes that announce them. It repairs nothing. Its program, `spira-heimdall serve`, is a resident unit
+apart from the scheduler, so it goes on watching while the scheduler is down. `spira-heimdall pass` is one look, run by hand.
 It gathers the readings, calls the pure functions here and performs the writes through the lifecycle store, the
 broker and the mail library. `watch::decide` is its decision entry point; the debounce counters, the alarm set and
 the broker outage record are carried between passes in `$SPIRA_RUN/heimdall.state.json`.
@@ -38,11 +38,34 @@ The alert causes `classify` can produce:
 | `facts-unavailable/<task>` | A scheduler task's turns have all lacked their facts for longer than `facts_secs`: the alert says the task is stopped and names its age, turn count and latest reason. Not judged while the world is halted or draining; an unreadable `scheduler status` holds a raised one. |
 | `broker-down` | The broker refused or timed out a connect on two passes running (handled in `broker`, not `classify`). |
 
-Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
+## When it looks
+
+An idle host costs nothing: no process start, no store call, no write to `heimdall.state.json`, no metric
+push. The program looks again only on a cause, or on a deadline it armed from a fact it read (`wake::next_look`).
+
+| Cause | Heard by |
+|---|---|
+| A gate row written, a heimdall condition changed | the store's `watch` over `telemetry/sections/Gate/` and `conditions/heimdall/` |
+| A `dwarf/<bead>.still` written or removed; `world.halted` or `world.draining` created or removed | inotify on `<run>/dwarf` and `<run>` |
+| The sentinel's owed wake or a task's facts run changing in `scheduler status` | the store's `watch` over the runtime's journal (`runtime/state/`, `runtime/schedule/`), then one `scheduler status` call; a journal turn that moved neither is not a look |
+
+| Deadline | At |
+|---|---|
+| The sentinel's owed wake | `next_due_at` + `SPIRA_HEIMDALL_PASS_STALE` (+1 s: the first second the age is over it) |
+| A still file | `since` + `SPIRA_HEIMDALL_STILL_SECS` (+1 s) |
+| A facts run | `since` + `SPIRA_HEIMDALL_FACTS_SECS` (+1 s) |
+| A key counting toward its raise or clear | `SPIRA_HEIMDALL_SIGHT_SECS` after the sighting |
+| A raised key | `SPIRA_HEIMDALL_REFRESH` after its last write |
+| A read that failed (the store, `scheduler status`, the Gate section) | `SPIRA_HEIMDALL_SIGHT_SECS` on |
+
+The one look kept on a period is the broker's, every `SPIRA_HEIMDALL_BROKER_SECS`: a hung broker announces
+nothing. A connect that finds the outage as it was does nothing else; one that changes it makes a full look
+with its reading. A dwarf whose holder dies without removing its still file is not heard until the next cause.
+
+Config keys are read by the program, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
 `SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`,
 `SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_COLD_STREAK` (the cold run's
-length; 0 turns the check off), `SPIRA_HEIMDALL_STILL_SECS`, `SPIRA_HEIMDALL_FACTS_SECS`, and the cadence key
-`SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`.
+length; 0 turns the check off), `SPIRA_HEIMDALL_STILL_SECS`, `SPIRA_HEIMDALL_FACTS_SECS`, `SPIRA_HEIMDALL_SIGHT_SECS` and `SPIRA_HEIMDALL_BROKER_SECS`.
 
 Topics published: one retained value per firing key on `alarm/<key>` (the key passed through
 `spira_pub::segment`), as publisher `heimdall`. The broker check connects as `heimdall-check` so its coming
@@ -56,8 +79,8 @@ and going does not mark the resident publisher gone.
   crate never writes a condition's acknowledgement or silence fields.
 - `<run>/heimdall.alerts.json`, the fallback file: a JSON object with `at`, `db_reachable`, `db_write_ok`,
   `why` and the list of firing alerts. It exists only while the store could not be written.
-- The debounce counters, the alarm set and the broker outage record are not files here; the task journals
-  them as its carried state.
+- The debounce counters, the alarm set and the broker outage record are not files here; the program carries
+  them in `heimdall.state.json`, rewritten only when they change.
 
 ## How it works
 

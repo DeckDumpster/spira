@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=heimdall
+DOC=Seconds between Heimdall's connects to the broker. The broker cannot announce its own failure, so this is the one look Heimdall keeps on a period; a connect that finds the outage as it was writes nothing.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_HEIMDALL_BROKER_SECS:=120}"
+SPIRA_CONF_DEFAULT_EOF

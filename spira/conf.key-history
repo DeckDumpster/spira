@@ -922,3 +922,5 @@ source_check_label
 source_check_catchup_max
 source_check_deadline_secs
 round_vm_ctr_fit_secs
+heimdall_sight_secs
+heimdall_broker_secs

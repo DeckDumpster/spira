@@ -12244,6 +12244,103 @@ fn a_fault_reporting_inputs_ejects_only_the_suspect_whose_diff_reaches_them() {
     );
 }
 
+fn kept_in(t: &T) -> Vec<spira_config::kept_suspects::KeptSet> {
+    spira_config::kept_suspects::read(&t.s().run, "spira")
+}
+
+#[test_id(tkq0001)]
+#[test]
+fn suspects_whose_diffs_both_reach_the_reported_inputs_are_kept_together_not_ejected() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    seed_faulted_pass(&t, "sp-a,sp-b");
+    member_changes(&t, "round", "ta", &["spira/container-client.sh"]);
+    member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
+    member_changes(&t, "round", "tc", &["round-vm/src/run.rs"]);
+    metrics_ready_fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    let a = comment_on(&t, "sp-a");
+    assert!(
+        a.contains("sp-b")
+            && a.contains("metrics-ready")
+            && a.contains("spira/container-client.sh")
+            && a.contains("units-install: no such unit"),
+        "{a}"
+    );
+    assert!(comment_on(&t, "sp-b").contains("sp-a"));
+    assert_eq!(
+        kept_in(&t),
+        vec![spira_config::kept_suspects::KeptSet {
+            round: batch,
+            members: vec!["sp-a".into(), "sp-b".into()]
+        }]
+    );
+}
+
+#[test_id(tkq0002)]
+#[test]
+fn a_fault_with_no_inputs_and_every_member_a_suspect_keeps_them_and_records_the_set() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    seed_faulted_pass(&t, "sp-a,sp-b");
+    fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(!t.lib.has("bead_reopen"), "{:?}", t.lib.calls.borrow());
+    assert!(comment_on(&t, "sp-a").contains("reports no inputs and every member is a suspect"));
+    assert_eq!(kept_in(&t).len(), 1);
+    assert_eq!(kept_in(&t)[0].members, ["sp-a", "sp-b"]);
+}
+
+#[test_id(tkq0003)]
+#[test]
+fn a_kept_suspect_that_faults_a_pass_alone_is_ejected_and_its_set_lifts() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    seed_faulted_pass(&t, "sp-a,sp-b");
+    spira_config::kept_suspects::keep(
+        &t.s().run,
+        "spira",
+        spira_config::kept_suspects::KeptSet {
+            round: "earlier".into(),
+            members: vec!["sp-a".into(), "sp-b".into()],
+        },
+    )
+    .unwrap();
+    fault_next_pass(&t);
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}", t.err());
+
+    assert!(
+        t.lib.has("bead_reopen sp-a eject-red"),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    assert!(kept_in(&t).is_empty());
+}
+
 #[test_id(t2h46ah)]
 #[test]
 fn a_suspect_whose_diff_changes_only_the_faulting_steps_own_program_is_ejected_naming_it() {

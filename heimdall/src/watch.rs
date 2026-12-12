@@ -31,6 +31,8 @@ pub const KEYS: &[&str] = &[
     "SPIRA_HEIMDALL_COLD_STREAK",
     "SPIRA_HEIMDALL_STILL_SECS",
     "SPIRA_HEIMDALL_FACTS_SECS",
+    crate::wake::SIGHT_KEY,
+    crate::wake::BROKER_KEY,
 ];
 
 /// One effect a pass asks for: its name, its idempotency key, its input and its deadline.
