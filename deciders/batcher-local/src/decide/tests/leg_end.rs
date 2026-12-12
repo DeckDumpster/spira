@@ -140,6 +140,14 @@ fn a_certify_that_faulted_in_its_setup_is_certified_again_with_no_recut_then_par
     assert_eq!(state_of(&parked.carry), State::Idle);
 }
 
+#[test_id(tn4cw8y)]
+#[test]
+fn the_text_of_a_round_parked_on_a_setup_fault_quotes_the_round_fault_line_whole() {
+    let text = setup_fault_parked(BACKEND_DOWN, "B1", 2);
+    assert!(text.starts_with(BACKEND_DOWN), "{text}");
+    assert!(!text.contains("its mender gave no answer"), "{text}");
+}
+
 #[test_id(tpb2x7k)]
 #[test]
 fn an_attribution_that_found_a_setup_fault_certifies_again_and_remembers_no_identity() {

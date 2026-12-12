@@ -3948,9 +3948,9 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
 /// pass left no suite or test phase result. `None` for any pass that ran something.
 fn setup_fault(results: &Path, ran_suites: bool) -> Option<String> {
     if ran_suites
-        || TEST_PHASES
+        || round_codes::RAN_PAST_SETUP
             .iter()
-            .any(|(file, _)| results.join(file).exists())
+            .any(|f| results.join(f).exists())
     {
         return None;
     }
@@ -5383,9 +5383,7 @@ fn certify_pass_run(
         } else if out.rc == VM_LOST {
             say_fault(w, "vm-lost: the round VM died under the pass");
             return lost_vm_pass(w, label, batch, &out.err);
-        } else if let Some(line) = setup_fault(&results, results.join("ci.started").exists())
-            .filter(|_| out.rc != 0 && !results.join("ci.result").exists())
-        {
+        } else if let Some(line) = setup_fault(&results, false).filter(|_| out.rc != 0) {
             return setup_fault_pass(w, label, batch, &line, &out.err);
         } else if out.rc != 0 {
             let why = round_fault(&results).map_or_else(

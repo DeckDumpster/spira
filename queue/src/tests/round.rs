@@ -11749,6 +11749,16 @@ fn a_pass_that_faulted_in_its_setup_twice_is_no_verdict_and_ejects_no_member() {
     }
     assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
     assert!(!t.err().contains("the member is the cause"), "{}", t.err());
+    assert!(t.err().contains(BACKEND_DOWN), "{}", t.err());
+    assert!(
+        !t.lib
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.contains("round-unjudged")),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
     assert!(kv_of(&t, "round")["members"].contains("sp-a"));
 }
 

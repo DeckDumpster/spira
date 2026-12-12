@@ -729,12 +729,9 @@ const CI_RESULT: &str = "ci";
 pub fn prior_setup_fault_in(results: &Path) -> Option<String> {
     let ran = !filter_reds_in(results).is_empty()
         || !prior_red_suites_in(results).is_empty()
-        || prior_build_output_in(results).is_some()
-        || TEST_PHASES
+        || round_codes::RAN_PAST_SETUP
             .iter()
-            .any(|(json, _)| results.join(json).exists())
-        || io::result_status(results, CI_RESULT).is_some()
-        || results.join("ci.started").exists();
+            .any(|f| results.join(f).exists());
     if ran {
         return None;
     }

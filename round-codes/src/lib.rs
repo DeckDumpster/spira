@@ -46,6 +46,16 @@ pub const SETUP_PHASES: [&str; 3] = ["preflight", "pull", "image"];
 /// The file in a pass's results where round-vm writes the fault it named.
 pub const ROUND_FAULT_FILE: &str = "round-fault.out";
 
+/// The files whose presence in a pass's results says the pass got past its setup: a test phase's
+/// result, the repository's own CI entry starting or ending, or the workspace build's output.
+pub const RAN_PAST_SETUP: [&str; 5] = [
+    "unit.json",
+    "integration.json",
+    "ci.started",
+    "ci.result",
+    "workspace-build.out",
+];
+
 /// The first line of a `round-fault.out`, `ROUND-FAULT: FAULT ... phase=<name> rc=<n>: ...`.
 pub const ROUND_FAULT_PREFIX: &str = "ROUND-FAULT: ";
 

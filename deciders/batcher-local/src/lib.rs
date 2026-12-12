@@ -4212,7 +4212,7 @@ impl Machine<'_> {
         } else {
             self.go(Trigger::CertifyLostSpent);
         }
-        self.finish(pace::Outcome::Infra, &format!("{line}\nthe pass of {batch} faulted in its setup before any suite or test phase ran, {} times running; the round is parked open for the orphan re-drive and no member is charged", self.rc.setup_faults + 1));
+        self.finish(pace::Outcome::Infra, &setup_fault_parked(line, &batch, self.rc.setup_faults + 1));
     }
 
     /// `queue round certify` exited HOST_SLOT_HELD: round-vm never got the host round slot, so
@@ -5088,4 +5088,9 @@ fn setup_fault_line_of(out: &str) -> String {
             || "ROUND-FAULT: (the pass named no line)".to_string(),
             |l| l.trim_end().to_string(),
         )
+}
+
+/// What a round parked on a setup fault says: the `ROUND-FAULT:` line whole, then what was done.
+pub fn setup_fault_parked(line: &str, batch: &str, passes: u32) -> String {
+    format!("{line}\nthe pass of {batch} faulted in its setup before any suite or test phase ran, {passes} times running; the round is parked open for the orphan re-drive and no member is charged")
 }
