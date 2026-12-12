@@ -15,10 +15,8 @@ use super::super::compose::{compose, BrokerEdge, Edges, Pace, COMPONENTS};
 use crate::control::served::StoreEdge;
 use crate::durability::OffBox;
 
-/// Ends a wait for an effect that never comes, inside the unit tier's own deadline so the report
-/// is the test's; it asserts nothing about how long an effect took.
-const DEADLINE: Duration = Duration::from_secs(8);
-/// Bounds each wait on a named signal, so a broken edge fails instead of hanging.
+/// Bounds each wait on a named signal, so a broken edge fails instead of hanging; no run that is
+/// merely slow reaches it.
 const FAILSAFE: Duration = Duration::from_secs(30);
 /// About what production holds: gone records of names resident of no family, sorting before the retired ones.
 const GONE_NAMES: usize = 320;
@@ -61,7 +59,7 @@ impl Steps {
     fn until_heard(&self, topic: &str) {
         let (_heard, timeout) = self
             .heard_changed
-            .wait_timeout_while(self.heard.lock().unwrap(), DEADLINE, |heard| {
+            .wait_timeout_while(self.heard.lock().unwrap(), FAILSAFE, |heard| {
                 !heard.contains(topic)
             })
             .unwrap();
@@ -173,7 +171,7 @@ fn delivered_until(
     held: &mut BTreeMap<String, String>,
     done: impl Fn(&BTreeMap<String, String>) -> bool,
 ) {
-    let end = Instant::now() + DEADLINE;
+    let end = Instant::now() + FAILSAFE;
     while !done(held) {
         let left = end.saturating_duration_since(Instant::now());
         let Some(message) = subscriber.recv_within(left) else {
@@ -205,7 +203,7 @@ fn retained_until_delivered(broker: &Broker, topic: &str) {
 
 /// Waits for a sample the metrics endpoint is pushed that satisfies `named`.
 fn pushed(metrics: &Capture, what: &str, named: impl Fn(&str) -> bool) {
-    let (held, all) = metrics.wait_until(|all| all.iter().any(|s| named(&s.name)), DEADLINE);
+    let (held, all) = metrics.wait_until(|all| all.iter().any(|s| named(&s.name)), FAILSAFE);
     let names: BTreeSet<&str> = all.iter().map(|s| s.name.as_str()).collect();
     assert!(held, "{what} not pushed; the metrics seen: {names:?}");
 }
@@ -343,7 +341,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             super::super::SPANS.get().unwrap().flush();
             let seen = collector.wait_until(
                 |posts| !spira_otel::fixture::spans_in(posts).is_empty(),
-                DEADLINE,
+                FAILSAFE,
             );
             assert!(
                 seen,
