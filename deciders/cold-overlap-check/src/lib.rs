@@ -52,6 +52,7 @@ pub struct Decide;
 
 impl Probe for Decide {
     const FACT: &'static str = READ;
+    const SAMPLED: bool = true;
     const CAUSE: &'static str = "cold-overlap";
     type Config = Config;
     type Own = ();
@@ -73,8 +74,14 @@ impl Probe for Decide {
 impl Decider for Decide {
     type State = Carry<()>;
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["host/pressure"];
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &Config) -> u64 {
         EVERY_MS
     }
 

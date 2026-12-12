@@ -85,11 +85,11 @@ fn standing(watch: &Watching, snap: &Snapshot) -> Vec<Standing> {
         .collect()
 }
 
-fn unchanged(carry: &Carry, effects: Vec<Effect>, next_wake_ms: Option<u64>) -> Decision<Carry> {
+fn unchanged(carry: &Carry, effects: Vec<Effect>) -> Decision<Carry> {
     Decision {
         effects,
         carry: carry.clone(),
-        next_wake_ms,
+        next_wake_ms: None,
     }
 }
 
@@ -109,15 +109,14 @@ impl Decide {
 
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
-        let wake = Some(input.now_ms + input.config.interval_ms);
         let Ok(facts) = input.facts else {
-            return unchanged(carry, vec![], wake);
+            return unchanged(carry, vec![]);
         };
         let Ok(body) = facts.read(VERDICT) else {
-            return unchanged(carry, vec![], wake);
+            return unchanged(carry, vec![]);
         };
         let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
-            return unchanged(carry, vec![], wake);
+            return unchanged(carry, vec![]);
         };
         if snap.checked_at.is_some() && snap.error.is_some() {
             let asked = asked_with(
@@ -131,12 +130,9 @@ impl Decide {
                 input: asked,
                 deadline_ms: DEADLINE_MS,
             };
-            return unchanged(carry, vec![Effect::Probe(probe)], wake);
+            return unchanged(carry, vec![Effect::Probe(probe)]);
         }
-        Decision {
-            next_wake_ms: wake,
-            ..self.judged(input, &snap)
-        }
+        self.judged(input, &snap)
     }
 }
 
@@ -175,19 +171,19 @@ impl Decider for Decide {
                 let again = serde_json::from_str(&asked.input)
                     .ok()
                     .and_then(|lost| resend(&lost, &carry.watch.published));
-                unchanged(carry, again.map(Effect::Publish).into_iter().collect(), None)
+                unchanged(carry, again.map(Effect::Publish).into_iter().collect())
             }
             Event::Answered {
                 asked,
                 outcome: Outcome::Succeeded(body),
             } if asked.name == OBSERVE => {
                 let Ok(mut snap) = serde_json::from_str::<Snapshot>(&asked.input) else {
-                    return unchanged(carry, vec![], None);
+                    return unchanged(carry, vec![]);
                 };
                 snap.activating = body.trim() == "true";
                 self.judged(input, &snap)
             }
-            _ => unchanged(carry, vec![], None),
+            _ => unchanged(carry, vec![]),
         }
     }
 }

@@ -139,6 +139,7 @@ pub struct Decide;
 
 impl Probe for Decide {
     const FACT: &'static str = READ;
+    const SAMPLED: bool = true;
     const CAUSE: &'static str = "disk-room";
     type Config = Config;
     type Own = Samples;
@@ -171,6 +172,10 @@ impl Decider for Decide {
     type Config = Config;
 
     fn min_gap_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &Config) -> u64 {
         EVERY_MS
     }
 

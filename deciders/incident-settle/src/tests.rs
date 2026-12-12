@@ -641,7 +641,7 @@ fn a_failed_close_or_note_or_label_reopens_the_incident_and_is_looked_at_again_a
         let d = turn(&at(&[("i1", phase)]), &wrote(kind, false, "i1"));
         assert_eq!(d.carry.incidents["i1"], Phase::Open, "{kind:?}");
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "{kind:?}");
+        assert_eq!(d.next_wake_ms, None, "{kind:?}");
     }
 }
 

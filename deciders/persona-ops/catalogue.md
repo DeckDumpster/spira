@@ -1,6 +1,6 @@
 ### `persona.ops`
 
-**Trigger:** A change to the ops rune; a message on `persona/ops/pass`, `world/state` or `stop/#`; the end of its session (`unit.ran`); its own wake (a pause's end, a cadence after a failed attempt, the session's deadline); at least `SPIRA_RUNTIME_PERSONA_OPS_SECS` between two turns
+**Trigger:** A change to the ops rune; a message on `persona/ops/pass`, `world/state` or `stop/#`; the end of its session (`unit.ran`); its own wake (a pause's end, a turn's gap after a failed attempt while fewer than the runs that raise an ask are red, the session's deadline); at least `SPIRA_RUNTIME_PERSONA_OPS_SECS` between two turns
 
 **Reads:** The wanted sweep and its prompt from each message on `persona/ops/pass`, carried; the pause state, the world halt, the live sessions and the ops rune through `persona.ops.observe` of `worker-host`
 

@@ -348,7 +348,7 @@ fn an_observe_that_failed_or_timed_out_returns_to_idle_and_looks_again_a_cadence
         let d = turn(answered(OBSERVE, "", outcome.clone()), &observing(), NOW);
         assert_eq!(d.carry.state, State::Idle, "{outcome:?}");
         assert!(d.effects.is_empty(), "{outcome:?}");
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "{outcome:?}");
+        assert_eq!(d.next_wake_ms, None, "{outcome:?}");
     }
     let lost = turn(
         answered(
@@ -417,7 +417,7 @@ fn a_start_that_failed_ends_its_leg_and_is_recorded_with_its_detail_and_counted_
     let last = d.carry.last_start.clone().unwrap();
     assert_eq!((last.ok, last.detail.as_deref()), (false, Some("no slot")));
     assert!(requests(&d, METRIC)[0].input.contains("failed"));
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tm237fx)]
@@ -884,7 +884,7 @@ fn a_start_the_recheck_refuses_is_not_asked_for_and_is_recorded_and_counted_fail
             (false, Some(format!("{UNIT_START} builder: {why}")))
         );
         assert!(requests(&d, METRIC)[0].input.contains("failed"));
-        assert_eq!(d.next_wake_ms, Some(NOW + 5 + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -904,7 +904,7 @@ fn a_recheck_that_could_not_read_starts_nothing_and_looks_again_a_cadence_later(
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry.state, State::Idle);
     assert!(d.carry.starting.is_empty() && d.carry.in_flight.is_empty());
-    assert_eq!(d.next_wake_ms, Some(NOW + 5 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tl2yg1t)]

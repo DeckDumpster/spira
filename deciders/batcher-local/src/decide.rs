@@ -449,16 +449,10 @@ impl Decide {
         }))
     }
 
-    /// `unchanged`, and a look a cadence later when the turn's facts were not fetched.
+    /// `unchanged`, and the observe when the turn's facts were fetched.
     fn observing(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let mut decision = self.unchanged(input);
-        match self.observe(input) {
-            Some(observe) => decision.effects.push(observe),
-            None => {
-                let retry = input.now_ms + CADENCE_MS;
-                decision.next_wake_ms = Some(decision.next_wake_ms.map_or(retry, |at| at.min(retry)));
-            }
-        }
+        decision.effects.extend(self.observe(input));
         decision
     }
 
@@ -532,19 +526,13 @@ impl Decide {
     fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
         let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
-            return Decision {
-                next_wake_ms: Some(input.now_ms + CADENCE_MS),
-                ..self.unchanged(input)
-            };
+            return self.unchanged(input);
         };
         let wanted = Want::of(&input.carried.carry, &snap.rows_asked);
         if snap.rows_asked.iter().any(|id| !snap.rows_covered.contains(id)) {
             let mut waiting = self.unchanged(input);
-            waiting.next_wake_ms = Some(if wanted.rows == input.carried.want.rows {
-                input.now_ms + CADENCE_MS
-            } else {
-                input.now_ms
-            });
+            waiting.next_wake_ms =
+                (wanted.rows != input.carried.want.rows).then_some(input.now_ms);
             waiting.carry.want = wanted;
             return waiting;
         }
@@ -585,12 +573,6 @@ impl Decide {
         asked: &Asked,
         outcome: &Outcome,
     ) -> Decision<Kept> {
-        let lost = matches!(
-            outcome,
-            Outcome::TimedOut {
-                lost_at_restart: true
-            }
-        );
         let name = asked.name.as_str();
         let mut decision = match (name, outcome) {
             (UNIT_FACTS, Outcome::Succeeded(body)) => match ran_from_facts(&asked.input, body) {
@@ -635,11 +617,6 @@ impl Decide {
             .carry
             .asked
             .remove(&flight_key(&asked.name, &asked.input));
-        let failed = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
-        if failed && !lost && name != UNIT_FACTS {
-            let retry = input.now_ms + CADENCE_MS;
-            decision.next_wake_ms = Some(decision.next_wake_ms.map_or(retry, |at| at.min(retry)));
-        }
         decision
     }
 }

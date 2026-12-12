@@ -578,6 +578,10 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    fn period_ms(config: &Config) -> u64 {
+        config.look_gap_ms
+    }
+
     const ROWS: &'static [decider::Row] =
         &[decider::Row::Map("state"), decider::Row::Map("alerted")];
     const WATCHES: &'static [Watch] = &[

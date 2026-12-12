@@ -1,4 +1,4 @@
 name = "inbox-mail"
 mode = "act"
 effects = ["source-watchers.mail", "source-watchers.mail_check"]
-keys = []
+keys = ["SPIRA_MAIL"]

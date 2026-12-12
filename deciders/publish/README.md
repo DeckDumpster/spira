@@ -25,7 +25,7 @@ Its answer says what became of the plan:
 | `settled` | the remote holds the head and the publication is recorded: idle |
 | `dropped` | the landed head, the destination or the remote revision moved: nothing is mailed, and the repository is read again at once and planned from what is there now. A remote that diverged is refused and mailed once per head, as before |
 | `held` | something holds the publication (unpublished, a stopped lane, an open record, a red head with a live fix-forward): nothing is mailed, and the next look plans it again |
-| `missing` | no landed bead, or the head lacks its evidence: mailed once per head, with the command that produces the evidence; asked again a cadence later, and published once the evidence is recorded |
+| `missing` | no landed bead, or the head lacks its evidence: mailed once per head, with the command that produces the evidence; asked again at the next wake, and published once the evidence is recorded |
 | `busy` | the queue lock is held: asked again after the minimum gap, no mail |
 
 A request whose outcome is not known (a timeout, a lost reply, a restart) keeps its plan in the carry. The

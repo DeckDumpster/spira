@@ -88,7 +88,7 @@ impl Decide {
         Decision {
             effects,
             carry: next,
-            next_wake_ms: Some(at + input.config.interval_ms),
+            next_wake_ms: None,
         }
     }
 
@@ -150,7 +150,12 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Field("watch")];
-    const WATCHES: &'static [Watch] = &[Watch::Path(DIR_KEY), Watch::ConfigLayers];
+    const WATCHES: &'static [Watch] = &[
+        Watch::Path(DIR_KEY),
+        Watch::ConfigLayers,
+        Watch::ReleaseDirs,
+    ];
+    const TOPICS: &'static [&'static str] = &["ref/@land"];
     const UNITS: &'static [&'static str] = &[LANDING_RUN_UNIT];
     const UNITS_PAST_GAP: bool = true;
 

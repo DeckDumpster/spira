@@ -131,6 +131,7 @@ impl Probe for Decide {
 impl Decider for Decide {
     type State = Carry<Tally>;
     type Config = Config;
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS
@@ -339,7 +340,7 @@ mod tests {
         assert_eq!(p.name, READ);
         let asked: UnitsAsk = serde_json::from_str(&p.input).unwrap();
         assert_eq!(asked.units, [UNIT]);
-        assert_eq!(d.next_wake_ms, Some(1_000_000 + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(t8m9o5w)]

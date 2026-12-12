@@ -244,11 +244,11 @@ impl Default for Decide {
     }
 }
 
-fn unchanged(input: &Input<'_, Carry, Config>, next_wake_ms: Option<u64>) -> Decision<Carry> {
+fn unchanged(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
     Decision {
         effects: vec![],
         carry: input.carried.clone(),
-        next_wake_ms,
+        next_wake_ms: None,
     }
 }
 
@@ -272,13 +272,13 @@ impl Decide {
                 deadline_ms: DEADLINE_MS,
             })],
             carry: input.carried.clone(),
-            next_wake_ms: Some(input.now_ms + input.config.interval_ms),
+            next_wake_ms: None,
         }
     }
 
     fn observed(&self, input: &Input<'_, Carry, Config>, body: &str) -> Decision<Carry> {
         let Ok(seen) = serde_json::from_str::<Observed>(body) else {
-            return unchanged(input, None);
+            return unchanged(input);
         };
         let pass = judged(input, seen);
         let carry = input.carried;
@@ -349,7 +349,7 @@ impl Decider for Decide {
                 carry: input.carried.clone(),
                 next_wake_ms: None,
             },
-            _ => unchanged(input, None),
+            _ => unchanged(input),
         }
     }
 }

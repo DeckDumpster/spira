@@ -1,6 +1,6 @@
 #### `lock-holders-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes while the queue holds work past the stall bound; a change under `batches/`, `deliveries/`, `lifecycle/` or `planning/`, or to a ref; the instant the landing turns stalled
 
 **Reads:** The certified rows, the newest landing and the open rounds from the store, and the `queue.read` fact of `source-disk`: branches, the lock files' holders and the held alarms
 

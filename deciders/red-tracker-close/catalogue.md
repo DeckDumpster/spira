@@ -1,6 +1,6 @@
 ### `red-tracker-close` (CORE)
 
-**Trigger:** A change under `lifecycle/` or `planning/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/` or `planning/`; arms the end of a grace
 
 **Reads:** The live lifecycle rows, the open content rows and the rows by id of the fixes the live rows lack
 

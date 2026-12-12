@@ -1,6 +1,6 @@
 #### `cold-overlap-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes; a `host/pressure` sample or a unit's end
 
 **Reads:** The `cold-overlap.read` fact of `source-disk`: io PSI and how many cold builds hold the cold-build pool
 

@@ -9,6 +9,6 @@ the sentinel call's carry as its one declared fact: the task limit it judged and
 A gap past its grace is mailed once per streak on `flow.watch.mail`; a kind named in
 `SPIRA_RECONCILER_SHADOW_KINDS` is judged and recorded but not mailed. Every verdict goes to
 `flow.watch.status` as a `reconciler-status` row. It carries each invariant's streak, the streak
-last alerted for, and the word each last read as. A failed look is asked again one look gap later.
+last alerted for, and the word each last read as. A failed look is asked again at the next wake or the backstop.
 Otherwise it wakes when a grace ends, or when a reading next changes by time alone, no sooner than a
 look gap after the answer.

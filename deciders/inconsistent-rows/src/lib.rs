@@ -84,7 +84,7 @@ impl Decider for Decide {
         Decision {
             effects: vec![],
             carry: found.unwrap_or_else(|| input.carried.clone()),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 }
@@ -157,7 +157,7 @@ mod tests {
             config: &(),
         });
         assert_eq!(down.carry, carried);
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
         assert_eq!(turn("not json", &carried).carry, carried);
     }
 }

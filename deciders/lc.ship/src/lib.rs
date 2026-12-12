@@ -61,10 +61,11 @@ pub struct Snapshot {
 pub struct Carry {
     pub revlog: Option<u64>,
     pub snapshot: Option<u64>,
+    /// The drains that failed in a row.
+    pub failures: u32,
 }
 
-/// The cadence in milliseconds: the least time between two wakes, and how long a failed drain waits
-/// before it is asked again.
+/// `cadence_ms` is the least time between two wakes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub cadence_ms: u64,
@@ -144,7 +145,11 @@ impl Decider for Decide {
                 };
                 let (revlog, runs) = ask(REVLOG, DRAIN, &s.dir, &s.revlog, carry.revlog, now_ms);
                 let (snapshot, snaps) = ask(SNAPSHOT, DRAIN_SNAPSHOT, &s.dir, &s.snapshot, carry.snapshot, now_ms);
-                decision.carry = Carry { revlog, snapshot };
+                decision.carry = Carry {
+                    revlog,
+                    snapshot,
+                    failures: carry.failures,
+                };
                 decision.effects.extend(runs.into_iter().chain(snaps));
             }
             Event::Answered {
@@ -159,9 +164,12 @@ impl Decider for Decide {
                 } else {
                     decision.carry.snapshot = None;
                 }
-                let refused = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false });
-                if refused {
-                    decision.next_wake_ms = Some(now_ms + input.config.cadence_ms);
+                if outcome.failed() {
+                    decision.carry.failures = carry.failures.saturating_add(1);
+                    decision.next_wake_ms =
+                        decider::retry_at_ms(decision.carry.failures, now_ms);
+                } else if matches!(outcome, Outcome::Succeeded(_)) {
+                    decision.carry.failures = 0;
                 }
             }
             Event::Answered { .. } | Event::Heard { .. } => {}

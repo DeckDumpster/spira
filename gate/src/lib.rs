@@ -60,7 +60,7 @@ pub const USAGE: &str = "usage:
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> (--base <rev> | --all)             refuse an uncounted program start
   gate testenv-image --tree <dir> --base <rev>                      get the testenv image of a tree that changes its inputs
-  gate grafana-log < log                                           read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
+  gate grafana-log [--follow <copy>] < log                         read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit
   gate fence-run <name> --repo <root> --tip <sha> --base <ref> [--left-to-gate]   run one fence

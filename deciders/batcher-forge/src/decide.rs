@@ -11,7 +11,7 @@ use decider::{
 use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 
 use super::{
-    decide_with, on_outcome, Act, Batch, Carry, Leg, Opened, Policy, Snapshot, ACTS, CADENCE_MS,
+    decide_with, on_outcome, Act, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS,
     EFFECTS, EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
 };
 pub use crate::batcher_local::{Flight, OPEN_EFFECTS, POOL};
@@ -137,16 +137,6 @@ fn flying(facts: &Facts) -> Result<BTreeMap<String, Vec<String>>, String> {
     Ok(by_repo)
 }
 
-/// An open answered with the members that moved, which opened nothing: a refusal, looked at again
-/// like a failed one.
-fn refused_open(effect: &str, outcome: &Outcome) -> bool {
-    let Outcome::Succeeded(body) = outcome else {
-        return false;
-    };
-    effect == super::BATCH_OPEN
-        && serde_json::from_str::<Opened>(body).is_ok_and(|o| !o.moved.is_empty())
-}
-
 impl Decide {
     fn unchanged(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         Decision {
@@ -200,19 +190,15 @@ impl Decide {
     }
 
     fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
-        let retry = || Decision {
-            next_wake_ms: Some(input.now_ms + CADENCE_MS),
-            ..self.unchanged(input)
-        };
         let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
-            return retry();
+            return self.unchanged(input);
         };
         let mut open = match open_batches(input.facts) {
             Ok(open) => open,
             Err(why) => {
                 eprintln!("{NAME}: the open batches are unknown: {why}");
-                return retry();
+                return self.unchanged(input);
             }
         };
         let mut flying = match input.facts.map_err(str::to_string).and_then(flying) {
@@ -281,11 +267,7 @@ impl Decide {
                             input.now_ms,
                             recorded,
                         );
-                        let mut decision = self.stepped(input, next, acts);
-                        if open.is_err() || refused_open(effect, outcome) {
-                            decision.next_wake_ms = Some(input.now_ms + CADENCE_MS);
-                        }
-                        decision
+                        self.stepped(input, next, acts)
                     }
                     Err(_) => self.unchanged(input),
                 }
@@ -296,17 +278,6 @@ impl Decide {
             .carry
             .asked
             .remove(&flight_key(&asked.name, &asked.input));
-        let lost = matches!(
-            outcome,
-            Outcome::TimedOut {
-                lost_at_restart: true
-            }
-        );
-        let failed = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
-        if failed && !lost {
-            let retry = input.now_ms + CADENCE_MS;
-            decision.next_wake_ms = Some(decision.next_wake_ms.map_or(retry, |at| at.min(retry)));
-        }
         decision
     }
 }

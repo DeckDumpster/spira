@@ -91,8 +91,11 @@ fn a_wake_reads_the_stamps_and_a_stale_one_mails_red_once_across_the_wakes_after
     let (stream, tick) = boot();
     rig.tick(stream, tick).unwrap();
     assert_eq!((asked(&rig, OBSERVE), mails(&rig).len()), (1, 1));
-    rig.advance(3 * CADENCE_MS).unwrap();
-    assert!(asked(&rig, OBSERVE) > 1, "the cadence wakes it again");
+    for _ in 0..3 {
+        rig.advance(CADENCE_MS).unwrap();
+        rig.tick(stream, boot().1).unwrap();
+    }
+    assert!(asked(&rig, OBSERVE) > 1, "each wake reads again");
     let sent = mails(&rig);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].subject.contains(&format!("RED: a store has no good backup within {MAX_AGE_S}s")));
@@ -110,6 +113,7 @@ fn red_journaled_by_the_earlier_release_is_not_mailed_again_and_clears_once_when
     rig.tick(stream, tick).unwrap();
     assert_eq!((asked(&rig, OBSERVE), mails(&rig).len()), (1, 0), "still red: nothing is mailed twice");
     rig.advance(CADENCE_MS).unwrap();
+    rig.tick(stream, boot().1).unwrap();
     let sent = mails(&rig);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].subject.contains("CLEAR: every store has a fresh backup again"));
@@ -122,6 +126,8 @@ fn an_observe_that_failed_timed_out_or_was_lost_at_a_restart_mails_nothing_and_i
     let (stream, tick) = boot();
     failed.tick(stream, tick.clone()).unwrap();
     failed.advance(CADENCE_MS).unwrap();
+    assert_eq!(asked(&failed, OBSERVE), 1, "no timer reads again");
+    failed.tick(stream, tick.clone()).unwrap();
     assert_eq!((asked(&failed, OBSERVE), asked(&failed, MAIL)), (2, 0));
 
     let mut late = TaskRig::new(1, row()).unwrap().timing_out();

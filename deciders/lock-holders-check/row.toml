@@ -1,0 +1,3 @@
+[period]
+duty = "sampler"
+why = "taking a lock file sends no event"

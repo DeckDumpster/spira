@@ -274,7 +274,7 @@ fn hand_unstepped(
     Some(hysteresis::raise(limits, &row.row, now, &title, &body))
 }
 
-/// The one turn of a host row. A wake asks the source and arms the next at the backstop; the
+/// The one turn of a host row. A wake asks the source; the
 /// answer is judged and stepped on; a source that failed or did not answer is a reading that went
 /// unanswered; a refused incident is raised again.
 pub fn turn<C>(
@@ -287,12 +287,10 @@ pub fn turn<C>(
     let mut keep = input.carried.keep.clone();
     let mut asked_ms = input.carried.asked_ms;
     let mut effects = vec![];
-    let mut next_wake_ms = None;
     match input.event {
         Event::Woke => {
             effects.push(read(row.read, ask));
             asked_ms = input.now_ms;
-            next_wake_ms = Some(input.now_ms + limits.backstop_ms);
         }
         Event::Answered { asked, outcome } if asked.name == row.read => {
             let judged = match outcome {
@@ -332,6 +330,7 @@ pub fn turn<C>(
         }
         Event::Heard { .. } => {}
     }
+    let next_wake_ms = keep.next_wake_ms(input.now_ms, limits);
     decider::Decision {
         effects,
         carry: Carry { keep, asked_ms },

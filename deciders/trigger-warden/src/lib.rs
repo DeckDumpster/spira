@@ -190,7 +190,7 @@ impl Decider for Decide {
                     input: serde_json::to_string(&input.config.pinned).unwrap_or_default(),
                     deadline_ms: OBSERVE_DEADLINE_MS,
                 })],
-                Some(input.now_ms + input.config.cadence_ms),
+                None,
             ),
 
             Event::Answered {

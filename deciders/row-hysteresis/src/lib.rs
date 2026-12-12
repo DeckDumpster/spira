@@ -198,10 +198,16 @@ impl Keep {
         }
     }
 
-    /// The next wake the row asks for: its judgement or backoff, or the backstop.
-    pub fn next_wake_ms(&self, now: u64, limits: &Limits) -> u64 {
-        let backstop = now + limits.backstop_ms;
-        self.due_ms().map_or(backstop, |due| due.max(now).min(backstop))
+    /// The next wake the row asks for: its judgement or backoff, or the end of the grace an
+    /// unanswered reading still has. The engine runs the backstop.
+    pub fn next_wake_ms(&self, now: u64, limits: &Limits) -> Option<u64> {
+        let grace_ends = self
+            .unreadable
+            .filter(|(_, raised)| !raised)
+            .map(|(since, _)| since.saturating_add(limits.grace_ms))
+            .filter(|at| *at > now);
+        let due = self.due_ms().map(|due| due.max(now));
+        due.into_iter().chain(grace_ends).min()
     }
 
     /// An incident request that failed: the gap is not handed on yet, and the next turn raises it again.
@@ -377,7 +383,7 @@ pub fn advance(
     row: &Row,
     limits: &Limits,
     step: impl FnOnce(f64) -> Option<Effect>,
-) -> (Vec<Effect>, u64) {
+) -> (Vec<Effect>, Option<u64>) {
     let mut looked = keep.look(now, reading, row, limits);
     if let Some(effect) = looked.step_on.and_then(step) {
         let gap = looked.step_on.unwrap_or_default();
@@ -457,7 +463,7 @@ mod tests {
         verb: "fix-thing",
     };
 
-    fn turn(keep: &mut Keep, now: u64, reading: Reading) -> (Vec<Effect>, u64) {
+    fn turn(keep: &mut Keep, now: u64, reading: Reading) -> (Vec<Effect>, Option<u64>) {
         advance(keep, now, reading, &ROW, &limits(), |_| {
             Some(Effect::Request(Request::store_call("k", &["fix"], 1)))
         })
@@ -469,7 +475,7 @@ mod tests {
         let mut keep = Keep::default();
         let (first, wake) = turn(&mut keep, 1_000, Reading::Gap(2.0));
         assert_eq!(calls(&first), [["fix"]]);
-        assert_eq!(wake, 1_000 + BACKSTOP_MS);
+        assert_eq!(wake, Some(1_000 + BACKSTOP_MS));
         let (again, _) = turn(&mut keep, 1_000 + BACKSTOP_MS - 1, Reading::Gap(2.0));
         assert!(again.is_empty());
     }
@@ -494,7 +500,7 @@ mod tests {
         let (effects, wake) = turn(&mut keep, BACKSTOP_MS, Reading::Gap(0.0));
         assert!(effects.is_empty());
         assert_eq!(keep, Keep::default());
-        assert_eq!(wake, BACKSTOP_MS + BACKSTOP_MS);
+        assert_eq!(wake, None);
     }
 
     #[test_id(tm4fvau)]
@@ -505,7 +511,7 @@ mod tests {
         let (held, wake) = turn(&mut keep, BACKSTOP_MS, Reading::Gap(1.0));
         assert!(held.is_empty());
         assert_eq!((keep.ineffectual, keep.backoff_ms), (1, 2 * BACKSTOP_MS));
-        assert_eq!(wake, BACKSTOP_MS + BACKSTOP_MS);
+        assert_eq!(wake, Some(3 * BACKSTOP_MS));
         let (early, _) = turn(&mut keep, 3 * BACKSTOP_MS - 1, Reading::Gap(1.0));
         assert!(early.is_empty());
         let (due, _) = turn(&mut keep, 3 * BACKSTOP_MS, Reading::Gap(1.0));
@@ -521,7 +527,7 @@ mod tests {
             let (effects, wake) = turn(&mut keep, now, Reading::Gap(1.0));
             steps += calls(&effects).iter().filter(|c| c[0] == "fix").count();
             raised.extend(incidents(&effects));
-            now = wake;
+            now = wake.unwrap_or(now + BACKSTOP_MS);
         }
         assert_eq!(steps, HANDOFF as usize);
         assert_eq!(
@@ -549,7 +555,7 @@ mod tests {
                 assert_eq!(payload["labels"], "spira-test,incident");
                 assert_eq!(payload["clear"], "NoClear");
             }
-            now = wake;
+            now = wake.unwrap_or(now + BACKSTOP_MS);
         }
         assert!(body.contains("handed on after 3 ineffectual steps (limit 3)"), "{body}");
         assert!(body.contains("1. 0ms fix-thing: gap 1 expecting 0; judged at 60000ms"), "{body}");
@@ -561,7 +567,8 @@ mod tests {
     fn a_reading_that_stays_unreadable_past_the_grace_is_handed_on_once() {
         let mut keep = Keep::default();
         let why = || Reading::Unreadable("no answer".into());
-        assert!(turn(&mut keep, 0, why()).0.is_empty());
+        let (first, wake) = turn(&mut keep, 0, why());
+        assert_eq!((first.len(), wake), (0, Some(GRACE_MS)), "the grace end is armed");
         assert!(turn(&mut keep, GRACE_MS - 1, why()).0.is_empty());
         let (effects, _) = turn(&mut keep, GRACE_MS, why());
         assert_eq!(
@@ -607,7 +614,7 @@ mod tests {
                 raised_at = Some(now);
                 break;
             }
-            now = wake;
+            now = wake.unwrap_or(now + BACKSTOP_MS);
         }
         assert!(raised_at.is_some());
         keep.handoff_refused();

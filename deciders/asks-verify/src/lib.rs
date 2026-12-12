@@ -414,6 +414,10 @@ impl Decider for Decide {
         config.gap_ms
     }
 
+    fn period_ms(config: &Config) -> u64 {
+        config.gap_ms
+    }
+
     fn for_config(config: &Config) -> Option<Decide> {
         Some(Decide::labelled(&config.label))
     }

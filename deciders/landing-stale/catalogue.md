@@ -8,4 +8,4 @@
 
 **Library:** `decider`
 
-**On failure:** A source that is down, or a fact it cannot answer, asks nothing; the next wake reads again a cadence later.
+**On failure:** A source that is down, or a fact it cannot answer, asks nothing; the next wake reads again.

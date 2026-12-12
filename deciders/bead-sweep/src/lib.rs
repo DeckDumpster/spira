@@ -1237,12 +1237,11 @@ impl Default for Decide {
 }
 
 impl Decide {
-    /// Asks the observe, and wakes a sweep period later.
+    /// Asks the observe.
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         Decision {
             effects: vec![probe(conditions::carried(NAME, &carry.published))],
-            next_wake_ms: Some(input.now_ms + input.config.interval_ms),
             ..unchanged(carry)
         }
     }
@@ -1329,10 +1328,7 @@ impl Decide {
             .map(|line| Effect::Publish(report(NAME, line, now_ms)))
             .collect();
         effects.extend(change.into_iter().flat_map(parts).map(Effect::Publish));
-        let wake = crossing(cfg, snap, now_ms)
-            .into_iter()
-            .chain([now_ms + cfg.interval_ms])
-            .min();
+        let wake = crossing(cfg, snap, now_ms);
         Decision {
             effects,
             carry: next,
@@ -1353,6 +1349,7 @@ impl Decider for Decide {
     const WATCHES: &'static [Watch] = &[
         Watch::RepoMap,
         Watch::EachDirFile(Root::Queue, "integrations"),
+        Watch::UnderTo(Root::Run, "scoped-stops", 0),
     ];
     const TOPICS: &'static [&'static str] = &[STOPS_TOPIC];
 

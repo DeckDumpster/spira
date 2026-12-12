@@ -995,10 +995,12 @@ pub fn run_plan<E>(
 /// persona (`--actor`) or smuggle a body (`--stdin`) past the broker's trailer parse.
 pub const RESERVED: &[&str] = &["--actor", "--stdin", "--writer", UNIT_RED_TESTS];
 
-/// A bound verb needs `SPIRA_WORK_BEAD_ID`; a lane verb runs unbound too (a lane persona
+/// A bound verb needs `SPIRA_WORK_BEAD_ID`, except `source-verdict show <request>`, which names
+/// what it reads; a lane verb runs unbound too (a lane persona
 /// has no bead of its own), and sends `-` in the bound slot.
-pub fn needs_binding(verb: &str) -> bool {
+pub fn needs_binding(verb: &str, args: &[String]) -> bool {
     BOUND_VERBS.contains(&verb)
+        && !(verb == "source-verdict" && ::bead::source_check::ledger_read(args).is_some())
 }
 
 /// The flags whose value is a file the BROKER cannot read (it is another user, in another
@@ -1153,7 +1155,7 @@ pub fn build_request_in(
     if matches!(verb, "file-followup" | "split") && verb_args.iter().any(|a| a == "--for") {
         return Err(refusal(R::ForFlag, verb, &[]));
     }
-    if LANE_VERBS.contains(&verb) {
+    if !needs_binding(verb, verb_args) {
         let mut req = vec!["work".to_string(), bound.to_string(), verb.to_string()];
         req.extend(verb_args.iter().cloned());
         if let Some(b) = body {

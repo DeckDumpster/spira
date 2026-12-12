@@ -1,0 +1,3 @@
+[period]
+duty = "sampler"
+why = "a holder's process or session dying sends no event"

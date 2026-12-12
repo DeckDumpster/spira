@@ -254,7 +254,7 @@ impl Decider for Decide {
                     input: asked(carried),
                     deadline_ms: OBSERVE_DEADLINE_MS,
                 })],
-                Some(input.now_ms + CADENCE_MS),
+                None,
             ),
             Event::Answered {
                 asked: Asked { name, .. },

@@ -106,7 +106,7 @@ fn the_directory_alone_declares_what_wakes_the_row_its_pools_and_the_requests_it
     assert_eq!(declared.stream.as_deref(), Some("task.asks.verify"));
     assert_eq!(declared.wakes, ["planning/", "lifecycle/"]);
     assert_eq!(declared.effects, [CHECK, CLOSE, WITHDRAW, STORE_CALL, "watch.publish"]);
-    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(declared.period.map(|p| p.duty), Some(task_declaration::Duty::Poll));
     assert_eq!(declared.pools.get(CLOSE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(WITHDRAW), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(CHECK), None, "the check runs in the host pool");

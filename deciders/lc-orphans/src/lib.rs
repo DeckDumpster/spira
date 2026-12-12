@@ -163,7 +163,7 @@ impl Decide {
         Decision {
             effects,
             carry: Carry { keep, pending },
-            next_wake_ms: Some(due),
+            next_wake_ms: due,
         }
     }
 
@@ -206,6 +206,10 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Limits;
+
+    fn period_ms(config: &Limits) -> u64 {
+        config.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
 
     fn configure(values: &Values) -> Result<Limits, String> {

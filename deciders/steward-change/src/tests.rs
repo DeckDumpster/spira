@@ -384,7 +384,7 @@ fn an_observe_that_failed_has_its_landed_rows_read_again_a_cadence_later() {
         );
         assert_eq!(d.carry.moved, ["sp-l"]);
         assert_eq!(d.carry.ids, "sp-l");
-        assert_eq!(d.next_wake_ms, Some(1_000 + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
         assert!(acts(&d).is_empty());
     }
 }
@@ -407,11 +407,11 @@ fn facts_the_scheduler_could_not_fetch_change_nothing_but_the_reads_and_wake_a_c
         (d.carry.since.as_str(), d.carry.ids.as_str()),
         ("9", "sp-o")
     );
-    assert_eq!(d.next_wake_ms, Some(2_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     let mut broken = quiet(3);
     broken.reads.insert(FLYING.into(), "not json".into());
     let d = woke(&carried(3), &broken, 2_000);
-    assert_eq!(d.next_wake_ms, Some(2_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     assert!(d.effects.is_empty());
 }
 

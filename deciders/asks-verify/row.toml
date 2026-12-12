@@ -3,3 +3,7 @@ stream = "task.asks.verify"
 [pools]
 "asks.verify.close" = "store"
 "asks.verify.withdraw" = "store"
+
+[period]
+duty = "poll"
+why = "a VERIFY command reads state no event reports"

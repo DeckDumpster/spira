@@ -153,7 +153,6 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let rearm = Some(input.now_ms + CADENCE_MS);
         let carried = *input.carried;
         let (carry, effects, next_wake_ms) = match input.event {
             Event::Woke => (
@@ -164,7 +163,7 @@ impl Decider for Decide {
                     input: String::new(),
                     deadline_ms: OBSERVE_DEADLINE_MS,
                 })],
-                rearm,
+                None,
             ),
             Event::Answered {
                 asked: Asked { name, .. },
@@ -177,11 +176,10 @@ impl Decider for Decide {
                 match snap {
                     Some(snap) => {
                         let (carry, mail) = judge(carried, &snap, input.now_ms, input.config.max_age_s);
-                        let wake = due(&snap, input.now_ms, input.config.max_age_s)
-                            .map_or(input.now_ms + CADENCE_MS, |at| at.min(input.now_ms + CADENCE_MS));
-                        (carry, mail.map(Effect::Request).into_iter().collect(), Some(wake))
+                        let wake = due(&snap, input.now_ms, input.config.max_age_s);
+                        (carry, mail.map(Effect::Request).into_iter().collect(), wake)
                     }
-                    None => (carried, vec![], rearm),
+                    None => (carried, vec![], None),
                 }
             }
             Event::Answered { .. } | Event::Heard { .. } => (carried, vec![], None),

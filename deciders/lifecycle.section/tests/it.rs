@@ -63,7 +63,11 @@ fn the_directory_alone_declares_what_wakes_the_row_what_it_reads_and_the_one_req
     assert_eq!(declared.wakes, ["lifecycle/"]);
     assert_eq!(declared.reads, ["telemetry/sections/"]);
     assert_eq!(declared.effects, [STORE_CALL]);
-    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(
+        declared.period.map(|p| p.duty),
+        Some(task_declaration::Duty::Heartbeat),
+        "the section's freshness is a heartbeat"
+    );
     assert!(declared.pools.is_empty(), "the store call is the scheduler's own, with its class");
 }
 

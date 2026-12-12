@@ -252,14 +252,33 @@ pub trait Probe {
 
     fn max_file(config: &Self::Config) -> usize;
 
+    /// Whether the duty is sampling what no event reports, so a pass is armed a period after the last.
+    const SAMPLED: bool = false;
+
+    /// When, in epoch seconds, the clock alone next changes what the answer `body` shows, past
+    /// the sustain windows of its conditions.
+    fn due(_body: &str, _own: &Self::Own, _now_s: i64) -> Option<i64> {
+        None
+    }
+
     /// Whether a changed carry may skip the journal; a restart then reads the last one journaled.
     fn unjournaled(_was: &Self::Own, _next: &Self::Own, _now_s: i64) -> bool {
         false
     }
 }
 
-/// One turn of a conditions decider: a wake asks the source and wakes again a pass later; the
-/// answer is reconciled into condition requests; a condition request's end updates what is raised.
+/// When a condition not yet past its sustain window would be.
+fn sustain_ends(now_s: i64, pending: &BTreeMap<String, i64>, conds: &[Cond]) -> Option<i64> {
+    conds
+        .iter()
+        .filter_map(|c| Some(pending.get(&safe(&c.key))? + c.sustain_secs))
+        .filter(|end| *end > now_s)
+        .min()
+}
+
+/// One turn of a conditions decider: a wake asks the source; the answer is reconciled into
+/// condition requests and arms the next moment the clock alone changes it; a condition request's
+/// end updates what is raised.
 /// A source that did not answer, or an answer that cannot be read, changes nothing.
 pub fn turn<P: Probe>(input: &Input<'_, Carry<P::Own>, P::Config>) -> Decision<Carry<P::Own>> {
     let now_s = (input.now_ms / 1000) as i64;
@@ -270,7 +289,7 @@ pub fn turn<P: Probe>(input: &Input<'_, Carry<P::Own>, P::Config>) -> Decision<C
     };
     match input.event {
         Event::Woke => {
-            d.next_wake_ms = Some(input.now_ms + EVERY_MS);
+            d.next_wake_ms = P::SAMPLED.then_some(input.now_ms + EVERY_MS);
             d.effects = vec![Effect::Probe(Request {
                 input: P::ask(input.config, &input.carried.own, now_s),
                 ..probe_of(read(P::FACT, &()))
@@ -285,6 +304,11 @@ pub fn turn<P: Probe>(input: &Input<'_, Carry<P::Own>, P::Config>) -> Decision<C
                 return d;
             };
             let unjournaled = P::unjournaled(&input.carried.own, &own, now_s);
+            let conds = match &reading {
+                Reading::Unknown => vec![],
+                Reading::Standing(conds) | Reading::Holding { standing: conds, .. } => conds.clone(),
+            };
+            let other = P::due(body, &own, now_s);
             d.carry.own = own;
             if let Some((standing, acts)) = reconcile(
                 now_s,
@@ -295,6 +319,16 @@ pub fn turn<P: Probe>(input: &Input<'_, Carry<P::Own>, P::Config>) -> Decision<C
             ) {
                 d.carry.standing = standing;
                 d.effects = acts.iter().map(|a| a.effect(input.now_ms)).collect();
+                let due = sustain_ends(now_s, &d.carry.standing.pending, &conds)
+                    .into_iter()
+                    .chain(other.filter(|t| *t > now_s))
+                    .min()
+                    .and_then(|s| u64::try_from(s.saturating_mul(1000)).ok());
+                // A sampler's armed period is never pushed later by what else is due.
+                d.next_wake_ms = match P::SAMPLED {
+                    true => due.map(|at| at.min(input.now_ms + EVERY_MS)),
+                    false => due,
+                };
             }
             if unjournaled && d.carry.standing == input.carried.standing {
                 d.effects.push(Effect::CarryUnjournaled);
@@ -505,7 +539,7 @@ mod tests {
             panic!("{:?}", woke.effects)
         };
         assert_eq!((p.name.as_str(), p.input.as_str()), (Fixed::FACT, "0"));
-        assert_eq!(woke.next_wake_ms, Some(7_000 + EVERY_MS));
+        assert_eq!(woke.next_wake_ms, None);
         let up = at(
             &answer(Fixed::FACT, "0", Outcome::Succeeded("up".into())),
             &Carry::default(),

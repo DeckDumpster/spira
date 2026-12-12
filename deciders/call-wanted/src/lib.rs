@@ -4,7 +4,7 @@
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Values};
 
 use crate::sentinel_call::{CALL_WANTED, STREAM};
-use crate::sentinel_pure::{plan_labels, plan_ready};
+use crate::sentinel_pure::{next_deferral_end_ms, plan_labels, plan_ready};
 use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "call-wanted";
@@ -46,16 +46,15 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
-        let ready = match (input.event, input.facts) {
-            (Event::Woke, Ok(facts)) => facts
-                .read(CLAIMABLE)
-                .and_then(|view| {
-                    plan_ready(view, &plan_labels(&input.config.scope), (input.now_ms / 1000) as i64)
-                })
-                .ok()
-                .filter(|n| *n > 0),
+        let plan = plan_labels(&input.config.scope);
+        let now_s = (input.now_ms / 1000) as i64;
+        let view = match (input.event, input.facts) {
+            (Event::Woke, Ok(facts)) => facts.read(CLAIMABLE).ok(),
             _ => None,
         };
+        let ready = view
+            .and_then(|view| plan_ready(view, &plan, now_s).ok())
+            .filter(|n| *n > 0);
         Decision {
             effects: ready
                 .map(|n| Effect::Emit {
@@ -66,7 +65,7 @@ impl Decider for Decide {
                 .into_iter()
                 .collect(),
             carry: (),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: view.and_then(|view| next_deferral_end_ms(view, &plan, now_s)),
         }
     }
 }
@@ -134,6 +133,6 @@ mod tests {
             config: &config(),
         });
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
     }
 }

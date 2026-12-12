@@ -71,6 +71,10 @@ impl Decider for Decide {
         CADENCE_MS
     }
 
+    fn period_ms(_: &()) -> u64 {
+        REFRESH_MS
+    }
+
     fn configure(values: &Values) -> Result<(), String> {
         values.get(STATE_DIR_KEY)?;
         Ok(())

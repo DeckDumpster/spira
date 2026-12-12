@@ -82,7 +82,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 }
@@ -177,7 +177,7 @@ mod tests {
             config: &(),
         });
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
         assert!(stops(&turn("not json")).is_empty());
     }
 }

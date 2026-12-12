@@ -1,0 +1,3 @@
+[period]
+duty = "poll"
+why = "the store slow-query log cannot push here"

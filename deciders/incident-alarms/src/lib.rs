@@ -91,6 +91,8 @@ pub struct Carry {
     pub floor_asks: BTreeMap<String, String>,
     /// The last Alarms status asked to publish, without its clock fields.
     pub status: String,
+    /// The observes and publishes that failed in a row.
+    pub failures: u32,
 }
 
 pub use ap::Send;
@@ -98,7 +100,7 @@ pub use ap::Send;
 /// What the decider is built with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// How long a failed observe or publish waits to be asked again.
+    /// The least time between two woken runs.
     pub cadence_ms: u64,
 }
 
@@ -262,8 +264,8 @@ fn lost(carry: &Carry, asked: &Asked) -> Turn {
 }
 
 /// The observe's reading with the declared sections: the turn, and the second after the Alarms
-/// section reaches its target latency. A snapshot that cannot be read is looked at again a
-/// cadence later; a reading that does not decode changes nothing.
+/// section reaches its target latency. A snapshot that cannot be read or a reading that does not
+/// decode changes nothing.
 fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
     let (carry, now_ms) = (input.carried, input.now_ms);
     let snapshot = input
@@ -275,10 +277,7 @@ fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
                 .map_err(|e| format!("section snapshot answered non-JSON: {e}"))
         });
     let Ok(snapshot) = snapshot else {
-        return (
-            Ok((carry.clone(), vec![])),
-            Some(now_ms + input.config.cadence_ms),
-        );
+        return (Ok((carry.clone(), vec![])), None);
     };
     let Ok(reading) = serde_json::from_str::<ap::AttemptReading>(body) else {
         return (Ok((carry.clone(), vec![])), None);
@@ -291,19 +290,17 @@ fn read(input: &Input<'_, Carry, Config>, body: &str) -> (Turn, Option<u64>) {
     )
 }
 
-/// What an answer asks: the observe's reading decides; a floor ask's answer moves the floor; a
-/// publish that failed is asked again a cadence later, since nothing else would before the
-/// section's deadline; anything else answered changes nothing.
+/// What an answer asks: the observe's reading decides; a floor ask's answer moves the floor;
+/// anything else answered changes nothing.
 fn answered(
     input: &Input<'_, Carry, Config>,
     asked: &Asked,
     outcome: &Outcome,
 ) -> (Turn, Option<u64>) {
-    let (carry, now_ms) = (input.carried, input.now_ms);
-    let again = Some(now_ms + input.config.cadence_ms);
+    let carry = input.carried;
     match (asked.name.as_str(), outcome) {
         (OBSERVE, Outcome::Succeeded(body)) => read(input, body),
-        (OBSERVE, _) => (Ok((carry.clone(), vec![])), again),
+        (OBSERVE, _) => (Ok((carry.clone(), vec![])), None),
         (_, Outcome::Shadowed) => (Ok((carry.clone(), vec![])), None),
         (
             _,
@@ -314,9 +311,6 @@ fn answered(
         (FLOOR_ASK, Outcome::Succeeded(body)) => (floor_answered(carry, true, body), None),
         (FLOOR_ASK, Outcome::Failed(body)) => (floor_answered(carry, false, body), None),
         (FLOOR_ASK, Outcome::TimedOut { .. }) => (floor_answered(carry, false, ""), None),
-        (PUBLISH, Outcome::Failed(_) | Outcome::TimedOut { .. }) => {
-            (Ok((carry.clone(), vec![])), again)
-        }
         (PAGE | PUBLISH | ATTEMPT, _) => (Ok((carry.clone(), vec![])), None),
         (other, _) => (
             Err(format!("{NAME}: no answer of {other} is expected")),
@@ -348,6 +342,7 @@ impl Decider for Decide {
         Row::Map("floors"),
         Row::Map("floor_asks"),
         Row::Field("status"),
+        Row::Field("failures"),
     ];
     const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, "tsd/alarm-attempt.jsonl")];
 
@@ -384,11 +379,22 @@ impl Decider for Decide {
             Event::Heard { tag, .. } => (Err(format!("{NAME}: {tag} is not heard")), None),
         };
         match turn {
-            Ok((carry, effects)) => Decision {
-                effects,
-                carry,
-                next_wake_ms,
-            },
+            Ok((mut carry, effects)) => {
+                let mut next_wake_ms = next_wake_ms;
+                if let Event::Answered { asked, outcome } = input.event {
+                    if outcome.failed() && (asked.name == OBSERVE || asked.name == PUBLISH) {
+                        carry.failures = carry.failures.saturating_add(1);
+                        next_wake_ms = decider::retry_at_ms(carry.failures, input.now_ms);
+                    } else if matches!(outcome, Outcome::Succeeded(_)) && effects.is_empty() {
+                        carry.failures = 0;
+                    }
+                }
+                Decision {
+                    effects,
+                    carry,
+                    next_wake_ms,
+                }
+            }
             Err(_) => Decision {
                 effects: vec![],
                 carry: carry.clone(),

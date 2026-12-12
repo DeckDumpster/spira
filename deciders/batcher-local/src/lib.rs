@@ -2479,6 +2479,17 @@ impl Machine<'_> {
         self.red_naming(why, Vec::new());
     }
 
+    /// A round red because an eject did not go through. `said` leads the reason as it came: only
+    /// its sender knows whether the queue refused it or it was never issued.
+    pub fn eject_failed(&mut self, said: &str, reds: Vec<String>) {
+        let mut why = said.to_string();
+        let pass_red = std::mem::take(&mut self.rc.pass_red);
+        if !pass_red.is_empty() {
+            why = format!("{why}; certify red in {pass_red}");
+        }
+        self.red_naming(&why, reds);
+    }
+
     /// A landing is publishable now: wake publish rather than leave it to its cadence.
     pub fn wake_publish(&mut self) {
         let input = serde_json::json!({ "repo": self.repo, "mode": "queue.local" }).to_string();
@@ -4109,6 +4120,10 @@ impl Machine<'_> {
                     self.go(Trigger::LegStopped);
                     self.finish(pace::Outcome::Quiet, "");
                 }
+                Some(Attribution::EjectRefused(why)) => {
+                    self.go(Trigger::RerunBlocked);
+                    self.eject_failed(&why, Vec::new());
+                }
                 Some(Attribution::Blocked(why)) => {
                     self.go(Trigger::RerunBlocked);
                     self.red(&format!(
@@ -4350,7 +4365,8 @@ impl Machine<'_> {
             (State::Corpus | State::Attributing | State::Certifying, EJECT) if !ok => {
                 self.rc.eject_held = None;
                 self.go(Trigger::LegLost);
-                self.red_naming(&format!("eject of {} refused: {}", leg.bead, body.trim()), leg.reds.clone());
+                let round = self.rc.batch.clone().unwrap_or_default();
+                self.eject_failed(&format!("eject of {} from {round} refused: {}", leg.bead, body.trim()), leg.reds.clone());
             }
             (State::Corpus | State::Attributing | State::Certifying, EJECT_GATE_RED) if ok => {
                 self.rc.eject_gate_red = None;
