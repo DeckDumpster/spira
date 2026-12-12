@@ -218,7 +218,8 @@ fn a_draft_sent_again_after_a_dwarf_note_replaces_only_its_own_text() {
 
     let body = FIRST_BODY.replace("the first thing", "the first thing, corrected");
     w.judged(&request, &[("First", &body), ("Second", SECOND_BODY)]);
-    let (code, said) = w.file(&request, "First", Some(&body), None);
+    let sent = resent.strip_prefix("### Draft: First\n\n").unwrap();
+    let (code, said) = w.file(&request, "First", Some(sent), None);
     assert_eq!(code, Some(0), "{said}");
 }
 
