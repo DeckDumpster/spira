@@ -46,18 +46,7 @@ impl Git<'_> {
 
     /// `refs/heads/spira/*`, short names, in git's own order.
     pub fn spira_branches(&self) -> Vec<String> {
-        self.out(&[
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "refs/heads/spira/*",
-        ])
-        .map(|s| {
-            s.lines()
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
+        self.branches_matching("refs/heads/spira/*")
     }
     /// `rev-list --count base..br`; None is the shell's `?`.
     pub fn ahead(&self, base: &str, br: &str) -> Option<u64> {
@@ -461,21 +450,15 @@ impl Git<'_> {
     }
 
     pub fn try_worktrees(&self) -> Option<Vec<(PathBuf, Option<String>)>> {
-        let out = self.out(&["worktree", "list", "--porcelain"])?;
-        let mut v: Vec<(PathBuf, Option<String>)> = Vec::new();
-        for line in out.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                v.push((PathBuf::from(p), None));
-            } else if let Some(b) = line.strip_prefix("branch ") {
-                if let Some(last) = v.last_mut() {
-                    last.1 = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
-                }
-            }
-        }
-        Some(v)
+        Some(
+            self.worktree_entries()?
+                .into_iter()
+                .map(|e| (e.path, e.branch))
+                .collect(),
+        )
     }
-    /// Every registered worktree with its branch and git's own lock record; a prunable
-    /// entry (directory gone) is left out, that is `worktree prune`'s.
+    /// Every registered worktree with its branch, git's own lock record and whether it is
+    /// prunable (directory gone).
     pub fn worktree_entries(&self) -> Option<Vec<WorktreeEntry>> {
         let out = self.out(&["worktree", "list", "--porcelain"])?;
         let mut v: Vec<WorktreeEntry> = Vec::new();
@@ -497,7 +480,6 @@ impl Git<'_> {
                 }
             }
         }
-        v.retain(|e| !e.prunable);
         Some(v)
     }
 

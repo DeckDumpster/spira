@@ -660,8 +660,8 @@ fn unlanded_subjects(g: &Git, landrefs: &[String], br: &str) -> Option<Vec<Strin
     Some(left.iter().map(|c| g.subject_of(c)).collect())
 }
 
-/// Registered worktrees outside the sanctioned root on a branch outside `spira/*`, and
-/// `worktree-agent-*` branches with no tree, are reclaimed when that loses nothing: not locked,
+/// Registered worktrees outside the sanctioned root on any branch outside `spira/*` (not only
+/// Claude Code's agent trees), and `worktree-agent-*` branches with no tree, are reclaimed when that loses nothing: not locked,
 /// clean, every patch on a landing ref or a `spira/*` branch. Anything else is kept and logged
 /// once per path. A tree goes only by git's non-forced `worktree remove`.
 pub fn reap_strays(run: &Path, reaplog_path: &Path, repo: &Path, landrefs: &[String]) {
@@ -672,14 +672,12 @@ pub fn reap_strays(run: &Path, reaplog_path: &Path, repo: &Path, landrefs: &[Str
     let root = run.join("worktree");
     let repo_root = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let kept = |key: &str, id: &str, finding: String| {
-        let seen = std::fs::read_to_string(reaplog_path)
-            .is_ok_and(|t| t.lines().any(|l| l.contains("OUTSIDE") && l.contains(key)));
-        if !seen {
+        if !outside_logged(reaplog_path, key) {
             reaplog(reaplog_path, "OUTSIDE", id, &finding);
         }
     };
     let mut occupied: Vec<String> = Vec::new();
-    for e in &entries {
+    for e in entries.iter().filter(|e| !e.prunable) {
         let Some(br) = e.branch.as_deref() else {
             continue;
         };
@@ -749,10 +747,9 @@ pub fn reap_strays(run: &Path, reaplog_path: &Path, repo: &Path, landrefs: &[Str
             ),
         );
         remove_empty_claude_worktrees(e.path.parent());
-        occupied.pop();
         delete_stray_branch(reaplog_path, &g, br);
     }
-    for br in g.branches_matching("refs/heads/worktree-agent-*") {
+    for br in g.branches_matching(STRAY_BRANCHES) {
         if occupied.contains(&br) {
             continue;
         }
@@ -774,8 +771,11 @@ pub fn reap_strays(run: &Path, reaplog_path: &Path, repo: &Path, landrefs: &[Str
             }
         }
     }
-    remove_empty_claude_worktrees(Some(&repo.join(".claude").join("worktrees")));
+    remove_empty_claude_worktrees(Some(&repo.join(STRAY_PARENT.0).join(STRAY_PARENT.1)));
 }
+
+const STRAY_BRANCHES: &str = "refs/heads/worktree-agent-*";
+const STRAY_PARENT: (&str, &str) = (".claude", "worktrees");
 
 fn delete_stray_branch(reaplog_path: &Path, g: &Git, br: &str) {
     let err = g.branch_delete_sanctioned(br);
@@ -802,8 +802,8 @@ fn remove_empty_claude_worktrees(dir: Option<&Path>) {
     let under_claude = dir
         .parent()
         .and_then(|p| p.file_name())
-        .is_some_and(|n| n == ".claude");
-    if under_claude && dir.file_name().is_some_and(|n| n == "worktrees") {
+        .is_some_and(|n| n == STRAY_PARENT.0);
+    if under_claude && dir.file_name().is_some_and(|n| n == STRAY_PARENT.1) {
         let _ = std::fs::remove_dir(dir);
     }
 }
@@ -1187,6 +1187,11 @@ fn inside_worktree_root(run: &Path, w: &Path) -> bool {
     w.starts_with(&root) && w != root
 }
 
+fn outside_logged(reaplog_path: &Path, mark: &str) -> bool {
+    std::fs::read_to_string(reaplog_path)
+        .is_ok_and(|t| t.lines().any(|l| l.contains("OUTSIDE") && l.contains(mark)))
+}
+
 /// A worktree outside the sanctioned root is never removed here. The finding is logged once
 /// per path, naming the exit. A terminal bead's clean tree is detached so the landed or
 /// archived branch can go; any other tree keeps the branch, and that is the `Some` outcome.
@@ -1207,11 +1212,7 @@ fn release_outside_root(
     let held = holder_witnesses(run, id, bd).is_some();
     let detached = terminal && clean && !held && g.ok(&["checkout", "-q", "--detach"]);
     let mark = format!("{} is outside {}", w.display(), root.display());
-    let seen = std::fs::read_to_string(reaplog_path).is_ok_and(|t| {
-        t.lines()
-            .any(|l| l.contains("OUTSIDE") && l.contains(&mark))
-    });
-    if !seen {
+    if !outside_logged(reaplog_path, &mark) {
         let why = if detached {
             "its branch is sent and the tree is left detached"
         } else {
@@ -2660,6 +2661,24 @@ mod tests {
             ],
         );
         std::fs::write(agents.join("agent-dirty").join("unsaved"), "x").unwrap();
+        add("agent-onspira", "onspira.txt");
+        sg(&repo, &["checkout", "-q", "-b", "spira/x", "main"]);
+        sg(
+            &repo,
+            &[
+                "cherry-pick",
+                sg(&repo, &["rev-parse", "worktree-agent-onspira"]).trim(),
+            ],
+        );
+        sg(&repo, &["checkout", "-q", "main"]);
+        sg(
+            &repo,
+            &[
+                "branch",
+                "worktree-agent-treelanded",
+                "worktree-agent-landed",
+            ],
+        );
         add("agent-unlanded", "unlanded.txt");
         sg(
             &repo,
@@ -2695,6 +2714,15 @@ mod tests {
         assert!(!f.agents.join("agent-landed").exists());
         assert!(!g.branch_exists("worktree-agent-landed"));
         assert!(g.worktree_of("worktree-agent-landed").is_none());
+        assert!(
+            !f.agents.join("agent-onspira").exists(),
+            "a patch on a spira branch is landed"
+        );
+        assert!(!g.branch_exists("worktree-agent-onspira"));
+        assert!(
+            !g.branch_exists("worktree-agent-treelanded"),
+            "a treeless landed branch goes"
+        );
         assert!(f.agents.exists(), "kept trees remain under the directory");
     }
 
