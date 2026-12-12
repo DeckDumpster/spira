@@ -53,7 +53,7 @@ pub fn key_of(bead: &str, kind: Kind) -> String {
     format!("holds:{bead}:{}", kind.as_str())
 }
 
-/// The newest open ask about a bead, when it was opened, and the mailbox its question went to.
+/// The question delivered about a bead, when, and the mailbox it went to.
 /// `delivered_at` is `None` when the store records no open time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskMail {

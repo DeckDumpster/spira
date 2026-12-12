@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use nonwork_pure::{is_open, status_args, status_of, Kind, Which};
 use serde_json::Value;
 
+use crate::hold_sweep::delivered::{Delivery, Known, Looked};
+use crate::hold_sweep::open_asks;
 use crate::sentinel_call::plan::{Rank, TaskLimit};
 pub use hold::{hold_review_of, review};
 
@@ -47,6 +49,7 @@ pub const ROWS: &str = "rows";
 pub const CONTENT: &str = "content";
 pub const TERMINAL: &str = "terminal";
 pub const BIAS: &str = "bias";
+pub const ASKS: &str = "asks";
 /// The lifecycle states a sweep reads.
 pub const SWEPT_STATES: &str = "READY,REWORK,SUBMITTED,CERTIFIED,WORKING,OPEN,IN_DELIVERY";
 /// Stands for no id until the carry holds the ids to read.
@@ -104,6 +107,9 @@ pub struct Row {
     /// The lifecycle row carries Express.
     #[serde(default)]
     pub express: bool,
+    /// When the standing ask hold was placed.
+    #[serde(default)]
+    pub ask_since: Option<u64>,
 }
 
 /// The call scheduler's judgement of task room: since when a slot has been open, and when it last judged.
@@ -186,6 +192,9 @@ pub struct Snapshot {
     /// The rules of the operator's bias, in order; empty with none set.
     #[serde(default)]
     pub bias: Vec<String>,
+    /// What was delivered for the ask holds.
+    #[serde(default)]
+    pub asks: Known,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +383,14 @@ pub fn suspects(
             *e = e.min(since);
         }
     }
+    let mut blind: Option<&str> = None;
+    let mut unanswered = |r: &Row| match snap.asks.delivery(&r.id, r.ask_since) {
+        Ok(d) => d == Delivery::Nowhere,
+        Err(e) => {
+            blind = Some(e);
+            false
+        }
+    };
     let mut out: Vec<(String, String)> = snap
         .content
         .iter()
@@ -420,7 +437,7 @@ pub fn suspects(
         } else if has("poison") {
             Some(format!("POISONED ({why})"))
         } else if has("ask") {
-            Some(format!("ASK HOLD unanswered ({why})"))
+            unanswered(r).then(|| format!("ASK HOLD unanswered ({why})"))
         } else if let Some((due, text)) =
             hold_review_of(&r.holds, &r.reason, r.hold_review.as_deref())
         {
@@ -501,6 +518,10 @@ pub fn suspects(
             out.push((key, line));
         }
     }
+    if let Some(e) = blind {
+        let l = format!("- ASK HOLDS cannot tell whether their questions were delivered: {e}");
+        out.push(("- ASK HOLDS cannot tell".to_string(), l));
+    }
     for s in &snap.stops {
         if now - s.since >= p.stop_review_secs as f64 {
             let l = format!(
@@ -563,6 +584,11 @@ pub fn crossing(p: &Config, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         }
         if r.state == "WORKING" && r.lease_until != 0.0 {
             at.push(r.lease_until);
+        }
+        if r.holds.iter().any(|h| h == "ask")
+            && snap.asks.delivery(&r.id, r.ask_since) == Ok(Delivery::Unseen)
+        {
+            at.push((now_ms / 1000 + 1) as f64);
         }
     }
     at.extend(
@@ -857,6 +883,9 @@ pub struct Files {
     /// Open integrations and their members, in record order.
     pub carried: Vec<(String, Vec<String>)>,
     pub pr_repos: BTreeSet<String>,
+    /// The Concierge's mail about the beads held on an ask.
+    #[serde(default)]
+    pub concierge: Looked,
 }
 
 /// What the sentinel call's carried state says of the task room.
@@ -932,6 +961,7 @@ fn sweep_row(r: &Value) -> Option<Row> {
         claim_unset: r["claim"].is_null(),
         claim_why: claim_why(&r["claim_view"]),
         express: express(r.get("express")),
+        ask_since: Some(as_num(&r["ask_since"]) as u64).filter(|n| *n != 0),
     })
 }
 
@@ -1230,6 +1260,7 @@ impl Default for Decide {
                 ),
                 Ask::read(TERMINAL, ids),
                 Ask::read(BIAS, text(&["bias", "show"])),
+                Ask::read(ASKS, text(&["list-asks", "--state", "OPEN"])),
                 Ask::carry(CALL),
             ],
         }
@@ -1277,6 +1308,11 @@ impl Decide {
         let Ok(terminal) = facts.read(TERMINAL).and_then(terminal_of) else {
             return unchanged(carry);
         };
+        let asks = Known::new(
+            facts.read(ASKS).and_then(open_asks),
+            &files.concierge,
+            files.concierge.at,
+        );
         let snap = Snapshot {
             rows: read.rows,
             content: read.content,
@@ -1286,6 +1322,7 @@ impl Decide {
             carried: files.carried,
             pr_repos: files.pr_repos,
             bias: read.bias,
+            asks,
         };
         if let Ok(repaired) = serde_json::from_str::<Repaired>(asked) {
             return self.finish(input, facts, &snap, &repaired);

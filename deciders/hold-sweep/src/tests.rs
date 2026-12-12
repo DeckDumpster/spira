@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use decider::{Asked, Facts};
 use serde_json::{json, Value};
 
+use super::delivered::{Looked, Question};
 use super::*;
 
 const NOW: u64 = 10_000_000;
@@ -995,4 +996,83 @@ fn a_hold_with_no_recorded_start_is_acted_on_at_once_or_left_never_waited_for() 
         false => Ok(String::new()),
     });
     assert_eq!(got.wake, None);
+}
+
+fn question(bead: &str, at: u64, answered_at: Option<u64>) -> Question {
+    Question {
+        bead: bead.into(),
+        at,
+        answered_at,
+    }
+}
+
+/// An ask hold placed at `since` with no open ask record, and what the Concierge's mail holds.
+fn held_with_mail(since: u64, questions: Vec<Question>) -> Run {
+    let store = Store::default().with(Kind::Ask, "sp-a", placed("Ask", "May I?", "dwarf", since));
+    let mut run = run(store);
+    run.observed.concierge = Looked {
+        questions,
+        ..Looked::default()
+    };
+    run
+}
+
+#[test_id(tz4iajp)]
+#[test]
+fn a_question_delivered_to_the_concierge_is_waited_for_and_reminded_once_after_24h() {
+    let mut run = held_with_mail(NOW, vec![question("sp-a", NOW, None)]);
+    let at_once = run.pass(NOW, ok);
+    assert!(at_once.mails().is_empty(), "{:?}", at_once.mails());
+    assert_eq!(at_once.wake, Some((NOW + 24 * H) * 1000));
+    let before = run.pass(NOW + 23 * H, ok);
+    assert!(before.mails().is_empty(), "{:?}", before.mails());
+    let due = run.pass(NOW + 24 * H, ok);
+    let mails = due.mails();
+    assert_eq!(mails.len(), 1, "{:?}", due.names());
+    assert_eq!(
+        (mails[0].mailbox.as_str(), mails[0].subject.as_str()),
+        ("concierge", "HOLD SWEEP: sp-a has waited 24h for an answer")
+    );
+    assert!(run.pass(NOW + 25 * H, ok).mails().is_empty());
+    assert!(run.pass(NOW + 60 * H, ok).mails().is_empty());
+}
+
+#[test_id(tc3oa6f)]
+#[test]
+fn an_ask_whose_mail_failed_is_never_delivered_whatever_older_question_the_concierge_holds() {
+    let old = NOW - 3 * 24 * H;
+    for older in [question("sp-a", old, Some(old + 60)), question("sp-a", old, None)] {
+        let mut run = held_with_mail(NOW - H, vec![older]);
+        let got = run.pass(NOW, ok);
+        let subjects: Vec<String> = got.mails().into_iter().map(|m| m.subject).collect();
+        assert_eq!(subjects, ["HOLD SWEEP: sp-a is held on an ask that was never delivered"]);
+    }
+}
+
+#[test_id(t6m42vr)]
+#[test]
+fn a_hold_whose_question_is_answered_and_not_yet_lifted_is_not_chased() {
+    let mut run = held_with_mail(NOW - 30 * H, vec![question("sp-a", NOW - 30 * H, Some(NOW - 60))]);
+    let got = run.pass(NOW, ok);
+    assert!(got.mails().is_empty(), "{:?}", got.mails());
+}
+
+#[test_id(tknhmf5)]
+#[test]
+fn concierge_mail_that_cannot_be_read_skips_the_ask_holds() {
+    let mut run = held_with_mail(NOW - H, vec![]);
+    run.observed.concierge.unreadable = Some("no mail root".into());
+    let got = run.pass(NOW, ok);
+    assert!(got.mails().is_empty(), "{:?}", got.mails());
+    assert!(got.log().contains("skipped holds:sp-a:ask: asks unreadable: concierge questions: no mail root"), "{}", got.log());
+}
+
+#[test_id(t0hnh6g)]
+#[test]
+fn a_hold_placed_as_the_pass_began_is_judged_by_the_next_pass_not_this_one() {
+    let mut run = held_with_mail(NOW, vec![]);
+    let got = run.pass(NOW, ok);
+    assert!(got.mails().is_empty(), "{:?}", got.mails());
+    assert_eq!(got.wake, Some((NOW + 1) * 1000));
+    assert_eq!(run.pass(NOW + 1, ok).mails().len(), 1);
 }

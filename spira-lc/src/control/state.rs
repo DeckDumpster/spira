@@ -245,6 +245,7 @@ const LISTED: &[&str] = &[
     "carried_by",
     "manual_hold",
     "takeover",
+    "ask_since",
     "red_deny",
 ];
 

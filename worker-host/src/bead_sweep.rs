@@ -39,6 +39,7 @@ impl Sweep<'_> {
             .map(|r| r.name)
             .collect();
         serde_json::to_string(&Files {
+            concierge: crate::concierge_mail::looked(&self.lc_socket, &self.mail),
             stops,
             reserved,
             carried: self.integrations(),
