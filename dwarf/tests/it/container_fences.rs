@@ -1108,7 +1108,7 @@ fn a_fence_that_could_not_judge_a_touched_input_reports_its_inputs_and_its_own_p
     for fence in ["grafana", "metrics", "preflight"] {
         let mut rig = Rig::new(Backend::Podman);
         let record = rig.dir.join("step-inputs.jsonl");
-        rig.set("SPIRA_STEP_INPUTS", &record.display().to_string());
+        rig.set("STEP_INPUTS_FILE", &record.display().to_string());
         rig.set("STUB_IMAGE_ABSENT", "1");
         rig.set("STUB_DOWN", "1");
         write(
@@ -1161,7 +1161,7 @@ fn a_fence_that_could_not_judge_a_touched_input_reports_its_inputs_and_its_own_p
 fn a_fence_that_judged_or_skipped_reports_no_inputs() {
     let mut rig = Rig::new(Backend::Podman);
     let record = rig.dir.join("step-inputs.jsonl");
-    rig.set("SPIRA_STEP_INPUTS", &record.display().to_string());
+    rig.set("STEP_INPUTS_FILE", &record.display().to_string());
     rig.commit("README");
     let (rc, out) = rig.metrics(&["--base", "HEAD~1"]);
     assert_eq!(rc, 0, "{out}");

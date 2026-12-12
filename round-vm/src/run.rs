@@ -1390,7 +1390,7 @@ fence_res="$HOME/round-work/.runtime/spira/batch-results"
 fence_run() {
     local name="$1" cmd="$2" t0 frc
     t0=$(date +%s)
-    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD SPIRA_STEP_INPUTS="$fence_res/step-inputs.jsonl" bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
+    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD STEP_INPUTS_FILE="$fence_res/step-inputs.jsonl" bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
     frc=$?
     mkdir -p "$fence_res"
     echo "$name $(( $(date +%s) - t0 )) $frc" >> "$fence_res/fence-times"

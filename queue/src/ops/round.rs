@@ -4044,7 +4044,7 @@ fn unread_verdict_pass(
     FAULT
 }
 
-pub(super) const STEP_INPUTS_FILE: &str = "step-inputs.jsonl";
+pub(super) const STEP_INPUTS_RECORD: &str = "step-inputs.jsonl";
 
 /// What one step that ended a pass without a verdict judges: the paths of its inputs, its own
 /// program among them.
@@ -4055,7 +4055,7 @@ struct StepInputs {
 }
 
 fn step_inputs(results: &Path) -> Vec<StepInputs> {
-    fs::read_to_string(results.join(STEP_INPUTS_FILE))
+    fs::read_to_string(results.join(STEP_INPUTS_RECORD))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<StepInputs>(l).ok())
@@ -4108,6 +4108,7 @@ fn inputs_shown(steps: &[StepInputs]) -> String {
 /// qualifies, nothing separates them from the host, so none is ejected. When `results` reports the
 /// inputs of the steps that faulted, only a suspect whose diff reaches one is ejected; none
 /// reaching is the host's. Returns [`FAULT`] either way.
+#[allow(clippy::too_many_arguments)]
 fn faulted_pass(
     w: &World,
     by: &str,

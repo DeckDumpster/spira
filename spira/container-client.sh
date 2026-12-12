@@ -71,10 +71,10 @@ ctr_grafana_plugin_dir() {   # ctr_grafana_plugin_dir <fence> "<plugin id> <vers
     printf '%s\n' "$dir"
 }
 
-ctr_report_inputs() {   # ctr_report_inputs <step> <path>...: appends the step's inputs to the file SPIRA_STEP_INPUTS names; a step with no inputs, or no file named, reports none
+ctr_report_inputs() {   # ctr_report_inputs <step> <path>...: appends the step's inputs to the file STEP_INPUTS_FILE names; a step with no inputs, or no file named, reports none
     local step="$1" body="" p
     shift
-    [ -n "${SPIRA_STEP_INPUTS:-}" ] && [ "$#" -gt 0 ] || return 0
+    [ -n "${STEP_INPUTS_FILE:-}" ] && [ "$#" -gt 0 ] || return 0
     for p in "$@"; do p="${p//\\/\\\\}"; body+="${body:+,}\"${p//\"/\\\"}\""; done
-    mkdir -p "$(dirname "$SPIRA_STEP_INPUTS")" && printf '{"step":"%s","inputs":[%s]}\n' "$step" "$body" >> "$SPIRA_STEP_INPUTS"
+    mkdir -p "$(dirname "$STEP_INPUTS_FILE")" && printf '{"step":"%s","inputs":[%s]}\n' "$step" "$body" >> "$STEP_INPUTS_FILE"
 }
