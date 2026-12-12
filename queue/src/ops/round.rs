@@ -3971,7 +3971,7 @@ fn setup_fault_pass(w: &World, label: &str, batch: &str, line: &str, err: &str) 
     );
     w.err(format!("queue {label}: certify rc={SETUP_FAULT}: INCOMPLETE {line}; the pass faulted in its setup before any suite or test phase ran, so the round is not judged and no member is implicated\n{}", tail(err, 20)));
     w.out(format!("fault={SETUP_FAULT_KEY}"));
-    w.out(line.to_string());
+    w.out(line);
     SETUP_FAULT
 }
 
