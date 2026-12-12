@@ -11,14 +11,20 @@ const HELP: &str = "\
   rebuild --force      also clear a wedged server that still holds live panes
 ";
 
+const PROBE: &str = "probe";
+
 fn main() -> ExitCode {
+    // Before anything else: a bare `rebuild` acts on the tmux server.
+    if spira_config::verbs::answered([PROBE]) {
+        return ExitCode::SUCCESS;
+    }
     cockpit_ops::conf::self_source();
 
     let mut probe_only = false;
     let mut force = false;
     for a in std::env::args().skip(1) {
         match a.as_str() {
-            "probe" | "--probe" => probe_only = true,
+            PROBE | "--probe" => probe_only = true,
             "--force" => force = true,
             "-h" | "--help" => {
                 print!("{HELP}");
