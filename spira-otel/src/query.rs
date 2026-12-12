@@ -210,6 +210,7 @@ fn parse_export(body: &[u8]) -> Result<Vec<Exported>, QueryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use std::net::TcpListener;
 
     fn serve(reply: Vec<u8>) -> String {
