@@ -1,29 +1,10 @@
 //! The entry of an unprofiled pass, run by bash against a scripted container client: a check
 //! with a `timeout` starts its container and is cut when it outlives it.
 
-use std::process::Command;
-
 use round_vm::policy_run::{entry, executor_entry};
 use spira_config::check_policy::{CheckPolicy, RoundRun};
 
-const IMAGE: &str = "img:1";
-
-/// `pull` succeeds; `run` records its arguments and runs the argv after the image natively.
-const FAKE_CLIENT: &str = r#"#!/bin/sh
-[ "$1" = -H ] && shift 2
-[ "$1" = pull ] && exit 0
-echo "$*" >> "$HOME/calls"
-shift
-while [ $# -gt 0 ]; do
-  case $1 in
-    --rm) shift ;;
-    --pids-limit|-v|-w|-e) shift 2 ;;
-    *) break ;;
-  esac
-done
-shift
-exec "$@"
-"#;
+use crate::isolation::{said, Pass, IMAGE};
 
 struct Ran {
     calls: String,
@@ -32,14 +13,7 @@ struct Ran {
 }
 
 fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u64) -> Ran {
-    let home = testkit::TempDir::new("timed-check");
-    let tree = home.path().join("round-work");
-    let results = tree.join(".runtime/spira/batch-results");
-    std::fs::create_dir_all(&results).unwrap();
-    let bin = home.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    testkit::write_exe(bin.join("podman"), FAKE_CLIENT);
-    testkit::write_exe(bin.join("docker"), FAKE_CLIENT);
+    let p = Pass::new("timed-check");
     let script = serde_json::to_string(script).unwrap();
     let policy = CheckPolicy::parse(
         "r",
@@ -48,29 +22,12 @@ fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u6
         ),
     )
     .unwrap();
-    let o = Command::new("bash")
-        .args(["-c", &build(&policy.round_run())])
-        .current_dir(&tree)
-        .env_clear()
-        .env("HOME", home.path())
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN),
-        )
-        .env("SPIRA_CONTAINER_BACKEND", backend)
-        .env("SPIRA_DOCKER_HOST", "unix:///synthetic")
-        .env("pids_limit", "100")
-        .output()
-        .unwrap();
-    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let o = p.bash(backend, &build(&policy.round_run()));
+    let output = p.result(&RoundRun::output_file("slow")).unwrap_or_default();
     Ran {
-        calls: read(home.path().join("calls")),
-        result: read(results.join(RoundRun::result_file("slow"))),
-        out: format!(
-            "{}{}",
-            read(results.join(RoundRun::output_file("slow"))),
-            String::from_utf8_lossy(&o.stderr)
-        ),
+        calls: p.read("runs"),
+        result: p.result(&RoundRun::result_file("slow")).unwrap_or_default(),
+        out: format!("{output}{}", said(&o)),
     }
 }
 

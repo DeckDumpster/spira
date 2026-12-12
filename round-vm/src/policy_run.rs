@@ -89,7 +89,7 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     }
     // `timeout` runs programs, not the shell function `ctr`.
     let client = if c.timeout.is_some() {
-        "bash -c 'ctr \"$@\"' ctr"
+        r#"bash -c "$(declare -f ctr); ctr \"\$@\"" ctr"#
     } else {
         "ctr"
     };
@@ -123,7 +123,6 @@ const CLIENT: &str = r#"ctr() {
         *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
     esac
 }
-export -f ctr
 "#;
 
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
