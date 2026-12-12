@@ -1,12 +1,12 @@
 // The transitions observe answers a readable snapshot whichever gate-records read stalls, naming
 // that read in its answer and its phase metric.
 
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use spira_otel::fixture::{Seen, Sink};
-use task_kernel::world::{ObserveTime, World};
+use task_kernel::world::World;
 use worker_git::alerted::Alerted;
 use worker_git::gate_records::{self, Read};
 use worker_git::transitions::{Gating, RunFacts, Snapshot, STORE_BOUND};
@@ -65,12 +65,13 @@ fn pushed(sink: &Sink) -> Vec<Seen> {
     }
 }
 
-/// Holds `stalled` open until the returned sender drops; the observe's wait for the reads ends as
-/// soon as that read has been entered.
-fn stall(alerted: &mut Alerted, stalled: Read) -> std::sync::mpsc::Sender<()> {
+/// Holds `stalled` open until the returned sender drops. The observe's wait on it ends once the
+/// read has been entered; its wait on any other lasts until that read answers.
+fn stall(alerted: &mut Alerted, stalled: Read) -> Sender<()> {
     let (entered_tx, entered_rx) = channel::<()>();
     let (release_tx, release_rx) = channel::<()>();
-    let (entered_tx, entered_rx) = (Mutex::new(entered_tx), Mutex::new(entered_rx));
+    let entered_tx = Mutex::new(entered_tx);
+    let entered_rx = Mutex::new(Some(entered_rx));
     let release_rx = Mutex::new(release_rx);
     alerted.gate_records.before = Some(Arc::new(move |read| {
         if read == stalled {
@@ -78,13 +79,14 @@ fn stall(alerted: &mut Alerted, stalled: Read) -> std::sync::mpsc::Sender<()> {
             let _ = release_rx.lock().unwrap().recv();
         }
     }));
-    alerted.gate_records.time = ObserveTime {
-        now: None,
-        lapse: Some(Arc::new(move |span| {
-            assert!(span <= gate_records::WAIT && span < STORE_BOUND, "{span:?}");
-            entered_rx.lock().unwrap().recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's signal
-        })),
-    };
+    alerted.gate_records.waiting = Some(Arc::new(move |read, answered, span| {
+        assert!(span <= gate_records::WAIT && span < STORE_BOUND, "{span:?}");
+        if read != stalled {
+            answered.recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's answer
+        } else if let Some(entered) = entered_rx.lock().unwrap().take() {
+            entered.recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's signal
+        }
+    }));
     release_tx
 }
 
@@ -111,7 +113,7 @@ fn a_stalled_gate_read_leaves_a_readable_snapshot_naming_it_and_every_bead_still
 
         assert!(snap.readable, "{name}: {}", snap.why);
         assert_eq!(snap.gate_unread.as_deref(), Some(name));
-        // Placements from reads that finished stand: backoffs is the only read after all three.
+        // A placement needs the queue, the leases and the host slot; the back-offs add to it.
         let queued = (read == Read::Backoffs).then_some(Gating::Queued);
         assert_eq!(gate_of(&snap, "sp-queued"), queued, "{name}");
         assert_eq!(gate_of(&snap, "sp-other"), None, "{name}");
@@ -128,14 +130,15 @@ fn a_stalled_gate_read_leaves_a_readable_snapshot_naming_it_and_every_bead_still
         let took = |gauge: &str| seen.iter().any(|p| p.name == gauge);
         assert!(!took(read.gauge()), "{name}: {seen:?}");
         assert!(took("spira_observe_phase_seconds_mark_gated"), "{seen:?}");
-        if read != Read::Queue {
-            assert!(took(Read::Queue.gauge()), "{name}: {seen:?}");
+        for other in Read::ALL.into_iter().filter(|other| *other != read) {
+            assert!(took(other.gauge()), "{name}: {seen:?}");
         }
 
-        // The stuck read is still in flight: the next observe does not wait on it, nor start another.
+        // The stuck read is still in flight: the next observe reads the other three afresh.
         let again = observe(&alerted, root.path());
         assert!(again.readable, "{name}: {}", again.why);
         assert_eq!(again.gate_unread.as_deref(), Some(name));
+        assert_eq!(gate_of(&again, "sp-queued"), queued, "{name}");
     }
 }
 
@@ -149,7 +152,27 @@ fn reads_that_answer_place_the_bead_and_each_push_its_own_duration() {
     assert_eq!(snap.gate_unread, None);
     assert_eq!(gate_of(&snap, "sp-queued"), Some(Gating::Queued));
     let seen = pushed(&sink);
-    for read in [Read::Queue, Read::Admission, Read::HostSlot, Read::Backoffs] {
+    for read in Read::ALL {
         assert!(seen.iter().any(|p| p.name == read.gauge()), "{seen:?}");
     }
+}
+
+#[test_id(t9deriy)]
+#[test]
+fn an_observe_that_finds_a_healthy_read_in_flight_waits_for_it_and_starts_no_other() {
+    let root = testkit::TempDir::new("gate-join");
+    let sink = Sink::start();
+    let mut alerted = observer(root.path(), &sink);
+    let release = Mutex::new(Some(stall(&mut alerted, Read::Queue)));
+    observe(&alerted, root.path());
+
+    alerted.gate_records.before = Some(Arc::new(|read| assert_ne!(read, Read::Queue)));
+    alerted.gate_records.waiting = Some(Arc::new(move |_, answered, _| {
+        drop(release.lock().unwrap().take());
+        answered.recv_timeout(CAP).unwrap(); // clock-safe: caps the wait for the read's answer
+    }));
+    let snap = observe(&alerted, root.path());
+
+    assert_eq!(snap.gate_unread, None);
+    assert_eq!(gate_of(&snap, "sp-queued"), Some(Gating::Queued));
 }

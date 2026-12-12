@@ -223,7 +223,7 @@ struct Phases {
     time: ObserveTime,
     /// The read of the current phase that is open, when the phase makes several.
     read: Option<(&'static str, std::time::Instant)>,
-    unread: Option<(&'static str, f64)>,
+    unread: Vec<(&'static str, f64)>,
 }
 
 impl Phases {
@@ -237,7 +237,7 @@ impl Phases {
             asked_at_ms: 0,
             time: time.clone(),
             read: None,
-            unread: None,
+            unread: vec![],
         }
     }
 
@@ -660,9 +660,9 @@ impl Alerted {
             "spira-runtime",
         );
         let open = phases.open();
-        let unread = phases.unread;
+        let unread = phases.unread.clone();
         std::thread::spawn(move || {
-            if let Some((read, value)) = unread {
+            for (read, value) in unread {
                 sink.push(
                     &[spira_otel::metrics::Point::Gauge {
                         name: "spira_observe_phase_seconds_open",
@@ -772,7 +772,6 @@ impl Alerted {
                     .saturating_sub(AFTER_GATE_RECORDS)
                     .min(gate_records::WAIT)
             });
-        let (opened, sent) = (Arc::clone(progress), marks.clone());
         let gates = self.gate_records.read(
             gate_records::Dirs {
                 run: self.run_dir.clone(),
@@ -780,19 +779,23 @@ impl Alerted {
                 certify_par: p.certify_par,
             },
             span,
-            Box::new(move |read| {
-                opened
+            &|read| {
+                progress
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .reading(read.phase());
-                let _ = sent.send(format!("{began_ms} {}  since={}", read.phase(), wall_ms()));
-            }),
+                mark(read.phase(), "", &format!("since={}", wall_ms()));
+            },
         );
         {
             let mut seen = progress.lock().unwrap_or_else(|e| e.into_inner());
             seen.done
                 .extend(gates.took.iter().map(|(read, s)| (read.gauge(), *s)));
-            seen.unread = gates.open.map(|(read, s)| (read.phase(), s));
+            seen.unread = gates
+                .open
+                .iter()
+                .map(|(read, s)| (read.phase(), *s))
+                .collect();
             seen.read = None;
         }
         let found = gates.found;
@@ -805,7 +808,12 @@ impl Alerted {
                 found.backoffs.as_deref().unwrap_or_default(),
             );
         }
-        snap.gate_unread = gates.open.map(|(read, _)| wt::part_of(read.phase(), "").0);
+        let unread: Vec<String> = gates
+            .open
+            .iter()
+            .map(|(read, _)| wt::part_of(read.phase(), "").0)
+            .collect();
+        snap.gate_unread = (!unread.is_empty()).then(|| unread.join(", "));
         snap.gate_slots_free = found
             .admission
             .map_or(0, |pool| p.certify_par.saturating_sub(pool.used()));

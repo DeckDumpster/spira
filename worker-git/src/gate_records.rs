@@ -1,7 +1,8 @@
-//! The observe's four gate-records reads, run off its path: a slow one costs the placements it
-//! would have given, never the observe.
+//! The observe's four gate-records reads, each run off its path: a slow one costs the placements
+//! it would have given, never the observe or what the other reads found.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use task_kernel::world::ObserveTime;
 /// How long an observe waits for the reads: the longest deadline any call may carry.
 pub const WAIT: Duration = Duration::from_secs(5);
 
-/// One of the reads, in the order they are made.
+/// One of the reads, in the order they are waited for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
     Queue,
@@ -22,6 +23,8 @@ pub enum Read {
 }
 
 impl Read {
+    pub const ALL: [Read; 4] = [Read::Queue, Read::Admission, Read::HostSlot, Read::Backoffs];
+
     /// The observe phase the read is, as the marker, the BLIND line and `open_phase` name it.
     pub fn phase(self) -> &'static str {
         match self {
@@ -42,7 +45,7 @@ impl Read {
     }
 }
 
-/// What the reads found; `None` is a read that did not finish, and so is every one after it.
+/// What the reads found; `None` is a read that has not answered.
 #[derive(Clone, Debug, Default)]
 pub struct Found {
     pub jobs: Option<Vec<(Where, Job)>>,
@@ -56,8 +59,8 @@ pub struct Answer {
     pub found: Found,
     /// How long each finished read took, seconds.
     pub took: Vec<(Read, f64)>,
-    /// The read the observe gave up on, and how long it had been open.
-    pub open: Option<(Read, f64)>,
+    /// The reads the observe gave up on, and how long each had been open.
+    pub open: Vec<(Read, f64)>,
 }
 
 /// Where the reads look.
@@ -68,24 +71,51 @@ pub struct Dirs {
     pub certify_par: u64,
 }
 
-type Before = Arc<dyn Fn(Read) + Send + Sync + std::panic::RefUnwindSafe>;
-type Opened = Box<dyn Fn(Read) + Send>;
+#[derive(Clone)]
+enum Value {
+    Queue(Vec<(Where, Job)>),
+    Admission(Occupancy),
+    HostSlot(bool),
+    Backoffs(Vec<(String, u64)>),
+}
+
+fn value_of(read: Read, dirs: &Dirs) -> Value {
+    match read {
+        Read::Queue => Value::Queue(GateQueue::new(&dirs.run).pending()),
+        Read::Admission => Value::Admission(gate_occupancy(&dirs.run, dirs.certify_par)),
+        Read::HostSlot => Value::HostSlot(
+            dirs.host_slot
+                .as_deref()
+                .is_some_and(round_vm::host::HostSlot::is_held),
+        ),
+        Read::Backoffs => Value::Backoffs(landing_pass::records::gate_backoffs(&dirs.run)),
+    }
+}
 
 #[derive(Default)]
-struct Reading {
-    alive: Weak<()>,
-    found: Found,
-    took: Vec<(Read, f64)>,
-    open: Option<(Read, Instant)>,
-    opened: Option<Opened>,
+struct Outcome {
+    answer: Option<(Value, f64)>,
+    waiting: Vec<Sender<()>>,
 }
+
+/// One run of one read.
+struct Flight {
+    began: Instant,
+    alive: Weak<()>,
+    outcome: Mutex<Outcome>,
+}
+
+type Before = Arc<dyn Fn(Read) + Send + Sync + std::panic::RefUnwindSafe>;
+type Await = Arc<dyn Fn(Read, &Receiver<()>, Duration) + Send + Sync + std::panic::RefUnwindSafe>;
 
 #[derive(Clone, Default)]
 pub struct GateRecords {
     pub time: ObserveTime,
-    /// Called on the reading thread before each read.
+    /// Called on a read's own thread before it reads.
     pub before: Option<Before>,
-    reading: Arc<Mutex<Reading>>,
+    /// Stands in for waiting out a span on a read's answer.
+    pub waiting: Option<Await>,
+    flights: Arc<Mutex<[Option<Arc<Flight>>; 4]>>,
 }
 
 impl std::fmt::Debug for GateRecords {
@@ -102,96 +132,86 @@ impl PartialEq for GateRecords {
 
 impl Eq for GateRecords {}
 
-fn lock(reading: &Mutex<Reading>) -> MutexGuard<'_, Reading> {
-    reading.lock().unwrap_or_else(|e| e.into_inner())
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl GateRecords {
-    /// What the reads found within `span`, telling `opened` each read as it begins. One run of the
-    /// reads is in flight at a time, so a stuck read holds one thread; while one is, nothing is
-    /// waited for.
-    pub fn read(&self, dirs: Dirs, span: Duration, opened: Opened) -> Answer {
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
-        {
-            let mut held = lock(&self.reading);
-            if held.alive.upgrade().is_some() {
-                return Answer {
-                    open: held
-                        .open
-                        .map(|(r, at)| (r, self.time.since(at).as_secs_f64())),
-                    ..Default::default()
-                };
-            }
-            let alive = Arc::new(());
-            *held = Reading {
-                alive: Arc::downgrade(&alive),
-                opened: Some(opened),
-                open: Some((Read::Queue, self.time.now())),
-                ..Default::default()
-            };
-            let records = self.clone();
-            std::thread::spawn(move || {
-                records.run(&dirs);
-                drop(alive);
-                let _ = tx.send(());
-            });
-        }
-        let done = self.time.wait(&rx, span).is_some();
-        let mut held = lock(&self.reading);
-        held.opened = None;
-        Answer {
-            found: held.found.clone(),
-            took: held.took.clone(),
-            open: held
-                .open
-                .filter(|_| !done)
-                .map(|(r, at)| (r, self.time.since(at).as_secs_f64())),
-        }
-    }
-
-    fn run(&self, dirs: &Dirs) {
-        self.step(
-            Read::Queue,
-            || GateQueue::new(&dirs.run).pending(),
-            |f, v| f.jobs = Some(v),
-        );
-        self.step(
-            Read::Admission,
-            || gate_occupancy(&dirs.run, dirs.certify_par),
-            |f, v| f.admission = Some(v),
-        );
-        self.step(
-            Read::HostSlot,
-            || {
-                dirs.host_slot
-                    .as_deref()
-                    .is_some_and(round_vm::host::HostSlot::is_held)
-            },
-            |f, v| f.host_round = Some(v),
-        );
-        self.step(
-            Read::Backoffs,
-            || landing_pass::records::gate_backoffs(&dirs.run),
-            |f, v| f.backoffs = Some(v),
-        );
-    }
-
-    fn step<T>(&self, read: Read, make: impl FnOnce() -> T, keep: impl FnOnce(&mut Found, T)) {
+    /// What the reads found within `span`, telling `waiting_on` each read as it is waited for. One
+    /// run of each read is in flight at a time, so a stuck read holds one thread; an observe that
+    /// finds one in flight waits for it only until it is `WAIT` old.
+    pub fn read(&self, dirs: Dirs, span: Duration, waiting_on: &dyn Fn(Read)) -> Answer {
+        let flights = Read::ALL.map(|read| (read, self.flight(read, &dirs)));
         let began = self.time.now();
-        {
-            let mut held = lock(&self.reading);
-            held.open = Some((read, began));
-            if let Some(opened) = &held.opened {
-                opened(read);
+        let mut answer = Answer::default();
+        for (read, flight) in &flights {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let answered = {
+                let mut outcome = lock(&flight.outcome);
+                if outcome.answer.is_none() {
+                    outcome.waiting.push(tx);
+                }
+                outcome.answer.is_some()
+            };
+            if !answered {
+                waiting_on(*read);
+                let left = span
+                    .saturating_sub(self.time.since(began))
+                    .min(WAIT.saturating_sub(self.time.since(flight.began)));
+                match &self.waiting {
+                    Some(wait) => wait(*read, &rx, left),
+                    None => drop(self.time.wait(&rx, left)),
+                }
+            }
+            let Some((value, secs)) = lock(&flight.outcome).answer.clone() else {
+                answer
+                    .open
+                    .push((*read, self.time.since(flight.began).as_secs_f64()));
+                continue;
+            };
+            answer.took.push((*read, secs));
+            match value {
+                Value::Queue(v) => answer.found.jobs = Some(v),
+                Value::Admission(v) => answer.found.admission = Some(v),
+                Value::HostSlot(v) => answer.found.host_round = Some(v),
+                Value::Backoffs(v) => answer.found.backoffs = Some(v),
             }
         }
-        if let Some(before) = &self.before {
-            before(read);
+        answer
+    }
+
+    /// The run of `read` now in flight, else a new one.
+    fn flight(&self, read: Read, dirs: &Dirs) -> Arc<Flight> {
+        let mut flights = lock(&self.flights);
+        let slot = &mut flights[read as usize];
+        if let Some(flight) = slot.as_ref().filter(|f| f.alive.upgrade().is_some()) {
+            return Arc::clone(flight);
         }
-        let value = make();
-        let mut held = lock(&self.reading);
-        keep(&mut held.found, value);
-        held.took.push((read, self.time.since(began).as_secs_f64()));
-        held.open = None;
+        let alive = Arc::new(());
+        let flight = Arc::new(Flight {
+            began: self.time.now(),
+            alive: Arc::downgrade(&alive),
+            outcome: Mutex::default(),
+        });
+        *slot = Some(Arc::clone(&flight));
+        let (run, dirs, time, before) = (
+            Arc::clone(&flight),
+            dirs.clone(),
+            self.time.clone(),
+            self.before.clone(),
+        );
+        std::thread::spawn(move || {
+            if let Some(before) = before {
+                before(read);
+            }
+            let value = value_of(read, &dirs);
+            let mut outcome = lock(&run.outcome);
+            outcome.answer = Some((value, time.since(run.began).as_secs_f64()));
+            drop(alive);
+            for waiter in outcome.waiting.drain(..) {
+                let _ = waiter.send(());
+            }
+        });
+        flight
     }
 }
