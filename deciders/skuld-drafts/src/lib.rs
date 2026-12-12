@@ -1883,6 +1883,7 @@ mod tests {
                 && body.contains("the line the draft drops")
                 && body.contains("Cut it differently")
                 && body.contains("steward overrule sp-r3")
+                && body.contains("spira-lc content show sp-r3 --json")
                 && body.contains("## Default")
                 && body.contains("## Blocks")
                 && body.contains("## Reversing"),
