@@ -596,7 +596,8 @@ impl Inner {
                 "{why}; a restarted broker is reconnected to at the next publish"
             ));
         }
-        watch.drain();
+        // A create drained here is not seen again, so this attempt must wait the listen out.
+        let announced = watch.drain() || announced;
         let dial = Dial {
             client_id: &self.client_id,
             socket: &self.socket,
@@ -1070,6 +1071,51 @@ mod tests {
             broker.join().unwrap(),
             "a dial came with no publish to cause it"
         );
+    }
+
+    #[test_id(t5ewadx)]
+    #[test]
+    fn a_rejoin_that_finds_the_new_socket_not_yet_listening_waits_the_refusal_out() {
+        let dir = testkit::TempDir::new("rejoin-unready");
+        let socket = dir.path().join("broker.sock");
+        let (listener, publisher, lines) = publisher_on(&dir);
+        let broker = std::thread::spawn({
+            let socket = socket.clone();
+            move || {
+                let mut first = Wire::accept(&listener);
+                first.take_until("first/value");
+                // A file nothing listens on refuses as a bound, not yet listening, socket does.
+                std::fs::remove_file(&socket).unwrap();
+                std::fs::write(&socket, "").unwrap();
+                // Closed only now, so the rejoin cannot find the old listener.
+                drop(first);
+            }
+        });
+        publisher
+            .publish(Class::State, "first/value", &json!(1))
+            .unwrap();
+        broker.join().unwrap();
+        // clock-safe: a rejoin that gives up says so at once; this only caps the wait on one that does not.
+        while let Ok(line) = lines.recv_timeout(Duration::from_millis(200)) {
+            if line.contains("rejoining the broker failed") {
+                break;
+            }
+        }
+        // Renamed into place, so the listener arrives with no create to announce it.
+        let next = dir.path().join("next.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&next).unwrap();
+        std::fs::rename(&next, &socket).unwrap();
+        let (seen, arrived) = std::sync::mpsc::channel();
+        let broker = std::thread::spawn(move || Wire::accept(&listener).relay(&seen));
+        let (topic, payload) = arrived
+            .recv_timeout(HUNG)
+            .expect("the rejoin reaching the broker once it listens");
+        assert_eq!(
+            (topic.as_str(), &payload["state"]),
+            ("publisher/rejoiner", &json!("up"))
+        );
+        drop(publisher);
+        broker.join().unwrap();
     }
 
     #[test_id(tpl0st1)]
