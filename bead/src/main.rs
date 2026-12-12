@@ -538,6 +538,23 @@ fn set_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Records the item a filing came from on the item just filed, whose id is in `printed`.
+fn record_origin(printed: &str, origin: &str) -> i32 {
+    let Some(item) = parse_created_id(printed) else {
+        complain(&format!(
+            "bead: file: filed, but its id could not be read to record that it came from {origin}"
+        ));
+        return 1;
+    };
+    match set_metadata(&item, drafts::CAME_FROM_KEY, origin) {
+        Ok(()) => 0,
+        Err(why) => {
+            complain(&format!("bead: {item} filed, but its origin {origin} was not recorded on it: {why}; record it with: spira-lc content update {item} --set-metadata {}={origin}", drafts::CAME_FROM_KEY));
+            1
+        }
+    }
+}
+
 fn say_unrecorded(item: &str, title: &str, request: &str, why: &str) {
     complain(&format!("bead: {item} filed, but draft \"{title}\" was not recorded on {request}: {why}; record it with: bead.sh amend {item} --replace --drafted-by {request} --body-file <the same body>"));
 }
@@ -1190,6 +1207,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut stack_after: Option<String> = None;
     let mut part: Option<String> = None;
     let mut drafted_by: Option<String> = None;
+    let mut came_from: Option<String> = None;
     let mut redraft_of: Option<String> = None;
     let mut issue: Option<String> = None;
     let mut no_issue = false;
@@ -1198,6 +1216,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--came-from" => {
+                i += 1;
+                came_from = args.get(i).cloned();
+                if came_from.as_deref().is_none_or(str::is_empty) {
+                    eprintln!("bead: --came-from needs a bead id");
+                    return 2;
+                }
+            }
             "--redraft-of" => {
                 i += 1;
                 redraft_of = args.get(i).cloned();
@@ -1573,6 +1599,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         return 2;
     }
 
+    if came_from.is_some() && kind != "work" {
+        eprintln!("bead: --came-from applies only to work beads");
+        return 2;
+    }
+
     if contract_fix && (kind != "work" || for_rune.is_none()) {
         eprintln!("bead: --contract-fix applies only with --for <persona>");
         return 2;
@@ -1772,6 +1803,10 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         );
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
+        let rc = match (rc, came_from.as_deref()) {
+            (0, Some(origin)) => record_origin(&printed, origin),
+            _ => rc,
+        };
         // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
         if express && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
@@ -5278,6 +5313,30 @@ mod tests {
                 "sp-new",
                 "--set-metadata",
                 "drafted_by=sp-req"
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+    }
+
+    #[test_id(tqx1c4m)]
+    #[test]
+    fn a_filing_that_came_from_an_item_records_it_on_the_item_as_a_field() {
+        let dir = testkit::TempDir::new("bead-file-came-from");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        assert_eq!(
+            file_as(dir.path(), None, &["--came-from", "sp-x"]),
+            0,
+            "{}",
+            said()
+        );
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-new",
+                "--set-metadata",
+                "came_from=sp-x"
             ])),
             "{:?}",
             sent(&d)

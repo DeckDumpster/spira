@@ -1367,6 +1367,11 @@ impl Lib for RealLib {
             body,
         )
     }
+    fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
+        let field = format!("{}={origin}", bead::CAME_FROM_KEY);
+        self.file(actor, &["update", id, "--set-metadata", &field], "")
+            .map(|_| ())
+    }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         if !self.bead_live(id) {
             return Ok(false);

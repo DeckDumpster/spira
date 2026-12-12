@@ -1112,6 +1112,7 @@ struct Viewed {
 struct Groups {
     rules: Vec<String>,
     parents: BTreeMap<String, rank::ReadyRow>,
+    repair_labels: Vec<String>,
 }
 
 impl Groups {
@@ -1119,6 +1120,7 @@ impl Groups {
         rank::Grouping {
             rules: &self.rules,
             parents: &self.parents,
+            repair_labels: &self.repair_labels,
         }
     }
 }
@@ -1207,6 +1209,16 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         .map(|v| (v.id.clone(), v.runes.clone()))
         .collect();
     let lifecycle = view.into_iter().map(|v| (v.id, v.lifecycle)).collect();
+    let groups = match bias {
+        Some(b) => Some(Groups {
+            rules: b.rules,
+            parents,
+            repair_labels: env.config.repair_labels.get().map_err(|why| {
+                format!("a bias is set and its repair labels cannot be read: {why}")
+            })?,
+        }),
+        None => None,
+    };
     Ok(Viewed {
         rows,
         runes,
@@ -1214,10 +1226,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
         express,
         dropped,
         leased_out: BTreeSet::new(),
-        groups: bias.map(|b| Groups {
-            rules: b.rules,
-            parents,
-        }),
+        groups,
     })
 }
 

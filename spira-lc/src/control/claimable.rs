@@ -250,8 +250,9 @@ pub trait Inputs {
     fn statuses(&self, ids: &[String]) -> Result<BTreeMap<String, (String, String)>, String>;
     /// The plan rows of each id the content store holds, as `plan items --ids` prints them.
     fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String>;
-    /// [`Self::items`] with each row's GitHub reference (`external_ref`) and drafting request
-    /// (`drafted_by`), which the groups of a bias are decided from.
+    /// [`Self::items`] with each row's GitHub reference (`external_ref`), drafting request
+    /// (`drafted_by`) and origin (`came_from`), and the rows of the origins and their parents,
+    /// which the groups of a bias are decided from.
     fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String>;
     fn run_dir(&self) -> Result<PathBuf, String>;
     /// The rune partitions that decide which runes would take a claimable bead.
@@ -338,10 +339,12 @@ impl Inputs for Live {
 
     fn claim_items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        crate::plan::claim_items_held(&ids, &|missing| {
-            crate::bd::store(|sql, db| {
-                crate::plan::fetch_claim_items(sql, db, missing)
-                    .map_err(crate::content_sql::Failure::Store)
+        crate::plan::with_origins(&ids, &|ids| {
+            crate::plan::claim_items_held(ids, &|missing| {
+                crate::bd::store(|sql, db| {
+                    crate::plan::fetch_claim_items(sql, db, missing)
+                        .map_err(crate::content_sql::Failure::Store)
+                })
             })
         })
     }

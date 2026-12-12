@@ -757,6 +757,10 @@ impl Lib for FLib {
         }
         Ok("sp-flip".into())
     }
+    fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
+        self.log(format!("record_origin {actor} {id} {origin}"));
+        Ok(())
+    }
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         self.log(format!("amend_bug {actor} {id} {note}"));
         match self.note_not_filed.borrow().clone() {

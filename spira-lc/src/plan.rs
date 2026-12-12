@@ -475,10 +475,37 @@ pub fn fetch_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>
     fetch_with(conn, cdb, ids, false, false)
 }
 
-/// [`fetch_items`] rows with the GitHub reference and drafting request of each, which the
-/// groups of a bias are decided from.
+/// [`fetch_items`] rows with the GitHub reference, drafting request and origin of each, which
+/// the groups of a bias are decided from.
 pub fn fetch_claim_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
     fetch_rows(conn, cdb, ids, false, false, true)
+}
+
+/// The rows of `ids` through `read`, and those of every origin they name, and of the parent of
+/// each origin, whether or not it is open: the content a claim under a bias finds the group of
+/// an item that was filed as the fix of another from.
+pub fn with_origins(ids: &[&str], read: &ItemLookup) -> Result<Vec<Value>, String> {
+    let mut rows = read(ids)?;
+    let mut seen: BTreeSet<String> = ids.iter().map(|id| id.to_string()).collect();
+    let mut frontier = rows.clone();
+    for hop in 0..spira_claim::rank::LINEAGE_HOPS {
+        let next: Vec<String> = frontier
+            .iter()
+            .flat_map(|r| {
+                let origin = r["came_from"].as_str();
+                let parent = r["parent"].as_str().filter(|_| hop > 0);
+                [origin, parent].into_iter().flatten().map(str::to_string)
+            })
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        let ask: Vec<&str> = next.iter().map(String::as_str).collect();
+        frontier = read(&ask)?;
+        rows.extend(frontier.iter().cloned());
+    }
+    Ok(rows)
 }
 
 type HeldItems = Mutex<(Option<u64>, BTreeMap<String, Option<Value>>)>;
@@ -1106,7 +1133,8 @@ fn fetch_rows(
             .zip(issues.iter().filter(|i| s(i, "id").is_some()))
         {
             row["external_ref"] = json!(s(issue, "external_ref"));
-            row["drafted_by"] = json!(drafted_by(issue));
+            row["drafted_by"] = json!(metadata_str(issue, drafts::DRAFTED_BY_KEY));
+            row["came_from"] = json!(metadata_str(issue, drafts::CAME_FROM_KEY));
         }
     }
     if full {
@@ -1128,13 +1156,13 @@ fn fetch_rows(
     Ok(out)
 }
 
-/// The Skuld request an item's metadata names as the one it was drafted from.
-fn drafted_by(issue: &Value) -> Option<String> {
+/// The non-empty string an item's metadata holds under `key`.
+fn metadata_str(issue: &Value, key: &str) -> Option<String> {
     let meta: Value = match issue.get("metadata")? {
         Value::String(text) => serde_json::from_str(text).ok()?,
         other => other.clone(),
     };
-    meta.get(drafts::DRAFTED_BY_KEY)?
+    meta.get(key)?
         .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_string)
@@ -1392,7 +1420,7 @@ mod tests {
             }
             Ok(vec![
                 json!({ "id": "a", "title": "ta", "priority": 2, "issue_type": "task", "status": "open",
-                "external_ref": "github:o/spira#7", "metadata": "{\"drafted_by\":\"sp-r\",\"other\":1}" }),
+                "external_ref": "github:o/spira#7", "metadata": "{\"drafted_by\":\"sp-r\",\"came_from\":\"sp-o\",\"other\":1}" }),
             ])
         }
     }
@@ -1404,13 +1432,74 @@ mod tests {
         let claim = fetch_claim_items(&db, DB, &["a"]).unwrap();
         assert_eq!(claim[0]["external_ref"], "github:o/spira#7");
         assert_eq!(claim[0]["drafted_by"], "sp-r");
+        assert_eq!(claim[0]["came_from"], "sp-o");
         let plain = fetch_items(&db, DB, &["a"]).unwrap();
         assert!(plain[0].get("external_ref").is_none() && plain[0].get("drafted_by").is_none());
+        assert!(plain[0].get("came_from").is_none());
         let seen = db.0.lock().unwrap();
         let issues: Vec<&String> = seen.iter().filter(|q| q.contains(".issues")).collect();
         assert_eq!(issues.len(), 2);
         assert!(issues[0].contains("external_ref, metadata"));
         assert!(!issues[1].contains("metadata"));
+    }
+
+    fn row_of(id: &str, came_from: Option<&str>, parent: Option<&str>) -> Value {
+        json!({ "id": id, "came_from": came_from, "parent": parent })
+    }
+
+    #[test_id(t8f3n6b)]
+    #[test]
+    fn the_origins_of_the_rows_asked_for_are_read_with_them_however_far_back_they_lead() {
+        let world = [
+            row_of("sp-a", Some("sp-o"), None),
+            row_of("sp-o", Some("sp-oo"), Some("sp-p")),
+            row_of("sp-oo", None, None),
+            row_of("sp-p", None, None),
+        ];
+        let reads = Mutex::new(Vec::<Vec<String>>::new());
+        let read = |ids: &[&str]| {
+            reads
+                .lock()
+                .unwrap()
+                .push(ids.iter().map(|i| i.to_string()).collect());
+            Ok(world
+                .iter()
+                .filter(|r| ids.contains(&r["id"].as_str().unwrap()))
+                .cloned()
+                .collect())
+        };
+        let rows = with_origins(&["sp-a"], &read).unwrap();
+        let mut ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        ids.sort();
+        assert_eq!(ids, ["sp-a", "sp-o", "sp-oo", "sp-p"]);
+        assert_eq!(reads.lock().unwrap().first().unwrap(), &["sp-a"]);
+    }
+
+    #[test_id(tj2r5ge)]
+    #[test]
+    fn an_origin_cycle_is_read_once_and_a_row_with_no_origin_asks_for_nothing_more() {
+        let world = [
+            row_of("sp-a", Some("sp-b"), None),
+            row_of("sp-b", Some("sp-a"), None),
+        ];
+        let calls = Mutex::new(0);
+        let read = |ids: &[&str]| {
+            *calls.lock().unwrap() += 1;
+            Ok(world
+                .iter()
+                .filter(|r| ids.contains(&r["id"].as_str().unwrap()))
+                .cloned()
+                .collect())
+        };
+        assert_eq!(with_origins(&["sp-a"], &read).unwrap().len(), 2);
+        assert_eq!(*calls.lock().unwrap(), 2);
+        *calls.lock().unwrap() = 0;
+        let lone = |ids: &[&str]| {
+            *calls.lock().unwrap() += 1;
+            Ok(ids.iter().map(|i| row_of(i, None, None)).collect())
+        };
+        with_origins(&["sp-a"], &lone).unwrap();
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 
     fn a(x: &[&str]) -> Vec<String> {

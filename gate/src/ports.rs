@@ -407,9 +407,10 @@ pub trait World {
     fn registry_history(&self, _test: &str) -> Result<String, String> {
         Err("no test registry in this world".into())
     }
-    /// Files the fix bead for a test that flipped in this gate and returns its id.
+    /// Files the fix bead for a test that flipped in the gate of `bead` and returns its id.
     fn file_flip_fix(
         &self,
+        _bead: &str,
         _repo: &str,
         _test: &str,
         _title: &str,
