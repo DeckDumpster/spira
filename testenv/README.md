@@ -359,7 +359,7 @@ file, appended there for the process that started the run. These runs are not ve
 a per-repository warm build cache under a lock; a tier that finds it held waits, bounded by the cap, and
 ends `reason=cache-wait` naming the holder.
 
-**The container backend.** `SPIRA_CONTAINER_BACKEND` (`podman`, the shipped value, or `docker`) selects what runs
+**The container backend.** `SPIRA_CONTAINER_BACKEND` (`podman` or `docker`) selects what runs
 a tier; with `docker`, `SPIRA_DOCKER_HOST` is the rootless daemon's `unix://` endpoint, and `DOCKER_HOST`,
 `DOCKER_CONTEXT` and the client's own configuration never choose it. An unknown backend, or `docker` without an
 endpoint, refuses naming the key. Before any tier starts the run checks the backend: the client runs, the
