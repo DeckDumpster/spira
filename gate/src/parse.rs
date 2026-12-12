@@ -1166,7 +1166,7 @@ fn cargo_duration(d: &str) -> Option<f64> {
 }
 
 /// The seconds of a cargo `Finished \`<profile>\` profile [...] target(s) in <dur>` line.
-fn finished_secs(line: &str) -> Option<f64> {
+pub fn finished_secs(line: &str) -> Option<f64> {
     let rest = line.trim_start().strip_prefix("Finished `")?;
     let (_, rest) = rest.split_once("` profile [")?;
     let (_, dur) = rest.split_once("target(s) in ")?;
@@ -1230,6 +1230,12 @@ pub fn test_split(out: &str, wall: u64) -> Option<Vec<(String, u64)>> {
     }
     parts.push((TEST_PARTS[4].to_string(), left));
     Some(parts)
+}
+
+/// The seconds cargo reports compiling in `out` (its `Finished ... in` lines), at most `wall`.
+pub fn test_compile_secs(out: &str, wall: u64) -> u64 {
+    let secs: f64 = out.lines().filter_map(finished_secs).sum();
+    (secs.round() as u64).min(wall)
 }
 
 /// Seconds past which compiling inside the test phase, after the build phase ran, is a recompile.

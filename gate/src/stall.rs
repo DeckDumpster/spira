@@ -59,6 +59,30 @@ impl Watch {
     }
 }
 
+/// What a phase's output says about its compiling, read line by line as it arrives.
+#[derive(Default)]
+pub struct Compiles {
+    carry: String,
+    pub compiling: bool,
+    pub finished_secs: f64,
+}
+
+impl Compiles {
+    pub fn feed(&mut self, chunk: &str) {
+        self.carry.push_str(chunk);
+        while let Some(at) = self.carry.find('\n') {
+            let line: String = self.carry.drain(..=at).collect();
+            let line = line.trim();
+            if let Some(secs) = crate::parse::finished_secs(line) {
+                self.compiling = false;
+                self.finished_secs += secs;
+            } else if line.starts_with("Compiling ") {
+                self.compiling = true;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +116,17 @@ mod tests {
         assert!(w
             .message(5)
             .contains("last compiler output: Compiling last-crate"));
+    }
+
+    #[test_id(tqa7c01)]
+    #[test]
+    fn a_finished_line_ends_a_compile_and_its_seconds_are_summed_across_chunks() {
+        let mut c = Compiles::default();
+        c.feed("   Compiling a v0.1\n  Fini");
+        assert!(c.compiling);
+        c.feed("shed `test` profile [unoptimized + debuginfo] target(s) in 3m 27s\n");
+        assert!(!c.compiling);
+        c.feed("    Finished `test` profile [unoptimized] target(s) in 1.50s\n");
+        assert_eq!(c.finished_secs, 208.5);
     }
 }

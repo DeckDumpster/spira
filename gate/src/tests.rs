@@ -217,6 +217,8 @@ struct Fake {
     objects: RefCell<HashMap<String, String>>,
     /// Every run_gate call: (command, the timeout it was given).
     timeouts: RefCell<Vec<(String, String)>>,
+    /// The (timeout, deadline) the engine handed each unit test phase.
+    test_phases: RefCell<Vec<(String, u64)>>,
     /// The `want` every checkout was asked to prove.
     checkout_wants: RefCell<Vec<String>>,
     // ---- build IO (sp-z61hj)
@@ -448,6 +450,7 @@ impl Fake {
             install_err: RefCell::new(None),
             objects: RefCell::default(),
             timeouts: RefCell::default(),
+            test_phases: RefCell::default(),
             checkout_wants: RefCell::default(),
             wrapper: RefCell::new(Ok(spira_config::build::Wrapper::Sccache(PathBuf::from(
                 "box/.cargo/bin/sccache",
@@ -1269,6 +1272,20 @@ impl World for Fake {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
+        self.scripted_build(tree, env, timeout, None, cmd)
+    }
+    fn run_tests(
+        &self,
+        tree: &Path,
+        env: &[(String, String)],
+        timeout: &str,
+        deadline: u64,
+        _stall: u64,
+        cmd: &str,
+    ) -> (i32, String) {
+        self.test_phases
+            .borrow_mut()
+            .push((timeout.to_string(), deadline));
         self.scripted_build(tree, env, timeout, None, cmd)
     }
     fn diff_raw(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Changed>, String> {
@@ -3491,7 +3508,7 @@ fn a_unit_gate_splits_its_test_phase_into_compile_list_run_integration_and_other
     assert_eq!(f.run(), PASS);
     let m = meter(&f);
     assert!(m.contains(" phases=fences:7,build:7,test-build:4,test-list:1,test:1,test-integration:0,test-other:1 "), "{m}");
-    assert!(m.contains(" unit_run_secs=7 "), "{m}");
+    assert!(m.contains(" unit_run_secs=3 "), "{m}");
     assert!(!m.contains("test_recompiled"), "{m}");
 }
 
@@ -3513,6 +3530,44 @@ fn a_test_phase_that_compiles_for_over_thirty_seconds_after_its_build_phase_is_m
             meter(&f)
         );
     }
+}
+
+#[test_id(tqa7c10)]
+#[test]
+fn a_test_phase_that_compiles_past_the_deadline_is_judged_on_its_tests_and_charged_for_them_only() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(421);
+    let out = format!("{SPLIT_FIN} 6m 40s\n     Summary [   1.000s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=410\n");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (0, out));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let m = meter(&f);
+    assert!(m.contains(",test-build:400,"), "{m}");
+    assert!(m.contains(" test_recompiled=1"), "{m}");
+    assert!(m.contains(" test_clock=21s"), "{m}");
+    assert!(m.contains(" unit_run_secs=21 "), "{m}");
+    let phases = f.test_phases.borrow();
+    assert_eq!(phases.len(), 1, "{phases:?}");
+    assert_eq!(phases[0].1, 300);
+    assert!(phases[0].0.parse::<u64>().unwrap() > 300, "{phases:?}");
+}
+
+#[test_id(tqa7c11)]
+#[test]
+fn a_test_phase_whose_tests_run_past_the_deadline_is_still_cut_and_answers_on_the_tests_that_finished(
+) {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(700);
+    let out = format!("{SPLIT_FIN} 6m 40s\n{CUT_AFTER_QUEUE_PASSED}");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, out));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let m = meter(&f);
+    assert!(m.contains(" test_clock=300s"), "{m}");
+    assert!(m.contains(",test-build:400,test:300"), "{m}");
+    assert!(m.contains("left_to_round="), "{m}");
 }
 
 #[test_id(tlj8iz9)]

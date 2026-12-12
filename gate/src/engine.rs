@@ -3657,7 +3657,10 @@ impl<'w, W: World> Trial<'w, W> {
                 .phases
                 .iter()
                 .filter(|(n, _)| {
-                    n == name || (name == "test" && n.starts_with("test-") && n != "test-rerun")
+                    n == name
+                        || (name == "test"
+                            && n.starts_with("test-")
+                            && !matches!(n.as_str(), "test-rerun" | "test-build"))
                 })
                 .map(|p| p.1)
                 .sum(),
@@ -4466,26 +4469,38 @@ pub fn run_composed<W: World>(
     };
     let budget = key::digits(timeout);
     let start = w.now();
-    let left = |name: &str, spent: u64| {
+    let bound = |name: &str, deadline: Option<u64>| {
         let outer = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
-        let test = charged(name).then(|| limits.deadline.saturating_sub(spent).max(1));
-        [outer, test, phase_cap(name, limits.budget)]
+        [outer, deadline, phase_cap(name, limits.budget)]
             .into_iter()
             .flatten()
             .min()
             .map_or(timeout.to_string(), |r| r.to_string())
     };
+    let deadline_left = |name: &str, spent: u64| {
+        charged(name).then(|| limits.deadline.saturating_sub(spent).max(1))
+    };
+    let left = |name: &str, spent: u64| bound(name, deadline_left(name, spent));
+    let unit_comp = matches!(comp, Composition::Unit { .. });
     let go = |name: &str, env: &[(String, String)], cmd: &str, spent: &mut u64| {
         let t = w.now();
-        let to = left(name, *spent);
-        let (rc, out) = if charged(name) {
-            w.run_gate(tree, env, &to, cmd)
+        let defers = name == "test" && unit_comp;
+        let (rc, out) = if defers {
+            let deadline = deadline_left(name, *spent).unwrap_or(limits.deadline);
+            w.run_tests(tree, env, &bound(name, None), deadline, limits.stall, cmd)
+        } else if charged(name) {
+            w.run_gate(tree, env, &left(name, *spent), cmd)
         } else {
-            w.run_build(tree, env, &to, limits.stall, cmd)
+            w.run_build(tree, env, &left(name, *spent), limits.stall, cmd)
         };
         let wall = w.now().saturating_sub(t);
         if charged(name) {
-            *spent += wall;
+            let compile = if defers {
+                parse::test_compile_secs(&out, wall)
+            } else {
+                0
+            };
+            *spent += wall - compile;
         }
         (rc, out, wall)
     };
@@ -4825,8 +4840,17 @@ pub fn run_composed<W: World>(
             } else {
                 None
             };
+        let compiled = if unit_test {
+            parse::test_compile_secs(&o, wall)
+        } else {
+            0
+        };
         match split {
             Some(parts) => phases.extend(parts),
+            None if compiled > 0 => {
+                phases.push(("test-build".into(), compiled));
+                phases.push((format!("{prefix}{name}"), wall - compiled));
+            }
             None => phases.push((format!("{prefix}{name}"), wall)),
         }
         if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
