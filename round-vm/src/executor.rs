@@ -68,13 +68,19 @@ pub fn build_contract() -> String {
         crate::run::REMOTE_SCRIPT,
         crate::run::FOREIGN_SCRIPT,
         crate::spool::REMOTE_ATTR_SCRIPT,
+        &crate::policy_run::verification_steps(),
     )
 }
 
-fn contract_of(harness: &str, foreign: &str, attr: &str) -> String {
+fn contract_of(harness: &str, foreign: &str, attr: &str, fixtures: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for (name, script) in [("harness", harness), ("foreign", foreign), ("attr", attr)] {
+    for (name, script) in [
+        ("harness", harness),
+        ("foreign", foreign),
+        ("attr", attr),
+        ("fixtures", fixtures),
+    ] {
         h.update(format!("{name}\0{}\0", script.len()));
         h.update(script.as_bytes());
     }
@@ -263,6 +269,15 @@ impl Executor {
         .map_err(|f| self.said("prepare", f))
     }
 
+    /// Delivers the fixtures staged at `staged`, one entry per fixture name, to the place this
+    /// pass's checks read them; the pass checks each against its registered digest.
+    pub fn fixtures(&self, staged: &Path) -> Result<(), String> {
+        let dir = staged.to_string_lossy();
+        self.call("fixtures", &["--dir", &dir], None, None)
+            .map(drop)
+            .map_err(|f| self.said("fixtures", f))
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         self.call("clear", &[], None, None)
             .map(drop)
@@ -433,6 +448,14 @@ impl Remote for ExecutorRemote {
         within: Duration,
     ) -> Result<(), PullError> {
         self.0.fetch(remote_path, local, Some(within))
+    }
+
+    fn deliver_fixtures(&self, _addr: &str, staged: &Path) -> Result<(), String> {
+        self.0.fixtures(staged)
+    }
+
+    fn pass_held(&self) -> Result<bool, String> {
+        Ok(self.0.recoverable && self.0.holds_pass()?)
     }
 
     fn push(&self, _addr: &str, _local: &Path, _remote_path: &str) -> Result<(), String> {
@@ -682,14 +705,18 @@ mod tests {
     #[test]
     fn removing_the_workspace_binary_build_from_the_round_changes_the_contract() {
         let (foreign, attr) = (crate::run::FOREIGN_SCRIPT, crate::spool::REMOTE_ATTR_SCRIPT);
-        let script = crate::run::REMOTE_SCRIPT;
+        let (script, fx) = (
+            crate::run::REMOTE_SCRIPT,
+            crate::policy_run::verification_steps(),
+        );
+        let fx = fx.as_str();
         assert!(script.contains("--workspace --bins"));
         let without = script.replace("--workspace --bins", "");
         assert_ne!(
-            contract_of(script, foreign, attr),
-            contract_of(&without, foreign, attr)
+            contract_of(script, foreign, attr, fx),
+            contract_of(&without, foreign, attr, fx)
         );
-        assert_eq!(contract_of(script, foreign, attr), build_contract());
+        assert_eq!(contract_of(script, foreign, attr, fx), build_contract());
     }
 
     #[test_id(tcn8r3m)]

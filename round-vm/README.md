@@ -184,6 +184,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 | `run` | the job as JSON on stdin | the pass's log on stdout and stderr, which `round-vm` shows on its own stderr; the exit status is the pass's. Runs the round on checkout `round` in the adapter's own working directory |
 | `attr` | `--name attr-<job>`, the job as JSON on stdin | exit status of the rerun on checkout `attr-<job>`; its results are fetched from `attr-results/<job>/` |
 | `fetch` | `--path REL --into DIR` | copies what the executor holds at `REL` into the existing local directory `DIR`: a `REL` ending in `/` is a directory whose contents go in, any other is one file. Called while `run` is still going and again after it, for results, logs, the time series and the binaries. Status 66 when `REL` does not exist |
+| `fixtures` | `--dir DIR` | none. Called only for a policy run whose round checks name fixtures, after `prepare` and before `start` or `run`. `DIR` (on the controller) holds one file or directory per fixture, named by the fixture's name, each already checked against its registered digest. The adapter puts each at `round-fixtures/<name>` under the home the pass runs in, replacing what was there. It checks nothing and sends nothing else: an adapter that does not implement the verb fails it, and the run ends with exit 2 and no verdict before `start`, naming the executor and the verb |
 | `start` | the job as JSON on stdin | none. Starts the pass named by `--round` and returns at once; the pass runs on the executor, apart from this call. Asked again for an identifier it already knows, it starts nothing. The pass's own output is kept as `round-pass.log` |
 | `status` | none | stdout `unknown`, `running` or `finished <exit>`: what the executor holds under `--round`. `finished` carries the pass's own exit code, which is never 69 or 255 |
 | `ack` | none | none. Drops the results and checkouts kept for the pass; asked again it does nothing. Until it is asked the executor keeps a finished pass's results |
@@ -199,6 +200,19 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
 protocol. Binaries are installed only when the tree the executor reports having built is exactly the tree
 that was sent, as for any pass.
+
+#### Fixtures
+
+A policy run (`--policy-run`) whose round checks name fixtures sends them with `fixtures`, and does not push. The
+pass's own entry, which `ci_entry` carries, checks each fixture at `round-fixtures/<name>` with
+`round-vm fixture-check` before the first check starts: a digest other than the registered `sha256`, or a fixture
+that is absent, ends the pass with no check run and `fixtures.refused` in the results naming the fixture and both
+digests; the run then ends with exit 2 and no verdict. A fixture is accepted on its digest alone. `round-vm`, the
+installed driver the `driver` verb forwards, must be on the `PATH` of the pass (`/usr/local/bin` among its
+directories); a pass that finds none refuses the fixtures the same way. The checks mount `round-fixtures/<name>`
+read-only, and the entry removes `round-fixtures` when it ends. The verification steps are part of the driver's
+`contract`, so a driver that predates them is refused before anything is sent. A pass the executor already holds
+(`--pass-id`) is sent no fixtures.
 
 #### A pass that outlives its controller
 

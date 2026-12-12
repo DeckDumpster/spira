@@ -15,13 +15,26 @@ verb=$1; shift
 while [ $# -gt 0 ]; do
   case $1 in --*) eval "a_$(echo "${1#--}" | tr - _)=\$2"; shift 2 ;; *) shift ;; esac
 done
+run_entry() {
+  entry=$(jq -r '.ci_entry // empty' < "$1")
+  [ -n "$entry" ] || return 0
+  mkdir -p "$EX/bin" "$EX/work/round-work/.runtime/spira/batch-results"
+  printf '%s\n' "$entry" > "$EX/entry.sh"
+  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:@ROUND_VM_DIR@:/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1
+  rc=$?
+  r="$EX/work/round-work/.runtime/spira/batch-results"
+  if [ $rc -eq 0 ]; then st=ok; else st=red; fi
+  cp "$EX/entry.out" "$r/ci.out"; printf '%s 1 1 - - - %s\n' "$st" "$rc" > "$r/ci.result"
+  return $rc
+}
 finish_pass() {
   cd "$EX/work"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
+  run_entry "$p/job.json"; entry_rc=$?
   echo "runner said this" > round-runner.out
   echo "the pass log of $a_round" > round-pass.log
-  echo "finished 0" > "$p/state"
+  echo "finished $((entry_rc != 0))" > "$p/state"
 }
 echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -n "$a_round" ] && echo "$verb $a_round" >> "$EX/pass-calls"
@@ -33,6 +46,7 @@ prepare) mkdir -p "$EX/checkouts"; echo "$a_commit" > "$EX/checkouts/$a_name" ;;
 run)
   cat > "$EX/job.json"
   cd "$EX/work" && pwd > ran-here
+  run_entry "$EX/job.json"; entry_rc=$?
   echo "the pass log"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
@@ -42,7 +56,13 @@ run)
   if [ -e "$EX/hold-run" ]; then
     n=0; while [ ! -e "$EX/fetched-during-run" ] && [ ! -e "$EX/stopped" ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.05; done
   fi
-  rm -f "$EX/running" ;;
+  rm -f "$EX/running"
+  exit $((entry_rc != 0)) ;;
+fixtures)
+  [ -e "$EX/no-fixtures-verb" ] && { echo "unknown verb fixtures" >&2; exit 64; }
+  [ -e "$EX/drop-fixtures" ] && exit 0
+  mkdir -p "$EX/work/round-fixtures"; cp -r "$a_dir"/. "$EX/work/round-fixtures/"
+  [ -e "$EX/corrupt-fixtures" ] && echo tampered >> "$EX/work/round-fixtures/data" ;;
 stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped > "$EX/passes/$a_round/state" ;;
 start)
   p="$EX/passes/$a_round"
@@ -72,6 +92,30 @@ fetch)
   case $a_path in */) cp -r "$src". "$a_into/" ;; *) cp "$src" "$a_into/" ;; esac ;;
 esac
 exit 0
+"#;
+
+/// Runs a check's argv natively: the fixture mounts become their host paths, so the check reads
+/// the bytes the entry mounted, and each run is logged.
+const FAKE_PODMAN: &str = r#"#!/bin/sh
+case $1 in pull) exit 0 ;; esac
+shift
+maps=""; envs=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --rm) shift ;;
+    --pids-limit|-w) shift 2 ;;
+    -v) maps="$maps $2"; shift 2 ;;
+    -e) envs="$envs $2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+shift
+echo ran >> "$HOME/check-runs"
+for m in $maps; do
+  src=${m%%:*}; rest=${m#*:}; dst=${rest%%:*}
+  envs=$(echo "$envs" | sed "s|=$dst\$|=$src|; s|=$dst |=$src |g")
+done
+exec env $envs "$@"
 "#;
 
 struct Fixture {
@@ -104,6 +148,7 @@ impl Fixture {
             f.executor().join("work"),
             f.controller().join("bin"),
             f.executor().join("images"),
+            f.executor().join("bin"),
         ] {
             std::fs::create_dir_all(d).unwrap();
         }
@@ -118,8 +163,17 @@ impl Fixture {
             f.adapter(),
             &ADAPTER
                 .to_string()
-                .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1),
+                .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1)
+                .replace(
+                    "@ROUND_VM_DIR@",
+                    testkit::bin_exe("round-vm")
+                        .parent()
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                ),
         );
+        testkit::write_exe(f.executor().join("bin/podman"), FAKE_PODMAN);
         f.install_driver(&installed_driver());
         let (run, state) = (f.dir.path().join("run"), f.state());
         let config = testkit::config_fixture::fixture(
@@ -235,6 +289,55 @@ impl Fixture {
         ];
         args.extend_from_slice(extra);
         self.command(&args)
+    }
+
+    /// A policy-run spec whose one round check reads the fixture `data` holding `bytes`.
+    fn policy_spec(&self, bytes: &str) -> PathBuf {
+        let data = self.dir.path().join("fixture-data");
+        std::fs::write(&data, bytes).unwrap();
+        let digest = spira_config::check_policy::digest_path(&data).unwrap();
+        let policy = spira_config::check_policy::CheckPolicy::parse(
+            REPO,
+            &format!(
+                "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"i\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", \"cat $SPIRA_FIXTURE_DATA\"]\nimage = \"img:1\"\nfixtures = [\"data\"]\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+                data.display()
+            ),
+        )
+        .unwrap();
+        let spec = self.dir.path().join("policy-run.json");
+        std::fs::write(&spec, serde_json::to_string(&policy.round_run()).unwrap()).unwrap();
+        spec
+    }
+
+    fn policy_run(&self, spec: &Path, extra: &[&str]) -> Output {
+        self.policy_command(spec, extra).output().unwrap()
+    }
+
+    fn policy_command(&self, spec: &Path, extra: &[&str]) -> Command {
+        let (tree, results) = (self.tree(), self.results());
+        let mut args = vec![
+            "run",
+            tree.to_str().unwrap(),
+            "--round-repo",
+            REPO,
+            "--policy-run",
+            spec.to_str().unwrap(),
+            "--results-dir",
+            results.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        self.command(&args)
+    }
+
+    fn present_image(&self) {
+        let tag = self.tag();
+        put(&self.executor().join("images"), &tag);
+    }
+
+    fn check_runs(&self) -> usize {
+        std::fs::read_to_string(self.executor().join("work/check-runs"))
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
     }
 
     fn suite_invocations(&self) -> usize {
@@ -873,4 +976,129 @@ fn a_pass_the_controller_ended_with_a_signal_is_left_running_on_the_executor() {
     child.wait().unwrap();
     assert!(!f.executor().join("stopped").exists(), "{}", f.calls());
     assert_eq!(f.pass_calls("stop", PASS), 0);
+}
+
+fn assert_check_read(f: &Fixture, out: &Output, bytes: &str) {
+    assert_eq!(out.status.code(), Some(0), "{}", said(out));
+    let result = std::fs::read_to_string(f.results().join("check.slow.result")).unwrap();
+    assert!(result.starts_with("ok "), "{result}");
+    let read = std::fs::read_to_string(f.results().join("check.slow.out")).unwrap();
+    assert_eq!(read, bytes);
+}
+
+#[test_id(tz8hc1v)]
+#[test]
+fn a_policy_run_on_an_executor_reads_the_registered_fixture_bytes() {
+    let f = Fixture::new("exec-fixture");
+    f.present_image();
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &[]);
+    assert_check_read(&f, &out, "registered bytes");
+    assert_eq!(
+        f.calls().matches("\nfixtures ").count() + f.calls().starts_with("fixtures ") as usize,
+        1,
+        "{}",
+        f.calls()
+    );
+    assert!(!f.state().join("host-round.lock").exists() && !f.state().join("pool.json").exists());
+}
+
+#[test_id(ti0ine0)]
+#[test]
+fn a_recoverable_policy_pass_on_an_executor_reads_the_registered_fixture_bytes() {
+    let f = Fixture::new("exec-fixture-pass");
+    f.present_image();
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &["--pass-id", "pass-fx"]);
+    assert_check_read(&f, &out, "registered bytes");
+    assert_eq!(f.pass_calls("fixtures", "pass-fx"), 1);
+    assert_eq!(f.pass_calls("start", "pass-fx"), 1);
+}
+
+#[test_id(t6xezkc)]
+#[test]
+fn a_fixture_whose_bytes_on_the_executor_differ_from_its_digest_runs_no_check_and_ends_with_no_verdict(
+) {
+    let f = Fixture::new("exec-fixture-mismatch");
+    f.present_image();
+    put(&f.executor(), "corrupt-fixtures");
+    let spec = f.policy_spec("registered bytes");
+    let digest =
+        spira_config::check_policy::digest_path(&f.dir.path().join("fixture-data")).unwrap();
+    let out = f.policy_run(&spec, &[]);
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("fixture data")
+            && said.contains(&digest)
+            && said.contains("but the executor holds"),
+        "{said}"
+    );
+    assert_eq!(f.check_runs(), 0, "a check ran: {said}");
+    assert!(!f.results().join("check.slow.result").exists());
+}
+
+#[test_id(ttysnxj)]
+#[test]
+fn a_fixture_the_executor_does_not_hold_runs_no_check_and_ends_with_no_verdict() {
+    let f = Fixture::new("exec-fixture-absent");
+    f.present_image();
+    put(&f.executor(), "drop-fixtures");
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &[]);
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("fixture data: absent on the executor"),
+        "{said}"
+    );
+    assert_eq!(f.check_runs(), 0, "{said}");
+}
+
+#[test_id(t06df3z)]
+#[test]
+fn an_adapter_without_the_fixtures_verb_is_refused_by_name_before_the_pass_starts() {
+    let f = Fixture::new("exec-fixture-old-adapter");
+    f.present_image();
+    put(&f.executor(), "no-fixtures-verb");
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &["--pass-id", "pass-old"]);
+    let said = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains(f.adapter().to_str().unwrap()) && said.contains("fixtures exited 64"),
+        "{said}"
+    );
+    assert_eq!(f.pass_calls("start", "pass-old"), 0);
+    assert_eq!(f.check_runs(), 0);
+}
+
+#[test_id(tiqdbqk)]
+#[test]
+fn a_restarted_policy_pass_the_executor_holds_running_is_attached_with_nothing_sent_again() {
+    let f = Fixture::new("exec-fixture-restart");
+    f.present_image();
+    let spec = f.policy_spec("registered bytes");
+    put(&f.executor(), "hold-pass");
+    let mut child = f
+        .policy_command(&spec, &["--pass-id", "pass-held"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&f.executor().join("suite-runs"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(f.pass_calls("fixtures", "pass-held"), 1);
+    std::fs::remove_file(f.executor().join("hold-pass")).unwrap();
+    put(&f.executor(), "finish-pass");
+    let out = f.policy_run(&spec, &["--pass-id", "pass-held"]);
+    assert_check_read(&f, &out, "registered bytes");
+    assert_eq!(
+        f.pass_calls("fixtures", "pass-held"),
+        1,
+        "fixtures were sent again"
+    );
+    assert_eq!(f.pass_calls("start", "pass-held"), 1);
+    assert_eq!(f.suite_invocations(), 1);
 }
