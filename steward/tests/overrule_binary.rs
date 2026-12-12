@@ -190,10 +190,6 @@ impl World {
         Some(w)
     }
 
-    fn beads_port(&self) -> String {
-        self._beads.port.clone()
-    }
-
     fn repo(&self) -> PathBuf {
         self.dir.join("repo")
     }

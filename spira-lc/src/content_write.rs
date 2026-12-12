@@ -1830,57 +1830,6 @@ pub fn upsert_kv(key: &str, value: u64) -> Option<Result<(), String>> {
     )
 }
 
-const BUSY: &str = "no writer credential is configured";
-
-/// Every bead that holds notes, for `convert-note-writers`.
-pub fn noted_beads(skuld_label: &str) -> Result<Vec<crate::convert_notes::Bead>, String> {
-    let w = writer().ok_or(BUSY)??;
-    let db = &w.db;
-    let sql = format!("SELECT id, status = 'closed' AS closed, notes, metadata, EXISTS (SELECT 1 FROM {db}.labels l WHERE l.issue_id = i.id AND l.label = '{}') AS skuld FROM {db}.issues i WHERE COALESCE(notes, '') <> ''", escape(skuld_label));
-    rows(w, &sql)
-        .map_err(|e| format!("{e:?}"))?
-        .iter()
-        .map(|r| {
-            let id = cell(r, "id");
-            let metadata = match r.get("metadata") {
-                Some(serde_json::Value::Object(m)) => m.clone(),
-                Some(serde_json::Value::String(s)) if !s.is_empty() => serde_json::from_str(s)
-                    .map_err(|e| format!("{id}: its metadata is not an object: {e}"))?,
-                _ => Default::default(),
-            };
-            Ok(crate::convert_notes::Bead {
-                closed: cell(r, "closed") == "1",
-                skuld: cell(r, "skuld") == "1",
-                notes: cell(r, "notes"),
-                metadata,
-                id,
-            })
-        })
-        .collect()
-}
-
-/// Writes each record over the notes and record it was cut from; a bead that moved since is left.
-pub fn record_writers(writes: &[crate::convert_notes::Write]) -> Result<(), String> {
-    let w = writer().ok_or(BUSY)??;
-    let db = &w.db;
-    for chunk in writes.chunks(100) {
-        let mut script = vec!["BEGIN".to_string()];
-        script.extend(chunk.iter().map(|write| {
-            format!(
-                "UPDATE {db}.issues SET metadata = {} WHERE id = '{}' AND COALESCE(notes, '') = '{}' AND {RECORD} = '{}'",
-                record_set(&format!("'{}'", escape(&write.record))),
-                escape(&write.id),
-                escape(&write.notes),
-                escape(&write.read),
-            )
-        }));
-        script.push("COMMIT".into());
-        verbs::transact("convert-note-writers", w, &script).map_err(|e| format!("{e:?}"))?;
-        COMMITTER.owe();
-    }
-    Ok(())
-}
-
 /// The committer thread lc-serve runs.
 pub fn run_committer() {
     loop {

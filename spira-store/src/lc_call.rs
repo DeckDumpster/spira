@@ -50,7 +50,6 @@ const SWEEPS: &[&str] = &[
     "reconcile-content",
     "backfill-repo",
     "backfill-claim-inputs",
-    "convert-note-writers",
     "drop-orphans",
 ];
 /// How long a client waits for a sweep: the service's query deadline plus the reply.

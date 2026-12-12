@@ -128,30 +128,6 @@ impl World {
             c
         })
     }
-
-    /// Takes every writer record off the store, as notes stored before there were records are.
-    fn forget_writers(&self) {
-        let dolt = dolt_path().expect("the world is up, so dolt is");
-        let home = self.dir.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let out = std::process::Command::new(dolt)
-            .args(["--host", "127.0.0.1", "--port", &self.beads_port()])
-            .args(["--user", "root", "--password", "", "--no-tls"])
-            .args(["--use-db", "sptest", "sql", "-q"])
-            .arg("UPDATE issues SET metadata = JSON_REMOVE(metadata, '$.note_writers') WHERE metadata IS NOT NULL")
-            .env("HOME", home)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-}
-
-fn dolt_path() -> Option<std::path::PathBuf> {
-    super::dolt().map(std::path::PathBuf::from)
 }
 
 /// The sp-je499y shape: two drafts, each followed by a dwarf teardown note.
@@ -384,86 +360,4 @@ fn the_overrule_note_after_the_last_draft_stays_out_of_the_filed_body() {
     let (_, body) = w.filed(&request, "Alone");
     assert!(!body.contains("overruled"), "{body}");
     assert!(body.contains(ALONE_BODY), "{body}");
-}
-
-#[test_id(t6tlt00)]
-#[test]
-fn the_conversion_cuts_a_living_request_and_imports_every_other_bead_as_stored() {
-    let Some(w) = World::new() else { return };
-    let owed = returned_request(&w);
-    let working = w.create("Working");
-    w.row(&working, &["--ready"]);
-    w.session_note(&working, ALONE);
-    w.noted(
-        "dead-holder-reclaim",
-        &working,
-        "Reclaimed by CHECK 2: the holder's session is gone and never released the claim.",
-    );
-    let spent = w.create("Spent");
-    w.row(&spent, &["--ready"]);
-    w.session_note(&spent, ALONE);
-    let pair = format!(
-        "{}=sp-new",
-        bead::draft_key(bead::DraftMark::Filed, "Alone")
-    );
-    w.lc(&["content", "update", &spent, "--set-metadata", &pair]);
-    let other = w.create_labelled("Other", "repo:demo,spira,builder");
-    w.row(&other, &["--ready"]);
-    w.noted("dwarf", &other, RETURNED);
-    let unapplied = w.create("Unapplied");
-    w.row(&unapplied, &["--ready"]);
-    let replacement = format!("### Replace {other}: Other\n\n## Outcome\nwhole new body");
-    w.session_note(&unapplied, &replacement);
-    w.noted("dwarf", &unapplied, "Released by dwarf: asked");
-    judge_both(&w, &owed);
-    w.judged(&spent, &[("Alone", ALONE_BODY)]);
-    w.judged(&unapplied, &[("Other", "## Outcome\nwhole new body")]);
-    for done in [&owed, &spent, &unapplied] {
-        let (code, said) = w.done(done);
-        assert_eq!(code, Some(0), "{said}");
-    }
-    w.forget_writers();
-    let stored: Vec<String> = [&spent, &other].map(|id| w.notes_of(id)).into();
-
-    let report = w.lc(&["convert-note-writers"]);
-    assert!(report.contains("converted 3 Skuld request(s)"), "{report}");
-    let writers = w.issue(&unapplied)["metadata"]["note_writers"].to_string();
-    assert!(
-        writers.contains(":session;") && writers.ends_with(":dwarf;\""),
-        "{writers}"
-    );
-    assert!(
-        report.contains(&format!("imported as stored: {spent}\n")),
-        "{report}"
-    );
-    for (id, before) in [&spent, &other].into_iter().zip(stored) {
-        assert_eq!(w.notes_of(id), before);
-        let writers = w.issue(id)["metadata"]["note_writers"].to_string();
-        assert!(writers.ends_with(":imported;\""), "{writers}");
-    }
-    let again = w.lc(&["convert-note-writers"]);
-    assert!(
-        again.contains("converted 0 Skuld request(s), 0 note(s); imported 0"),
-        "{again}"
-    );
-
-    let (code, said) = w.file(&spent, "Alone", Some(ALONE_BODY), None);
-    assert_eq!(code, Some(2), "{said}");
-    assert!(
-        said.contains("imported as stored") && said.contains(&format!("names {spent}")),
-        "{said}"
-    );
-    let (code, said) = w.file(&owed, "First", None, None);
-    assert_eq!(code, Some(0), "{said}");
-    let (first, body) = w.filed(&owed, "First");
-    assert!(!body.contains("Returned unchanged"), "{body}");
-    let (code, said) = w.file(&owed, "Second", None, Some(&first));
-    assert_eq!(code, Some(0), "{said}");
-    let (_, body) = w.filed(&owed, "Second");
-    assert!(!body.contains("Released by dwarf:"), "{body}");
-    w.judged(&working, &[("Alone", ALONE_BODY)]);
-    let (code, said) = w.file(&working, "Alone", None, None);
-    assert_eq!(code, Some(0), "{said}");
-    let (_, body) = w.filed(&working, "Alone");
-    assert!(!body.contains("CHECK 2"), "{body}");
 }
