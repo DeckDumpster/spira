@@ -34,6 +34,8 @@ pub const RETIRE: &str = "publish.retire";
 pub const RERUN: &str = "publish.rerun";
 pub const RECORD: &str = "publish.record";
 pub const NOTIFY: &str = "publish.notify";
+/// The notes of an ended fetch episode moved from the session mailbox to the archive.
+pub const ARCHIVE_NOTES: &str = "publish.archive_notes";
 /// A green open publish PR merged: the forge branch fast-forwarded to its head (sp-hw3qio).
 pub const SETTLE: &str = "publish.settle";
 /// A publish PR with no gate run past the bound: its CI started once by dispatch on its branch.
@@ -59,6 +61,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (RERUN, 30_000),
     (RECORD, 60_000),
     (NOTIFY, 5_000),
+    (ARCHIVE_NOTES, 5_000),
     (SETTLE, 60_000),
     (START_CI, 30_000),
     (PR_TOPIC, 10_000),
@@ -77,6 +80,7 @@ pub const EFFECTS: &[&str] = &[
     RERUN,
     RECORD,
     NOTIFY,
+    ARCHIVE_NOTES,
     SETTLE,
     START_CI,
     PR_TOPIC,
@@ -268,6 +272,13 @@ pub struct FetchFailing {
     pub noted: Option<(String, Option<u64>)>,
 }
 
+impl FetchFailing {
+    /// Names this episode in its notes, so its end can find them.
+    fn episode(&self, repo: &str) -> String {
+        format!("{repo}/fetch/{}", self.since)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub repos: BTreeMap<String, Repo>,
@@ -395,6 +406,9 @@ pub struct RepoCarry {
     pub refused_head: Option<String>,
     #[serde(default)]
     pub fetch_failing: Option<FetchFailing>,
+    /// Ended episodes whose notes are not yet known to be archived.
+    #[serde(default)]
+    pub unarchived: Vec<String>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -478,6 +492,9 @@ pub struct Pub {
     /// PR_CLOSE: the closed PR's own title, which its `head` (the new one) does not give.
     #[serde(default)]
     pub title: String,
+    /// NOTIFY and ARCHIVE_NOTES: the fetch episode a note belongs to.
+    #[serde(default)]
+    pub episode: String,
 }
 
 impl Pub {
@@ -791,7 +808,7 @@ impl Machine<'_> {
         }
         let Some(why) = &r.fetch_error else {
             if !r.unfetched {
-                self.rc.fetch_failing = None;
+                self.end_fetch_episode();
             }
             return;
         };
@@ -850,6 +867,7 @@ impl Machine<'_> {
         self.acts.push(
             Pub {
                 key: format!("{}/fetch/{}", self.repo, r.observed_at),
+                episode: episode.episode(self.repo),
                 subject: format!("publish fetch failed for {}", self.repo),
                 body,
                 ..Pub::on(self.repo)
@@ -858,8 +876,30 @@ impl Machine<'_> {
         );
     }
 
+    /// Ends the fetch episode; one that mailed has notes to archive.
+    fn end_fetch_episode(&mut self) {
+        if let Some(ended) = self.rc.fetch_failing.take().filter(|e| e.noted.is_some()) {
+            self.rc.unarchived.push(ended.episode(self.repo));
+        }
+    }
+
+    /// Asked on every read until one succeeds: a failed or lost request leaves a stale note.
+    fn archive_ended_episodes(&mut self) {
+        for episode in &self.rc.unarchived {
+            self.acts.push(
+                Pub {
+                    key: format!("{episode}/ended"),
+                    episode: episode.clone(),
+                    ..Pub::on(self.repo)
+                }
+                .act(ARCHIVE_NOTES),
+            );
+        }
+    }
+
     fn observe(&mut self, policy: &Policy, r: &Repo) {
         self.fetch_episode(r);
+        self.archive_ended_episodes();
         self.say_open(r);
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
@@ -1170,6 +1210,9 @@ impl Machine<'_> {
         if ok && effect == PR_CLOSE && !p.title.is_empty() {
             self.say(p.pr, pr_topics::CLOSED, "");
         }
+        if ok && effect == ARCHIVE_NOTES {
+            self.rc.unarchived.retain(|e| *e != p.episode);
+        }
         match (self.rc.state, effect, ok) {
             // Not a failed act: the next observe finds it gone from flight and drives it again.
             _ if !ok && body == LOST_AT_RESTART => {}
@@ -1414,7 +1457,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, V
         m.rc.spent = m
             .acts
             .iter()
-            .any(|a| !matches!(a.effect.as_str(), NOTIFY | PR_TOPIC));
+            .any(|a| !matches!(a.effect.as_str(), NOTIFY | ARCHIVE_NOTES | PR_TOPIC));
         let before = next.clone();
         store(&mut next, name, m.rc);
         if !carry.repos.contains_key(name) && !admits(&next) {

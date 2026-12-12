@@ -839,6 +839,152 @@ fn a_fetch_failure_refuses_a_repo_whose_last_read_is_kept_but_opens_no_episode()
     assert!(d.carry.repos[R].fetch_failing.is_none());
 }
 
+const ARCHIVE_NOTES: &str = "publish.archive_notes";
+
+/// The input of each request named `name`.
+fn inputs(d: &Decision<Kept>, name: &str) -> Vec<serde_json::Value> {
+    requests(d)
+        .iter()
+        .filter(|r| r.name == name)
+        .map(|r| serde_json::from_str(&r.input).unwrap())
+        .collect()
+}
+
+fn failed_fetch(at: u64, count: u64) -> Repo {
+    Repo {
+        fetch_error: Some("remote hung up".into()),
+        trail: Some(Ok(Trail {
+            count,
+            oldest_arrival: Some(1),
+        })),
+        observed_at: at,
+        fetch_began: Some(at - 30),
+        ..repo()
+    }
+}
+
+fn recovered(at: u64) -> Repo {
+    Repo {
+        observed_at: at,
+        ..repo()
+    }
+}
+
+/// Runs the reads in turn and answers the last decision, with every notice's episode on the way.
+fn reads(carry: &Kept, repos: &[Repo]) -> (Decision<Kept>, Vec<serde_json::Value>) {
+    let mut d = turn(observed(repos[0].clone()), carry, &quiet());
+    let mut noted: Vec<_> = inputs(&d, NOTIFY);
+    for r in &repos[1..] {
+        d = turn(observed(r.clone()), &d.carry, &quiet());
+        noted.extend(inputs(&d, NOTIFY));
+    }
+    let episodes = noted.iter().map(|n| n["episode"].clone()).collect();
+    (d, episodes)
+}
+
+#[test_id(tglgqe2)]
+#[test]
+fn a_successful_fetch_asks_for_the_ended_episodes_notice_to_be_archived() {
+    let (d, noted) = reads(
+        &Kept::default(),
+        &[
+            failed_fetch(1_000, 4),
+            failed_fetch(2_000, 4),
+            failed_fetch(3_000, 5),
+            recovered(4_000),
+        ],
+    );
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    let asked = inputs(&d, ARCHIVE_NOTES);
+    assert_eq!(asked.len(), 1, "{:?}", names(&d));
+    assert_eq!(asked[0]["repo"], R);
+    assert!(asked[0]["episode"].as_str().is_some_and(|e| !e.is_empty()));
+    assert_eq!(asked[0]["episode"], noted[0]);
+}
+
+#[test_id(t6n4h9k)]
+#[test]
+fn an_episode_that_ended_without_mail_asks_for_no_archive() {
+    let (d, noted) = reads(&Kept::default(), &[failed_fetch(1_000, 4), recovered(2_000)]);
+    assert!(noted.is_empty(), "{noted:?}");
+    assert!(inputs(&d, ARCHIVE_NOTES).is_empty(), "{:?}", names(&d));
+}
+
+#[test_id(t34007k)]
+#[test]
+fn a_later_episodes_end_asks_for_its_own_notice_alone() {
+    let (first, first_noted) = reads(
+        &Kept::default(),
+        &[
+            failed_fetch(1_000, 4),
+            failed_fetch(2_000, 4),
+            recovered(3_000),
+        ],
+    );
+    let done = turn(archive_answer(&first, Answer::Succeeded("archived 1".into())), &first.carry, &quiet());
+    let (second, second_noted) = reads(
+        &done.carry,
+        &[
+            failed_fetch(4_000, 4),
+            failed_fetch(5_000, 4),
+            recovered(6_000),
+        ],
+    );
+    assert_ne!(first_noted, second_noted);
+    let (a, b) = (
+        inputs(&first, ARCHIVE_NOTES),
+        inputs(&second, ARCHIVE_NOTES),
+    );
+    assert_eq!((a.len(), b.len()), (1, 1), "{:?}", names(&second));
+    assert_eq!(a[0]["episode"], first_noted[0]);
+    assert_eq!(b[0]["episode"], second_noted[0]);
+}
+
+/// The answer to the archive request `d` made.
+fn archive_answer(d: &Decision<Kept>, outcome: Answer) -> Event {
+    answered(ARCHIVE_NOTES, &request(d, ARCHIVE_NOTES).input, outcome)
+}
+
+#[test_id(t9d762t)]
+#[test]
+fn an_archive_that_failed_or_was_lost_is_asked_again_until_it_succeeds() {
+    let (d, _) = reads(
+        &Kept::default(),
+        &[failed_fetch(1_000, 4), failed_fetch(2_000, 4), recovered(3_000)],
+    );
+    let wanted = inputs(&d, ARCHIVE_NOTES);
+    let mut carry = d.carry.clone();
+    for outcome in [
+        Answer::Failed("no room".into()),
+        Answer::TimedOut {
+            lost_at_restart: true,
+        },
+    ] {
+        carry = turn(archive_answer(&d, outcome), &carry, &quiet()).carry;
+        let again = turn(observed(recovered(4_000)), &carry, &quiet());
+        assert_eq!(inputs(&again, ARCHIVE_NOTES), wanted, "{:?}", names(&again));
+    }
+    let done = archive_answer(&d, Answer::Succeeded("archived 1".into()));
+    let carry = turn(done, &carry, &quiet()).carry;
+    let after = turn(observed(recovered(5_000)), &carry, &quiet());
+    assert!(inputs(&after, ARCHIVE_NOTES).is_empty(), "{:?}", names(&after));
+}
+
+#[test_id(t7vsoq6)]
+#[test]
+fn a_recovery_that_asks_only_for_the_archive_leaves_the_read_unspent() {
+    let idle = Repo {
+        forge_sha: Some("h2".into()),
+        ..recovered(3_000)
+    };
+    let (d, _) = reads(
+        &Kept::default(),
+        &[failed_fetch(1_000, 4), failed_fetch(2_000, 4), idle],
+    );
+    assert_eq!(names(&d), [ARCHIVE_NOTES]);
+    assert!(!d.carry.repos[R].spent);
+}
+
 #[test_id(t9qdwt0)]
 #[test]
 fn open_publish_prs_with_no_record_adopt_the_newest_and_close_the_older() {

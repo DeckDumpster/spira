@@ -118,6 +118,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::publish::NOTIFY, |env, input, _| {
         mail::queue_note(env, input)
     }),
+    (deciders::publish::ARCHIVE_NOTES, |env, input, _| {
+        mail::archive_notes(env, input)
+    }),
     (deciders::flow_watch::MAIL, |env, input, _| {
         mail::flow_note(env, input)
     }),

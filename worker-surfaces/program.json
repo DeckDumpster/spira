@@ -19,6 +19,7 @@
     "duties.mail",
     "queue.step.notify",
     "publish.notify",
+    "publish.archive_notes",
     "flow.watch.mail",
     "watch.backup_age.mail",
     "watch.store_unit.mail",
