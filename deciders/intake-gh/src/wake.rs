@@ -262,7 +262,7 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
                 |n| {
                     Effect::Request(Request::store_call_with_body(
                         &a.key,
-                        &["content", "note", &n.id, "--stdin"],
+                        &["content", "note", &n.id, "--stdin", "--writer", "intake-gh"],
                         &n.text,
                         a.deadline_ms,
                     ))

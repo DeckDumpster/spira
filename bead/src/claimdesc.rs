@@ -254,7 +254,13 @@ pub fn acknowledge_forced_edit(
             &format!("{HASH_KEY}={hash}"),
         ]);
     }
-    write(&["note", id, &override_note(actor, claim, reason)]);
+    write(&[
+        "note",
+        id,
+        &override_note(actor, claim, reason),
+        "--writer",
+        "bead.sh",
+    ]);
     notify_live_dwarf(id, &holder_message(actor, reason), run, mail);
 }
 

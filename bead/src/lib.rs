@@ -25,11 +25,12 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    draft_body, draft_dispositions, draft_key, held, Disposition, Draft, DraftMark, CAME_FROM_KEY,
-    DECLINE_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
+    draft_body, draft_dispositions, draft_key, held, marks_drafts, notes, Disposition, Draft,
+    DraftMark, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE,
+    HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
-    headed, heading, heading_lines, information_note_start, is_bead_token, is_harness_note,
+    drafts_run_on, headed, heading, heading_lines, information_note_start, is_bead_token,
     last_drafts, last_headed, last_note, note_end, AMEND_HEADING, DRAFT_HEADING,
 };
 
@@ -166,8 +167,8 @@ pub fn depends_prose(body: &str) -> Option<String> {
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
 /// `depends_prose` rejects.
-pub fn draft_depends_refusals(notes: &str) -> Vec<String> {
-    last_drafts(notes)
+pub fn draft_depends_refusals(session: &Session) -> Vec<String> {
+    last_drafts(session)
         .into_iter()
         .filter_map(|(title, body)| {
             depends_prose(&body).map(|t| format!("draft \"{title}\": `Depends:` carries `{t}`"))
@@ -175,24 +176,19 @@ pub fn draft_depends_refusals(notes: &str) -> Vec<String> {
         .collect()
 }
 
-/// One line per draft title whose last `### Draft:` note has a non-blank line after its `Open:`
-/// line other than a harness note: `Open:` ends a draft's note, and a correction is the whole
-/// draft again. A no-progress note is two paragraphs, and both are the harness's.
-pub fn draft_trailer_refusals(notes: &str) -> Vec<String> {
-    last_drafts(notes)
+/// One line per draft title whose last `### Draft:` has a non-blank line after its `Open:` line,
+/// in its own note or a later one of the session's: `Open:` ends a draft, and a correction is the
+/// whole draft again.
+pub fn draft_trailer_refusals(session: &Session) -> Vec<String> {
+    drafts_run_on(session)
         .into_iter()
         .filter_map(|(title, body)| {
-            let mut second_paragraph_due = false;
-            let line = body.lines().skip_while(|l| !l.starts_with("Open:")).skip(1).map(str::trim).filter(|l| !l.is_empty()).find(|l| {
-                if std::mem::take(&mut second_paragraph_due) {
-                    return false;
-                }
-                if l.starts_with(HARNESS_NO_PROGRESS_NOTE) {
-                    second_paragraph_due = true;
-                    return false;
-                }
-                !is_harness_note(l)
-            })?;
+            let line = body
+                .lines()
+                .skip_while(|l| !l.starts_with("Open:"))
+                .skip(1)
+                .map(str::trim)
+                .find(|l| !l.is_empty())?;
             Some(format!("draft \"{title}\": after its Open: line comes `{line}`; a correction is the whole draft again as a new note, never a paragraph after one; a note meant as information starts with a `### <name>` line"))
         })
         .collect()
@@ -443,16 +439,16 @@ pub fn parent_is_rule(cmdline: &[u8]) -> bool {
     )
 }
 
-/// `Ok` when `notes` holds a draft heading for `title`, a blank line, then `body` trimmed and verbatim
-/// (ending the note, or followed by an `Open:` line, another draft, or a harness note),
-/// on a request labelled `skuld_label`; else the refusal text.
+/// `Ok` when a session note holds a draft heading for `title`, a blank line, then `body` trimmed
+/// and verbatim (ending the note, or followed there by an `Open:` line or another draft), on a
+/// request labelled `skuld_label`; else the refusal text.
 pub fn skuld_drafted(
     title: &str,
     body: &str,
     skuld_label: &str,
     request: &str,
     labels: &[String],
-    notes: &str,
+    session: &Session,
 ) -> Result<(), String> {
     let how = "get a draft or review first: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <the intent, or your draft for review> (--issue github:<owner>/<repo>#<n> | --no-issue); then file the text of the note Skuld leaves with --drafted-by <that id>";
     let body = body.replace("\r\n", "\n");
@@ -466,43 +462,44 @@ pub fn skuld_drafted(
         ));
     }
     let title = title.trim();
-    let notes = notes.replace("\r\n", "\n");
-    let drafts: Vec<Option<usize>> = headed(&notes, title)
-        .filter(|(survivor, _)| survivor.is_none())
-        .map(|(_, start)| start)
+    let drafts: Vec<(&str, Option<usize>)> = headed(session, title)
+        .filter(|(survivor, ..)| survivor.is_none())
+        .map(|(_, note, start)| (note, start))
         .collect();
-    let after: Vec<&str> = drafts
-        .iter()
-        .flatten()
-        .filter_map(|&at| notes[at..].strip_prefix(body))
-        .collect();
-    let past_end = drafts.iter().flatten().find_map(|&at| {
-        let rest = notes[at..].strip_prefix(body)?;
-        let end = information_note_start(&notes[at..])?;
-        (end < notes[at..].len() - rest.len()).then(|| {
+    let texts = || {
+        drafts
+            .iter()
+            .filter_map(|(note, start)| Some((*note, (*start)?)))
+    };
+    let run_on = session.run_on();
+    let past_end = run_on_drafts(&run_on, title).find_map(|at| {
+        let rest = run_on[at..].strip_prefix(body)?;
+        let end = information_note_start(&run_on[at..])?;
+        (end < run_on[at..].len() - rest.len()).then(|| {
             (
-                &notes[at..at + end],
-                notes[at + end..].lines().next().unwrap_or(""),
+                &run_on[at..at + end],
+                run_on[at + end..].lines().next().unwrap_or(""),
             )
         })
     });
     if let Some((draft, next)) = past_end {
         return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line, or file again without --body-file to take the draft from {request}; {how}", draft.trim().lines().count(), next.trim_end()));
     }
-    let held = after.iter().any(|rest| {
-        let rest = rest.trim_start();
-        rest.is_empty()
-            || rest.starts_with("Open:")
-            || rest.starts_with(DRAFT_HEADING)
-            || rest.lines().next().and_then(heading).is_some()
-            || is_harness_note(rest)
-            || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
+    let held = texts().any(|(note, at)| {
+        note[at..].strip_prefix(body).is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.is_empty()
+                || rest.starts_with("Open:")
+                || rest.starts_with(DRAFT_HEADING)
+                || rest.lines().next().and_then(heading).is_some()
+                || body.lines().any(|l| l.starts_with("Open:")) && rest.starts_with("### ")
+        })
     });
     if held {
         return Ok(());
     }
-    let parts = |at: usize| {
-        let rest = &notes[at..];
+    let parts = |note: &str, at: usize| {
+        let rest = &note[at..];
         let shared = rest
             .bytes()
             .zip(body.bytes())
@@ -510,35 +507,46 @@ pub fn skuld_drafted(
             .count();
         parting(rest[..note_end(rest, true, shared).0].trim(), body)
     };
-    let continued = drafts.iter().flatten().find_map(|&at| {
-        let rest = notes[at..].strip_prefix(body)?.strip_prefix('\n')?;
-        Some((at, rest.lines().map(str::trim).find(|l| !l.is_empty())?))
+    let continued = texts().find_map(|(note, at)| {
+        let rest = note[at..].strip_prefix(body)?.strip_prefix('\n')?;
+        Some((
+            note,
+            at,
+            rest.lines().map(str::trim).find(|l| !l.is_empty())?,
+        ))
     });
-    if let Some((at, line)) = continued {
-        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(at)));
+    if let Some((note, at, line)) = continued {
+        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(note, at)));
     }
-    Err(match drafts.iter().rev().find_map(|start| *start) {
-        Some(at) => format!("no `### Draft: {title}` note on {request} holds this body verbatim: {}; {how}", parts(at)),
-        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", titles_held(&notes)),
-        None => format!("no `### Draft: {title}` note on {request}; {}; {how}", titles_held(&notes)),
+    Err(match drafts.iter().rev().find_map(|(note, start)| Some((*note, (*start)?))) {
+        Some((note, at)) => format!("no `### Draft: {title}` note on {request} holds this body verbatim: {}; {how}", parts(note, at)),
+        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", draft_titles_held(session)),
+        None => format!("no `### Draft: {title}` note on {request}; {}; {how}", draft_titles_held(session)),
     })
 }
 
-/// The text of the last draft headed `title` in `notes`, as `skuld_drafted` holds it: through its
-/// `Open:` line when it has one, else to the draft's end. The refusal says what is held.
-pub fn draft_to_file(title: &str, request: &str, notes: &str) -> Result<String, String> {
-    let notes = notes.replace("\r\n", "\n");
+/// Where each draft of `title` starts in the session's notes read as one text.
+fn run_on_drafts<'a>(run_on: &'a str, title: &'a str) -> impl Iterator<Item = usize> + 'a {
+    heading_lines(run_on).filter_map(move |(end, _, h)| {
+        h.filter(|h| h.survivor.is_none() && h.title == title)?;
+        run_on[end..].starts_with('\n').then_some(end + 1)
+    })
+}
+
+/// The text of the last draft headed `title`, as `skuld_drafted` holds it: through its `Open:`
+/// line when it has one, else to the draft's end. The refusal says what is held.
+pub fn draft_to_file(title: &str, request: &str, session: &Session) -> Result<String, String> {
     let title = title.trim();
     let held = |why: &str| {
         format!(
             "{why}; {}; file it with --body-file or ask Skuld for it",
-            titles_held(&notes)
+            draft_titles_held(session)
         )
     };
-    let Some((survivor, draft)) = last_note(&notes, title) else {
-        let why = match headed(&notes, title).last() {
+    let Some((survivor, note, draft)) = last_note(session, title) else {
+        let why = match headed(session, title).last() {
             None => format!("no `### Draft: {title}` note on {request}"),
-            Some((_, None)) => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it"),
+            Some((_, _, None)) => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it"),
             Some(_) => format!("the last note titled {title:?} on {request} has no text"),
         };
         return Err(held(&why));
@@ -549,11 +557,11 @@ pub fn draft_to_file(title: &str, request: &str, notes: &str) -> Result<String, 
     let Some(open) = draft.open else {
         return Ok(draft.body);
     };
-    let at = notes
+    let at = note
         .find(&draft.body)
-        .expect("last_note's body is cut from notes")
+        .expect("last_note's body is cut from its note")
         + draft.body.len();
-    let gap = &notes[at..];
+    let gap = &note[at..];
     let through = gap.find(&open).expect("the Open: line follows its draft") + open.len();
     Ok(format!("{}{}", draft.body, &gap[..through]))
 }
@@ -586,9 +594,12 @@ fn parting(held: &str, filed: &str) -> String {
 
 const TITLES_NAMED: usize = 5;
 
-fn titles_held(notes: &str) -> String {
+/// The titles of the session's drafts, for a refusal that names what is held.
+pub fn draft_titles_held(session: &Session) -> String {
     let mut titles: Vec<String> = Vec::new();
-    for h in heading_lines(notes)
+    for h in session
+        .notes()
+        .flat_map(heading_lines)
         .filter_map(|(_, _, h)| h)
         .filter(|h| h.survivor.is_none())
     {
@@ -610,11 +621,6 @@ fn titles_held(notes: &str) -> String {
     };
     format!("the notes carry drafts titled {}{more}", named.join(", "))
 }
-/// The titles of `notes`' drafts, for a refusal that names what is held.
-pub fn draft_titles_held(notes: &str) -> String {
-    titles_held(&notes.replace("\r\n", "\n"))
-}
-
 /// Skuld's judgement that a waiting item, `survivor`, already has the outcome of `title`.
 #[derive(Debug, PartialEq)]
 pub struct Amend {
@@ -624,11 +630,11 @@ pub struct Amend {
 }
 
 /// The amendments in force: one per title whose last draft-or-amendment note is an amendment.
-pub fn amend_notes(notes: &str) -> Vec<Amend> {
-    last_headed(notes)
+pub fn amend_notes(session: &Session) -> Vec<Amend> {
+    last_headed(session)
         .into_iter()
         .filter_map(|(h, _)| {
-            let (survivor, note) = last_note(notes, &h.title)?;
+            let (survivor, _, note) = last_note(session, &h.title)?;
             let survivor = survivor?;
             Some(Amend {
                 survivor,
@@ -642,25 +648,26 @@ pub fn amend_notes(notes: &str) -> Vec<Amend> {
 /// One line per `### Amend` note that would move no evidence: the last note of its title with no
 /// blank line or no text; or a line meant as an amendment heading that is not one, with no
 /// amendment after it.
-pub fn amend_refusals(notes: &str) -> Vec<String> {
-    let usable = amend_notes(notes);
-    let mut found: Vec<String> = last_headed(notes)
+pub fn amend_refusals(session: &Session) -> Vec<String> {
+    let usable = amend_notes(session);
+    let mut found: Vec<String> = last_headed(session)
         .into_iter()
         .filter(|(h, _)| h.survivor.is_some() && !usable.iter().any(|a| a.title == h.title))
         .map(|(h, _)| format!("amendment \"{}\": want `### Amend <survivor-id>: <title>`, a blank line, then the evidence", h.title))
         .collect();
-    let drafted = last_headed(notes)
+    let drafted = last_headed(session)
         .into_iter()
         .filter(|(h, _)| h.survivor.is_none())
         .map(|(h, _)| h.title)
         .collect::<Vec<_>>();
-    let lines: Vec<&str> = notes.lines().collect();
+    let run_on = session.run_on();
+    let lines: Vec<&str> = run_on.lines().collect();
     let unread = lines.iter().rposition(|l| {
         heading(l).is_none()
             && l.strip_prefix(AMEND_HEADING)
                 .is_some_and(|rest| meant_as_amendment(rest, &drafted))
     });
-    if let Some(at) = unread.filter(|at| amend_notes(&lines[*at + 1..].join("\n")).is_empty()) {
+    if let Some(at) = unread.filter(|at| amend_notes(&session.after_lines(at + 1)).is_empty()) {
         found.push(format!("`{}` names no `<survivor-id>: <title>`", lines[at]));
     }
     found
@@ -677,84 +684,6 @@ fn meant_as_amendment(rest: &str, drafted: &[String]) -> bool {
         || rest
             .split_once(':')
             .is_some_and(|(_, t)| drafted.iter().any(|d| d == t.trim()))
-}
-
-/// One piece of a request's notes: a draft or amendment under its heading (`title` set), or
-/// other text.
-struct Piece {
-    title: Option<String>,
-    text: String,
-}
-
-/// `notes` cut into drafts and the text between them. A draft ends after its `Open:` line, or
-/// before the next draft heading or harness note.
-fn pieces(notes: &str) -> Vec<Piece> {
-    let mut out: Vec<Piece> = Vec::new();
-    let mut drafting = false;
-    for (_, line, found) in heading_lines(&notes.replace("\r\n", "\n")) {
-        let bare = line.trim_end();
-        let title = found.map(|h| h.title);
-        if title.is_some()
-            || is_harness_note(bare)
-            || out.is_empty()
-            || !drafting && out.last().is_some_and(|p| p.title.is_some())
-        {
-            drafting = title.is_some();
-            out.push(Piece {
-                title,
-                text: String::new(),
-            });
-        }
-        let last = out.last_mut().expect("a piece was just pushed");
-        last.text.push_str(line);
-        if drafting && bare.starts_with("Open:") && last.text.starts_with(DRAFT_HEADING) {
-            drafting = false;
-        }
-    }
-    out
-}
-
-/// `notes` with each `### Draft:` of `text` put in place of the same-titled draft (later
-/// duplicates dropped) or appended, and the rest of `text` appended; `None` when `text` has no
-/// draft heading, so a plain note stays an append.
-pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
-    let incoming = pieces(text);
-    if !incoming.iter().any(|p| p.title.is_some()) {
-        return None;
-    }
-    let mut kept = pieces(notes);
-    let mut tail: Vec<Piece> = Vec::new();
-    for piece in incoming {
-        match &piece.title {
-            Some(title) => {
-                match kept
-                    .iter_mut()
-                    .chain(tail.iter_mut())
-                    .find(|p| p.title.as_ref() == Some(title))
-                {
-                    Some(held) => held.text = piece.text,
-                    None => tail.push(piece),
-                }
-            }
-            None => tail.push(piece),
-        }
-    }
-    let mut seen: Vec<String> = Vec::new();
-    kept.retain(|p| match &p.title {
-        Some(t) if seen.contains(t) => false,
-        Some(t) => {
-            seen.push(t.clone());
-            true
-        }
-        None => true,
-    });
-    let mut parts: Vec<&str> = kept
-        .iter()
-        .chain(&tail)
-        .map(|p| p.text.trim_end_matches('\n'))
-        .collect();
-    parts.retain(|p| !p.is_empty());
-    Some(parts.join("\n"))
 }
 
 /// The body of the Skuld request filed for an item a dwarf filed with `verb`: it asks for one draft

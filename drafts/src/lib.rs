@@ -7,7 +7,10 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod notes;
 pub mod source_check;
+
+pub use notes::{Session, Unreadable};
 
 pub fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-")
@@ -48,18 +51,21 @@ pub fn heading_lines(text: &str) -> impl Iterator<Item = (usize, &str, Option<He
     })
 }
 
-/// Each draft or amendment heading of `title`, in order: an amendment's survivor, and where its
-/// text starts, `None` without the blank line after the heading.
+/// Each draft or amendment heading of `title`, in order: an amendment's survivor, the note that
+/// holds it, and where its text starts there, `None` without the blank line after the heading.
 pub fn headed<'a>(
-    notes: &'a str,
+    session: &'a Session,
     title: &'a str,
-) -> impl Iterator<Item = (Option<String>, Option<usize>)> + 'a {
-    heading_lines(notes).filter_map(move |(end, _, h)| {
-        let h = h.filter(|h| h.title == title.trim())?;
-        Some((
-            h.survivor,
-            notes[end..].starts_with('\n').then_some(end + 1),
-        ))
+) -> impl Iterator<Item = (Option<String>, &'a str, Option<usize>)> + 'a {
+    session.notes().flat_map(move |note| {
+        heading_lines(note).filter_map(move |(end, _, h)| {
+            let h = h.filter(|h| h.title == title.trim())?;
+            Some((
+                h.survivor,
+                note,
+                note[end..].starts_with('\n').then_some(end + 1),
+            ))
+        })
     })
 }
 
@@ -79,18 +85,20 @@ pub fn information_note_start(text: &str) -> Option<usize> {
     None
 }
 
-/// The last (heading, body) of each trimmed title in `notes`, drafts and amendments together, in
-/// order of those last occurrences. A heading counts only at the start of a line.
-pub fn last_headed(notes: &str) -> Vec<(Heading, String)> {
-    let notes = notes.replace("\r\n", "\n");
+/// Each heading of `text` with what follows it up to the next heading.
+fn bodies(text: &str) -> Vec<(Heading, String)> {
     let mut headed: Vec<(Heading, String)> = Vec::new();
-    for (_, line, found) in heading_lines(&notes) {
+    for (_, line, found) in heading_lines(text) {
         if let Some(h) = found {
             headed.push((h, String::new()));
         } else if let Some((_, body)) = headed.last_mut() {
             body.push_str(line);
         }
     }
+    headed
+}
+
+fn last_of_each(mut headed: Vec<(Heading, String)>) -> Vec<(Heading, String)> {
     for (_, body) in headed.iter_mut().filter(|(h, _)| h.survivor.is_none()) {
         if let Some(at) = information_note_start(body) {
             body.truncate(at);
@@ -106,9 +114,26 @@ pub fn last_headed(notes: &str) -> Vec<(Heading, String)> {
     last
 }
 
+/// The last (heading, body) of each trimmed title, drafts and amendments together, in order of
+/// those last occurrences. A heading counts only at the start of a line, and a body ends with the
+/// note that holds it.
+pub fn last_headed(session: &Session) -> Vec<(Heading, String)> {
+    last_of_each(session.notes().flat_map(bodies).collect())
+}
+
 /// The (title, body) of each title whose last heading is a draft's.
-pub fn last_drafts(notes: &str) -> Vec<(String, String)> {
-    last_headed(notes)
+pub fn last_drafts(session: &Session) -> Vec<(String, String)> {
+    drafts_only(last_headed(session))
+}
+
+/// [`last_drafts`], each body running on into the session's later notes up to the next heading:
+/// what the session wrote after a draft.
+pub fn drafts_run_on(session: &Session) -> Vec<(String, String)> {
+    drafts_only(last_of_each(bodies(&session.run_on())))
+}
+
+fn drafts_only(headed: Vec<(Heading, String)>) -> Vec<(String, String)> {
+    headed
         .into_iter()
         .filter(|(h, _)| h.survivor.is_none())
         .map(|(h, body)| (h.title, body))
@@ -119,22 +144,10 @@ pub fn last_drafts(notes: &str) -> Vec<(String, String)> {
 pub const HARNESS_SUBMIT_NOTE: &str = "Submitted: work committed on branch";
 /// The start of the two-paragraph note teardown writes on a no-progress exit.
 pub const HARNESS_NO_PROGRESS_NOTE: &str = "No progress (";
-/// The start of the note an overrule writes, on a request whose drafts it must not move.
+/// The start of the note an overrule writes.
 pub const HARNESS_OVERRULE_NOTE: &str = "Steward return overruled by ";
-
-/// The start of the note `bead.sh decline-draft` writes; a draft before it ends there.
+/// The start of the note `bead.sh decline-draft` writes.
 pub const DECLINE_NOTE_PREFIX: &str = "Draft declined: ";
-
-pub fn is_harness_note(line: &str) -> bool {
-    [
-        HARNESS_SUBMIT_NOTE,
-        HARNESS_NO_PROGRESS_NOTE,
-        HARNESS_OVERRULE_NOTE,
-        DECLINE_NOTE_PREFIX,
-    ]
-    .iter()
-    .any(|mark| line.starts_with(mark))
-}
 
 /// A Skuld draft read from request notes: the text under its heading, and the `Open:` line that ended it.
 #[derive(Debug, PartialEq)]
@@ -144,16 +157,27 @@ pub struct Draft {
 }
 
 /// The last draft or amendment headed `title` (a correction is the whole note resent): the text
-/// after the heading and a blank line, up to another heading, a harness note or the end; a
-/// draft's also ends at an `Open:` line. An amendment's survivor rides beside it. `None` when that
-/// last note has no blank line or no text: an earlier one never stands in for it.
-pub fn last_note(notes: &str, title: &str) -> Option<(Option<String>, Draft)> {
-    let notes = notes.replace("\r\n", "\n");
-    let (survivor, start) = headed(&notes, title).last()?;
-    let rest = &notes[start?..];
+/// after the heading and a blank line, up to another heading or the end of its note; a draft's
+/// also ends at an `Open:` line. An amendment's survivor and the note that holds it ride beside
+/// it. `None` when that last heading has no blank line or no text: an earlier one never stands in
+/// for it.
+pub fn last_note<'a>(
+    session: &'a Session,
+    title: &str,
+) -> Option<(Option<String>, &'a str, Draft)> {
+    let (survivor, note, start) = session.notes().rev().find_map(|note| {
+        heading_lines(note)
+            .filter_map(|(end, _, h)| {
+                let h = h.filter(|h| h.title == title.trim())?;
+                let start = note[end..].starts_with('\n').then_some(end + 1);
+                Some((h.survivor, note, start))
+            })
+            .last()
+    })?;
+    let rest = &note[start?..];
     let (end, open) = note_end(rest, survivor.is_none(), 0);
     let body = rest[..end].trim().to_string();
-    (!body.is_empty()).then_some((survivor, Draft { body, open }))
+    (!body.is_empty()).then_some((survivor, note, Draft { body, open }))
 }
 
 /// Where the note starting at `rest` ends, and the `Open:` line that ended it when it is a draft.
@@ -165,7 +189,7 @@ pub fn note_end(rest: &str, draft: bool, shared: usize) -> (usize, Option<String
         if at + bare.len() <= shared {
             continue;
         }
-        if bare.starts_with(DRAFT_HEADING) || found.is_some() || is_harness_note(bare) {
+        if bare.starts_with(DRAFT_HEADING) || found.is_some() {
             return (at, None);
         }
         if draft && bare.starts_with("Open:") {
@@ -176,10 +200,10 @@ pub fn note_end(rest: &str, draft: bool, shared: usize) -> (usize, Option<String
 }
 
 /// The draft headed `title`, unless an amendment of that title was written after it.
-pub fn draft_body(notes: &str, title: &str) -> Option<Draft> {
-    match last_note(notes, title)? {
-        (None, draft) => Some(draft),
-        (Some(_), _) => None,
+pub fn draft_body(session: &Session, title: &str) -> Option<Draft> {
+    match last_note(session, title)? {
+        (None, _, draft) => Some(draft),
+        (Some(_), ..) => None,
     }
 }
 
@@ -219,7 +243,7 @@ pub enum Disposition {
 
 /// Each draft of a request, in note order, with what became of it: filed wins over declined.
 pub fn draft_dispositions(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(String, Disposition)> {
     let read = |kind, title: &str| {
@@ -230,7 +254,7 @@ pub fn draft_dispositions(
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    last_drafts(notes)
+    last_drafts(session)
         .into_iter()
         .map(|(title, _)| {
             let d = match (
@@ -246,9 +270,30 @@ pub fn draft_dispositions(
         .collect()
 }
 
+/// Whether the metadata marks any review or amendment as held: only then do the notes say what.
+pub fn holds_any(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
+    metadata
+        .iter()
+        .any(|(k, v)| k.starts_with("skuld_held.") && v.as_str().is_some_and(|v| !v.is_empty()))
+}
+
+/// Whether the metadata records a verdict, hold or filing over drafts, so the bead has had some.
+pub fn marks_drafts(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
+    metadata.keys().any(|k| {
+        [
+            "skuld_",
+            "steward_verdict.",
+            "steward_overrule.",
+            "source_check",
+        ]
+        .iter()
+        .any(|p| k.starts_with(p))
+    })
+}
+
 /// The reviews and amendments of a request not yet applied, by title: the id each waits on.
 pub fn held(
-    notes: &str,
+    session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(String, String)> {
     let read = |kind, title: &str| {
@@ -258,7 +303,7 @@ pub fn held(
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    last_headed(notes)
+    last_headed(session)
         .into_iter()
         .filter_map(|(h, _)| {
             let id = read(DraftMark::Held, &h.title)?;
@@ -374,15 +419,18 @@ impl Overrule {
 
 /// The drafts of a request neither filed nor declined whose current text has no verdict. A review
 /// held for the source check is not the steward's to judge.
-pub fn unjudged(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
-    let held = held(notes, metadata);
-    draft_dispositions(notes, metadata)
+pub fn unjudged(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let held = held(session, metadata);
+    draft_dispositions(session, metadata)
         .into_iter()
         .filter(|(title, d)| {
             *d == Disposition::Unfiled
                 && !held.iter().any(|(t, _)| t == title)
                 && recorded(metadata, title).map(|v| v.draft)
-                    != draft_body(notes, title).map(|d| digest(&d.body))
+                    != draft_body(session, title).map(|d| digest(&d.body))
         })
         .map(|(title, _)| title)
         .collect()
@@ -412,11 +460,11 @@ impl Called {
     }
 
     /// The identity of the drafts a pass is called for.
-    pub fn drafts_of(notes: &str, titles: &[String]) -> String {
+    pub fn drafts_of(session: &Session, titles: &[String]) -> String {
         let mut each: Vec<String> = titles
             .iter()
             .map(|t| {
-                let text = draft_body(notes, t).map(|d| d.body).unwrap_or_default();
+                let text = draft_body(session, t).map(|d| d.body).unwrap_or_default();
                 format!("{t}\n{}", digest(&text))
             })
             .collect();
@@ -450,8 +498,14 @@ mod tests {
     #[test_id(thvvrq6)]
     #[test]
     fn draft_dispositions_reads_each_draft_once_from_notes_and_metadata() {
-        let notes = "### Draft: A\n\nfirst\n\n### Draft: B = \"x\"\n\nsecond\n\n### Draft: C\n\nthird\n\n### Amend sp-q: D\n\nevidence\n\n### Draft: A\n\nresent\n";
-        let mut md = serde_json::Map::new();
+        let notebook = notes::Notebook::session(&[
+            "### Draft: A\n\nfirst\n",
+            "### Draft: B = \"x\"\n\nsecond\n",
+            "### Draft: C\n\nthird\n",
+            "### Amend sp-q: D\n\nevidence\n",
+            "### Draft: A\n\nresent\n",
+        ]);
+        let mut md = notebook.metadata.clone();
         md.insert(draft_key(DraftMark::Filed, " A "), "sp-a1".into());
         md.insert(draft_key(DraftMark::Declined, "A"), "ignored".into());
         md.insert(draft_key(DraftMark::Declined, "B = \"x\""), "dup".into());
@@ -463,13 +517,13 @@ mod tests {
             draft_key(DraftMark::Filed, "A").starts_with("skuld_filed.")
                 && draft_key(DraftMark::Filed, "A").len() == "skuld_filed.".len() + 16
         );
-        let got = draft_dispositions(notes, &md);
+        let got = draft_dispositions(&notebook.read(), &md);
         assert_eq!(
             got,
             vec![
+                ("A".to_string(), Disposition::Filed("sp-a1".into())),
                 ("B = \"x\"".to_string(), Disposition::Declined("dup".into())),
                 ("C".to_string(), Disposition::Unfiled),
-                ("A".to_string(), Disposition::Filed("sp-a1".into()))
             ]
         );
     }

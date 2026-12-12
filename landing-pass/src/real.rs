@@ -944,7 +944,7 @@ impl<'a> Lib for RealLib<'a> {
     /// The store's `bd-note`, in-process; best-effort, as the bdq note it replaces was.
     fn note(&self, id: &str, text: &str) {
         if let Ok(c) = self.lc() {
-            let _ = crate::lifecycle::run(&c, &["bd-note", id, text]);
+            let _ = crate::lifecycle::run(&c, &["bd-note", id, text, "--writer", "landing-pass"]);
         }
     }
     fn push(&self, tree: &Path, remote: &str, refspec: &str) -> Result<(), String> {

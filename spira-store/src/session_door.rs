@@ -323,6 +323,12 @@ fn judge_work(b: &Binding, rest: &[String]) -> Result<(), String> {
     for (i, a) in args.iter().enumerate() {
         let flag_for =
             |flag: &str| a == flag && args.get(i + 1).map(String::as_str) != Some(&b.persona);
+        let session_note = verb == "note"
+            && a == "--writer"
+            && args.get(i + 1).map(String::as_str) != Some("session");
+        if session_note {
+            return Err("`--writer` names a writer other than this session".to_string());
+        }
         if flag_for("--actor") {
             return Err(format!(
                 "`--actor` names a persona other than {}",

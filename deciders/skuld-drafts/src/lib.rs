@@ -16,7 +16,7 @@ use decider::{
     Row, Values, PUBLISH, STORE_CALL,
 };
 use drafts::source_check::{self, failing_rows, fingerprint, judgeable, open_gaps, pass_title, redraft_of, uncovered, Pass};
-use drafts::{draft_dispositions, unjudged, Called, Disposition};
+use drafts::{draft_dispositions, unjudged, Called, Disposition, Session, Unreadable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -461,10 +461,10 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
 }
 
 /// The ids of the follow-ups and items a request's unapplied reviews and amendments wait on.
-fn held_ids(notes: &str, metadata: &serde_json::Map<String, Value>) -> Vec<String> {
-    let heads = drafts::last_headed(notes);
+fn held_ids(session: &Session, metadata: &serde_json::Map<String, Value>) -> Vec<String> {
+    let heads = drafts::last_headed(session);
     let mut ids = BTreeSet::new();
-    for (title, id) in drafts::held(notes, metadata) {
+    for (title, id) in drafts::held(session, metadata) {
         ids.insert(id);
         ids.extend(heads.iter().filter(|(h, _)| h.title == title).filter_map(|(h, _)| h.survivor.clone()));
     }
@@ -484,7 +484,7 @@ fn holding(r: &Req) -> String {
 }
 
 /// What `content show --json` printed for the request `id`: its drafts as they stand, or nothing
-/// when it does not carry the label.
+/// when it does not carry the label or its notes were imported as stored, which holds nothing to file.
 fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String> {
     let at = printed.find(['[', '{']).ok_or("no JSON")?;
     let row = match serde_json::from_str::<Value>(&printed[at..]).map_err(|e| e.to_string())? {
@@ -501,20 +501,25 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
     }
     let notes = row["notes"].as_str().unwrap_or("");
     let metadata = row["metadata"].as_object().cloned().unwrap_or_default();
-    let all = draft_dispositions(notes, &metadata);
+    let session = match Session::read(notes, &metadata) {
+        Ok(s) => s,
+        Err(Unreadable::Imported) => return Ok(None),
+        Err(e) => return Err(e.why(id)),
+    };
+    let all = draft_dispositions(&session, &metadata);
     let unfiled = all
         .iter()
         .filter(|(_, d)| matches!(d, Disposition::Unfiled))
         .count();
     let steward = Called::recorded(&metadata).and_then(|called| {
-        let waiting = unjudged(notes, &metadata).len();
+        let waiting = unjudged(&session, &metadata).len();
         (waiting > 0).then(|| Owed {
             pass: called.pass,
             drafts: waiting,
             due_ms: (called.ready.max(0) as u64 + config.steward_deadline_secs) * 1000,
         })
     });
-    let owing = uncovered(judgeable(notes, &metadata), &metadata);
+    let owing = uncovered(judgeable(&session, &metadata), &metadata);
     let repo = row["labels"]
         .as_array()
         .into_iter()
@@ -529,7 +534,7 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
             pass: called.as_ref().map(|c| c.pass.clone()).unwrap_or_default(),
             due_ms: called.map(|c| (c.ready.max(0) as u64 + config.check_deadline_secs) * 1000),
         }
-    } else if let Some(g) = open_gaps(notes, &metadata) {
+    } else if let Some(g) = open_gaps(&session, &metadata) {
         Check::Gaps { n: g.n, rows: failing_rows(&g.ledger) }
     } else {
         Check::Clear
@@ -550,7 +555,7 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         check,
         owed: if owing.is_empty() { String::new() } else { fingerprint(&owing) },
         owes_draft: owing.iter().any(|j| unfiled_titles.contains(&&j.title)),
-        held: held_ids(notes, &metadata),
+        held: held_ids(&session, &metadata),
         called: source_check::Called::recorded(&metadata).map(|c| c.drafts).unwrap_or_default(),
     }))
 }
@@ -1109,6 +1114,7 @@ impl Decider for Decide {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drafts::notes::Notebook;
     use drafts::{draft_key, DraftMark};
     use std::collections::BTreeMap;
 
@@ -1142,13 +1148,17 @@ mod tests {
         }
     }
 
-    fn content(labels: &[&str], notes: &str, metadata: Value) -> String {
-        serde_json::json!([{"title": "Plan P1 work", "priority": 2, "labels": labels, "notes": notes, "metadata": metadata}]).to_string()
+    /// What the store shows for a request whose session wrote each of `texts` with `work note`.
+    fn content(labels: &[&str], texts: &[String], metadata: Value) -> String {
+        let book = Notebook::session(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut held = book.metadata.clone();
+        held.extend(metadata.as_object().cloned().unwrap_or_default());
+        serde_json::json!([{"title": "Plan P1 work", "priority": 2, "labels": labels, "notes": book.notes, "metadata": held}]).to_string()
     }
 
     /// A request with one draft per title, those in `filed` filed.
     fn request(titles: &[&str], filed: &[&str]) -> String {
-        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text\n\n")).collect();
+        let notes: Vec<String> = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text\n")).collect();
         let metadata: serde_json::Map<String, Value> = filed
             .iter()
             .map(|t| (draft_key(DraftMark::Filed, t), Value::from("sp-new")))
@@ -1529,22 +1539,30 @@ mod tests {
 
     /// A request for the repository `spira`, one unfiled draft per title, with `extra` metadata.
     fn drafted(titles: &[&str], extra: &[(String, String)]) -> String {
-        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
+        let notes = texts_of(titles);
         let metadata: serde_json::Map<String, Value> = extra.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
         content(&["skuld", "repo:spira"], &notes, Value::Object(metadata))
     }
 
+    /// The notes of one draft per title.
+    fn texts_of(titles: &[&str]) -> Vec<String> {
+        titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n")).collect()
+    }
+
+    fn read_of(titles: &[&str]) -> drafts::Session {
+        let texts = texts_of(titles);
+        Notebook::session(&texts.iter().map(String::as_str).collect::<Vec<_>>()).read()
+    }
+
     /// The fingerprint of the drafts of `titles` no verdict lists.
     fn owing(titles: &[&str]) -> String {
-        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
-        fingerprint(&judgeable(&notes, &serde_json::Map::new()))
+        fingerprint(&judgeable(&read_of(titles), &serde_json::Map::new()))
     }
 
     fn verdict_over(titles: &[&str]) -> (String, String) {
-        let notes: String = titles.iter().map(|t| format!("### Draft: {t}\n\nthe text of {t}\n\n")).collect();
         let record = source_check::Record {
             call: source_check::Call::Match,
-            judged: judgeable(&notes, &serde_json::Map::new()),
+            judged: judgeable(&read_of(titles), &serde_json::Map::new()),
             ledger: serde_json::json!({}),
         };
         (record.key(), record.encode())

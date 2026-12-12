@@ -424,8 +424,11 @@ impl Bd for RealBd {
     }
 
     fn note(&self, id: &str, text: &str) -> bool {
-        self.content(&["content", "note", id, "--stdin"], Some(text))
-            .is_ok()
+        self.content(
+            &["content", "note", id, "--stdin", "--writer", "gh-intake"],
+            Some(text),
+        )
+        .is_ok()
     }
 
     // Through the lifecycle machine (sp-3fue0j), never a raw bd close.

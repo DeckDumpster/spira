@@ -173,14 +173,18 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 }
 
 /// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
-fn owed(row: &Row) -> Vec<(Judged, String)> {
-    sc::uncovered(sc::judgeable(&row.notes, &row.metadata), &row.metadata)
-        .into_iter()
-        .map(|j| {
-            let text = sc::body_of(&row.notes, &j.title).unwrap_or_default();
-            (j, text)
-        })
-        .collect()
+fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
+    let session =
+        ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
+    Ok(
+        sc::uncovered(sc::judgeable(&session, &row.metadata), &row.metadata)
+            .into_iter()
+            .map(|j| {
+                let text = sc::body_of(&session, &j.title).unwrap_or_default();
+                (j, text)
+            })
+            .collect(),
+    )
 }
 
 /// A pass ends only once every draft and amendment it reads has a verdict over it.
@@ -191,7 +195,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             &format!("reading {}", pass.request),
             world.row(&pass.request),
         )?;
-        Ok::<_, (i32, String)>(owed(&row).len())
+        Ok::<_, (i32, String)>(owed(&pass.request, &row)?.len())
     })();
     match found {
         Ok(0) => None,
@@ -220,7 +224,7 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         source.printed(),
         row.description.trim()
     );
-    for (judged, text) in owed(&row) {
+    for (judged, text) in owed(&pass.request, &row)? {
         out.push_str(&format!(
             "\n# To judge: {} (digest {})\n\n{}\n",
             judged.title,
@@ -259,7 +263,7 @@ pub fn verdict(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let items = owed(&row);
+    let items = owed(&pass.request, &row)?;
     if items.is_empty() {
         return Err(refused(format!(
             "{} holds no draft or amendment without a verdict; a second verdict over the same digests is refused",

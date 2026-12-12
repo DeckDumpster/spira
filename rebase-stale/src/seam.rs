@@ -158,7 +158,10 @@ impl Seam for LibSeam {
     /// request body. Best-effort, as the lib.sh `bdq note` it replaces was.
     fn note(&self, id: &str, text: &str) {
         if let Ok(lc) = spira_store::lc_call::LcClient::for_bin(&self.lc_bin) {
-            let _ = lc.call_stdin(&["content", "note", id, "--stdin"], text);
+            let _ = lc.call_stdin(
+                &["content", "note", id, "--stdin", "--writer", "rebase-stale"],
+                text,
+            );
         }
     }
 

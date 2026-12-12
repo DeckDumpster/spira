@@ -1377,7 +1377,7 @@ impl Lib for RealLib {
             return Ok(false);
         }
         let note = format!("Noted by {actor}.\n\n{note}");
-        let noted = self.file(actor, &["note", id, "--stdin"], &note);
+        let noted = self.file(actor, &["note", id, "--stdin", "--writer", "queue"], &note);
         if let Err(NotFiled::Refused(why) | NotFiled::Unknown(why)) = &noted {
             (self.warn)(&format!("queue: note on {id} not recorded: {why}"));
         }

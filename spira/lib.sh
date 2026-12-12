@@ -501,7 +501,7 @@ park_unmapped() {
     # The hold alone (sp-psztcc): a label standing in for it outlived every withdrawal.
     spira-lc hold "$id" ask "repo:$repo_name has no repo-map entry" dwarf >/dev/null 2>&1 || true
     printf '%s' "Parked by dwarf: this bead carries repo:$repo_name, and $SPIRA_REPO_MAP has no entry for it (or its path is not a git checkout). Held with an ask (and labelled overseer) — no dwarf will claim it again until a human corrects the label or adds the repo to the map and withdraws the ask (spira-lc withdraw-ask $id). Refusing to work it in the home repo — a fix landed in the wrong repository passes every check downstream." \
-        | timeout "${BD_TIMEOUT:-30}" spira-lc content note "$id" --stdin >/dev/null 2>&1
+        | timeout "${BD_TIMEOUT:-30}" spira-lc content note "$id" --stdin --writer lib.sh >/dev/null 2>&1
     release_own_claim "$id"
 }
 

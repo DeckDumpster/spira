@@ -20,6 +20,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// The drafts side of `id`'s notes: what its own session wrote.
+    fn session(&self, id: &str) -> Result<::bead::Session, (i32, String)> {
+        ::bead::Session::read(&self.notes, &self.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))
+    }
+
     fn repo(&self) -> Option<&str> {
         self.labels.iter().find_map(|l| l.strip_prefix("repo:"))
     }
@@ -103,8 +108,8 @@ fn refused(why: impl std::fmt::Display) -> (i32, String) {
     (REFUSED, format!("refused: work verdict: {why}"))
 }
 
-fn unfiled(row: &Row) -> Vec<String> {
-    ::bead::draft_dispositions(&row.notes, &row.metadata)
+fn unfiled(session: &::bead::Session, row: &Row) -> Vec<String> {
+    ::bead::draft_dispositions(session, &row.metadata)
         .into_iter()
         .filter(|(_, d)| *d == ::bead::Disposition::Unfiled)
         .map(|(t, _)| t)
@@ -121,11 +126,12 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
     let Some(repo) = row.repo().map(str::to_string) else {
         return Ok(None);
     };
-    let waiting = steward::unjudged(&row.notes, &row.metadata);
+    let session = row.session(request)?;
+    let waiting = steward::unjudged(&session, &row.metadata);
     if waiting.is_empty() {
         return Ok(None);
     }
-    let drafts = Called::drafts_of(&row.notes, &waiting);
+    let drafts = Called::drafts_of(&session, &waiting);
     if Called::recorded(&row.metadata).is_some_and(|c| c.drafts == drafts)
         || !world.has_brief(&repo).map_err(left)?
     {
@@ -207,7 +213,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             Target::Upkeep(_) => vec![],
             Target::Request(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
-                steward::unjudged(&row.notes, &row.metadata)
+                steward::unjudged(&row.session(id)?, &row.metadata)
             }
             Target::Item(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
@@ -281,9 +287,10 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
             row.description.trim()
         ),
     };
-    if matches!(pass.target, Target::Request(_)) {
-        for title in unfiled(&row) {
-            if let Some(draft) = ::bead::draft_body(&row.notes, &title) {
+    if let Target::Request(id) = &pass.target {
+        let session = row.session(id)?;
+        for title in unfiled(&session, &row) {
+            if let Some(draft) = ::bead::draft_body(&session, &title) {
                 let open = draft.open.map(|o| format!("\n\n{o}")).unwrap_or_default();
                 out.push_str(&format!("\n# Draft: {title}\n\n{}{open}\n", draft.body));
             }
@@ -387,10 +394,11 @@ pub fn verdict(
     let (origin, filed) = as_filed(target, &row, world)?;
     let (draft, request_body) = match &pass.target {
         Target::Request(_) => {
-            let draft = ::bead::draft_body(&row.notes, &title).ok_or_else(|| {
+            let session = row.session(target)?;
+            let draft = ::bead::draft_body(&session, &title).ok_or_else(|| {
                 refused(format!(
                     "{target} holds no draft titled \"{title}\"; {}",
-                    ::bead::draft_titles_held(&row.notes)
+                    ::bead::draft_titles_held(&session)
                 ))
             })?;
             (draft.body, filed.clone())

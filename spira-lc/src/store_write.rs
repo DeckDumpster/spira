@@ -17,6 +17,14 @@ fn refuse(verb: &str, why: &str) -> Answer {
 
 use crate::cutover::is_row_key;
 
+/// Whether a caller of the door may declare `writer`: the session's own notes come from `work
+/// note`, and only the conversion records an import.
+pub fn declarable(writer: &str) -> bool {
+    drafts::notes::is_writer_name(writer)
+        && writer != drafts::notes::SESSION
+        && writer != drafts::notes::IMPORTED
+}
+
 fn call(verb: &str, args: &[&str], bd: &dyn Fn(&[&str]) -> Result<String, String>) -> Answer {
     match bd(args) {
         Ok(out) => Answer {
@@ -57,20 +65,25 @@ pub fn note(
     args: &[String],
     bd: &dyn Fn(&[&str]) -> Result<String, String>,
 ) -> Answer {
-    let [id, text] = args else {
-        return Answer {
-            code: CANNOT_TELL,
-            stderr: "usage: spira-lc bd-note <bead-id> <text>\n".into(),
-            ..Default::default()
-        };
+    let [id, text, flag, writer] = args else {
+        return refuse(
+            "bd-note",
+            "the note names no writer; usage: spira-lc bd-note <bead-id> <text> --writer <who>",
+        );
     };
+    if flag != drafts::notes::WRITER_FLAG || !declarable(writer) {
+        return refuse(
+            "bd-note",
+            "the note names no writer; usage: spira-lc bd-note <bead-id> <text> --writer <who>",
+        );
+    }
     if !is_row_key(prefix, id) {
         return refuse("bd-note", "the first argument must be a bead id");
     }
     if text.trim().is_empty() {
         return refuse("bd-note", "empty note");
     }
-    call("bd-note", &["note", id, text], bd)
+    call("bd-note", &["note", id, text, flag, writer], bd)
 }
 
 #[cfg(test)]

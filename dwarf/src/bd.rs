@@ -64,8 +64,9 @@ impl Bd for BdCli<'_> {
         }
         let mut argv = vec!["content".to_string()];
         let reply = match args.first().map(String::as_str) {
-            Some("note") if args.len() == 3 => {
+            Some("note") if args.len() == 5 => {
                 argv.extend(["note".into(), args[1].clone(), "--stdin".into()]);
+                argv.extend_from_slice(&args[3..]);
                 self.lc.call_stdin(&argv, &args[2])
             }
             _ => {
@@ -242,9 +243,13 @@ pub fn child_work_count(json: &str) -> i64 {
         .count() as i64
 }
 
+/// The writer dwarf records on its own notes: they are never the session's, whatever claim
+/// writes them.
+pub const WRITER: &str = "dwarf";
+
 /// `note <id> <text>`, the answer dropped.
 pub fn note(bd: &dyn Bd, id: &str, text: &str) {
-    let _ = bd.bd(&args(&["note", id, text]));
+    let _ = bd.bd(&args(&["note", id, text, "--writer", WRITER]));
 }
 
 #[cfg(test)]

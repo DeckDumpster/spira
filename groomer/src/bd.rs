@@ -111,7 +111,8 @@ impl Bd for RealBd {
     }
 
     fn note(&self, id: &str, text: &str) -> Result<(), String> {
-        self.content(&["note", id, "--stdin"], Some(text)).map(drop)
+        self.content(&["note", id, "--stdin", "--writer", "groomer"], Some(text))
+            .map(drop)
     }
 
     fn create_child(&self, parent: &str, extra: &[String]) -> Result<String, String> {

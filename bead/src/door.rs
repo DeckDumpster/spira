@@ -141,7 +141,12 @@ pub fn amend(client: &LcClient, id: &str, change: Change, note: &str) -> Result<
             note = format!("{note}\n\n{b}");
         }
     }
-    write(client, &["content", "note", id, "--stdin"], Some(&note)).map(|_| ())
+    write(
+        client,
+        &["content", "note", id, "--stdin", "--writer", "bead.sh"],
+        Some(&note),
+    )
+    .map(|_| ())
 }
 
 /// Every bead-tool fork in the Rust under `dir`, as `file:line: text`.

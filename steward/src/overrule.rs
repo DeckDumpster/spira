@@ -331,10 +331,23 @@ fn standing(p: &dyn Ports, item: &str, tip: &str, record: &ItemRecord) -> Result
     Ok(())
 }
 
+/// The drafts side of the item's notes. An item no drafts were ever recorded on holds none,
+/// whatever its notes' writers.
+fn session_of(item: &str, content: &Content) -> Result<bead::Session, Failure> {
+    match bead::Session::read(&content.notes, &content.metadata) {
+        Ok(session) => Ok(session),
+        Err(bead::Unreadable::Imported) if !bead::marks_drafts(&content.metadata) => {
+            Ok(bead::Session::default())
+        }
+        Err(e) => Err(Failure::CannotTell(e.why(item))),
+    }
+}
+
 fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<Returned, Failure> {
+    let session = session_of(item, content)?;
     let mut standing = Vec::new();
     let mut moved = None;
-    for (title, disposition) in bead::draft_dispositions(&content.notes, &content.metadata) {
+    for (title, disposition) in bead::draft_dispositions(&session, &content.metadata) {
         if named.is_some_and(|n| n.trim() != title)
             || matches!(disposition, bead::Disposition::Filed(_))
         {
@@ -344,7 +357,7 @@ fn returned_draft(item: &str, content: &Content, named: Option<&str>) -> Result<
         else {
             continue;
         };
-        let now = bead::draft_body(&content.notes, &title).map(|d| digest(&d.body));
+        let now = bead::draft_body(&session, &title).map(|d| digest(&d.body));
         if now.as_ref() != Some(&verdict.draft) {
             moved = Some(title);
             continue;
@@ -498,9 +511,10 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
     let held_by = p.holder(item).map_err(tell)?;
     let item = held_by.as_deref().unwrap_or(item);
     let content = p.content(item).map_err(tell)?;
-    let held = bead::held(&content.notes, &content.metadata);
+    let session = session_of(item, &content)?;
+    let held = bead::held(&session, &content.metadata);
     let facts = p.facts(item).map_err(Failure::CannotTell)?;
-    let lacking: Vec<_> = bead::source_check::lacking_a_match(&content.notes, &content.metadata)
+    let lacking: Vec<_> = bead::source_check::lacking_a_match(&session, &content.metadata)
         .into_iter()
         .filter(|j| request.draft.is_none_or(|t| t.trim() == j.title))
         .collect();

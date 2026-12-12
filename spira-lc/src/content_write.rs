@@ -60,11 +60,17 @@ struct Create {
 enum Op {
     LabelAdd(String),
     LabelRemove(String),
-    Note(String),
-    /// A note holding drafts: `merged` replaces the notes if they are still `read`, else `text` is appended.
+    /// A note and who writes it: the record of its writer goes in the same transaction.
+    Note {
+        writer: String,
+        text: String,
+    },
+    /// A session's draft sent again: `merged` and its `record` replace the notes and the record if
+    /// both are still as read, else `text` is appended.
     DraftNote {
-        read: String,
-        merged: String,
+        read: (String, String),
+        merged: (String, String),
+        writer: String,
         text: String,
     },
     Comment(String),
@@ -143,7 +149,7 @@ impl Op {
         // The marks' close writes nothing on a closed bead, and their edge files no event.
         matches!(
             self,
-            Op::Note(_)
+            Op::Note { .. }
                 | Op::DraftNote { .. }
                 | Op::Metadata(..)
                 | Op::Priority(_)
@@ -191,9 +197,16 @@ impl Mutation {
             ["label", "remove", id, l] if body.is_none() => {
                 (*id, vec![Op::LabelRemove((*l).into())])
             }
-            ["note", id, "--stdin"] => (*id, vec![Op::Note(body?.trim_end_matches('\n').into())]),
-            ["note", id, t] if body.is_none() && *t != "--stdin" => {
-                (*id, vec![Op::Note((*t).into())])
+            ["note", ..] => {
+                let (id, writer, text) = drafts::notes::note_args(&a, body)
+                    .filter(|(_, w, t)| drafts::notes::is_writer_name(w) && !t.trim().is_empty())?;
+                (
+                    id,
+                    vec![Op::Note {
+                        writer: writer.into(),
+                        text: text.into(),
+                    }],
+                )
             }
             ["comments", "add", id, t] if body.is_none() => (*id, vec![Op::Comment((*t).into())]),
             ["update", id, flags @ ..] if !flags.is_empty() => (*id, update_ops(flags, body)?),
@@ -405,16 +418,34 @@ impl Mutation {
             match op {
                 Op::LabelAdd(l) => s.extend(label_add_sql(db, &self.id, l)),
                 Op::LabelRemove(l) => s.extend(label_remove_sql(db, &self.id, l)),
-                Op::Note(t) => {
+                Op::Note { writer, text } => {
                     s.push(format!("SET @event{n} = UUID()"));
                     s.push(filed(&before));
-                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", t = lit(t)));
+                    s.push(format!(
+                        "UPDATE {db}.issues SET metadata = {} WHERE id = '{id}'",
+                        record_set(&appended(writer, text))
+                    ));
+                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", t = lit(text)));
                     s.push(settled("notes"));
                 }
-                Op::DraftNote { read, merged, text } => {
+                Op::DraftNote {
+                    read,
+                    merged,
+                    writer,
+                    text,
+                } => {
                     s.push(format!("SET @event{n} = UUID()"));
                     s.push(filed(&before));
-                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN COALESCE(notes, '') = {} THEN {} WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", lit(read), lit(merged), t = lit(text)));
+                    s.push(format!("SET @merge{n} = (SELECT COALESCE(notes, '') = {} AND {RECORD} = {} FROM {db}.issues WHERE id = '{id}')", lit(&read.0), lit(&read.1)));
+                    s.push(format!(
+                        "UPDATE {db}.issues SET metadata = {} WHERE id = '{id}'",
+                        record_set(&format!(
+                            "CASE WHEN @merge{n} THEN {} ELSE {} END",
+                            lit(&merged.1),
+                            appended(writer, text)
+                        ))
+                    ));
+                    s.push(format!("UPDATE {db}.issues SET notes = CASE WHEN @merge{n} THEN {} WHEN notes IS NULL OR notes = '' THEN {t} ELSE CONCAT(notes, CHAR(10), {t}) END WHERE id = '{id}'", lit(&merged.0), t = lit(text)));
                     s.push(settled("notes"));
                 }
                 Op::Comment(t) => {
@@ -847,7 +878,7 @@ fn update_ops(flags: &[&str], body: Option<&str>) -> Option<Vec<Op>> {
             "--remove-label" if !v.is_empty() => Op::LabelRemove((*v).into()),
             "--set-metadata" => {
                 let (k, val) = v.split_once('=')?;
-                if k.is_empty() || k.contains(['"', '\\']) {
+                if k.is_empty() || k.contains(['"', '\\']) || k == drafts::notes::RECORD_KEY {
                     return None;
                 }
                 Op::Metadata(k.into(), val.into())
@@ -862,6 +893,28 @@ fn update_ops(flags: &[&str], body: Option<&str>) -> Option<Vec<Op>> {
     }
     let described = ops.iter().any(|op| matches!(op, Op::Description(_)));
     (described == body.is_some() && !ops.is_empty()).then_some(ops)
+}
+
+/// The writer record as a row holds it, read in SQL.
+pub(crate) const RECORD: &str =
+    "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.note_writers')), '')";
+
+/// The row's metadata with its record set to `value`.
+pub(crate) fn record_set(value: &str) -> String {
+    format!(
+        "JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.{}', {value})",
+        drafts::notes::RECORD_KEY
+    )
+}
+
+/// The record with the entry for `text` appended: it starts where the append puts it, so this is
+/// run before the notes are.
+fn appended(writer: &str, text: &str) -> String {
+    format!(
+        "CONCAT({RECORD}, IF(notes IS NULL OR notes = '', 0, LENGTH(notes) + 1), ':{}:{}', ';')",
+        text.len(),
+        escape(writer)
+    )
 }
 
 /// bd's `ParsePriority`: `2` or `P2`, 0 to 4.
@@ -1244,7 +1297,7 @@ fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, Failure> {
     let db = &w.db;
     let mut named = vec![m.bead()];
     named.extend(m.others());
-    let found = rows(w, &format!("SELECT id, status, issue_type, status = 'closed' AS closed, status = 'in_progress' AS claimed, COALESCE(assignee, '') AS assignee, description, COALESCE(notes, '') AS notes, is_blocked, ephemeral FROM {db}.issues WHERE id IN ({})", in_list(&named)))?;
+    let found = rows(w, &format!("SELECT id, status, issue_type, status = 'closed' AS closed, status = 'in_progress' AS claimed, COALESCE(assignee, '') AS assignee, description, COALESCE(notes, '') AS notes, {RECORD} AS note_writers, is_blocked, ephemeral FROM {db}.issues WHERE id IN ({})", in_list(&named)))?;
     let row_of = |id: &str| found.iter().find(|r| cell(r, "id") == id);
     let Some(me) = row_of(m.bead()) else {
         return Err(Failure::Request(format!(
@@ -1312,13 +1365,14 @@ fn preflight(
                 return Ok(None)
             }
             Op::Description(v) if *v == cell(me, "description") => continue,
-            Op::Note(t) => {
-                let read = cell(me, "notes");
-                if let Some(merged) = bead::with_drafts(&read, t) {
+            Op::Note { writer, text } => {
+                let read = (cell(me, "notes"), cell(me, "note_writers"));
+                if let Some(merged) = drafts::notes::resend(&read.0, &read.1, writer, text) {
                     kept.push(Op::DraftNote {
                         read,
                         merged,
-                        text: t.clone(),
+                        writer: writer.clone(),
+                        text: text.clone(),
                     });
                     continue;
                 }
@@ -1774,6 +1828,57 @@ pub fn upsert_kv(key: &str, value: u64) -> Option<Result<(), String>> {
             .map_err(|e| format!("{e:?}"))
             .map(|()| COMMITTER.owe()),
     )
+}
+
+const BUSY: &str = "no writer credential is configured";
+
+/// Every bead that holds notes, for `convert-note-writers`.
+pub fn noted_beads(skuld_label: &str) -> Result<Vec<crate::convert_notes::Bead>, String> {
+    let w = writer().ok_or(BUSY)??;
+    let db = &w.db;
+    let sql = format!("SELECT id, status = 'closed' AS closed, notes, metadata, EXISTS (SELECT 1 FROM {db}.labels l WHERE l.issue_id = i.id AND l.label = '{}') AS skuld FROM {db}.issues i WHERE COALESCE(notes, '') <> ''", escape(skuld_label));
+    rows(w, &sql)
+        .map_err(|e| format!("{e:?}"))?
+        .iter()
+        .map(|r| {
+            let id = cell(r, "id");
+            let metadata = match r.get("metadata") {
+                Some(serde_json::Value::Object(m)) => m.clone(),
+                Some(serde_json::Value::String(s)) if !s.is_empty() => serde_json::from_str(s)
+                    .map_err(|e| format!("{id}: its metadata is not an object: {e}"))?,
+                _ => Default::default(),
+            };
+            Ok(crate::convert_notes::Bead {
+                closed: cell(r, "closed") == "1",
+                skuld: cell(r, "skuld") == "1",
+                notes: cell(r, "notes"),
+                metadata,
+                id,
+            })
+        })
+        .collect()
+}
+
+/// Writes each record over the notes and record it was cut from; a bead that moved since is left.
+pub fn record_writers(writes: &[crate::convert_notes::Write]) -> Result<(), String> {
+    let w = writer().ok_or(BUSY)??;
+    let db = &w.db;
+    for chunk in writes.chunks(100) {
+        let mut script = vec!["BEGIN".to_string()];
+        script.extend(chunk.iter().map(|write| {
+            format!(
+                "UPDATE {db}.issues SET metadata = {} WHERE id = '{}' AND COALESCE(notes, '') = '{}' AND {RECORD} = '{}'",
+                record_set(&format!("'{}'", escape(&write.record))),
+                escape(&write.id),
+                escape(&write.notes),
+                escape(&write.read),
+            )
+        }));
+        script.push("COMMIT".into());
+        verbs::transact("convert-note-writers", w, &script).map_err(|e| format!("{e:?}"))?;
+        COMMITTER.owe();
+    }
+    Ok(())
 }
 
 /// The committer thread lc-serve runs.

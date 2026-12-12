@@ -59,6 +59,7 @@ const BEFORE_CALLERS: &[&str] = &[
     "reconcile-content",
     "backfill-repo",
     "backfill-claim-inputs",
+    "convert-note-writers",
     "drop-orphans",
     "close",
     "drop-bead",

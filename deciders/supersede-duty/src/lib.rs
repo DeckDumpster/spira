@@ -293,7 +293,7 @@ impl Decide {
                 next,
                 vec![match act.verb {
                     Verb::Supersede => call(&["bd-supersede", &act.id, &act.succ]),
-                    Verb::Unhold => call(&["bd-note", &act.id, &act.note]),
+                    Verb::Unhold => call(&["bd-note", &act.id, &act.note, "--writer", NAME]),
                 }],
                 None,
             )),
@@ -317,7 +317,7 @@ impl Decide {
                 if !took {
                     act.flags.push(BD_FAILED.into());
                 }
-                let note = call(&["bd-note", &act.id, &act.note]);
+                let note = call(&["bd-note", &act.id, &act.note, "--writer", NAME]);
                 next.acting.insert(id.clone(), act);
                 Some((next, vec![note], None))
             }

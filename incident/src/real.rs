@@ -428,7 +428,7 @@ impl Bd for RealBd {
             .unwrap_or_default()
     }
     fn note(&self, _db: &str, id: &str, text: &str) -> bool {
-        self.run_stdin(&["note", id, "--stdin"], text)
+        self.run_stdin(&["note", id, "--stdin", "--writer", "incident"], text)
             .map(|(rc, ..)| rc == 0)
             .unwrap_or(false)
     }

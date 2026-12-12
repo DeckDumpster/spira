@@ -110,7 +110,7 @@ fn reclaim(row: &LcRow, ago: i64, now_s: i64) -> Vec<Effect> {
         )),
         Effect::Request(Request::store_call_with_body(
             &format!("{id}:{}", text.len()),
-            &["work", id, "note", "-"],
+            &["work", id, "note", "-", "--writer", "dead-holder-reclaim"],
             &text,
             STORE_MS,
         )),

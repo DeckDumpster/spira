@@ -276,29 +276,49 @@ fn with_last_red(text: &str, facts: &[serde_json::Value], tip: Option<&str>) -> 
     out
 }
 
-fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
-    let Some(text) = args.first() else {
-        return (CANNOT_TELL, "work note: missing <text>".into());
+/// The text and writer of a `work note`: `<text> | -  --writer <who>`.
+fn note_request(args: &[String]) -> Result<(String, String), (i32, String)> {
+    let call = split_reserved(args);
+    let [text, flag, writer] = call.args.as_slice() else {
+        return Err((REFUSED, "refused: work note: the note names no writer: it is `work <id> note (<text> | -) --writer <who>`; a session's `work note` names itself".into()));
     };
+    if flag != drafts::notes::WRITER_FLAG
+        || !drafts::notes::is_writer_name(writer)
+        || writer == drafts::notes::IMPORTED
+    {
+        return Err((
+            REFUSED,
+            format!("refused: work note: {writer:?} is not a writer; name one with --writer <who>"),
+        ));
+    }
     // `work note -`: the text arrived on the client's stdin, carried as `--stdin` (prose
     // belongs on stdin — law-commit-messages-via-stdin).
-    if text == "-" {
-        let call = split_reserved(args);
-        let Some(body) = call.stdin else {
-            return (
+    let text = match (text.as_str(), call.stdin) {
+        ("-", Some(body)) => body,
+        ("-", None) => {
+            return Err((
                 CANNOT_TELL,
                 "work note: `-` given but no text arrived on stdin".into(),
-            );
-        };
-        return match crate::bd::run_stdin(
-            &[s("note"), bead_id.to_string(), s("--stdin")],
-            Some(&body),
-        ) {
-            Ok(out) => (0, out),
-            Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
-        };
-    }
-    match crate::bd::note(bead_id, text) {
+            ))
+        }
+        _ => text.clone(),
+    };
+    Ok((text, writer.clone()))
+}
+
+fn cmd_note(bead_id: &str, args: &[String]) -> (i32, String) {
+    let (text, writer) = match note_request(args) {
+        Ok(n) => n,
+        Err(refusal) => return refusal,
+    };
+    let argv = [
+        s("note"),
+        bead_id.to_string(),
+        s("--stdin"),
+        s(drafts::notes::WRITER_FLAG),
+        writer,
+    ];
+    match crate::bd::run_stdin(&argv, Some(&text)) {
         Ok(out) => (0, out),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
@@ -1940,7 +1960,7 @@ fn owes_a_steward_dispatch(bead_id: &str) -> Result<bool, String> {
         .map(|d| d.title.trim().to_string())
         .collect();
     Ok(
-        ::bead::steward::unjudged(&crate::bd::notes(bead_id)?, &crate::bd::metadata(bead_id)?)
+        ::bead::steward::unjudged(&session_of(bead_id)?, &crate::bd::metadata(bead_id)?)
             .iter()
             .any(|title| !reviewed.contains(title)),
     )
@@ -2094,17 +2114,32 @@ fn skuld_draft_refusal(bead_id: &str) -> Option<(i32, String)> {
     if label.is_empty() || !labels.contains(&label) {
         return None;
     }
-    match crate::bd::notes(bead_id) {
+    match session_of(bead_id) {
         Ok(notes) => skuld_draft_notes_refusal(bead_id, &notes),
         Err(e) => Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     }
+}
+
+/// The drafts side of `id`'s notes: what its own session wrote.
+fn session_of(id: &str) -> Result<::bead::Session, String> {
+    ::bead::Session::read(&crate::bd::notes(id)?, &crate::bd::metadata(id)?).map_err(|e| e.why(id))
+}
+
+/// What `id` holds unapplied; notes are read only when the metadata marks something held, so an
+/// origin with nothing held needs no writer record.
+fn held_by(id: &str) -> Result<Vec<(String, String)>, String> {
+    let metadata = crate::bd::metadata(id)?;
+    if !drafts::holds_any(&metadata) {
+        return Ok(Vec::new());
+    }
+    Ok(::bead::held(&session_of(id)?, &metadata))
 }
 
 /// A Skuld request's notes as it applies them: the reviews and amendments its follow-ups and
 /// items take.
 struct Review {
     request: String,
-    notes: String,
+    notes: ::bead::Session,
     metadata: serde_json::Map<String, serde_json::Value>,
     filed: Option<(String, String)>,
     /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
@@ -2115,8 +2150,9 @@ struct Review {
 
 fn review_of(request: &str) -> Result<Review, String> {
     let description = crate::bd::description(request)?;
-    let notes = crate::bd::notes(request)?;
     let metadata = crate::bd::metadata(request)?;
+    let notes = ::bead::Session::read(&crate::bd::notes(request)?, &metadata)
+        .map_err(|e| e.why(request))?;
     let origin = ::bead::steward::redraft_of(&description).map(str::to_string);
     let source = origin.as_deref().unwrap_or(request);
     let filed = match &origin {
@@ -2137,7 +2173,7 @@ fn review_of(request: &str) -> Result<Review, String> {
         .collect();
     let origin = match origin {
         Some(o) => {
-            let held = ::bead::held(&crate::bd::notes(&o)?, &crate::bd::metadata(&o)?);
+            let held = held_by(&o)?;
             Some((o, held))
         }
         None => None,
@@ -2555,7 +2591,7 @@ fn held_request(id: &str) -> Result<Option<String>, String> {
         if kind != "blocks" || !is_request(&on)? {
             continue;
         }
-        let held = ::bead::held(&crate::bd::notes(&on)?, &crate::bd::metadata(&on)?);
+        let held = held_by(&on)?;
         if held.iter().any(|(_, held_id)| held_id == id) {
             return Ok(Some(on));
         }
@@ -2682,7 +2718,7 @@ fn apply_reviews(
     request: &str,
     filed: Option<&(String, String)>,
     dependents: &[(String, String)],
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
     replace: impl FnMut(&str, &str) -> Result<(), String>,
     note: impl FnMut(&str, &str) -> Result<(), String>,
@@ -2699,7 +2735,7 @@ fn apply_reviews(
 fn judge_reviews(
     request: &str,
     dependents: &[(String, String)],
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
 ) -> Result<Vec<(String, Verdict)>, (i32, String)> {
     let amends = ::bead::amend_notes(notes);
@@ -2867,7 +2903,7 @@ fn judge_amends(
 /// A request with no follow-up to retire: each amendment's evidence goes onto its waiting item.
 fn apply_amends(
     request: &str,
-    notes: &str,
+    notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
     mut note: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
@@ -2894,7 +2930,7 @@ fn apply_amends(
     None
 }
 
-fn skuld_draft_notes_refusal(bead_id: &str, notes: &str) -> Option<(i32, String)> {
+fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(i32, String)> {
     let amends = ::bead::amend_refusals(notes);
     if !amends.is_empty() {
         return Some((REFUSED, format!("refused: work done: {bead_id} holds an amendment that would move no evidence.\n{}\nResend it with `work note` and run `work done` again", amends.join("\n"))));
@@ -4761,14 +4797,24 @@ pub fn plan(
             match (a.get(1).map(String::as_str), a.len()) {
                 (Some("-"), 2) => match &call.stdin {
                     Some(text) => Ok(vec![Step::Bd {
-                        args: vec![s("note"), id, s("--stdin")],
+                        args: vec![
+                            s("note"),
+                            id,
+                            s("--stdin"),
+                            s("--writer"),
+                            format!("note-on:{actor}"),
+                        ],
                         stdin: Some(text.clone()),
                     }]),
                     None => Err(usage(verb, "`-` given but no text arrived on stdin")),
                 },
-                (Some(text), 2) if !text.is_empty() => {
-                    Ok(vec![bd(vec![s("note"), id, text.to_string()])])
-                }
+                (Some(text), 2) if !text.is_empty() => Ok(vec![bd(vec![
+                    s("note"),
+                    id,
+                    text.to_string(),
+                    s("--writer"),
+                    format!("note-on:{actor}"),
+                ])]),
                 _ => Err(usage(verb, "want <bead-id> \"<text>\" (or - for stdin)")),
             }
         }
@@ -4838,7 +4884,13 @@ pub fn plan(
                     stdin: None,
                 },
                 Step::Bd {
-                    args: vec![s("note"), id, s("--stdin")],
+                    args: vec![
+                        s("note"),
+                        id,
+                        s("--stdin"),
+                        s("--writer"),
+                        format!("reopen:{actor}"),
+                    ],
                     stdin: Some(format!("reopened by {actor}: {ev}")),
                 },
             ])

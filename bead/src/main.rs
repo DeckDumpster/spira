@@ -248,7 +248,7 @@ fn put(args: &[&str], body: Option<&str>) -> i32 {
 }
 
 fn put_note(id: &str, text: &str) -> i32 {
-    put(&["note", id, "--stdin"], Some(text))
+    put(&["note", id, "--stdin", "--writer", "bead.sh"], Some(text))
 }
 
 /// The labels of `id`; empty when it cannot be read. A bd parent cannot be blocked on its own
@@ -702,10 +702,14 @@ fn skuld_gate(
     let Some(row) = parse_show_row(&shown) else {
         return refuse(format!("--drafted-by {id}: no such bead; get a draft or review: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <intent or draft> (--issue github:<owner>/<repo>#<n> | --no-issue)"));
     };
+    let session = match bead::Session::read(&row.notes, &row.metadata) {
+        Ok(s) => s,
+        Err(e) => return refuse(e.why(id)),
+    };
     let taken;
     let body = match body {
         Some(b) => b,
-        None => match bead::draft_to_file(title, id, &row.notes) {
+        None => match bead::draft_to_file(title, id, &session) {
             Ok(t) => {
                 taken = t;
                 &taken
@@ -721,7 +725,7 @@ fn skuld_gate(
         &cfg_label("SPIRA_SKULD_LABEL"),
         id,
         &row.labels,
-        &row.notes,
+        &session,
     ) {
         return refuse(why);
     }
@@ -734,7 +738,7 @@ fn skuld_gate(
         }
         Ok(false) => {}
         Ok(true) => {
-            let Some(text) = bead::source_check::body_of(&row.notes, title) else {
+            let Some(text) = bead::source_check::body_of(&session, title) else {
                 return refuse(format!(
                     "cannot tell what {id} holds for \"{title}\", so the filing waits; retry"
                 ));
@@ -3243,15 +3247,22 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         complain(&format!("bead: decline-draft: {request}: no such bead"));
         return 2;
     };
-    if bead::draft_body(&row.notes, &title).is_none() {
+    let session = match bead::Session::read(&row.notes, &row.metadata) {
+        Ok(s) => s,
+        Err(e) => {
+            complain(&format!("bead: decline-draft: {}", e.why(&request)));
+            return 2;
+        }
+    };
+    if bead::draft_body(&session, &title).is_none() {
         complain(&format!(
             "bead: decline-draft: {request} holds no `### Draft: {}` ({})",
             title.trim(),
-            bead::draft_titles_held(&row.notes)
+            bead::draft_titles_held(&session)
         ));
         return 2;
     }
-    let held = bead::draft_dispositions(&row.notes, &row.metadata);
+    let held = bead::draft_dispositions(&session, &row.metadata);
     if let Some((_, bead::Disposition::Filed(item))) = held.iter().find(|(t, _)| t == title.trim())
     {
         complain(&format!(

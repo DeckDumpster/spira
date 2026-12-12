@@ -70,7 +70,7 @@ impl Decider for Decide {
                 )));
                 effects.push(Effect::Request(Request::store_call_with_body(
                     &format!("{id}:takeover-end:{}", row.version),
-                    &["work", id, "note", "-"],
+                    &["work", id, "note", "-", "--writer", "takeover-end"],
                     &format!("Takeover ended by CHECK 2: its owner {owner} is gone, so the bead is open to undirected claims again."),
                     STORE_MS,
                 )));

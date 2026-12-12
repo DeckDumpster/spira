@@ -150,7 +150,7 @@ pub fn pilgrimage_close(site: &Site, input: &str) -> Result<String, String> {
             }
             Address::Bead(id) => lc
                 .call_stdin(
-                    &["content", "note", &id, "--stdin"],
+                    &["content", "note", &id, "--stdin", "--writer", "worker-host"],
                     &format!("{}\n{}", w.subject, w.text),
                 )
                 .map_err(|e| e.to_string())
@@ -164,7 +164,14 @@ pub fn pilgrimage_close(site: &Site, input: &str) -> Result<String, String> {
     }
     if !failed.is_empty() {
         let _ = lc.call_stdin(
-            &["content", "note", &w.id, "--stdin"],
+            &[
+                "content",
+                "note",
+                &w.id,
+                "--stdin",
+                "--writer",
+                "worker-host",
+            ],
             pilgrimage::UNDELIVERED_NOTE,
         );
         return Err(format!("{}: DELIVERY FAILED — {}", w.id, failed.join("; ")));

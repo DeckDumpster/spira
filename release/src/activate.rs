@@ -1069,6 +1069,7 @@ fn switch(
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
         give_channel_plugin(ctx, &roots, sha);
         ensure_window_indexes(ctx, &rel, sha);
+        convert_note_writers(ctx, &rel, sha);
     }
     Ok(out)
 }
@@ -1271,6 +1272,19 @@ fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
                 "release: WARN: {sha} is active; the window indexes were not ensured: {e}"
             )),
         }
+    }
+}
+
+/// Readers refuse a note with no writer record, so a failure here is said rather than undone.
+fn convert_note_writers(ctx: &Ctx, rel: &Path, sha: &str) {
+    match ctx
+        .reads
+        .lc_within(rel, INDEX_BOUND, &["convert-note-writers"])
+    {
+        Ok(said) => (ctx.report)(&format!("release: {}", said.trim())),
+        Err(e) => (ctx.report)(&format!(
+            "release: WARN: {sha} is active; not every note has a writer record, and drafts on those beads are refused until `spira-lc convert-note-writers` succeeds: {e}"
+        )),
     }
 }
 

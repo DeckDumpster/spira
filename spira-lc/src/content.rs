@@ -35,8 +35,9 @@ pub fn check(args: &[String]) -> Result<Kind, String> {
         ["comments", "add", id, _text] if !id.starts_with('-') => WRITE,
         ["comments", sub, ..] if *sub != "add" => Ok(Kind::Read),
         ["label", "add" | "remove", id, label] if word(id) && word(label) => WRITE,
-        ["note", id, "--stdin"] if word(id) => Ok(Kind::Write { body: true }),
-        ["note", id, text] if word(id) && !text.starts_with('-') && !text.trim().is_empty() => WRITE,
+        ["note", id, "--stdin", "--writer", w] if word(id) && crate::store_write::declarable(w) => Ok(Kind::Write { body: true }),
+        ["note", id, text, "--writer", w] if word(id) && !text.starts_with('-') && !text.trim().is_empty() && crate::store_write::declarable(w) => WRITE,
+        ["note", ..] => Err("the note names no writer: write it as `content note <id> (<text> | --stdin) --writer <who>`; `session` is `work note`'s alone".to_string()),
         ["dep", "add", id, dep] if word(id) && word(dep) => WRITE,
         ["dep", "add", id, dep, "--type", t] if word(id) && word(dep) && DEP_TYPES.contains(t) => WRITE,
         ["dep", "remove" | "relate", a, b] if word(a) && word(b) => WRITE,
@@ -90,7 +91,7 @@ fn update_flags(flags: &[&str]) -> Result<Kind, String> {
             ("--priority" | "-p", Some(p)) if matches!(*p, "0" | "1" | "2" | "3" | "4") => {}
             (bead::claimdesc::FORCE_FLAG, Some(reason)) if !reason.trim().is_empty() => forced = true,
             ("--add-label" | "--remove-label", Some(l)) if !l.is_empty() => {}
-            ("--set-metadata", Some(kv)) if kv.split_once('=').is_some_and(|(k, _)| word(k)) => {}
+            ("--set-metadata", Some(kv)) if kv.split_once('=').is_some_and(|(k, _)| word(k) && k != drafts::notes::RECORD_KEY) => {}
             ("--external-ref", Some(r)) if r.is_empty() || word(r) => {}
             ("--body-file", Some(&"-")) => body = true,
             ("--body-file", _) => return Err("update takes its description only as --body-file - (the request body)".into()),

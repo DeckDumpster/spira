@@ -146,7 +146,7 @@ reclassify)
                 continue
             fi
             printf 'Attempt %s withdrawn: its session was refused by the account for want of capacity, not by anything about this work. Evidence: %s/%s.log ends in a rejected rate_limit_event.' "$cur" "$SPIRA_RUN" "$id" |
-                spira-lc content note "$id" --stdin >/dev/null 2>&1
+                spira-lc content note "$id" --stdin --writer capacity.sh >/dev/null 2>&1
             # A bead poisoned only by that attempt is no longer poisoned. Its hold goes with
             # it — leaving it would keep the bead out of every rune's claimable set for a
             # failure that was withdrawn, which is the whole harm this is undoing.

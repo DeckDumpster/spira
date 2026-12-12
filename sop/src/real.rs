@@ -86,8 +86,11 @@ impl Bd for RealBd {
     }
 
     fn note(&self, bead: &str, text: &str) -> bool {
-        self.content(&["content", "note", bead, "--stdin"], Some(text))
-            .is_some_and(|r| r.code == 0)
+        self.content(
+            &["content", "note", bead, "--stdin", "--writer", "sop"],
+            Some(text),
+        )
+        .is_some_and(|r| r.code == 0)
     }
 }
 
