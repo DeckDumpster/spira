@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
-use spira_pub::{Class, Publisher, Retained};
+use spira_pub::{topics, Class, Ended, Publisher, Retained};
 pub use task_kernel::watch_topics::*;
 
 /// How long the broker is given to take a clear before it is kept to be sent again.
@@ -63,11 +63,19 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: taken only by effects on the pool and the publisher thread
 }
 
+fn declare(publisher: &Publisher) {
+    publisher.ended_values(
+        Ended::Clears,
+        &[topics::WATCH_ROWS, topics::MAIL, topics::DUTIES],
+    );
+}
+
 impl WatchTopics {
     pub fn new(publisher: Publisher) -> WatchTopics {
         let state = Arc::new(Mutex::new(State::default()));
         let republish = state.clone();
         publisher.resident();
+        declare(&publisher);
         publisher.on_connect(move |again| {
             let mut state = lock(&republish);
             let quiet = std::mem::take(&mut state.quiet);
@@ -282,5 +290,21 @@ impl WatchTopics {
     /// Waits for the broker to take what is queued.
     pub fn flush(&self, deadline: std::time::Duration) -> Result<(), String> {
         self.publisher.flush(deadline).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(t3cz0pf)]
+    #[test]
+    fn the_watch_topics_publisher_declares_watch_rows_mail_and_duties_cleared() {
+        let publisher = spira_pub::Publisher::offline("runtime").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"watch/#": "clears", "mail/#": "clears", "duty/concierge/#": "clears"}),
+        );
     }
 }

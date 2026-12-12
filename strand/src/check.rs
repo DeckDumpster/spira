@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 
 use spira_pub::report::Reporter;
+use spira_pub::{topics, Ended};
 
 use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
@@ -728,6 +729,18 @@ pub fn escalate(
     Raised::Escalated(format!("STRANDED {} {} — {}", e.kind, e.id, e.detail))
 }
 
+fn publisher(reporter: &Reporter) -> Result<spira_pub::Publisher, spira_pub::PubError> {
+    reporter.publisher_ended(Ended::Clears, topics::ALARMS)
+}
+
+fn retain(
+    reporter: &Reporter,
+    topic: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<(), spira_pub::PubError> {
+    publisher(reporter).and_then(|p| spira_pub::report::retain_on(&p, topic, value))
+}
+
 fn alarm_topic(episode: &str) -> String {
     format!(
         "alarm/strand/{}",
@@ -738,15 +751,13 @@ fn alarm_topic(episode: &str) -> String {
 /// Raises, or says again, the retained alarm of the unrostered episode `key`.
 pub fn hold_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> Result<(), String> {
     let value = serde_json::json!({ "text": line, "since": since, "at": since });
-    reporter
-        .retain(&alarm_topic(key), Some(&value))
+    retain(reporter, &alarm_topic(key), Some(&value))
         .map_err(|e| format!("the alarm of {key} reached no one: {e}"))
 }
 
 /// Clears the retained alarm of the ended episode `key`.
 pub fn clear_alarm(reporter: &Reporter, key: &str) -> Result<(), String> {
-    reporter
-        .retain(&alarm_topic(key), None)
+    retain(reporter, &alarm_topic(key), None)
         .map_err(|e| format!("the alarm of ended {key} not cleared: {e}"))
 }
 
@@ -1487,5 +1498,24 @@ mod ungated_submitted_tests {
     fn a_wake_owed_inside_the_bound_raises_nothing() {
         let reply = transitions_row(serde_json::json!({ "next_due_at": NOW_MS - 540_000 }));
         assert!(judged(Some(&reply)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(txgzsx9)]
+    #[test]
+    fn strand_declares_alarms_cleared() {
+        let reporter = Reporter {
+            bus: spira_pub::report::Bus::At(std::path::PathBuf::new()),
+            name: "strand".into(),
+        };
+        let publisher = publisher(&reporter).unwrap();
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"alarm/#": "clears"}),
+        );
     }
 }

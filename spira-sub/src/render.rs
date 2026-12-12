@@ -2,9 +2,11 @@
 
 use serde_json::Value;
 use spira_pub::topics;
+
 use spira_world::clock::format_age;
 
 use crate::core::Core;
+use crate::ended;
 use crate::protocol::ReadingState;
 
 /// The `list` screen's width: a phone held upright.
@@ -214,6 +216,13 @@ pub(crate) fn list(
             "  ",
             &format!("fired {fired}{once}{batch}{pending}{unacked}"),
         );
+        if let Some(filter) = &sub.entry.filter {
+            wrap(
+                &mut out,
+                "  ",
+                &ended::of_filter(&core.topics, filter).say(),
+            );
+        }
         if !sub.entry.note.is_empty() {
             wrap(&mut out, "  ", &sub.entry.note);
         }

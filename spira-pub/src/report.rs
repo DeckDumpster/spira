@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ports::{SeededRng, WallClock};
 
-use crate::{Class, Options, PubError, Publisher};
+use crate::{Class, Ended, Options, PubError, Publisher};
 
 /// A broker named by its socket reads no configured deadline, and a loaded host can take
 /// longer than the configured default to accept; a socket with nothing listening still fails at once.
@@ -63,6 +63,14 @@ impl Reporter {
             bus: Bus::Configured,
             name: name.to_string(),
         }
+    }
+
+    /// A publisher under this writer's name declaring that the retained values of `family` are
+    /// of `kind`.
+    pub fn publisher_ended(&self, kind: Ended, family: &str) -> Result<Publisher, PubError> {
+        let publisher = self.bus.publisher(&self.name)?;
+        publisher.ended_values(kind, &[family]);
+        Ok(publisher)
     }
 
     /// `value` retained on `topic`, or with none the topic's value forgotten; `Ok` once the

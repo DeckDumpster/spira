@@ -115,6 +115,7 @@ fn watcher(clock: &VirtualClock) -> Core {
     core.set_topics(vec![TopicRow {
         family: "host/pressure".into(),
         resident: vec![runtime_host::pr_topics::SOURCE.into()],
+        ended: Default::default(),
     }]);
     core.add("host/pressure", "", false, Mode::Spending)
         .unwrap();

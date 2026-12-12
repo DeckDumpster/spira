@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 use spira_pub::report::Reporter;
+use spira_pub::{topics, Ended};
 
 use crate::intake::{self, note_of, now_epoch, own_alarm, record_attempt, with_incident_lock};
 use crate::ports::{Bd, Clock, Mailer};
@@ -76,6 +77,18 @@ pub fn decide(state: &str, reference: &str, now: i64) -> (bool, String) {
     (due, render(&rows))
 }
 
+fn publisher(reporter: &Reporter) -> Result<spira_pub::Publisher, spira_pub::PubError> {
+    reporter.publisher_ended(Ended::Clears, topics::ALARMS)
+}
+
+fn retain(
+    reporter: &Reporter,
+    topic: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<(), spira_pub::PubError> {
+    publisher(reporter).and_then(|p| spira_pub::report::retain_on(&p, topic, value))
+}
+
 pub fn topic(reference: &str) -> String {
     format!("alarm/{}", spira_pub::segment(reference))
 }
@@ -101,7 +114,7 @@ pub fn note(
         row.text = flat(title);
     }
     let value = json!({ "text": row.text, "since": row.since, "at": row.since });
-    if let Err(e) = reporter.retain(&topic(reference), Some(&value)) {
+    if let Err(e) = retain(reporter, &topic(reference), Some(&value)) {
         let why = format!("{} not published: {e}", topic(reference));
         if due {
             return Err(why);
@@ -120,8 +133,7 @@ pub fn note(
 /// once. A clear the broker did not take leaves the entry, for the detector to try again. The
 /// caller holds the incident lock.
 pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<(), String> {
-    reporter
-        .retain(&topic(reference), None)
+    retain(reporter, &topic(reference), None)
         .map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
     let state = match std::fs::read_to_string(state_path) {
         Ok(state) => state,
@@ -238,5 +250,24 @@ mod tests {
     #[test]
     fn a_line_is_one_line() {
         assert_eq!(line("A\nB  C", "r"), "ALARM A B C [r]");
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tia5c6j)]
+    #[test]
+    fn incident_declares_alarms_cleared() {
+        let reporter = Reporter {
+            bus: spira_pub::report::Bus::At(std::path::PathBuf::new()),
+            name: "incident".into(),
+        };
+        let publisher = publisher(&reporter).unwrap();
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"alarm/#": "clears"}),
+        );
     }
 }
