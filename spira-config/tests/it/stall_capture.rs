@@ -10,7 +10,7 @@ use std::time::Duration;
 fn a_backtrace_program_that_never_delivers_is_reported_as_unfinished() {
     let tmp = testkit::TempDir::new("stall-unbounded");
     testkit::write_exe(
-        &tmp.path().join("eu-stack"),
+        tmp.path().join("eu-stack"),
         "#!/bin/sh\necho frame\ntail -f /dev/null &\n",
     );
     let wrapper = testkit::built_beside(
