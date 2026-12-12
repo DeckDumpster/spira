@@ -6891,6 +6891,38 @@ mod tests {
         assert_eq!(w.row(SIB_OWN), before);
     }
 
+    #[test_id(tx0856x)]
+    #[test]
+    fn a_no_claim_answer_names_the_state_the_tip_and_the_exit_for_every_state() {
+        let tip = tip_of('d');
+        let mut row = bead::LifecycleRow::filed("sp-x");
+        for (state, exit, text) in [
+            (bead::BeadState::Ready, REFUSED, "claim it first"),
+            (bead::BeadState::Rework, REFUSED, "claim it first"),
+            (bead::BeadState::Working, CANNOT_TELL, "work show"),
+            (
+                bead::BeadState::Certified,
+                REFUSED,
+                "not the holder's to move",
+            ),
+        ] {
+            row.state = state;
+            row.tip = Some(tip_of('e'));
+            let (code, msg) =
+                submit_steps::no_claim_answer(&|_| (1, String::new()), &row, &tip).work_answer();
+            assert_eq!(code, exit, "{state:?}: {msg}");
+            assert!(
+                msg.contains(state.as_str()) && msg.contains(&tip) && msg.contains(text),
+                "{state:?}: {msg}"
+            );
+        }
+        row.state = bead::BeadState::Submitted;
+        row.tip = Some(tip.clone());
+        let (code, msg) =
+            submit_steps::no_claim_answer(&|_| (1, String::new()), &row, &tip).work_answer();
+        assert_eq!(code, CANNOT_TELL, "{msg}");
+    }
+
     #[test_id(tz0esft)]
     #[test]
     fn a_branch_rebased_off_a_sent_back_prerequisite_submits_unstacked() {

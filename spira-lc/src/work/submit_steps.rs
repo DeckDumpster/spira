@@ -231,18 +231,23 @@ pub(super) fn already_submitted(
         return None;
     }
     let id = &row.bead_id;
-    let message = match applied_submit(call, id, tip) {
-        Some((seq, at)) => {
-            format!("{id} is already SUBMITTED at {tip} (Submit seq {seq}, at epoch {at})")
-        }
-        None => format!("{id} is already SUBMITTED at {tip}"),
+    let Some((seq, at)) = applied_submit(call, id, tip) else {
+        return Some(Outcome::unavailable(format!(
+            "cannot tell: {id} reads SUBMITTED at {tip}, but its Submit could not be read from the history"
+        )));
     };
+    let message =
+        format!("{id} is already SUBMITTED at {tip} (Submit seq {seq}, at unix time {at})");
     Some(Outcome::AlreadySubmitted { message })
 }
 
 /// What a submit answers when the row has no claim to prepare under: the row's state and tip,
 /// and the exit.
-fn no_claim_answer(call: Call<'_>, row: &lifecycle::bead::LifecycleRow, tip: &str) -> Outcome {
+pub(super) fn no_claim_answer(
+    call: Call<'_>,
+    row: &lifecycle::bead::LifecycleRow,
+    tip: &str,
+) -> Outcome {
     use lifecycle::bead::BeadState;
     if let Some(done) = already_submitted(call, row, tip) {
         return done;
