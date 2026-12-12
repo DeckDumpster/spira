@@ -96,7 +96,7 @@ fn live_count(outcome: &Outcome) -> Result<i64, String> {
 
 impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let (now, limits) = (input.now_ms, &input.config.limits);
+        let now = input.now_ms;
         Decision {
             effects: vec![Effect::Probe(Request {
                 name: UNIT_LIVE_DWARVES.into(),

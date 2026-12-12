@@ -266,7 +266,6 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
-        let limits = input.config;
         let mut carry = input.carried.clone();
         let mut effects = vec![];
         let mut next_wake_ms = None;
