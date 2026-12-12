@@ -397,6 +397,8 @@ pub trait Lib {
         title: &str,
         body: &str,
     ) -> Result<String, String>;
+    /// The records that say whether a flipped test already has an open fix item.
+    fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_>;
     /// Append `note` to bead `id` when it is still open: `Ok(false)` when it is closed or
     /// unknown, `Err` when the note did not land — either way the caller then files a new bead.
     fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled>;

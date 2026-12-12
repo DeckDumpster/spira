@@ -389,10 +389,14 @@ it is charged to the deadline. Each failing test is then one of:
 
 | Result | Meaning | Consequence |
 |---|---|---|
-| flip | Red, then green. | A fix bead is filed and the test is disabled in the test registry; the verdict stands without it. |
+| flip | Red, then green. | The test is disabled in the test registry against its fix bead; the verdict stands without it. |
 | slow-kill | Killed at its deadline, then green. | The host's load, not the test: no bead, no registry row, not counted against the cap. Two or more in one run are reported as a host stall. |
 | red twice | Red both times. | The branch's red. |
 | not rerun | Neither result seen. | Treated as red. |
+
+A flipped test has one open fix bead, whichever path saw the flip (`gate::flip::fix_item`): the open one
+named by its latest registry row, or recorded on the bead as `flip_test`, is reused, and a new one is filed
+only when there is none.
 
 One gate records at most three flips, in the order the tests first failed. A flip past the third is held back:
 it gets no bead and no row, and the item fails as `branch-red` whatever the landing ref shows, because that

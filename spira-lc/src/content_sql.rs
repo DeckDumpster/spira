@@ -172,6 +172,8 @@ pub struct List {
     pub no_parent: bool,
     pub external_ref: Option<String>,
     pub external_contains: Option<String>,
+    /// `(key, value)` rows the metadata must hold.
+    pub metadata: Vec<(String, String)>,
     pub title_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
@@ -296,6 +298,14 @@ fn take<'a>(a: &'a [String], i: &mut usize) -> Result<(&'a str, String), String>
     }
 }
 
+/// `<key>=<value>`; the key is a plain word, because it goes into a JSON path.
+fn metadata_field(v: &str) -> Result<(String, String), String> {
+    v.split_once('=')
+        .filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .ok_or_else(|| format!("--metadata-field takes <key>=<value> with a plain key, not {v:?}"))
+}
+
 fn parse_list(a: &[String]) -> Result<List, String> {
     let mut l = List {
         limit: Some(DEFAULT_LIMIT),
@@ -328,6 +338,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--exclude-label" => l.labels_none.extend(csv(&v)),
                     "--parent" => l.parent = Some(v),
                     "--external-ref" => l.external_ref = Some(v),
+                    "--metadata-field" => l.metadata.push(metadata_field(&v)?),
                     "--external-contains" => l.external_contains = Some(v),
                     "--title" | "--title-contains" => l.title_contains = Some(v),
                     "--priority" | "-p" => l.priority = Some(v.trim_start_matches(['P', 'p']).parse().map_err(|_| format!("--priority takes 0-4 or P0-P4, not {v:?}"))?),
@@ -591,6 +602,12 @@ impl List {
         }
         if let Some(x) = &self.external_ref {
             w.push(format!("external_ref = '{}'", escape(x)));
+        }
+        for (k, v) in &self.metadata {
+            w.push(format!(
+                "JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.\"{k}\"')) = '{}'",
+                escape(v)
+            ));
         }
         if let Some(x) = &self.external_contains {
             w.push(format!(

@@ -1367,6 +1367,9 @@ impl Lib for RealLib {
             body,
         )
     }
+    fn fix_records(&self) -> Box<dyn gate::flip::FixRecords + '_> {
+        Box::new(gate::flip::StoreRecords::new(self.home.clone()))
+    }
     fn record_origin(&self, actor: &str, id: &str, origin: &str) -> Result<(), NotFiled> {
         let field = format!("{}={origin}", bead::CAME_FROM_KEY);
         self.file(actor, &["update", id, "--set-metadata", &field], "")

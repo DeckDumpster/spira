@@ -892,6 +892,53 @@ fn a_flip_whose_fix_bead_cannot_be_filed_is_not_landed_and_is_filed_on_a_later_p
     assert!(t.lib.has("push origin h1:main"));
 }
 
+/// A green flip rerun of `demo::it a_test`, over the fix items `seed`ed.
+fn green_flip_over(seed: &[(&str, &str)]) -> T {
+    let t = flip_world();
+    for (id, state) in seed {
+        let row = (id.to_string(), "demo::it a_test".into(), state.to_string());
+        t.lib.fixes.borrow_mut().push(row);
+    }
+    assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
+    assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 0, "{}", t.err());
+    t
+}
+
+#[test_id(t8eziit)]
+#[test]
+fn a_green_flip_rerun_of_a_test_with_an_open_fix_item_files_nothing_and_lands() {
+    let t = green_flip_over(&[("sp-open", "WORKING")]);
+    assert!(!has_call(&t.lib.calls, "file_flip_fix"));
+    assert!(t.out().contains("fix bead sp-open"), "{}", t.out());
+    assert!(t.lib.has("push origin h1:main"), "{}", t.out());
+}
+
+#[test_id(txzto7z)]
+#[test]
+fn a_queue_flip_of_a_test_whose_fix_item_landed_files_one_new_item() {
+    let t = green_flip_over(&[("sp-done", "LANDED")]);
+    assert_eq!(count(&t.lib.calls, "file_flip_fix"), 1);
+    assert!(t.out().contains("fix bead sp-flip"), "{}", t.out());
+    assert_eq!(t.lib.fixes.borrow()[1].0, "sp-flip");
+}
+
+#[test_id(t6s0moc)]
+#[test]
+fn a_queue_flip_whose_records_cannot_be_read_files_nothing_and_does_not_land() {
+    let t = flip_world();
+    assert_eq!(pass_on(&t, NEXTEST_RED), 0, "{}", t.err());
+    t.lib.fix_history_down.set(true);
+    assert_eq!(pass_on(&t, "green\nhead-sha: h1\n"), 1);
+    assert!(!has_call(&t.lib.calls, "file_flip_fix"));
+    assert!(!t.lib.has("push origin h1:main"));
+    assert!(t.err().contains("demo::it a_test"), "{}", t.err());
+    assert!(
+        record(&t).contains("flip_tests=demo::it a_test\n"),
+        "{}",
+        record(&t)
+    );
+}
+
 #[test_id(tmlja8y)]
 #[test]
 fn a_pr_merged_on_a_green_flip_rerun_still_files_its_fix_beads_before_it_lands() {

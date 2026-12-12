@@ -736,7 +736,7 @@ struct DisableScope<'a> {
     seen: &'a str,
 }
 
-/// The fix bead and the registry row that disable `test`; the note line on success. A record that
+/// The fix bead (the open one, else a new one) and the registry row that disable `test`; the note line on success. A record that
 /// cannot be written is the `flip-unrecorded` NO_VERDICT: a flip is never passed without it.
 fn disable_test<W: World>(
     w: &W,
@@ -751,9 +751,11 @@ fn disable_test<W: World>(
         v(NOVERDICT, "flip-unrecorded", format!(
         "gate: {}'s test {test} flipped ({}), but {what}: {e}\ngate: a flip is never passed without its record; no verdict for {}.", at.name, at.seen, at.bead))
     };
-    let fix = w
-        .file_flip_fix(at.bead, at.repo, test, title, body)
-        .map_err(|e| unrecordable("its fix bead could not be filed", e))?;
+    let records = w.fix_records();
+    let fix = crate::flip::fix_item(&*records, at.repo, id, &mut || {
+        w.file_flip_fix(at.bead, at.repo, test, title, body)
+    })
+    .map_err(|e| unrecordable("its fix bead could not be filed", e))?;
     let row = w.registry_disable(id, &fix, reason).map_err(|e| {
         unrecordable(
             &format!("its registry row could not be written (fix bead {fix})"),

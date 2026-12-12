@@ -1291,6 +1291,9 @@ impl World for Real {
         let bin = spira_config::release_env::tool("test-registry")?;
         crate::flip::registry_history(&bin, &self.home, test)
     }
+    fn fix_records(&self) -> Box<dyn crate::flip::FixRecords + '_> {
+        Box::new(crate::flip::StoreRecords::new(self.home.clone()))
+    }
     fn registry_disable(
         &self,
         test: &str,

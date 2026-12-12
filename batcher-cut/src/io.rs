@@ -5809,7 +5809,7 @@ pub fn file_unreached_flip_bead(
     )
 }
 
-pub use gate::flip::{parse_disabled_row, DisabledRow};
+pub use gate::flip::{parse_disabled_row, DisabledRow, FixRecords, NoRecords, StoreRecords};
 
 /// `test-registry disable` of `test` for the registry's own hold, as the batcher.
 pub fn registry_disable(
@@ -5863,9 +5863,29 @@ pub fn through_registry<'a>(
     move |test, bead, reason| registry_disable(bin, env, test, bead, reason)
 }
 
-/// Disables each flipped test: files its follow-on bead, writes its registry row, and adds the
-/// row to the deny list the round's next pass reads from `results`. Stops at the first failure.
+/// Gives each test that went green on a same-tree rerun its fix item: the open one, else one
+/// `file_bead` files from the test and its reading. `said` hears each test with its item.
+pub fn file_unreached_flips_with(
+    records: &dyn FixRecords,
+    repo: &str,
+    file_bead: &mut dyn FnMut(&str, &str) -> Result<String, String>,
+    flips: &[(String, String)],
+    said: &mut dyn FnMut(&str, &str),
+) -> Result<(), String> {
+    for (test, reading) in flips {
+        let bead = gate::flip::fix_item(records, repo, test, &mut || file_bead(test, reading))
+            .map_err(|e| format!("cannot file the fix item for {test}: {e}"))?;
+        said(test, &bead);
+    }
+    Ok(())
+}
+
+/// Disables each flipped test: finds its open fix item or files one, writes its registry row,
+/// and adds the row to the deny list the round's next pass reads from `results`. Stops at the
+/// first failure.
 pub fn disable_flips_with(
+    records: &dyn FixRecords,
+    repo: &str,
     file_bead: &mut dyn FnMut(&str) -> Result<String, String>,
     disable: &mut dyn FnMut(&str, &str, &str) -> Result<DisabledRow, String>,
     results: &Path,
@@ -5874,7 +5894,7 @@ pub fn disable_flips_with(
 ) -> Result<Vec<DisabledRow>, String> {
     let mut rows = vec![];
     for (id, diagnosis) in flips {
-        let bead = file_bead(id)
+        let bead = gate::flip::fix_item(records, repo, id, &mut || file_bead(id))
             .map_err(|e| format!("cannot file the follow-up for flipped {id}: {e}"))?;
         let reason =
             format!("{id} flipped in {round_branch}; its mender answered flaky: {diagnosis}");
@@ -5902,6 +5922,8 @@ pub fn disable_flips_quoting(
     flips: &[(String, String)],
 ) -> Result<Vec<DisabledRow>, String> {
     disable_flips_with(
+        &StoreRecords::new(env.home.clone()),
+        &repo.name,
         &mut |id| file_flip_bead(env, repo, id, round_branch, red),
         &mut through_registry(registry, env),
         results,
@@ -6396,6 +6418,149 @@ mod flip_filing_tests {
             file_judgement(env, repo, &j, &[], "ev", None).unwrap();
         });
         assert_eq!(persona(&args), "batcher", "{args:?}");
+    }
+}
+
+#[cfg(test)]
+mod one_fix_item_tests {
+    use super::*;
+    use spira_test_id::test_id;
+    use std::cell::{Cell, RefCell};
+
+    const T: &str = "test:t0aaaaa";
+
+    /// `rows` is the registry history, `items` is `(id, test, state)`.
+    #[derive(Default)]
+    struct Records {
+        rows: RefCell<Vec<(String, String)>>,
+        items: RefCell<Vec<(String, String, String)>>,
+        history_down: Cell<bool>,
+    }
+
+    impl FixRecords for Records {
+        fn history(&self, test: &str) -> Result<String, String> {
+            if self.history_down.get() {
+                return Err("registry busy".into());
+            }
+            let rows = self.rows.borrow();
+            let of = rows.iter().filter(|r| r.0 == test);
+            Ok(of.map(|r| format!("{{\"bead\":\"{}\"}}\n", r.1)).collect())
+        }
+        fn filed_for(&self, _: &str, test: &str) -> Result<Vec<String>, String> {
+            let items = self.items.borrow();
+            let of = items.iter().filter(|i| i.1 == test);
+            Ok(of.map(|i| i.0.clone()).collect())
+        }
+        fn states(&self, ids: &[String]) -> Result<Vec<(String, String)>, String> {
+            let items = self.items.borrow();
+            let of = items.iter().filter(|i| ids.contains(&i.0));
+            Ok(of.map(|i| (i.0.clone(), i.2.clone())).collect())
+        }
+        fn record(&self, id: &str, test: &str) -> Result<(), String> {
+            let row = (id.into(), test.into(), "READY".into());
+            self.items.borrow_mut().push(row);
+            Ok(())
+        }
+    }
+
+    fn item(r: &Records, id: &str, state: &str) {
+        let row = (id.into(), T.into(), state.into());
+        r.items.borrow_mut().push(row);
+    }
+
+    /// A flaky disable of `T` `times` over `r`: the beads its rows name, and how many it filed.
+    fn disable(r: &Records, times: usize) -> (Result<Vec<String>, String>, usize) {
+        let dir = testkit::TempDir::new("one-fix-item");
+        let list = dir.path().join(crate::vm::DenySnapshot::FILE);
+        fs::write(list, "# test-registry deny-list at=1 rows=0\n").unwrap();
+        let filed = Cell::new(0);
+        let rows = disable_flips_with(
+            r,
+            "spira",
+            &mut |_| {
+                filed.set(filed.get() + 1);
+                Ok(format!("sp-new{}", filed.get()))
+            },
+            &mut |test, bead, _| {
+                Ok(DisabledRow {
+                    test: test.into(),
+                    state: "disabled".into(),
+                    bead: bead.into(),
+                    until: 9,
+                })
+            },
+            dir.path(),
+            "round-1",
+            &vec![(T.to_string(), "why".to_string()); times],
+        );
+        let beads = rows.map(|rows| rows.into_iter().map(|r| r.bead).collect());
+        (beads, filed.get())
+    }
+
+    /// The unreached path over `r`: what it said, and how many it filed.
+    fn unreached(r: &Records, times: usize) -> (Result<Vec<String>, String>, usize) {
+        let mut said = vec![];
+        let mut filed = 0;
+        let end = file_unreached_flips_with(
+            r,
+            "spira",
+            &mut |_, _| {
+                filed += 1;
+                Ok(format!("sp-new{filed}"))
+            },
+            &vec![(T.to_string(), "reading".to_string()); times],
+            &mut |_, bead| said.push(bead.to_string()),
+        );
+        (end.map(|()| said), filed)
+    }
+
+    #[test_id(tlrfper)]
+    #[test]
+    fn a_flaky_disable_writes_its_row_on_the_open_item_the_latest_row_names() {
+        let r = Records::default();
+        r.rows.borrow_mut().push((T.into(), "sp-hand".into()));
+        item(&r, "sp-hand", "READY");
+        assert_eq!(disable(&r, 1), (Ok(vec!["sp-hand".into()]), 0));
+    }
+
+    #[test_id(tc78iuu)]
+    #[test]
+    fn an_unreached_flip_reuses_the_item_an_earlier_one_filed_and_says_its_id() {
+        let r = Records::default();
+        assert_eq!(unreached(&r, 1), (Ok(vec!["sp-new1".into()]), 1));
+        assert_eq!(unreached(&r, 1), (Ok(vec!["sp-new1".into()]), 0));
+    }
+
+    #[test_id(txd2c2s)]
+    #[test]
+    fn a_flaky_disable_reuses_the_item_the_unreached_path_filed_with_no_row() {
+        let r = Records::default();
+        assert_eq!(unreached(&r, 1).1, 1);
+        assert!(r.rows.borrow().is_empty());
+        assert_eq!(disable(&r, 1), (Ok(vec!["sp-new1".into()]), 0));
+    }
+
+    #[test_id(tqczsih)]
+    #[test]
+    fn a_landed_fix_item_is_replaced_by_one_new_item_for_every_flip_on_either_path() {
+        let by_disable = Records::default();
+        item(&by_disable, "sp-done", "LANDED");
+        let both = vec!["sp-new1".to_string(); 2];
+        assert_eq!(disable(&by_disable, 2), (Ok(both.clone()), 1));
+        let by_unreached = Records::default();
+        item(&by_unreached, "sp-done", "LANDED");
+        assert_eq!(unreached(&by_unreached, 2), (Ok(both), 1));
+    }
+
+    #[test_id(t89ulzd)]
+    #[test]
+    fn an_unreadable_record_files_nothing_on_either_path_and_names_the_test() {
+        let r = Records::default();
+        r.history_down.set(true);
+        for (end, filed) in [disable(&r, 1), unreached(&r, 1)] {
+            assert!(end.unwrap_err().contains(T));
+            assert_eq!(filed, 0);
+        }
     }
 }
 
