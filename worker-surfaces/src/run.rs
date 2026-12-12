@@ -10,8 +10,9 @@ use crate::alert;
 use crate::env::Env;
 use crate::{cockpit_ensure, concierge_ensure, mail, mail_wake};
 
-/// One effect's runner: the environment and the request's input in, the reply out.
-pub type Runner = fn(&Env, &str) -> Result<String, String>;
+/// One effect's runner: the environment, the request's input and the scheduler's now (`now_ms`)
+/// in, the reply out.
+pub type Runner = fn(&Env, &str, u64) -> Result<String, String>;
 
 fn ports(env: &Env) -> provision::Ports<'_> {
     provision::Ports {
@@ -53,87 +54,121 @@ fn margin(env: &Env, read: &str, input: &str) -> Result<String, String> {
 
 /// Every effect the program runs, by name.
 pub const TABLE: &[(&str, Runner)] = &[
-    (provision::OBSERVE, |env, _| provision::observe(&ports(env))),
-    (provision::CERT_RENEW, |env, input| {
+    (provision::OBSERVE, |env, _, _| {
+        provision::observe(&ports(env))
+    }),
+    (provision::CERT_RENEW, |env, input, _| {
         provision::cert_renew(&ports(env), input)
     }),
-    (provision::CONFIG_SET, |env, input| {
+    (provision::CONFIG_SET, |env, input, _| {
         provision::config_set(&ports(env), input)
     }),
-    (provision::PASSWORD_WRITE, |env, input| {
+    (provision::PASSWORD_WRITE, |env, input, _| {
         provision::password_write(&ports(env), input)
     }),
-    (provision::FIREWALL_OPEN, |env, input| {
+    (provision::FIREWALL_OPEN, |env, input, _| {
         provision::firewall_open(&ports(env), input)
     }),
-    (deciders::margin_comments::DELIVER, |env, input| {
+    (deciders::margin_comments::DELIVER, |env, input, _| {
         margin(env, margin::COMMENT, input)
     }),
-    (deciders::margin_comments::PUBLISH, |env, input| {
+    (deciders::margin_comments::PUBLISH, |env, input, _| {
         margin(env, margin::UNSEAL, input)
     }),
-    (deciders::cr_cadence::OBSERVE, |env, input| {
-        crate::cr_cadence::snapshot(&env.world, input)
+    (deciders::cr_cadence::OBSERVE, |env, input, now_ms| {
+        crate::cr_cadence::snapshot(&env.world, input, now_ms)
     }),
-    (deciders::cr_cadence::OPEN, |_, _| crate::cr_cadence::open()),
-    (deciders::mail_wake::OBSERVE, |env, input| {
+    (deciders::cr_cadence::OPEN, |_, _, _| {
+        crate::cr_cadence::open()
+    }),
+    (deciders::mail_wake::OBSERVE, |env, input, _| {
         mail_wake::observe(input, now(env))
     }),
-    (deciders::mail_wake::WAKE, |env, input| {
+    (deciders::mail_wake::WAKE, |env, input, _| {
         mail_wake::wake(&*env.proc, input)
     }),
-    (deciders::cockpit_ensure::OBSERVE, |_, _| {
+    (deciders::cockpit_ensure::OBSERVE, |_, _, _| {
         cockpit_ensure::observe()
     }),
-    (deciders::concierge_ensure::OBSERVE, |env, input| {
+    (deciders::concierge_ensure::OBSERVE, |env, input, _| {
         let units = env
             .units
             .as_deref()
             .map_err(|e| format!("{}: {e}", deciders::concierge_ensure::OBSERVE))?;
         concierge_ensure::observe(Some(units), input)
     }),
-    (deciders::concierge_ensure::ALERT, |env, input| {
+    (deciders::concierge_ensure::ALERT, |env, input, _| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (deciders::watch_backup_age::MAIL, |env, input| {
+    (deciders::watch_backup_age::MAIL, |env, input, _| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (deciders::watch_store_unit::MAIL, |env, input| {
+    (deciders::watch_store_unit::MAIL, |env, input, _| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (deciders::deploy_verdict::OPERATOR_NOTE, mail::deploy_note),
-    (deciders::duties::MAIL, mail::duty_overdue),
-    (deciders::queue_step::NOTIFY, mail::queue_note),
-    (deciders::publish::NOTIFY, mail::queue_note),
-    (deciders::flow_watch::MAIL, mail::flow_note),
-    (deciders::incident_probe::SEND, |env, input| {
+    (deciders::deploy_verdict::OPERATOR_NOTE, |env, input, _| {
+        mail::deploy_note(env, input)
+    }),
+    (deciders::duties::MAIL, |env, input, _| {
+        mail::duty_overdue(env, input)
+    }),
+    (deciders::queue_step::NOTIFY, |env, input, _| {
+        mail::queue_note(env, input)
+    }),
+    (deciders::publish::NOTIFY, |env, input, _| {
+        mail::queue_note(env, input)
+    }),
+    (deciders::flow_watch::MAIL, |env, input, _| {
+        mail::flow_note(env, input)
+    }),
+    (deciders::incident_probe::SEND, |env, input, _| {
         crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
     }),
-    (deciders::watch_throughput::FILE, |_env, input| {
+    (deciders::watch_throughput::FILE, |_, input, _| {
         crate::throughput::file(input)
     }),
-    (deciders::watch_throughput::CLOSE, |_env, input| {
+    (deciders::watch_throughput::CLOSE, |_, input, _| {
         crate::throughput::close(input)
     }),
-    (deciders::watch_refusals::FILE, |_env, input| {
+    (deciders::watch_refusals::FILE, |_, input, _| {
         crate::refusals::file(input)
     }),
-    (incident_alarms::PAGE, mail::alarm),
-    (incident_alarms::FLOOR_ASK, mail::alarm),
-    (mail_reconcile::OBSERVE, answers::observe),
-    (mail_reconcile::NOTE, answers::note),
-    (mail_reconcile::CLOSE, answers::close),
-    (mail_reconcile::LIFT, answers::lift),
-    (mail_reconcile::ANSWER, answers::answer),
-    (mail_reconcile::INBOX, answers::inbox),
-    (mail_reconcile::MARK, answers::mark),
-    (deciders::hold_sweep::MAIL, mail::reconciler),
+    (incident_alarms::PAGE, |env, input, _| {
+        mail::alarm(env, input)
+    }),
+    (incident_alarms::FLOOR_ASK, |env, input, _| {
+        mail::alarm(env, input)
+    }),
+    (mail_reconcile::OBSERVE, |env, input, _| {
+        answers::observe(env, input)
+    }),
+    (mail_reconcile::NOTE, |env, input, _| {
+        answers::note(env, input)
+    }),
+    (mail_reconcile::CLOSE, |env, input, _| {
+        answers::close(env, input)
+    }),
+    (mail_reconcile::LIFT, |env, input, _| {
+        answers::lift(env, input)
+    }),
+    (mail_reconcile::ANSWER, |env, input, _| {
+        answers::answer(env, input)
+    }),
+    (mail_reconcile::INBOX, |env, input, _| {
+        answers::inbox(env, input)
+    }),
+    (mail_reconcile::MARK, |env, input, _| {
+        answers::mark(env, input)
+    }),
+    (deciders::hold_sweep::MAIL, |env, input, _| {
+        mail::reconciler(env, input)
+    }),
 ];
 
 /// The effect `name` on `input`; an effect the program does not run is refused by name.
-pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
+pub fn run(env: &Env, name: &str, input: &str, now_ms: u64) -> Result<String, String> {
     match TABLE.iter().find(|(n, _)| *n == name) {
-        Some((_, runner)) => runner(env, input),
+        Some((_, runner)) => runner(env, input, now_ms),
         None => Err(format!("{} runs no effect {name:?}", crate::NAME)),
     }
 }
@@ -150,6 +185,11 @@ pub(crate) mod tests {
     use crate::env::Mails;
 
     pub(crate) type Said = Arc<Mutex<Vec<String>>>;
+
+    /// [`super::run`] for the effects here, none of which reads the request's now.
+    fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
+        super::run(env, name, input, 0)
+    }
 
     const NOW_SECS: u64 = 1_796_774_400;
 

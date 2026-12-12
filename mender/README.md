@@ -58,8 +58,8 @@ resource exhaustion (`EAGAIN`), a fixture server that never started, and a full 
 For a `merge:<id>` spec (a member's conflict at the cut, which carries a `merge` object: the member, the
 commit it merges as second parent, the other side's beads and the conflicted hunks) `pack` prints the
 hunks, the member's diff against the merge base, the other side's diff and both beads. `environment` and
-`flaky` are refused, a bare `return` names the member, and `mended` is returned unless the branch head is a
-merge of the other side that drops no line either side added.
+`flaky` are refused, and a bare `return` names the member. A `mended` whose branch head is not a merge commit
+is refused back to the mender and the row stays open; a merge that drops a line either side added is returned.
 
 `rerun` leaves a request file in the failure's probe directory (`probes` in the spec) and waits for the round's batcher to
 write the answer beside it; the batcher answers while it waits on its menders, through the same runner its own probes use.

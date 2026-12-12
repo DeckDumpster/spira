@@ -9,7 +9,8 @@ every mail the scheduler's tasks send.
 
 `program.json` names the effects it runs. A task requests one by its own name; the scheduler sends
 it here as one message and turns the reply into the effect's outcome. A program that is not
-running, or answers past the effect's deadline, fails the request naming the program.
+running, or answers past the effect's deadline, fails the request naming the program. The program
+reads a request's now from the request, and `cr-cadence.observe` starts no process.
 
 Broker publishes stay in the scheduler: `margin.deliver` and `margin.publish` publish the review
 event there, between the program's read and its done record.

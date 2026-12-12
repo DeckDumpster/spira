@@ -13684,6 +13684,7 @@ fn failed_round_with_mender(t: &T, suite: &str, mender: &str) -> String {
 
 const T_ONTO: &str = "6666666666666666666666666666666666666666";
 const T_FORK: &str = "7777777777777777777777777777777777777777";
+const T_MERGE: &str = "8888888888888888888888888888888888888888";
 
 fn merge_row_round(t: &T, resolution: &str) -> String {
     merge_row_round_in(t, "x.rs", "", resolution)
@@ -13873,9 +13874,9 @@ fn a_merge_resolution_holding_the_fork_of_a_file_only_the_other_side_changed_is_
     );
 }
 
-#[test_id(tb2n7nu)]
+#[test_id(tvfv4dl)]
 #[test]
-fn a_merge_resolution_that_is_not_a_merge_of_the_other_side_is_returned() {
+fn a_merge_resolution_that_is_not_a_merge_is_refused_back_with_the_exit_and_nothing_recorded() {
     let t = round_world();
     let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
     t.git.refs.borrow_mut().remove(&format!("{T_HAND}^2"));
@@ -13883,11 +13884,43 @@ fn a_merge_resolution_that_is_not_a_merge_of_the_other_side_is_returned() {
     assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
     let calls = t.lc.calls.borrow();
     assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("Return") && c.contains("is not a merge commit")),
-        "{calls:?}"
+        !calls.iter().any(|c| c.starts_with("mend")),
+        "nothing is recorded, so the row stays MENDING: {calls:?}"
     );
+    let err = t.err();
+    for want in [
+        T_HAND,
+        "cannot read which commit is the other side",
+        "not a merge commit",
+        "point spira/sp-a at a merge commit on ta",
+        "answer `mended` again",
+    ] {
+        assert!(err.contains(want), "{want} missing: {err}");
+    }
+}
+
+#[test_id(twrbhvo)]
+#[test]
+fn a_refused_tip_on_top_of_a_merge_of_the_other_side_names_that_merge() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
+    t.git.refs.borrow_mut().remove(&format!("{T_HAND}^2"));
+    fs::write(
+        marker(&t, &batch, "spec-0-merge:sp-a.json"),
+        serde_json::json!({"merge": {"onto": T_ONTO}}).to_string(),
+    )
+    .unwrap();
+    *t.git.log.borrow_mut() = vec![RangeCommit {
+        sha: T_MERGE.into(),
+        parents: vec!["ta".into(), T_ONTO.into()],
+        subject: "merge".into(),
+    }];
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+    let err = t.err();
+    assert!(err.contains(T_MERGE) && err.contains(T_ONTO), "{err}");
+    let git = t.git.calls.borrow();
+    assert!(git.contains(&format!("log ta..{T_HAND}")), "{git:?}");
 }
 
 #[test_id(tciqzhy)]

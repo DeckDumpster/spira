@@ -1040,6 +1040,34 @@ fn merge_sides(repo: &dyn Sides, member: &str, tip: &str) -> Result<(String, Str
     Ok((onto, fork))
 }
 
+/// The refusal of a tip that is not a merge, which the mender answers again. `merges` are the merge
+/// commits of `current..tip`, each the commit followed by its parents; `other` is the side to merge.
+/// A fact git or the spec cannot give is said, and the tip is refused all the same.
+pub fn not_a_merge(
+    member: &str,
+    current: &str,
+    tip: &str,
+    other: Result<&str, &str>,
+    merges: Result<&[Vec<String>], &str>,
+) -> String {
+    let below = match (other, merges) {
+        (Ok(other), Ok(merges)) => merges
+            .iter()
+            .find(|m| m.get(2).map(String::as_str) == Some(other))
+            .map(|m| {
+                format!(
+                    ": {} below it merges {other}, but the tip itself does not",
+                    m[0]
+                )
+            })
+            .unwrap_or_default(),
+        (Err(why), _) => format!(" (cannot read which commit is the other side: {why})"),
+        (_, Err(why)) => format!(" (cannot list the merges of {current}..{tip}: {why})"),
+    };
+    let other = other.unwrap_or("the other side");
+    format!("{tip} is not a merge commit{below}; point spira/{member} at a merge commit on {current} with {other} as second parent and answer `mended` again")
+}
+
 /// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
 /// other side into it, or it drops a line one side added to a file either changed.
 pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {

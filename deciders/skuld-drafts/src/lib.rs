@@ -313,7 +313,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
             }
             Check::Gaps { n: gaps, rows } => {
                 let failing = rows_that_fit(rows);
-                let ledger = format!("work source-verdict show {id}");
+                let ledger = format!("spira-lc content show {id} --json");
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
                     let ask = cx.ask.map_or_else(|| "the operator ask is being raised".to_string(), |a| format!("operator ask: {a}"));
@@ -338,7 +338,7 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
     let (id, n) = (&r.id, r.priority);
     let note = if note.is_empty() { String::new() } else { format!(" — {note}") };
     format!(
-        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --body-file <its body> --drafted-by {id} [--depends-on <id>]...; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
+        "{head} {} drafts, {} unfiled{note} — drafts: work read {id}; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id} [--depends-on <id>]...; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
         r.drafts, r.unfiled
     )
 }
@@ -449,7 +449,7 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
     let subject = format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round);
     let ledger: String = rows.iter().map(|row| format!("- {row}\n")).collect();
     let body = format!(
-        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `work source-verdict show {id}`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
+        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `spira-lc content show {id} --json`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
         p.round
     );
     let asking = [
@@ -1302,10 +1302,8 @@ mod tests {
         let line = &d.carry.watch.held[0].line;
         assert!(line.contains("2 drafts, 1 unfiled")
                 && line.contains("work read sp-r")
-                && line.contains("bead.sh file \"<title>\" --for builder")
-                && line.contains("--priority 2")
-                && line.contains("--drafted-by sp-r")
-                && !line.contains("skuld-file.sh"),
+                && line.contains("bead.sh file \"<title>\" --for builder --repo <repo> --priority 2 --drafted-by sp-r")
+                && !line.contains("--body-file"),
             "{line}"
         );
         assert_eq!(published(&d)[0].prefix, "watch/skuld-drafts");
@@ -1786,7 +1784,7 @@ mod tests {
         assert!(
             line.contains("the source check is not in force on this install")
                 && line.contains("2 drafts, 2 unfiled")
-                && line.contains("bead.sh file \"<title>\" --for builder")
+                && line.contains("bead.sh file \"<title>\" --for builder --repo <repo> --priority 2 --drafted-by sp-r")
                 && !line.contains("await")
                 && !line.contains("OVERDUE")
                 && !line.contains("gaps"),
@@ -1802,7 +1800,7 @@ mod tests {
         let due = (1 + 300) * 1000;
         let before = look(&at(40), 60, &["sp-r"], &world, due - 1);
         let line = line_of(&before, "sp-r");
-        assert!(line.contains("await the source check (pass sp-pass)") && !line.contains("skuld-file.sh") && !line.contains("OVERDUE"), "{line}");
+        assert!(line.contains("await the source check (pass sp-pass)") && !line.contains("OVERDUE"), "{line}");
         assert_eq!(before.next_wake_ms, Some(due), "the deadline is a wake of its own");
         let after = look(&at(40), 60, &["sp-r"], &world, due);
         let line = line_of(&after, "sp-r");
@@ -1820,7 +1818,8 @@ mod tests {
             line.contains("gaps 2")
                 && line.contains("requirement missing: \"the line the draft drops\"")
                 && line.contains("finding: a second thing wrong")
-                && line.contains("work source-verdict show sp-r")
+                && line.contains("spira-lc content show sp-r --json")
+                && !line.contains("work source-verdict")
                 && line.contains("--redraft-of sp-r")
                 && line.contains("holding the augmented brief")
                 && line.contains("checked again when it is DONE"),
@@ -1884,6 +1883,7 @@ mod tests {
                 && body.contains("the line the draft drops")
                 && body.contains("Cut it differently")
                 && body.contains("steward overrule sp-r3")
+                && body.contains("spira-lc content show sp-r3 --json")
                 && body.contains("## Default")
                 && body.contains("## Blocks")
                 && body.contains("## Reversing"),
@@ -1912,7 +1912,7 @@ mod tests {
     fn a_matched_request_says_the_drafts_may_be_filed_and_keeps_the_filing_command() {
         let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[verdict_over(&["A"])])));
         let line = line_of(&look(&at(40), 60, &["sp-r"], &world, NOW), "sp-r");
-        assert!(line.contains("the drafts may be filed") && line.contains("bead.sh file \"<title>\" --for builder") && !line.contains("await"), "{line}");
+        assert!(line.contains("the drafts may be filed") && line.contains("bead.sh file \"<title>\" --for builder --repo <repo> --priority 2 --drafted-by sp-r") && !line.contains("await"), "{line}");
     }
 
     #[test_id(tcpx09h)]

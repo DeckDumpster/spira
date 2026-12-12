@@ -546,7 +546,8 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
         cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
             .env("SPIRA_HOME", d)
             .env("SPIRA_PROD", prod)
-            .env("SPIRA_RUN", d.join("run"));
+            .env("SPIRA_RUN", d.join("run"))
+            .env("SPIRA_SESSION_HOOK_CALL_SECS", "3600");
         if let Some(c) = concierge {
             cmd.env("SPIRA_CONCIERGE", c);
         }
@@ -558,6 +559,7 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
         }
         let o = child.wait_with_output().unwrap();
         assert_eq!(o.status.code(), Some(0));
+        String::from_utf8_lossy(&o.stdout).into_owned()
     };
     let record = d.join("run/concierge-session");
     let read = || std::fs::read_to_string(&record).unwrap_or_default();
@@ -567,15 +569,19 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
     assert_eq!(read(), "", "recorded outside the Concierge");
 
     std::fs::write(&record, "s1\n/brain\n").unwrap();
-    run(Some("1"), d, r#"{"session_id":"s2","cwd":"/brain"}"#);
+    let said = run(Some("1"), d, r#"{"session_id":"s2","cwd":"/brain"}"#);
     assert_eq!(read(), "s1\n/brain\n", "another session was recorded");
-    assert_eq!(mails().matches("CALL send operator").count(), 1);
+    assert_eq!(
+        mails().matches("CALL send operator").count(),
+        1,
+        "hook said: {said}"
+    );
 
     let elsewhere = d.join("other-harness");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let link = d.join("prod-link");
     std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-    run(Some("1"), &link, r#"{"session_id":"s3","cwd":"/brain"}"#);
+    let said = run(Some("1"), &link, r#"{"session_id":"s3","cwd":"/brain"}"#);
     assert_eq!(
         read(),
         "s1\n/brain\n",
@@ -584,7 +590,7 @@ fn the_session_start_hook_records_nothing_and_reports_a_session_the_record_does_
     assert_eq!(
         mails().matches("CALL send operator").count(),
         1,
-        "a harness that is not in force reported"
+        "a harness that is not in force reported: {said}"
     );
 }
 
