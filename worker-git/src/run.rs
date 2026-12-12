@@ -37,6 +37,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (gate_worker::RECOVER, |env, input| {
         gate_worker::recover(&env.gate(), input)
     }),
+    (gate_worker::RETURN, |env, input| {
+        gate_worker::return_claim(&env.gate(), input)
+    }),
     (gate_worker::WITHDRAW, |env, input| {
         gate_worker::withdraw(&env.gate(), input)
     }),
@@ -919,6 +922,53 @@ pub(crate) mod tests {
         gate_running(dir, "sp-red");
         run(&env, gate_worker::WITHDRAW, "sp-red").unwrap();
         assert!(gate::machine::cancel_requested(dir, "sp-red"));
+    }
+
+    #[test_id(tfeldl3)]
+    #[test]
+    fn a_claimed_file_its_slot_does_not_hold_goes_back_to_the_inbox_and_stops_counting_as_running()
+    {
+        let root = testkit::TempDir::new("git-gate-stray");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = env(dir, &said);
+        let own = queued(dir, &[]);
+        let mut stray = Job::new("other", "feature", "sp-stray", "def456", false);
+        stray.queued = own.queued + 1;
+        let q = GateQueue::new(dir);
+        assert!(q.enqueue(&stray).unwrap());
+        run(&env, gate_worker::CLAIM, &slot_job(&own)).unwrap();
+        run(
+            &env,
+            gate_worker::CLAIM,
+            &serde_json::to_string(&gate_worker::SlotJob {
+                slot: 0,
+                job: gate_worker::task_job(&stray),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.running_by_repo().get("other"), Some(&1));
+        let input = serde_json::to_string(&gate_worker::SlotJob {
+            slot: 0,
+            job: gate_worker::task_job(&stray),
+        })
+        .unwrap();
+        run(&env, gate_worker::RETURN, &input).unwrap();
+        let inbox = names(&dir.join("gate-worker/inbox"));
+        let held = names(&dir.join("gate-worker/claimed/0"));
+        assert!(
+            inbox.len() == 1 && inbox[0].starts_with("other."),
+            "{inbox:?}"
+        );
+        assert!(held.len() == 1 && held[0].starts_with(REPO), "{held:?}");
+        assert_eq!(q.running_by_repo().get("other"), None);
+        assert!(said
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("sp-stray") && s.ends_with("\"queued\"")));
+        assert!(run(&env, gate_worker::RETURN, &input).is_err());
     }
 
     #[test_id(t52votj)]

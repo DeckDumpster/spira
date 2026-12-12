@@ -478,6 +478,20 @@ impl GateQueue {
         }
     }
 
+    /// Return one job this slot holds to the inbox, recorded as queued.
+    pub fn release(&self, slot: usize, repo: &str, branch: &str, tip: &str) -> Option<Job> {
+        let job = self.claimed_job(slot, repo, branch, tip)?;
+        let inbox = self.dir(Where::Inbox);
+        let _ = fs::create_dir_all(&inbox);
+        fs::rename(
+            self.claimed_slot(slot).join(job.file()),
+            inbox.join(job.file()),
+        )
+        .ok()?;
+        self.said(&job, QUEUED, json!({}));
+        Some(job)
+    }
+
     /// Take the next job for this slot: base fixes first, then express, then lowest
     /// priority number, then the repository holding the fewest running slots, then oldest. The move into
     /// `claimed/<slot>/` is a single `rename(2)` of the inbox file: whichever slot's rename
