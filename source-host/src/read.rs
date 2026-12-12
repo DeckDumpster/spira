@@ -8,12 +8,13 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use deciders::host_wire::{
     Activation, CockpitAsk, CockpitSeen, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen,
-    PathSeen, ReleaseSeen, UnitSeen, UnitsSeen,
+    PathSeen, ReleaseSeen, UnitSeen, UnitsSeen, READ_DEADLINE_MS,
 };
 use spira_config::cockpit_hooks;
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
@@ -30,13 +31,14 @@ pub struct Listing {
     pub files: BTreeMap<String, String>,
 }
 
-/// What the program has kept between messages: the backend's storage root, when its `info` last
-/// failed, and the last dangling count with the storage stamp it was counted under (podman only);
+/// What the program has kept between messages: the backend's storage root, the `info` still
+/// being asked for it, and the last dangling count with the storage stamp it was counted under (podman only);
 /// the cockpit identity last found whole.
 #[derive(Default)]
 pub struct Memo {
     graph_root: Option<String>,
-    podman_failed_s: Option<u64>,
+    root_asked: Option<Receiver<Result<String, String>>>,
+    root_failed: Option<String>,
     dangling: Option<(String, u64)>,
     cockpit_whole: Option<String>,
 }
@@ -115,6 +117,18 @@ pub trait Host: Sync {
     /// What the container client `program` printed for `args` without `scrub` in its environment,
     /// when it exited zero.
     fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String>;
+    /// [`Host::container`] off the serving loop: its output, or how it failed, arrives on the
+    /// channel.
+    fn container_later(
+        &self,
+        program: &str,
+        args: &[&str],
+        scrub: &'static [&'static str],
+    ) -> Receiver<Result<String, String>>;
+    /// How long a reading waits on an `info` it has just asked.
+    fn info_wait(&self) -> Duration;
+    /// Whether `program` is there to be run at all.
+    fn installed(&self, program: &str) -> bool;
     fn tmux_ok(&self, args: &[&str]) -> bool;
     fn tmux(&self, args: &[&str]) -> String;
     fn tmux_server(&self) -> Option<String>;
@@ -227,13 +241,13 @@ pub fn units(host: &dyn Host) -> UnitsSeen {
 
 /// `disk.read`: free space on the operator's paths, the store's data directory and the declared
 /// container backend's storage root, each once.
-pub fn disk(host: &dyn Host, ask: &DiskAsk, now_s: u64) -> DiskSeen {
+pub fn disk(host: &dyn Host, ask: &DiskAsk) -> DiskSeen {
     let store = host.cfg("SPIRA_DOLT_DATA").unwrap_or_default();
     let mut paths: Vec<String> = ask.paths.clone();
     paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
     let mut backend_refused = None;
-    match client(host) {
-        Ok(c) => paths.extend(graph_root(host, &c, now_s)),
+    match client(host).and_then(|c| graph_root(host, &c)) {
+        Ok(root) => paths.extend(root),
         Err(e) => backend_refused = Some(e),
     }
     let mut out: Vec<PathSeen> = vec![];
@@ -255,34 +269,67 @@ pub fn disk(host: &dyn Host, ask: &DiskAsk, now_s: u64) -> DiskSeen {
     }
 }
 
-/// The backend's storage root, or none when its client is absent or did not answer. A named root
-/// is kept for good, being configuration; a failure is not asked again within the grace.
-fn graph_root(host: &dyn Host, client: &Client, now_s: u64) -> Option<String> {
-    let grace = host
-        .cfg("SPIRA_RECONCILER_GRACE_SECS")
-        .ok()
-        .and_then(|g| g.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    {
-        let m = memo(host);
-        if m.graph_root.is_some() {
-            return m.graph_root.clone();
+/// The backend's storage root, none when its client is not installed, and why not when `info`
+/// failed or has yet to answer: neither of those is an absent backend. `info` runs off the serving
+/// loop, since a cold one outlasts the read's deadline; a named root is kept for good, being
+/// configuration, and a failed `info` is asked again by the next reading.
+fn graph_root(host: &dyn Host, client: &Client) -> Result<Option<String>, String> {
+    let (kept, running) = {
+        let mut m = memo(host);
+        (m.graph_root.clone(), m.root_asked.take())
+    };
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let info = format!("{} info", client.backend.name());
+    let still_running = |rx| {
+        let mut m = memo(host);
+        m.root_asked = Some(rx);
+        let last = m.root_failed.as_ref();
+        let last = last.map_or_else(String::new, |why| format!("; the last one failed: {why}"));
+        Err(format!("{info} has not answered yet{last}"))
+    };
+    let named = |answer: Result<String, String>| {
+        answer.and_then(|out| match out.trim() {
+            "" => Err("it named no root".to_string()),
+            root => Ok(root.to_string()),
+        })
+    };
+    let answered = match running.map(|rx| (rx.try_recv(), rx)) {
+        Some((Err(TryRecvError::Empty), rx)) => return still_running(rx),
+        Some((Ok(answer), _)) => Some(named(answer)),
+        _ => None,
+    };
+    let answered = match answered {
+        Some(Ok(root)) => Ok(root),
+        // A failure nobody was waiting on is stale: keep why, and ask afresh.
+        stale => {
+            if let Some(Err(why)) = stale {
+                memo(host).root_failed = Some(why);
+            }
+            if !host.installed(&client.program) {
+                return Ok(None);
+            }
+            let argv = client.argv(&client.root_args());
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let rx = host.container_later(&client.program, &argv, client.scrub());
+            match rx.recv_timeout(host.info_wait()) {
+                Ok(answer) => named(answer),
+                Err(mpsc::RecvTimeoutError::Timeout) => return still_running(rx),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err("it was dropped".to_string()),
+            }
         }
-        if m.podman_failed_s
-            .is_some_and(|at| now_s.saturating_sub(at) < grace)
-        {
-            return None;
+    };
+    match answered {
+        Ok(root) => {
+            memo(host).graph_root = Some(root.clone());
+            Ok(Some(root))
+        }
+        Err(why) => {
+            memo(host).root_failed = Some(why.clone());
+            Err(format!("{info} failed: {why}"))
         }
     }
-    let root = ask(host, client, &client.root_args())
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty());
-    let mut m = memo(host);
-    match &root {
-        Some(r) => m.graph_root = Some(r.clone()),
-        None => m.podman_failed_s = Some(now_s),
-    }
-    root
 }
 
 fn ask(host: &dyn Host, client: &Client, rest: &[&str]) -> Option<String> {
@@ -323,16 +370,21 @@ fn storage_stamp(graph_root: &str) -> Option<String> {
 
 /// `images.read`: the declared backend's dangling images. Podman's are counted again only when
 /// the store's images moved; Docker's root has no such stamp, so its count is asked every time.
-pub fn images(host: &dyn Host, now_s: u64) -> Result<ImagesSeen, String> {
+pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
     let held = host.held();
     let client = client(host)?;
     let backend = Some(client.backend.name().to_string());
-    let Some(root) = graph_root(host, &client, now_s) else {
-        return Ok(ImagesSeen {
-            held,
-            backend,
-            ..ImagesSeen::default()
-        });
+    let root = match graph_root(host, &client) {
+        Ok(Some(root)) => root,
+        // A held world is judged by no row, so it is said rather than the failure.
+        Err(why) if held.is_none() => return Err(why),
+        _ => {
+            return Ok(ImagesSeen {
+                held,
+                backend,
+                ..ImagesSeen::default()
+            })
+        }
     };
     let stamped = matches!(client.backend, Backend::Podman);
     let key = stamped
@@ -605,6 +657,33 @@ impl Host for Real {
         reconciler::run_cmd_stdout_without(program, args, scrub).ok()
     }
 
+    fn container_later(
+        &self,
+        program: &str,
+        args: &[&str],
+        scrub: &'static [&'static str],
+    ) -> Receiver<Result<String, String>> {
+        let (tx, rx) = mpsc::channel();
+        let program = program.to_string();
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        std::thread::spawn(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let info = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
+            // A cold `info` can outlast its bound; asked again at once, it finds the cache warm.
+            let _ = tx.send(info().or_else(|_| info()));
+        });
+        rx
+    }
+
+    fn info_wait(&self) -> Duration {
+        Duration::from_millis(READ_DEADLINE_MS / 2)
+    }
+
+    fn installed(&self, program: &str) -> bool {
+        let path = std::env::var("PATH").unwrap_or_default();
+        spira_config::deps::which(&path, program).is_some()
+    }
+
     fn tmux_ok(&self, args: &[&str]) -> bool {
         reconciler::run_cmd_ok("tmux", args)
     }
@@ -763,7 +842,6 @@ mod tests {
             &DiskAsk {
                 paths: vec!["var".into(), "dolt".into()],
             },
-            0,
         );
         let got: Vec<_> = seen
             .paths
@@ -780,17 +858,77 @@ mod tests {
         );
     }
 
-    #[test_id(tz823fv)]
+    #[test_id(tv976sn)]
     #[test]
-    fn a_podman_info_that_failed_is_not_asked_again_within_the_grace() {
+    fn a_failed_info_is_not_reported_as_no_check() {
+        let host = Fake::declaring("podman", "");
+        let why = images(&host).expect_err("a failed probe is not an absent backend");
+        assert!(why.contains("podman info failed: exit 1"), "{why}");
+        let seen = disk(&host, &DiskAsk::default());
+        assert!(seen.backend_refused.unwrap().contains("podman info"));
+    }
+
+    #[test_id(t1e4kw1)]
+    #[test]
+    fn a_failed_info_is_asked_again_by_the_next_reading() {
         let mut host = Fake::declaring("podman", "");
-        host.config
-            .insert("SPIRA_RECONCILER_GRACE_SECS".into(), "300".into());
-        assert_eq!(images(&host, 1_000).unwrap().root, None);
-        assert_eq!(images(&host, 1_299).unwrap().root, None);
-        assert_eq!(host.podman_asked("info"), 1);
-        images(&host, 1_300).unwrap();
+        assert!(images(&host).is_err());
+        host.podman_out.insert("info".into(), "graph".into());
+        assert_eq!(images(&host).unwrap().root.as_deref(), Some("graph"));
+        images(&host).unwrap();
         assert_eq!(host.podman_asked("info"), 2);
+    }
+
+    #[test_id(tmc73m4)]
+    #[test]
+    fn an_info_still_running_is_not_asked_twice_and_its_answer_is_taken() {
+        let mut host = Fake::declaring("podman", "");
+        host.info_hangs = true;
+        for _ in 0..2 {
+            let why = images(&host).unwrap_err();
+            assert!(why.contains("has not answered yet"), "{why}");
+        }
+        assert_eq!(host.podman_asked("info"), 1);
+        host.finish_info(Some("graph"));
+        assert_eq!(images(&host).unwrap().root.as_deref(), Some("graph"));
+        assert_eq!(host.podman_asked("info"), 1);
+    }
+
+    #[test_id(tltlhbe)]
+    #[test]
+    fn a_failure_that_finished_unread_is_not_reported_in_place_of_a_fresh_answer() {
+        let mut host = Fake::declaring("podman", "");
+        host.info_hangs = true;
+        assert!(images(&host).is_err());
+        host.finish_info(None);
+        let why = images(&host).unwrap_err();
+        assert!(why.contains("the last one failed: exit 1"), "{why}");
+        host.finish_info(None);
+        host.info_hangs = false;
+        host.podman_out.insert("info".into(), "graph".into());
+        assert_eq!(images(&host).unwrap().root.as_deref(), Some("graph"));
+    }
+
+    #[test_id(tlbcj47)]
+    #[test]
+    fn a_client_that_is_not_installed_is_an_absent_backend_and_is_not_run() {
+        let mut host = Fake::declaring("podman", "");
+        host.absent = vec!["podman".into()];
+        let seen = images(&host).unwrap();
+        assert_eq!((seen.root, seen.backend.as_deref()), (None, Some("podman")));
+        assert_eq!(disk(&host, &DiskAsk::default()).backend_refused, None);
+        assert!(host.client_calls().is_empty());
+    }
+
+    #[test_id(tdnknh0)]
+    #[test]
+    fn a_halted_world_with_a_failed_info_is_still_said_to_be_halted() {
+        let dir = testkit::TempDir::new("source-host-halt-info");
+        fs::write(dir.path().join("world.halted"), "").unwrap();
+        let mut host = Fake::declaring("podman", "");
+        host.run = dir.path().to_path_buf();
+        host.held_from_run = true;
+        assert!(images(&host).unwrap().held.is_some());
     }
 
     #[test_id(tyhx473)]
@@ -803,11 +941,11 @@ mod tests {
         let mut host = Fake::declaring("podman", "");
         host.podman_out.insert("info".into(), root.clone());
         host.podman_out.insert("images".into(), "a\nb\n".into());
-        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
-        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
         assert_eq!(host.podman_asked("images"), 1);
         fs::write(dir.path().join("overlay-images/images.json"), "[1]").unwrap();
-        images(&host, 0).unwrap();
+        images(&host).unwrap();
         assert_eq!(host.podman_asked("images"), 2);
     }
 
@@ -824,7 +962,7 @@ mod tests {
     #[test]
     fn docker_declared_asks_only_docker_at_its_endpoint_for_the_root_and_the_count() {
         let host = docker_host();
-        let seen = images(&host, 0).unwrap();
+        let seen = images(&host).unwrap();
         assert_eq!(
             (seen.root.as_deref(), seen.dangling, seen.backend.as_deref()),
             (Some("droot"), Some(2), Some("docker"))
@@ -840,9 +978,9 @@ mod tests {
     #[test]
     fn the_count_under_docker_is_asked_again_on_every_read() {
         let mut host = docker_host();
-        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
+        assert_eq!(images(&host).unwrap().dangling, Some(2));
         host.docker_out.insert("images".into(), "a\n".into());
-        assert_eq!(images(&host, 0).unwrap().dangling, Some(1));
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
         assert_eq!(host.docker_asked("images"), 2);
     }
 
@@ -852,9 +990,9 @@ mod tests {
         let mut host = docker_host();
         host.docker_out.clear();
         host.podman_out.insert("info".into(), "proot".into());
-        assert_eq!(images(&host, 0).unwrap().root, None);
-        let seen = disk(&host, &DiskAsk::default(), 0);
-        assert!(seen.paths.is_empty() && seen.backend_refused.is_none());
+        assert!(images(&host).unwrap_err().contains("docker info"));
+        let seen = disk(&host, &DiskAsk::default());
+        assert!(seen.paths.is_empty() && seen.backend_refused.is_some());
         assert_eq!(host.podman_asked("info"), 0);
     }
 
@@ -884,7 +1022,7 @@ mod tests {
             let ask = DiskAsk {
                 paths: vec!["var".into()],
             };
-            let seen = disk(&host, &ask, 0);
+            let seen = disk(&host, &ask);
             let got: Vec<_> = seen
                 .paths
                 .iter()
@@ -892,7 +1030,7 @@ mod tests {
                 .collect();
             assert_eq!(got, [("var", Some(40)), ("dolt", Some(3))], "{named}");
             assert!(seen.backend_refused.unwrap().contains(named), "{named}");
-            let why = images(&host, 0).unwrap_err();
+            let why = images(&host).unwrap_err();
             assert!(why.contains(named), "{why}");
             assert!(host.client_calls().is_empty(), "{named}");
         }

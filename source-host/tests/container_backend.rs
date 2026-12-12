@@ -204,3 +204,72 @@ fn docker_declared_reads_and_prunes_through_docker_and_never_runs_podman() {
 fn podman_declared_reads_and_prunes_through_podman_and_never_runs_docker() {
     drive("podman");
 }
+
+/// A podman whose `info` does `on_info` before naming the root, and a `Real` host that declares it.
+fn podman_host(on_info: &str) -> (testkit::TempDir, testkit::EnvGuard, Real) {
+    let dir = testkit::TempDir::new("source-host-info");
+    let at = |p: &str| dir.path().join(p);
+    for d in ["bin", "release/bin", "run", "graph"] {
+        fs::create_dir_all(at(d)).unwrap();
+    }
+    for tool in RELEASE_TOOLS {
+        testkit::write_exe(at("release/bin").join(tool), "#!/bin/sh\nexit 0\n");
+    }
+    testkit::write_exe(
+        at("bin/podman"),
+        &format!(
+            "#!/bin/sh\ncd '{}'\ncase \"$1\" in\ninfo) {on_info}\necho '{}' ;;\nesac\n",
+            dir.path().display(),
+            at("graph").display(),
+        ),
+    );
+    let toml = spira_config::process::fixture_toml(
+        dir.path(),
+        &[
+            ("SPIRA_RUN", &at("run").to_string_lossy()),
+            ("SPIRA_CONTAINER_BACKEND", "podman"),
+            ("SPIRA_DOCKER_HOST", ENDPOINT),
+        ],
+    );
+    let env = testkit::env(&[
+        (spira_config::process::TOML_ENV, toml.to_str()),
+        (spira_config::RELEASE_ENV, at("release").to_str()),
+        ("PATH", at("bin").to_str()),
+    ]);
+    (dir, env, Real::default())
+}
+
+#[test_id(t27h0du)]
+#[test]
+fn an_info_still_running_is_answered_as_unanswered_and_taken_once_it_ends() {
+    let (dir, _env, host) = podman_host("read -r _ < gate");
+    let gate = dir.path().join("gate");
+    let c = std::ffi::CString::new(gate.to_str().unwrap()).unwrap();
+    // SAFETY: a NUL-terminated path inside this test's own directory.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+
+    let why = ask(&host, "images.read", "").err.unwrap();
+    assert!(why.contains("has not answered yet"), "{why}");
+
+    fs::write(&gate, "go\n").unwrap();
+    let cap = std::time::Instant::now() + std::time::Duration::from_secs(30); // clock-safe: caps the wait for the info's answer
+    let mut r = ask(&host, "images.read", "");
+    while r.err.is_some() && std::time::Instant::now() < cap {
+        // clock-safe: the same cap
+        std::thread::yield_now();
+        r = ask(&host, "images.read", "");
+    }
+    let seen: ImagesSeen = answered(&r);
+    assert_eq!(
+        seen.root,
+        Some(dir.path().join("graph").to_string_lossy().into())
+    );
+}
+
+#[test_id(tgf7trt)]
+#[test]
+fn an_info_that_failed_once_is_asked_again_before_the_reading_is_answered() {
+    let (_dir, _env, host) = podman_host("[ -e cold ] || { : > cold; exit 1; }");
+    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    assert!(seen.root.is_some());
+}
