@@ -607,6 +607,7 @@ fn finish(
 }
 
 pub mod gitops;
+pub mod lc;
 
 #[cfg(test)]
 mod tests;
