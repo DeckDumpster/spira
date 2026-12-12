@@ -212,21 +212,27 @@ impl World {
 
     /// Runs the command `make` builds. A guard step cut by the served deadline answers before
     /// anything is written, so on a loaded host that answer alone is asked again, as its callers do.
-    fn run(&self, make: impl Fn() -> Command) -> (Option<i32>, String) {
+    fn run_split(&self, make: impl Fn() -> Command) -> (Option<i32>, String, String) {
         let mut tries = 0;
         loop {
             let out = make().output().unwrap();
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
             tries += 1;
-            if tries < 8 && said.contains("cannot tell:") && said.contains("against its bound of") {
+            let overran = format!("{stdout}{stderr}");
+            if tries < 8
+                && overran.contains("cannot tell:")
+                && overran.contains("against its bound of")
+            {
                 continue;
             }
-            return (out.status.code(), said);
+            return (out.status.code(), stdout, stderr);
         }
+    }
+
+    fn run(&self, make: impl Fn() -> Command) -> (Option<i32>, String) {
+        let (code, stdout, stderr) = self.run_split(make);
+        (code, format!("{stdout}{stderr}"))
     }
 
     fn lc(&self, args: &[&str]) -> String {
@@ -240,13 +246,13 @@ impl World {
     }
 
     fn create(&self, title: &str) -> String {
-        let (code, said) = self.run(|| {
+        let (code, said, err) = self.run_split(|| {
             let mut c = self.command(&testkit::bin_exe("spira-lc"));
             c.args(["content", "create", title, "--silent"])
                 .args(["-l", "repo:demo,spira,draft"]);
             c
         });
-        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(code, Some(0), "{said}{err}");
         said.lines().last().unwrap().trim().to_string()
     }
 
