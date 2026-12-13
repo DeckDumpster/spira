@@ -110,6 +110,11 @@ impl Row {
     pub fn held(&self, kind: &str) -> bool {
         self.holds.iter().any(|h| h == kind)
     }
+    /// Held out of the loop by a manual hold. A terminal row's hold can never be lifted, so
+    /// it holds nothing.
+    pub fn manually_held(&self) -> bool {
+        self.held("manual") && !self.terminal()
+    }
 }
 
 /// No outgoing transition, for any actor (`lifecycle::bead::BeadState::is_terminal`).
@@ -620,6 +625,23 @@ pub fn holds_answer_from(code: i32, stdout: &str, why: &str) -> Lookup<(BeadStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t49scxt)]
+    #[test]
+    fn a_manual_hold_holds_a_row_out_of_the_loop_only_while_the_row_is_live() {
+        let row = |state: &str, holds: &[&str]| Row {
+            state: state.into(),
+            holds: holds.iter().map(|h| h.to_string()).collect(),
+            ..Default::default()
+        };
+        for state in ["READY", "REWORK"] {
+            assert!(row(state, &["manual"]).manually_held(), "{state}");
+        }
+        for state in ["LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
+            assert!(!row(state, &["manual"]).manually_held(), "{state}");
+        }
+        assert!(!row("READY", &[]).manually_held());
+    }
 
     #[test_id(t3b1btr)]
     #[test]

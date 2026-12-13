@@ -195,6 +195,8 @@ the diagnosis.
 is `($(date +%s) - value) / 3600`. `SP_UNSENT_OLDEST_BRANCH` and `SP_UNSENT_OLDEST_REPO` name
 the branch that time belongs to and its repository (`?`: the probe could not name it);
 `SP_UNSENT_OLDEST_AT` repeats the epoch, which readers leave unconverted so an alarm can print it exactly.
+A branch whose bead is under a manual hold is never the oldest; `SP_UNSENT_HELD` counts those
+and `SP_UNSENT_HELD_NAMES` names them.
 
 Quote the current reading in the close reason. A `clear:<detector>` label says the filer closes
 this bead itself, with cause `cleared`, when it sees the condition end; `clear:none` says it

@@ -49,6 +49,8 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
     // A branch's bead state is its lifecycle row's (design §3.4, sp-mve9i): one read for
     // every branch instead of a bd show per branch.
     let lc_index = super::lc::state_index_of(&branch_ids(&reg));
+    // Unanswered rows skip every branch, so the totals would read a false zero.
+    fail |= lc_index.is_none();
     let batch_wait: i64 = cfg.queue_batch_wait;
     let grace: i64 = cfg.batched_stranded_grace;
 
@@ -92,6 +94,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
                     in_delivery: &in_delivery,
                     round_members: &round_members,
                     forge_batch,
+                    rows: lc_index.as_ref(),
                 };
                 t.tally(
                     &brs,
@@ -127,16 +130,24 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
     );
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
     push_closed_stranded(out, &t);
-    if fail {
+    push_backlog(out, &t, fail);
+    t.due
+}
+
+fn push_backlog(out: &mut Kv, t: &Tally, unreadable: bool) {
+    if unreadable {
         push(out, "SP_UNSENT", "?");
+        push(out, "SP_UNSENT_HELD", "?");
+        push(out, "SP_UNSENT_HELD_NAMES", "?");
         push(out, "SP_UNSENT_OLDEST_H", "?");
         push(out, "SP_UNSENT_OLDEST_AT", "?");
         push_oldest_name(out, None);
     } else {
         push(out, "SP_UNSENT", t.n.to_string());
-        push_oldest(out, &t);
+        push(out, "SP_UNSENT_HELD", t.held_names.len().to_string());
+        push(out, "SP_UNSENT_HELD_NAMES", t.held_names.join(" "));
+        push_oldest(out, t);
     }
-    t.due
 }
 
 fn push_oldest(out: &mut Kv, t: &Tally) {
@@ -175,6 +186,8 @@ struct Ctx<'a> {
     in_delivery: &'a HashMap<String, super::lc::LcRow>,
     round_members: &'a Option<HashSet<String>>,
     forge_batch: Option<&'a Option<ForgeBatch>>,
+    /// The branches' lifecycle rows; `None` when the machine did not answer.
+    rows: Option<&'a HashMap<String, super::lc::Row>>,
 }
 
 /// The branch backlog's counters across every repository.
@@ -183,6 +196,7 @@ struct Tally {
     n: usize,
     oldest: Option<i64>,
     oldest_branch: Option<(String, String)>,
+    held_names: Vec<String>,
     done: usize,
     unadopted: usize,
     unadopted_names: Vec<String>,
@@ -224,6 +238,7 @@ impl Tally {
             in_delivery,
             round_members,
             forge_batch,
+            rows,
         } = ctx;
         let (now, batch_wait, grace) = (*now, *batch_wait, *grace);
         for line in brs.lines() {
@@ -276,7 +291,13 @@ impl Tally {
                 BeadStatus::Open => {}
             }
             self.n += 1;
-            if !b.starts_with("spira/queue/") && !matches!(status, BeadStatus::Closed { .. }) {
+            let held = rows
+                .and_then(|r| r.get(id))
+                .is_some_and(|r| r.manually_held());
+            if held {
+                self.held_names.push(id.to_string());
+            }
+            if !held && !matches!(status, BeadStatus::Closed { .. }) {
                 if let Some(ts) = ts {
                     if self.oldest.map(|o| ts < o).unwrap_or(true) {
                         self.oldest = Some(ts);
@@ -1175,6 +1196,7 @@ mod tests {
             in_delivery: &in_delivery,
             round_members: rounds,
             forge_batch: batch,
+            rows: None,
         };
         let status = |id: &str| match id {
             "sp-open" | "sp-bat" => BeadStatus::Open,
@@ -1214,6 +1236,7 @@ mod tests {
                 in_delivery: &in_delivery,
                 round_members: &rounds,
                 forge_batch: None,
+                rows: None,
             };
             t.tally(line, &ctx, &|_| BeadStatus::Open, &|_| false);
         }
@@ -1236,6 +1259,106 @@ mod tests {
                 ("SP_UNSENT_OLDEST_REPO".to_string(), "?".to_string())
             ]
         );
+    }
+
+    /// Tallies `(repo, id, epoch, state, holds)` branches through the rows they are classified by.
+    fn backlog_of(branches: &[(&str, &str, i64, &str, &[&str])]) -> (Tally, Kv) {
+        let rows: HashMap<String, super::super::lc::Row> = branches
+            .iter()
+            .map(|(_, id, _, state, holds)| {
+                let row = super::super::lc::Row {
+                    bead_id: id.to_string(),
+                    holds: holds.iter().map(|h| h.to_string()).collect(),
+                    ..row(state)
+                };
+                (id.to_string(), row)
+            })
+            .collect();
+        let in_delivery = HashMap::new();
+        let rounds = Some(HashSet::new());
+        let mut t = Tally::default();
+        for (repo, id, ts, _, _) in branches {
+            let ctx = Ctx {
+                now: 200_000,
+                repo,
+                batch_wait: 1,
+                grace: TEST_GRACE,
+                land: "push",
+                in_delivery: &in_delivery,
+                round_members: &rounds,
+                forge_batch: None,
+                rows: Some(&rows),
+            };
+            let status = |id: &str| status_of_row(rows.get(id)).unwrap_or(BeadStatus::NoBead);
+            t.tally(&format!("spira/{id} {ts}\n"), &ctx, &status, &|_| false);
+        }
+        let mut out = Kv::new();
+        push_backlog(&mut out, &t, false);
+        (t, out)
+    }
+
+    fn value<'a>(out: &'a Kv, key: &str) -> Option<&'a str> {
+        out.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test_id(tzd22r6)]
+    #[test]
+    fn a_manually_held_branch_is_counted_and_named_but_is_never_the_oldest_unsent() {
+        let (_, out) = backlog_of(&[
+            ("alpha", "sp-held", 92000, "READY", &["manual"]),
+            ("beta", "sp-free", 196400, "READY", &[]),
+        ]);
+        assert_eq!(
+            (
+                value(&out, "SP_UNSENT_OLDEST_BRANCH"),
+                value(&out, "SP_UNSENT_OLDEST_REPO"),
+                value(&out, "SP_UNSENT_OLDEST_H"),
+            ),
+            (Some("spira/sp-free"), Some("beta"), Some("196400"))
+        );
+        assert_eq!(
+            (
+                value(&out, "SP_UNSENT"),
+                value(&out, "SP_UNSENT_HELD"),
+                value(&out, "SP_UNSENT_HELD_NAMES"),
+            ),
+            (Some("2"), Some("1"), Some("sp-held"))
+        );
+    }
+
+    #[test_id(txcjqxz)]
+    #[test]
+    fn when_every_unsent_branch_is_manually_held_there_is_no_oldest() {
+        let (_, out) = backlog_of(&[("alpha", "sp-held", 92000, "READY", &["manual"])]);
+        assert_eq!(
+            (
+                value(&out, "SP_UNSENT_OLDEST_H"),
+                value(&out, "SP_UNSENT_OLDEST_AT"),
+                value(&out, "SP_UNSENT_OLDEST_BRANCH"),
+                value(&out, "SP_UNSENT_OLDEST_REPO"),
+            ),
+            (Some("0"), Some("0"), Some("?"), Some("?"))
+        );
+    }
+
+    #[test_id(t5cvkzx)]
+    #[test]
+    fn a_manual_hold_on_a_terminal_row_leaves_its_branch_classified_as_before() {
+        let (t, out) = backlog_of(&[("alpha", "sp-gone", 92000, "LANDED", &["manual"])]);
+        assert_eq!(value(&out, "SP_UNSENT_HELD"), Some("0"));
+        assert_eq!(
+            (t.done, t.closed_stranded_names),
+            (1, vec!["sp-gone".to_string()])
+        );
+    }
+
+    #[test_id(tosn7og)]
+    #[test]
+    fn an_unreadable_backlog_reads_unknown_held_branches_never_zero() {
+        let mut out = Kv::new();
+        push_backlog(&mut out, &Tally::default(), true);
+        assert_eq!(value(&out, "SP_UNSENT_HELD"), Some("?"));
+        assert_eq!(value(&out, "SP_UNSENT_HELD_NAMES"), Some("?"));
     }
 
     // covers: UC-cockpit-observability-12
