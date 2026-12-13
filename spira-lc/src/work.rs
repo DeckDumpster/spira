@@ -77,6 +77,8 @@ fn run(
         COMPILE_VERB => cmd_compile(bead_id, rest),
         "skuld-file" => cmd_skuld_file(rest),
         "skuld-amend" => cmd_skuld_amend(rest),
+        "skuld-redraft" => cmd_skuld_redraft(rest),
+        "skuld-decline" => cmd_skuld_decline(rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -2619,13 +2621,17 @@ fn filed_mark(request: &str, title: &str) -> Result<Option<String>, String> {
 /// `bead.sh <args>` as the Concierge's own filing runs it, so every guard of a hand filing holds.
 /// A `bead.sh` that cannot be found is no refusal of the draft.
 fn as_the_concierge(args: &[String]) -> (i32, String) {
+    as_the_concierge_with(args, None)
+}
+
+fn as_the_concierge_with(args: &[String], stdin: Option<&str>) -> (i32, String) {
     if let Err(e) = spira_config::release_env::tool("bead.sh") {
         return (CANNOT_TELL, format!("running bead.sh: {e}"));
     }
     crate::bd::tool_env(
         "bead.sh",
         args,
-        None,
+        stdin,
         drafts::FILER,
         TOOL_SECS,
         &[(::bead::CONCIERGE_ENV, "1")],
@@ -2785,6 +2791,151 @@ fn cmd_skuld_amend(rest: &[String]) -> (i32, String) {
         return answer(drafts::Filing::Waiting);
     }
     filing_outcome(request, title, Some(item), ran)
+}
+
+/// The request that redrafts `request`: the next of its chain, whoever filed it.
+fn redraft_filed(request: &str) -> Result<Option<String>, String> {
+    let label = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
+    let list = [
+        "list",
+        "--label",
+        &label,
+        "--all",
+        "--limit",
+        "0",
+        "--descriptions",
+        "--json",
+    ]
+    .map(str::to_string);
+    let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))?;
+    let at = printed.find('[').ok_or("no JSON list of requests")?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&printed[at..]).map_err(|e| e.to_string())?;
+    let requests: Vec<_> = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r["id"].as_str()?,
+                ::bead::source_check::redraft_of(r["description"].as_str().unwrap_or("")),
+                r["created_at"].as_str().unwrap_or(""),
+            ))
+        })
+        .collect();
+    Ok(::bead::source_check::redraft_chain(&requests, request)
+        .and_then(|(members, round)| members.get(round).map(|id| id.to_string())))
+}
+
+/// `work - skuld-redraft <request>`: files the redraft of a request the source check found gaps
+/// in, as `bead.sh file --redraft-of` does, or answers with the one it already has. `Waiting`
+/// once no gaps stand.
+fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
+    let args = split_reserved(rest).args;
+    let [request] = args.as_slice() else {
+        return (
+            REFUSED,
+            "refused: usage: work skuld-redraft <request>".to_string(),
+        );
+    };
+    match redraft_filed(request) {
+        Ok(Some(id)) => return stands_filed(request, &id),
+        Ok(None) => {}
+        Err(e) => return cannot_tell(request, &e),
+    }
+    let read = || -> Result<Option<(Vec<String>, String)>, String> {
+        let metadata = crate::bd::metadata(request)?;
+        let notes = crate::bd::notes(request)?;
+        let session = ::bead::Session::read(&notes, &metadata).map_err(|e| e.why(request))?;
+        let Some(gaps) = ::bead::source_check::open_gaps(&session, &metadata) else {
+            return Ok(None);
+        };
+        let title = crate::bd::title(request)?.ok_or("no such request")?;
+        let repo = crate::bd::repo_label(request)?.ok_or("it names no repository")?;
+        let priority = crate::bd::priority(request)?.to_string();
+        let express = crate::plane::bead(request)
+            .map_err(|e| format!("{e:?}"))?
+            .is_some_and(|r| r.express);
+        let description = crate::bd::description(request)?;
+        let issue = |id: &str| -> Result<bool, String> {
+            Ok(crate::bd::external_ref_of(id)?.is_some_and(|r| r.starts_with("github:")))
+        };
+        let origin = ::bead::steward::redraft_of(&description);
+        let resolves = issue(request)? || origin.map(issue).transpose()? == Some(true);
+        let rows: String = ::bead::source_check::failing_rows(&gaps.ledger)
+            .iter()
+            .map(|row| format!("- {row}\n"))
+            .collect();
+        let body = format!(
+            "{}\n\n## Source-check gaps ({request})\n\n{rows}\nThe whole ledger: `{}`\n",
+            ::bead::steward::without_redraft_line(&description).trim_end(),
+            ::bead::source_check::ledger_command(request),
+        );
+        let mut argv: Vec<String> = [
+            "file",
+            &title,
+            "--for",
+            "skuld",
+            "--repo",
+            &repo,
+            "--priority",
+            &priority,
+        ]
+        .map(str::to_string)
+        .to_vec();
+        let issue = crate::bd::Issue::Redraft { request, resolves };
+        argv.extend(issue.flags().iter().map(|f| f.to_string()));
+        argv.extend(express.then(|| s("--express")));
+        argv.extend([s("--body-file"), s("-")]);
+        Ok(Some((argv, body)))
+    };
+    let (argv, body) = match read() {
+        Ok(Some(filing)) => filing,
+        Ok(None) => return answer(drafts::Filing::Waiting),
+        Err(e) => return cannot_tell(request, &e),
+    };
+    let (code, out) = as_the_concierge_with(&argv, Some(&body));
+    match code {
+        0 => match out.split_whitespace().rfind(|w| drafts::is_bead_token(w)) {
+            Some(id) => answer(drafts::Filing::Done(id.to_string())),
+            None => cannot_tell(request, "bead.sh printed no id"),
+        },
+        2 => answer(drafts::Filing::Refused(out.trim().to_string())),
+        _ => cannot_tell(request, &format!("bead.sh exited {code}: {}", out.trim())),
+    }
+}
+
+/// `work - skuld-decline <request> <title> <reason>`: declines the draft as `bead.sh
+/// decline-draft` does; one already declined is done.
+fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
+    let args = split_reserved(rest).args;
+    let [request, title, reason] = args.as_slice() else {
+        return (
+            REFUSED,
+            "refused: usage: work skuld-decline <request> <title> <reason>".to_string(),
+        );
+    };
+    match crate::bd::metadata(request) {
+        Ok(m) if drafts::declined_reason(&m, title).is_some() => {
+            return answer(drafts::Filing::Done(request.clone()))
+        }
+        Ok(_) => {}
+        Err(e) => return cannot_tell(request, &e),
+    }
+    let argv = [
+        "decline-draft",
+        "--request",
+        request,
+        "--title",
+        title,
+        "--reason",
+        reason,
+    ]
+    .map(str::to_string);
+    let (code, out) = as_the_concierge(&argv);
+    match code {
+        0 => answer(drafts::Filing::Done(request.clone())),
+        2 => answer(drafts::Filing::Refused(out.trim().to_string())),
+        _ => cannot_tell(request, &format!("bead.sh exited {code}: {}", out.trim())),
+    }
 }
 
 /// The request whose held notes `id` is, or that holds the follow-up `id`.
@@ -4303,6 +4454,8 @@ pub const LANE_VERBS: &[&str] = &[
     "pass-done",
     "skuld-file",
     "skuld-amend",
+    "skuld-redraft",
+    "skuld-decline",
 ];
 
 const BOUND_VERBS: &[&str] = &[
@@ -4651,6 +4804,8 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ),
     ("skuld-file", &[drafts::FILER]),
     ("skuld-amend", &[drafts::FILER]),
+    ("skuld-redraft", &[drafts::FILER]),
+    ("skuld-decline", &[drafts::FILER]),
     // Tools.
     ("groom sweep", &["groomer"]),
     ("groom split-piece", &["groomer"]),

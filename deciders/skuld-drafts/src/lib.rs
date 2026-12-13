@@ -6,7 +6,8 @@
 //! or filed for.
 //!
 //! Where the source check has no objection to a request's drafts, the look files them, and applies
-//! its replacements, through `work skuld-file` and `work skuld-amend`.
+//! its replacements, through `work skuld-file` and `work skuld-amend`. Where it found gaps before
+//! the chain's last round, the look files the redraft request and declines the drafts it replaces.
 //!
 //! The same look files the source-check pass: for a request it read as DONE whose drafts or
 //! amendments no recorded verdict lists, while `source-check` is rostered.
@@ -18,7 +19,7 @@ use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
 };
-use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_of, uncovered, Pass};
+use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_chain, redraft_of, uncovered, Pass};
 use drafts::{
     depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
     unjudged, Called, DraftMark, Disposition, Filing as Answer, Kind, Session,
@@ -30,7 +31,7 @@ pub const NAME: &str = "skuld-drafts";
 const LABEL_KEY: &str = "SPIRA_SKULD_LABEL";
 const DEADLINE_KEY: &str = "SPIRA_STEWARD_DEADLINE_SECS";
 const CHECK_DEADLINE_KEY: &str = "SPIRA_SOURCE_CHECK_DEADLINE_SECS";
-/// The round of a chain of redrafts at which the Concierge is no longer told to redraft.
+/// The round of a chain of redrafts at which nothing is redrafted and the operator is asked.
 const LAST_ROUND: usize = 3;
 /// The characters of failing rows a line carries.
 const ROWS_FIT: usize = 600;
@@ -47,6 +48,12 @@ const CALL_DEADLINE_MS: u64 = 330_000;
 /// The verbs that file a matched draft and apply a matched replacement.
 const FILE_VERB: &str = "skuld-file";
 const AMEND_VERB: &str = "skuld-amend";
+/// The verbs that file a gapped request's redraft and decline a draft it replaces.
+const REDRAFT_VERB: &str = "skuld-redraft";
+const DECLINE_VERB: &str = "skuld-decline";
+/// What a redraft call and its refusal are kept under, beside the drafts' titles; no draft is
+/// untitled.
+const REDRAFT: &str = "";
 /// The request-metadata records whose change makes a refused filing worth trying again.
 const RECORDS: [&str; 5] = [
     "skuld_declined.",
@@ -130,6 +137,8 @@ pub struct Refusal {
 type Refusals = BTreeMap<String, BTreeMap<String, Refusal>>;
 /// The calls made and not yet answered, by request and title, each with the item it replaces.
 type Unanswered = BTreeMap<String, BTreeMap<String, Option<String>>>;
+/// The declines made and not yet answered, by request and title, each with its reason.
+type Declining = BTreeMap<String, BTreeMap<String, String>>;
 
 fn refusal<'a>(refused: &'a Refusals, r: &Req, title: &str) -> Option<&'a Refusal> {
     refused.get(&r.id)?.get(title).filter(|x| x.inputs == r.inputs)
@@ -274,6 +283,8 @@ pub struct Look {
     pub held_items: BTreeSet<String>,
     /// A call that was not answered, to be made again after a cadence.
     pub retry: bool,
+    /// The redraft filed in this look, by request.
+    pub redrafted: BTreeMap<String, String>,
 }
 
 /// A Skuld request as the chain of redrafts sees it: the origin it names and when it was made.
@@ -316,6 +327,10 @@ pub struct Carry {
     pub refused: Refusals,
     /// Journaled before the call is made: a lost answer is asked for again, so it is announced.
     pub unanswered: Unanswered,
+    /// The requests whose redraft call is journaled and not answered.
+    pub redrafting: BTreeSet<String>,
+    /// Journaled before the first of them is made, so a look that stops among them is finished.
+    pub declining: Declining,
 }
 
 /// A look journaled with no cutoff read requests none was applied to, so it is not resumed.
@@ -394,15 +409,24 @@ impl Position {
 
 /// The place of `id` among the requests that descend from the same origin.
 fn position(links: &[Link], id: &str) -> Option<Position> {
-    let me = links.iter().find(|l| l.id == id)?;
-    let root = me.origin.clone().unwrap_or_else(|| id.to_string());
-    let mut members: Vec<&Link> = links
+    let requests: Vec<_> = links
         .iter()
-        .filter(|l| l.id == root || l.origin.as_deref() == Some(root.as_str()))
+        .map(|l| (l.id.as_str(), l.origin.as_deref(), l.created.as_str()))
         .collect();
-    members.sort_by(|a, b| (&a.created, &a.id).cmp(&(&b.created, &b.id)));
-    let round = members.iter().position(|l| l.id == id)? + 1;
-    Some(Position { members: members.into_iter().map(|l| l.id.clone()).collect(), round })
+    let (members, round) = redraft_chain(&requests, id)?;
+    Some(Position { members: members.into_iter().map(str::to_string).collect(), round })
+}
+
+/// The count of the gaps that `r` is held with, once no steward pass is owed.
+fn gapped(r: &Req) -> Option<u32> {
+    match r.check {
+        Check::Gaps { n, .. } if r.steward.is_none() && (r.unfiled > 0 || !r.held.is_empty()) => Some(n),
+        _ => None,
+    }
+}
+
+fn decline_reason(redraft: &str, gaps: u32) -> String {
+    format!("redrafted as {redraft} after source-check gaps {gaps}")
 }
 
 /// What a line says beyond the request: whether the check is in force, its round, the ask raised.
@@ -459,8 +483,14 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                     let ask = cx.ask.map_or_else(|| "the operator ask is being raised".to_string(), |a| format!("operator ask: {a}"));
                     return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, the operator decides whether to cut it differently or overrule ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
                 }
-                let repo = r.repo.as_deref().unwrap_or("<repo>");
-                return format!("{head} source check: gaps {gaps}; failing: {failing} (whole ledger: {ledger}); file a redraft request that names this one, holding the augmented brief: bead.sh file \"<title>\" --for skuld --repo {repo} --priority {n} --redraft-of {id} --body-file <the augmented brief>; nothing of this request is filed, and its redraft is checked again when it is DONE; decline these drafts: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"{}", holding(r));
+                let redraft = match refusal(cx.refused, r, REDRAFT) {
+                    Some(x) => {
+                        let why = x.why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+                        format!("the redraft request was refused: {}; it is tried again once the request's notes or records change", plain(why))
+                    }
+                    None => "Spira is filing the redraft request, then declines these drafts".to_string(),
+                };
+                return format!("{head} source check: gaps {gaps}; failing: {failing} (whole ledger: {ledger}); {redraft}; nothing of this request is filed{}", holding(r));
             }
             Check::Clear if matched(r, cx.rostered) => return filing(r, &head, cx),
             Check::Clear => {}
@@ -568,6 +598,14 @@ fn ready(r: &Req, head: &str, note: &str) -> String {
 fn file_argv(request: &str, title: &str) -> Vec<String> {
     let filing = ["work", "-", FILE_VERB, request, title];
     filing.map(str::to_string).to_vec()
+}
+
+fn redraft_argv(request: &str) -> Vec<String> {
+    ["work", "-", REDRAFT_VERB, request].map(str::to_string).to_vec()
+}
+
+fn decline_argv(request: &str, title: &str, reason: &str) -> Vec<String> {
+    ["work", "-", DECLINE_VERB, request, title, reason].map(str::to_string).to_vec()
 }
 
 fn amend_argv(request: &str, item: &str, title: &str) -> Vec<String> {
@@ -934,7 +972,7 @@ impl Decide {
         if look.chain_asked || input.carried.through.is_none() {
             return false;
         }
-        let gapped: Vec<&Req> = look.requests.iter().filter(|r| r.steward.is_none() && matches!(r.check, Check::Gaps { .. }) && r.unfiled > 0).collect();
+        let gapped: Vec<&Req> = look.requests.iter().filter(|r| gapped(r).is_some()).collect();
         !gapped.is_empty()
             && (look.fresh || gapped.iter().any(|r| !input.carried.links.iter().any(|l| l.id == r.id)))
     }
@@ -1010,10 +1048,27 @@ impl Decide {
                     .next()
             })
         });
-        let Some((r, title, replaces, mut argv)) = call else {
+        let mut declining = carry.declining.clone();
+        let call = call
+            .map(|(r, title, replaces, argv)| (r.id.clone(), r.inputs.clone(), title, Some(replaces), argv))
+            .or_else(|| {
+                let (r, argv) = Self::next_redraft(carry, &look)?;
+                Some((r.id.clone(), r.inputs.clone(), REDRAFT.to_string(), None, argv))
+            })
+            .or_else(|| {
+                Self::plan_declines(carry, &look, &mut declining);
+                look.requests.iter().filter(|_| look.rostered == Some(true)).find_map(|r| {
+                    let (title, reason) = declining
+                        .get(&r.id)?
+                        .iter()
+                        .find(|(title, _)| !look.tried.contains(&(r.id.clone(), (*title).clone())))?;
+                    let argv = decline_argv(&r.id, title, reason);
+                    Some((r.id.clone(), r.inputs.clone(), title.clone(), None, argv))
+                })
+            });
+        let Some((request, inputs, title, replaces, mut argv)) = call else {
             return Self::settle(input, look, effects);
         };
-        let (request, inputs) = (r.id.clone(), r.inputs.clone());
         argv.extend(["--actor", drafts::FILER].map(str::to_string));
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         effects.push(Effect::Request(Request::store_call(
@@ -1023,13 +1078,65 @@ impl Decide {
         )));
         look.calling = Some((request.clone(), title.clone()));
         let mut unanswered = carry.unanswered.clone();
-        unanswered.entry(request).or_default().insert(title, replaces);
-        let journal = unanswered != carry.unanswered;
-        let next = Carry { look: Some(look), unanswered, ..carry.clone() };
+        let mut redrafting = carry.redrafting.clone();
+        match replaces {
+            Some(replaces) => {
+                unanswered.entry(request).or_default().insert(title, replaces);
+            }
+            None if title == REDRAFT => {
+                redrafting.insert(request);
+            }
+            None => {}
+        }
+        let journal = unanswered != carry.unanswered
+            || redrafting != carry.redrafting
+            || declining != carry.declining;
+        let next = Carry { look: Some(look), unanswered, redrafting, declining, ..carry.clone() };
         if journal {
             return Decision { effects, carry: next, next_wake_ms: None };
         }
         Self::kept(carry, next, effects, None)
+    }
+
+    /// The redraft to file, or to ask again for: one for each gapped request before the last
+    /// round of its chain that has none.
+    fn next_redraft<'a>(carry: &Carry, look: &'a Look) -> Option<(&'a Req, Vec<String>)> {
+        if look.rostered != Some(true) {
+            return None;
+        }
+        let chains: &[Link] = look.links.as_deref().unwrap_or(&carry.links);
+        look.requests
+            .iter()
+            .filter(|r| !look.tried.contains(&(r.id.clone(), REDRAFT.to_string())))
+            .find(|r| {
+                carry.redrafting.contains(&r.id)
+                    || (gapped(r).is_some()
+                        && refusal(&carry.refused, r, REDRAFT).is_none()
+                        && position(chains, &r.id).is_some_and(|p| p.round < LAST_ROUND && !p.redrafted()))
+            })
+            .map(|r| (r, redraft_argv(&r.id)))
+    }
+
+    /// Adds to `declining` every unfiled draft of each gapped request that has a redraft.
+    fn plan_declines(carry: &Carry, look: &Look, declining: &mut Declining) {
+        if look.rostered != Some(true) {
+            return;
+        }
+        let chains: &[Link] = look.links.as_deref().unwrap_or(&carry.links);
+        for r in &look.requests {
+            let Some(gaps) = gapped(r) else { continue };
+            let by_chain = || {
+                let p = position(chains, &r.id)?;
+                p.members.get(p.round).cloned()
+            };
+            let Some(redraft) = look.redrafted.get(&r.id).cloned().or_else(by_chain) else { continue };
+            for t in &r.todo {
+                if !look.tried.contains(&(r.id.clone(), t.title.clone())) {
+                    let drafts = declining.entry(r.id.clone()).or_default();
+                    drafts.entry(t.title.clone()).or_insert_with(|| decline_reason(&redraft, gaps));
+                }
+            }
+        }
     }
 
     /// The step after the store answered the states of the items to be replaced.
@@ -1056,13 +1163,15 @@ impl Decide {
     /// The step after one filing or replacement was answered.
     fn call_answered(input: &Input<'_, Carry, Config>, argv: &[String], outcome: &Outcome) -> Decision<Carry> {
         let carry = input.carried;
-        let (Some(request), Some(title)) = (
-            argv.get(3),
-            argv.get(if argv[2] == AMEND_VERB { 5 } else { 4 }),
-        ) else {
+        let title = match argv[2].as_str() {
+            REDRAFT_VERB => Some(REDRAFT),
+            AMEND_VERB => argv.get(5).map(String::as_str),
+            _ => argv.get(4).map(String::as_str),
+        };
+        let (Some(request), Some(title)) = (argv.get(3), title) else {
             return Self::unchanged(carry, None);
         };
-        let called = (request.clone(), title.clone());
+        let called = (request.clone(), title.to_string());
         let Some(look) = carry.look.as_ref().filter(|l| l.calling.as_ref() == Some(&called)) else {
             return Self::unchanged(carry, None);
         };
@@ -1081,17 +1190,29 @@ impl Decide {
         }
         match answer {
             Some(Answer::Done(id)) => {
-                let said = if argv[2] == AMEND_VERB {
-                    format!("applied the replacement of {id}")
-                } else {
-                    format!("filed {id} \"{}\"", plain(title))
+                let said = match argv[2].as_str() {
+                    REDRAFT_VERB => {
+                        look.redrafted.insert(request.clone(), id.clone());
+                        format!("filed the redraft {id}")
+                    }
+                    DECLINE_VERB => {
+                        let reason = argv.get(5).map_or("", String::as_str);
+                        format!("declined \"{}\" ({reason})", plain(title))
+                    }
+                    verb => {
+                        r.done(title, &id);
+                        if verb == AMEND_VERB {
+                            format!("applied the replacement of {id}")
+                        } else {
+                            format!("filed {id} \"{}\"", plain(title))
+                        }
+                    }
                 };
-                r.done(title, &id);
                 look.notices.push((request.clone(), said));
             }
             Some(Answer::Refused(why)) => {
                 let refused = Refusal { inputs: r.inputs.clone(), why };
-                look.refusals.entry(request.clone()).or_default().insert(title.clone(), refused);
+                look.refusals.entry(request.clone()).or_default().insert(title.to_string(), refused);
             }
             Some(Answer::Waiting) => look.held_items.extend(argv.get(4).cloned()),
             None => look.retry = true,
@@ -1111,7 +1232,9 @@ impl Decide {
         let mut refused = carry.refused.clone();
         for r in &look.requests {
             if let Some(held) = refused.get_mut(&r.id) {
-                held.retain(|title, x| x.inputs == r.inputs && r.todo.iter().any(|t| t.title == *title));
+                held.retain(|title, x| {
+                    x.inputs == r.inputs && (title == REDRAFT || r.todo.iter().any(|t| t.title == *title))
+                });
             }
         }
         for (request, found) in &look.refusals {
@@ -1127,13 +1250,20 @@ impl Decide {
             });
         }
         unanswered.retain(|_, owed| !owed.is_empty());
+        let mut redrafting = carry.redrafting.clone();
+        redrafting.retain(|request| !look.answered.contains(&(request.clone(), REDRAFT.to_string())));
+        let mut declining = carry.declining.clone();
+        for (request, owed) in &mut declining {
+            owed.retain(|title, _| !look.answered.contains(&(request.clone(), title.clone())));
+        }
+        declining.retain(|_, owed| !owed.is_empty());
         let mut standing: Vec<Standing> = vec![];
         for r in look.requests.iter().filter(|r| r.unfiled > 0 || !r.held.is_empty()) {
             let at = match (&r.check, r.steward.is_none()) {
                 (Check::Gaps { .. }, true) => position(chains, &r.id),
                 _ => None,
             };
-            if at.as_ref().is_some_and(Position::redrafted) {
+            if at.as_ref().is_some_and(Position::redrafted) || look.redrafted.contains_key(&r.id) {
                 continue;
             }
             if let (Some(p), Check::Gaps { n, rows }) = (&at, &r.check) {
@@ -1159,6 +1289,8 @@ impl Decide {
             raised,
             refused,
             unanswered,
+            redrafting,
+            declining,
             links: look.links.clone().unwrap_or_else(|| carry.links.clone()),
             through: if blind {
                 carry.through
@@ -1194,7 +1326,7 @@ impl Decide {
         let more = full.then_some(now + CADENCE_MS);
         let retry = look.retry.then_some(now + CADENCE_MS);
         let wake = [deadline, more, retry].into_iter().flatten().min();
-        if next.watch != carry.watch || next.raised != carry.raised || next.refused != carry.refused || next.unanswered != carry.unanswered || next.cutoff != carry.cutoff {
+        if next.watch != carry.watch || next.raised != carry.raised || next.refused != carry.refused || next.unanswered != carry.unanswered || next.redrafting != carry.redrafting || next.declining != carry.declining || next.cutoff != carry.cutoff {
             return Decision {
                 effects,
                 carry: next,
@@ -1257,6 +1389,8 @@ impl Decide {
             .into_iter()
             .chain(carry.watch.held.iter().map(|h| h.id.clone()))
             .chain(carry.unanswered.keys().cloned())
+            .chain(carry.redrafting.iter().cloned())
+            .chain(carry.declining.keys().cloned())
             .collect();
         let rostered = rostered(facts);
         let fresh = candidates.iter().any(|id| {
@@ -1427,6 +1561,8 @@ impl Decider for Decide {
         Row::Field("links"),
         Row::Field("raised"),
         Row::Field("refused"),
+        Row::Field("redrafting"),
+        Row::Field("declining"),
     ];
 
     const WATCHES: &'static [decider::Watch] = &[decider::Watch::ConfigLayers];
@@ -1497,7 +1633,7 @@ impl Decider for Decide {
                         Self::ask_answered(input, id.map_or("", String::as_str), outcome)
                     }
                     Some(argv @ [work, _, verb, ..])
-                        if work == "work" && (verb == FILE_VERB || verb == AMEND_VERB) =>
+                        if work == "work" && [FILE_VERB, AMEND_VERB, REDRAFT_VERB, DECLINE_VERB].contains(&verb.as_str()) =>
                     {
                         Self::call_answered(input, argv, outcome)
                     }
@@ -1544,6 +1680,8 @@ mod tests {
         /// What `content list` prints for the Skuld requests.
         listing: String,
         listed: std::cell::Cell<usize>,
+        /// What a filing call is answered with; it is not run where there is none.
+        answer: Option<String>,
     }
 
     impl World {
@@ -1652,7 +1790,11 @@ mod tests {
                         _ => None,
                     })
                     .expect("a call under way was asked");
-                let event = Event::Answered { asked, outcome: Outcome::Shadowed };
+                let outcome = match &world.answer {
+                    Some(printed) if under_way.calling.is_some() => Outcome::Succeeded(printed.clone()),
+                    _ => Outcome::Shadowed,
+                };
+                let event = Event::Answered { asked, outcome };
                 d = turn(&event, Err("not asked"), &d.carry, now);
                 continue;
             }
@@ -2266,22 +2408,32 @@ mod tests {
 
     #[test_id(tjuz3uq)]
     #[test]
-    fn a_request_recorded_gaps_shows_its_failing_rows_and_the_redraft_to_file_and_stays_held() {
-        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[gaps_over(&["A", "B"], 2)])));
-        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
-        assert_eq!(held(&d), ["sp-r"]);
-        let line = line_of(&d, "sp-r");
-        assert!(
-            line.contains("gaps 2")
-                && line.contains("requirement missing: \"the line the draft drops\"")
-                && line.contains("finding: a second thing wrong")
-                && line.contains("work source-verdict show sp-r")
-                && line.contains("--redraft-of sp-r")
-                && line.contains("holding the augmented brief")
-                && line.contains("checked again when it is DONE"),
-            "{line}"
-        );
-        assert!(filed_for(&d).is_empty() && asks(&d).is_empty());
+    fn a_request_recorded_gaps_shows_its_failing_rows_and_the_redraft_being_filed_or_refused_and_stays_held() {
+        let mut world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A", "B"], &[gaps_over(&["A", "B"], 2)])));
+        world.listing = link_rows(&[("sp-r", None, "2026-01-01T00:00:00Z")]);
+        let pending = look(&at(40), 60, &["sp-r"], &world, NOW);
+        world.answer = Some(drafts::Filing::Refused("bead: refusing: no issue".into()).encode());
+        let refused = look(&at(40), 60, &["sp-r"], &world, NOW);
+        for (d, said) in [(&pending, "Spira is filing the redraft request"), (&refused, "was refused: bead: refusing: no issue")] {
+            assert_eq!(held(d), ["sp-r"]);
+            let line = line_of(d, "sp-r");
+            assert!(
+                line.contains("gaps 2")
+                    && line.contains("requirement missing: \"the line the draft drops\"")
+                    && line.contains("finding: a second thing wrong")
+                    && line.contains("work source-verdict show sp-r")
+                    && line.contains(said)
+                    && !line.contains("bead.sh file")
+                    && !line.contains("bead.sh decline-draft"),
+                "{line}"
+            );
+            assert!(filed_for(d).is_empty() && asks(d).is_empty());
+            assert!(d.carry.declining.is_empty(), "nothing is declined before a redraft exists");
+        }
+        assert!(refused.carry.redrafting.is_empty());
+        let again = look(&refused.carry, 70, &["sp-r"], &world, NOW + 1);
+        assert!(again.carry.redrafting.is_empty(), "a refused filing is not made again");
+        assert!(line_of(&again, "sp-r").contains("was refused"));
     }
 
     /// The carry after the first look at `NOW`, which holds nothing.
@@ -2401,6 +2553,8 @@ mod tests {
         );
         let line = line_of(&first, "sp-r3");
         assert!(line.contains("do not redraft again") && line.contains("operator ask: Cut Skuld request sp-r3"), "{line}");
+        assert!(first.carry.redrafting.is_empty(), "round 3 files no redraft");
+        assert!(first.carry.declining.is_empty(), "round 3 declines nothing");
         let again = look(&first.carry, 70, &["sp-r3"], &world, NOW + 1);
         assert!(asks(&again).is_empty(), "a second look raises none");
         let lost = Event::Answered {
@@ -2434,7 +2588,7 @@ mod tests {
         broken.listing = "not json".into();
         let d = look(&at(40), 60, &["sp-r1"], &broken, NOW);
         assert_eq!(held(&d), ["sp-r1"]);
-        assert!(line_of(&d, "sp-r1").contains("--redraft-of sp-r1"));
+        assert!(line_of(&d, "sp-r1").contains("Spira is filing the redraft request"));
         assert_eq!(d.next_wake_ms, None, "the listing is asked for again");
         assert!(asks(&d).is_empty());
     }

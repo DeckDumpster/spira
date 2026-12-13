@@ -382,7 +382,7 @@ pub enum Issue<'a> {
 }
 
 impl Issue<'_> {
-    fn flags(&self) -> Vec<&str> {
+    pub(crate) fn flags(&self) -> Vec<&str> {
         match *self {
             Issue::Unstated => vec![],
             Issue::Named(r) => vec!["--issue", r],

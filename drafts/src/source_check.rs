@@ -419,6 +419,24 @@ pub fn redraft_of(description: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+/// Where `id` stands among the requests that descend from its origin: the members, the origin
+/// first and its redrafts oldest first, and `id`'s round counted from 1. Each request is
+/// `(id, the origin it names, when it was made)`. A member past `id`'s round is its redraft.
+pub fn redraft_chain<'a>(
+    requests: &[(&'a str, Option<&'a str>, &'a str)],
+    id: &str,
+) -> Option<(Vec<&'a str>, usize)> {
+    let me = requests.iter().find(|r| r.0 == id)?;
+    let root = me.1.unwrap_or(me.0);
+    let mut members: Vec<_> = requests
+        .iter()
+        .filter(|r| r.0 == root || r.1 == Some(root))
+        .collect();
+    members.sort_by_key(|r| (r.0 != root, r.2, r.0));
+    let round = members.iter().position(|r| r.0 == id)? + 1;
+    Some((members.into_iter().map(|r| r.0).collect(), round))
+}
+
 /// The request-metadata key naming the pass called for a request ([`Called`]).
 pub const PASS_KEY: &str = "source_check_pass";
 
@@ -452,6 +470,25 @@ pub fn pass_title(request: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tlq5z69)]
+    #[test]
+    fn a_chain_puts_the_origin_first_even_when_a_redraft_was_made_in_the_same_second() {
+        let requests = [
+            ("sp-a", Some("sp-z"), "t1"),
+            ("sp-z", None, "t1"),
+            ("sp-b", Some("sp-z"), "t2"),
+        ];
+        assert_eq!(
+            super::redraft_chain(&requests, "sp-z"),
+            Some((vec!["sp-z", "sp-a", "sp-b"], 1))
+        );
+        assert_eq!(
+            super::redraft_chain(&requests, "sp-b").map(|c| c.1),
+            Some(3)
+        );
+        assert_eq!(super::redraft_chain(&requests, "sp-none"), None);
+    }
+
     use super::*;
 
     const NOTES: &str =

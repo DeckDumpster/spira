@@ -61,6 +61,8 @@ pub const LANE_VERBS: &[&str] = &[
     "pass-done",
     "skuld-file",
     "skuld-amend",
+    "skuld-redraft",
+    "skuld-decline",
 ];
 
 const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";

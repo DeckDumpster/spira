@@ -40,10 +40,19 @@ is, so what it filed is announced; a draft the request records as filed is never
 
 The line also says where the source check stands for the request: not in force where `source-check`
 is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
-pass was called; `gaps` with the failing rows of the ledger and the redraft to file; or clear. A
-request whose redraft exists is released. A chain's third round with `gaps` raises one operator ask,
+pass was called; `gaps` with the failing rows of the ledger; or clear. A chain's third round with `gaps` raises one operator ask,
 once, and the line names it. The chain is read from the origins the redrafts name, listed only while
 a request holds `gaps` and something unknown to the last listing moved.
+
+Where `source-check` is rostered and finds `gaps` before the chain's third round, the look files the
+redraft through `work skuld-redraft`: `bead.sh file --for skuld --redraft-of`, with the request's
+title, repository, priority and express mark, its brief followed by every failing row of the ledger.
+It then declines each draft of the request neither filed nor declined, through `work
+skuld-decline`, and says both on `watch/skuld-drafts/event`. A request whose redraft exists,
+whoever filed it, is released: none is filed again, and its unfiled drafts are still declined. A
+refused redraft keeps the request held, its line naming the refusal, and is tried again only once
+the request's notes or records change. Both calls are journaled before they are made, so a look
+that stops among them is finished by a later one.
 
 Where `source-check` is rostered, a review that would replace a follow-up's body and an amendment
 are not applied at `work done`: the request records each under `skuld_held.*` and the follow-up is
