@@ -14,6 +14,7 @@ const NAME: &str = "gate-workflow";
 pub const GATE: &str = ".github/workflows/gate.yml";
 pub const RELEASE: &str = ".github/workflows/release.yml";
 pub const ACCEPTANCE: &str = ".github/workflows/acceptance.yml";
+pub const ACCEPTANCE_DAILY: &str = ".github/workflows/acceptance-daily.yml";
 pub const IMAGE: &str = ".github/workflows/testenv-image.yml";
 pub const PROV_FIX: &str = "spira/test-fixtures/ephemeral-ci-v1/provision-action.yml";
 pub const TEAR_FIX: &str = "spira/test-fixtures/ephemeral-ci-v1/teardown-action.yml";
@@ -229,6 +230,7 @@ pub struct Workflows {
     pub gate: Option<String>,
     pub release: Option<String>,
     pub acceptance: Option<String>,
+    pub acceptance_daily: Option<String>,
     pub image: Option<String>,
     pub prov_fix: Option<String>,
     pub tear_fix: Option<String>,
@@ -259,6 +261,43 @@ impl Judge {
                 format!(
                     "{what} was not located (positive control) — the checks on it would be vacuous"
                 ),
+            );
+        }
+    }
+}
+
+/// The `acceptance` job installs the host's podman, promptlessly, before its release smoke.
+fn host_podman(j: &mut Judge, file: &'static str, workflow: &str) {
+    // The step's code only: a comment naming the command provides nothing.
+    let job = block(workflow, "acceptance");
+    let before_smoke = job.split("- name: Run release smoke").next().unwrap_or("");
+    let podman: String = step(before_smoke, "Install podman", true)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.split(" #").next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\\\n", " ");
+    // sudo drops the caller's environment, and -y does not answer dpkg's conffile
+    // prompt: every command installing podman has to carry every part itself.
+    let mut installs: Vec<&str> = podman
+        .split(['\n', ';', '&', '|'])
+        .filter(|c| c.contains("apt-get install") && c.split_whitespace().any(|w| w == "podman"))
+        .collect();
+    if installs.is_empty() {
+        installs.push("");
+    }
+    for install in installs {
+        for needle in [
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq",
+            "-o Dpkg::Options::=--force-confdef",
+            "-o Dpkg::Options::=--force-confold",
+        ] {
+            j.want(
+                file,
+                "acceptance provides podman from the host's packages",
+                needle,
+                install,
             );
         }
     }
@@ -967,41 +1006,7 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             ] {
                 j.want(ACCEPTANCE, d, n, a);
             }
-            // The step's code only: a comment naming the command provides nothing.
-            let job = block(a, "acceptance");
-            let before_smoke = job.split("- name: Run release smoke").next().unwrap_or("");
-            let podman: String = step(before_smoke, "Install podman", true)
-                .lines()
-                .filter(|l| !l.trim_start().starts_with('#'))
-                .map(|l| l.split(" #").next().unwrap_or(l))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .replace("\\\n", " ");
-            // sudo drops the caller's environment, and -y does not answer dpkg's conffile
-            // prompt: every command installing podman has to carry every part itself.
-            let mut installs: Vec<&str> = podman
-                .split(['\n', ';', '&', '|'])
-                .filter(|c| {
-                    c.contains("apt-get install") && c.split_whitespace().any(|w| w == "podman")
-                })
-                .collect();
-            if installs.is_empty() {
-                installs.push("");
-            }
-            for install in installs {
-                for needle in [
-                    "sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq",
-                    "-o Dpkg::Options::=--force-confdef",
-                    "-o Dpkg::Options::=--force-confold",
-                ] {
-                    j.want(
-                        ACCEPTANCE,
-                        "acceptance provides podman from the host's packages",
-                        needle,
-                        install,
-                    );
-                }
-            }
+            host_podman(&mut j, ACCEPTANCE, a);
             // 28. acceptance is the release gate: it fires on release tags and by hand, never on a branch push
             let on = on_block(a);
             j.located(ACCEPTANCE, "the on: block", &on);
@@ -1074,6 +1079,10 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
         }
         None => j.fail(ACCEPTANCE, "missing".into()),
     }
+    match w.acceptance_daily.as_deref() {
+        Some(a) => host_podman(&mut j, ACCEPTANCE_DAILY, a),
+        None => j.fail(ACCEPTANCE_DAILY, "missing".into()),
+    }
     // The absences: pushes cannot cut, no fixed runner label, no floating image tag.
     j.nowant(
         GATE,
@@ -1121,7 +1130,16 @@ impl Rule for GateWorkflow {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        [GATE, RELEASE, ACCEPTANCE, IMAGE, PROV_FIX, TEAR_FIX].contains(&e.path.as_str())
+        [
+            GATE,
+            RELEASE,
+            ACCEPTANCE,
+            ACCEPTANCE_DAILY,
+            IMAGE,
+            PROV_FIX,
+            TEAR_FIX,
+        ]
+        .contains(&e.path.as_str())
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -1129,6 +1147,7 @@ impl Rule for GateWorkflow {
             gate: tree.text_of(GATE),
             release: tree.text_of(RELEASE),
             acceptance: tree.text_of(ACCEPTANCE),
+            acceptance_daily: tree.text_of(ACCEPTANCE_DAILY),
             image: tree.text_of(IMAGE),
             prov_fix: tree.text_of(PROV_FIX),
             tear_fix: tree.text_of(TEAR_FIX),
@@ -1164,6 +1183,9 @@ mod tests {
             gate: Some(include_str!("../../../.github/workflows/gate.yml").to_string()),
             release: Some(include_str!("../../../.github/workflows/release.yml").to_string()),
             acceptance: Some(include_str!("../../../.github/workflows/acceptance.yml").to_string()),
+            acceptance_daily: Some(
+                include_str!("../../../.github/workflows/acceptance-daily.yml").to_string(),
+            ),
             image: Some(include_str!("../../../.github/workflows/testenv-image.yml").to_string()),
             prov_fix: Some(
                 include_str!("../../../spira/test-fixtures/ephemeral-ci-v1/provision-action.yml")
@@ -1201,6 +1223,9 @@ mod tests {
     }
     fn acc(w: &mut Workflows) -> &mut Option<String> {
         &mut w.acceptance
+    }
+    fn daily(w: &mut Workflows) -> &mut Option<String> {
+        &mut w.acceptance_daily
     }
     fn image(w: &mut Workflows) -> &mut Option<String> {
         &mut w.image
@@ -1715,6 +1740,46 @@ mod tests {
                 "{missing}: {got:?}"
             );
         }
+    }
+
+    #[test_id(t5rx8ij)]
+    #[test]
+    fn a_daily_acceptance_without_a_promptless_host_podman_is_caught() {
+        let a = shipped().acceptance_daily.unwrap();
+        let podman = format!(
+            "      - name: Install podman\n{}",
+            step(&a, "Install podman", true)
+        );
+        let commented: String = podman.lines().map(|l| format!("#{l}\n")).collect();
+        let line = "sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive \
+                    apt-get install -yq podman -o Dpkg::Options::=--force-confdef \
+                    -o Dpkg::Options::=--force-confold";
+        let frontend = "DEBIAN_FRONTEND=noninteractive";
+        let confdef = "-o Dpkg::Options::=--force-confdef";
+        let confold = "-o Dpkg::Options::=--force-confold";
+        let all = [frontend, confdef, confold];
+        let without = |part: &str| podman.replacen(&format!(" {part}"), "", 1);
+        for (planted_step, missing) in [
+            (String::new(), &all[..]),
+            (commented, &all[..]),
+            (podman.replacen(line, &format!("# {line}"), 1), &all[..]),
+            (without(frontend), &all[..1]),
+            (without(confdef), &all[1..2]),
+            (without(confold), &all[2..]),
+        ] {
+            let got = planted(daily, &podman, &planted_step);
+            for part in missing {
+                assert!(
+                    got.iter().any(|m| m.starts_with(ACCEPTANCE_DAILY)
+                        && m.contains("acceptance provides podman from the host's packages")
+                        && m.contains(part)),
+                    "{part}: {got:?}"
+                );
+            }
+        }
+        let mut w = shipped();
+        w.acceptance_daily = None;
+        assert_eq!(judge(&w), vec![(ACCEPTANCE_DAILY, "missing".to_string())]);
     }
 
     #[test_id(t4gvqh1)]
