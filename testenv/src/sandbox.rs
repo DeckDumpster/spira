@@ -297,15 +297,11 @@ pub const GIT_IDENTITY: &str = "[user]\n\tname = spirauser\n\temail = spirauser@
 impl Profile {
     /// The system gitconfig the sandbox names, kept beside the branch target.
     pub fn gitconfig(&self) -> PathBuf {
-        let mut p = self.target.clone().into_os_string();
-        p.push(".gitconfig");
-        PathBuf::from(p)
+        gitconfig_beside(&self.target)
     }
 
     fn alternates(&self) -> PathBuf {
-        let mut p = self.target.clone().into_os_string();
-        p.push(".alternates");
-        PathBuf::from(p)
+        alternates_beside(&self.target)
     }
 
     /// Writes [`Self::alternates_overlay`], when there is one, where [`Self::bwrap_args`] binds it from.
@@ -322,6 +318,18 @@ impl Profile {
         fs::write(self.gitconfig(), GIT_IDENTITY)
             .map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
     }
+}
+
+fn gitconfig_beside(target: &Path) -> PathBuf {
+    let mut p = target.as_os_str().to_owned();
+    p.push(".gitconfig");
+    PathBuf::from(p)
+}
+
+fn alternates_beside(target: &Path) -> PathBuf {
+    let mut p = target.as_os_str().to_owned();
+    p.push(".alternates");
+    PathBuf::from(p)
 }
 
 /// The repository's git directory a worktree's `.git` file points into (`gitdir: …/worktrees/x`),
@@ -523,6 +531,9 @@ pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
         if kept < keep {
             kept += 1;
         } else if fs::remove_dir_all(&p).is_ok() {
+            for beside in [gitconfig_beside(&p), alternates_beside(&p)] {
+                let _ = fs::remove_file(beside);
+            }
             removed.push(p);
         }
     }
@@ -1246,6 +1257,24 @@ mod tests {
         assert!(live.exists() && current.exists() && newer.exists());
         drop(held);
         assert_eq!(prune_targets(d.path(), &current, 2), [live]);
+    }
+
+    #[test_id(tker4jh)]
+    #[test]
+    fn a_pruned_target_takes_the_files_kept_beside_it_with_it() {
+        let d = testkit::TempDir::new("sandbox-prune-sidecars");
+        let p = Profile {
+            target: d.path().join("t-gone"),
+            alternates_overlay: Some("x\n".into()),
+            ..profile()
+        };
+        fs::create_dir(&p.target).unwrap();
+        p.write_gitconfig().unwrap();
+        p.write_alternates().unwrap();
+        let current = d.path().join("t-current");
+        fs::create_dir(&current).unwrap();
+        assert_eq!(prune_targets(d.path(), &current, 1), [p.target.clone()]);
+        assert!(!p.gitconfig().exists() && !p.alternates().exists());
     }
 
     #[test_id(ttc2c7f)]
