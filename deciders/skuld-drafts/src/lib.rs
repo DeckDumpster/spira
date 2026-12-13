@@ -656,7 +656,7 @@ fn show(id: &str) -> Effect {
 fn list(label: &str) -> Effect {
     Effect::Probe(Request::store_call(
         &format!("{NAME}:list"),
-        &["content", "list", "--label", label, "--all", "--limit", "0", "--json"],
+        &["content", "list", "--label", label, "--all", "--limit", "0", "--descriptions", "--json"],
         FILE_DEADLINE_MS,
     ))
 }
@@ -2348,6 +2348,20 @@ mod tests {
         world.listing = "not json".into();
         let d = catchup_turn(&at(40), &world, NOW);
         assert!(!d.carry.catchup.listed && d.next_wake_ms.is_none());
+    }
+
+    #[test_id(tmlklah)]
+    #[test]
+    fn the_listing_asks_for_the_narrow_read_and_still_finds_ids_origins_and_created_times() {
+        let asked: Vec<String> = match list("skuld") {
+            Effect::Probe(r) => store_argv(&r.input).expect("a store call"),
+            other => panic!("{other:?}"),
+        };
+        assert!(asked.iter().any(|a| a == "--descriptions"), "{asked:?}");
+        let printed = link_rows(&[("sp-r", None, "2026-01-01T00:00:00Z"), ("sp-r2", Some("sp-r"), "2026-01-02T00:00:00Z")]);
+        assert_eq!(listed(&printed).unwrap(), (vec!["sp-r".to_string(), "sp-r2".into()], vec!["sp-r".to_string()]));
+        let found = links(&printed).unwrap();
+        assert_eq!((found[1].id.as_str(), found[1].origin.as_deref(), found[1].created.as_str()), ("sp-r2", Some("sp-r"), "2026-01-02T00:00:00Z"));
     }
 
     fn gaps_over(titles: &[&str], n: u32) -> (String, String) {

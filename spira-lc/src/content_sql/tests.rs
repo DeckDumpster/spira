@@ -205,6 +205,124 @@ fn a_list_of_parents_finds_the_children_of_each_in_one_read() {
     assert_eq!(seen[0], "SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id IN ('sp-e','sp-f')");
 }
 
+#[test_id(tegj087)]
+#[test]
+fn a_descriptions_list_reads_three_fields_and_fills_nothing() {
+    let f = Fake {
+        issues: vec![issue("sp-a", "A")],
+        ..Fake::default()
+    };
+    let out: Value =
+        serde_json::from_str(&answer(&f, DB, &v(&["list", "--descriptions", "--json"])).unwrap())
+            .unwrap();
+    assert_eq!(
+        out,
+        json!([{ "id": "sp-a", "description": "the body", "created_at": "2026-11-01T00:00:00Z" }])
+    );
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "no comment, label or edge read: {seen:?}");
+    let select = select_list(&seen[0]);
+    for col in [
+        "title",
+        "design",
+        "acceptance_criteria",
+        "notes",
+        "metadata",
+    ] {
+        assert!(!select.contains(col), "{col} in {select}");
+    }
+}
+
+#[test_id(th51i3a)]
+#[test]
+fn a_descriptions_list_cannot_also_be_brief() {
+    let e = parse(&v(&["list", "--brief", "--descriptions"])).unwrap_err();
+    assert!(e.contains("--descriptions") && e.contains("--brief"), "{e}");
+}
+
+#[test_id(t49jmh6)]
+#[test]
+fn a_label_list_over_closed_beads_reads_the_ids_by_the_label_index_and_reads_them_by_id() {
+    for reach in [&["--all"][..], &["--status", "closed"]] {
+        let f = Fake {
+            issues: vec![issue("sp-a", "A")],
+            reply: Mutex::new(vec![
+                json!({ "issue_id": "sp-a" }),
+                json!({ "issue_id": "sp-b" }),
+            ]),
+            ..Fake::default()
+        };
+        let args = [&["list", "--label", "tag", "--limit", "0"][..], reach].concat();
+        answer(&f, DB, &v(&args)).unwrap();
+        let seen = f.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen[0],
+            "SELECT issue_id FROM `beads`.labels WHERE label = 'tag'"
+        );
+        assert!(
+            seen[1].contains("id IN ('sp-a','sp-b')") && !seen[1].contains(".labels"),
+            "no subquery for the planner to scan under: {}",
+            seen[1]
+        );
+        assert!(seen[1].contains("issue_type NOT IN"), "{}", seen[1]);
+    }
+}
+
+#[test_id(t51b0wt)]
+#[test]
+fn a_label_list_narrowed_by_open_status_or_a_time_window_keeps_the_one_statement() {
+    for narrowed in [&[][..], &["--all", "--closed-after", "2026-11-01"]] {
+        let f = Fake {
+            issues: vec![issue("sp-a", "A")],
+            ..Fake::default()
+        };
+        answer(
+            &f,
+            DB,
+            &v(&[&["list", "--label", "tag"][..], narrowed].concat()),
+        )
+        .unwrap();
+        let sql = first_sql(&f);
+        assert!(
+            sql.contains(".issues") && sql.contains(".labels WHERE label = 'tag'"),
+            "{sql}"
+        );
+    }
+}
+
+#[test_id(tlbz0d1)]
+#[test]
+fn several_labels_select_the_ids_carrying_all_of_them() {
+    let f = Fake {
+        issues: vec![issue("sp-a", "A")],
+        reply: Mutex::new(vec![json!({ "issue_id": "sp-a" })]),
+        ..Fake::default()
+    };
+    answer(&f, DB, &v(&["list", "--all", "--label", "a,b"])).unwrap();
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen[1],
+        "SELECT issue_id FROM `beads`.labels WHERE label = 'b'"
+    );
+    assert!(seen[2].contains("id IN ('sp-a')"), "{}", seen[2]);
+}
+
+#[test_id(teyp1fx)]
+#[test]
+fn a_label_no_bead_carries_reads_no_issue() {
+    let f = Fake {
+        issues: vec![issue("sp-a", "A")],
+        ..Fake::default()
+    };
+    let out = answer(&f, DB, &v(&["list", "--all", "--label-any", "x,y"])).unwrap();
+    assert_eq!(out, "[]");
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        ["SELECT issue_id FROM `beads`.labels WHERE label IN ('x','y')"]
+    );
+}
+
 #[test_id(t8uta4v)]
 #[test]
 fn a_parent_whose_children_were_never_read_selects_nothing() {
@@ -331,7 +449,7 @@ fn changed_after_is_read_one_statement_per_source_each_ordered_by_its_window_col
     );
     let l = parsed_list(&[&args[..], &["--status", "open", "--parent", "sp-e"]].concat());
     let w = List {
-        changed: Some(v(&["sp-a"])),
+        read_ids: Some(v(&["sp-a"])),
         children: Some(v(&["sp-c"])),
         ..l
     }
