@@ -166,6 +166,16 @@ pub fn certified(
     };
     let policy = round_policy(w, repo)?;
     let found = round_cert(w, repo, s, &tree);
+    let lint_refused = policy.as_ref().is_some_and(|p| !p.text_lands_by_lint());
+    if lint_refused
+        && found
+            .as_ref()
+            .is_some_and(|c| c.source == gate::cert::Source::LintOnly)
+    {
+        return Err(format!(
+            "{head}'s tree {tree} in {repo} carries only a lint-only certificate, and the check policy of {repo} sets text_lands_by_lint = false: cut a round with batcher, whose GREEN certifies it"
+        ));
+    }
     let certifies = |c: &gate::cert::Cert| match (&c.source, &policy) {
         (gate::cert::Source::LintOnly, _) | (gate::cert::Source::Round, None) => Ok(()),
         (gate::cert::Source::Round, Some(p)) => {
@@ -225,6 +235,12 @@ pub fn round_policy(
             .map(|p| p.filter(|p| p.governs_rounds()))
             .map_err(|e| format!("the registered check policy of {repo} cannot be read: {e}")),
     }
+}
+
+/// Whether `repo` may land a change by lint. A policy that cannot be read says no, so the change
+/// goes to the gate, which refuses on it.
+pub fn text_lands_by_lint(w: &World, repo: &str) -> bool {
+    round_policy(w, repo).is_ok_and(|p| p.is_none_or(|p| p.text_lands_by_lint()))
 }
 
 /// An ungated landing's provenance: who broke the glass, why, and the commit in the head's

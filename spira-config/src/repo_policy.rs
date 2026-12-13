@@ -267,6 +267,21 @@ mod tests {
         .unwrap();
     }
 
+    #[test_id(t77ho7b)]
+    #[test]
+    fn show_prints_a_text_lands_by_lint_opt_out() {
+        let b = doc("queue.local");
+        set(
+            "r",
+            "home",
+            &format!("text_lands_by_lint = false\n{POLICY}{ROUND}"),
+            &b.t,
+        )
+        .unwrap();
+        let shown = show("r", &b.t).unwrap();
+        assert!(shown.contains("text_lands_by_lint = false"), "{shown}");
+    }
+
     #[test_id(tdcbqq6)]
     #[test]
     fn a_policy_that_cannot_be_read_is_an_error_never_an_absent_policy() {

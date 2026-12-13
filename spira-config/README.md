@@ -145,6 +145,11 @@ leaves round evidence valid, and the reverse. A round of such a repository is ce
 round check, and lands only on a recorded pass of them for its tree under the identity in force
 (see `queue`'s README).
 
+`text_lands_by_lint = false`, a top-level field, makes a `queue.local` repository land nothing by lint: a
+text-only tip is gated at `queue submit` and rides a round, and a lint-only certificate is no evidence to
+`queue land-local` or to direct publication. Absent, it is `true`: a text-only tip lands by its lint. No other
+mode reads it, and it is part of neither identity.
+
 A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
 the policy fixes what runs, not what a script of the tree does.
 
