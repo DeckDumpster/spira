@@ -209,7 +209,7 @@ mod tests {
         let (why, creates) = refused(
             Store {
                 beads: "not json",
-                live: "[]",
+                live: READY_ONE,
                 calls: Mutex::default(),
             },
             guard,
