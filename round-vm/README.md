@@ -87,6 +87,20 @@ backend, endpoint, daemon ID and image ID in `round-container-backend` beside it
 round VM always uses the VM's Podman, whatever the controller selected; the controller's Docker keys are
 not sent to it.
 
+A test that needs a real rootless Docker daemon lives in the `rootless_docker` module of
+`tests/it` and is gated `#[cfg(feature = "docker-rootless")]`. A round runs those tests in a pass of
+their own, the only one handed a daemon, which is nobody's own, as `SPIRA_CONTAINER_BACKEND=docker`
+and `SPIRA_DOCKER_HOST`:
+
+- a round VM's image runs a rootless `dockerd` under its own user, `spira-docker` (`ami-setup.sh`);
+- a pass on this host uses `spira-test-docker.service`, podman's Docker-compatible API over a store of its
+  own, at `SPIRA_TEST_DOCKER_SOCKET` (empty: `<run>/test-docker/spira-test-docker.sock`), with the
+  `docker` client the harness finds. It runs as the operator, so a test can mount what the operator can read.
+
+The test sandbox hands in only a socket named `spira-test-docker.sock`, never the caller's own
+`SPIRA_DOCKER_HOST`. A pass whose daemon does not answer, or is not rootless, ends with exit 3, not judged,
+naming the need and the endpoint; the test itself faults the same way when run without one.
+
 A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
 verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
 blamed. It is never read as an absent image and a round never falls to the other backend.

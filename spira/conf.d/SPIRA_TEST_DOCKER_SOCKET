@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=testenv
+DOC=WHERE THIS HOST'S TEST-ONLY CONTAINER DAEMON LISTENS (spira-test-docker.service, podman's Docker-compatible API over its own store), an absolute path ending in spira-test-docker.sock. Empty is <run>/test-docker/spira-test-docker.sock. Never the operator's own daemon socket.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # EMPTY IS <run>/test-docker/spira-test-docker.sock, derived by its readers.
+    : "${SPIRA_TEST_DOCKER_SOCKET:=}"
+SPIRA_CONF_DEFAULT_EOF

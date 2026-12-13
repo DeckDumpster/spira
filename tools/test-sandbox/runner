@@ -14,7 +14,7 @@
 # destination and binds cargo-config.toml, which is .cargo/config.toml without its target runner,
 # over the workspace's, so cargo inside resolves no runner. Every directory the home already
 # holds comes back empty and writable, so a write to the install lands in tmpfs and never on
-# disk. It differs in hiding both $HOME and the passwd entry's home, and in binding back a round's
+# disk. It differs in handing in the round image's Docker daemon when one is named, in hiding both $HOME and the passwd entry's home, and in binding back a round's
 # env.
 #
 # No test runs as uid 0: a root caller's tests run as uid and gid 1001, the test image's
@@ -148,6 +148,23 @@ setenv SPIRA_HOME "$workspace/spira"
 # lets the bound cargo config name a wrapper the sandbox hides.
 setenv RUSTC_WRAPPER ""
 setenv GIT_CONFIG_SYSTEM "$gitconfig"
+# Only a daemon run for tests alone is handed in, never the caller's SPIRA_DOCKER_HOST: its socket
+# carries a name no daemon of anyone's own has.
+if [ -n "${SPIRA_TEST_DOCKER_HOST:-}" ]; then
+    case "$SPIRA_TEST_DOCKER_HOST" in
+        unix:///*/spira-test-docker.sock) ;;
+        *) die "SPIRA_TEST_DOCKER_HOST=$SPIRA_TEST_DOCKER_HOST is not a test-only daemon's socket (spira-test-docker.sock); refusing to hand it to tests" ;;
+    esac
+    setenv SPIRA_TEST_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
+    setenv SPIRA_CONTAINER_BACKEND docker
+    setenv SPIRA_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
+fi
+# The client a host round names, when the system directories hold none.
+if [ -n "${SPIRA_TEST_DOCKER_BIN:-}" ]; then
+    path="$SPIRA_TEST_DOCKER_BIN:$path"
+    setenv PATH "$path"
+    setenv SPIRA_TEST_DOCKER_BIN "$SPIRA_TEST_DOCKER_BIN"
+fi
 
 identity='[user]\n\tname = spirauser\n\temail = spirauser@localhost\n'
 printf -v identity_text "$identity"
@@ -194,6 +211,7 @@ fi
 t="$(toolchain_of "$1")" && [ "$t" != "$cargo_home" ] && ro+=("$t")
 ro+=("$home/.local/lib/spira-env")
 ro+=("$home/spira-env")
+if [ -n "${SPIRA_TEST_DOCKER_HOST:-}" ]; then d="${SPIRA_TEST_DOCKER_HOST#unix://}"; ro+=("${d%/*}"); fi
 prev=""
 for w in "$@"; do
     # bwrap binds a destination path as given, so a relative one is made absolute first.
