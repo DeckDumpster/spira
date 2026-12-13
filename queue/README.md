@@ -309,7 +309,9 @@ every refusal leaving nothing changed:
 4. A certificate exists for the head's tree. A certificate is matched by repository and tree alone and
    carries no expiry, since a tree is immutable. Only a round's green or a lint-only certificate counts. A
    gate pass does not certify a landing: the gate runs a budgeted selection, not the full corpus. A
-   certificate for another tree, such as a member's own tree before it was merged, counts for nothing.
+   certificate for another tree, such as a member's own tree before it was merged, counts for nothing. Where the
+   repository's check policy sets `text_lands_by_lint = false`, a lint-only certificate counts for nothing
+   either, here or at publication, and `submit` and `round open` never land a text-only tip by lint.
 5. With `--worktree`, the worktree's `HEAD` has the head's tree and its `target/release` holds at least one
    executable.
 6. For the harness repository while a release is in force (`<releases>/current` exists), the release can be
@@ -488,7 +490,7 @@ decided from, and the landed head) by one path that `queue publish` and the `pub
 still publishes by `push` to that remote and branch, the landing ref is still at the head, nothing holds
 the publication, the range landed a bead, and the head has its evidence (a full-suite pass, a logged
 override for `queue publish`, or a lint-only certificate on every landing since a commit with a pass or
-since the remote revision). The expected revision must be an ancestor of the head. The update is made
+since the remote revision, unless the policy lets nothing land by lint). The expected revision must be an ancestor of the head. The update is made
 conditionally: it takes effect only if the branch is still at the expected revision, and a plan that has
 gone stale writes nothing. A publication is settled when the remote branch is read holding the head, so an
 update whose reply was lost is settled by reading the remote, without a second update. Settling writes a

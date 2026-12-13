@@ -13576,6 +13576,22 @@ fn open_skips_a_text_only_member_and_says_it_lands_by_lint() {
     assert!(!t.err().contains("sp-b:") && !t.qfile("round").exists());
 }
 
+#[test_id(t0m8tax)]
+#[test]
+fn open_admits_a_text_only_member_where_the_policy_opts_out_of_lint() {
+    let mut t = round_world();
+    super::opt_out_of_lint(&mut t);
+    t.git.stat("local/main", "ta", &[("law/x.toml", 2, 0)]);
+    t.git.ancestor("b0", "ta");
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert!(!t.err().contains("text-only"), "{}", t.err());
+}
+
 #[test_id(tjtmbh4)]
 #[test]
 fn open_admits_a_text_only_harness_member_the_release_in_force_cannot_lend_to() {

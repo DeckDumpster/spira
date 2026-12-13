@@ -430,7 +430,15 @@ fn standing<G: Ground + ?Sized>(
         };
     };
     match found {
-        Some((_, c)) if c.source == gate::cert::Source::LintOnly => Standing::Continues,
+        Some((tree, c)) if c.source == gate::cert::Source::LintOnly => {
+            if policy.text_lands_by_lint() {
+                Standing::Continues
+            } else {
+                Standing::Lacks(format!(
+                    "no round GREEN for {sha}'s tree {tree}: its lint-only certificate is no evidence under text_lands_by_lint = false"
+                ))
+            }
+        }
         Some((tree, c)) if c.source == gate::cert::Source::Round => {
             match gate::cert::round_evidence_gap(policy, &c) {
                 None => Standing::Ends,
@@ -441,9 +449,9 @@ fn standing<G: Ground + ?Sized>(
     }
 }
 
-/// The head's evidence: a pass (under a round-governing policy, a round GREEN in force), or
-/// every landing it adds since a commit with one (or since the expected remote revision)
-/// certified by lint, or `over`ride.
+/// The head's evidence: a pass (under a round-governing policy, a round GREEN in force), or,
+/// unless that policy lets nothing land by lint, every landing it adds since a commit with one
+/// (or since the expected remote revision) certified by lint, or `over`ride.
 fn evidence<G: Ground + ?Sized>(
     g: &G,
     plan: &Plan,
@@ -868,6 +876,29 @@ mod tests {
             Outcome::Settled { .. }
         ));
         assert_eq!(*f.remote.borrow(), C);
+    }
+
+    #[test_id(t6yooqa)]
+    #[test]
+    fn a_lint_certificate_is_no_evidence_where_the_policy_opts_out_of_lint() {
+        for (lands_by_lint, publishes) in [(Some(false), false), (None, true)] {
+            let f = Fake::new();
+            let mut policy = f.register(&"a".repeat(64));
+            policy.text_lands_by_lint = lands_by_lint;
+            *f.policy.borrow_mut() = Ok(Some(policy.clone()));
+            f.round_green(B, &policy);
+            f.lint_landed(C);
+            let got = apply(&f, &Fake::plan(), None).unwrap();
+            if publishes {
+                assert!(matches!(got, Outcome::Settled { .. }), "{got:?}");
+            } else {
+                let Outcome::Missing(Missing::Evidence { why, .. }) = got else {
+                    panic!("{got:?}");
+                };
+                assert!(why.contains(&tree_of(C)), "{why}");
+                assert_eq!(f.said("push"), 0);
+            }
+        }
     }
 
     #[test_id(tdd4qwx)]

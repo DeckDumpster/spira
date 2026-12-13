@@ -265,18 +265,18 @@ pub fn diff_is_text_only(
     crate::text_only::is_text_only(&paths, &s.text_only)
 }
 
-/// Whether the cut leaves `tip` to land by lint: its whole diff is declared text and it
-/// fast-forwards from `base`. A text-only tip that has fallen behind goes the gate-and-round way,
+/// Whether the cut leaves `tip` to land by lint: its whole diff is declared text, it
+/// fast-forwards from `base` and the repository's policy lets text land so. A text-only tip that has fallen behind goes the gate-and-round way,
 /// which rebases it; so does one the product brief selects, whose submit may have found it held.
 pub fn lands_by_lint(w: &World, c: &Ctx, path: &std::path::Path, base: &str, tip: &str) -> bool {
-    text_only_fast_forward(w, &c.s, path, base, tip)
+    text_only_fast_forward(w, c, path, base, tip)
         && !super::steward::selected(w, c, path, tip)
         && super::land::lent_bins(w, &c.s, &c.r.name, path, tip).is_ok()
 }
 
 fn text_only_fast_forward(
     w: &World,
-    s: &crate::ports::Settings,
+    c: &Ctx,
     path: &std::path::Path,
     base: &str,
     tip: &str,
@@ -284,7 +284,8 @@ fn text_only_fast_forward(
     w.git
         .rev_parse(path, base)
         .is_some_and(|b| w.git.is_ancestor(path, &b, tip))
-        && diff_is_text_only(w, s, path, base, tip)
+        && diff_is_text_only(w, &c.s, path, base, tip)
+        && super::land::text_lands_by_lint(w, &c.r.name)
 }
 
 /// Certify a text-only tip by the lint that already passed on it and land it, never through a
@@ -293,7 +294,7 @@ fn text_only_fast_forward(
 fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str) -> Option<i32> {
     let base = c.r.landref.clone()?;
     // A held tip goes to the gate and waits there; an express or a judged one lands here.
-    if !text_only_fast_forward(w, &c.s, path, &base, tip)
+    if !text_only_fast_forward(w, c, path, &base, tip)
         || super::steward::admit(w, c, path, id, tip, None).is_err()
     {
         return None;
