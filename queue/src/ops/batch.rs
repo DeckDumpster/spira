@@ -5,6 +5,7 @@ use std::path::Path;
 
 use lifecycle::reason::ReturnedReason;
 use spira_config::fact_kind;
+use spira_store::lc_call::REFUSED;
 
 use super::{
     actor, converge_orphans, czar_ok, idents, landing_log, lc_abandon, lc_eject_member,
@@ -341,6 +342,19 @@ pub fn eject(
     } else {
         reason.clone()
     };
+    // Asked before any write of this verb's own, so a refusal leaves everything as it was.
+    let answer = (!batch_id.is_empty())
+        .then(|| lc_eject_member(w, &batch_id, id, "queue", &bounded_text(&why)));
+    if let Some(Err((REFUSED, out))) = &answer {
+        w.err(format!(
+            "queue eject: spira-lc eject-member refused for {id} (rc={REFUSED}): {out}"
+        ));
+        w.err(format!(
+            "queue eject: {id} stays in {} batch {batch_id} — nothing changed",
+            c.r.name
+        ));
+        return FAIL;
+    }
     // The cause row spira-claim classifies: eject (harness) or eject-red (judged). §8 D1.
     // `bead_reopen` carries the suites a recertification must force.
     w.lib.cause_event(id, cause.as_str());
@@ -354,17 +368,15 @@ pub fn eject(
         }
     }
     w.lib.release_claim(id);
-    if !batch_id.is_empty() {
-        let r = bounded_text(&why);
-        match lc_eject_member(w, &batch_id, id, "queue", &r) {
-            Ok(()) => w.out(format!("queue eject: {id} ejected on spira-lc")),
-            Err((rc, out)) => {
-                failed = true;
-                w.err(format!(
-                    "queue eject: spira-lc eject-member refused for {id} (rc={rc}): {out}"
-                ));
-            }
+    match answer {
+        Some(Ok(())) => w.out(format!("queue eject: {id} ejected on spira-lc")),
+        Some(Err((rc, out))) => {
+            failed = true;
+            w.err(format!(
+                "queue eject: spira-lc eject-member refused for {id} (rc={rc}): {out}"
+            ));
         }
+        None => {}
     }
     // eject-member requeues the member, so the walk to REWORK must follow it: done
     // first, the requeue would undo it and the next cut would re-batch the bead.

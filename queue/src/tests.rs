@@ -1729,6 +1729,8 @@ struct FLc {
     batch_read_fails: Cell<bool>,
     activated: std::rc::Rc<Cell<bool>>,
     eject_refused: Cell<bool>,
+    /// `eject-member` always answers this exit code and text.
+    eject_answer: Cell<Option<(i32, &'static str)>>,
     eject_refused_by_a_pass_starting: Cell<bool>,
     /// `eject-member` is refused once the batch has been sent a Failed: the row has no run.
     eject_refused_while_running: Cell<bool>,
@@ -1812,6 +1814,7 @@ impl Default for FLc {
             activated: Default::default(),
             batch_states: RefCell::default(),
             eject_refused: Cell::new(false),
+            eject_answer: Cell::new(None),
             eject_refused_by_a_pass_starting: Cell::new(false),
             eject_refused_while_running: Cell::new(false),
             event_refused: Cell::new(None),
@@ -2251,6 +2254,9 @@ impl Lc for FLc {
                 "refused: Some(PassRunning { state: \"CI_RUNNING (pass 1, phase suites)\", .. })"
                     .into(),
             ));
+        }
+        if let Some((rc, out)) = self.eject_answer.get() {
+            return Err((rc, out.into()));
         }
         if self.eject_refused.get() {
             return Err((3, "IllegalTransition".into()));
@@ -4058,6 +4064,84 @@ fn an_eject_that_settles_runs_no_sweep() {
         t.err()
     );
     assert!(!t.lc.has("requeue-orphans"), "{:?}", t.lc.calls.borrow());
+}
+
+const PASS_REFUSAL: &str =
+    "refused: Some(PassRunning { state: \"CI_RUNNING\", exit: \"wait for the pass\" })";
+
+#[test_id(t35ctx7)]
+#[test]
+fn a_refused_eject_changes_nothing_and_prints_the_refusal() {
+    for args in [
+        &["eject", "sp-a", "--reason", "x"][..],
+        &["eject", "sp-a", "--reason", "x", "--red", "--suites", "s"][..],
+    ] {
+        let t = T::new(LandMode::Queue);
+        let record =
+            "pr=12\nbranch=spira/queue/x\nmembers=sp-a:ta sp-b:tb\nbatch_id=spira-1\nversion=3\n";
+        t.open_record(record);
+        fs::write(t.qfile("red-tips"), "sp-b tb\n").unwrap();
+        t.lc.eject_answer.set(Some((3, PASS_REFUSAL)));
+        assert_eq!(t.run(args), 1, "{}", t.err());
+        assert!(
+            t.lc.has("eject-member spira-1 sp-a"),
+            "POSITIVE CONTROL: {:?}",
+            t.lc.calls.borrow()
+        );
+        for write in ["abandon-batch", "requeue-orphans", "event "] {
+            assert!(!t.lc.has(write), "{write}: {:?}", t.lc.calls.borrow());
+        }
+        assert!(
+            t.lib.calls.borrow().is_empty(),
+            "{:?}",
+            t.lib.calls.borrow()
+        );
+        assert!(t.lib.mails.borrow().is_empty());
+        assert!(
+            t.forge.calls.borrow().is_empty(),
+            "{:?}",
+            t.forge.calls.borrow()
+        );
+        assert_eq!(fs::read_to_string(t.qfile("open")).unwrap(), record);
+        assert_eq!(
+            fs::read_to_string(t.qfile("red-tips")).unwrap(),
+            "sp-b tb\n"
+        );
+        let err = t.err();
+        assert!(err.contains(PASS_REFUSAL), "{err}");
+        assert!(
+            err.contains("spira-1") && err.contains("nothing changed"),
+            "{err}"
+        );
+    }
+}
+
+#[test_id(t4uyfl1)]
+#[test]
+fn a_refused_eject_member_is_not_swept_and_a_cannot_tell_still_is() {
+    for (rc, out, swept) in [(3, PASS_REFUSAL, false), (2, "cannot tell: deadline", true)] {
+        let t = T::new(LandMode::Queue);
+        t.lc.eject_answer.set(Some((rc, out)));
+        let answer =
+            t.with_world(|w| crate::ops::lc_eject_member(w, "spira-1", "sp-a", "queue", "x"));
+        assert_eq!(answer, Err((rc, out.to_string())));
+        assert_eq!(
+            t.lc.has("requeue-orphans"),
+            swept,
+            "rc={rc}: {:?}",
+            t.lc.calls.borrow()
+        );
+    }
+}
+
+#[test_id(tqte9zn)]
+#[test]
+fn an_abandon_that_did_not_apply_sweeps_the_orphans() {
+    let t = T::new(LandMode::Queue);
+    t.lc.no_batch_row.set(true);
+    let answer = t.with_world(|w| crate::ops::lc_abandon(w, "spira-1", "queue", "x"));
+    assert!(answer.is_err(), "{answer:?}");
+    assert!(t.lc.has("requeue-orphans"), "{:?}", t.lc.calls.borrow());
 }
 
 // covers: UC-landing-merge-queue-29
