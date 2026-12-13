@@ -54,7 +54,7 @@ statement = "a dwarf's fuse reads `?` with no worktree and a positive number of 
 [[use_case]]
 id = "UC-cockpit-observability-16"
 tier = "T1"
-statement = "`SP_RATELIM_7D_*` and `SP_RATELIM_AGE`: the keys are the account whose reading was seen last, from its own reading alone, never compared with another account's; a window its events do not report is `-` and an account with no reading is `?`"
+statement = "`SP_RATELIM<i>_*`: every builder roster account is published in roster order, each from its own reading alone, with the percent used and reset of its five-hour and seven-day windows; a window its reading has no live value for is `-`, an account with no reading is listed as `?`, and an unreadable roster lists none (`SP_RATELIM_N` is `?`)"
 
 [[use_case]]
 id = "UC-cockpit-observability-17"
@@ -250,7 +250,7 @@ launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
 [[use_case]]
 id = "UC-cockpit-observability-52"
 tier = "T1"
-statement = "The ops pane and lifecycle page show the 7-day window's use, time-to-full and reset, and the Concierge session's archive state, under the banner; an unread field is `?`."
+statement = "The ops pane and lifecycle page show one line per roster account, with each live window's use and US Pacific reset time, the 7-day time-to-full and the reading's age, and the Concierge session's archive state, under the banner; an unread field is `?`."
 
 [[use_case]]
 id = "UC-cockpit-observability-53"

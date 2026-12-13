@@ -1,6 +1,6 @@
 use super::*;
 use decider::{Change, Facts};
-use unit_model::UnitHandle;
+use unit_model::{UnitFacts, UnitHandle, UnitState, UNIT_FACTS};
 
 const NOW: u64 = 1_000_000;
 const INTERVAL_MS: u64 = 300_000;
@@ -671,25 +671,213 @@ fn a_deadline_with_no_run_id_stops_nothing() {
     assert_eq!(d.carry.state, Phase::Running);
 }
 
-#[test_id(tsxpysj)]
+fn timed_out(name: &str, lost_at_restart: bool) -> Event {
+    answered(name, Outcome::TimedOut { lost_at_restart })
+}
+
+/// A carry mid-attempt, with a red already counted.
+fn mid(state: Phase) -> Carry {
+    Carry {
+        red: 1,
+        red_why: Some("before".into()),
+        red_since: Some(NOW - 1),
+        head: Some("head-a".into()),
+        sweeping: Some("p".into()),
+        wanted: Some("p".into()),
+        ..at(state)
+    }
+}
+
+#[test_id(tt8a2vz)]
 #[test]
-fn a_request_that_timed_out_or_was_lost_at_a_restart_changes_nothing() {
-    for state in [
-        Phase::Preparing,
-        Phase::Briefing,
-        Phase::Starting,
-        Phase::Recording,
+fn an_intake_install_that_never_answered_asks_for_the_brief_as_a_failed_one_does() {
+    for lost in [false, true] {
+        let d = take(timed_out(INTAKE_INSTALL, lost), &mid(Phase::Preparing), NOW);
+        assert_eq!(d.carry.state, Phase::Briefing);
+        assert_eq!(names(&d), [BRIEF]);
+        assert_eq!(d.next_wake_ms, None);
+    }
+}
+
+#[test_id(tq9ihid)]
+#[test]
+fn a_brief_that_never_answered_is_a_harness_red_that_records_and_cleans_up() {
+    for (lost, why) in [
+        (false, "persona.ops.brief timed out"),
+        (true, "persona.ops.brief was lost at a restart"),
     ] {
-        for name in [
-            INTAKE_INSTALL,
-            BRIEF,
-            UNIT_START,
-            LEDGER,
-            CLEANUP,
-            UNIT_STOP,
+        let d = take(timed_out(BRIEF, lost), &mid(Phase::Briefing), NOW);
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!(names(&d), [LEDGER, CLEANUP]);
+        assert_eq!(d.carry.red_why.as_deref(), Some(why));
+        let l = line(requests(&d)[0]);
+        assert_eq!((l.detail.as_str(), l.why.as_deref()), ("harness-red", Some(why)));
+        assert_eq!(d.next_wake_ms, None);
+    }
+}
+
+#[test_id(tplglzq)]
+#[test]
+fn a_cleanup_that_never_answered_returns_to_idle_and_wakes_as_a_finished_one_does() {
+    for lost in [false, true] {
+        let d = take(timed_out(CLEANUP, lost), &mid(Phase::Recording), NOW);
+        assert_eq!((d.carry.state, d.carry.run_id.clone()), (Phase::Idle, None));
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+        assert_eq!(d.next_wake_ms, Some(NOW + INTERVAL_MS));
+    }
+}
+
+#[test_id(tq6jfd9)]
+#[test]
+fn a_session_start_that_never_answered_asks_the_unit_manager_and_never_starts_again() {
+    for lost in [false, true] {
+        let d = take(timed_out(UNIT_START, lost), &mid(Phase::Starting), NOW);
+        assert_eq!(d.carry.state, Phase::Starting);
+        assert_eq!(names(&d), [UNIT_FACTS]);
+        let handle: UnitHandle = serde_json::from_str(&requests(&d)[0].input).unwrap();
+        assert_eq!(handle, UnitHandle::of(NAME, RUN).unwrap());
+    }
+}
+
+/// The turn that answers the `unit.facts` asked after a `unit.start` that never answered.
+fn facts_answer(lost: bool, outcome: Outcome) -> Decision<Carry> {
+    let asked = take(timed_out(UNIT_START, lost), &mid(Phase::Starting), NOW);
+    take(answered(UNIT_FACTS, outcome), &asked.carry, NOW + 7)
+}
+
+fn facts(state: UnitState, exit: Option<Exit>) -> Outcome {
+    let facts = UnitFacts {
+        state,
+        exit,
+        ..UnitFacts::absent()
+    };
+    Outcome::Succeeded(serde_json::to_string(&facts).unwrap())
+}
+
+#[test_id(t3y1eil)]
+#[test]
+fn a_start_whose_unit_runs_is_a_started_session_with_its_deadline_armed() {
+    for state in [
+        UnitState::Activating,
+        UnitState::Active,
+        UnitState::Deactivating,
+    ] {
+        let d = facts_answer(true, facts(state, None));
+        assert_eq!(d.carry.state, Phase::Running);
+        assert_eq!((d.carry.red, d.carry.started_at), (0, Some(NOW + 7)));
+        assert_eq!(d.carry.swept_head.as_deref(), Some("head-a"));
+        assert_eq!(names(&d), [LEDGER]);
+        let l = line(requests(&d)[0]);
+        assert_eq!((l.what.as_str(), l.detail.as_str()), ("awake", "sweep"));
+        assert_eq!(d.next_wake_ms, Some(NOW + 7 + RUN_DEADLINE_MS));
+    }
+}
+
+#[test_id(tfvdcgt)]
+#[test]
+fn a_start_whose_unit_has_ended_is_recorded_with_its_exit_and_cleaned_up() {
+    for (state, exit, rc) in [
+        (UnitState::Inactive, Some(Exit::Code(3)), 3),
+        (UnitState::Failed, Some(Exit::Signal(9)), 137),
+        (UnitState::Inactive, None, 1),
+    ] {
+        let d = facts_answer(false, facts(state, exit));
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!((d.carry.red, d.carry.swept_head.as_deref()), (0, Some("head-a")));
+        assert_eq!(names(&d), [LEDGER, CLEANUP]);
+        let l = line(requests(&d)[0]);
+        assert_eq!((l.what.as_str(), l.rc), ("done", Some(rc)));
+    }
+}
+
+#[test_id(tphjjyh)]
+#[test]
+fn a_start_with_no_unit_is_a_harness_red() {
+    for (lost, why) in [
+        (false, "unit.start timed out and no unit runs"),
+        (true, "unit.start was lost at a restart and no unit runs"),
+    ] {
+        let d = facts_answer(lost, facts(UnitState::Absent, None));
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!(d.carry.red_why.as_deref(), Some(why));
+        assert_eq!(names(&d), [LEDGER, CLEANUP]);
+    }
+}
+
+#[test_id(tvzplhj)]
+#[test]
+fn a_session_that_ends_before_its_start_is_answered_is_recorded_as_ended() {
+    let unanswered = take(timed_out(UNIT_START, true), &mid(Phase::Starting), NOW).carry;
+    for starting in [mid(Phase::Starting), unanswered] {
+        let d = take(ran(Exit::Code(3)), &starting, NOW + 1);
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!((d.carry.red, d.carry.swept_head.as_deref()), (0, Some("head-a")));
+        assert_eq!(names(&d), [LEDGER, CLEANUP]);
+        assert_eq!(line(requests(&d)[0]).rc, Some(3));
+        let late = take(
+            answered(UNIT_FACTS, facts(UnitState::Absent, None)),
+            &d.carry,
+            NOW + 2,
+        );
+        assert!(late.effects.is_empty(), "{:?}", late.effects);
+        assert_eq!(late.carry, d.carry);
+    }
+}
+
+#[test_id(tfcjmp7)]
+#[test]
+fn the_end_of_another_run_does_not_end_the_start_in_flight() {
+    let other = Event::Heard {
+        tag: UNIT_RAN.into(),
+        body: ran_body((NAME, "r0"), Exit::Code(0)),
+    };
+    unchanged(Phase::Starting, other);
+}
+
+#[test_id(tpjhwwg)]
+#[test]
+fn a_start_whose_unit_cannot_be_read_is_stopped_and_is_a_harness_red() {
+    for outcome in [
+        Outcome::Failed("no bus".into()),
+        Outcome::Succeeded("not facts".into()),
+        Outcome::TimedOut {
+            lost_at_restart: false,
+        },
+        Outcome::TimedOut {
+            lost_at_restart: true,
+        },
+    ] {
+        let d = facts_answer(true, outcome);
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!(
+            d.carry.red_why.as_deref(),
+            Some("unit.start's outcome could not be read")
+        );
+        assert_eq!(names(&d), [UNIT_STOP, LEDGER, CLEANUP]);
+        let handle: UnitHandle = serde_json::from_str(&requests(&d)[0].input).unwrap();
+        assert_eq!(handle, UnitHandle::of(NAME, RUN).unwrap());
+    }
+}
+
+#[test_id(te822z0)]
+#[test]
+fn a_ledger_or_stop_that_never_answered_or_a_late_answer_from_a_phase_left_changes_nothing() {
+    use Phase::*;
+    let all = [
+        Idle, Preparing, Briefing, Starting, Running, Stopping, Recording,
+    ];
+    for lost in [false, true] {
+        for (name, made_in) in [
+            (LEDGER, None),
+            (UNIT_STOP, None),
+            (INTAKE_INSTALL, Some(Preparing)),
+            (BRIEF, Some(Briefing)),
+            (UNIT_START, Some(Starting)),
+            (CLEANUP, Some(Recording)),
+            (UNIT_FACTS, None),
         ] {
-            for lost_at_restart in [false, true] {
-                unchanged(state, answered(name, Outcome::TimedOut { lost_at_restart }));
+            for state in all.into_iter().filter(|s| Some(*s) != made_in) {
+                unchanged(state, timed_out(name, lost));
             }
         }
     }

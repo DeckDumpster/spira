@@ -8,4 +8,4 @@
 
 **Library:** `deciders`; `dwarf` (`ops_sweep`) and `release` in `worker-host`
 
-**On failure:** A wake in any state but idle starts nothing. A unit that never reports its end leaves the machine running, then stopping at the deadline. No wanted sweep, a halt or a missing rune ends the pass silently.
+**On failure:** A wake in any state but idle starts nothing. A request that times out or is lost at a restart ends its phase as its failure does; an unanswered `unit.start` is never re-sent but settled by `unit.facts` (running, ended, never started, or unreadable and so stopped). A unit that never reports its end leaves the machine running, then stopping at the deadline. No wanted sweep, a halt or a missing rune ends the pass silently.

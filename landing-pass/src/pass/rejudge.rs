@@ -3,10 +3,9 @@
 //! and nothing here charges an attempt.
 
 use super::{blocks_gate, Flow, Pass, Walk};
-use crate::gateq::Job as GateJob;
 use crate::lifecycle::Red;
 use crate::model::{BeadRow, GateOutcome, GateRun, JudgedRed};
-use crate::order::{basefail_fix_decision, is_base_fix};
+use crate::order::basefail_fix_decision;
 use crate::util::tail_lines;
 use spira_config::unit_tier::DenyList;
 use std::cell::Cell;
@@ -65,8 +64,7 @@ impl Pass<'_> {
         }
         let waiting = format!("The test-registry deny list is no longer the one {name}'s gate judged {br} red under at {tip}. This item is waiting on a re-judge of that same tip: no commit or session is needed. A builder who claims it takes it over, and the re-judge then records nothing on it.");
         if self.s.gate_worker {
-            let fix = is_base_fix(bead.external_ref.as_deref(), name);
-            match q.enqueue(&GateJob::new(name, br, id, tip, fix).with_priority(bead.priority).with_express(bead.express)) {
+            match q.enqueue(&self.gate_job(w, br, id, bead, tip)) {
                 Ok(true) => {
                     self.log(&format!("CHECK6 {id}: deny list changed since the red — {br} queued for gate-worker at {tip}"));
                     self.lib.note(id, &waiting);

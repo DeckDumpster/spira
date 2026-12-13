@@ -668,3 +668,462 @@ fn the_real_session_past_its_cutoff_is_ended_and_gives_no_answer() {
     .unwrap_err();
     assert!(e.contains("cutoff"), "{e}");
 }
+
+/// Reviews `sp-mark`: a branch that turns `base` (committed on `main`) into `change`.
+fn marked_pack(base: &[(&str, &str)], change: &[(&str, &str)]) -> String {
+    let repo = Repo {
+        dir: TempDir::new("test-review-marks"),
+    };
+    std::fs::create_dir_all(repo.root()).unwrap();
+    repo.git(&["init", "-q", "-b", "main"]);
+    base_files(&repo.root());
+    for (path, text) in base {
+        write(&repo.root(), path, text);
+    }
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "spira/sp-mark"]);
+    for (path, text) in change {
+        write(&repo.root(), path, text);
+    }
+    repo.commit("sp-mark: the change");
+    repo.git(&["checkout", "-q", "main"]);
+    let mut fake = with_states(CLEAN);
+    fake.states
+        .insert("sp-mark".to_string(), "SUBMITTED".to_string());
+    let o = review(&repo, fake, &["sp-mark"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    pack_of(&o, 0)
+}
+
+fn section<'a>(pack: &'a str, title: &str) -> &'a str {
+    let from = pack
+        .find(&format!("\n## {title}\n"))
+        .unwrap_or_else(|| panic!("no section {title}:\n{pack}"));
+    let body = &pack[from + title.len() + 5..];
+    &body[..body.find("\n## ").unwrap_or(body.len())]
+}
+
+/// The entry of the marker section for `at` (`file:line`) and `marker`.
+fn entry<'a>(markers: &'a str, at: &str, marker: &str) -> &'a str {
+    let head = format!("### {at} — `{marker}`");
+    let from = markers
+        .find(&head)
+        .unwrap_or_else(|| panic!("no entry {head}:\n{markers}"));
+    let body = &markers[from..];
+    &body[..body[4..].find("\n### ").map_or(body.len(), |p| p + 4)]
+}
+
+#[test_id(trxthxt)]
+#[test]
+fn every_added_marker_is_listed_with_its_line_its_code_and_the_rule_it_exempts() {
+    let src = "pub fn wait_ready() {\n    loop {\n        // clock-safe: polls the ready file\n        std::thread::sleep(D);\n        if ready() {\n            break;\n        }\n    }\n}\n\npub fn run() {\n    // batch-job: a whole-tree walk\n    let _ = Command::new(\"git\")\n        .arg(\"status\")\n        .status();\n    let n = offload_me(); // loop-safe: a local read\n    let label = \"needs-x\"; // literal-ok: a fixture label\n}\n";
+    let test = format!(
+        "{}\nfn old_test() {{\n    // waits-on: the marker file; cap 5s\n    wait_for(\"m\");\n    let exe = bin(); // unit-test-binary: the binary is the subject\n    // sp-abc123: held for the slow box\n    hold(exe);\n    assert_eq!(1, 1);\n}}\n",
+        attr(OLD)
+    );
+    let pack = marked_pack(
+        &[],
+        &[("krate/src/wait.rs", src), ("krate/tests/it.rs", &test)],
+    );
+    let m = section(&pack, "Escape markers");
+    for (at, marker, rule, code) in [
+        (
+            "krate/src/wait.rs:3",
+            "clock-safe:",
+            "test-real-clock",
+            "if ready() {",
+        ),
+        (
+            "krate/src/wait.rs:12",
+            "batch-job:",
+            "call-deadline, core-full-list",
+            ".status();",
+        ),
+        (
+            "krate/src/wait.rs:16",
+            "loop-safe:",
+            "loop-blocking",
+            "let n = offload_me();",
+        ),
+        (
+            "krate/src/wait.rs:17",
+            "literal-ok",
+            "literal-lint",
+            "let label = \"needs-x\";",
+        ),
+        (
+            "krate/tests/it.rs:4",
+            "waits-on:",
+            "time-only-wait",
+            "wait_for(\"m\");",
+        ),
+        (
+            "krate/tests/it.rs:6",
+            "unit-test-binary:",
+            "unit-test-binary",
+            "let exe = bin();",
+        ),
+        (
+            "krate/tests/it.rs:7",
+            "sp-abc123",
+            "no spira-lint rule reads it",
+            "hold(exe);",
+        ),
+    ] {
+        let e = entry(m, at, marker);
+        assert!(
+            e.lines().next().unwrap().ends_with(rule),
+            "{at} {rule}\n{e}"
+        );
+        assert!(e.contains(code), "{at} {code}\n{e}");
+    }
+    let trailing = entry(m, "krate/src/wait.rs:16", "loop-safe:");
+    assert!(!trailing.contains(".status();"), "{trailing}");
+    let poll = entry(m, "krate/src/wait.rs:3", "clock-safe:");
+    assert!(poll.contains("polls the ready file"), "{poll}");
+    assert!(poll.contains("loop {") && poll.contains("break;"), "{poll}");
+}
+
+#[test_id(tk2fwmo)]
+#[test]
+fn a_shell_marker_is_listed_with_the_loop_it_sits_in_and_a_diff_without_one_says_so() {
+    let sh = "#!/bin/bash\nwhile ! test -f ready; do\n    sleep 1 # waits-on: ready; cap 9s\ndone\necho \"BDQ_READ_CONSIDERED=no\"\nBDQ_READ_CONSIDERED=\"the door\" bdq show x\n";
+    let pack = marked_pack(&[], &[("w.sh", sh)]);
+    let m = section(&pack, "Escape markers");
+    let e = entry(m, "w.sh:3", "waits-on:");
+    assert!(
+        e.contains("while ! test -f ready; do") && e.contains("done"),
+        "{e}"
+    );
+    entry(m, "w.sh:6", "BDQ_READ_CONSIDERED=");
+    assert!(!m.contains("### w.sh:5 "), "{m}");
+    let pack = marked_pack(&[], &[("plain.sh", "#!/bin/bash\ntrue\n")]);
+    assert_eq!(
+        section(&pack, "Escape markers").trim(),
+        "none: the reviewed diff adds no exemption marker."
+    );
+}
+
+#[test_id(t0k43iu)]
+#[test]
+fn a_marker_is_found_in_a_quoted_substitution_and_its_continued_command_is_read_whole() {
+    let sh = "#!/bin/bash\nx=\"$(BDQ_READ_CONSIDERED=door bdq show a)\"\ny=\"$(\n    # batch-job: slow\n    walk |\n        sort &&\n        uniq\n)\"\n# waits-on: the socket; cap 2s\nsocat - \"u:$S\" ||\n    retry 'two\nlines'\n";
+    let toml = "[package]\nname = \"t\"\n\n[[test]]\nname = \"it\"\n\n# one-test-program: needs its own environment\n[[test]]\nname = \"env\"\npath = \"tests/env.rs\"\n\n[dependencies]\n";
+    let rs = "pub fn p() {\n    open(); // path-ok: a fixture\n}\n";
+    let pack = marked_pack(
+        &[],
+        &[("w.sh", sh), ("t/Cargo.toml", toml), ("krate/src/p.rs", rs)],
+    );
+    let m = section(&pack, "Escape markers");
+    entry(m, "w.sh:2", "BDQ_READ_CONSIDERED=");
+    let batch = entry(m, "w.sh:4", "batch-job:");
+    assert!(batch.contains("uniq"), "{batch}");
+    let wait = entry(m, "w.sh:9", "waits-on:");
+    assert!(wait.contains("retry 'two\nlines'"), "{wait}");
+    let table = entry(m, "t/Cargo.toml:7", "one-test-program:");
+    assert!(table.contains("path = \"tests/env.rs\""), "{table}");
+    assert!(!table.contains("[dependencies]"), "{table}");
+    let path = entry(m, "krate/src/p.rs:2", "path-ok:");
+    assert!(
+        path.lines()
+            .next()
+            .unwrap()
+            .ends_with("no spira-lint rule reads it"),
+        "{path}"
+    );
+}
+
+#[test_id(ta90sjq)]
+#[test]
+fn a_marker_on_a_moved_line_is_listed() {
+    let before = "pub fn a() {\n    step(); // loop-safe: never blocks\n}\n\npub fn b() {\n    other();\n}\n";
+    let after = "pub fn a() {\n}\n\npub fn b() {\n    other();\n    step(); // loop-safe: never blocks\n}\n";
+    let pack = marked_pack(
+        &[("krate/src/moved.rs", before)],
+        &[("krate/src/moved.rs", after)],
+    );
+    let m = section(&pack, "Escape markers");
+    entry(m, "krate/src/moved.rs:6", "loop-safe:");
+}
+
+#[test_id(tvfiplj)]
+#[test]
+fn a_marker_inside_a_string_literal_is_not_listed() {
+    let src = "pub fn text() -> &'static str {\n    let a = \"// clock-safe: not a comment\";\n    let b = r#\"# waits-on: x; cap 1s\"#;\n    a\n}\n";
+    let sh = "#!/bin/bash\necho '# batch-job: quoted'\necho \"# loop-safe: quoted\"\ncat <<'X'\n# literal-ok: heredoc\nX\n";
+    let pack = marked_pack(&[], &[("krate/src/text.rs", src), ("s.sh", sh)]);
+    assert_eq!(
+        section(&pack, "Escape markers").trim(),
+        "none: the reviewed diff adds no exemption marker."
+    );
+}
+
+/// Every string a spira-lint rule's own code matches a marker with, by its shape.
+fn marker_literals() -> Vec<String> {
+    const NOT_MARKERS: &[&str] = &[
+        "ConnectTimeout=",
+        "PATH=",
+        "SCRATCH_FENCE_OK",
+        "SPIRA_INCIDENT_REF=",
+        "aws-role-to-assume:",
+        "concurrency:",
+        "config-delta-folded",
+        "cut:",
+        "dev-dependencies",
+        "env:",
+        "group:",
+        "inputs:",
+        "integration-closed",
+        "jobs:",
+        "ls-remote",
+        "name:",
+        "needs:",
+        "on:",
+        "one-test-program",
+        "outputs:",
+        "rev-parse",
+        "round-records-live-only",
+        "run:",
+        "runs:",
+        "sp-",
+        "spill:",
+        "spira-otel",
+        "spira-pub",
+        "state-store",
+        "suites:",
+        "tag:",
+        "test-",
+        "tokio::",
+        "vm-token:",
+    ];
+    let mut dirs = vec![testkit::manifest_dir().join("../spira-lint/src")];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for file in files {
+        let src = std::fs::read_to_string(file).unwrap();
+        let code = &src[..src.find("#[cfg(test)]\nmod ").unwrap_or(src.len())];
+        let classes = source_reads::rust::classify(code.as_bytes()).class;
+        let mut from = None;
+        for i in 0..=code.len() {
+            let literal = classes.get(i) == Some(&source_reads::rust::Class::Literal);
+            match (from, literal) {
+                (None, true) => from = Some(i),
+                (Some(at), false) => {
+                    from = None;
+                    let line = code[..at].rsplit('\n').next().unwrap_or("");
+                    out.extend(marker_in(line, &code[at..i]));
+                }
+                _ => {}
+            }
+        }
+    }
+    out.into_iter()
+        .filter(|m| !NOT_MARKERS.contains(&m.as_str()))
+        .collect()
+}
+
+fn marker_in(line_before: &str, literal: &str) -> Option<String> {
+    let body = literal
+        .trim_start_matches(['r', 'b', '#'])
+        .trim_end_matches('#')
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
+    let mut t = body;
+    for lead in ["//", "#"] {
+        if let Some(rest) = t.strip_prefix(lead) {
+            t = rest.trim_start_matches("\\s*").trim_start();
+        }
+    }
+    for tail in ["\\s*\\S", "([^\\n]*)$"] {
+        t = t.strip_suffix(tail).unwrap_or(t);
+    }
+    let named = line_before.contains("const ")
+        && !line_before.contains("MESSAGE")
+        && ["MARK", "OVERRIDE", "TAG", "SOURCED"]
+            .iter()
+            .any(|w| line_before.contains(w));
+    let shaped = t.starts_with(|c: char| c.is_ascii_alphabetic())
+        && [":", "=", "-ok", "-safe", "_OK"]
+            .iter()
+            .any(|end| t.ends_with(end))
+        && t.split(' ').enumerate().all(|(i, w)| {
+            let w = w.trim_end_matches([':', '=']);
+            !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || (i == 0 && matches!(c, '-' | '_')))
+        });
+    // A hyphenated word held in a constant or matched against a line can be a marker of any name.
+    let matched = [
+        ".contains(",
+        ".find(",
+        ".starts_with(",
+        ".strip_prefix(",
+        ".split_once(",
+    ]
+    .iter()
+    .any(|m| line_before.ends_with(m));
+    let declared = (line_before.contains("const ") || line_before.contains("static "))
+        && !line_before.contains("NAME:");
+    let worded = (matched || declared)
+        && t.contains('-')
+        && t.starts_with(|c: char| c.is_ascii_lowercase())
+        && t.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    (t.len() <= 40 && (named || shaped || worded)).then(|| t.to_string())
+}
+
+#[test_id(tk471hr)]
+#[test]
+fn every_marker_a_spira_lint_rule_reads_is_listed_when_planted() {
+    let markers = marker_literals();
+    for known in [
+        "clock-safe:",
+        "not a path:",
+        "Sourced, never executed",
+        "STORE_DOOR_CONSIDERED=",
+    ] {
+        assert!(
+            markers.iter().any(|m| m == known),
+            "{known} not found: {markers:?}"
+        );
+    }
+    let src: String = markers
+        .iter()
+        .map(|m| format!("// {m} planted\nfn f() {{}}\n\n"))
+        .collect();
+    let pack = marked_pack(&[], &[("krate/src/planted.rs", &src)]);
+    let listed = section(&pack, "Escape markers");
+    for (i, m) in markers.iter().enumerate() {
+        let e = entry(listed, &format!("krate/src/planted.rs:{}", i * 3 + 1), m);
+        assert!(
+            !e.lines()
+                .next()
+                .unwrap()
+                .ends_with("no spira-lint rule reads it"),
+            "{e}"
+        );
+    }
+}
+
+#[test_id(tnr7t9w)]
+#[test]
+fn a_test_that_can_pass_without_asserting_is_marked_at_the_line_and_a_sound_one_is_not() {
+    let test = format!(
+        "{}\nfn old_test() {{\n    let Some(w) = World::new() else {{ return }};\n    assert_eq!(w.n, 1);\n}}\n\n{}\nfn missing_binary() {{\n    if !which(\"tool\") {{\n        return;\n    }}\n    assert!(run_tool());\n}}\n\n{}\nfn only_on_error() {{\n    match run_tool() {{\n        Ok(_) => {{}}\n        Err(_) => {{\n            assert_eq!(code(), 1);\n        }}\n    }}\n}}\n\n{}\nfn sound() {{\n    let text = \"return; else {{ return }}\";\n    let v: Vec<u32> = items()\n        .filter(|i| {{\n            if *i == 0 {{\n                return false;\n            }}\n            true\n        }})\n        .collect();\n    match run_tool() {{\n        Ok(n) => assert_eq!(n, v.len(), \"{{text}}\"),\n        Err(e) => panic!(\"{{e}}\"),\n    }}\n}}\n\n{}\nfn through_a_helper() {{\n    with_world(|w| assert_eq!(w.n, 1));\n}}\n\nfn with_world(f: impl Fn(World)) {{\n    let Some(w) = World::new() else {{\n        return;\n    }};\n    f(w)\n}}\n",
+        attr(OLD),
+        attr("tbin0001"),
+        attr("terr0001"),
+        attr("tsnd0001"),
+        attr("thlp0001"),
+    );
+    let pack = marked_pack(&[], &[("krate/tests/it.rs", &test)]);
+    let marks = section(&pack, "Passing without asserting");
+    let line_of = |needle: &str, nth: usize| {
+        test.lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains(needle))
+            .nth(nth)
+            .unwrap()
+            .0
+            + 1
+    };
+    for want in [
+        format!(
+            "krate/tests/it.rs:{} — test {OLD} — returns before its assertions",
+            line_of("else { return }", 0)
+        ),
+        format!(
+            "krate/tests/it.rs:{} — test tbin0001 — returns before its assertions",
+            line_of("        return;", 0)
+        ),
+        format!(
+            "krate/tests/it.rs:{} — test terr0001 — asserts only on an error path",
+            line_of("assert_eq!(code(), 1)", 0)
+        ),
+        format!(
+            "krate/tests/it.rs:{} — helper with_world — returns before its assertions",
+            line_of("        return;", 1)
+        ),
+    ] {
+        assert!(marks.contains(&want), "{want}\n{marks}");
+    }
+    assert!(!marks.contains("tsnd0001"), "{marks}");
+    assert_eq!(
+        marks.matches("\n- ").count() + usize::from(marks.starts_with("- ")),
+        4,
+        "{marks}"
+    );
+}
+
+#[test_id(td9xcl8)]
+#[test]
+fn a_return_beside_the_asserting_branch_and_every_error_path_shape_are_marked() {
+    let body = [
+        ("tels0001", "if let Some(w) = World::new() {\n        assert_eq!(w.n, 1);\n    } else {\n        return;\n    }"),
+        ("tarm0001", "match World::new() {\n        Some(w) => assert_eq!(w.n, 1),\n        None => return,\n    }"),
+        ("tlet0001", "if let Err(why) = run_tool() {\n        assert!(why.is_empty());\n    }"),
+        ("tise0001", "let r = run_tool();\n    if r.is_err() {\n        assert!(noted());\n    }"),
+        ("tokk0001", "if let Ok(_) = run_tool() {\n    } else {\n        assert!(noted());\n    }"),
+        ("tclo0001", "run_tool().unwrap_or_else(|e| assert!(e.is_empty()));"),
+        ("tend0001", "match run_tool() {\n        Ok(n) => assert_eq!(n, 1),\n        Err(e) => panic!(\"{e}\"),\n    }\n    return;"),
+        ("tdon0001", "assert!(ready());\n    if done() {\n        return;\n    }"),
+    ];
+    let test: String = body
+        .iter()
+        .map(|(id, b)| format!("{}\nfn case_{id}() {{\n    {b}\n}}\n\n", attr(id)))
+        .collect();
+    let pack = marked_pack(&[], &[("krate/tests/it.rs", &test)]);
+    let marks = section(&pack, "Passing without asserting");
+    for (id, _) in &body[..2] {
+        assert!(
+            marks.contains(&format!("test {id} — returns before its assertions")),
+            "{id}\n{marks}"
+        );
+    }
+    for (id, _) in &body[2..6] {
+        assert!(
+            marks.contains(&format!("test {id} — asserts only on an error path")),
+            "{id}\n{marks}"
+        );
+    }
+    for (id, _) in &body[6..] {
+        assert!(!marks.contains(*id), "{id}\n{marks}");
+    }
+}
+
+#[test_id(t87uyn6)]
+#[test]
+fn the_reviewer_is_asked_whether_each_marker_is_honest_and_each_marked_test_passes_silently() {
+    let prompt = gate::test_review::PROMPT;
+    let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "4. **Is each escape marker honest?**",
+        "A polling loop under any marker (a sleep or timer, then check again) is a send-back",
+        "5. **Would each marked test pass silently?**",
+        "question <1|2|3|4|5>",
+    ] {
+        assert!(flat.contains(want), "{want}\n{flat}");
+    }
+}
+
+#[test_id(t7237tt)]
+#[test]
+fn an_answer_citing_the_marker_and_silent_pass_questions_is_a_send_back() {
+    let repo = fixture();
+    let answer = "VERDICT: send-back\n- krate/src/prod.rs:3 — question 4 — the marker covers a polling loop\n- krate/tests/it.rs:12 — question 5 — returns green when the world is missing";
+    let o = review(&repo, with_states(answer), &["sp-landed"]);
+    assert!(
+        o.out.contains("verdict: send-back\n  - krate/src/prod.rs:3 — question 4 — the marker covers a polling loop\n  - krate/tests/it.rs:12 — question 5 — returns green"),
+        "{}",
+        o.out
+    );
+}

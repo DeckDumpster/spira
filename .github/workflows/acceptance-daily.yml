@@ -121,6 +121,15 @@ jobs:
 
       - uses: ./.github/actions/nix
 
+      - name: Install podman
+        # The installed release searches only its own PATH, which ends at the system
+        # directories, so a podman elsewhere on the runner's PATH does not count.
+        # A runner may already carry /etc/containers conffiles: keep them, never prompt.
+        run: |
+          if ! PATH=/usr/local/bin:/usr/bin:/bin command -v podman >/dev/null 2>&1; then
+            sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq podman -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+          fi
+
       - name: Install dolt
         # dolt comes from the harness flake's spira-env, pinned by flake.lock.
         run: |

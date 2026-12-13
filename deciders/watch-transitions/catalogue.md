@@ -8,4 +8,4 @@
 
 **Library:** `decider` (the `watch-transitions` decider); the observe, the read of what stood when it answered nothing and the log append are `worker-git`'s
 
-**On failure:** A failed or timed-out observe is BLIND, never an all-clear. Inside an activation's store-restart window an unreadable store is a log line only. A pass that cannot read keeps what it held.
+**On failure:** A failed or timed-out observe is never an all-clear: a store read that failed is BLIND at once, and an observe that could not finish is BLIND once none has answered for `SPIRA_RECONCILER_GRACE_SECS` since the first, a log line until then. Inside an activation's store-restart window an unreadable store is a log line only. A pass that cannot read keeps what it held.

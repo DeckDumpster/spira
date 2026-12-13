@@ -195,15 +195,17 @@ answer in a `Held`, so a source that fails shows its last good value with the er
 write apart from clock fields. The log tails go to `tails.json`, so a dwarf's growing log rewrites only that
 small file. The document's age is that of the later write of the two.
 
-A WORKING row's heartbeat (its `lease_until` and `updated_at`) and a probe that reads the same week again (its
-`observed_at`) do not rewrite the document by themselves. It is rewritten when the written lease has under half
-its length left, or the written observation is two thirds of the way to stale; `write_document` returns that
+A WORKING row's heartbeat (its `lease_until` and `updated_at`) and a probe that reads an account's windows
+again (its `observed_at`) do not rewrite the document by themselves. It is rewritten when the written lease has
+under half its length left, or a minute after a renewed account's written observation, the precision of the age
+shown; `write_document` returns that
 time and the scheduler runs the tier again by then. So the written lease is never later than the store's, and
 never runs out while the store's is live. A heartbeat never changes the written `updated_at`, so it does not
 reorder RECENT.
 
-A repeated reading means the same percent, reset and seconds-to-full. The written full-at time stays with the
-written observation, so "full in" can read up to about ten minutes low until the next write. A reading with
+A repeated reading means the same roster, and for each account the same name, percents, resets and
+seconds-to-full. The written full-at time stays with the written observation, so "full in" can read up to about a
+minute low until the next write. A reading with
 new seconds-to-full, which the probe computes for each new observation once it has an estimate, is a change
 and rewrites the document.
 

@@ -69,6 +69,9 @@ fn guest_fixture(name: &str) -> String {
     format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES)
 }
 
+/// Where a timed launch leaves its container's id: `timeout` kills the client, not the container.
+const CIDFILE: &str = "\"$HOME/round-check.cid\"";
+
 /// The offline profile's words on `run`; `$proxy_env` is set by the profile's preflight.
 fn offline_run() -> String {
     format!(" {} {NEVER_PULL} $proxy_env", OFFLINE_FLAGS.join(" "))
@@ -87,16 +90,21 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
             .collect();
         return format!("{timeout}env {} {}", env.join(" "), argv.join(" "));
     }
-    let (client, tree, offline) = match isolation {
-        // `timeout` runs programs, not the shell function `ctr`.
-        Some(Isolation::Offline) if c.timeout.is_some() => {
-            ("bash -c 'ctr \"$@\"' ctr", "$work/tree", offline_run())
-        }
-        Some(Isolation::Offline) => ("ctr", "$work/tree", offline_run()),
-        None => ("ctr", "$PWD", String::new()),
+    // `timeout` runs programs, not the shell function `ctr`.
+    let client = if c.timeout.is_some() {
+        r#"bash -c "$(declare -f ctr); ctr \"\$@\"" ctr"#
+    } else {
+        "ctr"
     };
+    let (tree, offline) = match isolation {
+        Some(Isolation::Offline) => ("$work/tree", offline_run()),
+        None => ("$PWD", String::new()),
+    };
+    let cidfile = c
+        .timeout
+        .map_or(String::new(), |_| format!(" --cidfile {CIDFILE}"));
     let mut words = vec![format!(
-        "{client} run --rm --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
+        "{client} run --rm{cidfile} --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
     )];
     for n in &c.fixtures {
         words.push(format!(
@@ -120,6 +128,12 @@ const CLIENT: &str = r#"ctr() {
         docker) env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION "DOCKER_CONFIG=$HOME/docker-config" docker -H "${SPIRA_DOCKER_HOST:?}" "$@" ;;
         *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
     esac
+}
+ctr_remove_cut() {
+    local cid opts
+    cid=$(cat "$1" 2>/dev/null) && [ -n "$cid" ] || return 0
+    case "${SPIRA_CONTAINER_BACKEND:?}" in podman) opts='--ignore --time 0' ;; *) opts=--volumes ;; esac
+    timeout 30 bash -c "$(declare -f ctr); ctr \"\$@\"" ctr rm --force $opts "$cid"
 }
 "#;
 
@@ -198,7 +212,6 @@ case "${SPIRA_CONTAINER_BACKEND:?}" in
         proxy_env= ;;
     *) refuse_profile "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" ;;
 esac
-export -f ctr
 "#;
 
 const PROFILE_WORKDIR: &str = r#"work="$HOME/round-isolated"
@@ -283,8 +296,18 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
             RoundRun::result_file(&c.name),
         );
         let direct = !c.needs.is_empty() && run.isolation.is_none();
+        let (before, after) = if c.timeout.is_some() && !direct {
+            (
+                format!("rm -f {CIDFILE}\n"),
+                format!(
+                    "case \"$rc\" in 124|137) ctr_remove_cut {CIDFILE} >/dev/null 2>> \"$res/{out}\" || echo 'round-vm: the cut container could not be removed' >> \"$res/{out}\";; esac\n"
+                ),
+            )
+        } else {
+            Default::default()
+        };
         s.push_str(&format!(
-            "t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\ncase \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
+            "{before}t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\n{after}case \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
             if direct {
                 String::new()
             } else if run.isolation.is_some() {

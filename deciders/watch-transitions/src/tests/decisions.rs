@@ -1052,7 +1052,8 @@ fn a_failed_observe_is_blind_without_blaming_the_store() {
         not_store: true,
         ..blind("timed out")
     };
-    let line = first(&s).carry.conditions[0].line.clone();
+    let one = first(&s);
+    let line = pass(&s, &one.carry, NOW + GRACE_S).carry.conditions[0].line.clone();
     assert!(
         line.contains("the observe could not finish (timed out)"),
         "{line}"

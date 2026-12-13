@@ -198,7 +198,7 @@ fn head(line: &str) -> Option<(Kind, String)> {
 }
 
 /// The byte just past the brace matching the one at `open`.
-fn brace_end(masked: &str, open: usize) -> usize {
+pub(super) fn brace_end(masked: &str, open: usize) -> usize {
     let mut depth = 0usize;
     for (p, c) in masked[open..].char_indices() {
         match c {

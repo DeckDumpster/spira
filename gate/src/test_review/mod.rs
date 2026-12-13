@@ -4,10 +4,12 @@
 
 pub mod git;
 pub mod knob;
+pub mod marker;
 pub mod pack;
 pub mod record;
 pub mod rust_src;
 pub mod session;
+pub mod silent;
 pub mod submit;
 pub mod tools;
 pub mod verdict;

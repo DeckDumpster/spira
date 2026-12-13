@@ -1181,3 +1181,194 @@ fn a_leg_asked_to_start_as_the_round_takes_the_host_is_cancelled_until_it_ends()
     let ended = observed(&up.carry, &with_leg(snap, leg(Some(75), "NO_VERDICT")));
     assert_eq!(names(&ended), [RETAIN_OUTPUT, COMPLETE]);
 }
+
+const MIN: u64 = 60_000;
+const LEG: u64 = 11 * MIN;
+const ROUND: u64 = 12 * MIN;
+const GAP: u64 = 5 * MIN;
+
+fn queued_job(bead: &str, gate_owned: bool, priority: u8, enqueued_ms: u64) -> Job {
+    serde_json::from_value(serde_json::json!({
+        "repo": "r", "branch": bead, "tip": bead, "bead": bead, "fix": false,
+        "priority": priority, "enqueued_ms": enqueued_ms, "gate_owned": gate_owned,
+    }))
+    .unwrap()
+}
+
+/// The queue and legs behind the decider, on a simulated clock.
+#[derive(Default)]
+struct Host {
+    now: u64,
+    round_open: bool,
+    carried: Carry,
+    inbox: Vec<Job>,
+    claimed: BTreeMap<usize, Job>,
+    /// Each slot's leg: when it started and whether it was asked to give up the host.
+    legs: BTreeMap<usize, (u64, bool)>,
+    claims: Vec<(String, bool)>,
+    cancels: Vec<String>,
+    filed: BTreeMap<String, u64>,
+}
+
+impl Host {
+    fn new() -> Host {
+        Host {
+            carried: carry(vec![Slot::default(); 2]),
+            ..Host::default()
+        }
+    }
+
+    fn running(&self, slot: usize) -> bool {
+        self.legs
+            .get(&slot)
+            .is_some_and(|(at, cancelled)| !cancelled && self.now < at + LEG)
+    }
+
+    fn step(&mut self) {
+        let mut snap = snapshot(self.inbox.clone(), 0);
+        snap.free_slots = 2 - (0..2).filter(|i| self.running(*i)).count() as u32;
+        snap.host_round_open = self.round_open;
+        snap.claimed = self.claimed.iter().map(|(i, j)| (*i, vec![j.clone()])).collect();
+        for (i, (_, cancelled)) in &self.legs {
+            let ended = match cancelled {
+                true => leg(Some(75), "NO_VERDICT"),
+                false => leg(Some(0), "PASS"),
+            };
+            let found = match self.running(*i) {
+                true => Leg {
+                    running: true,
+                    ..Leg::default()
+                },
+                false => ended,
+            };
+            snap.legs.insert(*i, found);
+        }
+        let d = observed_at(&self.carried, &snap, self.now);
+        self.apply(d);
+    }
+
+    fn apply(&mut self, d: Decision<Carry>) {
+        self.carried = d.carry.clone();
+        for r in requests(&d) {
+            let asked = |name: &str| Asked {
+                name: name.into(),
+                input: r.input.clone(),
+            };
+            let reply = match r.name.as_str() {
+                CLAIM => {
+                    let sj: SlotJob = serde_json::from_str(&r.input).unwrap();
+                    self.claims.push((sj.job.bead.clone(), self.round_open));
+                    self.inbox.retain(|j| j.key() != sj.job.key());
+                    self.claimed.insert(sj.slot, sj.job);
+                    Some(ok("claimed"))
+                }
+                TIP => {
+                    let sj: SlotJob = serde_json::from_str(&r.input).unwrap();
+                    Some(ok(&sj.job.tip))
+                }
+                UNIT_START => {
+                    let start: UnitKey = serde_json::from_str(&r.input).unwrap();
+                    self.legs
+                        .insert(slot_of_leg(&start.key).unwrap(), (self.now, false));
+                    Some(ok("started"))
+                }
+                CANCEL => {
+                    let sj: SlotJob = serde_json::from_str(&r.input).unwrap();
+                    self.cancels.push(sj.job.bead);
+                    if let Some(leg) = self.legs.get_mut(&sj.slot) {
+                        leg.1 = true;
+                    }
+                    None
+                }
+                RETURN => {
+                    let sj: SlotJob = serde_json::from_str(&r.input).unwrap();
+                    self.claimed.remove(&sj.slot);
+                    self.inbox.push(sj.job);
+                    None
+                }
+                COMPLETE => {
+                    let f: Filing = serde_json::from_str(&r.input).unwrap();
+                    let cancelled = self.legs.remove(&f.slot).is_some_and(|l| l.1);
+                    self.claimed.remove(&f.slot);
+                    if cancelled {
+                        self.inbox.push(f.job);
+                    } else {
+                        self.filed.insert(f.job.bead, self.now);
+                    }
+                    Some(ok("filed"))
+                }
+                RETAIN_OUTPUT => None,
+                other => panic!("{other}"),
+            };
+            if let Some(outcome) = reply {
+                let event = Event::Answered {
+                    asked: asked(&r.name),
+                    outcome,
+                };
+                let next = turn(2, &self.carried, event, self.now);
+                self.apply(next);
+            }
+        }
+    }
+}
+
+#[test_id(t7b07pt)]
+#[test]
+fn a_gate_owned_job_is_gated_to_a_verdict_while_host_rounds_reopen_before_a_leg_can_end() {
+    let cycle = GAP + ROUND;
+    for arrives in (0..cycle).step_by(MIN as usize) {
+        let mut host = Host::new();
+        host.inbox = vec![
+            queued_job("older-1", false, 1, 1),
+            queued_job("older-2", false, 1, 2),
+        ];
+        for now in (0..6 * cycle).step_by(CADENCE_MS as usize) {
+            host.now = now;
+            host.round_open = now % cycle >= GAP;
+            if now == arrives {
+                host.inbox.push(queued_job("owned-1", true, 3, arrives));
+                host.inbox.push(queued_job("owned-2", true, 3, arrives + 1));
+            }
+            host.step();
+        }
+        for owned in ["owned-1", "owned-2"] {
+            let filed = host.filed.get(owned).copied();
+            assert!(
+                filed.is_some_and(|at| at <= arrives + LEG + ROUND),
+                "arriving at {arrives}: {owned} filed at {filed:?}"
+            );
+            assert!(!host.cancels.iter().any(|b| b == owned), "{owned}");
+        }
+        assert!(
+            host.claims
+                .iter()
+                .all(|(bead, open)| !open || bead.starts_with("owned")),
+            "arriving at {arrives}: {:?}",
+            host.claims
+        );
+        assert!(!host.filed.keys().any(|b| b.starts_with("older")));
+        if arrives > 0 {
+            for older in ["older-1", "older-2"] {
+                assert!(host.cancels.iter().any(|b| b == older), "{older}");
+            }
+        }
+    }
+}
+
+#[test_id(t75luv5)]
+#[test]
+fn a_gate_owned_job_is_taken_ahead_of_an_older_backlog_when_no_round_holds_the_host() {
+    let mut host = Host::new();
+    host.inbox = (1..=4)
+        .map(|n| queued_job(&format!("older-{n}"), false, 1, n))
+        .collect();
+    let arrives = MIN;
+    for now in (0..=arrives + LEG + ROUND).step_by(CADENCE_MS as usize) {
+        host.now = now;
+        if now == arrives {
+            host.inbox.push(queued_job("owned", true, 3, arrives));
+        }
+        host.step();
+    }
+    assert!(host.filed.contains_key("owned"), "{:?}", host.filed);
+}
