@@ -1346,7 +1346,7 @@ fn up_grants_nested_containers_their_device_and_syscalls_and_only_when_asked() {
         assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&a)), 0);
         let run = &f.calls_with("run")[0];
         for pair in [
-            ["--device", "/dev/net/tun"],
+            ["--device", system_paths::DEV_NET_TUN],
             ["--security-opt", "seccomp=unconfined"],
         ] {
             let granted = run.windows(2).any(|w| w == args(&pair));
