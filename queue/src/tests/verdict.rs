@@ -4370,6 +4370,19 @@ pub(in crate::tests) mod on_spira_lcs_rules {
         assert_eq!(rc, 0, "{}", t.err());
     }
 
+    #[test_id(t9blfv9)]
+    #[test]
+    fn a_store_held_batch_whose_judgement_moved_nothing_ends_with_every_member_in_rework() {
+        let t = judged_world_of(&[("sp-a", TIP_A, TIP_A), ("sp-b", TIP_B, TIP_B)]);
+        let rc = t.run(&["verdict", "spira"]);
+        settled_batch(&t);
+        for id in ["sp-a", "sp-b"] {
+            let row = the_row(&t, id);
+            assert_eq!(row.state, "REWORK", "{row:?} / {} / {}", t.out(), t.err());
+        }
+        assert_eq!(rc, 0, "{}", t.err());
+    }
+
     #[test_id(tl9xr2k)]
     #[test]
     fn a_member_a_batch_red_names_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules()
@@ -4535,9 +4548,9 @@ fn a_member_the_ended_judgement_left_unmoved_in_a_one_member_batch_goes_to_rewor
     );
 }
 
-#[test_id(tw7n4cj)]
+#[test_id(tlnrw7g)]
 #[test]
-fn in_a_two_member_batch_the_moved_member_is_retipped_and_the_unmoved_one_stays_barred() {
+fn in_a_two_member_batch_the_moved_member_is_retipped_and_the_unmoved_one_is_unbarred() {
     let t = T::new(LandMode::Queue);
     judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
     t.git.set("refs/heads/spira/sp-a", "fixa");
@@ -4553,7 +4566,104 @@ fn in_a_two_member_batch_the_moved_member_is_retipped_and_the_unmoved_one_stays_
         .any(|c| c.contains("batch-ejected-red")));
     assert!(t.out().contains("sp-b requeued at tb"), "{}", t.out());
     let bars = fs::read_to_string(t.qfile("red-tips")).unwrap();
-    assert!(bars.contains("sp-b tb") && !bars.contains("fixa"), "{bars}");
+    assert!(
+        bars.contains("sp-a ta") && !bars.contains("sp-b") && !bars.contains("fixa"),
+        "{bars}"
+    );
+}
+
+fn returned_red(t: &T, id: &str) -> bool {
+    t.lc.calls
+        .borrow()
+        .iter()
+        .any(|c| c.contains(id) && c.contains("batch-ejected-red"))
+}
+
+fn note_on(t: &T, id: &str) -> String {
+    t.lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with(&format!("comment {id}")))
+        .cloned()
+        .collect()
+}
+
+#[test_id(tlgwkku)]
+#[test]
+fn a_judgement_that_moves_nothing_and_implicates_nobody_sends_every_member_to_rework() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    for id in ["sp-a", "sp-b"] {
+        assert!(returned_red(&t, id), "{id}: {:?}", t.lc.calls.borrow());
+        let note = note_on(&t, id);
+        assert!(
+            note.contains("sp-j1") && note.contains("test_one - boom"),
+            "{id}: {note}"
+        );
+    }
+    assert!(!t.qfile("open").exists());
+}
+
+#[test_id(tn8bkib)]
+#[test]
+fn a_judgement_that_moves_nothing_returns_the_member_whose_file_the_red_names_and_unbars_the_rest()
+{
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.git.stat("b0", "ta", &[("app/other.py", 1, 0)]);
+    t.git.stat("b0", "tb", &[("app/db/tenant.py", 3, 1)]);
+    t.forge.status.borrow_mut().push(Some(
+        "red\nred-suite: test-a.sh\nstep-log: app/db/tenant.py:34: NoTenantError\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(returned_red(&t, "sp-b"), "{:?}", t.lc.calls.borrow());
+    assert!(!returned_red(&t, "sp-a"), "{:?}", t.lc.calls.borrow());
+    let note = note_on(&t, "sp-b");
+    assert!(
+        note.contains("NoTenantError") && note.contains("test_one - boom"),
+        "{note}"
+    );
+    assert_eq!(note_on(&t, "sp-a"), "");
+    let bars = fs::read_to_string(t.qfile("red-tips")).unwrap();
+    assert!(!bars.contains("sp-a") && bars.contains("sp-b tb"), "{bars}");
+}
+
+#[test_id(t74rhr3)]
+#[test]
+fn a_warning_that_names_a_members_file_does_not_narrow_who_is_returned() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.git.stat("b0", "tb", &[("app/db/tenant.py", 3, 1)]);
+    t.forge.status.borrow_mut().push(Some(
+        "red\nred-suite: test-a.sh\nstep-log: app/db/tenant.py:34: DeprecationWarning: old\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(returned_red(&t, "sp-a") && returned_red(&t, "sp-b"));
+}
+
+#[test_id(t9ua6hu)]
+#[test]
+fn a_return_refused_while_settling_keeps_the_batch_until_the_next_pass_returns_every_member() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.lc.event_refused.set(Some("the store is locked"));
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
+    assert!(t.qfile("open").exists());
+    assert!(!has_call(&t.forge.calls, "pr-close") && !t.lc.has("abandon-batch"));
+    assert_eq!(note_on(&t, "sp-a"), "");
+
+    t.lc.event_refused.set(None);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(!t.qfile("open").exists());
+    for id in ["sp-a", "sp-b"] {
+        assert!(note_on(&t, id).contains("sp-j1"), "{id}");
+        assert!(t.out().contains(&format!("{id} REWORK")), "{}", t.out());
+    }
 }
 
 #[test_id(tr6y1ds)]
