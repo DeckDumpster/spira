@@ -821,3 +821,10 @@ host_reason = "rustup installs the toolchain rust-toolchain.toml pins"
 purpose = "formatting a retired-key list in the retire merge test, and the declared formatter (cargo fmt) that spira/format-apply.sh runs on commit and at submit"
 version_min = ""
 version_probe = "rustfmt --version"
+
+[[dep]]
+name = "busybox"
+tier = "dev"
+purpose = "the container the real-daemon test of round-vm runs is made of the host's static busybox"
+version_min = ""
+version_probe = "busybox 2>&1 | head -n 1"

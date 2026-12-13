@@ -3664,6 +3664,8 @@ pub fn keep_top_files(pulled: &Path, results_dir: &Path) {
     .chain(TEST_PHASE_FILES)
     .chain(SCRIPT_FILES);
     copy_present(pulled, results_dir, tops);
+    let unremoved = crate::policy_run::unremoved_files(pulled);
+    copy_present(pulled, results_dir, unremoved.iter().map(String::as_str));
 }
 
 fn copy_present<'a>(from: &Path, to: &Path, names: impl IntoIterator<Item = &'a str>) {
@@ -5821,6 +5823,9 @@ fn after_batch(
     }
     let _ = fs::remove_file(results_dir.join(crate::vm_fault::FAULT_KIND_FILE));
     let _ = fs::remove_file(results_dir.join(PHASE_TIMES));
+    for stale in crate::policy_run::unremoved_files(&results_dir) {
+        let _ = fs::remove_file(results_dir.join(stale));
+    }
     keep_top_files(&pulled, &results_dir);
     keep_launcher_output(remote, cfg, &vm.addr, &scratch("launcher"), &results_dir);
     if pulled_ok {
@@ -5849,6 +5854,9 @@ fn after_batch(
         );
         own_fault = Some(format!("no suite results came back from {}", vm.handle));
         keep_vm(env, vm, keep);
+    }
+    for line in crate::policy_run::unremoved_lines(&results_dir) {
+        eprintln!("{line}");
     }
     if let Some(why) = crate::policy_run::refusal(&results_dir) {
         return refuse(format_args!("{why}"));

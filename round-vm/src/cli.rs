@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, refuse, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--ack]";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--ack]";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -240,6 +240,23 @@ fn fixture_check_verb(args: &[String]) -> i32 {
     }
 }
 
+/// `round-vm reap-checks`: removes the check containers recorded under `$HOME`; a round
+/// executor's `stop` runs it once it has ended the pass's processes.
+fn reap_checks_verb() -> i32 {
+    match crate::procs::command("bash")
+        .arg("-c")
+        .arg(crate::policy_run::reap_script())
+        .counted()
+        .status()
+    {
+        Ok(st) => st.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("round-vm reap-checks: bash: {e}");
+            2
+        }
+    }
+}
+
 pub fn main_with(args: Vec<String>) -> i32 {
     if args.as_slice() == ["driver"] {
         print!("{}", crate::executor::driver_report());
@@ -247,6 +264,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
     }
     if args.first().map(String::as_str) == Some("fixture-check") {
         return fixture_check_verb(&args[1..]);
+    }
+    if args.as_slice() == ["reap-checks"] {
+        return reap_checks_verb();
     }
     if args.as_slice() == ["recipe-sha"] {
         println!("{}", crate::recipe::sha());
@@ -444,6 +464,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
                     match salvage_results(remote, "", &sig_results, &sig_scratch, left) {
                         Some(n) => eprintln!("round-vm run: signal {sig}: salvaged {n} suite result(s) from executor {}", ex.label()),
                         None => eprintln!("round-vm run: signal {sig}: results pull from executor {} failed", ex.label()),
+                    }
+                    for line in crate::policy_run::unremoved_lines(&sig_results) {
+                        eprintln!("{line}");
                     }
                 }
                 if let Some(batch) = &sig_batch {

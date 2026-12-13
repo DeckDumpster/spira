@@ -472,6 +472,11 @@ impl LocalRemote {
     /// [`Self::stop_pass`], only when the recorded pass was started by `owner`: a round that
     /// ends must not kill the pass of another round-vm process.
     pub fn stop_pass_of(&self, owner: Option<u32>) {
+        self.halt(owner, true);
+    }
+
+    /// `say`: whether a check container left behind is printed here, or only in the results.
+    fn halt(&self, owner: Option<u32>, say: bool) {
         let text = fs::read_to_string(self.group_file()).unwrap_or_default();
         let mut words = text.split_whitespace();
         let pgid = words
@@ -487,6 +492,27 @@ impl LocalRemote {
             Self::kill_pass(pgid, started);
         }
         self.remove_entry_container();
+        self.remove_check_containers(say);
+    }
+
+    /// The check containers a killed policy entry left recorded under this home.
+    fn remove_check_containers(&self, say: bool) {
+        let records = self.home.join(crate::policy_run::CHECK_RECORDS);
+        if fs::read_dir(records).map_or(true, |mut d| d.next().is_none()) {
+            return;
+        }
+        match self
+            .shell(&crate::policy_run::reap_script())
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+        {
+            Ok(o) if !o.status.success() && say => {
+                eprint!("{}", String::from_utf8_lossy(&o.stderr))
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("round-vm: could not remove the check containers: {e}"),
+        }
     }
 
     /// Ends the pass a signalled round-vm has running here, keeping what a signalled VM run
@@ -674,7 +700,8 @@ impl Remote for LocalRemote {
         .map_err(|e| format!("stdin: {e}"))?;
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("bash: {e}"))? {
-                self.stop_pass();
+                // The pass ended by itself: what it could not remove is in its results.
+                self.halt(None, false);
                 return Ok(st.code().unwrap_or(255));
             }
             if job.cancel.is_raised() {
