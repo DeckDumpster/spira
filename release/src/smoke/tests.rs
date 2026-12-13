@@ -632,6 +632,7 @@ fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_con
     );
 }
 
+#[test_id(teeckch)]
 #[test]
 fn smoke_local_asks_for_a_container_that_can_run_containers() {
     let h = Local {
@@ -650,6 +651,7 @@ fn smoke_local_asks_for_a_container_that_can_run_containers() {
     );
 }
 
+#[test_id(ta4kgyj)]
 #[test]
 fn smoke_local_proves_nix_and_the_declared_container_client_before_the_inner_run() {
     let h = Local {
@@ -684,6 +686,7 @@ fn smoke_local_proves_nix_and_the_declared_container_client_before_the_inner_run
     assert!(line.ends_with(backend), "{line}");
 }
 
+#[test_id(tp67fjo)]
 #[test]
 fn smoke_local_fails_at_once_when_the_container_cannot_provide_a_tool() {
     let h = Local {

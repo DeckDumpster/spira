@@ -1334,6 +1334,7 @@ fn up_with_a_state_volume_mounts_it_over_the_users_data_directory_and_only_then(
     }
 }
 
+#[test_id(t6ve47t)]
 #[test]
 fn up_grants_nested_containers_their_device_and_syscalls_and_only_when_asked() {
     for (extra, want) in [(&["--nested-containers"][..], true), (&[][..], false)] {
