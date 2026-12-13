@@ -3,7 +3,7 @@
 //! but the pack is written.
 
 use gate::test_review::git::Git;
-use gate::test_review::{run, Deps, ItemInfo, CUTOFF_KEY, MODEL_KEY};
+use gate::test_review::{command, run, Deps, ItemInfo, CUTOFF_KEY, MODEL_KEY};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -465,6 +465,113 @@ fn an_item_with_no_landing_or_branch_is_named_and_the_others_are_still_reviewed(
     assert_eq!(o.code, 1);
     assert!(o.err.contains("sp-ghost"), "{}", o.err);
     assert!(o.out.contains("sp-sub"), "{}", o.out);
+}
+
+fn invoke(repo: &Repo, mut fake: Fake, args: &[&str]) -> Outcome {
+    fake.run = Some(repo.dir.path().join("run"));
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(
+        &fake,
+        &args,
+        || Ok((repo.root(), "main".to_string())),
+        &mut out,
+        &mut err,
+    );
+    Outcome {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+        fake,
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test_id(tf9mvqi)]
+#[test]
+fn a_child_item_id_is_reviewed_beside_its_parent() {
+    let repo = fixture();
+    repo.git(&["branch", "spira/sp-sub.1", "spira/sp-sub"]);
+    let mut fake = with_states(CLEAN);
+    fake.states.insert("sp-sub.1".into(), "SUBMITTED".into());
+    let o = invoke(&repo, fake, &["sp-sub", "sp-sub.1"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(o.out.matches("pack: ").count(), 2, "{}", o.out);
+    assert_eq!(o.out.matches("verdict: clean").count(), 2, "{}", o.out);
+    assert!(o.out.contains("sp-sub.1-"), "{}", o.out);
+    assert_eq!(o.fake.seen.borrow().len(), 2);
+}
+
+#[test_id(tlwu5kl)]
+#[test]
+fn an_unsafe_id_is_named_with_its_reason_and_the_others_are_still_reviewed() {
+    let repo = fixture();
+    let mut fake = with_states(CLEAN);
+    fake.states.insert("../x".into(), "SUBMITTED".into());
+    let o = invoke(&repo, fake, &["../x", "-y", "a b", "sp-sub"]);
+    assert_eq!(o.code, 1);
+    for want in [
+        "gate test-review: ../x: starts with `.`",
+        "gate test-review: -y: starts with `-`",
+        "gate test-review: a b: holds whitespace",
+    ] {
+        assert!(o.err.contains(want), "{want}\n{}", o.err);
+    }
+    assert!(!o.err.contains("usage:"), "{}", o.err);
+    assert_eq!(o.fake.seen.borrow().len(), 1);
+    assert_eq!(names(repo.dir.path()), ["repo", "run"]);
+    assert_eq!(names(&repo.dir.path().join("run")), ["test-review"]);
+    assert_eq!(names(&repo.dir.path().join("run/test-review")).len(), 1);
+}
+
+#[test_id(t06zyhd)]
+#[test]
+fn only_an_empty_argument_list_is_usage() {
+    let repo = fixture();
+    let o = invoke(&repo, with_states(CLEAN), &[]);
+    assert_eq!(o.code, 2);
+    assert!(o.err.contains("usage: gate test-review"), "{}", o.err);
+    assert!(o.fake.seen.borrow().is_empty());
+}
+
+#[test_id(tj9q6aj)]
+#[test]
+fn the_detached_entry_takes_a_child_id_and_refuses_an_unsafe_one_as_usage() {
+    let repo = fixture();
+    let start = |bead: &str| {
+        let out = std::process::Command::new(testkit::bin_exe("gate"))
+            .args(["test-review-run", "not-the-home-repo", bead, "abc123"])
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("HOME", repo.dir.path())
+            .env("SPIRA_HOME", repo.root().join("spira"))
+            .env("SPIRA_REPO", repo.root())
+            .env(
+                "SPIRA_TOML",
+                testkit::manifest_dir().join("../spira/testlib/complete.toml"),
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = start("sp-x.1");
+    assert_ne!(code, Some(2), "{err}");
+    assert!(!err.contains("usage:"), "{err}");
+    let (code, err) = start("../x");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("usage:"), "{err}");
 }
 
 #[test_id(t61yiti)]

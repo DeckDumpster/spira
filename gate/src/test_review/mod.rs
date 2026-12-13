@@ -141,6 +141,13 @@ fn review_one(
     Ok(())
 }
 
+fn refuse_all(ids: &[String], why: &str, err: &mut dyn Write) -> i32 {
+    for id in ids {
+        let _ = writeln!(err, "gate test-review: {}: {why}", id.escape_debug());
+    }
+    1
+}
+
 /// Reviews each item; the exit code is 0 when every item got a pack, 1 when one did not.
 pub fn run(
     deps: &dyn Deps,
@@ -152,14 +159,14 @@ pub fn run(
 ) -> i32 {
     let set = match settings(deps) {
         Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(err, "gate test-review: refusing: {e}");
-            return 1;
-        }
+        Err(e) => return refuse_all(ids, &format!("refusing: {e}"), err),
     };
     let mut code = 0;
     for id in ids {
-        if let Err(e) = review_one(deps, &set, git, landing, id, out) {
+        if let Some(why) = unsafe_reason(id) {
+            let _ = writeln!(err, "gate test-review: {}: {why}", id.escape_debug());
+            code = 1;
+        } else if let Err(e) = review_one(deps, &set, git, landing, id, out) {
             let _ = writeln!(err, "gate test-review: {id}: {e}");
             code = 1;
         }
@@ -167,33 +174,53 @@ pub fn run(
     code
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// Why `name` cannot be a file-name and ref component. Whether it names an item is the store's answer.
+fn unsafe_reason(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("is empty")
+    } else if name.starts_with('-') {
+        Some("starts with `-`")
+    } else if name.starts_with('.') {
+        Some("starts with `.`")
+    } else if name.contains("..") {
+        Some("holds `..`")
+    } else if name.contains('/') {
+        Some("holds `/`")
+    } else if name.chars().any(char::is_whitespace) {
+        Some("holds whitespace")
+    } else if name.chars().any(char::is_control) {
+        Some("holds a control character")
+    } else {
+        None
+    }
+}
+
+/// The command over its argument list; `locate` gives the checkout and landing ref to review in.
+pub fn command(
+    deps: &dyn Deps,
+    args: &[String],
+    locate: impl FnOnce() -> Result<(PathBuf, String), String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if args.is_empty() {
+        let _ = writeln!(err, "gate test-review: usage: gate test-review <item>...");
+        return 2;
+    }
+    match locate() {
+        Ok((root, landing)) => run(deps, &Git::new(&root), &landing, args, out, err),
+        Err(e) => refuse_all(args, &e, err),
+    }
 }
 
 pub fn main(args: &[String], home: &Path) -> i32 {
-    if args.is_empty() || !args.iter().all(|a| valid_id(a)) {
-        eprintln!("gate test-review: usage: gate test-review <item>...");
-        return 2;
-    }
-    let located = located(home);
-    match located {
-        Ok((root, landing)) => run(
-            &session::Real,
-            &Git::new(&root),
-            &landing,
-            args,
-            &mut std::io::stdout(),
-            &mut std::io::stderr(),
-        ),
-        Err(e) => {
-            eprintln!("gate test-review: {e}");
-            1
-        }
-    }
+    command(
+        &session::Real,
+        args,
+        || located(home),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
 }
 
 /// `gate test-review-tools <root> <rev>` serves the session's four tools on stdio;
@@ -210,7 +237,8 @@ pub fn detached_main(args: &[String], home: &Path) -> i32 {
             0
         }
         [_, repo, bead, tip]
-            if args[0] == "test-review-run" && [repo, bead, tip].iter().all(|a| valid_id(a)) =>
+            if args[0] == "test-review-run"
+                && [repo, bead, tip].iter().all(|a| unsafe_reason(a).is_none()) =>
         {
             match run_review(home, repo, bead, tip) {
                 Ok(()) => 0,
