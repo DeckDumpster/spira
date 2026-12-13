@@ -9,9 +9,13 @@ recorded and cleaned up once; a session still running a deadline after it starte
 failed attempt before the session starts is a harness red, held as a condition once it has run three
 cadences.
 
+A request that times out or is lost at a restart ends its phase as its failure does. A `unit.start`
+with no answer is never asked again, which could run two sessions: `unit.facts` says whether the
+session runs, ran or never started, and a unit that cannot be read is stopped and counted red.
+
 `persona/ops/pass` is heard message by message, so a `finished` that follows a `wanted` before the
 next turn leaves the sweep wanted. The state is carried on the task's own stream; a session running
 when the scheduler restarts is resumed from it and its deadline re-armed.
 
 Requests keep the keys and deadlines they had; `worker-host` runs the four that touch files and the
-unit manager runs the session's start and stop.
+unit manager runs the session's start, stop and facts.
