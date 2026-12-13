@@ -1079,10 +1079,14 @@ impl TierRun<'_> {
             None => self.tree.to_path_buf(),
             Some(of) => {
                 // Under `upper`, which every backend's tree remover takes whatever owns it.
-                let dir = self.cache.run_dir(&cname).join("upper").join("tree");
-                let made = crate::worktree::private_checkout(of.repo, &dir, of.commit)
-                    .and_then(|()| crate::offline::open_to_any_identity(&dir, true))
-                    .and_then(|()| crate::offline::seal_off_the_host(&self.cache.run_dir(&cname)));
+                let run = self.cache.run_dir(&cname);
+                let dir = run.join("upper").join("tree");
+                // Sealed before anything below it is opened.
+                let made = std::fs::create_dir_all(run.join("upper"))
+                    .map_err(|e| format!("{}: {e}", run.display()))
+                    .and_then(|()| crate::offline::seal_off_the_host(&run))
+                    .and_then(|()| crate::worktree::private_checkout(of.repo, &dir, of.commit))
+                    .and_then(|()| crate::offline::open_to_any_identity(&dir, true));
                 if let Err(e) = made {
                     (self.log)(&format!(
                         "{name}: cannot make its private checkout of {}: {e}; the check did not start",
@@ -1090,7 +1094,7 @@ impl TierRun<'_> {
                     ));
                     return (Outcome::Fault("checkout"), t0.elapsed().as_secs());
                 }
-                if let Err(e) = copy_fixtures(tier, &self.cache.run_dir(&cname), &mut ro_mounts) {
+                if let Err(e) = copy_fixtures(tier, &run, &mut ro_mounts) {
                     (self.log)(&format!("{name}: {e}; the check did not start"));
                     return (Outcome::Fault("fixture"), t0.elapsed().as_secs());
                 }

@@ -1681,9 +1681,9 @@ mod admission_wait {
     struct Umask(libc::mode_t);
 
     impl Umask {
-        fn restrictive() -> Self {
+        fn set(mask: libc::mode_t) -> Self {
             // SAFETY: umask cannot fail and touches only this process's mask.
-            Umask(unsafe { libc::umask(0o077) })
+            Umask(unsafe { libc::umask(mask) })
         }
     }
 
@@ -1740,7 +1740,7 @@ mod admission_wait {
 
     /// An offline run whose one check names a directory fixture made under umask 077.
     fn restricted_run(name: &str, rt: &dyn ContainerRuntime) -> ForeignRun {
-        let _umask = Umask::restrictive();
+        let _umask = Umask::set(0o077);
         let d = testkit::TempDir::new(&format!("{name}-fixture"));
         let data = d.join("data");
         fs::create_dir_all(data.join("sub")).unwrap();
@@ -1826,6 +1826,24 @@ mod admission_wait {
             "{}",
             run.seen
         );
+    }
+
+    #[test_id(tfznlbr)]
+    #[test]
+    fn a_profiled_checkout_open_to_the_guest_is_closed_to_the_hosts_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let _umask = Umask::set(0o022);
+        let rt = FakeRuntime::new();
+        let seen: Arc<std::sync::Mutex<Vec<(u32, u32)>>> = Default::default();
+        let during = seen.clone();
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |req| {
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o007;
+            let runs = req.mount.ancestors().nth(3).unwrap();
+            assert!(runs.ends_with("runs"), "{}", runs.display());
+            during.lock().unwrap().push((mode(runs), mode(&req.mount)));
+        }));
+        let run = offline_run("testenv-offline-sealed", &rt, &[]);
+        assert_eq!(*seen.lock().unwrap(), [(0, 7)], "{}", run.seen);
     }
 
     #[test_id(tblwr9y)]

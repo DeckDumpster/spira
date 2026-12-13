@@ -64,7 +64,10 @@ pub fn open_to_any_identity(path: &Path, write: bool) -> Result<(), String> {
     }
     let mode = meta.permissions().mode();
     let mut add = if write { 0o666 } else { 0o444 };
-    if meta.is_dir() || mode & 0o100 != 0 {
+    if meta.is_dir() {
+        // The owner keeps write, so the run directory can be removed.
+        add |= 0o311;
+    } else if mode & 0o100 != 0 {
         add |= 0o111;
     }
     fs::set_permissions(path, fs::Permissions::from_mode(mode | add)).map_err(said)?;
@@ -94,28 +97,15 @@ pub fn seal_off_the_host(run_dir: &Path) -> Result<(), String> {
 
 /// A copy of the file or directory `from` at `to`, readable by every identity.
 pub fn readable_copy(from: &Path, to: &Path) -> Result<(), String> {
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-        if fs::symlink_metadata(from)?.is_dir() {
-            fs::create_dir(to)?;
-            for entry in fs::read_dir(from)? {
-                let entry = entry?;
-                copy(&entry.path(), &to.join(entry.file_name()))?;
-            }
-            Ok(())
-        } else {
-            fs::copy(from, to).map(|_| ())
-        }
-    }
-    to.parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| copy(from, to))
+    let parent = to
+        .parent()
+        .ok_or_else(|| format!("{}: has no parent", to.display()))?;
+    fs::create_dir_all(parent)
+        .and_then(|()| crate::testdb::copy_tree(from, to))
         .map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
     open_to_any_identity(to, false)?;
-    match to.parent() {
-        Some(dir) => fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("{}: {e}", dir.display())),
-        None => Ok(()),
-    }
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{}: {e}", parent.display()))
 }
 
 #[cfg(test)]
@@ -175,5 +165,20 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test_id(ttqu4u7)]
+    #[test]
+    fn a_read_only_fixture_directory_is_copied_and_the_copy_can_be_removed() {
+        let d = testkit::TempDir::new("offline-copy-read-only");
+        let (from, to) = (d.join("from"), d.join("run/fixtures/data"));
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("a"), "a").unwrap();
+        let was = fs::metadata(&from).unwrap().permissions();
+        fs::set_permissions(&from, fs::Permissions::from_mode(0o500)).unwrap();
+        readable_copy(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "a");
+        fs::remove_dir_all(d.join("run")).unwrap();
+        fs::set_permissions(&from, was).unwrap();
     }
 }

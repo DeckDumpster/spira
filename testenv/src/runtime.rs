@@ -274,6 +274,21 @@ pub(crate) fn probe_deadline(probe: &RunRequest) -> Option<Instant> {
     [own, probe.deadline].into_iter().flatten().min()
 }
 
+/// The access probe on Podman: `ask` answers `podman <args>` by a deadline.
+fn podman_access(
+    ask: &dyn Fn(&[String], Option<Instant>) -> ExecOutcome,
+    req: &RunRequest,
+) -> ExecOutcome {
+    let probe = crate::offline::probe(req);
+    let args = crate::offline::with_sh_entrypoint(podman_run_args(&probe));
+    let answer = ask(&args, probe_deadline(&probe));
+    if !answer.ok() {
+        let rm = ["rm", "-f", "-t", "0", &probe.name].map(String::from);
+        ask(&rm, Some(Instant::now() + QUERY_DEADLINE));
+    }
+    answer
+}
+
 /// The offline profile's fitness on Podman: `ask` answers `podman <args>`.
 fn podman_offline_fit(
     ask: &dyn Fn(&[&str]) -> ExecOutcome,
@@ -710,17 +725,16 @@ impl ContainerRuntime for Podman {
     }
 
     fn check_access(&self, req: &RunRequest) -> ExecOutcome {
-        let probe = crate::offline::probe(req);
-        let mut cmd = match self.command() {
-            Ok(c) => c,
-            Err(e) => return refused(&e),
-        };
-        cmd.args(crate::offline::with_sh_entrypoint(podman_run_args(&probe)));
-        let answer = query(cmd, probe_deadline(&probe));
-        if !answer.ok() {
-            self.podman_quiet(&["rm", "-f", "-t", "0", &probe.name]);
-        }
-        answer
+        podman_access(
+            &|args, deadline| match self.command() {
+                Ok(mut cmd) => {
+                    cmd.args(args);
+                    query(cmd, deadline)
+                }
+                Err(e) => refused(&e),
+            },
+            req,
+        )
     }
 
     fn names_with_prefix(&self, prefix: &str) -> Vec<String> {
@@ -1096,6 +1110,38 @@ mod tests {
             },
         };
         assert_eq!(podman_offline_fit(&fit, &["img@sha256:1".into()]), Ok(()));
+    }
+
+    #[test_id(teuwnm2)]
+    #[test]
+    fn a_podman_access_probe_runs_sh_confined_and_a_refusal_keeps_its_words_and_removes_it() {
+        let req = RunRequest {
+            name: "n".into(),
+            image: "i".into(),
+            mount: "tree".into(),
+            workdir: "w".into(),
+            offline: true,
+            ..Default::default()
+        };
+        let calls = std::sync::Mutex::new(Vec::<Vec<String>>::new());
+        let ask = |a: &[String], _: Option<Instant>| {
+            calls.lock().unwrap().push(a.to_vec());
+            ExecOutcome {
+                rc: i32::from(a[0] == "run"),
+                output: "Permission denied".into(),
+            }
+        };
+        let answer = podman_access(&ask, &req);
+        assert_eq!(
+            (answer.rc, answer.output.as_str()),
+            (1, "Permission denied")
+        );
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[0][..3], ["run", "--entrypoint", "sh"]);
+        for want in ["tree:w:Z", "none", "ALL", "no-new-privileges"] {
+            assert!(calls[0].iter().any(|a| a == want), "{want}: {calls:?}");
+        }
+        assert_eq!(calls[1], ["rm", "-f", "-t", "0", "n-access"]);
     }
 
     /// `install_signal_handlers` must cover HUP, not just INT/TERM (sp-tcarr: testenv was
