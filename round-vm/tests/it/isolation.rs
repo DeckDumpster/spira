@@ -6,13 +6,18 @@ use std::process::{Command, Output};
 
 use spira_config::check_policy::CheckPolicy;
 
-const IMAGE: &str = "img@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+pub const IMAGE: &str =
+    "img@sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
-/// Answers `info` and `image inspect` from marker files and runs a `run`'s argv natively in the
+/// Answers `pull`, `info` and `image inspect` from marker files and runs a `run`'s argv natively in the
 /// directory mounted at `/work`.
 const FAKE_CLIENT: &str = r#"#!/bin/sh
 [ "$1" = -H ] && shift 2
 case $1 in
+  pull) exit 0 ;;
+  rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
+      echo "$*" >> "$HOME/removals"
+      for id; do :; done; rm -f "$HOME/container-$id"; exit 0 ;;
   info)
     case $3 in
       *Rootless*) [ -e "$HOME/rootful" ] && echo false || echo true ;;
@@ -23,8 +28,10 @@ case $1 in
 esac
 echo "$@" >> "$HOME/runs"
 shift
+: > "$HOME/container-c$$"
 while [ $# -gt 0 ]; do
   case $1 in
+    --cidfile) echo "c$$" > "$2"; shift 2 ;;
     --rm|--pull=*|--http-proxy=*) shift ;;
     -v) case $2 in *:/work:Z) tree=${2%:/work:Z} ;; esac; shift 2 ;;
     --*|-w|-e) shift 2 ;;
@@ -32,15 +39,18 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
-cd "$tree" && exec "$@"
+cd "$tree" || exit 125
+"$@"; rc=$?
+rm -f "$HOME/container-c$$"
+exit $rc
 "#;
 
-struct Pass {
+pub struct Pass {
     home: testkit::TempDir,
 }
 
 impl Pass {
-    fn new(tag: &str) -> Pass {
+    pub fn new(tag: &str) -> Pass {
         let home = testkit::TempDir::new(tag);
         let p = Pass { home };
         std::fs::create_dir_all(p.results()).unwrap();
@@ -54,7 +64,7 @@ impl Pass {
         p
     }
 
-    fn path(&self, rel: &str) -> PathBuf {
+    pub fn path(&self, rel: &str) -> PathBuf {
         self.home.path().join(rel)
     }
     fn tree(&self) -> PathBuf {
@@ -73,8 +83,12 @@ impl Pass {
             ),
         )
         .unwrap();
+        self.bash(backend, &round_vm::policy_run::entry(&policy.round_run()))
+    }
+
+    pub fn bash(&self, backend: &str, entry: &str) -> Output {
         Command::new("bash")
-            .args(["-c", &round_vm::policy_run::entry(&policy.round_run())])
+            .args(["-c", entry])
             .current_dir(self.tree())
             .env_clear()
             .env("HOME", self.home.path())
@@ -89,16 +103,16 @@ impl Pass {
             .unwrap()
     }
 
-    fn read(&self, rel: &str) -> String {
+    pub fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.path(rel)).unwrap_or_default()
     }
 
-    fn result(&self, name: &str) -> Option<String> {
+    pub fn result(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.results().join(name)).ok()
     }
 }
 
-fn said(o: &Output) -> String {
+pub fn said(o: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
