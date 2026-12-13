@@ -329,7 +329,12 @@ fn door_create_writes(
     through_bead: bool,
 ) -> i32 {
     let submitted_tip = submitted.map(|(tip, _)| tip);
-    let argv_owned = args.to_vec();
+    let mut argv_owned = args.to_vec();
+    if let Some(request) = drafted_by {
+        // In the create itself: a retry knows its own bead by this, even when the reply was lost.
+        argv_owned.push("--metadata-field".into());
+        argv_owned.push(format!("{}={request}", drafts::DRAFTED_BY_KEY));
+    }
     let argv: Vec<&str> = argv_owned.iter().map(String::as_str).collect();
     let window = match spira_config::process::cfg_parse::<u64>(FILE_WINDOW_KEY) {
         Ok(w) => w,
@@ -448,9 +453,6 @@ fn door_create_writes(
     if let (Some(request), Some(title)) = (drafted_by, title) {
         if let Err(why) = record_filed(request, title, &new_id) {
             say_unrecorded(&new_id, title, request, &why);
-        }
-        if let Err(why) = set_metadata(&new_id, drafts::DRAFTED_BY_KEY, request) {
-            complain(&format!("bead: {new_id} filed, but its drafting request {request} was not recorded on it: {why}; `request:{request}` will not match it until: bead.sh backfill-drafted-by --filed-before <ISO time after {new_id} was filed>"));
         }
     }
     if through_bead {
@@ -4293,7 +4295,7 @@ mod tests {
         assert_eq!(outs.concat(), "sp-new\n", "{log:?}");
     }
 
-    const REQUEST_AND_ITEM: &str = r#"[{"id":"sp-req","title":"T","issue_type":"task","created_at":"2999-01-01T00:00:00Z"},{"id":"sp-item","title":"T","issue_type":"task","created_at":"2999-01-01T00:00:00Z"}]"#;
+    const REQUEST_AND_ITEM: &str = r#"[{"id":"sp-req","title":"T","issue_type":"task","created_at":"2999-01-01T00:00:00Z"},{"id":"sp-item","title":"T","issue_type":"task","metadata":{"drafted_by":"sp-req"},"created_at":"2999-01-01T00:00:00Z"}]"#;
     const LISTED_REQUEST: &str =
         r#"[{"id":"sp-req","title":"T","issue_type":"task","created_at":"2999-01-01T00:00:00Z"}]"#;
 
@@ -4359,6 +4361,99 @@ mod tests {
         );
         assert!(sent(&d).iter().all(|a| a[1] != "create"));
         assert_eq!(String::from_utf8(out).unwrap().trim(), "sp-item");
+    }
+
+    /// `create One` through the door, drafted by `sp-b`, over a store listing `listed`.
+    fn draft_one_by_sp_b(listed: &'static str) -> (Arc<Door>, String) {
+        script_git(vec![]);
+        let d = install(vec![
+            ("content list", 0, listed),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        let args = argv(&["create", "One", "--silent"]);
+        let mut out = Vec::new();
+        assert_eq!(
+            door_create(
+                &mut out,
+                &args,
+                None,
+                None,
+                &[],
+                Some("One"),
+                Some("One"),
+                false,
+                None,
+                Some("r"),
+                Some("sp-b"),
+                false,
+            ),
+            0
+        );
+        (d, String::from_utf8(out).unwrap())
+    }
+
+    fn creates(d: &Door) -> Vec<Vec<String>> {
+        sent(d).into_iter().filter(|a| a[1] == "create").collect()
+    }
+
+    #[test_id(tpx0l16)]
+    #[test]
+    fn a_draft_whose_title_another_request_drafted_is_filed_as_its_own_item() {
+        let dir = testkit::TempDir::new("bead-door-other-request");
+        let _env = configured(dir.path());
+        let (d, out) = draft_one_by_sp_b(
+            r#"[{"id":"sp-other","title":"One","issue_type":"task","metadata":{"drafted_by":"sp-a"},"created_at":"2999-01-01T00:00:00Z"}]"#,
+        );
+        assert_eq!((creates(&d).len(), out.as_str()), (1, "sp-new\n"));
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-b",
+                "--set-metadata",
+                &format!("{}=sp-new", bead::draft_key(bead::DraftMark::Filed, "One")),
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+        assert_eq!(
+            said(),
+            "bead: file: sp-other shares the title but is not this filing's (labels ; type task; drafted_by sp-a); filed a new bead"
+        );
+    }
+
+    #[test_id(t6rdlp0)]
+    #[test]
+    fn a_draft_is_not_answered_with_a_bead_of_its_title_that_no_request_drafted() {
+        let dir = testkit::TempDir::new("bead-door-undrafted");
+        let _env = configured(dir.path());
+        let (d, out) = draft_one_by_sp_b(
+            r#"[{"id":"sp-hand","title":"One","issue_type":"task","created_at":"2999-01-01T00:00:00Z"}]"#,
+        );
+        assert_eq!((creates(&d).len(), out.as_str()), (1, "sp-new\n"));
+        assert_eq!(
+            said(),
+            "bead: file: sp-hand shares the title but is not this filing's (labels ; type task; no drafted_by); filed a new bead"
+        );
+    }
+
+    #[test_id(tvnw1rb)]
+    #[test]
+    fn a_draft_carries_its_request_in_the_create_so_a_retry_finds_it() {
+        let dir = testkit::TempDir::new("bead-door-carried");
+        let _env = configured(dir.path());
+        let (d, _) = draft_one_by_sp_b("[]");
+        let create = creates(&d).pop().expect("a create");
+        assert!(
+            create
+                .windows(2)
+                .any(|w| w == ["--metadata-field", "drafted_by=sp-b"]),
+            "{create:?}"
+        );
+        let (d, out) = draft_one_by_sp_b(
+            r#"[{"id":"sp-mine","title":"One","issue_type":"task","metadata":{"drafted_by":"sp-b"},"created_at":"2999-01-01T00:00:00Z"}]"#,
+        );
+        assert_eq!((creates(&d).len(), out.as_str()), (0, "sp-mine\n"));
     }
 
     const LISTED_OTHERS: &str = r#"[{"id":"sp-other","title":"T","issue_type":"task","labels":["incident"],"created_at":"2999-01-01T00:00:00Z"},{"id":"sp-record","title":"T","issue_type":"escalation","labels":["repo:r"],"created_at":"2999-01-01T00:00:00Z"}]"#;
@@ -5670,16 +5765,12 @@ mod tests {
             file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
             0
         );
+        let sent = sent(&d);
         assert!(
-            sent(&d).contains(&argv(&[
-                "content",
-                "update",
-                "sp-new",
-                "--set-metadata",
-                "drafted_by=sp-req"
-            ])),
-            "{:?}",
-            sent(&d)
+            sent.iter().any(|a| a[1] == "create"
+                && a.windows(2)
+                    .any(|w| w == ["--metadata-field", "drafted_by=sp-req"])),
+            "{sent:?}"
         );
     }
 

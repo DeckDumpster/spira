@@ -1276,26 +1276,42 @@ fn listed_rows(list_code: i32, listing: &str) -> Option<Vec<serde_json::Value>> 
     }
 }
 
+/// The request a row records as its drafter.
+fn row_drafter(row: &serde_json::Value) -> Option<&str> {
+    row.get("metadata")?.get(drafts::DRAFTED_BY_KEY)?.as_str()
+}
+
+/// Whether `row` can be the bead this filing writes: shaped as the create sends it, and, for a
+/// drafted filing, recording the same request. A title is not an identity.
+fn own(
+    row: &serde_json::Value,
+    labels: &[&str],
+    issue_type: Option<&str>,
+    drafted_by: Option<&str>,
+) -> bool {
+    shaped_as(row, labels, issue_type) && drafted_by.is_none_or(|r| row_drafter(row) == Some(r))
+}
+
 /// Reads a `bd list --json` answer for the bead a lost create may have written: the one
 /// non-event bead titled `title`, created at or after `since`, that carries every one of
-/// `labels` and has the `issue_type` the create names. A title is not an identity: any other
-/// bead is another filing's, as is an older one. A listing that failed or is not JSON is
+/// `labels`, has the `issue_type` the create names and, when `drafted_by` names a request,
+/// records it. A title is not an identity: any other bead is another filing's, as is an older one. A listing that failed or is not JSON is
 /// `Unreadable`, never `Absent`: only a readable listing without the bead proves nothing was
-/// written. See [`titled_since`] for `since` and `except`.
+/// written. See [`titled_since`] for `since`; `drafted_by` is also its `except`.
 pub fn readback(
     list_code: i32,
     listing: &str,
     title: &str,
     since: &str,
-    except: Option<&str>,
+    drafted_by: Option<&str>,
     labels: &[&str],
     issue_type: Option<&str>,
 ) -> Readback {
     let Some(rows) = listed_rows(list_code, listing) else {
         return Readback::Unreadable;
     };
-    let mut hits =
-        titled_since(&rows, title, since, except).filter(|d| shaped_as(d, labels, issue_type));
+    let mut hits = titled_since(&rows, title, since, drafted_by)
+        .filter(|d| own(d, labels, issue_type, drafted_by));
     let Some(first) = hits.next() else {
         return Readback::Absent;
     };
@@ -1305,28 +1321,34 @@ pub fn readback(
     }
 }
 
-/// The beads of the title that [`readback`] passes over for their shape alone: each id with
+/// The beads of the title that [`readback`] passes over: each id with
 /// what tells it apart. An unreadable listing names none.
 pub fn passed_over(
     list_code: i32,
     listing: &str,
     title: &str,
     since: &str,
-    except: Option<&str>,
+    drafted_by: Option<&str>,
     labels: &[&str],
     issue_type: Option<&str>,
 ) -> Vec<(String, String)> {
     let rows = listed_rows(list_code, listing).unwrap_or_default();
-    titled_since(&rows, title, since, except)
-        .filter(|d| !shaped_as(d, labels, issue_type))
+    titled_since(&rows, title, since, drafted_by)
+        .filter(|d| !own(d, labels, issue_type, drafted_by))
         .filter_map(|d| {
-            let held = format!(
+            let mut held = format!(
                 "labels {}; type {}",
                 row_labels(d).join(","),
                 d.get("issue_type")
                     .and_then(|t| t.as_str())
                     .unwrap_or("unknown")
             );
+            if drafted_by.is_some() {
+                match row_drafter(d) {
+                    Some(r) => held.push_str(&format!("; {} {r}", drafts::DRAFTED_BY_KEY)),
+                    None => held.push_str(&format!("; no {}", drafts::DRAFTED_BY_KEY)),
+                }
+            }
             Some((d.get("id")?.as_str()?.to_string(), held))
         })
         .collect()
@@ -3053,10 +3075,13 @@ mod tests {
             readback(0, "{}", "t", since, None, &["l"], None),
             Readback::Unreadable
         );
+        let drafted = |id: &str, at: &str| {
+            row(id, "t", at).replacen('{', r#"{"metadata":{"drafted_by":"sp-req"},"#, 1)
+        };
         let (req, item, other) = (
             row("sp-req", "t", "2026-11-13T10:00:05Z"),
-            row("sp-item", "t", "2026-11-13T10:00:06Z"),
-            row("sp-o", "t", "2026-11-13T10:00:07Z"),
+            drafted("sp-item", "2026-11-13T10:00:06Z"),
+            drafted("sp-o", "2026-11-13T10:00:07Z"),
         );
         assert_eq!(
             readback(
