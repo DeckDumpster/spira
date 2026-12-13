@@ -2,6 +2,7 @@
 //! `#[cfg(test)]` is not judged, nor are comments.
 
 use crate::lex::rust;
+use crate::rust_test::shape;
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct BdqResolve;
@@ -31,12 +32,15 @@ impl Rule for BdqResolve {
             let Some(src) = tree.content(e) else { continue };
             let cl = rust::classify(src);
             let code = String::from_utf8_lossy(&cl.without_comments()).into_owned();
-            let judged = code.split("#[cfg(test)]").next().unwrap_or(&code);
+            let tests = shape(src);
             for (pattern, why) in OFFENCES {
-                out.extend(judged.match_indices(pattern).map(|(at, _)| Finding {
+                let hits = code
+                    .match_indices(pattern)
+                    .filter(|(at, _)| !tests.covers(*at));
+                out.extend(hits.map(|(at, _)| Finding {
                     rule: NAME,
                     path: e.path.clone(),
-                    line: Some(judged[..at].matches('\n').count() + 1),
+                    line: Some(cl.line_of(at)),
                     message: (*why).to_string(),
                 }));
             }
@@ -106,6 +110,20 @@ mod tests {
             "// see #[cfg(test)]\nfn f() { tool(\"bdq\"); }\n",
         );
         assert_eq!(run(&t, &["a/src/x.rs"]).unwrap().len(), 1);
+    }
+
+    #[test_id(tsx9qd8)]
+    #[test]
+    fn production_code_after_a_test_item_is_still_judged() {
+        let t = TempDir::new("bdqres-after");
+        t.write(
+            "a/src/x.rs",
+            "#[cfg(test)]\nmod tests;\n#[cfg(test)]\nuse std::fs;\nfn f() { tool(\"bdq\"); }\n",
+        );
+        assert_eq!(
+            run(&t, &["a/src/x.rs"]).unwrap(),
+            vec!["bdq-resolve: a/src/x.rs:5: resolves bdq"]
+        );
     }
 
     #[test_id(tamnf6y)]
