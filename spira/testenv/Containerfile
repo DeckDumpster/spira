@@ -96,7 +96,8 @@ RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --pri
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest" > /tmp/outs && \
     dirname "$(dirname "$(readlink -f "$(command -v nix)")")" >> /tmp/outs && \
     nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root $(cat /tmp/outs) && \
-    mkdir -p /out/bin && \
+    mkdir -p /out/bin /out/root/nix/var/nix/gcroots && \
+    for p in $(cat /tmp/outs); do ln -s "$p" "/out/root/nix/var/nix/gcroots/$(basename "$p")"; done && \
     for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -sfn "$b" "/out/bin/$n"; fi; done; done
 
 FROM docker.io/dolthub/dolt:${DOLT_VERSION} AS dolt-src
