@@ -605,8 +605,8 @@ fn the_narrow_listing_is_served_from_the_content_store_of_every_labelled_request
     let ids: std::collections::BTreeSet<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
     assert_eq!(ids, [done.as_str(), open.as_str()].into());
     for r in &rows {
-        let keys: Vec<&str> = r.as_object().expect("a row").keys().map(String::as_str).collect();
-        assert_eq!(keys, ["created_at", "description", "id"], "{r}");
+        let keys: std::collections::BTreeSet<&str> = r.as_object().expect("a row").keys().map(String::as_str).collect();
+        assert_eq!(keys, ["created_at", "description", "id"].into(), "{r}");
         assert!(r["description"].as_str().unwrap().contains("the old thing"), "{r}");
     }
 }
