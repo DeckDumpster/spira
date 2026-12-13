@@ -31,7 +31,8 @@ logs to `<run>/unit-run-dbus.log`.
 declare a unit, and what one that was stopped reads at start.
 
 A value is retained until a later run replaces it or for seven days, with one exception. A **one-off** unit
-(`spira_pub::units::one_off`: a transient name ending in a per-run number, or a podman or buildah scope) is
+(`spira_pub::units::one_off`: a transient name made from a per-run number, commit, digest, time or UUID, or
+a container scope) is
 never named again, so its value is cleared with an empty retained publish when the manager unloads it
 (`UnitRemoved`). Each start, after publishing the stored ends again, also reads `unit/+/ran` and clears those
 of one-off units the manager no longer lists. The values of long-lived units and of reused transient names are

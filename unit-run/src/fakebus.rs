@@ -17,6 +17,8 @@ pub struct Bus {
     pub ended_us: u64,
     /// Further units `ListUnits` reports, with no properties to read.
     pub others: Vec<&'static str>,
+    /// The match rules armed so far.
+    pub matches: Vec<String>,
 }
 
 pub fn pad(b: &mut Vec<u8>, n: usize) {
@@ -132,7 +134,12 @@ pub fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle
         let mut rest = vec![0u8; total - 16];
         b.read_exact(&mut rest).unwrap();
         let m = decode(&[head.to_vec(), rest].concat()).unwrap();
-        let state = bus.lock().unwrap();
+        let mut state = bus.lock().unwrap();
+        if let (Some("AddMatch"), Some(rule)) =
+            (m.member.as_deref(), m.body.first().and_then(Val::as_str))
+        {
+            state.matches.push(rule.into());
+        }
         let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
             (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units(&state)),
             (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => {

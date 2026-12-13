@@ -617,6 +617,7 @@ mod tests {
             started_us: (now - 60) * 1_000_000,
             ended_us: (now - 30) * 1_000_000,
             others: vec![],
+            matches: vec![],
         }))
     }
 
@@ -639,6 +640,7 @@ mod tests {
             started_us: 0,
             ended_us: 0,
             others: vec![],
+            matches: vec![],
         };
         drop(life(&store, &manager));
         let stored = rows(&store, FAMILY);
@@ -687,6 +689,7 @@ mod tests {
             started_us: 0,
             ended_us: 0,
             others: vec![],
+            matches: vec![],
         };
         drop(life(&store, &manager));
         let before = (rows(&store, FAMILY), rows(&store, &started_family(FAMILY)));
@@ -914,7 +917,13 @@ mod tests {
     fn a_one_off_units_end_is_cleared_once_the_manager_reports_it_gone() {
         let broker = testkit::broker::Broker::up();
         let store = FakeStore::start();
-        let (mut w, mut signals) = watching(&store, &bus(None, false), saying(&broker));
+        let manager = bus(None, false);
+        let (mut w, mut signals) = watching(&store, &manager, saying(&broker));
+        let armed = manager.lock().unwrap().matches.clone();
+        assert!(
+            armed.iter().any(|r| r.contains("member='UnitRemoved'")),
+            "a real bus delivers only what is matched: {armed:?}"
+        );
         w.record_all(vec![ran_of(ONE_OFF, "one")]);
         assert_eq!(retained_units(&broker), [ONE_OFF]);
         report_gone(&mut w, &mut signals, ONE_OFF);
