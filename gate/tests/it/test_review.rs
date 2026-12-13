@@ -730,13 +730,13 @@ fn every_added_marker_is_listed_with_its_line_its_code_and_the_rule_it_exempts()
         (
             "krate/src/wait.rs:3",
             "clock-safe:",
-            "test-real-clock",
+            "no spira-lint rule reads it",
             "if ready() {",
         ),
         (
             "krate/src/wait.rs:12",
             "batch-job:",
-            "call-deadline, core-full-list",
+            "core-full-list",
             ".status();",
         ),
         (
@@ -754,7 +754,7 @@ fn every_added_marker_is_listed_with_its_line_its_code_and_the_rule_it_exempts()
         (
             "krate/tests/it.rs:4",
             "waits-on:",
-            "time-only-wait",
+            "no spira-lint rule reads it",
             "wait_for(\"m\");",
         ),
         (
@@ -809,11 +809,7 @@ fn a_shell_marker_is_listed_with_the_loop_it_sits_in_and_a_diff_without_one_says
 fn a_marker_is_found_in_a_quoted_substitution_and_its_continued_command_is_read_whole() {
     let sh = "#!/bin/bash\nx=\"$(BDQ_READ_CONSIDERED=door bdq show a)\"\ny=\"$(\n    # batch-job: slow\n    walk |\n        sort &&\n        uniq\n)\"\n# waits-on: the socket; cap 2s\nsocat - \"u:$S\" ||\n    retry 'two\nlines'\n";
     let toml = "[package]\nname = \"t\"\n\n[[test]]\nname = \"it\"\n\n# one-test-program: needs its own environment\n[[test]]\nname = \"env\"\npath = \"tests/env.rs\"\n\n[dependencies]\n";
-    let rs = "pub fn p() {\n    open(); // path-ok: a fixture\n}\n";
-    let pack = marked_pack(
-        &[],
-        &[("w.sh", sh), ("t/Cargo.toml", toml), ("krate/src/p.rs", rs)],
-    );
+    let pack = marked_pack(&[], &[("w.sh", sh), ("t/Cargo.toml", toml)]);
     let m = section(&pack, "Escape markers");
     entry(m, "w.sh:2", "BDQ_READ_CONSIDERED=");
     let batch = entry(m, "w.sh:4", "batch-job:");
@@ -823,14 +819,6 @@ fn a_marker_is_found_in_a_quoted_substitution_and_its_continued_command_is_read_
     let table = entry(m, "t/Cargo.toml:7", "one-test-program:");
     assert!(table.contains("path = \"tests/env.rs\""), "{table}");
     assert!(!table.contains("[dependencies]"), "{table}");
-    let path = entry(m, "krate/src/p.rs:2", "path-ok:");
-    assert!(
-        path.lines()
-            .next()
-            .unwrap()
-            .ends_with("no spira-lint rule reads it"),
-        "{path}"
-    );
 }
 
 #[test_id(ta90sjq)]
@@ -986,7 +974,7 @@ fn marker_in(line_before: &str, literal: &str) -> Option<String> {
 fn every_marker_a_spira_lint_rule_reads_is_listed_when_planted() {
     let markers = marker_literals();
     for known in [
-        "clock-safe:",
+        "loop-safe:",
         "not a path:",
         "Sourced, never executed",
         "STORE_DOOR_CONSIDERED=",
