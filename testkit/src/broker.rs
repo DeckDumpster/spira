@@ -2,13 +2,14 @@
 //! own [`TempDir`]. A missing `mosquitto` panics; a test that needs one never skips.
 
 use std::collections::VecDeque;
-use std::io::ErrorKind;
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::wait::{pidfd, readable};
 use crate::{ChildGuard, TempDir};
 
 /// The config install renders for `spira-broker.service`.
@@ -16,13 +17,16 @@ const TEMPLATE: &str = include_str!("../../systemd/mosquitto.conf");
 const SOCKET_SLOT: &str = "@SPIRA_BROKER_SOCKET@";
 /// Bounds each wait on the broker, so a broken one fails the test instead of hanging it.
 const FAILSAFE: Duration = Duration::from_secs(30);
-/// How often a wait on the broker looks at its process.
+/// How long [`retained`] hears nothing before it asks for its end marker again.
 const POLL: Duration = Duration::from_millis(50);
 /// Marks the end of what [`retained`] reads.
 const END_TOPIC: &str = "testkit/end";
 
 /// One `mosquitto` process running a config the caller placed; killed when dropped.
-pub struct Process(ChildGuard);
+pub struct Process {
+    child: ChildGuard,
+    socket: Option<PathBuf>,
+}
 
 impl Process {
     /// Starts it in `dir` and returns once it reports ready (`sd_notify`), by which time its
@@ -32,9 +36,6 @@ impl Process {
         let notify_path = dir.join("n");
         let _ = std::fs::remove_file(&notify_path);
         let notify = UnixDatagram::bind(&notify_path).expect("bind the readiness socket");
-        notify
-            .set_read_timeout(Some(POLL))
-            .expect("bound each readiness read");
         let mut command = Command::new("mosquitto");
         command
             .arg("-c")
@@ -42,50 +43,72 @@ impl Process {
             .current_dir(dir)
             .env("NOTIFY_SOCKET", &notify_path)
             .stdin(Stdio::null());
-        let mut process = Process(ChildGuard::spawn(&mut command));
-        let mut buf = [0u8; 64];
-        let deadline = std::time::Instant::now() + FAILSAFE;
-        let n = loop {
-            let error = match notify.recv(&mut buf) {
-                Ok(n) => break n,
-                Err(error) => error,
-            };
-            if let Some(status) = (process.0).0.try_wait().expect("poll mosquitto") {
-                panic!("mosquitto exited before it reported ready: {status}");
-            }
-            let timed_out = matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
-            assert!(
-                timed_out && std::time::Instant::now() < deadline,
-                "mosquitto never reported ready: {error}"
-            );
+        let listening = std::fs::read_to_string(dir.join(conf))
+            .expect("read the broker config")
+            .lines()
+            .find_map(|l| l.strip_prefix("listener 0 "))
+            .map(|socket| dir.join(socket.trim()));
+        let mut process = Process {
+            child: ChildGuard::spawn(&mut command),
+            socket: listening,
         };
+        let exit = pidfd(process.child.id()).expect("mosquitto is not reaped yet");
+        let [said, exited] = readable([notify.as_raw_fd(), exit.as_raw_fd()], FAILSAFE);
+        if !said && exited {
+            panic!(
+                "mosquitto exited before it reported ready: {}",
+                process.child.wait()
+            );
+        }
+        assert!(said, "mosquitto never reported ready in {FAILSAFE:?}");
+        let mut buf = [0u8; 64];
+        let n = notify
+            .recv(&mut buf)
+            .expect("read the readiness notification");
         assert_eq!(&buf[..n], b"READY=1", "mosquitto's first notification");
         process
     }
 
-    /// SIGTERM and a clean exit, which is when a persisting broker writes its database.
-    ///
-    /// The signal is repeated until it exits: mosquitto reports ready before its main loop sets
-    /// its run flag, so a SIGTERM landing in between is overwritten and lost.
+    /// SIGTERM and a clean exit, which is when a persisting broker writes its database. The
+    /// config must have a Unix-socket listener.
     pub fn stop_clean(mut self) {
-        let deadline = std::time::Instant::now() + FAILSAFE;
-        let status = loop {
-            if let Some(status) = (self.0).0.try_wait().expect("poll mosquitto") {
-                break status;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "mosquitto ignored SIGTERM for {FAILSAFE:?}"
-            );
-            // SAFETY: a plain signal(2) to a child this value has not reaped, so the pid is its own.
-            assert_eq!(
-                unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) },
-                0,
-                "signal mosquitto"
-            );
-            std::thread::sleep(POLL);
-        };
+        // Readiness is reported before the main loop sets its run flag, which overwrites a
+        // SIGTERM that landed first; an answered CONNECT comes from inside the loop.
+        self.answers();
+        let exit = pidfd(self.child.id()).expect("mosquitto is not reaped yet");
+        // SAFETY: a plain signal(2) to a child this value has not reaped, so the pid is its own.
+        assert_eq!(
+            unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) },
+            0,
+            "signal mosquitto"
+        );
+        assert!(
+            readable([exit.as_raw_fd()], FAILSAFE)[0],
+            "mosquitto ignored SIGTERM for {FAILSAFE:?}"
+        );
+        let status = self.child.wait();
         assert!(status.success(), "mosquitto did not exit cleanly: {status}");
+    }
+
+    /// Returns once the broker has answered a CONNECT.
+    fn answers(&self) {
+        use rumqttc::{Client, Event, MqttOptions, Packet, Transport};
+        let socket = self
+            .socket
+            .as_deref()
+            .and_then(Path::to_str)
+            .expect("stop_clean needs a `listener 0 <socket>` line in the config");
+        let mut options = MqttOptions::new(client_id(), socket, 0);
+        options.set_transport(Transport::Unix);
+        options.set_keep_alive(Duration::ZERO);
+        let (_client, mut connection) = Client::new(options, 1);
+        loop {
+            match connection.recv_timeout(FAILSAFE) {
+                Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => return,
+                Ok(Ok(_)) => {}
+                other => panic!("the broker never answered a CONNECT: {other:?}"),
+            }
+        }
     }
 }
 

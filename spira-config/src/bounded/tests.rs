@@ -108,7 +108,7 @@ fn expire_when_ready(script: &str, tree: bool) -> String {
         .spawn()
         .unwrap();
     // One line only: the sleepers hold the pipe open, so reading to EOF would wait for them.
-    // Each sleeps 300 s to outlast the 30 s poll caps, so only a kill can end it in time.
+    // Each sleeps 300 s to outlast the 30 s deadlines, so only a kill can end it in time.
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -134,15 +134,7 @@ fn setsid_grandchild(kill_tree: bool) -> (String, bool) {
     let gone = if kill_tree {
         testkit::gone(id)
     } else {
-        let mut died = false;
-        for _ in 0..2000 {
-            if !testkit::alive(id) {
-                died = true;
-                break;
-            }
-            std::thread::yield_now();
-        }
-        died
+        testkit::gone_in(id, Duration::from_millis(50))
     };
     if !gone {
         unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };

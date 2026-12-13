@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use testkit::{polled, write_exe, TempDir};
+use testkit::{await_file, write_exe, TempDir};
 
 const SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap) ;; *) exit 1 ;; esac\n";
 const BLOCK: &str = "echo $$ > \"$STUB_BLOCKED\"\nexec sleep 3600\n";
@@ -145,8 +145,9 @@ impl Rig {
     fn stop_drill(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::ExitStatus {
         let mut child = testkit::ChildGuard::spawn(self.command(args).envs(env.iter().copied()));
         let marker = self.dir.join("blocked");
-        polled("the drill reached its blocking stub", || {
-            marker.exists().then_some(())
+        // The drill's blocking stub writes the marker.
+        await_file(&marker, std::time::Duration::from_secs(30), |m| {
+            m.exists().then_some(())
         });
         assert!(
             env.iter().any(|(k, _)| *k == "STUB_BUSY") || !self.scratch().is_empty(),

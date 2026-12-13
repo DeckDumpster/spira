@@ -103,13 +103,10 @@ fn a_reload_while_the_program_is_not_running_fails_naming_it() {
 #[test]
 fn a_listener_that_was_killed_listens_again_with_no_message_sent() {
     let rig = Rig::serving();
+    let killed = rig.program_pid();
     rig.kill_program();
-    testkit::polled("the killed listener is gone", || {
-        (!rig::connects(rig.port())).then_some(())
-    });
-    testkit::polled("the listener is back", || {
-        rig::speaks_smtp(rig.port()).then_some(())
-    });
+    assert!(testkit::gone(killed), "the killed listener is gone");
+    rig.wait_for_listeners(2);
     let said = client(rig.port(), "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
     assert_eq!(rig.starts.load(Ordering::SeqCst), 2);
@@ -127,9 +124,7 @@ fn an_address_held_when_the_program_starts_and_released_later_is_listened_on_wit
         "the held address is not the listener"
     );
     drop(held);
-    testkit::polled("the listener took the released address", || {
-        rig::speaks_smtp(port).then_some(())
-    });
+    rig.wait_for_listeners(1);
     let said = client(port, "hunter2", MAIL_ID);
     assert!(said.contains("250 2.0.0 queued"), "{said}");
 }
@@ -168,5 +163,5 @@ fn the_program_exits_when_the_schedulers_end_of_the_socket_closes() {
     let rig = Rig::serving();
     let pid = rig.program_pid();
     rig.stop_scheduler();
-    testkit::polled("the program is gone", || testkit::gone(pid).then_some(()));
+    assert!(testkit::gone(pid), "the program outlived its scheduler");
 }

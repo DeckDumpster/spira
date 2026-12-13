@@ -131,6 +131,29 @@ fn a_filing_that_failed_is_not_recorded_and_a_read_that_failed_files_nothing() {
     assert!(filings(&blind).is_empty());
 }
 
+/// Returns once the store's tally holds `n` refusals of this test's caller: asked again only when
+/// the store says `refusals/` changed, and failing when a watch ends with no change.
+fn tallied(lc: &LcClient, n: u64) {
+    let mut from = 0u64;
+    loop {
+        let counted = lc
+            .call(&["ops-refusals", "86400"])
+            .ok()
+            .and_then(|r| deciders::watch_refusals::parse(&r.out).ok())
+            .is_some_and(|(_, classes)| classes.iter().any(|c| c.actor == "it-caller" && c.n == n));
+        if counted {
+            return;
+        }
+        let watched = lc
+            .call(&["watch", "refusals/", "--from-rev", &from.to_string(), "--wait-ms", "30000"])
+            .expect("the store answers a watch");
+        let said: serde_json::Value = serde_json::from_str(&watched.out).expect("a watch is json");
+        from = said["through"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the store never tallied the refusals: {said}"));
+    }
+}
+
 #[test_id(tqbkkg0)]
 #[test]
 fn a_wake_over_a_served_store_asks_the_filing_of_the_class_the_store_tallied_and_records_the_read_under_the_task() {
@@ -147,12 +170,7 @@ fn a_wake_over_a_served_store_asks_the_filing_of_the_class_the_store_tallied_and
             .expect("the store answers");
         assert_ne!(r.code, 0, "a submit from READY is refused: {}", r.out);
     }
-    testkit::polled("the store never tallied the refusals", || {
-        let r = lc.call(&["ops-refusals", "86400"]).ok()?;
-        let (_, classes) = deciders::watch_refusals::parse(&r.out).ok()?;
-        classes.iter().find(|c| c.actor == "it-caller" && c.n == over)
-            .map(|_| ())
-    });
+    tallied(&lc, over);
     let (declared, reg) = registered();
     let (stream, tick) = boot(&declared);
     let mut rig = TaskRig::new(1, reg)

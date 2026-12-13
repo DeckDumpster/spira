@@ -230,9 +230,11 @@ fn a_program_that_answers_after_the_old_five_second_budget_is_accepted_once_it_a
     ship(rel.path(), "worker-late", &body);
     let found = std::thread::scope(|s| {
         let check = s.spawn(|| problems(rel.path(), &[], HUNG));
-        testkit::polled("the program started", || {
-            pid_file(rel.path(), "worker-late").exists().then_some(())
-        });
+        testkit::await_file(
+            &pid_file(rel.path(), "worker-late"),
+            Duration::from_secs(30),
+            |p| p.exists().then_some(()),
+        );
         let started = std::time::Instant::now(); // clock-safe: stands past the old 5 s answer budget
         while started.elapsed() <= Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(50)); // clock-safe: stands past the old 5 s budget, capped at 5 s

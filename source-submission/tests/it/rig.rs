@@ -2,12 +2,15 @@
 //! built program from its own declaration, the source that supervises it, and the journal that
 //! answers each event the program publishes.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use testkit::Signal;
 
 use runtime::ports::VirtualClock;
 use runtime::programs::Programs;
@@ -16,6 +19,8 @@ use runtime_host::programs::{Child, Hosted, Spawn, Started};
 pub const MAIL_ID: &str = "<one@spira>";
 const PROGRAM: &str = "source-submission";
 const RELOAD: &str = "submission-provision.unit_restart";
+/// The deadline on each thing the rig waits for.
+const CAP: Duration = Duration::from_secs(30);
 
 pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -52,6 +57,8 @@ struct Start {
     env: Vec<(String, String)>,
     starts: Arc<AtomicU64>,
     pids: Arc<Mutex<Vec<u32>>>,
+    started: Arc<Signal<usize>>,
+    said: Arc<Signal<Vec<String>>>,
     refuse: bool,
 }
 
@@ -61,17 +68,27 @@ impl Spawn for Start {
             return Err("it is not running".into());
         }
         let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
-        let child = std::process::Command::new(testkit::bin_exe(program))
+        let mut child = std::process::Command::new(testkit::bin_exe(program))
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 theirs,
             )))
             .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        let stderr = std::io::BufReader::new(child.stderr.take().expect("piped"));
+        let said = self.said.clone();
+        std::thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                said.tell(|all| all.push(line));
+            }
+        });
         self.starts.fetch_add(1, Ordering::SeqCst);
         self.pids.lock().unwrap().push(child.id());
+        self.started.tell(|n| *n += 1);
         Ok(Started {
             socket: ours,
             child: Box::new(Watched(child)),
@@ -86,9 +103,12 @@ pub struct Rig {
     pub hosted: Arc<Hosted>,
     pub starts: Arc<AtomicU64>,
     pids: Arc<Mutex<Vec<u32>>>,
+    started: Arc<Signal<usize>>,
+    /// What the program wrote to its stderr, a line each.
+    said: Arc<Signal<Vec<String>>>,
     /// Whether the journal accepts what the program publishes.
     pub journals: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<(String, String)>>>,
+    seen: Arc<Signal<Vec<(String, String)>>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     scheduler: Option<std::thread::JoinHandle<()>>,
     env: Vec<(String, String)>,
@@ -142,6 +162,7 @@ impl Rig {
         ];
         let starts = Arc::new(AtomicU64::new(0));
         let pids = Arc::new(Mutex::new(vec![]));
+        let (started, said) = (Arc::new(Signal::new(0)), Arc::new(Signal::default()));
         let declared = runtime::programs::declared(&testkit::manifest_dir().join(".."))
             .unwrap()
             .into_iter()
@@ -154,6 +175,8 @@ impl Rig {
                     env: env.clone(),
                     starts: starts.clone(),
                     pids: pids.clone(),
+                    started: started.clone(),
+                    said: said.clone(),
                     refuse,
                 }),
             )
@@ -165,7 +188,8 @@ impl Rig {
             .on_virtual_clock(VirtualClock::new(0)),
         );
         let journals = Arc::new(AtomicBool::new(true));
-        let seen = Arc::new(Mutex::new(vec![]));
+        let seen = Arc::new(Signal::default());
+        let free = port_is_free(port);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let scheduler = {
             let (hosted, journals, seen) = (hosted.clone(), journals.clone(), seen.clone());
@@ -178,14 +202,16 @@ impl Rig {
             hosted,
             starts,
             pids,
+            started,
+            said,
             journals,
             seen,
             stop: Some(stop),
             scheduler: Some(scheduler),
             env,
         };
-        if !refuse && address == "127.0.0.1" && port_is_free(port) {
-            testkit::polled("the listener is up", || speaks_smtp(port).then_some(()));
+        if !refuse && address == "127.0.0.1" && free {
+            rig.wait_for_listeners(1);
         }
         rig
     }
@@ -199,9 +225,29 @@ impl Rig {
     }
 
     pub fn wait_for_program_up(&self) {
-        testkit::polled("the program started", || {
-            (self.starts.load(Ordering::SeqCst) > 0).then_some(())
+        self.started.wait(CAP, |n| {
+            (*n > 0)
+                .then_some(())
+                .ok_or_else(|| "the program never started".into())
         });
+    }
+
+    /// Returns once the program has said `times` over its life that it listens on the rig's port,
+    /// and the listener there answers.
+    pub fn wait_for_listeners(&self, times: usize) {
+        let listening = format!("\"listening\":\"127.0.0.1:{}\"", self.port);
+        self.said.wait(CAP, |said| {
+            (said.iter().filter(|l| l.contains(&listening)).count() >= times)
+                .then_some(())
+                .ok_or_else(|| {
+                    format!("the program never said {listening} {times} time(s): {said:?}")
+                })
+        });
+        assert!(
+            speaks_smtp(self.port),
+            "the listener on {} answers",
+            self.port
+        );
     }
 
     pub fn program_env(&self) -> Vec<(String, String)> {
@@ -231,12 +277,15 @@ impl Rig {
     }
 
     pub fn journal(&self) -> Vec<(String, String)> {
-        self.seen.lock().unwrap().clone()
+        self.seen.read().clone()
     }
 
     pub fn wait_for_journal(&self, kind: &str) {
-        testkit::polled(kind, || {
-            self.journal().iter().any(|(k, _)| k == kind).then_some(())
+        self.seen.wait(CAP, |seen| {
+            seen.iter()
+                .any(|(k, _)| k == kind)
+                .then_some(())
+                .ok_or_else(|| format!("{kind} was never journaled: {seen:?}"))
         });
     }
 
@@ -335,7 +384,7 @@ fn write_config(root: &std::path::Path, address: &str, port: u16) -> PathBuf {
 fn scheduler(
     hosted: Arc<Hosted>,
     journals: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<(String, String)>>>,
+    seen: Arc<Signal<Vec<(String, String)>>>,
     stopped: tokio::sync::oneshot::Receiver<()>,
 ) {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -355,7 +404,7 @@ fn scheduler(
             tokio::select! {
                 _ = &mut stopped => break,
                 Some(submit) = rx.recv() => {
-                    seen.lock().unwrap().push((submit.kind.tag.clone(), submit.kind.body.clone()));
+                    seen.tell(|all| all.push((submit.kind.tag.clone(), submit.kind.body.clone())));
                     if let Some(reply) = submit.reply {
                         let _ = reply.send(if journals.load(Ordering::SeqCst) {
                             Ok(())
