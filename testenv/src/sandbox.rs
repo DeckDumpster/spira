@@ -1273,7 +1273,10 @@ mod tests {
         p.write_alternates().unwrap();
         let current = d.path().join("t-current");
         fs::create_dir(&current).unwrap();
-        assert_eq!(prune_targets(d.path(), &current, 1), [p.target.clone()]);
+        assert_eq!(
+            prune_targets(d.path(), &current, 1),
+            std::slice::from_ref(&p.target)
+        );
         assert!(!p.gitconfig().exists() && !p.alternates().exists());
     }
 
