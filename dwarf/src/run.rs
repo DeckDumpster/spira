@@ -47,8 +47,8 @@ type Candidates = (Vec<String>, Vec<String>, Option<String>);
 pub enum Abort {
     /// dwarf.sh's `die`: `FATAL <msg>` on stderr, rc 1.
     Die(String),
-    /// A plain `exit <n>` inside the armed region.
-    Exit(i32),
+    /// A plain `exit <n>` inside the armed region, with why when `n` is not 0.
+    Exit(i32, String),
     /// TERM/INT, or the heartbeat's own trip: rc 128+sig.
     Signal(i32),
     /// The harness cannot start the session (config it needs is absent): the work is not at
@@ -119,6 +119,8 @@ pub struct State {
     pub fixture_lib: Option<PathBuf>,
     pub session_started: bool,
     pub harness_red: Option<String>,
+    /// Why the run failed with no session launched.
+    pub pre_session_why: Option<String>,
     pub lease_refused: Option<String>,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
@@ -742,7 +744,7 @@ impl<'a> Run<'a> {
             row.holder.as_deref().unwrap_or("null")
         ));
         self.ledger_done(0, "claim-lost");
-        Err(Abort::Exit(0))
+        Err(Abort::Exit(0, String::new()))
     }
 
     fn check_stop(&self) -> Result<(), Abort> {
@@ -953,10 +955,12 @@ impl<'a> Run<'a> {
             Ok(()) => 0,
             Err(Abort::Die(m)) => {
                 self.die_line(&m);
+                self.explain_pre_session(1, &m);
                 1
             }
             Err(Abort::Harness(m)) => {
                 self.die_line(&m);
+                self.explain_pre_session(1, &m);
                 self.s.harness_red = Some(m);
                 1
             }
@@ -964,9 +968,25 @@ impl<'a> Run<'a> {
                 self.s.lease_refused = Some(m);
                 0
             }
-            Err(Abort::Exit(n)) => n,
+            Err(Abort::Exit(n, why)) => {
+                self.explain_pre_session(n, &why);
+                n
+            }
             Err(Abort::Signal(sig)) => 128 + sig,
         }
+    }
+
+    /// Writes why a run that launched no session failed under its attempt header, and keeps it
+    /// for the teardown's note.
+    fn explain_pre_session(&mut self, rc: i32, why: &str) {
+        if rc == 0 || self.s.session_exited_at.is_some() {
+            return;
+        }
+        if let Some(logf) = &self.s.logf {
+            let line = format!("pre-session exit rc={rc}: {why}");
+            append(logf, &format!("{}\n", util::log_line(self.now(), &line)));
+        }
+        self.s.pre_session_why = Some(why.to_string());
     }
 
     /// The capacity / halted / draining / paused declines: Some(exit code) to stop.
@@ -1952,7 +1972,7 @@ impl<'a> Run<'a> {
 
     // ==== the armed region =============================================================
 
-    fn work<'s>(&mut self, sc: &'s std::thread::Scope<'s, '_>) -> Result<(), Abort>
+    pub(crate) fn work<'s>(&mut self, sc: &'s std::thread::Scope<'s, '_>) -> Result<(), Abort>
     where
         'a: 's,
     {
@@ -1980,7 +2000,14 @@ impl<'a> Run<'a> {
                 self.s.repo_name
             ));
             self.note(&format!("Released by dwarf: repo:{} has no resolvable default branch — its registry row declares no `base`, its remote publishes no HEAD, and it is not a local-only repository. Give it a base. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
-            return Err(Abort::Exit(1));
+            return Err(Abort::Exit(
+                1,
+                format!(
+                    "{}: {bead}: repo:{}'s land ref cannot be resolved",
+                    self.f(),
+                    self.s.repo_name
+                ),
+            ));
         };
         self.s.base_branch = spira_config::repos::ref_branch(&base);
         self.s.base_remote =
@@ -2014,9 +2041,9 @@ impl<'a> Run<'a> {
         let work = root.join(&bead);
         self.s.work = Some(work.clone());
         match worktree::evict_foreign(self.d.git, &work, &self.s.repo, self.now()) {
-            worktree::Evict::Refused => {
+            worktree::Evict::Refused(why) => {
                 return Err(Abort::Die(format!(
-                    "{} belongs to another repository and could not be moved aside",
+                    "{} belongs to another repository and could not be moved aside: {why}",
                     work.display()
                 )))
             }

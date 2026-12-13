@@ -51,6 +51,7 @@ pub(crate) mod verdict_run {
     use crate::seam::Snapshot;
     use crate::session::{Launcher, SessionSpec, Stop};
     use crate::util::{Out, Sink};
+    use crate::worktree;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
@@ -5276,6 +5277,181 @@ pub(crate) mod verdict_run {
         });
         assert_eq!(got.ledger.len(), 4, "{:?}", got.ledger);
         assert!(!got.parked, "{:?}", got.notes);
+    }
+
+    struct Ended {
+        log: String,
+        notes: Vec<String>,
+        ledger: String,
+    }
+
+    /// One armed attempt of sp-a: its header, the work phase ending as `work` says, the teardown.
+    fn attempt_ends(work: impl FnOnce(&mut Run, &Path) -> Result<(), Abort>) -> Ended {
+        let dir = testkit::TempDir::new("dwarf-pre-session-why");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert(
+            "SPIRA_MAIL".into(),
+            dir.path().join("mail").display().to_string(),
+        );
+        let ledger = dir.path().join("dwarf-ledger.log");
+        let (seam, exec) = (
+            Unverified(Seams(Default::default())),
+            Calls(Default::default()),
+        );
+        let bd = Notes(Default::default());
+        let sink = Mute::default();
+        with_run_sink(
+            vars,
+            &bd,
+            Dirty(vec![]),
+            &exec,
+            &|| 0,
+            &seam,
+            &sink,
+            "",
+            |r| {
+                r.ledger = Ledger {
+                    path: ledger.clone(),
+                    dry: false,
+                };
+                r.s.bead = "sp-a".into();
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.record_identity("sp-a");
+                let done = work(r, dir.path());
+                let rc = r.work_ended(done);
+                r.teardown(rc);
+            },
+        );
+        let notes = bd.0.lock().unwrap();
+        Ended {
+            log: std::fs::read_to_string(dir.path().join("sp-a.log")).unwrap(),
+            notes: notes
+                .iter()
+                .filter(|a| a[0] == "note")
+                .map(|a| a[2].clone())
+                .collect(),
+            ledger: std::fs::read_to_string(&ledger).unwrap(),
+        }
+    }
+
+    fn under_header(got: &Ended) -> &str {
+        let header = got.log.find("=== spira attempt").expect("header");
+        got.log[header..].split_once('\n').expect("header line").1
+    }
+
+    const GIT_SAID: &str = "fatal: could not open the index\nhint: a second line of it";
+
+    struct NoWorktreeAdd;
+    impl Git for NoWorktreeAdd {
+        fn git(&self, _: &Path, args: &[&str]) -> Out {
+            match args.first() {
+                Some(&"worktree") => Out::fail(128, GIT_SAID),
+                _ => Out::fail(1, ""),
+            }
+        }
+    }
+
+    fn assert_explained(got: &Ended, note_head: &str, why: &[&str]) {
+        let note = got
+            .notes
+            .iter()
+            .find(|n| n.starts_with(note_head))
+            .unwrap_or_else(|| panic!("no {note_head} note: {:?}", got.notes));
+        for w in why {
+            assert!(under_header(got).contains(w), "{}", got.log);
+            assert!(note.contains(w), "{note}");
+        }
+    }
+
+    #[test_id(ti4hpmw)]
+    #[test]
+    fn a_pre_session_die_writes_its_message_and_the_step_stderr_to_the_log_and_the_note() {
+        let got = attempt_ends(|_, dir| {
+            let work = dir.join("worktree/sp-a");
+            let mut branch = "spira/sp-a".to_string();
+            let e = worktree::Ensure {
+                git: &NoWorktreeAdd,
+                repo: dir,
+                work: &work,
+                bead_id: "sp-a",
+                root: &dir.join("worktree"),
+                base: "main",
+                base_fq: "refs/heads/main",
+                rune: "builder",
+                now: 0,
+            };
+            worktree::ensure(&e, &mut branch, &|| {})
+                .map(|_| ())
+                .map_err(Abort::Die)
+        });
+        assert_explained(
+            &got,
+            "Pre-session death (rc=1)",
+            &["could not create a worktree", GIT_SAID],
+        );
+        assert!(
+            got.ledger.contains(" sp-a rc=1 status=pre-session "),
+            "{}",
+            got.ledger
+        );
+    }
+
+    #[test_id(tnd8yt5)]
+    #[test]
+    fn a_non_zero_pre_session_exit_writes_its_reason_to_the_log_and_the_note() {
+        let got = attempt_ends(|r, dir| {
+            r.s.repo = dir.join("no-repo");
+            r.s.repo_name = "nowhere".into();
+            std::thread::scope(|sc| {
+                let done = r.work(sc);
+                r.hb_shutdown
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                done
+            })
+        });
+        assert_explained(
+            &got,
+            "Pre-session death (rc=1)",
+            &["repo:nowhere's land ref cannot be resolved"],
+        );
+    }
+
+    #[test_id(t75hnb2)]
+    #[test]
+    fn a_harness_red_start_writes_its_reason_under_the_header_and_in_the_note() {
+        let got = attempt_ends(|_, _| Err(Abort::Harness("no build base".into())));
+        assert_explained(&got, "Harness red (rc=1)", &["no build base"]);
+    }
+
+    #[test_id(t6ra61w)]
+    #[test]
+    fn a_die_after_the_session_flag_but_before_the_launch_is_still_explained() {
+        let got = attempt_ends(|r, _| {
+            r.s.session_started = true;
+            Err(Abort::Die("work-env: no model bin".into()))
+        });
+        assert_explained(
+            &got,
+            "Pre-session death (rc=1)",
+            &["work-env: no model bin"],
+        );
+    }
+
+    #[test_id(t7jgpkh)]
+    #[test]
+    fn a_death_after_the_session_ran_adds_no_pre_session_line() {
+        let got = attempt_ends(|r, _| {
+            r.s.session_started = true;
+            r.s.session_exited_at = Some(0);
+            Err(Abort::Die("after the session".into()))
+        });
+        assert!(!got.log.contains("after the session"), "{}", got.log);
+        assert!(
+            !got.notes.iter().any(|n| n.starts_with("Pre-session death")),
+            "{:?}",
+            got.notes
+        );
     }
 
     #[test_id(tkm3p7a)]

@@ -40,8 +40,8 @@ pub fn arm_hooks(exec: &dyn Exec, hooks_home: &Path, work: &Path, say: &dyn Fn(&
 }
 
 /// `worktree_move_aside <work> <suffix>`: `git worktree move`, else a plain rename plus a
-/// best-effort `worktree repair`. None when the tree could not be moved at all.
-pub fn move_aside(git: &dyn Git, work: &Path, suffix: &str, now: i64) -> Option<PathBuf> {
+/// best-effort `worktree repair`. Err with both failures when the tree could not be moved at all.
+pub fn move_aside(git: &dyn Git, work: &Path, suffix: &str, now: i64) -> Result<PathBuf, String> {
     let suffix = if suffix.is_empty() { "aside" } else { suffix };
     let mut aside = PathBuf::from(format!("{}.{suffix}", work.display()));
     if aside.exists() {
@@ -49,13 +49,18 @@ pub fn move_aside(git: &dyn Git, work: &Path, suffix: &str, now: i64) -> Option<
     }
     let a = aside.display().to_string();
     let w = work.display().to_string();
-    if !git.git(work, &["worktree", "move", &w, &a]).success() {
-        if std::fs::rename(work, &aside).is_err() {
-            return None;
+    let moved = git.git(work, &["worktree", "move", &w, &a]);
+    if !moved.success() {
+        if let Err(e) = std::fs::rename(work, &aside) {
+            return Err(format!(
+                "git worktree move exited {}{}; rename to {a}: {e}",
+                moved.code,
+                err_suffix(&moved.stderr)
+            ));
         }
         let _ = git.git(&aside, &["worktree", "repair", &a]);
     }
-    Some(aside)
+    Ok(aside)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +70,7 @@ pub enum Evict {
     /// Moved aside to this path (rc 0).
     Moved(PathBuf),
     /// Belongs elsewhere and could not be moved (rc 2).
-    Refused,
+    Refused(String),
 }
 
 /// `worktree_evict_foreign <work> <repo>`.
@@ -113,8 +118,8 @@ pub fn evict_foreign(git: &dyn Git, work: &Path, repo: &Path, now: i64) -> Evict
         if other.is_empty() { "foreign" } else { &other },
         now,
     ) {
-        Some(p) => Evict::Moved(p),
-        None => Evict::Refused,
+        Ok(p) => Evict::Moved(p),
+        Err(why) => Evict::Refused(why),
     }
 }
 
@@ -248,11 +253,9 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
         return Ok(acts);
     }
     // This bead's own branch under a previous path: move it aside, never delete.
-    let Some(aside) = move_aside(e.git, Path::new(&held), "prior", e.now) else {
-        return Err(format!(
-            "{branch} is checked out at {held} and could not be moved aside"
-        ));
-    };
+    let aside = move_aside(e.git, Path::new(&held), "prior", e.now).map_err(|why| {
+        format!("{branch} is checked out at {held} and could not be moved aside: {why}")
+    })?;
     // The move relocates the directory, it does not free the branch: detach its HEAD.
     let _ = e.git.git(&aside, &["checkout", "-q", "--detach"]);
     acts.push(Act::Log(format!(
@@ -318,6 +321,25 @@ mod tests {
             lines.lock().unwrap().push(m.to_string())
         });
         lines.into_inner().unwrap()
+    }
+
+    struct RefusesMove;
+    impl Git for RefusesMove {
+        fn git(&self, _: &Path, _: &[&str]) -> crate::util::Out {
+            crate::util::Out::fail(128, "fatal: move refused\nhint: second line")
+        }
+    }
+
+    #[test_id(t8in1so)]
+    #[test]
+    fn a_tree_that_cannot_be_moved_aside_reports_both_failures_whole() {
+        let t = testkit::TempDir::new("dwarf-move-refused");
+        let why = move_aside(&RefusesMove, &t.path().join("absent"), "prior", 0).unwrap_err();
+        assert!(
+            why.contains("fatal: move refused\nhint: second line"),
+            "{why}"
+        );
+        assert!(why.contains("rename to"), "{why}");
     }
 
     // covers: UC-safety-fences-21
