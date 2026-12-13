@@ -248,6 +248,11 @@ pub fn external_ref_of(bead_id: &str) -> Result<Option<String>, String> {
         .filter(|r| !r.trim().is_empty()))
 }
 
+/// `bead_id`'s GitHub issue, when its external reference is one.
+pub(crate) fn github_ref(bead_id: &str) -> Result<Option<String>, String> {
+    Ok(external_ref_of(bead_id)?.filter(|r| r.starts_with("github:")))
+}
+
 /// The bound bead's own `repo:<name>` label, so `file-followup`/`split` never ask the
 /// dwarf for a repo it could get wrong.
 pub fn repo_label(bead_id: &str) -> Result<Option<String>, String> {

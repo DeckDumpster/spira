@@ -2855,11 +2855,8 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
             .map_err(|e| format!("{e:?}"))?
             .is_some_and(|r| r.express);
         let description = crate::bd::description(request)?;
-        let issue = |id: &str| -> Result<bool, String> {
-            Ok(crate::bd::external_ref_of(id)?.is_some_and(|r| r.starts_with("github:")))
-        };
-        let origin = ::bead::steward::redraft_of(&description);
-        let resolves = issue(request)? || origin.map(issue).transpose()? == Some(true);
+        let origin = ::bead::steward::redraft_of(&description).unwrap_or(request);
+        let resolves = crate::steward_pass::has_issue(request, origin, crate::bd::github_ref)?;
         let rows: String = ::bead::source_check::failing_rows(&gaps.ledger)
             .iter()
             .map(|row| format!("- {row}\n"))

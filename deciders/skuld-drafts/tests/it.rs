@@ -977,3 +977,53 @@ fn a_filing_whose_answer_was_lost_before_a_restart_is_still_announced() {
     assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
     assert_eq!(filer.items().len(), 1);
 }
+
+#[test_id(tvwst2u)]
+#[test]
+fn an_issue_backed_requests_redraft_carries_its_issue() {
+    let filer = Filer::new("skuld-drafts-redraft-issue");
+    let (request, carried) = filer.gapped(&[ONE], false);
+    filer.ok(&["content", "update", &request, "--external-ref", "github:o/r#7"]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed = filer.redrafts_of(&request);
+    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+    assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+}
+
+#[test_id(txfjtb1)]
+#[test]
+fn a_redraft_that_still_has_gaps_is_redrafted_once_more_naming_the_first_origin() {
+    let filer = Filer::new("skuld-drafts-redraft-second");
+    let origin = filer.create("Plan the work", "repo:demo,skuld", "1");
+    let brief = format!("Redraft of: {origin}\n\n{BRIEF}");
+    let id = filer.create_with("Plan the work", "repo:demo,skuld", "1", &brief);
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed: Vec<String> = filer.redrafts_of(&id).into_iter().filter(|r| *r != origin).collect();
+    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+    let body = filer.issue(&filed[0])["description"].as_str().expect("a body").to_string();
+    let named: Vec<&str> = body.lines().filter(|l| l.starts_with("Redraft of:")).collect();
+    assert_eq!(named, [format!("Redraft of: {origin}")], "{body}");
+    assert!(filer.declined(&id, "One").contains(&filed[0]));
+    f.again();
+    assert_eq!(filer.redrafts_of(&id).len(), 2);
+}
+
+#[test_id(t9dgehh)]
+#[test]
+fn a_redraft_bead_sh_refuses_keeps_the_request_held_naming_the_refusal() {
+    let filer = Filer::new("skuld-drafts-redraft-refused");
+    let id = filer.create_with("Plan the work", "repo:demo,skuld", "1", "## Build\nthe forbidden phrase");
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let line = f.line(&id).expect("held");
+    assert!(line.contains("the redraft request was refused:"), "{line}");
+    assert!(filer.redrafts_of(&id).is_empty());
+    assert!(filer.declined(&id, "One").is_empty());
+    assert_eq!(f.filings(), 1);
+    f.again();
+    assert_eq!(f.filings(), 1, "the request is unchanged");
+}

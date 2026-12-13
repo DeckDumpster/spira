@@ -1061,7 +1061,10 @@ impl Decide {
                     let (title, reason) = declining
                         .get(&r.id)?
                         .iter()
-                        .find(|(title, _)| !look.tried.contains(&(r.id.clone(), (*title).clone())))?;
+                        .find(|(title, _)| {
+                            !look.tried.contains(&(r.id.clone(), (*title).clone()))
+                                && refusal(&carry.refused, r, title).is_none()
+                        })?;
                     let argv = decline_argv(&r.id, title, reason);
                     Some((r.id.clone(), r.inputs.clone(), title.clone(), None, argv))
                 })
@@ -1185,7 +1188,9 @@ impl Decide {
         let Some(r) = look.requests.iter_mut().find(|r| r.id == *request) else {
             return Self::act(input, look, vec![]);
         };
-        if answer.is_some() {
+        // A refused decline stays owed: it is made again once the request changes.
+        let owed = argv[2] == DECLINE_VERB && matches!(answer, Some(Answer::Refused(_)));
+        if answer.is_some() && !owed {
             look.answered.push(called);
         }
         match answer {
@@ -1211,6 +1216,11 @@ impl Decide {
                 look.notices.push((request.clone(), said));
             }
             Some(Answer::Refused(why)) => {
+                if owed {
+                    let first = why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+                    let said = format!("declining \"{}\" was refused: {}", plain(title), plain(first));
+                    look.notices.push((request.clone(), said));
+                }
                 let refused = Refusal { inputs: r.inputs.clone(), why };
                 look.refusals.entry(request.clone()).or_default().insert(title.to_string(), refused);
             }
@@ -1254,7 +1264,11 @@ impl Decide {
         redrafting.retain(|request| !look.answered.contains(&(request.clone(), REDRAFT.to_string())));
         let mut declining = carry.declining.clone();
         for (request, owed) in &mut declining {
-            owed.retain(|title, _| !look.answered.contains(&(request.clone(), title.clone())));
+            let read = look.requests.iter().find(|r| r.id == *request);
+            owed.retain(|title, _| {
+                !look.answered.contains(&(request.clone(), title.clone()))
+                    && read.is_none_or(|r| !r.filed.contains_key(title))
+            });
         }
         declining.retain(|_, owed| !owed.is_empty());
         let mut standing: Vec<Standing> = vec![];
@@ -1683,6 +1697,8 @@ mod tests {
         listed: std::cell::Cell<usize>,
         /// What a filing call is answered with; it is not run where there is none.
         answer: Option<String>,
+        /// The filing calls answered.
+        answered: std::cell::Cell<usize>,
     }
 
     impl World {
@@ -1795,6 +1811,9 @@ mod tests {
                     Some(printed) if under_way.calling.is_some() => Outcome::Succeeded(printed.clone()),
                     _ => Outcome::Shadowed,
                 };
+                if under_way.calling.is_some() {
+                    world.answered.set(world.answered.get() + 1);
+                }
                 let event = Event::Answered { asked, outcome };
                 d = turn(&event, Err("not asked"), &d.carry, now);
                 continue;
@@ -2435,6 +2454,43 @@ mod tests {
         let again = look(&refused.carry, 70, &["sp-r"], &world, NOW + 1);
         assert!(again.carry.redrafting.is_empty(), "a refused filing is not made again");
         assert!(line_of(&again, "sp-r").contains("was refused"));
+    }
+
+    /// A rostered world where the gapped `sp-r` has been redrafted as `sp-r2`.
+    fn redrafted_world() -> World {
+        let mut world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[gaps_over(&["A"], 2)])));
+        world.listing = link_rows(&[("sp-r", None, "2026-01-01T00:00:00Z"), ("sp-r2", Some("sp-r"), "2026-01-02T00:00:00Z")]);
+        world
+    }
+
+    #[test_id(t90j7cd)]
+    #[test]
+    fn a_refused_decline_is_said_once_and_stays_owed_until_the_draft_is_filed_or_the_request_changes() {
+        let mut world = redrafted_world();
+        world.answer = Some(drafts::Filing::Refused("bead: decline-draft: no".into()).encode());
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        assert!(held(&first).is_empty());
+        assert!(first.carry.declining["sp-r"].contains_key("A"), "{:?}", first.carry);
+        let said = format!("{:?}", published(&first));
+        assert!(said.contains("declining") && said.contains("bead: decline-draft: no"), "{said}");
+        let second = look(&first.carry, 70, &[], &world, NOW + 1);
+        assert_eq!(world.answered.get(), 1, "the request is unchanged");
+        assert!(published(&second).is_empty());
+        assert!(second.carry.declining.contains_key("sp-r"));
+        world.shown.insert("sp-r".into(), Ok(drafted(&["A"], &[gaps_over(&["A"], 2), (draft_key(DraftMark::Filed, "A"), "sp-new".into())])));
+        let filed = look(&second.carry, 80, &[], &world, NOW + 2);
+        assert!(filed.carry.declining.is_empty(), "{:?}", filed.carry.declining);
+    }
+
+    #[test_id(t2igs5r)]
+    #[test]
+    fn with_source_check_not_rostered_a_gaps_record_files_no_redraft_and_declines_nothing() {
+        for mut world in [redrafted_world(), chain_world(1)] {
+            world.rostered = false;
+            let d = look(&at(40), 60, &["sp-r", "sp-r1"], &world, NOW);
+            assert_eq!(world.answered.get(), 0);
+            assert!(d.carry.redrafting.is_empty() && d.carry.declining.is_empty());
+        }
     }
 
     /// The carry after the first look at `NOW`, which holds nothing.

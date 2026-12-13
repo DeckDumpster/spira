@@ -51,7 +51,8 @@ It then declines each draft of the request neither filed nor declined, through `
 skuld-decline`, and says both on `watch/skuld-drafts/event`. A request whose redraft exists,
 whoever filed it, is released: none is filed again, and its unfiled drafts are still declined. A
 refused redraft keeps the request held, its line naming the refusal, and is tried again only once
-the request's notes or records change. Both calls are journaled before they are made, so a look
+the request's notes or records change. A refused decline is said once on the event topic and stays owed
+the same way, until the draft is filed. Both calls are journaled before they are made, so a look
 that stops among them is finished by a later one.
 
 Where `source-check` is rostered, a review that would replace a follow-up's body and an amendment
