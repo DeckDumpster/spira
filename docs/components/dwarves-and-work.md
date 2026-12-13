@@ -103,6 +103,7 @@ Only a rune marked **enforced** has a tool call outside its list refused; every 
 | `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; enforced tool list | Drafts work items; never files them. |
 | `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; enforced tool list | Judges each draft for a repository with a product brief; never files or edits. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
+| `source-check` | `SPIRA_SOURCE_CHECK_LABEL` | reactive | 35 min, 1800 s cap | replace; enforced tool list | Judges a request's drafts against its source; never files or edits. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
 One template has no key file and is therefore never started by `dwarf`: `reviewer.md`, compiled into `work` for `work review`.
