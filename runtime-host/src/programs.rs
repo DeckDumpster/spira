@@ -550,6 +550,8 @@ impl Programs for Hosted {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use runtime::ports::VirtualClock;
 
     use super::*;
@@ -564,8 +566,9 @@ mod tests {
         DiesOnTheFirst,
         /// Reads and never answers.
         Silent,
-        /// Answers a message read within its deadline of its `now_ms`, and refuses a later one as late.
-        RefusesLate,
+        /// Answers every message, the first only between two waits on the program's gate: one
+        /// says it has been read, the next releases the reply.
+        HoldsTheFirst,
         /// Takes one byte of a message, then closes with the rest unread.
         ClosesUnread,
         /// Answers every message only after many times its deadline of real time.
@@ -594,6 +597,7 @@ mod tests {
         does: Mutex<Vec<Does>>,
         started: AtomicU64,
         clock: VirtualClock,
+        gate: Arc<Barrier>,
     }
 
     impl Spawn for Program {
@@ -611,6 +615,7 @@ mod tests {
             let status = Arc::new(Mutex::new(None));
             let ends = status.clone();
             let clock = self.clock.clone();
+            let gate = self.gate.clone();
             std::thread::spawn(move || {
                 if matches!(does, Does::ClosesUnread) {
                     let mut byte = [0u8; 1];
@@ -628,17 +633,6 @@ mod tests {
                     asked += 1;
                     match does {
                         Does::Silent | Does::ClosesUnread => continue,
-                        Does::RefusesLate => {
-                            // clock-safe: the fixture judges lateness as the worker does, by the wall clock
-                            let read = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
-                            let late = read.saturating_sub(request.now_ms) > request.deadline_ms;
-                            let said = Response {
-                                id: request.id,
-                                ok: (!late).then(|| format!("{{\"fact\":\"{}\"}}", request.fact)),
-                                err: late.then(|| "asked past its deadline".to_string()),
-                            };
-                            writeln!(to, "{}", serde_json::to_string(&said).unwrap()).unwrap();
-                        }
                         Does::AnswersLate => {
                             // clock-safe: what is tested is a reply that real time has made late
                             std::thread::sleep(Duration::from_millis(500));
@@ -664,7 +658,11 @@ mod tests {
                             *ends.lock().unwrap() = Some("exit status: 3".into());
                             return;
                         }
-                        Does::Answers | Does::AnswersOnceThenExits => {
+                        Does::Answers | Does::AnswersOnceThenExits | Does::HoldsTheFirst => {
+                            if matches!(does, Does::HoldsTheFirst) && asked == 1 {
+                                gate.wait();
+                                gate.wait();
+                            }
                             let said = Response {
                                 id: request.id,
                                 ok: Some(format!("{{\"fact\":\"{}\"}}", request.fact)),
@@ -691,11 +689,18 @@ mod tests {
             does: Mutex::new(does.to_vec()),
             started: AtomicU64::new(0),
             clock: VirtualClock::new(0),
+            gate: Arc::new(Barrier::new(2)),
         });
         (
             Hosted::new(["source-fixture".to_string()], program.clone()),
             program,
         )
+    }
+
+    /// As [`hosted`], on a clock that stands still: no load on this box can make a reply late.
+    fn unhurried(does: &[Does]) -> (Hosted, Arc<Program>) {
+        let (host, program) = hosted(does);
+        (host.on_virtual_clock(program.clock.clone()), program)
     }
 
     fn message(deadline_ms: u64) -> Message {
@@ -810,7 +815,7 @@ mod tests {
     #[test]
     fn a_program_that_exits_mid_message_fails_it_by_name_and_status_and_is_started_again_for_the_next(
     ) {
-        let (host, program) = hosted(&[Does::DiesOnTheFirst, Does::Answers]);
+        let (host, program) = unhurried(&[Does::DiesOnTheFirst, Does::Answers]);
         host.start();
         let Reply::Failed(why) = host.ask(&message(2_000)) else {
             panic!("it died");
@@ -826,10 +831,22 @@ mod tests {
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
 
+    #[test_id(tbqitn5)]
+    #[test]
+    fn a_program_late_with_its_reply_is_stopped_and_the_next_message_starts_another() {
+        let (host, program) = unhurried(&[Does::AnswersOnceItsClockHasMoved, Does::Answers]);
+        let Reply::Failed(why) = host.ask(&message(10)) else {
+            panic!("it was late");
+        };
+        assert!(why.contains("deadline"), "{why}");
+        assert!(matches!(host.ask(&message(10)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
     #[test_id(tn4z9bw)]
     #[test]
     fn a_program_found_exited_between_messages_fails_the_next_one_and_is_started_again_after_it() {
-        let (host, program) = hosted(&[Does::AnswersOnceThenExits, Does::Answers]);
+        let (host, program) = unhurried(&[Does::AnswersOnceThenExits, Does::Answers]);
         host.start();
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         // The fake records its status after it has answered; wait for that signal, not a time.
@@ -851,7 +868,7 @@ mod tests {
     #[test_id(tpjjrru)]
     #[test]
     fn a_program_that_closes_with_a_message_unread_fails_it_as_exited_and_is_started_again() {
-        let (host, program) = hosted(&[Does::ClosesUnread, Does::Answers]);
+        let (host, program) = unhurried(&[Does::ClosesUnread, Does::Answers]);
         host.start();
         let Reply::Failed(why) = host.ask(&message(2_000)) else {
             panic!("it closed");
@@ -864,33 +881,24 @@ mod tests {
     #[test_id(t5jo4o6)]
     #[test]
     fn a_message_sent_while_the_only_instance_is_busy_is_answered_by_another_it_starts() {
-        let (host, program) = hosted(&[Does::Silent, Does::RefusesLate]);
+        let (host, program) = unhurried(&[Does::HoldsTheFirst, Does::Answers]);
         let host = Arc::new(host);
+        let answered = Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into());
         let busy = {
             let host = host.clone();
             std::thread::spawn(move || host.ask(&message(600)))
         };
-        while program.started.load(Ordering::SeqCst) < 1 {
-            std::thread::yield_now();
-        }
-        let mut short = message(200);
-        short.now_ms = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
-        assert_eq!(
-            host.ask(&short),
-            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
-        );
-        assert!(
-            !busy.is_finished(),
-            "answered only once the busy one gave up"
-        );
+        program.gate.wait();
+        assert_eq!(host.ask(&message(200)), answered);
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
-        assert!(matches!(busy.join().unwrap(), Reply::Failed(why) if why.contains("deadline")));
+        program.gate.wait();
+        assert_eq!(busy.join().unwrap(), answered);
     }
 
     #[test_id(tdqx5fj)]
     #[test]
     fn an_instance_answered_while_another_waits_is_stopped_and_one_is_kept() {
-        let (host, program) = hosted(&[Does::Answers]);
+        let (host, program) = unhurried(&[Does::Answers]);
         host.start();
         host.start();
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
@@ -979,7 +987,7 @@ mod tests {
     #[test]
     fn a_hosted_program_is_listed_waiting_running_in_flight_stopped_with_its_status_and_waiting_once_restarted(
     ) {
-        let (host, _) = hosted(&[Does::DiesOnTheFirst, Does::Silent, Does::Answers]);
+        let (host, program) = unhurried(&[Does::DiesOnTheFirst, Does::HoldsTheFirst]);
         let host = Arc::new(host);
         assert_eq!(host.rows()[0].kind, "source");
         assert_eq!(state(&host), State::Waiting);
@@ -995,11 +1003,10 @@ mod tests {
             let host = host.clone();
             std::thread::spawn(move || host.ask(&message(300)))
         };
-        // waits-on: the host counting the request in flight; cap the request's deadline
-        while state(&host) != State::Running(1) {
-            std::thread::yield_now();
-        }
-        assert!(matches!(in_flight.join().unwrap(), Reply::Failed(_)));
+        program.gate.wait();
+        assert_eq!(state(&host), State::Running(1));
+        program.gate.wait();
+        assert!(matches!(in_flight.join().unwrap(), Reply::Answered(_)));
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         assert_eq!(state(&host), State::Waiting);
     }
@@ -1007,7 +1014,7 @@ mod tests {
     #[test_id(t4vj2jn)]
     #[test]
     fn an_instance_beyond_the_first_that_exits_after_a_burst_is_not_a_stop() {
-        let (host, _) = hosted(&[Does::Answers]);
+        let (host, _) = unhurried(&[Does::Answers]);
         host.start();
         host.start();
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
