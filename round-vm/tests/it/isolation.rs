@@ -218,7 +218,7 @@ fn mapped_pass() -> (Pass, spira_config::check_policy::RoundRun) {
     let fixture = p.path("round-fixtures/data");
     std::fs::write(&fixture, "fixed").unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_round-vm"), p.path("bin/round-vm")).unwrap();
+    std::os::unix::fs::symlink(testkit::bin_exe("round-vm"), p.path("bin/round-vm")).unwrap();
     let check = serde_json::to_string(FIXTURE_CHECK).unwrap();
     let digest = digest_path(&fixture).unwrap();
     let policy = CheckPolicy::parse(
