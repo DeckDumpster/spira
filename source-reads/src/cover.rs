@@ -253,6 +253,14 @@ impl<'a> Covered<'a> {
         Covered { ranges }
     }
 
+    /// The first range covered by `comment`, a slice of the classified source.
+    pub fn range_of(&self, comment: &[u8]) -> Option<(usize, usize)> {
+        self.ranges
+            .iter()
+            .find(|r| std::ptr::eq(r.2.as_ptr(), comment.as_ptr()))
+            .map(|r| (r.0, r.1))
+    }
+
     /// The comment covering byte `at`, if any.
     pub fn by(&self, at: usize) -> Option<&'a [u8]> {
         self.ranges
