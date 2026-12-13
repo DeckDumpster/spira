@@ -25,8 +25,8 @@ pub const CALL_TIMEOUT_SECS: &str = "5";
 
 pub const EXIT_DEADLINE: i32 = 124;
 const EXIT_BAD_DEADLINE: i32 = 125;
-const EXIT_NOT_EXECUTABLE: i32 = 126;
-const EXIT_NOT_FOUND: i32 = 127;
+pub const EXIT_NOT_EXECUTABLE: i32 = 126;
+pub const EXIT_NOT_FOUND: i32 = 127;
 
 pub fn bounded(program: impl AsRef<OsStr>) -> Bounded {
     bounded_for(program, CALL_TIMEOUT_SECS)

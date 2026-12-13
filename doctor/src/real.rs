@@ -1189,8 +1189,8 @@ fn classify_metrics_flag(program: &str, out: std::io::Result<std::process::Outpu
         Some(spira_config::bounded::EXIT_DEADLINE) => Unread::Deadline {
             secs: spira_config::bounded::CALL_TIMEOUT_SECS.to_string(),
         },
-        Some(126) => Unread::NotExecutable,
-        Some(127) => Unread::NotFound,
+        Some(spira_config::bounded::EXIT_NOT_EXECUTABLE) => Unread::NotExecutable,
+        Some(spira_config::bounded::EXIT_NOT_FOUND) => Unread::NotFound,
         Some(code) if code > 128 => Unread::Signal(code - 128),
         Some(0) if String::from_utf8_lossy(&out.stdout).trim() == "true" => {
             return MetricsFlag::True

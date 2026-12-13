@@ -2380,6 +2380,35 @@ fn dolt_telemetry_check_says_it_could_not_read_the_flag_and_why() {
     );
 }
 
+#[test_id(tg68s52)]
+#[test]
+fn dolt_telemetry_check_names_each_way_the_read_did_not_finish() {
+    for (cause, observed) in [
+        (Unread::NotFound, "program not found"),
+        (Unread::NotExecutable, "not executable"),
+        (Unread::Signal(9), "killed by signal 9"),
+        (Unread::NotStarted("exec format".into()), "exec format"),
+    ] {
+        let f = Fake::default();
+        f.env
+            .borrow_mut()
+            .insert("SPIRA_DOLT_DATA".into(), "d".into());
+        *f.dolt_metrics.borrow_mut() = MetricsFlag::Unreadable {
+            program: "dolt".into(),
+            cause,
+            stderr: "said".into(),
+        };
+        let out = check_dolt_telemetry(&f);
+        let fails: Vec<_> = out.iter().filter(|l| l.level == Level::Fail).collect();
+        assert_eq!(fails.len(), 1, "{out:?}");
+        assert!(fails[0].msg.contains("cannot read"), "{out:?}");
+        assert!(fails[0].msg.contains(observed), "{out:?}");
+        let detail = fails[0].detail.as_deref().unwrap();
+        assert!(detail.contains("dolt stderr: said"), "{detail}");
+        assert!(!detail.contains("--add"), "{detail}");
+    }
+}
+
 #[test_id(t97gv7d)]
 #[test]
 fn dolt_telemetry_check_fails_on_an_events_backlog_over_the_bound() {
