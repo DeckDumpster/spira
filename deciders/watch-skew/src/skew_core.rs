@@ -585,7 +585,7 @@ pub fn escalate(w: &dyn World, condition_key: &str, findings: &str) {
         "## Question\n{subj}\n\n## Default\n{default_action}\n\nbeads can be closed, gated and merged while the behaviour they changed never takes effect — the tree that was edited is self-consistent, so nothing downstream reports a fault\n\n{findings}\n"
     );
 
-    match w.mail_send_question(subj, &body, default_action) {
+    match w.mail_send_condition_question(condition_key, subj, &body, default_action) {
         Ok(()) => {
             w.stamp_write(&stamp_key, condition_key);
             w.out(&format!("skew: escalated — {condition_key}"));

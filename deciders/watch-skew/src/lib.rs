@@ -273,8 +273,12 @@ impl World for SnapWorld<'_> {
     fn gh_release_list(&self, _: &str) -> Result<String, String> {
         Err("the snapshot carries the release tags".into())
     }
-    fn mail_send_question(
+    fn mail_send_question(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("the snapshot world asks only under a condition key".into())
+    }
+    fn mail_send_condition_question(
         &self,
+        condition_key: &str,
         subject: &str,
         body: &str,
         default_action: &str,
@@ -287,7 +291,7 @@ impl World for SnapWorld<'_> {
         };
         self.act(
             ESCALATE,
-            format!("watch.skew:{:016x}", conditions::fnv1a(subject)),
+            format!("watch.skew:{:016x}", conditions::fnv1a(condition_key)),
             serde_json::to_string(&q).unwrap_or_default(),
             ESCALATE_DEADLINE_MS,
         );

@@ -140,6 +140,67 @@ fn a_local_release_trailing_the_landed_base_asks_the_operator_once_for_each_cond
         .all(|r| r.deadline_ms == ESCALATE_DEADLINE_MS && r.key.starts_with("watch.skew:")));
 }
 
+/// LOCAL-SKEW, LOCAL-BEHIND and LOCAL-TAMPERED, all from one snapshot.
+fn behind_and_tampered() -> Snapshot {
+    Snapshot {
+        verify: Verify {
+            ok: false,
+            out: "hash mismatch".into(),
+        },
+        ..snap(Mode::Local, RUNNING, TIP)
+    }
+}
+
+/// The request key of the question whose body names `finding`.
+fn key_asked_about(d: &Decision<Carry>, finding: &str) -> String {
+    requests(d, ESCALATE)
+        .iter()
+        .zip(questions(d))
+        .find(|(_, q)| q.body.contains(finding))
+        .map(|(r, _)| r.key.clone())
+        .unwrap_or_else(|| panic!("no question about {finding}: {:?}", d.effects))
+}
+
+#[test_id(td9wrku)]
+#[test]
+fn two_conditions_raised_in_one_pass_are_requested_under_one_key_each() {
+    let d = turn(&Carry::default(), &behind_and_tampered(), 0);
+    let keys: Vec<&str> = requests(&d, ESCALATE).iter().map(|r| r.key.as_str()).collect();
+    let distinct: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
+    assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+    assert_eq!(keys.len(), d.carry.escalated.len(), "{keys:?}");
+    for condition in d.carry.escalated.values() {
+        let key = format!("watch.skew:{:016x}", skew_core::cksum(condition));
+        assert!(distinct.contains(key.as_str()), "{condition}: {keys:?}");
+    }
+}
+
+#[test_id(tim8wsh)]
+#[test]
+fn a_condition_is_asked_under_the_same_key_on_every_pass() {
+    let first = turn(&Carry::default(), &snap(Mode::Local, RUNNING, TIP), 0);
+    let later_tip = "3333333333333333333333333333333333333333";
+    let moved = Snapshot {
+        behind: Some(7),
+        ..snap(Mode::Local, RUNNING, later_tip)
+    };
+    let later = turn(&Carry::default(), &moved, 3 * CADENCE_MS);
+    assert_ne!(questions(&first), questions(&later), "the control: the findings differ");
+    assert_ne!(
+        key_asked_about(&first, "LOCAL-SKEW"),
+        key_asked_about(&first, "LOCAL-BEHIND"),
+        "a key of its own, not one they all share"
+    );
+    for finding in ["LOCAL-SKEW", "LOCAL-BEHIND"] {
+        assert_eq!(key_asked_about(&first, finding), key_asked_about(&later, finding));
+    }
+    let tampered = turn(&Carry::default(), &behind_and_tampered(), 1);
+    assert_eq!(
+        key_asked_about(&first, "LOCAL-SKEW"),
+        key_asked_about(&tampered, "LOCAL-SKEW")
+    );
+}
+
 #[test_id(tr5w1xh)]
 #[test]
 fn a_condition_already_carried_as_escalated_is_not_asked_again() {
