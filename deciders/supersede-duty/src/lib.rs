@@ -122,6 +122,17 @@ struct Held {
     id: String,
     version: String,
     request: Option<(String, String)>,
+    /// It holds an operator ask, under which the machine refuses `Supersede`.
+    asked: bool,
+}
+
+/// `list` prints `holds` as JSON text. Unreadable is an error, never "no ask".
+fn asked(id: &str, row: &Value) -> Result<bool, String> {
+    let holds: Vec<String> = row["holds"]
+        .as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| format!("{id}: holds is not a JSON array: {}", row["holds"]))?;
+    Ok(holds.iter().any(|h| h == "ask"))
 }
 
 fn held(printed: &str) -> Result<Vec<Held>, String> {
@@ -132,6 +143,7 @@ fn held(printed: &str) -> Result<Vec<Held>, String> {
             let id = text(&r["bead_id"]);
             let hold = Some(&r["manual_hold"]).filter(|m| m.is_object()).ok_or_else(|| format!("{id}: held manual but its record has no manual_hold; the store has not applied the manual_hold migration"))?;
             Ok(Held {
+                asked: asked(&id, r)?,
                 version: text(&r["version"]),
                 request: request_of(hold)
                     .map(|succ| (succ, r["state"].as_str().unwrap_or("").to_string())),
@@ -245,6 +257,10 @@ impl Decide {
                 None if read.contains(succ.as_str()) => {
                     let st = states.get(&succ).map_or("", String::as_str);
                     let act = adjudicate(&h.id, &succ, &own, st);
+                    if h.asked && act.verb == Verb::Supersede {
+                        standing.push((h.id, succ, None));
+                        continue;
+                    }
                     writes.push(write(&act));
                     next.acting.insert(h.id.clone(), act.clone());
                     Some(act)
@@ -446,6 +462,7 @@ mod tests {
             "supersede-request"
         };
         serde_json::json!({"bead_id": id, "version": version, "state": own,
+            "holds": r#"["manual"]"#,
             "manual_hold": {"cause": cause, "detail": succ}})
     }
 
@@ -636,7 +653,7 @@ mod tests {
     fn a_hold_is_a_request_only_with_the_supersede_cause_and_a_successor() {
         let raised = |cause: &str, detail: &str| {
             let row = serde_json::json!({"bead_id": "b1", "version": "v1", "state": "OPEN",
-                "manual_hold": {"cause": cause, "detail": detail}});
+                "holds": r#"["manual"]"#, "manual_hold": {"cause": cause, "detail": detail}});
             woke(&facts(&[row], &[("b2", "LANDED")]), &reading("b2"), 1_000)
         };
         let request = raised("supersede-request", "b2");
@@ -790,6 +807,21 @@ mod tests {
         assert_eq!(refused.next_wake_ms, None);
         let again = woke(&still, &refused.carry, 2_000 + INTERVAL_MS);
         assert_eq!(calls(&again), [argv(&["supersede", "b1", "b2", ACTOR])]);
+    }
+
+    #[test_id(tunc6ns)]
+    #[test]
+    fn a_bead_holding_an_ask_is_not_superseded_until_the_ask_is_answered() {
+        let mut asked = hold("b1", "v1", "READY", "b2");
+        asked["holds"] = r#"["ask", "manual"]"#.into();
+        let landed = [("b2", "LANDED")];
+        let waiting = woke(&facts(&[asked], &landed), &reading("b2"), 1_000);
+        assert!(calls(&waiting).is_empty());
+        assert!(waiting.carry.acting.is_empty());
+
+        let answered = facts(&[hold("b1", "v2", "READY", "b2")], &landed);
+        let d = woke(&answered, &waiting.carry, 1_000 + INTERVAL_MS);
+        assert_eq!(calls(&d), [argv(&["supersede", "b1", "b2", ACTOR])]);
     }
 
     #[test_id(tgosehk)]
