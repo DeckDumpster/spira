@@ -3374,6 +3374,46 @@ fn a_green_sandboxed_run_leaves_its_own_target_and_the_most_recent_other() {
     assert_eq!(left[1], "stale-0", "{left:?}");
 }
 
+/// Runs `script` with `$t` naming the run's own target and `$note` a file the test reads back.
+fn on_own_target(script: &str, inspect: &dyn Fn(&Path, &Path)) {
+    let stub = format!(
+        "note=\"$(dirname \"$0\")\"/targets/.note\nfor t in \"$(dirname \"$0\")\"/targets/spira-*; do [ -d \"$t\" ] && {{ {script}; }}; done\nexit 0"
+    );
+    sandboxed_unit_run_inspecting(&[], &[], &stub, &|targets| {
+        let own = target_names(targets).pop().unwrap();
+        inspect(&targets.join(own), &targets.join(".note"));
+    });
+}
+
+#[test_id(tgvh18k)]
+#[test]
+fn a_sandboxed_run_holds_its_target_while_it_runs() {
+    let seen = std::cell::RefCell::new(String::new());
+    on_own_target(
+        "if flock -n -x \"$t\" true; then echo free; else echo held; fi > \"$note\"",
+        &|_, note| *seen.borrow_mut() = fs::read_to_string(note).unwrap(),
+    );
+    assert_eq!(seen.into_inner(), "held\n");
+}
+
+#[test_id(tdfhqns)]
+#[test]
+fn a_target_is_as_old_as_the_end_of_the_run_that_last_used_it() {
+    let age = std::cell::Cell::new(None);
+    on_own_target("touch -d @0 \"$t\"", &|own, _| {
+        age.set(
+            fs::metadata(own)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .ok(),
+        )
+    });
+    let age = age.get().unwrap();
+    assert!(age < Duration::from_secs(600), "{age:?}");
+}
+
 #[test_id(tw579qz)]
 #[test]
 fn a_sandbox_that_could_not_start_nextest_is_a_fault_and_no_red_branch() {

@@ -1280,6 +1280,59 @@ mod tests {
         assert!(!p.gitconfig().exists() && !p.alternates().exists());
     }
 
+    fn lock_dir(dir: &Path) -> fs::File {
+        let f = fs::File::open(dir).unwrap();
+        flock(&f, libc::LOCK_EX).unwrap();
+        f
+    }
+
+    /// Until `waiter` is queued on the lock of `dir`; false if it finished without waiting.
+    fn waits_on<T>(dir: &Path, waiter: &std::thread::ScopedJoinHandle<'_, T>) -> bool {
+        while !testkit::flock_has_waiter(dir) {
+            if waiter.is_finished() {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    #[test_id(t97b1zz)]
+    #[test]
+    fn a_hold_that_waited_out_a_removal_holds_the_target_it_recreates() {
+        let d = testkit::TempDir::new("sandbox-hold-recreate");
+        let (target, current) = (d.path().join("t"), d.path().join("t-current"));
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&current).unwrap();
+        let pruner = lock_dir(&target);
+        std::thread::scope(|s| {
+            let run = s.spawn(|| hold_target(&target).unwrap());
+            assert!(waits_on(&target, &run), "the hold did not wait");
+            fs::remove_dir_all(&target).unwrap();
+            drop(pruner);
+            let _held = run.join().unwrap();
+            assert!(prune_targets(d.path(), &current, 1).is_empty());
+            assert!(target.exists(), "the run holds no directory at its path");
+        });
+    }
+
+    #[test_id(tndmjaz)]
+    #[test]
+    fn a_prune_waits_for_the_one_already_running_under_the_root() {
+        let d = testkit::TempDir::new("sandbox-prune-serial");
+        let (old, current) = (d.path().join("t-old"), d.path().join("t-current"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&current).unwrap();
+        let other = lock_dir(d.path());
+        std::thread::scope(|s| {
+            let prune = s.spawn(|| prune_targets(d.path(), &current, 1));
+            assert!(waits_on(d.path(), &prune), "the prune did not wait");
+            assert!(old.exists());
+            drop(other);
+            assert_eq!(prune.join().unwrap(), std::slice::from_ref(&old));
+        });
+    }
+
     #[test_id(ttc2c7f)]
     #[test]
     fn pruning_never_removes_the_shared_store() {
