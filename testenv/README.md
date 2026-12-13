@@ -117,8 +117,12 @@ candidate's hands.
 
 Under a policy's `isolation = "offline"`, each check's container has no network, every capability dropped and
 no-new-privileges, and mounts exactly two kinds of thing: a fresh checkout of the commit under test, holding
-that commit alone, removed after the check; and its fixtures, read-only. No warm cache, share, deny list or
-overlay is mounted. Before any check starts the runtime must prove itself rootless and hold every image
+that commit alone, removed after the check; and private copies of its fixtures, read-only. The checkout and
+the copies are open to every identity, so the image's default user can use them whatever the host's umask and
+the runtime's user mapping; the run's directory is closed to the host's other users. Before the check starts,
+a container with the same mounts and confinement proves that access with `sh`, which the image must therefore
+hold; a refusal, or an image without it, is `VERDICT FAULT rc=2 reason=checkout`. No warm cache, share, deny
+list or overlay is mounted. Before any check starts the runtime must prove itself rootless and hold every image
 already, or the run is `VERDICT FAULT rc=2 reason=container-backend` and nothing is pulled.
 
 ### The over-cap backstop
