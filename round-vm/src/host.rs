@@ -353,6 +353,37 @@ pub fn round_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, Str
     env
 }
 
+/// The host's test-only daemon, which a host round's script hands to the tests that declare the
+/// need, and the directory of the `docker` client this process finds, which the script's cleared
+/// `PATH` does not hold. A run directory that cannot be read names none, and the script then
+/// faults on the round image's endpoint.
+pub fn test_daemon_env(
+    declared: &dyn Fn(&str) -> Option<String>,
+    path: Option<&std::ffi::OsStr>,
+) -> Vec<(&'static str, String)> {
+    use spira_config::container_backend::{test_docker_socket, TEST_SOCKET_KEY};
+    let Some(run) = declared("SPIRA_RUN") else {
+        return Vec::new();
+    };
+    let socket = test_docker_socket(&declared(TEST_SOCKET_KEY).unwrap_or_default(), &run);
+    let Ok(socket) = socket else {
+        return Vec::new();
+    };
+    let mut env = vec![("SPIRA_ROUND_TEST_DOCKER_HOST", format!("unix://{socket}"))];
+    let client = path.and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join("docker"))
+            .find(|c| c.is_file())
+    });
+    if let Some(dir) = client
+        .and_then(|c| c.canonicalize().ok())
+        .and_then(|c| c.parent().map(Path::to_path_buf))
+    {
+        env.push(("SPIRA_ROUND_TEST_DOCKER_BIN", dir.display().to_string()));
+    }
+    env
+}
+
 /// What a host round leaves under its home that nothing reads again: the testenv scratch and the
 /// attribution work trees, results and build. The warm build target, resume store and releases stay.
 pub const RECLAIMED: [&str; 4] = ["round-scratch", "attr", "attr-results", "attr-target"];
@@ -411,6 +442,12 @@ impl LocalRemote {
             .env_clear()
             .env("HOME", &self.home);
         for (k, v) in round_env(&|k| std::env::var(k).ok()) {
+            c.env(k, v);
+        }
+        for (k, v) in test_daemon_env(
+            &crate::config::declared,
+            std::env::var_os("PATH").as_deref(),
+        ) {
             c.env(k, v);
         }
         c
@@ -832,6 +869,36 @@ fn proc_start(pid: i32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(ttqpvte)]
+    #[test]
+    fn a_host_pass_is_handed_the_configured_test_daemon_and_the_client_it_finds() {
+        let d = crate::testutil::TempDir::new();
+        std::fs::write(d.path().join("docker"), "").unwrap();
+        let run = |k: &str| (k == "SPIRA_RUN").then(|| "/srv/run".to_string());
+        let env = super::test_daemon_env(&run, Some(d.path().as_os_str()));
+        let client = d.path().canonicalize().unwrap().display().to_string();
+        assert_eq!(
+            env,
+            [
+                (
+                    "SPIRA_ROUND_TEST_DOCKER_HOST",
+                    "unix:///srv/run/test-docker/spira-test-docker.sock".to_string()
+                ),
+                ("SPIRA_ROUND_TEST_DOCKER_BIN", client),
+            ]
+        );
+        let own = |k: &str| match k {
+            "SPIRA_RUN" => Some("/srv/run".to_string()),
+            "SPIRA_TEST_DOCKER_SOCKET" => Some("/run/docker.sock".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            super::test_daemon_env(&own, None),
+            [],
+            "never another daemon"
+        );
+    }
+
     #[test_id(t1poxqo)]
     #[test]
     fn a_pass_stop_finds_the_groups_below_its_leader_by_descent_and_leaves_out_its_own() {

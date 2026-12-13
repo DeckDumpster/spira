@@ -126,7 +126,7 @@ macro_rules! foreign_deny_list {
 #[macro_export]
 macro_rules! round_docker_host {
     () => {
-        "unix:///var/lib/spira-docker/sock/docker.sock"
+        "unix:///var/lib/spira-docker/sock/spira-test-docker.sock"
     };
 }
 

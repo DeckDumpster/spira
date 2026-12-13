@@ -145,20 +145,40 @@ fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
 
 #[test_id(togrycq)]
 #[test]
-fn the_sandbox_hands_in_the_rounds_daemon_and_refuses_any_other() {
+fn the_sandbox_hands_in_a_test_only_daemon_and_refuses_any_other() {
     let _env = testkit::env_read();
     let host = sandboxed(&[(DOCKER_HOST_KEY, "unix:///host/docker.sock")]);
     assert!(host.status.success(), "{host:?}");
     assert!(!String::from_utf8_lossy(&host.stdout).contains(DOCKER_HOST_KEY));
-    let daemon = system_paths::round_docker_host!();
-    let round = sandboxed(&[("SPIRA_TEST_DOCKER_HOST", daemon)]);
-    let args = String::from_utf8_lossy(&round.stdout).into_owned();
-    for (k, v) in [(BACKEND_KEY, "docker"), (DOCKER_HOST_KEY, daemon)] {
-        assert!(args.contains(&format!("--setenv\n{k}\n{v}\n")), "{round:?}");
+    let dir = testkit::TempDir::new("test-daemon");
+    let client = dir.mkdir("client");
+    let socket_dir = dir.mkdir("sock");
+    let daemon = format!("unix://{}/spira-test-docker.sock", socket_dir.display());
+    let given = sandboxed(&[
+        ("SPIRA_TEST_DOCKER_HOST", &daemon),
+        ("SPIRA_TEST_DOCKER_BIN", client.to_str().unwrap()),
+    ]);
+    let args = String::from_utf8_lossy(&given.stdout).into_owned();
+    for (k, v) in [(BACKEND_KEY, "docker"), (DOCKER_HOST_KEY, daemon.as_str())] {
+        assert!(args.contains(&format!("--setenv\n{k}\n{v}\n")), "{given:?}");
     }
-    let other = sandboxed(&[("SPIRA_TEST_DOCKER_HOST", ENDPOINT)]);
-    assert!(!other.status.success(), "{other:?}");
-    assert!(String::from_utf8_lossy(&other.stderr).contains(ENDPOINT));
+    let bound = socket_dir.display();
+    assert!(
+        args.contains(&format!("--ro-bind\n{bound}\n{bound}\n")),
+        "{args}"
+    );
+    assert!(
+        args.contains(&format!("--setenv\nPATH\n{}:", client.display())),
+        "{args}"
+    );
+    for own in [
+        "unix:///run/docker.sock",
+        "unix:///run/user/1/podman/podman.sock",
+    ] {
+        let other = sandboxed(&[("SPIRA_TEST_DOCKER_HOST", own)]);
+        assert!(!other.status.success(), "{other:?}");
+        assert!(String::from_utf8_lossy(&other.stderr).contains(own));
+    }
 }
 
 #[test_id(txl7p3a)]
@@ -166,9 +186,9 @@ fn the_sandbox_hands_in_the_rounds_daemon_and_refuses_any_other() {
 fn the_recipe_starts_its_daemon_where_the_round_and_the_sandbox_look_for_it() {
     let recipe = include_str!("../../ami-setup.sh");
     assert!(recipe.contains("docker_home=/var/lib/spira-docker"));
-    assert!(recipe.contains("docker_sock=\"$docker_home/sock/docker.sock\""));
+    assert!(recipe.contains("docker_sock=\"$docker_home/sock/spira-test-docker.sock\""));
     assert_eq!(
         system_paths::round_docker_host!(),
-        "unix:///var/lib/spira-docker/sock/docker.sock"
+        "unix:///var/lib/spira-docker/sock/spira-test-docker.sock"
     );
 }

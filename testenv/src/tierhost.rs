@@ -45,7 +45,14 @@ fn shell_word(w: &str) -> String {
 
 /// The entry the VM runs: `req.argv` under `req.env`, each word quoted.
 fn entry_of(req: &RunRequest) -> String {
-    let env = req.env.iter().map(|(k, v)| shell_word(&format!("{k}={v}")));
+    let image_daemon = system_paths::round_docker_host!();
+    let env = req.env.iter().map(|(k, v)| match k.as_str() {
+        // A pass placed on a host has that host's test daemon, and a VM the image's.
+        "SPIRA_DOCKER_HOST" if v == image_daemon => {
+            format!("\"{k}=${{SPIRA_ROUND_TEST_DOCKER_HOST:-{v}}}\"")
+        }
+        _ => shell_word(&format!("{k}={v}")),
+    });
     std::iter::once("env".to_string())
         .chain(env)
         .chain(req.argv.iter().map(|a| shell_word(a)))
@@ -215,11 +222,35 @@ mod tests {
                 ("SPIRA_CONTAINER_BACKEND".into(), "docker".into()),
                 (
                     "SPIRA_DOCKER_HOST".into(),
-                    "unix:///var/lib/spira-docker/sock/docker.sock".into()
+                    "unix:///var/lib/spira-docker/sock/spira-test-docker.sock".into()
                 )
             ]
         );
         assert!(env_of_needs(&["podman".into()]).is_empty());
+    }
+
+    #[test_id(ta5dl2e)]
+    #[test]
+    fn a_needing_tiers_entry_takes_a_host_passs_daemon_and_otherwise_the_images() {
+        let dir = testkit::TempDir::new("tierhost-daemon");
+        let mut req = request(dir.path());
+        req.env = env_of_needs(&["docker-rootless".into()]);
+        req.argv = vec!["printenv".into(), "SPIRA_DOCKER_HOST".into()];
+        for (named, expected) in [
+            (None, system_paths::round_docker_host!()),
+            (
+                Some("unix:///h/spira-test-docker.sock"),
+                "unix:///h/spira-test-docker.sock",
+            ),
+        ] {
+            let out = Command::new("bash")
+                .args(["-c", &entry_of(&req)])
+                .env_remove("SPIRA_ROUND_TEST_DOCKER_HOST")
+                .envs(named.map(|h| ("SPIRA_ROUND_TEST_DOCKER_HOST", h)))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+        }
     }
 
     #[test_id(tumotch)]

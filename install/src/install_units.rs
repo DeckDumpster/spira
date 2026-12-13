@@ -860,10 +860,12 @@ pub fn split_not_active(not_active: &[String], in_testenv: bool, instance: &str)
     // reach active either, and is named, never silently dropped (sp-xfqnr). spira-runtime opens
     // its journal on that store at start, so it shares the exemption.
     let runtime = crate::manifest::inst_name("spira-runtime.service", instance);
+    // A fixture container has no rootless podman to serve.
+    let test_docker = crate::manifest::inst_name("spira-test-docker.service", instance);
     let (warn_only, fatal): (Vec<String>, Vec<String>) = not_active
         .iter()
         .cloned()
-        .partition(|u| u == "lc-serve.service" || *u == runtime);
+        .partition(|u| u == "lc-serve.service" || *u == runtime || *u == test_docker);
     NotActiveSplit { warn_only, fatal }
 }
 
@@ -1059,6 +1061,7 @@ mod tests {
             env_bin: "h/.local/lib/spira-env/bin".into(),
             sccache_dav_addr: "".into(),
             sccache_dav_root: "run/sccache-dav".into(),
+            test_docker_socket: "run/test-docker/spira-test-docker.sock".into(),
             repo_map: "".into(),
             lc_password_file: "h/lc.credential".into(),
             lc_store_path: String::new(),

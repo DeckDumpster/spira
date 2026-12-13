@@ -40,6 +40,8 @@ pub struct HostValues {
     pub sccache_dav_addr: String,
     /// `SPIRA_SCCACHE_DAV_ROOT`: the directory the shared compilation cache keeps its entries in.
     pub sccache_dav_root: String,
+    /// Where the test-only container daemon listens (`SPIRA_TEST_DOCKER_SOCKET`, resolved).
+    pub test_docker_socket: String,
     pub repo_map: String,
     pub lc_password_file: String,
     /// `SPIRA_LC_STORE_PATH`: the control store lc-serve is conditioned on. Empty: no store to
@@ -88,6 +90,14 @@ impl HostValues {
             self.sccache_dav_root.clone(),
         );
         m.insert("SPIRA_BROKER_SOCKET".into(), self.broker_socket.clone());
+        m.insert(
+            "SPIRA_TEST_DOCKER_SOCKET".into(),
+            self.test_docker_socket.clone(),
+        );
+        m.insert(
+            "SPIRA_TEST_DOCKER_DIR".into(),
+            dirname(&self.test_docker_socket),
+        );
         m.insert("DOLT".into(), self.dolt.clone());
         m.insert("SPIRA_PROD".into(), prod.clone());
         m.insert("SPIRA_INSTANCE".into(), self.instance.clone());
@@ -198,6 +208,20 @@ pub fn render_file(
 mod tests {
     use super::*;
 
+    #[test_id(tny01wh)]
+    #[test]
+    fn the_test_daemon_serves_its_configured_socket_over_a_store_of_its_own() {
+        let template = include_str!("../../systemd/spira-test-docker.service");
+        let unit = render("spira-test-docker.service", template, &hv(), None).unwrap();
+        assert!(
+            unit.contains(
+                "ExecStart=/usr/bin/podman --root run/test-docker-store --runroot %t/spira-test-docker \
+                 system service --time=0 unix://run/test-docker/spira-test-docker.sock\n"
+            ),
+            "{unit}"
+        );
+    }
+
     fn hv() -> HostValues {
         HostValues {
             home: "h/spira".into(),
@@ -218,6 +242,7 @@ mod tests {
             toml: "h/cfg.toml".into(),
             sccache_dav_addr: "".into(),
             sccache_dav_root: "run/sccache-dav".into(),
+            test_docker_socket: "run/test-docker/spira-test-docker.sock".into(),
             repo_map: "".into(),
             watchdog_every_s: "60".into(),
             unit_user: String::new(),

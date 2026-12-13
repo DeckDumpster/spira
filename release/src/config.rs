@@ -62,6 +62,7 @@ pub struct Registered {
     pub watchtower_start_timeout_s: String,
     pub sccache_dav_addr: String,
     pub sccache_dav_root: String,
+    pub test_docker_socket: String,
     pub lc_password_file: String,
     pub lc_store_path: String,
     pub repo_map: String,
@@ -97,6 +98,7 @@ pub struct Config {
     watchtower_start_timeout_s: String,
     sccache_dav_addr: String,
     sccache_dav_root: String,
+    test_docker_socket: String,
     lc_password_file: String,
     lc_store_path: String,
     repo_map: String,
@@ -186,6 +188,7 @@ impl Config {
             // register this key until the release that adds it is the active one:
             // unregistered there is unset, and unset means the run directory's store.
             sccache_dav_root: cfg("SPIRA_SCCACHE_DAV_ROOT").unwrap_or_default(),
+            test_docker_socket: cfg("SPIRA_TEST_DOCKER_SOCKET").unwrap_or_default(),
             lc_password_file: cfg("SPIRA_LC_PASSWORD_FILE")?,
             lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
@@ -264,6 +267,7 @@ impl Config {
             watchtower_start_timeout_s: reg.watchtower_start_timeout_s.clone(),
             sccache_dav_addr: reg.sccache_dav_addr.clone(),
             sccache_dav_root: reg.sccache_dav_root.clone(),
+            test_docker_socket: reg.test_docker_socket.clone(),
             lc_password_file: reg.lc_password_file.clone(),
             lc_store_path: reg.lc_store_path.clone(),
             repo_map: reg.repo_map.clone(),
@@ -400,6 +404,17 @@ impl Config {
             self.sccache_dav_root.clone()
         };
         m.insert("SPIRA_SCCACHE_DAV_ROOT".into(), dav_root);
+        // Unset run or a refused path leaves both empty, which refuses a template using them.
+        let test_socket = Some(&run)
+            .filter(|r| !r.is_empty())
+            .and_then(|r| {
+                spira_config::container_backend::test_docker_socket(&self.test_docker_socket, r)
+                    .ok()
+            })
+            .unwrap_or_default();
+        let test_dir = test_socket.rsplit_once('/').map_or("", |(d, _)| d);
+        m.insert("SPIRA_TEST_DOCKER_DIR".into(), test_dir.to_string());
+        m.insert("SPIRA_TEST_DOCKER_SOCKET".into(), test_socket);
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
         m.insert(
             spira_config::broker::SOCKET_KEY.into(),

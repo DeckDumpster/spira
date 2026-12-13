@@ -185,6 +185,10 @@ pub fn host_from(
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| format!("{run}/sccache-dav"));
     let broker_socket = spira_config::broker::socket_path(&run, cfg)?;
+    let test_docker_socket = spira_config::container_backend::test_docker_socket(
+        &cfg("SPIRA_TEST_DOCKER_SOCKET")?,
+        &run,
+    )?;
     Ok(HostValues {
         home,
         lc_password_file,
@@ -208,6 +212,7 @@ pub fn host_from(
         sccache_dav_addr: dav_addr,
         sccache_dav_root,
         broker_socket,
+        test_docker_socket,
     })
 }
 

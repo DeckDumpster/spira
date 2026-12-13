@@ -87,13 +87,19 @@ backend, endpoint, daemon ID and image ID in `round-container-backend` beside it
 round VM always uses the VM's Podman, whatever the controller selected; the controller's Docker keys are
 not sent to it.
 
-The round image also runs a second, rootless Docker daemon under its own user, `spira-docker`, for tests
-alone (`ami-setup.sh`). A round VM's integration tests, and their attribution reruns, are given it as
-`SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST`; the test sandbox hands in only the endpoint the
-round names (`SPIRA_TEST_DOCKER_HOST`), never the caller's own `SPIRA_DOCKER_HOST`. A test that needs it
-is gated `#[cfg(feature = "docker-rootless")]`, so the gate, which runs on the Spira host, does not compile
-it. A VM with no rootless daemon at that endpoint ends the pass with exit 3, not judged, naming the need
-and the endpoint (rebuild the template); the test itself faults the same way when run without one.
+A test that needs a real rootless Docker daemon is gated `#[cfg(feature = "docker-rootless")]`, a feature
+only a round's integration tests and their attribution reruns enable, so the gate does not compile it. The
+round gives those tests a daemon that is nobody's own, as `SPIRA_CONTAINER_BACKEND=docker` and
+`SPIRA_DOCKER_HOST`:
+
+- a round VM's image runs a rootless `dockerd` under its own user, `spira-docker` (`ami-setup.sh`);
+- a pass on this host uses `spira-test-docker.service`, podman's Docker-compatible API over a store of its
+  own, at `SPIRA_TEST_DOCKER_SOCKET` (empty: `<run>/test-docker/spira-test-docker.sock`), with the
+  `docker` client the harness finds. It runs as the operator, so a test can mount what the operator can read.
+
+The test sandbox hands in only a socket named `spira-test-docker.sock`, never the caller's own
+`SPIRA_DOCKER_HOST`. A pass whose daemon does not answer, or is not rootless, ends with exit 3, not judged,
+naming the need and the endpoint; the test itself faults the same way when run without one.
 
 A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
 verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
@@ -130,7 +136,7 @@ The program also writes pass boundaries onto the round's record through `spira-l
 
 ### Placement
 
-A pass runs in one of two places, and `place_on_host` decides which from three facts, after ruling out a pass that needs `docker-rootless` (below). The pass belongs to
+A pass runs in one of two places, and `place_on_host` decides which from three facts. The pass belongs to
 the host when `SPIRA_ROUND_VM_HOST` is `on` (the default), the host's container store already holds the
 image the tree needs, and a pass for a foreign repository names its `--round-repo`. A round never builds an
 image on the host. When any of the three is missing, the pass takes a machine from the pool on the local
@@ -147,9 +153,6 @@ A refused pass leases no machine: it does not fall back to the pool.
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
 five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
 is compared with them, and a reading that is absent is written as an empty value.
-
-A pass that needs `docker-rootless` (its tree declares that feature, or its CI entry names the daemon)
-is never placed on the host, which runs no daemon for tests; pinned there it is refused.
 
 `--place host` removes the pool as an alternative. A pinned pass waits for the slot in the same way, and is
 refused at once, with exit 2, when the host is `off`, when the host's store lacks the image, or when a

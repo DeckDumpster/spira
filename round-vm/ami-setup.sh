@@ -16,7 +16,7 @@ mkdir -p /root/.ssh && chmod 700 /root/.ssh
 systemctl disable --now docker.service docker.socket containerd.service
 systemctl mask docker.service docker.socket
 docker_user=spira-docker docker_home=/var/lib/spira-docker
-docker_sock="$docker_home/sock/docker.sock"
+docker_sock="$docker_home/sock/spira-test-docker.sock"
 id "$docker_user" >/dev/null 2>&1 || useradd --system --create-home --home-dir "$docker_home" --shell /usr/sbin/nologin "$docker_user"
 grep -q "^$docker_user:" /etc/subuid || usermod --add-subuids 1000000-1065535 --add-subgids 1000000-1065535 "$docker_user"
 # The pass reaches the socket by group, also from inside the test sandbox's user namespace.

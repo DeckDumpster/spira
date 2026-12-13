@@ -31,6 +31,7 @@ fn host(instance: &str) -> HostValues {
         env_bin: "h/.local/lib/spira-env/bin".into(),
         sccache_dav_addr: "".into(),
         sccache_dav_root: "run/sccache-dav".into(),
+        test_docker_socket: "run/test-docker/spira-test-docker.sock".into(),
         repo_map: "".into(),
         lc_password_file: "h/lc.credential".into(),
         lc_store_path: String::new(),
