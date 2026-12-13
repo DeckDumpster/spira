@@ -8292,6 +8292,21 @@ fn submit_of_a_text_only_tip_is_gated_where_the_policy_opts_out_of_lint_and_land
     assert_eq!(t.landed_ref().as_deref(), Some("t1"));
 }
 
+#[test_id(ttr9qis)]
+#[test]
+fn submit_of_a_text_only_tip_is_not_landed_by_lint_under_a_policy_that_cannot_be_read() {
+    let mut t = T::new(LandMode::QueueLocal);
+    text_branch(&t, &[("docs/y.md", 1, 1)]);
+    let toml = t.dir.join("operator.toml");
+    fs::write(&toml, "[repo.spira.check_policy]\nsurprise = 1\n").unwrap();
+    t.lib.toml = Some(toml);
+
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(tree_cert(&t).map(|c| c.source), None);
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"), "nothing landed");
+}
+
 #[test_id(tb4mocx)]
 #[test]
 fn land_local_takes_no_lint_only_certificate_where_the_policy_opts_out_of_lint() {
