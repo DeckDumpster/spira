@@ -299,11 +299,12 @@ RUN for t in nix podman; do \
             { echo "testenv: $t does not run from the system PATH: release smoke-local cannot complete in this image" >&2; exit 1; }; \
     done
 
-# Where spira-broker.service renders its ExecStart (spira_config::SPIRA_ENV_REL).
+# Where spira-broker.service renders its ExecStart (spira_config::SPIRA_ENV_REL). A link into
+# the store, as an install leaves it: `nix build -o` replaces such a link and nothing else.
 RUN _home="$(getent passwd spirauser | cut -d: -f6)" && \
-    mkdir -p "$_home/.local/lib/spira-env/bin" && \
-    ln -s /usr/local/bin/mosquitto "$_home/.local/lib/spira-env/bin/mosquitto" && \
-    chown -R spirauser:spirauser "$_home/.local"
+    mkdir -p "$_home/.local/lib" && \
+    ln -s "$(dirname "$(dirname "$(readlink /usr/local/bin/mosquitto)")")" "$_home/.local/lib/spira-env" && \
+    chown -Rh spirauser:spirauser "$_home/.local"
 
 # CARGO_HOME outside any user home directory so the volume path avoids a literal
 # that inventory.sh would flag. The directory is created owned by spirauser so it
