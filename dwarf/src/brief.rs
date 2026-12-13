@@ -883,6 +883,15 @@ pub fn missing_core(mem_json: &str, prefixes: &str, core_csv: &str) -> Vec<Strin
         .collect()
 }
 
+/// The command a session reads a statute with: an enforced rune's list admits `work`, not a script.
+pub fn statute_reader(enforced: bool, release: &str) -> String {
+    if enforced {
+        "work law".to_string()
+    } else {
+        format!("{release}/rule.sh show")
+    }
+}
+
 /// `render_memories <prefixes> [budget] [core]` over `bd memories --json`'s object.
 /// Core statutes in full (within the budget), every other one as a slug in its namespace's
 /// index. Trailing newlines stripped, as the `$(...)` that captured it did.
@@ -891,7 +900,7 @@ pub fn render_memories(
     prefixes: &str,
     budget: usize,
     core_csv: &str,
-    harness: &str,
+    reader: &str,
 ) -> String {
     let Ok(serde_json::Value::Object(d)) =
         serde_json::from_str::<serde_json::Value>(mem_json.trim())
@@ -936,7 +945,7 @@ pub fn render_memories(
             (
                 "law-",
                 format!(
-                    "## Statutes in force — full text on request\n\nThese are law and bind you exactly as the text above does. The slug states\nthe rule; read the reasoning and the scar behind any of them with:\n\n    {harness}/rule.sh show <slug-without-law-prefix>\n"
+                    "## Statutes in force — full text on request\n\nThese are law and bind you exactly as the text above does. The slug states\nthe rule; read the reasoning and the scar behind any of them with:\n\n    {reader} <slug-without-law-prefix>\n"
                 ),
             ),
             (
@@ -1408,7 +1417,7 @@ mod tests {
         for needed in [
             "Bash(work source-verdict*)",
             "Bash(work ask*)",
-            "Bash(git -C * cat-file -p *)",
+            "Bash(git cat-file -p *)",
         ] {
             assert!(tools.contains(&needed), "{needed}: {tools:?}");
         }
@@ -1612,6 +1621,117 @@ mod tests {
         for file in ["environ", "cmdline"] {
             let rule = format!("Read(//proc/**/{file})");
             assert!(denied.contains(&rule), "{rule}: {denied:?}");
+        }
+    }
+
+    fn shipped(name: &str) -> crate::conf::Rune {
+        let vars = shipped_rune(&format!("{name}.rune"))
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| k.starts_with("RUNE_"))
+            .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
+            .collect();
+        crate::conf::Rune::from_vars(name, &vars)
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t5xpse1)]
+    #[test]
+    fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
+        for name in ["skuld", "source-check", "steward"] {
+            let argv = shipped(name).permission_args();
+            assert!(
+                argv.windows(2)
+                    .any(|w| w == ["--permission-mode", "dontAsk"]),
+                "{name}: {argv:?}"
+            );
+            assert!(
+                !argv.iter().any(|a| a == "--dangerously-skip-permissions"),
+                "{name}: {argv:?}"
+            );
+        }
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t3gzys3)]
+    #[test]
+    fn the_enforced_judges_admit_their_reads_and_nothing_that_writes() {
+        use crate::persona_tools_tests::allows;
+        for name in ["skuld", "source-check", "steward"] {
+            let rune = shipped(name);
+            let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
+            let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
+            let admits = |c: &str| allows(&tools, c) && !allows(&denied, c);
+            for tool in &tools {
+                assert!(
+                    !["Bash", "Edit", "Write"].contains(&tool.split('(').next().unwrap())
+                        || tool.starts_with("Bash("),
+                    "{name}: {tool}"
+                );
+                assert!(
+                    !tool.starts_with("Bash(*"),
+                    "{name}: a leading wildcard admits any program: {tool}"
+                );
+            }
+            for read in [
+                "work show",
+                "work note -",
+                "work done --delivers \"x\"",
+                "work law",
+                "work ack am-1 --accept",
+                "work logs",
+                "git grep -e pattern local/main",
+                "git ls-tree local/main",
+                "cat a/b",
+            ] {
+                assert!(
+                    admits(read),
+                    "{name}: a read the remit names is refused: {read}"
+                );
+            }
+            for barred in [
+                "git -C . commit -m \"x show cat-file -p grep -e y\"",
+                "git log --oneline",
+                "git -C x log",
+                "git diff",
+                "git cat-file -p x --output=f",
+                "git grep -e x --output=f",
+                "git grep -e x -Osh",
+                "git grep -e x --open-files-in-pager=sh",
+                "touch x/rule.sh list",
+                "work file t",
+                "bead.sh file t",
+                "steward rule spira",
+            ] {
+                assert!(
+                    !admits(barred),
+                    "{name}: a barred command is admitted: {barred}"
+                );
+            }
+            assert!(
+                allows(&denied, "git log") && allows(&denied, "git diff"),
+                "{name}: the agent runs a read-only git verb unasked unless a deny names it"
+            );
+        }
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t8fjh6l)]
+    #[test]
+    fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
+        use crate::persona_tools_tests::allows;
+        let json = r#"{"law-a":"A"}"#;
+        for name in ["root-cause", "skuld", "source-check", "steward"] {
+            let rune = shipped(name);
+            let reader = statute_reader(rune.enforced, "rel");
+            let brief = render_memories(json, "law-", 120000, "", &reader);
+            let command = brief
+                .lines()
+                .find_map(|l| l.strip_prefix("    "))
+                .unwrap_or_else(|| panic!("no command: {brief}"))
+                .replace("<slug-without-law-prefix>", "a");
+            let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
+            assert!(allows(&tools, &command), "{name}: {command}");
         }
     }
 
@@ -2260,7 +2380,7 @@ mod tests {
     #[test]
     fn memories_core_and_index() {
         let j = r#"{"law-b":" B text ","law-a":"A text","sop-x":"X","other":"no","law-c":7}"#;
-        let m = render_memories(j, "law-,sop-", 120000, "law-a", "h");
+        let m = render_memories(j, "law-,sop-", 120000, "law-a", "h/rule.sh show");
         assert!(
             m.starts_with("## law-a\n\nA text\n\n\n## Statutes in force"),
             "{m}"

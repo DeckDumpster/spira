@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 /// Only those are rewritten, so a client that refuses rewrites refuses no other call.
 /// The command runs in a brace group whose stdin is `/dev/null`: no builtin that evaluates
 /// its arguments, the same shell, and a command's own redirect still wins.
+/// A `dontAsk` session is left alone: the group's redirect fits no allow rule, so it would be refused.
 pub fn hook_output(raw: &str) -> Option<String> {
     let mut payload: Value = serde_json::from_str(raw).ok()?;
-    if payload["tool_name"] != "Bash" {
+    if payload["tool_name"] != "Bash" || payload["permission_mode"] == "dontAsk" {
         return None;
     }
     let mut input = payload.get_mut("tool_input")?.take();
@@ -41,6 +42,17 @@ mod tests {
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {
                 "command": format!("{{ {HEREDOC}\n}} </dev/null"), "timeout": 7000, "description": "write a file"}}}),
         );
+    }
+
+    #[test_id(tsrtmic)]
+    #[test]
+    fn a_session_that_refuses_unlisted_calls_keeps_its_heredoc_as_written() {
+        let asking = json!({"tool_name": "Bash", "permission_mode": "dontAsk",
+            "tool_input": {"command": HEREDOC}})
+        .to_string();
+        assert_eq!(hook_output(&asking), None);
+        let skipping = asking.replace("dontAsk", "bypassPermissions");
+        assert!(hook_output(&skipping).is_some());
     }
 
     #[test_id(ta8utjl)]

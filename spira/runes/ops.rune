@@ -5,7 +5,7 @@
 # execute it. That ended when an Ops dwarf, told it must produce a fix, deleted every
 # branch in the repository and destroyed 24 beads of unlanded work (sp-q27cp). Its
 # output now is a diagnosis in the graph: a bead a builder can pick up, gated and
-# reviewed like any other change. What it may still do by hand is read.
+# reviewed like any other change. What it is asked to do by hand is read.
 #
 # A rune is a persona DEFINITION; a dwarf is one called instance of it. Four things:
 # a predicate carving its partition out of the graph, the memories it must read, the tools
@@ -96,18 +96,14 @@ RUNE_HEARTBEAT_SECONDS=30
 
 # DIAGNOSE AND FILE — Ops does not repair (per the operator, 2026-09-18).
 #
-# Edit and Write are gone. Ops reads the machine, works out what is wrong, and puts
-# that into the graph as a bead for a builder to work. It does not change the
-# repository, and it has no business touching a branch, a worktree or a ref: it holds
-# a worktree per bead, but a worktree isolates the WORKING TREE and nothing else —
-# every worktree in this repository shares one ref namespace and one object store, so
-# a single `git branch -D` from inside one reaches every other dwarf's unlanded work.
-# That is how 24 beads were destroyed (sp-q27cp), and the reference-transaction hook
-# now refuses it whoever runs it.
+# Ops reads the machine, works out what is wrong, and puts that into the graph as a bead for a
+# builder to work. It is told to change no branch, worktree or ref: a worktree isolates the
+# WORKING TREE and nothing else — every worktree in this repository shares one ref namespace and
+# one object store, so a single `git branch -D` from inside one reaches every other dwarf's
+# unlanded work (the reference-transaction hook refuses that).
 #
-# Bash is restricted to a diagnostic allowlist (sp-39pqw): reads the machine and
-# records findings in the graph. Not in the list: rm, git write operations, systemd
-# mutations. The ref guard (sp-q27cp) remains the floor for git refs.
+# The list is what runs unasked. Nothing here refuses a call: the session skips permissions,
+# because the remit runs a matched SOP's own commands, which no list can name.
 RUNE_TOOLS="Bash(systemctl status*),Bash(systemctl show*),Bash(systemctl list-*),Bash(systemctl is-*),Bash(systemctl cat*),Bash(ls*),Bash(cat *),Bash(head *),Bash(tail *),Bash(grep *),Bash(awk *),Bash(find *),Bash(wc *),Bash(sort *),Bash(uniq *),Bash(sed *),Bash(python3 *),Bash(echo *),Bash(printf *),Bash(date*),Bash(basename *),Bash(dirname *),Bash(git log*),Bash(git show*),Bash(git status*),Bash(git diff*),Bash(git fetch*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * log*),Bash(git -C * show*),Bash(git -C * status*),Bash(git -C * diff*),Bash(git -C * fetch*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(*sop*),Bash(*incident.sh*),Bash(*mail *),Bash(work *),Bash(*testenv *),Read,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=none
 

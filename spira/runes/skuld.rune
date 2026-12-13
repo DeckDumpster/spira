@@ -21,11 +21,15 @@ RUNE_TIMEOUT_SECONDS=2400
 RUNE_LEASE_MINUTES=45
 RUNE_HEARTBEAT_SECONDS=30
 
-# Reads the repository checkout and the wiki, and writes drafts as notes on its own bead:
-# no Edit or Write, no git log or diff (their --output writes files), and no bead.sh.
-# --help rows name each tool: `* --help` admits `bash -c <cmd> --help`.
-# `<tool> * --help` is `work` alone: elsewhere a verb, or a flag taking --help as its value, can act.
-RUNE_TOOLS="Bash(work note*),Bash(work done --delivers *),Bash(work show*),Bash(work open-items*),Bash(rule.sh list*),Bash(rule.sh show *),Bash(*/rule.sh list*),Bash(*/rule.sh show *),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * show*),Bash(git -C * grep*),Bash(git -C * status*),Bash(git -C * ls-tree*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Bash(work --help),Bash(test-registry --help),Bash(testenv --help),Bash(steward machinery *),Bash(work * --help)"
+# Reads the repository checkout and the wiki, and writes drafts as notes on its own bead: an
+# unlisted call that writes or acts is refused, so no Edit or Write and no bead.sh. No `git -C` and
+# no leading `*`, whose wildcard would admit any command after it. git log and diff run unasked
+# unless denied, and --output writes. --help rows name each tool: `* --help` admits `bash -c <cmd>
+# --help`. `<tool> * --help` is `work` alone: elsewhere a verb, or a flag taking --help as its
+# value, can act.
+RUNE_PERMISSIONS=enforced
+RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work note*),Bash(work done --delivers *),Bash(work show*),Bash(work open-items*),Bash(work law*),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Bash(work --help),Bash(test-registry --help),Bash(testenv --help),Bash(steward machinery *),Bash(work * --help)"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace

@@ -124,7 +124,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-safety-fences-30"
 tier = "T0"
-statement = "persona tool allowlists: no restricted persona (Ops, czar) gets bare `Bash`; each allows its diagnostics and denies mutations (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd)"
+statement = "persona tool lists: Ops and czar name no bare `Bash`; each list names its diagnostics and no mutation (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). Their sessions skip permissions, so the list refuses nothing"
 
 [[use_case]]
 id = "UC-safety-fences-31"

@@ -29,7 +29,7 @@ RUNE_TIMEOUT_SECONDS=4200
 RUNE_LEASE_MINUTES=70
 RUNE_HEARTBEAT_SECONDS=30
 
-# Uses the product and files into the graph; no Edit or Write, so it cannot fix what it finds.
+# Uses the product and files into the graph; its brief has it fix nothing it finds.
 RUNE_TOOLS="Bash,Read,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=none
 
