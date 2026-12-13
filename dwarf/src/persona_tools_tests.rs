@@ -1,4 +1,4 @@
-//! The restricted personas' tool allowlists, read from the shipped runes.
+//! Personas' tool lists, read from the shipped runes. A list refuses a call only in an enforced rune.
 
 use spira_config::convert::persona_section;
 use spira_config::convert::ConvertWarnings;

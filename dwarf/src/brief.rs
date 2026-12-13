@@ -1408,7 +1408,7 @@ mod tests {
         for needed in [
             "Bash(work source-verdict*)",
             "Bash(work ask*)",
-            "Bash(git -C * cat-file -p *)",
+            "Bash(git cat-file -p *)",
         ] {
             assert!(tools.contains(&needed), "{needed}: {tools:?}");
         }
@@ -1612,6 +1612,95 @@ mod tests {
         for file in ["environ", "cmdline"] {
             let rule = format!("Read(//proc/**/{file})");
             assert!(denied.contains(&rule), "{rule}: {denied:?}");
+        }
+    }
+
+    fn shipped(name: &str) -> crate::conf::Rune {
+        let vars = shipped_rune(&format!("{name}.rune"))
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| k.starts_with("RUNE_"))
+            .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
+            .collect();
+        crate::conf::Rune::from_vars(name, &vars)
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t5xpse1)]
+    #[test]
+    fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
+        for name in ["skuld", "source-check", "steward"] {
+            let argv = shipped(name).permission_args();
+            assert!(
+                argv.windows(2)
+                    .any(|w| w == ["--permission-mode", "dontAsk"]),
+                "{name}: {argv:?}"
+            );
+            assert!(
+                !argv.iter().any(|a| a == "--dangerously-skip-permissions"),
+                "{name}: {argv:?}"
+            );
+        }
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t3gzys3)]
+    #[test]
+    fn the_enforced_judges_admit_their_reads_and_nothing_that_writes() {
+        use crate::persona_tools_tests::allows;
+        for name in ["skuld", "source-check", "steward"] {
+            let rune = shipped(name);
+            let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
+            let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
+            let admits = |c: &str| allows(&tools, c) && !allows(&denied, c);
+            for tool in &tools {
+                assert!(
+                    !["Bash", "Edit", "Write"].contains(&tool.split('(').next().unwrap())
+                        || tool.starts_with("Bash("),
+                    "{name}: {tool}"
+                );
+                assert!(
+                    !tool.starts_with("Bash(*"),
+                    "{name}: a leading wildcard admits any program: {tool}"
+                );
+            }
+            for read in [
+                "work show",
+                "work note -",
+                "work done --delivers \"x\"",
+                "work law",
+                "git grep -e pattern local/main",
+                "git ls-tree local/main",
+                "cat a/b",
+            ] {
+                assert!(
+                    admits(read),
+                    "{name}: a read the remit names is refused: {read}"
+                );
+            }
+            for barred in [
+                "git -C . commit -m \"x show cat-file -p grep -e y\"",
+                "git log --oneline",
+                "git -C x log",
+                "git diff",
+                "git cat-file -p x --output=f",
+                "git grep -e x --output=f",
+                "git grep -e x -Osh",
+                "git grep -e x --open-files-in-pager=sh",
+                "touch x/rule.sh list",
+                "work file t",
+                "bead.sh file t",
+                "steward rule spira",
+            ] {
+                assert!(
+                    !admits(barred),
+                    "{name}: a barred command is admitted: {barred}"
+                );
+            }
+            assert!(
+                allows(&denied, "git log") && allows(&denied, "git diff"),
+                "{name}: the agent runs a read-only git verb unasked unless a deny names it"
+            );
         }
     }
 

@@ -21,9 +21,12 @@ RUNE_TIMEOUT_SECONDS=1800
 RUNE_LEASE_MINUTES=35
 RUNE_HEARTBEAT_SECONDS=30
 
-# Reads the landing ref and the wiki checkout and records one verdict: no Edit or Write, no filing
-# verb, no bead.sh, no `work read`, and no git show, log or diff, whose --output writes files.
-RUNE_TOOLS="Bash(work source-verdict*),Bash(work show*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(git cat-file -p *),Bash(git grep -e *),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(git -C * cat-file -p *),Bash(git -C * grep -e *),Bash(git -C * status*),Bash(git -C * ls-tree*),Bash(git -C * for-each-ref*),Bash(git -C * rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite"
+# Reads the landing ref and the wiki checkout and records one verdict: an unlisted call is refused, so
+# no Edit or Write, no filing verb, no bead.sh and no `work read`. No `git -C`, whose wildcard would
+# admit any verb after it, and no git show, log, diff or blame, whose --output writes files.
+RUNE_PERMISSIONS=enforced
+RUNE_TOOLS="Bash(work source-verdict*),Bash(work show*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(git cat-file -p *),Bash(git grep -e *),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*),Bash(git show*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace

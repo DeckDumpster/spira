@@ -62,11 +62,9 @@ RUNE_TIMEOUT_SECONDS=3600
 RUNE_LEASE_MINUTES=70
 RUNE_HEARTBEAT_SECONDS=30
 
-# READ-AND-FILE TOOLSET. Mimir reads the corpus, runs diagnostic commands, and files
-# beads. It does not write code; it does not edit the harness. A retrospective that lands
-# code also decides whether the fix is worth its runtime — that is the judgement that
-# produced the 17-minute gate. Withholding Edit and Write enforces "Mimir proposes;
-# it does not build."
+# Mimir reads the corpus, runs diagnostic commands, and files beads. "Mimir proposes; it does not
+# build" is its brief's rule, not a refusal: a retrospective that lands code also decides whether
+# the fix is worth its runtime — that is the judgement that produced the 17-minute gate.
 RUNE_TOOLS="Bash,Read,Glob,Grep,TodoWrite"
 RUNE_PROJECT_INSTRUCTIONS=none
 

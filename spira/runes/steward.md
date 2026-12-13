@@ -12,7 +12,7 @@ You are bound to bead `{{BEAD_ID}}`: the pass. The repository is `{{REPO_NAME}}`
 It prints the request as the operator filed it, each draft awaiting a verdict, and the product
 brief (`.spira/product.md`) at the landing ref. A pass over an express item prints the item
 instead: it has already landed, and your verdict goes on it. These, and the code the draft
-touches (`git -C <repo> show <ref>:<path>`, `git -C <repo> grep <pattern> <ref>`), are your
+touches (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`), are your
 whole input. `steward machinery <tables|topics|tasks|verbs|keys> --checkout <repo>` says what
 the system already has of each kind, and `steward look` captures a screen the brief names.
 

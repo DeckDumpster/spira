@@ -86,21 +86,22 @@ whose predicate is empty or unscoped. The model is not taken from the rune at la
 Terms used in the table: a **reactive** rune is started in response to an event and is called outside the
 task pool; a **single-flight** rune has at most one live dwarf; an **elastic** rune scales up to the fleet
 maximum; **replace** means the rune's text replaces the agent's system prompt instead of being appended.
+Only a rune marked **enforced** has a tool call outside its list refused; every other session skips permissions.
 
 | Rune | Lane label key | Scheduling | Lease | Session | Role, as its key file describes it |
 |---|---|---|---|---|---|
 | `builder` | `SPIRA_PLAN_LABEL` | task pool, elastic | 90 min | append; static prompt; builds; habits; needs build spec and draft | Claims ready plan beads and implements them. |
 | `batcher` | `SPIRA_BATCH_JUDGEMENT_LABEL` | task pool, single-flight | 90 min | append | Settles a round red that needs judgement. |
 | `spike` | `SPIRA_SPIKE_LABEL` | task pool | 60 min | append; web tools | Researches one question. |
-| `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace; graph only; no edit tools | Splits, merges, closes and relabels beads. |
-| `czar` | `SPIRA_CZAR_LABEL` | reactive, single-flight | 10 min, 480 s cap | replace; restricted shell patterns | Handles queue-state escalations. |
-| `ops` | `SPIRA_INCIDENT_LABEL` | reactive | 10 min, 480 s cap | replace; read-only shell patterns; also loads `sop-` memories | Claims incidents; runs the beadless sweep. |
+| `groomer` | `SPIRA_GROOMER_LABEL` | reactive, single-flight | 10 min | replace; graph only | Splits, merges, closes and relabels beads. |
+| `czar` | `SPIRA_CZAR_LABEL` | reactive, single-flight | 10 min, 480 s cap | replace | Handles queue-state escalations. |
+| `ops` | `SPIRA_INCIDENT_LABEL` | reactive | 10 min, 480 s cap | replace; also loads `sop-` memories | Claims incidents; runs the beadless sweep. |
 | `mender` | `SPIRA_MENDER_LABEL` | reactive | 10 min, deadline plus 120 s | append | Judges one failing suite of a round pass. |
-| `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace; read-only tools | Reads the failure distribution and cuts work from it. |
+| `mimir` | `SPIRA_MIMIR_LABEL` | reactive, single-flight | 70 min, 3600 s cap | replace | Reads the failure distribution and cuts work from it. |
 | `pilgrim` | `SPIRA_PILGRIM_LABEL` | reactive, single-flight | 70 min, 4200 s cap | replace; walks the real system; follow-ups filed for `builder` | Walks a shipped feature as a customer and files defects. |
 | `root-cause` | `SPIRA_ROOT_CAUSE_LABEL` | reactive | 35 min, 3600 s cap | replace; enforced read-only tool list; `spira-lc`, `queue`, `batcher` and `release` on its PATH | Finds one production fault's cause and leaves it as a note. |
-| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; restricted shell patterns | Drafts work items; never files them. |
-| `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; restricted shell patterns | Judges each draft for a repository with a product brief; never files or edits. |
+| `skuld` | `SPIRA_SKULD_LABEL` | reactive | 45 min, 2400 s cap | replace; enforced tool list | Drafts work items; never files them. |
+| `steward` | `SPIRA_STEWARD_LABEL` | reactive | 35 min, 1800 s cap | replace; enforced tool list | Judges each draft for a repository with a product brief; never files or edits. |
 | `warden` | `SPIRA_WARDEN_LABEL` | reactive, single-flight | 35 min, 1800 s cap | replace | Judges whether landed work is in force. |
 | `concierge` | none | not called (`RUNE_CALL=operator`) | none | the operator's own session | Claims nothing. |
 
@@ -118,7 +119,7 @@ One template has no key file and is therefore never started by `dwarf`: `reviewe
 | `spira/hooks/statute-check-hook.sh` | before every tool call | Runs the statute check on the proposed action. |
 | `spira/script-running-guard.sh` | before every tool call | Refuses an in-place write to a script that is running. |
 | `dwarf search-fence` | before every tool call | Refuses a recursive search of the run directory. |
-| `dwarf bash-stdin` | before shell calls | Wraps a heredoc-bearing command in a brace group reading `/dev/null`, so a stray read gets end of file and no builtin is added for the client to refuse. |
+| `dwarf bash-stdin` | before shell calls | Wraps a heredoc-bearing command in a brace group reading `/dev/null`, so a stray read gets end of file and no builtin is added for the client to refuse. A `dontAsk` session is left alone: its allow list would refuse the wrapped command. |
 | `spira/hooks/dwarf-mail-deliver.sh` | after every tool call | Moves new mail for the dwarf into the session as added context. |
 | `habits` | after edits; at stop | Reports findings on changed lines (runes with `RUNE_HABITS=1`). |
 | `spira/hooks/commit-msg` | git commit | Refuses a message citing a bead id the store does not hold. |
