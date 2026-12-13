@@ -360,6 +360,12 @@ mod tests {
     #[test_id(tfmw356)]
     #[test]
     fn the_preflight_container_explains_a_stall_in_a_phase_with_no_build_process() {
+        for backend in ["libpod", "docker"] {
+            preflight_explains_the_stall(backend);
+        }
+    }
+
+    fn preflight_explains_the_stall(backend: &str) {
         let dir = testkit::TempDir::new("source-pressure-preflight");
         let root = dir.path();
         let roots = Roots {
@@ -382,7 +388,7 @@ mod tests {
         let id = "ab".repeat(32);
         let scope = roots
             .cgroup
-            .join(format!("user@1.service/user.slice/libpod-{id}.scope"));
+            .join(format!("user@1.service/user.slice/{backend}-{id}.scope"));
         put(scope.join("cgroup.procs"), "7\n");
         put(roots.tmp.join("spira-round-image-preflight-41.cid"), &id);
         let at = |mib: u64| {
@@ -393,6 +399,9 @@ mod tests {
         };
         let (_, prior) = deciders::pressure_check::observe(Some(&at(1)), &None, 0, 600);
         let (progress, _) = deciders::pressure_check::observe(Some(&at(1709)), &prior, 60, 600);
-        assert!(progress.unwrap().explains_stall(), "{progress:?}");
+        assert!(
+            progress.unwrap().explains_stall(),
+            "{backend}: {progress:?}"
+        );
     }
 }
