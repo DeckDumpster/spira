@@ -11513,6 +11513,8 @@ fn a_trial_that_ran_no_testenv_takes_no_sender_from_what_its_tests_print() {
 // ---- a cancelled run's red tests
 
 const RED_STATUSES: [&str; 2] = ["FAIL", "SIGTERM"];
+/// Every status a cut run can show that is recorded as `fail` or `timeout`.
+const CUT_STATUSES: [&str; 3] = ["FAIL", "SIGTERM", "TIMEOUT"];
 
 fn red_output(status: &str) -> String {
     format!("     {status} [   0.010s] (1/1) gate t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped")
@@ -11539,7 +11541,7 @@ fn outcomes(collector: &spira_otel::fixture::Collector) -> Vec<String> {
 #[test_id(tse9fqc)]
 #[test]
 fn a_cancelled_run_publishes_its_result_and_no_red_test() {
-    for status in RED_STATUSES {
+    for status in CUT_STATUSES {
         let f = cancelled_red_fake(status, "");
 
         assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
@@ -11557,7 +11559,7 @@ fn a_cancelled_run_publishes_its_result_and_no_red_test() {
 #[test_id(tvi0guz)]
 #[test]
 fn a_cancelled_run_records_no_test_as_failed() {
-    for status in RED_STATUSES {
+    for status in CUT_STATUSES {
         let collector = spira_otel::fixture::Collector::start();
         let f = cancelled_red_fake(status, collector.addr());
         let passed = "        PASS [   0.010s] (1/2) gate t::t0bbbbb\n";
