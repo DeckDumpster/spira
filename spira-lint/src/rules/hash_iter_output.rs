@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 use regex::bytes::Regex;
 
 use crate::lex::rust;
-use crate::rules::call_deadline::{enclosing, fn_spans, statement};
 use crate::rust_test::{shape, whole_test_files, Shape};
+use crate::spans::{enclosing, fn_spans, statement};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct HashIterOutput;

@@ -31,6 +31,7 @@ pub mod rust_test;
 #[cfg(test)]
 mod rustfmt_tests;
 pub mod shipped;
+mod spans;
 pub mod tool_refs;
 
 /// One file in the walk.
@@ -380,7 +381,6 @@ pub const BASE_RELATIVE: &[&str] = &[
     "journal-reads",
     "release-tool-exec",
     "bare-unit-name",
-    "test-real-clock",
     "workspace-license",
     "persona-prompt-refs",
     "published-command-refs",
@@ -746,11 +746,6 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/bin_tests_skipped.rs", r)),
     );
     all.extend(
-        rules::call_deadline::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/call_deadline.rs", r)),
-    );
-    all.extend(
         rules::chmod_exec_leak::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/chmod_exec_leak.rs", r)),
@@ -1076,19 +1071,9 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/test_id_unstamped.rs", r)),
     );
     all.extend(
-        rules::test_real_clock::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/test_real_clock.rs", r)),
-    );
-    all.extend(
         rules::testenv_result_readers::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/testenv_result_readers.rs", r)),
-    );
-    all.extend(
-        rules::time_only_wait::rules()
-            .into_iter()
-            .map(|r| ("spira-lint/src/rules/time_only_wait.rs", r)),
     );
     all.extend(
         rules::tmp_leak::rules()

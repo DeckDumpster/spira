@@ -12,10 +12,10 @@ use std::sync::OnceLock;
 
 use regex::bytes::Regex;
 
-use super::call_deadline::{fn_spans, is_marked, marked_lines, trimmed};
 use crate::lex::cover::Covered;
 use crate::lex::rust::{self, Class};
 use crate::rust_test::{shape, whole_test_files, Shape};
+use crate::spans::{fn_spans, is_marked, marked_lines, trimmed};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct LoopBlocking;

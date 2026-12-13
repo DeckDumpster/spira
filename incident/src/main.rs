@@ -337,11 +337,13 @@ fn main() -> ExitCode {
         std::process::exit(2);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let env_cfg = Env::load();
-    if env_cfg.db.is_none() && !args.first().map(String::as_str).is_none() {
-        // `list` handles its own missing-DB message via require_db for parity with the
-        // bash's per-subcommand behaviour; every other subcommand refuses up front.
-    }
+    let env_cfg = match Env::load() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("incident: {e}");
+            return ExitCode::from(2);
+        }
+    };
 
     match args.first().map(String::as_str) {
         Some("alarms-pass") => return cmd_alarms_pass(&env_cfg, &args[1..]),

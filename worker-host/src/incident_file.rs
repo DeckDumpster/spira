@@ -9,8 +9,8 @@ use incident::intake::{self, Env};
 use incident::ports::Bd as _;
 use spira_store::lc_call::LcClient;
 
-fn env_of(config: &BTreeMap<String, String>) -> Env {
-    let mut env = Env::load();
+fn env_of(config: &BTreeMap<String, String>) -> Result<Env, String> {
+    let mut env = Env::load()?;
     env.repo_map = config
         .get(MAP_KEY)
         .filter(|p| !p.is_empty())
@@ -20,14 +20,14 @@ fn env_of(config: &BTreeMap<String, String>) -> Env {
         .as_deref()
         .map(intake::repo_names_in)
         .unwrap_or_default();
-    env
+    Ok(env)
 }
 
 /// `incident.file.observe`: the lanes admitted now for each refused row the decider names.
 pub fn observe(input: &str) -> Result<String, String> {
     let Look { config, rows } =
         serde_json::from_str(input).map_err(|e| format!("observe input: {e}"))?;
-    let env = env_of(&config);
+    let env = env_of(&config)?;
     let listed =
         incident::real::rows_listed(&serde_json::to_string(&rows).map_err(|e| e.to_string())?)?;
     let lanes = listed
@@ -47,7 +47,7 @@ pub fn run(lc_socket: &Path, input: &str) -> Result<String, String> {
             .map(String::as_str)
             .unwrap_or_default(),
     )?;
-    let env = env_of(&config);
+    let env = env_of(&config)?;
     if env.db.is_none() {
         return Err("no SPIRA_DB: the incident rows cannot be filed".into());
     }
@@ -100,6 +100,9 @@ mod tests {
             config: BTreeMap::from([(MAP_KEY.to_string(), String::new())]),
             rows: vec![printed],
         };
+        let dir = testkit::TempDir::new("incident-file-look");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
         let said = observe(&serde_json::to_string(&look).unwrap()).unwrap();
         let lanes: Lanes = serde_json::from_str(&said).unwrap();
         assert_eq!(lanes.0.keys().collect::<Vec<_>>(), ["row-0"]);

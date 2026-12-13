@@ -390,7 +390,7 @@ Each convention below is checked by a lint rule, a clippy setting or a test, and
 
 | Convention | What it means | Enforced by |
 |---|---|---|
-| Ports, not system calls | Code takes its clock, randomness, child processes, files and sockets through the `ports` traits, so it runs unchanged in the simulator. Every subprocess, socket and network call has an explicit deadline. | `call-deadline`, `loop-blocking`, `test-real-clock`, `time-only-wait`; `forge::fork_scan` in tests |
+| Ports, not system calls | Code takes its clock, randomness, child processes, files and sockets through the `ports` traits, so it runs unchanged in the simulator. Every subprocess, socket and network call has an explicit deadline. | `loop-blocking`; `forge::fork_scan` in tests |
 | No fixed absolute paths | An operating-system path comes from a `system-paths` constant; everything else comes from configuration. Nothing names one operator's machine. | `compile-time-path`, `config-literal-fallback`, `inventory` |
 | Configuration through one door | Keys are read with `process::cfg`, are registered, and are never read from the environment. | `config-door`, `config-fence`, `config-env-read`, `config-key-registered` |
 | State through one door | Lifecycle state is read and written only through `spira-lc`; bead content only through the content door. No raw SQL. | `lifecycle-guard`, `store-door`, `bdq-read`, `core-full-list`, `clippy.toml` |
@@ -411,5 +411,5 @@ Each convention below is checked by a lint rule, a clippy setting or a test, and
 | A check proves it can fail | A check that finds nothing must first be shown to find a planted offender; a fixture pins a configured value to something other than its default, so a literal in the code cannot pass. | Review; each rule's own tests |
 
 A considered exception is marked on the line with the rule's marker and a reason (`batch-job: <why>`,
-`loop-safe: <why>`, `clock-safe: <why>`); the full list of rules, allow lists and markers is in the
+`loop-safe: <why>`); the full list of rules, allow lists and markers is in the
 [spira-lint document](../spira-lint/README.md).

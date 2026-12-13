@@ -2984,7 +2984,7 @@ mod incident_tests {
             ("SPIRA_SCOPE_LABEL", None),
         ]);
         let f = crate::pass::base_red_filing("spira", "basefail:spira:test-x.sh", "t", "b");
-        let mut env = incident::intake::Env::load();
+        let mut env = incident::intake::Env::load().unwrap();
         incident_tune(&f, &mut env);
         assert!(
             ops_matches(&env.labels, &home),
@@ -3028,7 +3028,7 @@ mod incident_tests {
             ("SPIRA_INCIDENT_LABEL", None),
             ("SPIRA_SCOPE_LABEL", None),
         ]);
-        let mut env = incident::intake::Env::load();
+        let mut env = incident::intake::Env::load().unwrap();
         incident_tune(&filing(), &mut env);
         assert!(
             ops_matches(&env.labels, &home),

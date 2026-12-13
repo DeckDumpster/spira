@@ -7491,7 +7491,6 @@ fn the_base_trial_runs_tools_keyed_by_the_base_tree_never_a_stale_one() {
         1,
         "literal-lint: dwarf/src/tests.rs:249: \"needs-ryan\"".to_string(),
     );
-    // path-ok: the unkeyed build output the branch trial left in the gate tree.
     let unkeyed = format!("{GATE_TREE}/target/debug/spira-lint");
     let other = format!("{GATE_TREE}/target/tree-tools/tree-of-OTHER/spira-lint");
     f.lint_by_bin
