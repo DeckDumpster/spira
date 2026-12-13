@@ -2,7 +2,7 @@
 //! `release smoke` inside a testenv container, and record the `smoke` local pass on a clean
 //! green run.
 
-use super::{Cmd, Host, USAGE};
+use super::{Cmd, Host, CONTAINER_BACKEND, USAGE};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -159,6 +159,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         "--checkout",
         &tree,
         "--state-volume",
+        "--nested-containers",
     ])) != 0
     {
         return fail("container did not come up");
@@ -197,6 +198,14 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     if reach.rc != 0 {
         return fail(&format!("the container can connect to 127.0.0.1:{HOSTDB_PORT} — the host database is reachable; refusing to run"));
     }
+    let provided = h.run(&exec_as(
+        "spirauser",
+        PROBE_SCRIPT,
+        &[BARE_PATH, CONTAINER_BACKEND],
+    ));
+    if provided.rc != 0 {
+        return fail(provided.text.trim_end());
+    }
     u8::try_from(h.show(&exec_as(
         "spirauser",
         RUN_SCRIPT,
@@ -208,6 +217,16 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     )))
     .unwrap_or(1)
 }
+
+/// What the inner smoke cannot do without, asked on the PATH it is given: `$1` is that PATH,
+/// `$2` the declared container client, whose `info` fails where it cannot make a user namespace.
+const PROBE_SCRIPT: &str = r#"set -uo pipefail
+for probe in "nix --version" "$2 info"; do
+    out="$(env -i HOME="$HOME" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" PATH="$1" $probe 2>&1)" && continue
+    printf 'the container cannot provide %s: `%s` failed: %s\n' "${probe%% *}" "$probe" "$out" >&2
+    exit 1
+done
+"#;
 
 pub(super) const RUN_SCRIPT: &str = r#"set -uo pipefail
 cd "$HOME"

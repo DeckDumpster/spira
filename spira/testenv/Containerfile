@@ -94,9 +94,10 @@ RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --pri
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#gnutar" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#gzip" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#cargo-nextest" > /tmp/outs && \
-    mkdir -p /out/nix/store /out/bin && \
-    for p in $(nix-store -qR $(cat /tmp/outs)); do cp -a "$p" /out/nix/store/; done && \
-    for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -s "$b" "/out/bin/$n"; fi; done; done
+    dirname "$(dirname "$(readlink -f "$(command -v nix)")")" >> /tmp/outs && \
+    nix --extra-experimental-features nix-command copy --no-check-sigs --to /out/root $(cat /tmp/outs) && \
+    mkdir -p /out/bin && \
+    for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -sfn "$b" "/out/bin/$n"; fi; done; done
 
 FROM docker.io/dolthub/dolt:${DOLT_VERSION} AS dolt-src
 
@@ -162,6 +163,13 @@ RUN apt-get update -q && \
         iproute2 \
         inotify-tools \
         aerc \
+        podman \
+        uidmap \
+        netavark \
+        aardvark-dns \
+        slirp4netns \
+        iptables \
+        libcap2-bin \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Locale — suites need a UTF-8 locale for string operations ─────────────
@@ -172,7 +180,9 @@ ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
 # The nix tools come before the first RUN that calls git, python3 or tar.
-COPY --from=nix-tools /out/nix /nix
+# The store arrives with its database and belongs to spirauser (uid 1001): an install run in
+# here builds the release's flake into it, single-user.
+COPY --from=nix-tools --chown=1001:1001 /out/root/nix /nix
 COPY --from=nix-tools /out/bin/ /usr/local/bin/
 
 # ── Git identity — embedded bd init and suites that commit need an author ──
@@ -271,6 +281,23 @@ RUN useradd -m -s /bin/bash -u 1001 spirauser && \
     echo 'spirauser ALL=(ALL) NOPASSWD: /usr/bin/systemctl' \
          > /etc/sudoers.d/spirauser-systemctl && \
     chmod 0440 /etc/sudoers.d/spirauser-systemctl
+
+# ── Rootless podman for spirauser, inside this container ────────────────────
+# The subordinate ids must lie within the ids this container itself is mapped, and newuidmap
+# needs a file capability: setuid root may not write a nested namespace's id map. A container
+# that runs containers is started with `testenv container up --nested-containers`.
+RUN printf 'spirauser:1:1000\nspirauser:1002:64534\n' > /etc/subuid && \
+    cp /etc/subuid /etc/subgid && \
+    chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap && \
+    setcap cap_setuid+ep /usr/bin/newuidmap && \
+    setcap cap_setgid+ep /usr/bin/newgidmap
+
+# ── What an install run in this image needs, on the bare system PATH ────────
+# `release smoke-local` installs a release here; without either of these it cannot complete.
+RUN for t in nix podman; do \
+        env -i PATH=/usr/local/bin:/usr/bin:/bin "$t" --version || \
+            { echo "testenv: $t does not run from the system PATH: release smoke-local cannot complete in this image" >&2; exit 1; }; \
+    done
 
 # Where spira-broker.service renders its ExecStart (spira_config::SPIRA_ENV_REL).
 RUN _home="$(getent passwd spirauser | cut -d: -f6)" && \

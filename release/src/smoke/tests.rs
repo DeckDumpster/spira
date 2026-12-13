@@ -394,6 +394,8 @@ struct Local {
     smoke_rc: i32,
     dirty: bool,
     host_db_reachable: bool,
+    /// What the probe of the container's tools says when one is missing.
+    unprovided: Option<&'static str>,
 }
 
 impl Host for Local {
@@ -403,6 +405,10 @@ impl Host for Local {
             ("bash", _) if c.line().contains("build-tarball.sh") => {
                 Out::stdout(0, "building\nw/spira-20261201T000000Z.tar.gz\n")
             }
+            ("testenv", _) if c.line().contains("nix --version") => match self.unprovided {
+                Some(why) => Out::stdout(1, why),
+                None => Out::stdout(0, ""),
+            },
             ("testenv", _) if c.line().contains("bash -c timeout 3") => {
                 Out::stdout(i32::from(self.host_db_reachable), "")
             }
@@ -464,6 +470,7 @@ fn smoke_local_records_the_pass_only_on_exit_0_with_a_clean_tree() {
         smoke_rc: 0,
         dirty: false,
         host_db_reachable: false,
+        unprovided: None,
     };
     assert_eq!(
         local_run(&clean),
@@ -478,6 +485,7 @@ fn smoke_local_records_the_pass_only_on_exit_0_with_a_clean_tree() {
             smoke_rc: rc,
             dirty,
             host_db_reachable: false,
+            unprovided: None,
         };
         assert_eq!(local_run(&h), (rc as u8, vec![]), "rc {rc} dirty {dirty}");
     }
@@ -491,6 +499,7 @@ fn smoke_local_brings_the_container_down_when_the_run_fails() {
         smoke_rc: 1,
         dirty: false,
         host_db_reachable: false,
+        unprovided: None,
     };
     local_run(&h);
     let log = h.log.borrow();
@@ -524,6 +533,7 @@ fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_
         smoke_rc: 0,
         dirty: false,
         host_db_reachable: false,
+        unprovided: None,
     };
     local_run(&h);
     let log = h.log.borrow();
@@ -541,6 +551,7 @@ fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_
         smoke_rc: 0,
         dirty: false,
         host_db_reachable: true,
+        unprovided: None,
     };
     let (rc, recorded) = local_run(&h);
     let log = h.log.borrow();
@@ -560,6 +571,7 @@ fn smoke_local_hands_the_inner_smoke_a_tarball_install_tarball_accepts() {
         smoke_rc: 0,
         dirty: false,
         host_db_reachable: false,
+        unprovided: None,
     };
     local_run(&h);
     let log = h.log.borrow();
@@ -595,6 +607,7 @@ fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_con
         smoke_rc: 0,
         dirty: false,
         host_db_reachable: false,
+        unprovided: None,
     };
     local_run(&h);
     let log = h.log.borrow();
@@ -617,6 +630,77 @@ fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_con
         downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")),
         "{downs:?}"
     );
+}
+
+#[test]
+fn smoke_local_asks_for_a_container_that_can_run_containers() {
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+        unprovided: None,
+    };
+    local_run(&h);
+    let log = h.log.borrow();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("container up") && l.contains("--nested-containers")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn smoke_local_proves_nix_and_the_declared_container_client_before_the_inner_run() {
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+        unprovided: None,
+    };
+    assert_eq!(local_run(&h).0, 0);
+    let log = h.log.borrow();
+    let probe = log
+        .iter()
+        .position(|l| l.contains("nix --version"))
+        .expect("the probe");
+    let inner = log
+        .iter()
+        .position(|l| l.contains("smoke --tarball") && l.contains("env -i"))
+        .expect("the inner run");
+    let line = &log[probe];
+    assert!(probe < inner, "{log:?}");
+    for want in ["--user spirauser", "env -i", system_paths::SYSTEM_PATH] {
+        assert!(line.contains(want), "{want}: {line}");
+    }
+    let root = TempDir::new("smoke-local-backend");
+    run(&Fake::new(), &opts(&root)).unwrap();
+    let answers = std::fs::read_to_string(root.join("tmp/answers")).unwrap();
+    let backend = answers
+        .lines()
+        .find_map(|l| l.strip_prefix("container_backend = "))
+        .expect("the smoke declares a backend");
+    assert!(line.ends_with(backend), "{line}");
+}
+
+#[test]
+fn smoke_local_fails_at_once_when_the_container_cannot_provide_a_tool() {
+    let h = Local {
+        log: RefCell::new(vec![]),
+        smoke_rc: 0,
+        dirty: false,
+        host_db_reachable: false,
+        unprovided: Some("the container cannot provide nix: not found"),
+    };
+    let (rc, recorded) = local_run(&h);
+    assert_eq!((rc, recorded.len()), (2, 0));
+    let log = h.log.borrow();
+    assert!(
+        !log.iter().any(|l| l.contains("smoke --tarball")),
+        "the inner run must not start: {log:?}"
+    );
+    assert!(log.last().unwrap().contains("container down"));
 }
 
 #[test_id(thdevrn)]

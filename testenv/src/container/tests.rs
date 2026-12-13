@@ -1334,6 +1334,26 @@ fn up_with_a_state_volume_mounts_it_over_the_users_data_directory_and_only_then(
     }
 }
 
+#[test]
+fn up_grants_nested_containers_their_device_and_syscalls_and_only_when_asked() {
+    for (extra, want) in [(&["--nested-containers"][..], true), (&[][..], false)] {
+        let f = Fake::new();
+        booting(&f);
+        let c = conf("h");
+        let mut a = vec!["--name", "n1", "--checkout", "wt"];
+        a.extend(extra);
+        assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&a)), 0);
+        let run = &f.calls_with("run")[0];
+        for pair in [
+            ["--device", "/dev/net/tun"],
+            ["--security-opt", "seccomp=unconfined"],
+        ] {
+            let granted = run.windows(2).any(|w| w == args(&pair));
+            assert_eq!(granted, want, "{pair:?}: {run:?}");
+        }
+    }
+}
+
 fn network_of_run(f: &Fake) -> String {
     let c = conf("h");
     assert_eq!(
