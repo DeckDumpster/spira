@@ -28,12 +28,13 @@ DIR="$SPIRA_HOME/statutes"
     echo "      Set SPIRA_DB in the Spira config file, or run spira-install to create the store" >&2
     exit 1; }
 
+READ_BOUND=(timeout 5)
 # Every key in force, one per line. Asked once: a recall per statute is a round trip each.
 # A read that fails refuses: taken as "nothing in force", a down store costs a write per statute.
 # Given a key and a file, that key is listed only while its stored text is the file's.
 in_force() {
     local answer rc
-    answer="$(timeout 5 spira-lc content memories --json 2>&1)"; rc=$?
+    answer="$("${READ_BOUND[@]}" spira-lc content memories --json 2>&1)"; rc=$?
     if [ "$rc" -eq 0 ] && sed -n '/^[[{]/,$p' <<< "$answer" | python3 -c '
 import json, sys
 d, _ = json.JSONDecoder().raw_decode(sys.stdin.read())
@@ -49,9 +50,10 @@ for k in sorted(d):
 
 # Whether a write the client could not vouch for is in force; says why when it is not. It only
 # reads: the write is never sent again. A key held before the write proves nothing by being
-# there, so it must hold the new text.
+# there, so it must hold the new text. Like the write, it is bounded by the client alone.
 landed() {   # landed <key> <file> <held>
     local keys
+    local READ_BOUND=()
     if [ "$3" = 1 ]; then keys="$(in_force "$1" "$2")" || return 1
     else keys="$(in_force)" || return 1; fi
     grep -qxF "$1" <<< "$keys" && return 0

@@ -14,6 +14,7 @@ const BUDGET_MS: &str = "1000";
 struct Store {
     held: BTreeMap<String, String>,
     sent: Vec<String>,
+    stalled: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,8 @@ enum Writes {
     },
     /// Cut, and every read after the first write is cut too.
     CutAndUnreadable,
+    /// Applied but answered "cannot tell", and the first read after it gets no answer.
+    LostThenSlowRead,
 }
 
 fn answer(stream: &UnixStream, writes: Writes, store: &Mutex<Store>) -> Option<()> {
@@ -38,8 +41,17 @@ fn answer(stream: &UnixStream, writes: Writes, store: &Mutex<Store>) -> Option<(
     reader.read_exact(&mut body).ok()?;
     let body = String::from_utf8(body).ok()?;
     let cut = (2, "cannot tell: deadline".to_string());
-    let mut store = store.lock().unwrap();
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut store = store.lock().unwrap();
+    if matches!(writes, Writes::LostThenSlowRead)
+        && words[1] == "memories"
+        && !store.sent.is_empty()
+        && !std::mem::replace(&mut store.stalled, true)
+    {
+        drop(store);
+        // Held until the client gives the attempt up.
+        return reader.read_to_end(&mut Vec::new()).ok().map(|_| ());
+    }
     let (code, out) = match words.as_slice() {
         ["content", "memories", "--json"] => match writes {
             Writes::CutAndUnreadable if !store.sent.is_empty() => cut,
@@ -47,11 +59,15 @@ fn answer(stream: &UnixStream, writes: Writes, store: &Mutex<Store>) -> Option<(
         },
         ["content", "remember", "--key", key] => {
             store.sent.push(key.to_string());
-            if matches!(writes, Writes::Answered | Writes::Cut { lands: true }) {
+            if matches!(
+                writes,
+                Writes::Answered | Writes::Cut { lands: true } | Writes::LostThenSlowRead
+            ) {
                 store.held.insert(key.to_string(), body);
             }
             match writes {
                 Writes::Answered => (0, format!("Remembered [{key}]")),
+                Writes::LostThenSlowRead => (2, "cannot tell: the reply was lost".to_string()),
                 _ => cut,
             }
         }
@@ -77,11 +93,15 @@ impl Seed {
     /// A harness tree holding the shipped `seed.sh` and two statutes, over a store that
     /// answers writes as `writes` says and already holds `held`.
     fn new(writes: Writes, held: &[(&str, &str)]) -> Seed {
+        Seed::with_budget(BUDGET_MS, writes, held)
+    }
+
+    fn with_budget(budget_ms: &str, writes: Writes, held: &[(&str, &str)]) -> Seed {
         let data = testkit::TempDir::new("seed-db");
         let db = data.join("db");
         let w = World::new(&[
             ("SPIRA_DB", db.to_str().unwrap()),
-            ("SPIRA_LC_RETRY_BUDGET_MS", BUDGET_MS),
+            ("SPIRA_LC_RETRY_BUDGET_MS", budget_ms),
         ]);
         std::fs::create_dir_all(db.join(".beads")).unwrap();
         let tree = w.dir.join("tree");
@@ -105,6 +125,7 @@ impl Seed {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             sent: Vec::new(),
+            stalled: false,
         }));
         let listener = UnixListener::bind(&w.socket).unwrap();
         let serving = Arc::clone(&store);
@@ -201,6 +222,15 @@ fn a_cut_write_whose_read_back_fails_reports_both_answers() {
 }
 
 #[test_id(tgytx34)]
+#[test]
+fn a_read_back_slower_than_one_attempt_is_waited_out_by_the_client() {
+    let s = Seed::with_budget("8000", Writes::LostThenSlowRead, &[("law-two", "held\n")]);
+    let (rc, out) = s.run(&[]);
+    assert_eq!(rc, Some(0), "{out}");
+    assert!(out.contains("wrote law-one"), "{out}");
+}
+
+#[test_id(t3ivyv0)]
 #[test]
 fn a_cut_overwrite_is_written_only_when_the_new_text_is_in_force() {
     let old: &[(&str, &str)] = &[("law-one", "the old text\n")];
