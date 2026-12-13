@@ -131,6 +131,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `bare-unit-name` | Non-test code spelling an installed unit as a bare `spira-<name>.service` or `.timer` literal; installed units carry an instance suffix. | `spira-lint/bare-unit-name-allow` |
 | `bd-stdin-lint` | A bare `-` passed as the body of a store note or create command, which stores the dash and discards the input. | none |
 | `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (a count of sites); line marker `BDQ_READ_CONSIDERED="<why>"` |
+| `bdq-resolve` | Rust source outside test modules that resolves `bdq` or runs `gh` through it. `spira-lint/` is exempt: its fixtures name what it refuses. | none |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |

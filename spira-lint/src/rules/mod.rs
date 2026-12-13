@@ -3,6 +3,7 @@
 pub mod bare_unit_name;
 pub mod bd_stdin_lint;
 pub mod bdq_read;
+pub mod bdq_resolve;
 pub mod bin_tests_skipped;
 pub mod chmod_exec_leak;
 pub mod cockpit_no_bd;

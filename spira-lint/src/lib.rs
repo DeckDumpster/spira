@@ -741,6 +741,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
             .map(|r| ("spira-lint/src/rules/bdq_read.rs", r)),
     );
     all.extend(
+        rules::bdq_resolve::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/bdq_resolve.rs", r)),
+    );
+    all.extend(
         rules::bin_tests_skipped::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/bin_tests_skipped.rs", r)),

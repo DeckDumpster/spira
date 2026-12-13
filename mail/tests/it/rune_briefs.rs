@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MAIN: &str = include_str!("main.rs");
+const MAIN: &str = include_str!("../../src/main.rs");
 
 fn repo() -> PathBuf {
     spira_config::resolve::checkout_root_for_process().unwrap()
