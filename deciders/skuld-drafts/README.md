@@ -7,7 +7,12 @@ allows. It is woken by a change under
 
 A look is made of rounds. It is given the keys that moved in the store since the revision it
 carried (the first look takes the head as its baseline and holds nothing), adds the requests it
-already holds, and reads their states a hundred at a time. For each one that is DONE it asks for the
+already holds, and reads their states a hundred at a time.
+
+The first look also fixes a cutoff, kept in the carry and never moved. A request that was DONE
+before it is never read, held, filed or given a source-check pass, whatever later moves on it, and
+a line already standing for one is cleared. A request made DONE after it, including again after
+being reopened, is held like any other. For each one that is DONE it asks for the
 content of the request (`content show`), which carries its labels, notes and metadata; the answers
 decide what is held, from `drafts` for what became of each draft. The line says when a steward
 pass owes verdicts, and says OVERDUE once `SPIRA_STEWARD_DEADLINE_SECS` has passed since the

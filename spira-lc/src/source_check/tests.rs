@@ -48,7 +48,6 @@ impl Fake {
             request: "sp-req".into(),
             repo: "spira".into(),
             ready: 100,
-            catchup: false,
             drafts: "ff".into(),
         }
         .body();

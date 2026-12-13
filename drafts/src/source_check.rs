@@ -367,25 +367,22 @@ pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
     rows
 }
 
-/// The body of a pass bead: the request it reads, the drafts it is called for, and whether it
-/// belongs to the catch-up of requests that were DONE before the check was in force.
+/// The body of a pass bead: the request it reads and the drafts it is called for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
     pub request: String,
     pub repo: String,
     pub ready: i64,
-    pub catchup: bool,
     pub drafts: String,
 }
 
 impl Pass {
     pub fn body(&self) -> String {
         format!(
-            "Request: {}\nRepo: {}\nReady: {}\nCatch-up: {}\nDrafts: {}\n\nRead it with `work source-verdict show`, record one verdict with `work source-verdict match|gaps <n>`, then `work done`.\n",
+            "Request: {}\nRepo: {}\nReady: {}\nDrafts: {}\n\nRead it with `work source-verdict show`, record one verdict with `work source-verdict match|gaps <n>`, then `work done`.\n",
             self.request,
             self.repo,
             self.ready,
-            if self.catchup { "yes" } else { "no" },
             self.drafts
         )
     }
@@ -402,7 +399,6 @@ impl Pass {
             request: field("Request")?,
             repo: field("Repo")?,
             ready: field("Ready")?.parse().ok()?,
-            catchup: field("Catch-up")? == "yes",
             drafts: field("Drafts")?,
         })
     }
@@ -426,34 +422,26 @@ pub fn redraft_of(description: &str) -> Option<&str> {
 /// The request-metadata key naming the pass called for a request ([`Called`]).
 pub const PASS_KEY: &str = "source_check_pass";
 
-/// What [`PASS_KEY`] records: the pass, when it was filed, the drafts it was called for and
-/// whether it is one of the catch-up's.
+/// What [`PASS_KEY`] records: the pass, when it was filed and the drafts it was called for.
+/// Anything after a further `@` is not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Called {
     pub pass: String,
     pub ready: i64,
     pub drafts: String,
-    pub catchup: bool,
 }
 
 impl Called {
     pub fn encode(&self) -> String {
-        format!(
-            "{}@{}@{}@{}",
-            self.pass,
-            self.ready,
-            self.drafts,
-            if self.catchup { "yes" } else { "no" }
-        )
+        format!("{}@{}@{}", self.pass, self.ready, self.drafts)
     }
 
     pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
-        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(4, '@');
+        let mut parts = metadata.get(PASS_KEY)?.as_str()?.split('@');
         Some(Called {
             pass: parts.next()?.to_string(),
             ready: parts.next()?.parse().ok()?,
             drafts: parts.next()?.to_string(),
-            catchup: parts.next()? == "yes",
         })
     }
 }
@@ -574,10 +562,26 @@ mod tests {
             request: "sp-r".into(),
             repo: "spira".into(),
             ready: 7,
-            catchup: true,
             drafts: "ff".into(),
         };
-        assert_eq!(Pass::parse(&pass.body()), Some(pass));
+        assert_eq!(Pass::parse(&pass.body()), Some(pass.clone()));
+        let flagged = pass
+            .body()
+            .replace("Drafts:", concat!("Catch", "-up: yes\nDrafts:"));
+        assert_eq!(Pass::parse(&flagged), Some(pass));
+        let called = Called {
+            pass: "sp-p".into(),
+            ready: 7,
+            drafts: "ff".into(),
+        };
+        assert_eq!(
+            Called::recorded(&meta(&[(PASS_KEY.into(), called.encode())])),
+            Some(called.clone())
+        );
+        assert_eq!(
+            Called::recorded(&meta(&[(PASS_KEY.into(), "sp-p@7@ff@yes".into())])),
+            Some(called)
+        );
         let items = judgeable(&of(NOTES), &serde_json::Map::new());
         let r = Record {
             call: Call::Gaps(3),

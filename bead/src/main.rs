@@ -990,7 +990,6 @@ fn file_source_check_pass(home: &str, item: &str, request: &str, repo: &str, dra
         request: request.to_string(),
         repo: repo.to_string(),
         ready: now_secs().unwrap_or_default(),
-        catchup: false,
         drafts: drafts.to_string(),
     };
     let body = format!("{}Item: {item}\n", pass.body());
@@ -1004,7 +1003,7 @@ fn file_source_check_pass(home: &str, item: &str, request: &str, repo: &str, dra
         &body,
         None,
     ) {
-        complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Catch-up/Drafts lines>", bead::source_check::RUNE));
+        complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Drafts lines>", bead::source_check::RUNE));
     }
 }
 

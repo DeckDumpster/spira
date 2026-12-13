@@ -322,4 +322,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "read_watch_budget_ms", bead: "sp-zrps0g" },
     RetiredKey { key: "read_watch_remind", bead: "sp-zrps0g" },
     RetiredKey { key: "runtime_heimdall_watch_secs", bead: "sp-3l1yjl" },
+    RetiredKey { key: "source_check_catchup_max", bead: "sp-7jy8ar" },
 ];

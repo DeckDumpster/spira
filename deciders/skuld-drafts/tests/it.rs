@@ -27,7 +27,6 @@ const STATE: &str = "skuld-drafts.state";
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
     ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
-    ("SPIRA_SOURCE_CHECK_CATCHUP_MAX", "2"),
     ("SPIRA_SOURCE_CHECK_DEADLINE_SECS", "900"),
 ];
 
@@ -125,7 +124,11 @@ impl World {
         self.rig
             .journal
             .commit(&Turn {
-                state: vec![row("through", through.to_string()), row("watch", watch.into())],
+                state: vec![
+                    row("through", through.to_string()),
+                    row("watch", watch.into()),
+                    row("cutoff", "0".into()),
+                ],
                 tasks: [sd::NAME.to_string()].into(),
                 ..Turn::default()
             })
