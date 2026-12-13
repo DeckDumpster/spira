@@ -148,8 +148,11 @@ impl<B: Backend> Store<B> {
             else {
                 return Err(Error::Backend(format!("{owed}: no closed ask {ask}")));
             };
-            let condition =
-                Condition::parse(&format!("ask-answered={ask}"), None).map_err(Error::Backend)?;
+            // Built, not parsed: `parse` speaks for `duty add`, which files this condition with no item.
+            let condition = Condition {
+                name: "ask-answered".into(),
+                arg: Some(ask.into()),
+            };
             let subject = record
                 .subject
                 .map(|s| format!(" ({s})"))
