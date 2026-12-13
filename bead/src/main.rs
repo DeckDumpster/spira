@@ -454,9 +454,6 @@ fn door_create_writes(
         if let Err(why) = record_filed(request, title, &new_id) {
             say_unrecorded(&new_id, title, request, &why);
         }
-        if let Err(why) = set_metadata(&new_id, drafts::DRAFTED_BY_KEY, request) {
-            complain(&format!("bead: {new_id} filed carrying its drafting request {request} from its create, but writing that field again failed: {why}"));
-        }
     }
     if through_bead {
         if let Err(why) = set_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
@@ -5768,16 +5765,12 @@ mod tests {
             file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
             0
         );
+        let sent = sent(&d);
         assert!(
-            sent(&d).contains(&argv(&[
-                "content",
-                "update",
-                "sp-new",
-                "--set-metadata",
-                "drafted_by=sp-req"
-            ])),
-            "{:?}",
-            sent(&d)
+            sent.iter().any(|a| a[1] == "create"
+                && a.windows(2)
+                    .any(|w| w == ["--metadata-field", "drafted_by=sp-req"])),
+            "{sent:?}"
         );
     }
 
