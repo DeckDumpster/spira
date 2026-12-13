@@ -74,10 +74,12 @@ start)
   p="$EX/passes/$a_round"
   [ -e "$p/started" ] && exit 0
   mkdir -p "$p"; cat > "$p/job.json"; touch "$p/started"
+  # Read before `suite-runs`: a test lifts the hold once it sees that marker.
+  held=; [ -e "$EX/hold-pass" ] && held=1
   echo "$a_round" >> "$EX/suite-runs"
   echo running > "$p/state"
   if [ -e "$EX/live-pass" ]; then finish_pass </dev/null >/dev/null 2>&1 &
-  else [ -e "$EX/hold-pass" ] || finish_pass; fi
+  else [ -n "$held" ] || finish_pass; fi
   [ -e "$EX/start-reply-lost" ] && exit 69 ;;
 status)
   p="$EX/passes/$a_round"
