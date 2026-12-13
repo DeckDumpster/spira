@@ -130,7 +130,7 @@ The program also writes pass boundaries onto the round's record through `spira-l
 
 ### Placement
 
-A pass runs in one of two places, and `place_on_host` decides which from three facts. The pass belongs to
+A pass runs in one of two places, and `place_on_host` decides which from three facts, after ruling out a pass that needs `docker-rootless` (below). The pass belongs to
 the host when `SPIRA_ROUND_VM_HOST` is `on` (the default), the host's container store already holds the
 image the tree needs, and a pass for a foreign repository names its `--round-repo`. A round never builds an
 image on the host. When any of the three is missing, the pass takes a machine from the pool on the local

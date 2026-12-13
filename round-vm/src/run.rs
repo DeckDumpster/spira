@@ -1500,7 +1500,7 @@ if [ -n "$only" ]; then
         : > "$integ_hung"
         rc=0
         write_round_nextest_config
-        test_docker_ready || exit 3
+        test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" $daemon_words > ~/round-integration-tests.log 2>&1 || rc=$?
@@ -1574,7 +1574,7 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
-test_docker_ready || exit 3
+test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
 integ_cargo() {
     local rc=0
     test_env "#,
@@ -6265,6 +6265,67 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is in the script"));
         let end = a + REMOTE_SCRIPT[a..].find("\n}\n").unwrap() + 3;
         REMOTE_SCRIPT[a..end].to_string()
+    }
+
+    #[test_id(tmjb8qo)]
+    #[test]
+    fn both_full_round_integration_paths_compile_the_daemon_tests_in_or_end_unjudged() {
+        let body = REMOTE_SCRIPT;
+        let only_from = body.find("if [ -n \"$only\" ]; then").unwrap();
+        let only_to = only_from + body[only_from..].find("\n    exit \"$rc\"\nfi\n").unwrap();
+        let only = format!("{}\n    exit \"$rc\"\nfi", &body[only_from..only_to]);
+        let cargo_from = body.find("\ninteg_cargo() {").unwrap();
+        let full_from = body[..cargo_from].rfind("\ntest_docker_ready ||").unwrap();
+        let full_to = cargo_from + body[cargo_from..].find("\n}\n").unwrap() + 3;
+        let full = format!("{}integ_cargo", &body[full_from..full_to]);
+        for (path, out_file) in [(only, Some("round-integration-tests.log")), (full, None)] {
+            for (options, expected) in [("[name=rootless]", 0), ("[name=seccomp]", 3)] {
+                let d = TempDir::new();
+                fs::create_dir_all(d.path().join("round-vm")).unwrap();
+                fs::write(
+                    d.path().join("round-vm/Cargo.toml"),
+                    "docker-rootless = []\n",
+                )
+                .unwrap();
+                testkit::write_exe(
+                    d.path().join("docker"),
+                    &format!("#!/bin/bash\necho '{options}'\n"),
+                );
+                let script = format!(
+                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $*\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
+                    script_fn("test_docker_ready"),
+                );
+                let out = std::process::Command::new("bash")
+                    .args(["-c", &script])
+                    .current_dir(d.path())
+                    .env_clear()
+                    .env("HOME", d.path())
+                    .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+                    .output()
+                    .unwrap();
+                let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+                if let Some(f) = out_file {
+                    said += &fs::read_to_string(d.path().join(f)).unwrap_or_default();
+                }
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(expected), "{said} {err}");
+                if expected == 0 {
+                    assert!(
+                        said.contains("--features round-vm/docker-rootless"),
+                        "{said} {err}"
+                    );
+                } else {
+                    assert!(
+                        said.contains("killed sampler") && !said.contains("ran "),
+                        "{said}"
+                    );
+                    assert!(
+                        err.contains("FAULT: need docker-rootless: docker at unix://"),
+                        "{err}"
+                    );
+                }
+            }
+        }
     }
 
     #[test_id(t8y213e)]

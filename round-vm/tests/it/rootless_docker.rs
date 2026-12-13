@@ -130,50 +130,45 @@ fn the_real_probe_of_an_endpoint_with_no_daemon_faults_rather_than_passing() {
     assert!(line.contains(NEED) && line.contains(ENDPOINT), "{line}");
 }
 
-/// The environment the test sandbox hands a test, as its own `--print-args` states it.
-fn sandboxed_env(vars: &[(&str, &str)]) -> String {
+/// The test sandbox's own `--print-args`, the statement of the environment it hands a test.
+fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
-    let out = Command::new("bash")
+    Command::new("bash")
         .arg(runner)
         .args(["--print-args", "--around", "bash"])
         .env_remove("SPIRA_TEST_DOCKER_HOST")
         .env_remove(DOCKER_HOST_KEY)
         .envs(vars.iter().copied())
         .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+        .unwrap()
 }
 
 #[test_id(togrycq)]
 #[test]
-fn the_sandbox_hands_in_the_rounds_daemon_and_never_the_callers_own() {
+fn the_sandbox_hands_in_the_rounds_daemon_and_refuses_any_other() {
     let _env = testkit::env_read();
-    let host = sandboxed_env(&[(DOCKER_HOST_KEY, "unix:///host/docker.sock")]);
-    assert!(!host.contains(DOCKER_HOST_KEY), "{host}");
-    let round = sandboxed_env(&[("SPIRA_TEST_DOCKER_HOST", ENDPOINT)]);
-    for (k, v) in [(BACKEND_KEY, "docker"), (DOCKER_HOST_KEY, ENDPOINT)] {
-        assert!(round.contains(&format!("--setenv\n{k}\n{v}\n")), "{round}");
+    let host = sandboxed(&[(DOCKER_HOST_KEY, "unix:///host/docker.sock")]);
+    assert!(host.status.success(), "{host:?}");
+    assert!(!String::from_utf8_lossy(&host.stdout).contains(DOCKER_HOST_KEY));
+    let daemon = system_paths::round_docker_host!();
+    let round = sandboxed(&[("SPIRA_TEST_DOCKER_HOST", daemon)]);
+    let args = String::from_utf8_lossy(&round.stdout).into_owned();
+    for (k, v) in [(BACKEND_KEY, "docker"), (DOCKER_HOST_KEY, daemon)] {
+        assert!(args.contains(&format!("--setenv\n{k}\n{v}\n")), "{round:?}");
     }
+    let other = sandboxed(&[("SPIRA_TEST_DOCKER_HOST", ENDPOINT)]);
+    assert!(!other.status.success(), "{other:?}");
+    assert!(String::from_utf8_lossy(&other.stderr).contains(ENDPOINT));
 }
 
-#[test_id(t28pa48)]
+#[test_id(txl7p3a)]
 #[test]
-fn the_round_hands_its_integration_tests_the_daemon_its_image_starts_and_compiles_them_in() {
-    let _env = testkit::env_read();
-    let endpoint = system_paths::round_docker_host!();
+fn the_recipe_starts_its_daemon_where_the_round_and_the_sandbox_look_for_it() {
     let recipe = include_str!("../../ami-setup.sh");
-    let home = "docker_home=/var/lib/spira-docker";
-    assert!(
-        recipe.contains(home) && recipe.contains("docker_sock=\"$docker_home/sock/docker.sock\"")
+    assert!(recipe.contains("docker_home=/var/lib/spira-docker"));
+    assert!(recipe.contains("docker_sock=\"$docker_home/sock/docker.sock\""));
+    assert_eq!(
+        system_paths::round_docker_host!(),
+        "unix:///var/lib/spira-docker/sock/docker.sock"
     );
-    assert_eq!(endpoint, "unix:///var/lib/spira-docker/sock/docker.sock");
-    for script in [
-        round_vm::run::REMOTE_SCRIPT,
-        round_vm::spool::REMOTE_ATTR_SCRIPT,
-    ] {
-        assert!(script.contains(&format!("export SPIRA_TEST_DOCKER_HOST={endpoint}")));
-        assert!(script.contains("--features round-vm/docker-rootless"));
-        assert!(script.contains("test_docker_ready ||"));
-    }
 }

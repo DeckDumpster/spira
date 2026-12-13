@@ -150,6 +150,8 @@ setenv RUSTC_WRAPPER ""
 setenv GIT_CONFIG_SYSTEM "$gitconfig"
 # Only the round image's own daemon is handed in, never the caller's SPIRA_DOCKER_HOST.
 if [ -n "${SPIRA_TEST_DOCKER_HOST:-}" ]; then
+    [ "$SPIRA_TEST_DOCKER_HOST" = unix:///var/lib/spira-docker/sock/docker.sock ] ||
+        die "SPIRA_TEST_DOCKER_HOST=$SPIRA_TEST_DOCKER_HOST is not the round image's daemon; refusing to hand it to tests"
     setenv SPIRA_TEST_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
     setenv SPIRA_CONTAINER_BACKEND docker
     setenv SPIRA_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
