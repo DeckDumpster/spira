@@ -507,6 +507,18 @@ impl Bd for RealBd {
 
 pub struct RealMailer;
 
+/// Files the operator question and its ask bead, labelled as `env` declares.
+pub fn send_question(
+    bd: &dyn mail::bead::Bd,
+    env: &mail::env::Env,
+    subject: &str,
+    default: &str,
+    body: &str,
+) -> Result<(), String> {
+    let (args, full_body) = question(subject, default, body);
+    mail::cmds::send_recorded(bd, env, &args, full_body).map(drop)
+}
+
 /// The operator question an incident raises, as the `mail send` it used to spawn would have
 /// read it.
 pub fn question<'a>(
@@ -534,12 +546,11 @@ pub fn question<'a>(
 
 impl Mailer for RealMailer {
     fn send_operator_question(&self, subject: &str, default: &str, body: &str) -> bool {
-        let (args, full_body) = question(subject, default, body);
         // A refusal is said on stderr, as the `mail send` this replaces said it: an escalation
         // that silently did not happen reads as one that did.
         let sent = mail::env::Env::load().and_then(|env| {
             let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
-            mail::cmds::send_recorded(&bd, &env, &args, full_body).map(drop)
+            send_question(&bd, &env, subject, default, body)
         });
         if let Err(e) = &sent {
             eprintln!("incident: the operator question was not sent: {e}");

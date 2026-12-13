@@ -1145,19 +1145,53 @@ mod tests {
         assert_eq!(written(&run), Vec::<String>::new());
     }
 
+    /// A store that records what the ask path asks of it and answers each call with a bead id.
+    #[derive(Default)]
+    struct AskStore(std::cell::RefCell<Vec<Vec<String>>>);
+
+    impl mail::bead::Bd for AskStore {
+        fn run(&self, args: &[String], _: Option<&str>) -> mail::bead::BdOut {
+            self.0.borrow_mut().push(args.to_vec());
+            mail::bead::BdOut::ok(if args[0] == "create" { "sp-ask1" } else { "[]" })
+        }
+        fn close(&self, _: &str, _: &str) -> Result<(), spira_store::lc_call::LcError> {
+            Ok(())
+        }
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     #[test_id(t30n35a)]
     #[test]
     fn the_ask_carries_the_configured_ask_label() {
         let dir = testkit::TempDir::new("incident-ask-label-set");
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
         let toml = spira_config::process::fixture_toml(
             dir.path(),
-            &[("SPIRA_ASK_LABEL", "waiting-on-someone")],
+            &[
+                ("SPIRA_ASK_LABEL", "waiting-on-someone"),
+                ("SPIRA_DB", "db"),
+                ("SPIRA_MAIL", &path("mail")),
+                ("SPIRA_RUN", &path("run")),
+            ],
         );
         let _env = configured(&toml);
-        let env = spira_config::process::with_fresh(Env::load)
-            .unwrap()
-            .unwrap();
-        assert_eq!(env.file_config("p").ask_label, "waiting-on-someone");
+        let (env, mut mail_env) = spira_config::process::with_fresh(|| {
+            (Env::load().unwrap(), mail::env::Env::load().unwrap())
+        })
+        .unwrap();
+        assert_eq!(env.ask_label, "waiting-on-someone");
+        mail_env.lint_considered = Some("the subject is the label, not the letter".into());
+        let store = AskStore::default();
+        crate::real::send_question(&store, &mail_env, "keep paging?", "mute", "detail").unwrap();
+        let calls = store.0.borrow();
+        let filed = calls
+            .iter()
+            .find(|a| a[0] == "create")
+            .expect("an ask bead");
+        let labels = &filed[filed.iter().position(|a| a == "-l").unwrap() + 1];
+        assert_eq!(labels, "waiting-on-someone,overseer");
     }
 
     #[test_id(tjf7mn7)]
