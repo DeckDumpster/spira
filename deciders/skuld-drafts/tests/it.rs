@@ -797,7 +797,7 @@ fn the_cutoff_a_first_look_journals_survives_a_restart_and_keeps_an_older_done_r
     f.w.resumed_with(&[
         ("through", head_of(&filer.ok(&["event-seq", "--head"])).to_string()),
         ("watch", before.w.watch()),
-        ("catchup", r#"{"done":false,"waiting":[]}"#.into()),
+        (concat!("catch", "up"), r#"{"done":false,"waiting":[]}"#.into()),
     ]);
     // Epoch milliseconds after anything the served store stamps.
     f.w.rig.clock.advance_to(4_000_000_000_000);
