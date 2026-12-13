@@ -1,7 +1,7 @@
 //! `pressure.read`, for `pressure-check`: the temp directory's room and what its tmpfs holds,
 //! memory total, io and memory PSI, and the write counters of the host and each unit cgroup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use deciders::pressure_check::{Asked, Seen, Tmp, UnitWrites, Writes};
@@ -24,6 +24,8 @@ const WRITER_CLASSES: [&str; 5] = [
 ];
 /// A unit of any other name is a build writer while it hosts one of these.
 const BUILD_COMMS: [&str; 3] = ["cargo", "rustc", "rust-lld"];
+/// The container `spira/round-image-preflight.sh` names, writer in every phase of its setup.
+const PREFLIGHT_CONTAINER: &str = "spira-round-image-preflight-";
 
 /// The `full avg60` of a PSI file.
 pub fn psi_full_avg60(text: &str) -> Option<f64> {
@@ -244,13 +246,14 @@ fn tmp(
     })
 }
 
-fn is_writer(roots: &Roots, u: &UnitCounters) -> bool {
+fn is_writer(roots: &Roots, owned: &BTreeSet<String>, u: &UnitCounters) -> bool {
     let name = Path::new(&u.cgroup)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     WRITER_CLASSES.contains(&u.class.as_str())
         || runtime::units::is_round_or_gate_scope(name)
+        || owned.contains(name)
         || usage::comms(roots, &u.cgroup)
             .iter()
             .any(|c| BUILD_COMMS.contains(&c.as_str()))
@@ -259,11 +262,12 @@ fn is_writer(roots: &Roots, u: &UnitCounters) -> bool {
 /// The host's cumulative written bytes and each unit cgroup's; none when the host's cannot be read.
 fn writes(roots: &Roots) -> Option<Writes> {
     let host = usage::host_write_bytes(roots)?;
+    let owned = usage::container_scopes(roots, PREFLIGHT_CONTAINER);
     let units = usage::units(roots)
         .into_iter()
         .filter(|u| u.class != usage::TOTAL_CLASS)
         .map(|u| UnitWrites {
-            writer: is_writer(roots, &u),
+            writer: is_writer(roots, &owned, &u),
             written: u.io.iter().map(|d| d.write_bytes).sum(),
             cgroup: u.cgroup,
         })
@@ -351,5 +355,53 @@ mod tests {
         .unwrap();
         assert_eq!(psi(dir.path(), "io"), Some(12.5));
         assert_eq!(psi(dir.path(), "memory"), None);
+    }
+
+    #[test_id(tfmw356)]
+    #[test]
+    fn the_preflight_container_explains_a_stall_in_a_phase_with_no_build_process() {
+        for backend in ["libpod", "docker"] {
+            preflight_explains_the_stall(backend);
+        }
+    }
+
+    fn preflight_explains_the_stall(backend: &str) {
+        let dir = testkit::TempDir::new("source-pressure-preflight");
+        let root = dir.path();
+        let roots = Roots {
+            cgroup: root.join("cg"),
+            proc_dir: root.join("proc"),
+            sys: root.join("sys"),
+            run_dir: root.join("run"),
+            bases: vec![],
+            tmp: root.join("tmp"),
+        };
+        let put = |p: PathBuf, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put(
+            roots.proc_dir.join("self/cgroup"),
+            "0::/user@1.service/app.slice/spira-runtime-prod.service\n",
+        );
+        put(roots.proc_dir.join("7/comm"), "apt-get\n");
+        let id = "ab".repeat(32);
+        let scope = roots
+            .cgroup
+            .join(format!("user@1.service/user.slice/{backend}-{id}.scope"));
+        put(scope.join("cgroup.procs"), "7\n");
+        put(roots.tmp.join("spira-round-image-preflight-41.cid"), &id);
+        let at = |mib: u64| {
+            let line = format!("8:16 rbytes=0 wbytes={} rios=0 wios=1\n", mib << 20);
+            put(roots.cgroup.join("io.stat"), &line);
+            put(scope.join("io.stat"), &line);
+            writes(&roots).unwrap()
+        };
+        let (_, prior) = deciders::pressure_check::observe(Some(&at(1)), &None, 0, 600);
+        let (progress, _) = deciders::pressure_check::observe(Some(&at(1709)), &prior, 60, 600);
+        assert!(
+            progress.unwrap().explains_stall(),
+            "{backend}: {progress:?}"
+        );
     }
 }

@@ -30,12 +30,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-log="" list="" stage="" inputs="" cname="" CTR=() CTR_RM=()
+log="" list="" stage="" inputs="" cname="" cidfile="" CTR=() CTR_RM=()
 cleanup() {
     local rc=$?
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && [ -n "$inputs" ] && declare -F ctr_report_inputs >/dev/null && ctr_report_inputs round-image-preflight $inputs spira/round-image-preflight.sh
     [ -n "$cname" ] && timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$cname" >/dev/null 2>&1
-    rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"}
+    rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"} ${cidfile:+"$cidfile"}
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -122,6 +122,9 @@ git -C "$TREE" ls-files -z --cached --others --exclude-standard \
 # No --tmpdir: a fresh libpod tmpdir runs refresh, which frees every lock in uid-wide SHM shared with running containers (sp-s2gurw).
 [ "$CTR_BACKEND" != podman ] || CTR=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
 cname="spira-round-image-preflight-$$"
+# pressure-check knows this container as a writer by this file; it reads /tmp, not TMPDIR.
+cidfile="/tmp/$cname.cid"
+rm -f "$cidfile"
 mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-preflight-guest.sh:/guest.sh:ro"
         -v "$CACHE/registry:/cache/registry" -v "$CACHE/target:/cache/target"
         -v "$CACHE/toolchains:/cache/toolchains")
@@ -133,7 +136,7 @@ phase_file=""
 start=$SECONDS
 if [ "$pkg_only" = 1 ]; then
     printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
-        | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" -i --network host "$IMAGE" \
+        | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" -i --network host "$IMAGE" \
             bash -s >"$log" 2>&1
 else
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
@@ -143,7 +146,7 @@ else
         printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
         mounts+=(-v "$stage/install.sh:/install.sh:ro" -v "$phase_file:/phase")
     fi
-    timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --network host "${mounts[@]}" "$IMAGE" \
+    timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --cidfile "$cidfile" --network host "${mounts[@]}" "$IMAGE" \
         bash /guest.sh "$toolchain" >"$log" 2>&1
 fi
 rc=$?

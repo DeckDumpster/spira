@@ -13,7 +13,7 @@
 //!
 //! A hand build is a held lease taken by `spira-build-dir lease`. Its row is the cgroup the
 //! lease records for its holder, so the row is that whole scope's load. A container is named
-//! from the id file `testenv` has podman write when it creates it.
+//! from the id file its launcher has the client write when it creates it.
 //!
 //! No row is found through `/proc/<pid>`: where work started, it left a record.
 //!
@@ -55,7 +55,7 @@ pub struct Roots {
     pub run_dir: PathBuf,
     /// The build-directory lease bases.
     pub bases: Vec<PathBuf>,
-    /// Where `testenv` writes a container's `<name>.cid`.
+    /// Where a container's `<name>.cid` is written (`testenv`, the round image preflight).
     pub tmp: PathBuf,
 }
 
@@ -494,6 +494,20 @@ fn cid_names(dir: &Path) -> BTreeMap<String, String> {
                 .to_string();
             let id = read(&e.path()).trim().to_string();
             (!name.is_empty() && !id.is_empty()).then_some((id, name))
+        })
+        .collect()
+}
+
+/// The scope names (podman's or docker's) of the containers whose `.cid` file name starts `prefix`.
+pub fn container_scopes(roots: &Roots, prefix: &str) -> BTreeSet<String> {
+    cid_names(&roots.tmp)
+        .into_iter()
+        .filter(|(_, name)| name.starts_with(prefix))
+        .flat_map(|(id, _)| {
+            [
+                format!("{LIBPOD_PREFIX}{id}.scope"),
+                format!("docker-{id}.scope"),
+            ]
         })
         .collect()
 }
