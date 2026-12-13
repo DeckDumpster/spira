@@ -281,7 +281,7 @@ provider = "spira-env"
 purpose = "the client testenv runs a repository's declared tiers through, and the metrics stack runs its containers with, when SPIRA_CONTAINER_BACKEND is docker. The rootless daemon it talks to is the host's, never the pinned environment's: it needs the user's own cgroup v2 delegation, subuid ranges and systemd user manager, which a /nix/store copy cannot supply"
 version_min = ""
 version_probe = "docker --version"
-absent = "with SPIRA_CONTAINER_BACKEND = docker, every testenv run ends as a container-backend fault naming the missing client, and with spira.metrics_data set the metrics units fail and doctor is fatal; with podman selected nothing changes."
+absent = "with SPIRA_CONTAINER_BACKEND = docker, every testenv run ends as a container-backend fault naming the missing client, and with spira.metrics_data set the metrics units fail and doctor is fatal; with podman selected only the tests declaring docker-rootless need it: host rounds reach the test-only daemon (spira-test-docker.service) through this client under either backend, and without it such a round ends as a fault naming that daemon."
 
 [[dep]]
 name = "bwrap"

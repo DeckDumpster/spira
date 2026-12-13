@@ -202,19 +202,30 @@ integration)
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
-    daemon_host="" daemon_none="" daemon_scope="$scope"
+    daemon_host="" daemon_scope="$scope"
     case " $scope " in
         " --workspace ") test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
         *" round-vm "*) daemon_scope="-p round-vm"; test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
     esac
-    # Named tests may all be the daemon's, which only its own pass compiles.
-    [ -n "$filters" ] || daemon_none=""
+    # Each named test goes to the pass that compiles it, so a name matching nothing still fails.
+    run_own=1 run_daemon="$daemon_host" own="$filters" theirs="$filters"
+    if [ -n "$daemon_host" ] && [ -n "$filters" ]; then
+        own="" theirs=""
+        for t in ${filters#-- --exact}; do
+            case "$t" in *rootless_docker::*) theirs="$theirs $t" ;; *) own="$own $t" ;; esac
+        done
+        if [ -n "$own" ]; then own="-- --exact$own"; else run_own=""; fi
+        if [ -n "$theirs" ]; then theirs="-- --exact$theirs"; else run_daemon=""; fi
+    fi
+    rc=0
+    if [ -n "$run_own" ]; then
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
-    r#" $daemon_none $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
-    rc=${PIPESTATUS[0]}
-    if [ -n "$daemon_host" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
-        CARGO_TARGET_DIR="$HOME/attr-target" daemon_tests $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+    r#" $own 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+        rc=${PIPESTATUS[0]}
+    fi
+    if [ -n "$run_daemon" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
+        CARGO_TARGET_DIR="$HOME/attr-target" daemon_tests $theirs 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         drc=${PIPESTATUS[0]}
         [ "$drc" -eq 0 ] || rc=$drc
     fi
@@ -860,12 +871,15 @@ mod tests {
             "{others:?}"
         );
         let (rc, ran, _, others) = run("round-vm=rootless_docker::named", "[name=rootless]");
-        assert_eq!(rc, 0);
-        assert!(others[0].contains("--no-tests=pass"), "{others:?}");
+        assert_eq!((rc, others.len()), (0, 0), "{others:?}");
         assert!(
             ran.ends_with("-- --exact rootless_docker::named\n"),
             "{ran}"
         );
+        let (rc, ran, _, others) = run("round-vm=other::named", "[name=rootless]");
+        assert_eq!(rc, 0);
+        assert!(others[0].ends_with("-- --exact other::named"), "{others:?}");
+        assert!(!ran.contains("docker-rootless"), "{ran}");
         let (rc, ran, _, _) = run("testenv", "[name=rootless]");
         assert_eq!(rc, 0);
         assert!(!ran.contains("docker-rootless"), "{ran}");

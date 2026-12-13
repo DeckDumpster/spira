@@ -633,26 +633,29 @@ pub(crate) use unit_env_words;
 macro_rules! test_docker_fn {
     () => {
         concat!(
-            "test_docker_ready() {\n    daemon_host= daemon_bin= daemon_none=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
+            "test_docker_ready() {\n    daemon_host= daemon_bin=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
             system_paths::round_docker_host!(),
             r#"}"
     daemon_bin="${ROUND_TEST_DOCKER_BIN:-}"
     local out client="${daemon_bin:+$daemon_bin/}docker"
-    out="$(timeout 30 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
+    out="$(timeout 5 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
     case "$out" in
-        *name=rootless*) daemon_none="--no-tests=pass" ;;
+        *name=rootless*) ;;
         *) echo "round-vm: FAULT: need docker-rootless: docker at $daemon_host: ${out##*$'\n'}" >&2; return 3 ;;
     esac
 }
 daemon_tests() {
     [ -n "$daemon_host" ] || return 0
+    local rc=0
     SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
                 "unittest",
                 "$daemon_scope"
             ),
-            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=pass "$@"
+            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" || rc=$?
+    "${daemon_bin:+$daemon_bin/}docker" -H "$daemon_host" system prune --force --volumes >&2 || true
+    return "$rc"
 }
 "#
         )
@@ -6282,7 +6285,7 @@ mod tests {
                 .unwrap();
                 testkit::write_exe(
                     d.path().join("docker"),
-                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho '{options}'\n"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\necho '{options}'\n"),
                 );
                 let script = format!(
                     "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
@@ -6310,6 +6313,12 @@ mod tests {
                     let [others, daemons] = ran[..] else {
                         panic!("{said} {err}")
                     };
+                    let calls = fs::read_to_string(d.path().join("calls")).unwrap();
+                    assert!(
+                        calls.trim_end().ends_with("system prune --force --volumes"),
+                        "what the tests left stays on the daemon: {calls}"
+                    );
+                    assert!(daemons.contains("--no-tests=fail"), "{daemons}");
                     assert!(others.ends_with("for="), "the daemon reached: {others}");
                     assert!(!others.contains("docker-rootless"), "{others}");
                     assert!(

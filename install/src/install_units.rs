@@ -919,6 +919,18 @@ mod lc_serve_split_tests {
         assert_eq!(sim.warn_only, vec![na[2].clone()]);
         assert_eq!(split_not_active(&na, false, "571fae10b413").fatal.len(), 3);
     }
+
+    #[test_id(t6m4tzc)]
+    #[test]
+    fn the_test_daemon_not_active_is_warn_only_in_a_fixture_and_fatal_outside() {
+        let na = vec![crate::manifest::inst_name(
+            "spira-test-docker.service",
+            "571fae10b413",
+        )];
+        let f = split_not_active(&na, true, "571fae10b413");
+        assert_eq!((f.warn_only, f.fatal), (na.clone(), Vec::new()));
+        assert_eq!(split_not_active(&na, false, "571fae10b413").fatal, na);
+    }
 }
 
 #[cfg(test)]
