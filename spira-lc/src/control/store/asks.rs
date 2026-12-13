@@ -114,6 +114,17 @@ impl<B: Backend> Store<B> {
         self.records_in_state(keys::ASKS, &state)
     }
 
+    /// The answered asks still owed their follow-through duty, in id order.
+    pub fn ask_duties_owed(&self) -> Result<Vec<String>> {
+        let (items, _) = self
+            .contract()
+            .list(&[keys::ASK_DUTY_OWED], &Selector::Everything)?;
+        Ok(items
+            .iter()
+            .filter_map(|i| keys::id_of(keys::ASK_DUTY_OWED, &i.key).map(str::to_string))
+            .collect())
+    }
+
     /// Closes ask `id` by `kind`, and lifts the ask hold on its work bead: a `Reply` carrying
     /// `message_id` for an answer, `AskWithdrawn` for any other exit. A work bead with no
     /// record, or whose machine will not take the lift, is nothing to lift.
@@ -191,6 +202,14 @@ impl<B: Backend> Store<B> {
         rec.row = out.row;
         rec.closed_at = Some(at);
         c.put(self, &key, &rec, &[])?;
+        if rec.row.state == AskState::Answered {
+            c.put(
+                self,
+                &keys::ask_duty_owed(id),
+                &serde_json::Value::Null,
+                &[],
+            )?;
+        }
         if let Some(w) = work {
             let _ = self.bead_step(&mut c, &w, lift, actor, at)?;
         }

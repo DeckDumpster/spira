@@ -280,6 +280,10 @@ pub trait Inputs {
     fn check_bound_s(&self) -> Result<u64, String> {
         positive_secs(spira_config::unit_tier::CHECK_HOLD_KEY)
     }
+    /// How long after an ask's answer its follow-through duty is due.
+    fn ask_followthrough_s(&self) -> Result<u64, String> {
+        positive_secs("SPIRA_ASK_FOLLOWTHROUGH_SECS")
+    }
     /// What a verb that tells a mailbox sends under.
     fn mail_env(&self) -> Result<mail::env::Env, String> {
         mail::env::Env::load()
@@ -408,6 +412,10 @@ impl<I: Inputs> Inputs for Pinned<I> {
 
     fn check_bound_s(&self) -> Result<u64, String> {
         self.inner.check_bound_s()
+    }
+
+    fn ask_followthrough_s(&self) -> Result<u64, String> {
+        self.inner.ask_followthrough_s()
     }
 
     fn mail_env(&self) -> Result<mail::env::Env, String> {
@@ -693,6 +701,10 @@ impl Inputs for Fixed {
         Err("this test sends no mail".into())
     }
 
+    fn ask_followthrough_s(&self) -> Result<u64, String> {
+        Ok(900)
+    }
+
     fn row_prefix(&self) -> Result<String, String> {
         Ok("sp".into())
     }
@@ -744,6 +756,10 @@ pub(crate) static UNREADABLE: Unreadable = Unreadable;
 
 #[cfg(test)]
 impl Inputs for Unreadable {
+    fn ask_followthrough_s(&self) -> Result<u64, String> {
+        Err("SPIRA_ASK_FOLLOWTHROUGH_SECS is unreadable".into())
+    }
+
     fn row_prefix(&self) -> Result<String, String> {
         Err("SPIRA_ID_PREFIX is unreadable".into())
     }

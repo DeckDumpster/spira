@@ -17,6 +17,12 @@ use crate::control::records::{decode, encode};
 
 const ATTEMPTS: usize = 16;
 const CHUNK: usize = 200;
+/// The persona that owes an answered ask's follow-through.
+const FOLLOW_THROUGH_OWNER: &str = "concierge";
+
+fn lost_races(key: &str) -> Error {
+    Error::Backend(format!("{key}: lost {ATTEMPTS} races in a row"))
+}
 
 /// A duty's state as its machine keeps it, and when it opened and closed (display only).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,33 +116,7 @@ impl<B: Backend> Store<B> {
     /// Opens a WAITING duty and returns it with the id the store allocated.
     pub fn create_duty(&self, new: &NewDuty, at: i64, req: &Request) -> Result<DutyRecord> {
         for attempt in 0..ATTEMPTS {
-            let seq = self.contract().get(keys::DUTY_SEQ)?;
-            let n = seq
-                .as_ref()
-                .and_then(|i| i.value.data["n"].as_u64())
-                .unwrap_or(0)
-                + 1;
-            let id = format!("du-{n:08}");
-            let rec = DutyRecord {
-                row: DutyRow::open(
-                    &id,
-                    new.owner,
-                    new.item.map(str::to_string),
-                    new.condition.clone(),
-                    new.deadline,
-                    new.text,
-                ),
-                opened_at: at,
-                closed_at: None,
-            };
-            let t = Txn::new()
-                .when(Compare::ModRev(
-                    keys::DUTY_SEQ.into(),
-                    seq.map(|i| i.mod_rev),
-                ))
-                .put(keys::DUTY_SEQ, Object::new(serde_json::json!({ "n": n })))
-                .put(&keys::duty(&id), Object::new(encode(&rec)?));
-            let t = with_index(t, &BTreeSet::new(), &index_keys(&rec.row));
+            let (t, rec) = self.plan_duty(new, at)?;
             if self
                 .contract()
                 .txn(&t, &request(req, "create", attempt))?
@@ -145,10 +125,95 @@ impl<B: Backend> Store<B> {
                 return Ok(rec);
             }
         }
-        Err(Error::Backend(format!(
-            "{}: lost {ATTEMPTS} races in a row",
-            keys::DUTY_SEQ
-        )))
+        Err(lost_races(keys::DUTY_SEQ))
+    }
+
+    /// Opens the follow-through duty answered ask `ask` is owed, due `within` seconds of the
+    /// answer. The txn that records it deletes the owed row, so an ask gets one; `None` when
+    /// none is owed.
+    pub fn open_ask_duty(
+        &self,
+        ask: &str,
+        within: i64,
+        at: i64,
+        req: &Request,
+    ) -> Result<Option<DutyRecord>> {
+        let owed = keys::ask_duty_owed(ask);
+        for attempt in 0..ATTEMPTS {
+            let Some(row) = self.contract().get(&owed)? else {
+                return Ok(None);
+            };
+            let record = self.ask(ask)?;
+            let Some((record, answered_at)) = record.and_then(|a| a.closed_at.map(|t| (a, t)))
+            else {
+                return Err(Error::Backend(format!("{owed}: no closed ask {ask}")));
+            };
+            // Built, not parsed: `parse` speaks for `duty add`, which files this condition with no item.
+            let condition = Condition {
+                name: "ask-answered".into(),
+                arg: Some(ask.into()),
+            };
+            let subject = record
+                .subject
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            let (t, rec) = self.plan_duty(
+                &NewDuty {
+                    owner: FOLLOW_THROUGH_OWNER,
+                    item: record.row.work_bead.as_deref(),
+                    condition: Some(condition),
+                    deadline: answered_at.saturating_add(within),
+                    text: &format!(
+                        "Ask {ask}{subject} was answered: check that the filing, redraft or \
+                         overrule its answer calls for exists."
+                    ),
+                },
+                at,
+            )?;
+            let t = t
+                .when(Compare::ModRev(owed.clone(), Some(row.mod_rev)))
+                .delete(&owed);
+            if self
+                .contract()
+                .txn(&t, &request(req, "ask", attempt))?
+                .succeeded
+            {
+                return Ok(Some(rec));
+            }
+        }
+        Err(lost_races(&owed))
+    }
+
+    /// The txn that records `new` under the next id, and the record it writes.
+    fn plan_duty(&self, new: &NewDuty, at: i64) -> Result<(Txn, DutyRecord)> {
+        let seq = self.contract().get(keys::DUTY_SEQ)?;
+        let n = seq
+            .as_ref()
+            .and_then(|i| i.value.data["n"].as_u64())
+            .unwrap_or(0)
+            + 1;
+        let id = format!("du-{n:08}");
+        let rec = DutyRecord {
+            row: DutyRow::open(
+                &id,
+                new.owner,
+                new.item.map(str::to_string),
+                new.condition.clone(),
+                new.deadline,
+                new.text,
+            ),
+            opened_at: at,
+            closed_at: None,
+        };
+        let t = Txn::new()
+            .when(Compare::ModRev(
+                keys::DUTY_SEQ.into(),
+                seq.map(|i| i.mod_rev),
+            ))
+            .put(keys::DUTY_SEQ, Object::new(serde_json::json!({ "n": n })))
+            .put(&keys::duty(&id), Object::new(encode(&rec)?));
+        let t = with_index(t, &BTreeSet::new(), &index_keys(&rec.row));
+        Ok((t, rec))
     }
 
     pub fn duty(&self, id: &str) -> Result<Option<DutyRecord>> {
@@ -209,9 +274,7 @@ impl<B: Backend> Store<B> {
                 return Ok(DutyMove::Moved(Box::new(rec)));
             }
         }
-        Err(Error::Backend(format!(
-            "{key}: lost {ATTEMPTS} races in a row"
-        )))
+        Err(lost_races(&key))
     }
 
     /// The open duties not yet marked overdue, soonest deadline first, up to `through` when given.

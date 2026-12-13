@@ -43,7 +43,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     }
 }
 
-fn view(d: &DutyRecord) -> Value {
+pub(super) fn view(d: &DutyRecord) -> Value {
     let row = &d.row;
     json!({
         "duty_id": row.duty_id,

@@ -7,6 +7,7 @@ use spira_config::edges::gate;
 use state_store::{Config, Contract, MemBackend, Ports};
 
 use lifecycle::bead::BeadState;
+use lifecycle::Refusal;
 
 use super::run as readiness_verb;
 use crate::control::keys;
@@ -404,6 +405,81 @@ fn adoption_on_a_sibling_already_at_the_depth_cap_is_refused() {
     assert_eq!(code, crate::REFUSED, "{out}");
     assert!(out.contains("DepthExceeded"), "{out}");
     assert_eq!(r.stack_of("sp-a"), json!({}));
+}
+
+#[test_id(tk6tbe5)]
+#[test]
+fn several_moved_prerequisites_are_followed_one_at_a_time() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.submitted("sp-c", "spira", TIP);
+    r.working("sp-a", "spira");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP, "sp-c": TIP }), 1, 4);
+    assert_eq!(code, 0, "{out}");
+    r.applied("sp-b", json!({ "Submit": { "tip": TIP2 } }));
+    r.applied("sp-c", json!({ "Submit": { "tip": TIP2 } }));
+
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP2, "sp-c": TIP }), 1, 4);
+    assert_eq!(code, 0, "{out}");
+    let still = submit_refusal(&r, "sp-a", &["sp-b", "sp-c"]);
+    assert_eq!(
+        still,
+        Some(Refusal::StackStale {
+            prereqs: vec!["sp-c".into()]
+        })
+    );
+
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP2, "sp-c": TIP2 }), 1, 4);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(r.stack_of("sp-a"), json!({ "sp-b": TIP2, "sp-c": TIP2 }));
+    assert_eq!(submit_refusal(&r, "sp-a", &["sp-b", "sp-c"]), None);
+}
+
+#[test_id(togr2xk)]
+#[test]
+fn a_changed_entry_is_checked_beside_carried_ones() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.submitted("sp-c", "spira", TIP);
+    r.working("sp-a", "spira");
+    r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    r.applied("sp-b", red(TIP));
+    assert_eq!(r.state("sp-b"), "REWORK");
+
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP, "sp-c": TIP2 }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("StackStale") && out.contains("sp-c"), "{out}");
+    assert!(!out.contains("sp-b"), "{out}");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP2, "sp-c": TIP }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("StackTarget") && out.contains("sp-b"), "{out}");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP, "sp-c": TIP }), 1, 4);
+    assert_eq!(code, 0, "a carried entry in REWORK blocks nothing: {out}");
+}
+
+#[test_id(tacy5mm)]
+#[test]
+fn a_carried_prerequisite_still_counts_toward_the_depth_cap() {
+    let r = Rig::new();
+    r.certified("sp-z", TIP2);
+    r.ok(&["create-bead", "sp-b", "--ready", "--repo", "spira"]);
+    let lease = r.now() + 60;
+    let deep = json!({ "Claim": { "holder": "dwarf-1", "lease_until": lease, "stack": { "sp-z": TIP2 }, "stack_depth": 3, "stack_max_depth": 4 } });
+    assert_eq!(r.event("sp-b", deep).0, 0);
+    r.applied("sp-b", json!({ "Submit": { "tip": TIP } }));
+    r.submitted("sp-c", "spira", TIP);
+    r.working("sp-a", "spira");
+    assert_eq!(r.stack_on("sp-a", json!({ "sp-b": TIP }), 4, 4).0, 0);
+
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP, "sp-c": TIP }), 1, 3);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("DepthExceeded"), "{out}");
+}
+
+fn submit_refusal(r: &Rig, id: &str, prereqs: &[&str]) -> Option<Refusal> {
+    let row = |id: &str| r.store.record(id).unwrap().unwrap().value.row;
+    let prereqs: Vec<_> = prereqs.iter().map(|p| row(p)).collect();
+    lifecycle::bead::submit_refusal_for_stale_stack(&row(id), &prereqs)
 }
 
 fn red(tip: &str) -> Value {
