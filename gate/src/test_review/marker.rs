@@ -1,5 +1,5 @@
-//! The exemption markers on the lines a diff adds: each comment a lint rule reads as leave to
-//! break it, with the code it sits on. Only comments are read (and, in a script, the two
+//! The exemption markers on the lines a diff adds: each comment that claims leave for the code
+//! it sits on, with that code. Only comments are read (and, in a script, the two
 //! assignment forms), so a marker quoted in a string is not one.
 
 use super::knob;
@@ -10,10 +10,10 @@ use std::collections::BTreeSet;
 
 /// Every marker, and the spira-lint rules that read it. A test holds this to the rules.
 const MARKERS: &[(&str, &str)] = &[
-    ("batch-job:", "call-deadline, core-full-list"),
-    ("clock-safe:", "test-real-clock"),
+    ("batch-job:", "core-full-list"),
+    ("clock-safe:", NO_RULE),
     ("loop-safe:", "loop-blocking"),
-    ("waits-on:", "time-only-wait"),
+    ("waits-on:", NO_RULE),
     ("literal-ok", "literal-lint"), // literal-ok: the marker's own name
     ("unit-test-binary:", "unit-test-binary"),
     ("not a path:", "compile-time-path"),
@@ -23,7 +23,6 @@ const MARKERS: &[(&str, &str)] = &[
     ("STORE_DOOR_CONSIDERED=", "store-door"),
     ("one-test-program:", "one-test-program"),
     ("Sourced, never executed", "script-exec"),
-    ("path-ok:", NO_RULE),
 ];
 const NO_RULE: &str = "no spira-lint rule reads it";
 

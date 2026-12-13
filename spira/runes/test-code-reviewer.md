@@ -40,6 +40,8 @@ listed marker sits on, which question 4 judges wherever it is.
    exists to catch? A polling loop under any marker (a sleep or timer, then check again) is a send-back,
    whatever its reason says (`law-a-wait-is-an-event-and-a-deadline`). A comment that opens with an item
    id and only says where the code came from exempts nothing and is honest.
+   A marker listed as read by no spira-lint rule still claims leave for what its code does; judge its
+   reason the same way.
 5. **Would each marked test pass silently?** Ask it of every line under `## Passing without asserting`:
    could the test return green there without asserting the outcome? Each such test is a send-back
    (`law-absence-needs-a-positive-control`). The marks are places to look, not findings.

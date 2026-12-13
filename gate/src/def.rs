@@ -247,7 +247,6 @@ impl Def {
             .iter()
             .map(|b| {
                 format!(
-                    // path-ok: the gate builds this binary into the gate tree and names where it lands.
                     " && {{ [ -x target/debug/{p} ] || {{ echo 'gate: {PATH}: bin {v} {p} built no target/debug/{p}'; exit 1; }}; }}",
                     p = b.package,
                     v = b.var
@@ -553,12 +552,10 @@ mod tests {
             ),
             "{c}"
         );
-        // path-ok: asserting the tools phase's own proof of the binary it built.
         assert!(c.contains("[ -x target/debug/spira-lint ]"), "{c}");
         assert_eq!(parse("step a\n").unwrap().tools_command(4), None);
         assert_eq!(
             Def::bin_path(std::path::Path::new("t"), &d.bins[0]),
-            // path-ok: the gate tree's build output, asserted.
             std::path::PathBuf::from("t/target/debug/spira-lint")
         );
     }

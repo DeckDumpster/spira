@@ -6,38 +6,6 @@ use crate::Tree;
 
 use crate::rules::ffx_vocabulary::{FfxVocabulary, Mode};
 
-const CALL_DEADLINE: [&str; 2] = [
-    r##"fn f(proc: &dyn Proc) {
-    // batch-job: compresses one frame; it runs as long as the frame is large
-    match proc.run(&ProcSpec { prog: prog.into(), args: args.to_vec(), stdin: data.to_vec(), deadline: Duration::from_secs(240) }) { _ => {} }
-}
-fn g(tree: &Path) -> Option<()> {
-    let o = Command::new("git").arg("-C").arg(tree).args(["diff", "--name-only", "-z", "--no-renames", "HEAD"]).output().ok()?; // batch-job: git over the gate tree
-    Some(())
-}
-"##,
-    r##"fn f(proc: &dyn Proc) {
-    // batch-job: compresses one frame; it runs as long as the frame is large
-    match proc.run(&ProcSpec {
-        prog: prog.into(),
-        args: args.to_vec(),
-        stdin: data.to_vec(),
-        deadline: Duration::from_secs(240),
-    }) {
-        _ => {}
-    }
-}
-fn g(tree: &Path) -> Option<()> {
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(tree)
-        .args(["diff", "--name-only", "-z", "--no-renames", "HEAD"])
-        .output()
-        .ok()?; // batch-job: git over the gate tree
-    Some(())
-}
-"##,
-];
 const LOOP_BLOCKING: [&str; 2] = [
     r##"async fn f(t: &mut Turn) {
     if let Err(e) = t.engine.complete(&key, o.clone()) { // loop-safe: runs on the offload pool
@@ -109,42 +77,6 @@ const STORE_DOOR: [&str; 2] = [
     .stdin(Stdio::null())
     .output()
     .is_ok()
-}
-"##,
-];
-const TEST_REAL_CLOCK: [&str; 2] = [
-    r##"#[test]
-fn t() {
-    let until = std::time::Instant::now() + HANG_GUARD; // clock-safe: caps the wait for the store's waiting-commit count
-    while waiting_store_under_test.contract().backend().commits_waiting() == 0 && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: polls the store's waiting-commit count
-    }
-    if written_by_the_fixture_a_moment_ago > std::time::SystemTime::now() - back_by_a_minute / 2 { // clock-safe: file mtimes are real time
-        touch(path_of_the_fixture_file_that_was_written_a_moment_ago);
-    }
-    assert!(started_at_the_top_of_this_test_before_anything_ran_at_all.elapsed() < Duration::from_secs(1));
-}
-"##,
-    r##"#[test]
-fn t() {
-    let until = std::time::Instant::now() + HANG_GUARD; // clock-safe: caps the wait for the store's waiting-commit count
-    while waiting_store_under_test
-        .contract()
-        .backend()
-        .commits_waiting()
-        == 0
-        && std::time::Instant::now() < until
-    {
-        std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: polls the store's waiting-commit count
-    }
-    if written_by_the_fixture_a_moment_ago > std::time::SystemTime::now() - back_by_a_minute / 2 {
-        // clock-safe: file mtimes are real time
-        touch(path_of_the_fixture_file_that_was_written_a_moment_ago);
-    }
-    assert!(
-        started_at_the_top_of_this_test_before_anything_ran_at_all.elapsed()
-            < Duration::from_secs(1)
-    );
 }
 "##,
 ];
@@ -259,21 +191,6 @@ const STATE_FROM_TEXT: [&str; 2] = [
 "##,
 ];
 
-const TIMEOUT_ARG: [&str; 2] = [
-    r##"fn f(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain: &Path) {
-    let _ = Command::new("timeout").arg("--signal=KILL").arg("--kill-after=1").arg("30").arg(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain).status();
-}
-"##,
-    r##"fn f(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain: &Path) {
-    let _ = Command::new("timeout")
-        .arg("--signal=KILL")
-        .arg("--kill-after=1")
-        .arg("30")
-        .arg(proc_with_a_long_enough_name_to_wrap_the_whole_builder_chain)
-        .status();
-}
-"##,
-];
 const POINTER_FRAGMENT: [&str; 2] = [
     r##"fn f(v: &Value) {
 if a0 { if a1 { if a2 { if a3 { if a4 { if a5 { if a6 { if a7 { if a8 { if a9 { if a10 { seen(the_document_the_reconciler_was_handed.pointer("/status/conditions/0/type/and/more")); } } } } } } } } } } }
@@ -363,12 +280,6 @@ fn marker_holds(rule: &str, path: &str, forms: [&str; 2], marker: &str) {
     assert_eq!(both(rule, path, forms), [0, 0], "{rule}: marked");
 }
 
-#[test_id(tanyild)]
-#[test]
-fn call_deadline_reads_a_batch_marker_across_a_wrapped_call() {
-    marker_holds("call-deadline", "a/src/lib.rs", CALL_DEADLINE, "batch-job:");
-}
-
 #[test_id(tpsraqe)]
 #[test]
 fn loop_blocking_reads_a_loop_safe_marker_across_a_wrapped_statement() {
@@ -395,13 +306,6 @@ fn store_door_reads_its_override_across_a_wrapped_statement() {
         STORE_DOOR,
         "STORE_DOOR_CONSIDERED=",
     );
-}
-
-#[test_id(t34hij9)]
-#[test]
-fn test_real_clock_judges_a_comparison_and_its_marker_by_statement() {
-    let [a, b] = both("test-real-clock", "a/tests/t.rs", TEST_REAL_CLOCK);
-    assert_eq!([a, b], [1, 1], "only the unmarked assertion");
 }
 
 #[test_id(ted6d3l)]
@@ -443,12 +347,6 @@ fn state_from_text_counts_each_parse_not_each_line() {
         both("state-from-text", "a/src/lib.rs", STATE_FROM_TEXT),
         [2, 2]
     );
-}
-
-#[test_id(t2wlo5s)]
-#[test]
-fn call_deadline_reads_a_wrapped_timeout_programs_duration() {
-    assert_eq!(both("call-deadline", "a/src/lib.rs", TIMEOUT_ARG), [1, 1]);
 }
 
 #[test_id(twl1v21)]

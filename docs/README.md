@@ -79,4 +79,4 @@ from their file names.
 | `screenshots/` | Four SVG captures of the ops pane: flow with and without unread mail, a round, and the state machine view. |
 | `spikes/` | Investigation write-ups, each a question in its file name (why a store call or the landing gate was slow, whether a fast-forward push works under branch protection, proof that a channel wakes a session, test identity), most with a directory of evidence beside them. |
 | `test-plan/` | The use-case catalogue by area, as paired `.md` and `.toml` files (dispatch, dwarf execution, gate verdict, landing and merge queue, operator channel, safety fences and others) with its own `README.md`. The [test-plan crate](../test-plan/README.md) defines and validates this catalogue. |
-| `landing-parity.md`, `reinstall-runbook.md`, `time-only-waits.md` | Three single documents: a note on landing parity, a procedure for reinstalling, and a note on waits that depend only on time. |
+| `landing-parity.md`, `reinstall-runbook.md` | Two single documents: a note on landing parity and a procedure for reinstalling. |

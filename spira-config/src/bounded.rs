@@ -2,7 +2,7 @@
 //! child and the deadline is enforced in the calling process, by a pidfd watchdog that kills the
 //! child's whole process group. Exit codes are `timeout`'s: 124 deadline, 128+N signal, 127
 //! missing program, 126 not executable, 125 unparseable deadline.
-//! A real batch job is marked `// batch-job: <why>` at its call instead (spira-lint call-deadline).
+//! A real batch job is marked `// batch-job: <why>` at its call instead.
 
 use std::ffi::OsStr;
 use std::io;

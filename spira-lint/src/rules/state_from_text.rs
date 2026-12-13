@@ -11,8 +11,8 @@ use std::sync::OnceLock;
 use regex::bytes::Regex;
 
 use crate::lex::rust::{self, Class as Byte};
-use crate::rules::call_deadline::{fn_spans, FnSpan};
 use crate::rust_test::{shape, whole_test_files, Shape};
+use crate::spans::{fn_spans, FnSpan};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 pub struct StateFromText;

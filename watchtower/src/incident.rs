@@ -96,7 +96,7 @@ fn clear_ended_with(
 
 /// `incident alarm --clear <reference>`, held by the intake or not.
 pub fn clear(reference: &str) -> Result<(), String> {
-    ::incident::alarm::clear_held(&Env::load(), &Reporter::new("incident"), reference)
+    ::incident::alarm::clear_held(&Env::load()?, &Reporter::new("incident"), reference)
 }
 
 #[derive(Debug, PartialEq)]
@@ -120,9 +120,10 @@ pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
         ));
         return AlarmOutcome::Failed;
     }
-    let raised = RealBd::from_env().and_then(|bd| {
+    let raised = intake_env(f).and_then(|env| {
+        let bd = RealBd::from_env()?;
         ::incident::alarm::raise(
-            &intake_env(f),
+            &env,
             &Reporter::new("incident"),
             Some(&bd),
             &RealMailer,
@@ -142,10 +143,10 @@ pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
 }
 
 /// The intake's configured environment with the finding's own fields over it.
-fn intake_env(f: &Finding) -> Env {
-    let mut env = Env::load();
+fn intake_env(f: &Finding) -> Result<Env, String> {
+    let mut env = Env::load()?;
     set_finding(&mut env, f);
-    env
+    Ok(env)
 }
 
 fn set_finding(env: &mut Env, f: &Finding) {

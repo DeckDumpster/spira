@@ -2409,7 +2409,6 @@ impl Host for GitHost {
             .arg("fences")
             .arg("--tree")
             .arg(tree)
-            // path-ok: the VM's own workspace build, relative to the round tree the fences run in.
             .args(["--bin-dir", "target/release"])
             .stdin(Stdio::null())
             .counted()

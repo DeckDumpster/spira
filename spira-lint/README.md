@@ -1,8 +1,8 @@
 # spira-lint
 
 `spira-lint` is the harness's set of static fences in one program. A fence is a check on the source tree that
-refuses a property the project has decided it never wants, such as a subprocess call with no timeout or a
-test that sleeps on the real clock. Ordinary linters cannot express these project-specific rules, and running
+refuses a property the project has decided it never wants, such as a config value with a built-in fallback or
+a test that edits the environment without a guard. Ordinary linters cannot express these project-specific rules, and running
 each as its own script walked the tree many times. `spira-lint` walks the tree once and runs every rule over
 that walk. The first step of `gate.steps` runs it through the wrapper `spira/lint-staged.sh`, the
 continuous-integration workflow runs selected rules, and [`test-registry`](../test-registry/README.md) links
@@ -115,11 +115,11 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock`, `workspace-license`, `persona-prompt-refs` and `published-command-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
+`workspace-license`, `persona-prompt-refs` and `published-command-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
@@ -132,7 +132,6 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `bd-stdin-lint` | A bare `-` passed as the body of a store note or create command, which stores the dash and discards the input. | none |
 | `bdq-read` | A new raw read of bead content outside the store's own code. | `spira-lint/bdq-read-allow` (a count of sites); line marker `BDQ_READ_CONSIDERED="<why>"` |
 | `bin-tests-skipped` | A `[[bin]]` marked `test = false` whose source holds tests, which would then never run. | none |
-| `call-deadline` | A subprocess, socket or network call with no explicit timeout, or with one above 5 seconds. | `spira-lint/call-deadline-allow` (a count of sites); comment marker `batch-job: <why>` on the call's line, in the comment block directly above it, or above the enclosing Rust `fn` |
 | `chmod-exec-leak` | Test code that writes an executable fixture and sets its mode by hand instead of through `testkit::write_exe`. | `spira-lint/chmod-exec-leak-allow` |
 | `cockpit-no-bd` | Anything under `cockpit/` or `cockpit-collect/` invoking the bead tool; bead state comes through `spira-lc`. | none |
 | `cockpit-no-round-files` | Anything under `cockpit/` or `cockpit-collect/` reading a round's pass from a file instead of the batch row. | none |
@@ -199,9 +198,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `test-id-duplicate` | A literal `#[test_id(<id>)]` that appears more than once in the tree. | none |
 | `test-id-row-orphan` | A branch removing the last `#[test_id(<id>)]` that an active registry row names. | none; the gated bead may delete its own disabled test |
 | `test-id-unstamped` | A Rust `#[test]` or `#[tokio::test]` without `#[test_id(<id>)]`. | none |
-| `test-real-clock` | Test code that sleeps, or asserts on a reading of the real clock, directly or through a binding, closure or `duration_since`. A sleep under a paused tokio clock passes, and paths with a `perf-checks` component are out of scope. A test that hands the code under test a real duration and asserts on its elapsing is not a lexical shape; the rule cannot see it and review of the test does. | marker `clock-safe: <why>` on the line or the line above, admitting only a sleep inside a poll loop for a named signal, or a clock that caps such a wait and reaches no assertion |
 | `testenv-result-readers` | Operator-facing tooling reading a run's `.result` files or `batch.meta` instead of `testenv status --json`. | `spira-lint/testenv-result-readers-allow` |
-| `time-only-wait` | A wait that names no object or signal it waits on, or carries no cap. | `spira-lint/time-only-wait-allow` (a count of sites); comment marker `waits-on: <object>; cap <bound>` on the line or the line above |
 | `tmp-leak` | Test code taking scratch space from a bare `temp_dir()` instead of `testkit::TempDir`. | `spira-lint/tmp-leak-allow` |
 | `two-plane` | The control plane holding planning data, or calling a lifecycle record a bead. | `spira-lint/two-plane-allow` (`<count> <what>`, `<what>` being the finding's name); `spira-lint/two-plane-records` lists the record types as `<path>::<Type>` |
 | `unit-test-binary` | A call of `testkit::bin_exe` in a file under a crate's `src/` (the unit tier, `--lib --bins`): a test that launches a binary belongs in the crate's `tests/` targets (`law-a-unit-test-calls-no-binary`). Strings and comments are not calls; `testkit/src/` is out of scope. | A reason on the call's line, `// unit-test-binary: <reason>`; an empty reason is itself a finding |

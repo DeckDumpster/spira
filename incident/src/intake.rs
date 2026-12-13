@@ -157,8 +157,18 @@ pub struct Env {
     pub clear: Option<spira_store::incident::Clear>,
 }
 
+/// The label the operator's asks carry. Declared config only: an ask under a guessed label is
+/// one nothing reads.
+fn ask_label() -> Result<String, String> {
+    spira_config::process::cfg("SPIRA_ASK_LABEL").map_err(|e| format!("SPIRA_ASK_LABEL: {e}"))
+}
+
 impl Env {
-    pub fn load() -> Env {
+    pub fn load() -> Result<Env, String> {
+        ask_label().map(Env::with_ask_label)
+    }
+
+    fn with_ask_label(ask_label: String) -> Env {
         let spira_run = env_or("SPIRA_RUN", system_paths::TMP);
         let incident_label = env_or("SPIRA_INCIDENT_LABEL", "incident");
         Env {
@@ -192,7 +202,7 @@ impl Env {
             ),
             home_repo: env_or("SPIRA_HOME_REPO", "spira"),
             known_repos: repo_names(),
-            ask_label: env_or("SPIRA_ASK_LABEL", "needs-ryan"), // literal-ok: Rust fallback mirroring lib.sh's own default when SPIRA_ASK_LABEL is unset
+            ask_label,
             express: env("SPIRA_INCIDENT_EXPRESS").as_deref() == Some("1"),
             reference: env("SPIRA_INCIDENT_REF"),
             unit: env_or("SPIRA_INCIDENT_UNIT", &unit_from_cgroup()),
@@ -891,9 +901,10 @@ pub fn title_reference(title: &str) -> String {
     format!("incident:{slug}")
 }
 
-/// What `tune` declares of the filer's condition end on a freshly loaded environment.
+/// What `tune` declares of the filer's condition end on a freshly loaded environment. Nothing is
+/// filed from it, so it asks for no label.
 pub fn declaration_of(tune: impl FnOnce(&mut Env)) -> Option<Clear> {
-    let mut env = Env::load();
+    let mut env = Env::with_ask_label(String::new());
     tune(&mut env);
     env.clear
 }
@@ -920,7 +931,7 @@ pub fn file_payload_with_id(
     body: &[u8],
     tune: impl FnOnce(&mut Env),
 ) -> Result<Option<String>, String> {
-    let mut env = Env::load();
+    let mut env = Env::load().map_err(|why| format!("incident file {title:?}: {why}"))?;
     tune(&mut env);
     if env.clear.is_none() {
         return Err(format!("incident file {title:?}: the filer declared neither a detector that clears it nor no clear"));
@@ -1109,9 +1120,86 @@ mod tests {
         );
     }
 
+    /// A config door over `toml`, for the length of the guard.
+    fn configured(toml: &std::path::Path) -> testkit::EnvGuard {
+        testkit::env(&[("SPIRA_TOML", toml.to_str())])
+    }
+
+    #[test_id(tb4fcit)]
+    #[test]
+    fn a_config_with_no_ask_label_is_refused_by_name_and_nothing_is_filed() {
+        let dir = testkit::TempDir::new("incident-ask-label-missing");
+        let run = dir.join("run");
+        std::fs::create_dir(&run).unwrap();
+        let toml = spira_config::process::fixture_toml_without(
+            dir.path(),
+            &[("SPIRA_RUN", run.to_str().unwrap())],
+            "SPIRA_ASK_LABEL",
+        );
+        let _env = configured(&toml);
+        let why = Env::load().err().expect("the intake must not load");
+        assert!(why.contains("SPIRA_ASK_LABEL"), "{why}");
+        let why =
+            file_payload_with_id("t", b"p", |e| e.clear = crate::clear::no_clear()).unwrap_err();
+        assert!(why.contains("SPIRA_ASK_LABEL"), "{why}");
+        assert_eq!(written(&run), Vec::<String>::new());
+    }
+
+    /// A store that records what the ask path asks of it and answers each call with a bead id.
+    #[derive(Default)]
+    struct AskStore(std::cell::RefCell<Vec<Vec<String>>>);
+
+    impl mail::bead::Bd for AskStore {
+        fn run(&self, args: &[String], _: Option<&str>) -> mail::bead::BdOut {
+            self.0.borrow_mut().push(args.to_vec());
+            mail::bead::BdOut::ok(if args[0] == "create" { "sp-ask1" } else { "[]" })
+        }
+        fn close(&self, _: &str, _: &str) -> Result<(), spira_store::lc_call::LcError> {
+            Ok(())
+        }
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test_id(t30n35a)]
+    #[test]
+    fn the_ask_carries_the_configured_ask_label() {
+        let dir = testkit::TempDir::new("incident-ask-label-set");
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[
+                ("SPIRA_ASK_LABEL", "waiting-on-someone"),
+                ("SPIRA_DB", "db"),
+                ("SPIRA_MAIL", &path("mail")),
+                ("SPIRA_RUN", &path("run")),
+            ],
+        );
+        let _env = configured(&toml);
+        let (env, mut mail_env) = spira_config::process::with_fresh(|| {
+            (Env::load().unwrap(), mail::env::Env::load().unwrap())
+        })
+        .unwrap();
+        assert_eq!(env.ask_label, "waiting-on-someone");
+        mail_env.lint_considered = Some("the subject is the label, not the letter".into());
+        let store = AskStore::default();
+        crate::real::send_question(&store, &mail_env, "keep paging?", "mute", "detail").unwrap();
+        let calls = store.0.borrow();
+        let filed = calls
+            .iter()
+            .find(|a| a[0] == "create")
+            .expect("an ask bead");
+        let labels = &filed[filed.iter().position(|a| a == "-l").unwrap() + 1];
+        assert_eq!(labels, "waiting-on-someone,overseer");
+    }
+
     #[test_id(tjf7mn7)]
     #[test]
     fn a_rust_filer_that_declared_nothing_is_refused_before_anything_is_raised() {
+        let dir = testkit::TempDir::new("incident-declared-nothing");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = configured(&toml);
         let why = file_payload_with_id("t", b"p", |_| {}).unwrap_err();
         assert!(why.contains("declared neither"), "{why}");
     }
@@ -1571,7 +1659,7 @@ mod tests {
     #[test_id(tjtd9er)]
     #[test]
     fn a_reference_set_on_the_loaded_env_is_the_filings_dedup_reference() {
-        let mut env = Env::load();
+        let mut env = env_in(std::path::Path::new("run"));
         env.reference = Some("incident:throughput-stall:alpha:7".into());
         assert_eq!(
             env.repo_override_ref().as_deref(),
