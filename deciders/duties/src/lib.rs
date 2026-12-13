@@ -24,7 +24,7 @@ pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
 pub const ITEM_WINDOW: usize = 5_000;
 
 /// What the facts' `list`, `list --batches` and `list --ids` read besides the state they decide from.
-pub const LOOKS: &[&str] = &["deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
+pub const LOOKS: &[&str] = &["ask-duty-owed/", "deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
 
 /// The store's key a changed row is delivered as, and the one that says the window was exceeded.
 pub const STORE_KEY_PREFIX: &str = "store:";
@@ -35,6 +35,11 @@ pub const ROUNDS: &str = "rounds";
 pub const WORKING: &str = "working";
 pub const STATES: &str = "states";
 pub const ASKS: &str = "asks";
+pub const OWED: &str = "ask_duties_owed";
+/// The verb that opens the follow-through duty an answered ask is owed.
+pub const OPEN_ASK_DUTY: &str = "open-ask-duty";
+/// How long after a turn that saw a duty still owed the next one asks again.
+pub const REDRIVE_MS: u64 = 60_000;
 /// What the states or asks read is asked with while nothing is waited on.
 pub const NO_IDS: &str = "none";
 /// What the open read is asked after while it reads from the first duty: it sorts before any id.
@@ -51,6 +56,8 @@ const ASKED: &str = "asks/";
 const PAGE: &str = "500";
 /// The most duties one turn marks overdue; the rest follow on the next.
 const OVERDUE_BATCH: usize = 200;
+/// The most owed duties one turn opens; the rest follow on the next.
+const OWED_BATCH: usize = 200;
 const STEP_MS: u64 = 1_000;
 pub const OPERATOR_FROM: &str = "Duties <duties@spira>";
 
@@ -309,6 +316,7 @@ impl Default for Decide {
                         Arg::carried("/asks", NO_IDS), // not a path: a JSON pointer into the carry
                     ],
                 ),
+                read(OWED, &["list-ask-duties-owed"]),
                 Ask::read(
                     STATES,
                     vec![
@@ -333,6 +341,11 @@ fn open_duties(facts: &Facts) -> Result<(Vec<Duty>, Option<String>), String> {
         .filter_map(|d| serde_json::from_value(d.clone()).ok())
         .collect();
     Ok((duties, page["next"].as_str().map(str::to_string)))
+}
+
+/// The answered asks still owed their follow-through duty.
+fn owed_asks(facts: &Facts) -> Result<Vec<String>, String> {
+    serde_json::from_str(facts.read(OWED)?).map_err(|e| format!("{OWED}: {e}"))
 }
 
 /// How many batches stand open in each repository.
@@ -465,6 +478,9 @@ impl Decide {
         ) else {
             return quiet(carry);
         };
+        let Ok(owed) = owed_asks(facts) else {
+            return quiet(carry);
+        };
         let (now_ms, now_s) = (input.now_ms, (input.now_ms / 1000) as i64);
         let (read, asks_read) = (asked_ids(&carry.ids), asked_ids(&carry.asks));
         let mut plan = Plan::default();
@@ -559,6 +575,13 @@ impl Decide {
         for d in passed.into_iter().take(OVERDUE_BATCH) {
             plan.effects.push(mark(d, "overdue"));
         }
+        for ask in owed.iter().take(OWED_BATCH) {
+            plan.effects.push(Effect::Request(Request::store_call(
+                &format!("{NAME}/{ask}/{OPEN_ASK_DUTY}"),
+                &[OPEN_ASK_DUTY, ask],
+                ACT_DEADLINE_MS,
+            )));
+        }
         if !judge.is_empty() {
             plan.effects.push(request(
                 RELEASE,
@@ -573,6 +596,8 @@ impl Decide {
             ));
         }
         let timer = deadline.map(|next| (next.max(0) as u64 * 1000).max(now_ms + STEP_MS));
+        let redrive = (!owed.is_empty()).then_some(now_ms + REDRIVE_MS);
+        let timer = timer.into_iter().chain(redrive).min();
         Decision {
             effects: plan.effects,
             carry: next,

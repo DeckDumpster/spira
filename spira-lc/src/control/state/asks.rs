@@ -1,18 +1,26 @@
 //! The ask machine's verbs on the control store, answering as their dolt paths do:
-//! `create-ask`, `show-ask`, `list-asks` and `close-ask`. An ask's bead is the planning
+//! `create-ask`, `show-ask`, `list-asks`, `close-ask`, and the follow-through duty an answer is
+//! owed, `list-ask-duties-owed` and `open-ask-duty`. An ask's bead is the planning
 //! plane's: closing the ask writes its state here, and the bead's status is written from it.
 
 use lifecycle::ask::AskEventKind;
 use serde_json::{json, Value};
 use state_store::{Backend, Request};
 
-use super::{cannot_tell, number, text, Call};
-use crate::control::store::{AskClose, AskRecord, Store};
+use super::{cannot_tell, duties, number, text, Call};
+use crate::control::store::{AskClose, AskRecord, DutyRecord, Store};
 use crate::cutover::is_row_key;
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["create-ask", "show-ask", "list-asks", "close-ask"];
+pub const VERBS: &[&str] = &[
+    "create-ask",
+    "show-ask",
+    "list-asks",
+    "close-ask",
+    "list-ask-duties-owed",
+    "open-ask-duty",
+];
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = &args[1..];
@@ -21,6 +29,8 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("show-ask") => show(store, rest),
         Some("list-asks") => list(store, rest),
         Some("close-ask") => close(store, rest, call),
+        Some("list-ask-duties-owed") => owed(store),
+        Some("open-ask-duty") => open_duty(store, rest, call),
         other => (
             CANNOT_TELL,
             format!("{other:?} is not a control-store verb"),
@@ -155,6 +165,7 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
             )
         }
     };
+    let answered = matches!(kind, AskEventKind::Answer { .. });
     if matches!(&kind, AskEventKind::Answer { channel, .. } if channel.is_empty()) {
         return (
             CANNOT_TELL,
@@ -166,13 +177,54 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         .unwrap_or_else(|| id.clone());
     let req = Request::new(call.request, &actor, "lc.close-ask");
     match store.close_ask(id, kind, &actor, &message_id, call.now, &req) {
-        Ok(AskClose::Closed) => (0, String::new()),
+        Ok(AskClose::Closed) => {
+            // The ask is answered whatever happens here; a duty not opened stays owed.
+            if answered {
+                if let Err(e) = open_owed(store, id, call) {
+                    eprintln!("spira-lc close-ask: {id} is answered; its follow-through duty is still owed: {e}");
+                }
+            }
+            (0, String::new())
+        }
         Ok(AskClose::NoAsk) => (
             1,
             format!("close-ask: {id} is no ask; a mail-only ask is closed with resolve {id} \"<reason>\""),
         ),
         Ok(AskClose::Refused(r)) => (REFUSED, format!("refused: {:?}", Some(r))),
         Ok(AskClose::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+fn open_owed<B: Backend>(
+    store: &Store<B>,
+    ask: &str,
+    call: &Call,
+) -> Result<Option<DutyRecord>, String> {
+    let within = call.inputs.ask_followthrough_s()?;
+    let within = i64::try_from(within).map_err(|e| e.to_string())?;
+    let req = Request::new(call.request, "duty", "lc.open-ask-duty");
+    store
+        .open_ask_duty(ask, within, call.now, &req)
+        .map_err(|e| e.to_string())
+}
+
+/// `list-ask-duties-owed`: the answered asks whose follow-through duty is not yet open.
+fn owed<B: Backend>(store: &Store<B>) -> (i32, String) {
+    match store.ask_duties_owed() {
+        Ok(ids) => (0, json!(ids).to_string()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// `open-ask-duty <ask-id>`: the duty it opened, or `{}` when the ask is owed none.
+fn open_duty<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let Some(id) = args.first() else {
+        return (CANNOT_TELL, "open-ask-duty: missing <ask-id>".into());
+    };
+    match open_owed(store, id, call) {
+        Ok(Some(d)) => (0, duties::view(&d).to_string()),
+        Ok(None) => (0, "{}".into()),
         Err(e) => cannot_tell(e),
     }
 }

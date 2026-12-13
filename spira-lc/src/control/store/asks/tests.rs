@@ -9,6 +9,7 @@ use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
 use super::{AskClose, Store};
 use crate::callers::{self, Machine};
 use crate::control::bridge::Outbox;
+use crate::control::claimable::{Inputs, UNREADABLE};
 use crate::control::state::{self, Call};
 
 const AT: i64 = 1_767_225_600;
@@ -46,6 +47,10 @@ impl Rig {
     }
 
     fn lc_args(&self, args: &[String]) -> (i32, String) {
+        self.lc_reading(args, &crate::control::claimable::FIXED)
+    }
+
+    fn lc_reading(&self, args: &[String], inputs: &dyn Inputs) -> (i32, String) {
         let req = self.req();
         state::run(
             &self.s,
@@ -53,7 +58,7 @@ impl Rig {
             &Call {
                 now: AT,
                 request: &req.id,
-                inputs: &crate::control::claimable::FIXED,
+                inputs,
             },
         )
     }
@@ -62,6 +67,37 @@ impl Rig {
         let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let (rc, out) = self.lc_args(&args);
         assert_eq!(rc, 0, "{argv:?}: {out}");
+    }
+
+    fn json(&self, argv: &[&str]) -> Value {
+        let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let (rc, out) = self.lc_args(&args);
+        assert_eq!(rc, 0, "{argv:?}: {out}");
+        serde_json::from_str(&out).unwrap()
+    }
+
+    fn duties(&self) -> Vec<Value> {
+        self.json(&["list-duties"])["duties"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn exit(&self, ask: &str, exit: &str) -> (i32, String) {
+        let args = [
+            "close-ask",
+            ask,
+            "--exit",
+            exit,
+            "--quote",
+            "q",
+            "--channel",
+            "pane",
+            "--actor",
+            "t",
+        ]
+        .map(String::from);
+        self.lc_args(&args)
     }
 
     /// A READY record held on an ask, and the ask naming it.
@@ -237,4 +273,111 @@ fn close_ask_on_an_id_with_no_ask_row_names_resolve() {
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("close-ask: sp-mail is no ask"), "{out}");
     assert!(out.contains("resolve sp-mail \""), "{out}");
+}
+
+/// The fixed inputs' follow-through allowance; not the shipped value.
+const FOLLOW_THROUGH: i64 = 900;
+
+#[test_id(t09omxo)]
+#[test]
+fn answering_an_ask_opens_one_concierge_duty_to_check_its_follow_through() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-w", "--repo", "spira", "--ready"]);
+    r.ok(&[
+        "create-ask",
+        "sp-q",
+        "--work-bead",
+        "sp-w",
+        "--subject",
+        "Which way?",
+    ]);
+    assert!(r.duties().is_empty());
+
+    assert_eq!(r.exit("sp-q", "answered").0, 0);
+
+    let [duty] = &r.duties()[..] else {
+        panic!("one duty: {:?}", r.duties())
+    };
+    assert_eq!(duty["owner"], "concierge");
+    assert_eq!(duty["condition"], "ask-answered=sp-q");
+    assert_eq!(duty["item"], "sp-w");
+    assert_eq!(duty["deadline"], json!(AT + FOLLOW_THROUGH));
+    assert_eq!(duty["state"], "WAITING");
+    let text = duty["text"].as_str().unwrap();
+    for said in ["sp-q", "Which way?", "filing, redraft or overrule"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(r.json(&["list-ask-duties-owed"]), json!([]));
+}
+
+#[test_id(tjq25l6)]
+#[test]
+fn the_duty_of_an_ask_with_no_work_bead_has_no_item() {
+    let r = Rig::new();
+    r.ok(&["create-ask", "sp-q"]);
+    assert_eq!(r.exit("sp-q", "answered").0, 0);
+    let [duty] = &r.duties()[..] else {
+        panic!("one duty: {:?}", r.duties())
+    };
+    assert_eq!(duty["item"], Value::Null);
+}
+
+#[test_id(tl9t44s)]
+#[test]
+fn an_ask_closed_by_its_default_or_withdrawn_opens_no_duty() {
+    let r = Rig::new();
+    for (ask, exit) in [("sp-d", "default"), ("sp-x", "withdrawn")] {
+        r.ok(&["create-ask", ask]);
+        assert_eq!(r.exit(ask, exit).0, 0);
+    }
+    assert!(r.duties().is_empty());
+    assert_eq!(r.json(&["list-ask-duties-owed"]), json!([]));
+}
+
+#[test_id(t2upld7)]
+#[test]
+fn a_second_answer_is_refused_and_leaves_one_duty() {
+    let r = Rig::new();
+    r.ok(&["create-ask", "sp-q"]);
+    assert_eq!(r.exit("sp-q", "answered").0, 0);
+    let (code, out) = r.exit("sp-q", "answered");
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(r.duties().len(), 1);
+}
+
+#[test_id(t1ztq0d)]
+#[test]
+fn a_duty_that_could_not_be_opened_stays_owed_until_one_call_opens_it() {
+    let r = Rig::new();
+    r.asked();
+    let close = [
+        "close-ask",
+        "sp-q",
+        "--exit",
+        "answered",
+        "--quote",
+        "q",
+        "--channel",
+        "pane",
+        "--actor",
+        "t",
+    ]
+    .map(String::from);
+
+    let (code, out) = r.lc_reading(&close, &UNREADABLE);
+
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        r.s.ask("sp-q").unwrap().unwrap().row.state,
+        AskState::Answered
+    );
+    assert!(r.holds().is_empty());
+    assert!(r.duties().is_empty());
+    assert_eq!(r.json(&["list-ask-duties-owed"]), json!(["sp-q"]));
+
+    let made = r.json(&["open-ask-duty", "sp-q"]);
+    assert_eq!(made["deadline"], json!(AT + FOLLOW_THROUGH));
+    assert_eq!(r.json(&["open-ask-duty", "sp-q"]), json!({}));
+    assert_eq!(r.duties().len(), 1);
+    assert_eq!(r.json(&["list-ask-duties-owed"]), json!([]));
 }

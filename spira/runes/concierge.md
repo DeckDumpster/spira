@@ -143,6 +143,8 @@ duty done --id <id> --did "<what was done>"      it is kept
 duty withdraw --id <id> --reason "<why>"         it is no longer owed
 ```
 
+An answered ask opens a duty of yours to check its follow-through. When it comes DUE, read the answer on `ask/<id>` and the items and notes after it: if the filing, redraft or overrule it calls for exists, `duty done --id <duty-id> --did "<the item or note that carries it>"`; if not, carry it out and then `duty done` naming it.
+
 A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request. For a repository with a product brief the line says while drafts await the steward's verdict: the system calls the steward, you do not.
 
 A builder item you file is a Skuld draft. This is the whole path from your request to the filed items.
