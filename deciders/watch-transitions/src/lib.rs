@@ -37,8 +37,10 @@
 //! Each edge is judged per repo, and over all repos together (scope `*`) where no one repo is
 //! stalled on it. A store or release
 //! record that cannot be read is held as `P0 BLIND`, and the period's table line says BLIND:
-//! never an all-clear (`law-absence-needs-a-positive-control`). An observe that fails or times
-//! out is BLIND the same way. Inside an activation's store-restart window
+//! never an all-clear (`law-absence-needs-a-positive-control`). An observe that could not finish
+//! (it failed or timed out in a part that is no store read) is held as BLIND only once every turn
+//! since the first such one has been unable to read for `SPIRA_RECONCILER_GRACE_SECS`, and it wakes
+//! at that moment; until then it is a `WAIT BLIND` line in the log and keeps what it held. Inside an activation's store-restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`), judged at the observe's request or its outcome, an unreadable
 //! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only, as is an
 //! unreadable store under a live maintenance. A BLIND or maintenance line is written when its
@@ -46,7 +48,8 @@
 //!
 //! What stands is held on `watch/transitions/<repo>`, scope `*` and the
 //! store's own blindness as `all`: undated asks, rows over their bound, then stalls, each in the
-//! words it was first said with. A pass that cannot read keeps what it held and adds BLIND.
+//! words it was first said with. A pass that cannot read keeps what it held and adds BLIND, subject
+//! to that grace.
 
 //!
 //! It does no input or output. A wake asks the observe (`watch.transitions.observe`, run by
@@ -73,6 +76,7 @@ pub use watcher_pure::activation::Activation;
 use watcher_pure::dependency;
 use watcher_pure::iso8601::stamp as iso8601;
 
+pub use crate::row_hysteresis::GRACE_KEY;
 pub use crate::watch_throughput::{Halt, Maintenance};
 
 pub const NAME: &str = "watch.transitions";
@@ -102,6 +106,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_REPO_MAP",
     "SPIRA_ACTIVATION_STORE_BOUND",
     "SPIRA_RUN",
+    GRACE_KEY,
 ];
 /// The period when the key does not resolve; the handler then refuses, so this only sizes the
 /// row's declared cadence.
@@ -154,6 +159,7 @@ pub struct Config {
     pub repo_map: std::path::PathBuf,
     pub activation_bound_s: u64,
     pub run: std::path::PathBuf,
+    pub grace_s: u64,
 }
 
 impl Config {
@@ -191,6 +197,7 @@ impl Config {
             repo_map: text("SPIRA_REPO_MAP")?.into(),
             activation_bound_s: number("SPIRA_ACTIVATION_STORE_BOUND")?,
             run: text("SPIRA_RUN")?.into(),
+            grace_s: number(GRACE_KEY)?,
         };
         cfg.bounds_fit_owners()?;
         Ok(cfg)
@@ -563,6 +570,15 @@ pub struct Carry {
     pub events: BTreeMap<String, BTreeMap<String, u64>>,
     /// The running round as its owner, from the progress last heard on `round/`.
     pub round: Option<Owner>,
+    /// When the first observe that could not finish, with no readable turn since, was judged; epoch milliseconds.
+    pub unfinished_since: Option<u64>,
+}
+
+/// When the current run's observe may first be said not to finish.
+fn grace_end(carry: &Carry, cfg: &Config) -> Option<u64> {
+    carry
+        .unfinished_since
+        .map(|since| since.saturating_add(cfg.grace_s.saturating_mul(1000)))
 }
 
 /// One state's waiting work: count and ages, seconds.
@@ -1609,6 +1625,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
     let now = now_ms / 1000;
     let mut next = carry.clone();
     let mut acts = vec![];
+    next.unfinished_since = match (snap.readable, snap.not_store) {
+        (true, _) => None,
+        (false, true) => carry.unfinished_since.or(Some(now_ms)),
+        (false, false) => carry.unfinished_since,
+    };
     if let Some(h) = &snap.halt {
         next.halted = h.held_text(now);
         next.resumed_at = now;
@@ -1640,7 +1661,10 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         } else {
             format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why)
         };
-        conditions::lead(&mut next.conditions, blind_condition(page));
+        // A cut observe the next one repairs leaves no stretch of waits unwatched.
+        if !snap.not_store || grace_end(&next, cfg).is_none_or(|end| now_ms >= end) {
+            conditions::lead(&mut next.conditions, blind_condition(page));
+        }
         let line = format!("WAIT BLIND: {}", snap.why);
         log_on_change(&mut next, &mut acts, now_ms, &line, &line);
         return (next, acts);
@@ -2037,6 +2061,7 @@ fn dwelt(was: &Carry, snap: Snapshot, after: u64, input: &Input<'_, Carry, Confi
             carry: Carry {
                 dwell_window: window,
                 dwell_after: after,
+                unfinished_since: None,
                 ..was.clone()
             },
             next_wake_ms: Some(now_ms),
@@ -2109,6 +2134,7 @@ impl Decider for Decide {
         decider::Row::Field("logged"),
         decider::Row::Map("events"),
         decider::Row::Field("round"),
+        decider::Row::Field("unfinished_since"),
     ];
 
     fn min_gap_ms(config: &Config) -> u64 {
@@ -2124,80 +2150,91 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let (was, now_ms, cfg) = (input.carried, input.now_ms, input.config);
-        let decided = |carry: Carry, effects: Vec<Effect>| Decision {
-            effects,
-            carry,
-            next_wake_ms: None,
-        };
-        let Event::Answered { asked, outcome } = input.event else {
-            if let Event::Woke = input.event {
-                let next = Carry {
-                    round: heard_round(was.round.clone(), input.delivered),
-                    ..was.clone()
-                };
-                let observe = Request {
-                    name: OBSERVE.into(),
-                    key: OBSERVE.into(),
-                    input: observe_input(cfg, now_ms, &was.published, input.facts),
-                    deadline_ms: DEADLINE_MS,
-                };
-                return decided(next, vec![Effect::Probe(observe)]);
-            }
-            return decided(was.clone(), vec![]);
-        };
-        let again = |why: String, timed_out: bool| {
-            decided(
-                was.clone(),
-                vec![unanswered_after(asked, why, timed_out, now_ms)],
-            )
-        };
-        match (asked.name.as_str(), outcome) {
-            (OBSERVE, Outcome::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
-                Ok(snap) => match snap.dwell_after {
-                    Some(after) if snap.readable => dwelt(was, snap, after, input),
-                    _ => judged(was, snap, input),
-                },
-                Err(e) => again(format!("the observe answer did not parse: {e}"), false),
-            },
-            (OBSERVE, Outcome::Failed(body)) => again(
-                format!(
-                    "the observe failed: {}",
-                    body.chars().take(200).collect::<String>()
-                ),
-                false,
-            ),
-            (OBSERVE, Outcome::TimedOut { .. }) => {
-                again("the observe timed out: ".to_string(), true)
-            }
-            (UNANSWERED, outcome) => {
-                let ask: Unasked = serde_json::from_str(&asked.input).unwrap_or_default();
-                let found = match outcome {
-                    Outcome::Succeeded(body) => serde_json::from_str(body).unwrap_or_default(),
-                    _ => Unanswered::default(),
-                };
-                judged(was, unanswered(&ask, &found), input)
-            }
-            (LOG_APPEND, Outcome::Failed(_) | Outcome::TimedOut { .. }) => decided(
-                Carry {
-                    logged: String::new(),
-                    ..was.clone()
-                },
-                vec![],
-            ),
-            (
-                PUBLISH,
-                Outcome::TimedOut {
-                    lost_at_restart: true,
-                },
-            ) => {
-                let lost = serde_json::from_str::<Change>(&asked.input)
-                    .ok()
-                    .and_then(|lost| resend(&lost, &was.published))
-                    .map(Effect::Publish);
-                decided(was.clone(), lost.into_iter().collect())
-            }
-            _ => decided(was.clone(), vec![]),
+        let mut decision = turn(input);
+        // Every turn spends the pending wake, so the grace's end is armed again until it passes.
+        decision.next_wake_ms = grace_end(&decision.carry, input.config)
+            .filter(|end| *end > input.now_ms)
+            .into_iter()
+            .chain(decision.next_wake_ms)
+            .min();
+        decision
+    }
+}
+
+fn turn(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+    let (was, now_ms, cfg) = (input.carried, input.now_ms, input.config);
+    let decided = |carry: Carry, effects: Vec<Effect>| Decision {
+        effects,
+        carry,
+        next_wake_ms: None,
+    };
+    let Event::Answered { asked, outcome } = input.event else {
+        if let Event::Woke = input.event {
+            let next = Carry {
+                round: heard_round(was.round.clone(), input.delivered),
+                ..was.clone()
+            };
+            let observe = Request {
+                name: OBSERVE.into(),
+                key: OBSERVE.into(),
+                input: observe_input(cfg, now_ms, &was.published, input.facts),
+                deadline_ms: DEADLINE_MS,
+            };
+            return decided(next, vec![Effect::Probe(observe)]);
         }
+        return decided(was.clone(), vec![]);
+    };
+    let again = |why: String, timed_out: bool| {
+        decided(
+            was.clone(),
+            vec![unanswered_after(asked, why, timed_out, now_ms)],
+        )
+    };
+    match (asked.name.as_str(), outcome) {
+        (OBSERVE, Outcome::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
+            Ok(snap) => match snap.dwell_after {
+                Some(after) if snap.readable => dwelt(was, snap, after, input),
+                _ => judged(was, snap, input),
+            },
+            Err(e) => again(format!("the observe answer did not parse: {e}"), false),
+        },
+        (OBSERVE, Outcome::Failed(body)) => again(
+            format!(
+                "the observe failed: {}",
+                body.chars().take(200).collect::<String>()
+            ),
+            false,
+        ),
+        (OBSERVE, Outcome::TimedOut { .. }) => {
+            again("the observe timed out: ".to_string(), true)
+        }
+        (UNANSWERED, outcome) => {
+            let ask: Unasked = serde_json::from_str(&asked.input).unwrap_or_default();
+            let found = match outcome {
+                Outcome::Succeeded(body) => serde_json::from_str(body).unwrap_or_default(),
+                _ => Unanswered::default(),
+            };
+            judged(was, unanswered(&ask, &found), input)
+        }
+        (LOG_APPEND, Outcome::Failed(_) | Outcome::TimedOut { .. }) => decided(
+            Carry {
+                logged: String::new(),
+                ..was.clone()
+            },
+            vec![],
+        ),
+        (
+            PUBLISH,
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            },
+        ) => {
+            let lost = serde_json::from_str::<Change>(&asked.input)
+                .ok()
+                .and_then(|lost| resend(&lost, &was.published))
+                .map(Effect::Publish);
+            decided(was.clone(), lost.into_iter().collect())
+        }
+        _ => decided(was.clone(), vec![]),
     }
 }

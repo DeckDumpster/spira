@@ -7,5 +7,6 @@ with the waiting rows' `blocked_by` and the rounds as declared store reads, and 
 the landing task's carries as declared facts. A table line is logged when what it tables changes;
 a stalled edge whose owner is not acting is held as `P0 STALL` on `watch/transitions/<scope>`.
 An observe that answers nothing is followed by a read of the activation window, the maintenance
-and the observe's phase marker, so a restart or a maintenance is a log line and anything else is
-`P0 BLIND`. It wakes again at the first moment something it is waiting on lapses.
+and the observe's phase marker, so a restart or a maintenance is a log line. A store read that
+failed is `P0 BLIND` at once. An observe that could not finish is `P0 BLIND` only once no turn has
+read since the first such one for `SPIRA_RECONCILER_GRACE_SECS`; inside the grace it is a log line. It wakes again at the first moment something it is waiting on lapses.
