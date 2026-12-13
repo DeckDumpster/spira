@@ -324,6 +324,25 @@ mod tests {
     }
 
     // covers: UC-safety-fences-21
+    struct RefusesMove;
+    impl Git for RefusesMove {
+        fn git(&self, _: &Path, _: &[&str]) -> crate::util::Out {
+            crate::util::Out::fail(128, "fatal: move refused\nhint: second line")
+        }
+    }
+
+    #[test_id(t8in1so)]
+    #[test]
+    fn a_tree_that_cannot_be_moved_aside_reports_both_failures_whole() {
+        let t = testkit::TempDir::new("dwarf-move-refused");
+        let why = move_aside(&RefusesMove, &t.path().join("absent"), "prior", 0).unwrap_err();
+        assert!(
+            why.contains("fatal: move refused\nhint: second line"),
+            "{why}"
+        );
+        assert!(why.contains("rename to"), "{why}");
+    }
+
     #[test_id(td0nalm)]
     #[test]
     fn a_failed_hook_install_is_said_aloud_with_the_worktree_and_the_reason_and_a_good_one_is_silent(
