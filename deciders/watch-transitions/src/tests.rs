@@ -1119,3 +1119,20 @@ fn a_config_with_no_reconciler_grace_is_refused_by_name() {
     let why = Decide::configure(&Values::of(given)).unwrap_err();
     assert!(why.contains("SPIRA_RECONCILER_GRACE_SECS"), "{why}");
 }
+
+#[test_id(thkfsbp)]
+#[test]
+fn an_observe_that_answers_unreadable_ends_the_run_too() {
+    let [_, read] = timed_out_at(&Carry::default(), NOW_MS, START_PHASE);
+    let restarting = Snapshot {
+        activation: Some(Activation {
+            sha: "abcdef".into(),
+            since: NOW,
+        }),
+        ..blind("spira-lc dwell: refused")
+    };
+    let answered = call(observed(&restarting), &facts(), &read.carry, NOW_MS + 60_000);
+    let [_, again] = timed_out_at(&answered.carry, GRACE_END_MS, START_PHASE);
+    assert_eq!(published(&again), Vec::<String>::new());
+    assert_eq!(again.next_wake_ms, Some(GRACE_END_MS + GRACE_S * 1000));
+}

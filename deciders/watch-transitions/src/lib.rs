@@ -38,9 +38,9 @@
 //! stalled on it. A store or release
 //! record that cannot be read is held as `P0 BLIND`, and the period's table line says BLIND:
 //! never an all-clear (`law-absence-needs-a-positive-control`). An observe that could not finish
-//! (it failed or timed out in a part that is no store read) is held as BLIND only once every turn
-//! since the first such one has been unable to read for `SPIRA_RECONCILER_GRACE_SECS`, and it wakes
-//! at that moment; until then it is a `WAIT BLIND` line in the log and keeps what it held. Inside an activation's store-restart window
+//! (cut at its bound, or timed out, in a part that is no store read) is held as BLIND only once no
+//! observe has answered for `SPIRA_RECONCILER_GRACE_SECS` since the first such one, and it wakes at
+//! that moment; until then it is a `WAIT BLIND` line in the log and keeps what it held. Inside an activation's store-restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`), judged at the observe's request or its outcome, an unreadable
 //! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only, as is an
 //! unreadable store under a live maintenance. A BLIND or maintenance line is written when its
@@ -570,7 +570,7 @@ pub struct Carry {
     pub events: BTreeMap<String, BTreeMap<String, u64>>,
     /// The running round as its owner, from the progress last heard on `round/`.
     pub round: Option<Owner>,
-    /// When the first observe that could not finish, with no readable turn since, was judged; epoch milliseconds.
+    /// When the first observe that could not finish, with none answering since, was judged; epoch milliseconds.
     pub unfinished_since: Option<u64>,
 }
 
@@ -1625,11 +1625,9 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
     let now = now_ms / 1000;
     let mut next = carry.clone();
     let mut acts = vec![];
-    next.unfinished_since = match (snap.readable, snap.not_store) {
-        (true, _) => None,
-        (false, true) => carry.unfinished_since.or(Some(now_ms)),
-        (false, false) => carry.unfinished_since,
-    };
+    if snap.not_store {
+        next.unfinished_since = carry.unfinished_since.or(Some(now_ms));
+    }
     if let Some(h) = &snap.halt {
         next.halted = h.held_text(now);
         next.resumed_at = now;
@@ -2061,7 +2059,6 @@ fn dwelt(was: &Carry, snap: Snapshot, after: u64, input: &Input<'_, Carry, Confi
             carry: Carry {
                 dwell_window: window,
                 dwell_after: after,
-                unfinished_since: None,
                 ..was.clone()
             },
             next_wake_ms: Some(now_ms),
@@ -2192,10 +2189,17 @@ fn turn(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
     };
     match (asked.name.as_str(), outcome) {
         (OBSERVE, Outcome::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
-            Ok(snap) => match snap.dwell_after {
-                Some(after) if snap.readable => dwelt(was, snap, after, input),
-                _ => judged(was, snap, input),
-            },
+            Ok(snap) => {
+                // An answer that is not the worker's own cut ends the run.
+                let was = &Carry {
+                    unfinished_since: was.unfinished_since.filter(|_| snap.not_store),
+                    ..was.clone()
+                };
+                match snap.dwell_after {
+                    Some(after) if snap.readable => dwelt(was, snap, after, input),
+                    _ => judged(was, snap, input),
+                }
+            }
             Err(e) => again(format!("the observe answer did not parse: {e}"), false),
         },
         (OBSERVE, Outcome::Failed(body)) => again(
