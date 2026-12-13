@@ -888,6 +888,7 @@ fn marker_literals() -> Vec<String> {
         "sp-",
         "spill:",
         "spira-otel",
+        "spira-pub",
         "state-store",
         "suites:",
         "tag:",
