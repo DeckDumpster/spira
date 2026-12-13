@@ -4,7 +4,6 @@
 //! a source that fails shows what it last read and names the error. Nothing here is time-dependent
 //! but `now`, which the caller passes in.
 
-use crate::health::sections::RATELIM_STALE_SECS;
 use crate::lcview::{
     apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids,
     repo_column, tail_lines, text, AccountUsage, BatchRow, Closed24h, DwellRow, EdgeRow, FullAt,
@@ -283,8 +282,11 @@ fn keep_heartbeat_places(old: &Snapshot, new: &mut Snapshot) {
     }
 }
 
+/// The pane shows a reading's age in whole minutes, so the written observation lags by under one.
+const AGE_PRECISION_SECS: i64 = 60;
+
 /// When the written `old` stops standing in for `new`'s renewals: with under half a lease left on
-/// a renewed row, or under a third of the stale bound before an account would read stale. Taken before
+/// a renewed row, or [`AGE_PRECISION_SECS`] after a renewed account's written observation. Taken before
 /// [`keep_heartbeat_places`], as the lease's length runs from the heartbeat's `updated_at`.
 fn refresh_due(old: &Snapshot, new: &Snapshot) -> Option<i64> {
     let leases = new.rows.iter().filter_map(|r| {
@@ -299,7 +301,7 @@ fn refresh_due(old: &Snapshot, new: &Snapshot) -> Option<i64> {
         .filter(|(o, n)| renewed && o != n)
         .filter_map(|(o, _)| o.observed_at);
     leases
-        .chain(readings.map(|at| at + RATELIM_STALE_SECS * 2 / 3 + 1))
+        .chain(readings.map(|at| at + AGE_PRECISION_SECS))
         .min()
 }
 
@@ -1139,6 +1141,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::sections::RATELIM_STALE_SECS;
     use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
     use spira_store::lc_call::{LcClient, Reply, Transport};
     use std::os::unix::fs::MetadataExt;
@@ -1845,6 +1848,41 @@ mod tests {
         );
     }
 
+    /// The cockpit body of a roster, each account `(seven-day percent, observed)`.
+    fn roster(accounts: &[(i64, i64)]) -> String {
+        let mut body = format!("SP_RATELIM_N='{}'\n", accounts.len());
+        for (i, (pct, observed)) in accounts.iter().enumerate() {
+            body += &format!("SP_RATELIM{i}_NAME='a{i}'\nSP_RATELIM{i}_7D_PCT='{pct}'\nSP_RATELIM{i}_7D_ETA='100630'\nSP_RATELIM{i}_7D_MIN='900000'\nSP_RATELIM{i}_AGE='{observed}'\n");
+        }
+        body
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tr0lnah)]
+    #[test]
+    fn one_accounts_renewal_is_held_back_and_anothers_moved_percent_is_written_at_once() {
+        let dir = testkit::TempDir::new("lcgather-roster");
+        let lc = answered;
+        let retained = std::cell::RefCell::new(String::new());
+        let snapshot = || Some(retained.borrow().clone());
+        let mut passes = Passes::new(Env {
+            snapshot: &snapshot,
+            ..env(dir.path(), &lc)
+        });
+        let mut at = |now: i64, accounts: &[(i64, i64)]| {
+            *retained.borrow_mut() = roster(accounts);
+            let due = passes.at(now);
+            (passes.writes, due)
+        };
+        assert_eq!(at(1_000, &[(13, 1_000), (20, 100)]).0, 1);
+        assert_eq!(
+            at(1_010, &[(13, 1_010), (20, 100)]),
+            (1, Some(1_060)),
+            "due from the renewed account's observation, not the idle one's"
+        );
+        assert_eq!(at(1_020, &[(13, 1_020), (21, 1_020)]).0, 2);
+    }
+
     /// The cockpit body of a roster of one, its seven-day window alone.
     fn one_account(pct: i64, reset: i64, observed: i64) -> String {
         format!("SP_RATELIM_N='1'\nSP_RATELIM0_NAME='builder'\nSP_RATELIM0_7D_PCT='{pct}'\nSP_RATELIM0_7D_ETA='100630'\nSP_RATELIM0_7D_MIN='{reset}'\nSP_RATELIM0_AGE='{observed}'\n")
@@ -2316,7 +2354,8 @@ mod tests {
 
     #[test_id(tq0vpuj)]
     #[test]
-    fn a_probe_that_reads_the_same_week_rewrites_rarely_and_a_stopped_one_goes_stale_on_time() {
+    fn a_probe_that_reads_the_same_week_rewrites_once_a_minute_and_a_stopped_one_goes_stale_on_time(
+    ) {
         let dir = testkit::TempDir::new("lcgather-probes");
         let lc = answered;
         let retained = std::cell::RefCell::new(String::new());
@@ -2330,24 +2369,24 @@ mod tests {
         };
         let line = |passes: &Passes, now: i64| crate::lctui::week_lines(&passes.view(now)).join("");
         let mut due = None;
-        for now in (1_000..=2_200).step_by(60) {
+        for now in (1_000..=2_230).step_by(15) {
             probe(now, 13);
             due = passes.at(now);
             assert!(
-                !line(&passes, now).contains("ago)"),
+                line(&passes, now).ends_with("0m ago"),
                 "{now}: {}",
                 line(&passes, now)
             );
         }
         assert_eq!(
-            passes.writes, 2,
-            "the first write and one renewal, where every pass wrote before"
+            passes.writes, 21,
+            "one a minute, where every pass wrote before"
         );
 
-        let last = 2_200;
+        let last = 2_230;
         // Nothing but the wake the writer asked for follows a stopped probe.
         while let Some(at) = due {
-            assert!(at < last + RATELIM_STALE_SECS, "{at}");
+            assert!(at <= last + 60, "{at}");
             due = passes.write(at);
         }
         assert!(
