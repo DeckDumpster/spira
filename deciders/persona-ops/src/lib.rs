@@ -10,7 +10,9 @@ use decider::{
     Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch,
 };
 use serde::{Deserialize, Serialize};
-use unit_model::{EventKind, Exit, UnitHandle, UnitRan, UNIT_RAN, UNIT_STOP};
+use unit_model::{
+    EventKind, Exit, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN, UNIT_STOP,
+};
 
 pub const NAME: &str = "persona.ops";
 
@@ -109,6 +111,8 @@ pub struct Carry {
     pub wanted: Option<String>,
     /// The prompt of the run in flight.
     pub sweeping: Option<String>,
+    /// Set while `unit.start` went unanswered and `unit.facts` is asked: whether a restart lost it.
+    pub start_lost: Option<bool>,
 }
 
 /// One `dwarf-ledger.log` line: `awake ops <detail>`, or `done ops sweep rc=<rc> status=<detail>`.
@@ -203,10 +207,24 @@ enum Sig {
     },
     UnitRan(UnitRan),
     Deadline,
+    /// `unit.start` ended with no answer, so whether the session runs is unknown.
+    StartUnanswered {
+        lost_at_restart: bool,
+    },
 }
 
 fn ours(effect: &str) -> bool {
-    effect.starts_with("persona.ops.") || effect == UNIT_START || effect == UNIT_STOP
+    effect.starts_with("persona.ops.") || [UNIT_START, UNIT_STOP, UNIT_FACTS].contains(&effect)
+}
+
+/// The failing line of a request that ended with no answer.
+fn unanswered(name: &str, lost_at_restart: bool) -> String {
+    let how = if lost_at_restart {
+        "was lost at a restart"
+    } else {
+        "timed out"
+    };
+    format!("{name} {how}")
 }
 
 fn run_of(carry: &Carry) -> &str {
@@ -338,7 +356,11 @@ fn rc_of(ran: &UnitRan, stopped: bool) -> i32 {
     if stopped {
         return 124;
     }
-    match ran.exit {
+    rc(ran.exit)
+}
+
+fn rc(exit: Exit) -> i32 {
+    match exit {
         Exit::Code(c) => c,
         Exit::Signal(s) => 128 + s,
         Exit::Unknown => 1,
@@ -467,19 +489,98 @@ fn finished(
             Some(harness_red(carry, config, Phase::Recording, error))
         }
         (CLEANUP, Phase::Recording, _) => Some((fresh(carry, Phase::Idle), vec![])),
+        (UNIT_FACTS, Phase::Starting, _) => settled(carry, config, result.ok(), now),
         _ => None,
     }
 }
 
-fn stopped(carry: &Carry) -> Option<(Carry, Vec<Request>)> {
+/// The unit of the carried run, as a request's input.
+fn unit_of(carry: &Carry) -> Option<String> {
     let handle = UnitHandle::of(NAME, carry.run_id.as_deref()?).ok()?;
-    let stop = request(
+    serde_json::to_string(&handle).ok()
+}
+
+fn stop(carry: &Carry) -> Option<Request> {
+    Some(request(
         UNIT_STOP,
         format!("ops/{}/stop", run_of(carry)),
-        serde_json::to_string(&handle).unwrap_or_default(),
+        unit_of(carry)?,
         STOP_DEADLINE_MS,
+    ))
+}
+
+/// Asks what the unit of a `unit.start` that never answered is doing. A second start could run two
+/// sessions; a probe would be forgotten by a restart, and the phase with it.
+fn ask_facts(carry: &Carry, lost_at_restart: bool) -> Option<(Carry, Vec<Request>)> {
+    let facts = request(
+        UNIT_FACTS,
+        format!("ops/{}/facts", run_of(carry)),
+        unit_of(carry)?,
+        HOST_DEADLINE_MS,
     );
-    Some((with(carry, Phase::Stopping), vec![stop]))
+    let next = Carry {
+        start_lost: Some(lost_at_restart),
+        ..carry.clone()
+    };
+    Some((next, vec![facts]))
+}
+
+/// The session's end: recorded and cleaned up once.
+fn ran(carry: &Carry, config: &Config, rc: i32) -> (Carry, Vec<Request>) {
+    let acts = vec![
+        ledger(carry, config, "done", "sweep", Some(rc)),
+        cleanup(carry, config),
+    ];
+    (with(carry, Phase::Recording), acts)
+}
+
+/// A session that started and ended with its `unit.start` still unanswered.
+fn ended_unanswered(carry: &Carry, config: &Config, exit: Exit, now: u64) -> (Carry, Vec<Request>) {
+    let carry = Carry {
+        start_lost: None,
+        ..carry.clone()
+    };
+    let (session, _) = started(&carry, config, now);
+    ran(&session, config, rc(exit))
+}
+
+/// What the `unit.facts` answer says became of the start; `None` is an answer that never came.
+fn settled(
+    carry: &Carry,
+    config: &Config,
+    body: Option<&str>,
+    now: u64,
+) -> Option<(Carry, Vec<Request>)> {
+    let lost = carry.start_lost?;
+    let carry = Carry {
+        start_lost: None,
+        ..carry.clone()
+    };
+    let Some(facts) = body.and_then(|b| serde_json::from_str::<UnitFacts>(b).ok()) else {
+        let stop = stop(&carry)?;
+        let (next, mut acts) = harness_red(
+            &carry,
+            config,
+            Phase::Recording,
+            "unit.start's outcome could not be read",
+        );
+        acts.insert(0, stop);
+        return Some((next, acts));
+    };
+    Some(match facts.state {
+        UnitState::Activating | UnitState::Active | UnitState::Deactivating => {
+            started(&carry, config, now)
+        }
+        UnitState::Inactive | UnitState::Failed => {
+            ended_unanswered(&carry, config, facts.exit.unwrap_or(Exit::Unknown), now)
+        }
+        UnitState::Absent => harness_red(
+            &carry,
+            config,
+            Phase::Recording,
+            &format!("{} and no unit runs", unanswered(UNIT_START, lost)),
+        ),
+    })
 }
 
 /// The next carry and the requests it asks for, or `None` where the state expects no such input.
@@ -495,15 +596,20 @@ fn step(carry: &Carry, config: &Config, sig: &Sig, now: u64) -> Option<(Carry, V
             result.as_deref().map_err(String::as_str),
             now,
         ),
-        Sig::UnitRan(ran) if matches!(s, Phase::Running | Phase::Stopping) => {
-            let rc = rc_of(ran, s == Phase::Stopping);
-            let acts = vec![
-                ledger(carry, config, "done", "sweep", Some(rc)),
-                cleanup(carry, config),
-            ];
-            Some((with(carry, Phase::Recording), acts))
+        Sig::UnitRan(end) if matches!(s, Phase::Running | Phase::Stopping) => {
+            Some(ran(carry, config, rc_of(end, s == Phase::Stopping)))
         }
-        Sig::Deadline if s == Phase::Running => stopped(carry),
+        // The end can beat the start's answer, and an ended unit then reads as absent.
+        Sig::UnitRan(end) if s == Phase::Starting => {
+            (end.key_for(NAME).as_deref() == carry.run_id.as_deref())
+                .then(|| ended_unanswered(carry, config, end.exit, now))
+        }
+        Sig::Deadline if s == Phase::Running => {
+            stop(carry).map(|stop| (with(carry, Phase::Stopping), vec![stop]))
+        }
+        Sig::StartUnanswered { lost_at_restart } if s == Phase::Starting => {
+            ask_facts(carry, *lost_at_restart)
+        }
         _ => None,
     }
 }
@@ -668,6 +774,15 @@ fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
             effect: name.into(),
             result: Err(error.clone()),
         }),
+        (UNIT_START, Outcome::TimedOut { lost_at_restart }) => Some(Sig::StartUnanswered {
+            lost_at_restart: *lost_at_restart,
+        }),
+        (name, Outcome::TimedOut { lost_at_restart }) if name != OBSERVE && ours(name) => {
+            Some(Sig::Done {
+                effect: name.into(),
+                result: Err(unanswered(name, *lost_at_restart)),
+            })
+        }
         _ => None,
     };
     sig.and_then(|sig| turn(input, &sig))
@@ -694,6 +809,7 @@ impl Decider for Decide {
         decider::Row::Field("watch"),
         decider::Row::Field("wanted"),
         decider::Row::Field("sweeping"),
+        decider::Row::Field("start_lost"),
     ];
     const WATCHES: &'static [Watch] = &[Watch::File(Root::Home, "runes/ops.rune")];
     const TOPICS: &'static [&'static str] = &["world/state", "stop/#", OPS_TOPIC];

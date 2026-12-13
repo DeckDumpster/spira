@@ -8,7 +8,7 @@ use runtime::event::{EventKind, Registration, TopicChanged, TOPIC_STREAM};
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::sources::UNITS_STREAM;
 use runtime::taskrig::TaskRig;
-use unit_model::{Exit, UnitHandle, UnitRan};
+use unit_model::{Exit, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -324,21 +324,79 @@ fn a_session_the_handler_journaled_as_running_is_not_started_again_is_stopped_at
     assert_eq!(w.carry().state, po::Phase::Idle);
 }
 
-#[test_id(tj9wx5z)]
-#[test]
-fn a_session_start_lost_at_a_restart_is_not_asked_again() {
-    let mut w = World {
-        rig: doubles(TaskRig::new(1, registration()).expect("the row boots"))
-            .hanging(po::UNIT_START),
+fn hanging(effect: &str) -> World {
+    World {
+        rig: doubles(TaskRig::new(1, registration()).expect("the row boots")).hanging(effect),
         ..world()
-    };
+    }
+}
+
+/// A world whose `unit.start` was lost at a restart, and whose unit manager then reports `state`.
+fn start_lost(state: UnitState) -> World {
+    let mut w = hanging(po::UNIT_START);
+    w.rig = w.rig.double(UNIT_FACTS, move |_| {
+        let facts = UnitFacts {
+            state,
+            ..UnitFacts::absent()
+        };
+        Ok(serde_json::to_string(&facts).unwrap())
+    });
     w.rig.deliver(TOPIC_STREAM, wanted("p")).unwrap();
     w.woken();
     assert_eq!(w.count(po::UNIT_START), 1);
     w.rig.reopen(registration()).expect("the runtime restarts");
     w.woken();
     assert_eq!(w.count(po::UNIT_START), 1, "{:?}", w.asked());
-    assert_eq!(w.carry().state, po::Phase::Starting);
+    assert_eq!(w.count(UNIT_FACTS), 1, "{:?}", w.asked());
+    w
+}
+
+#[test_id(tj9wx5z)]
+#[test]
+fn a_session_start_lost_at_a_restart_whose_unit_runs_is_resumed_with_its_deadline_armed() {
+    let mut w = start_lost(UnitState::Active);
+    assert_eq!(w.carry().state, po::Phase::Running);
+    w.rig.advance(po::RUN_DEADLINE_MS).unwrap();
+    assert_eq!(w.count(unit_model::UNIT_STOP), 1, "{:?}", w.asked());
+    assert_eq!(w.count(po::UNIT_START), 1);
+}
+
+#[test_id(tnhqyi4)]
+#[test]
+fn a_session_start_lost_at_a_restart_with_no_unit_is_recorded_red_and_swept_again_as_a_new_run() {
+    let mut w = start_lost(UnitState::Absent);
+    assert_eq!(w.carry().state, po::Phase::Idle);
+    assert_eq!(
+        w.carry().red_why.as_deref(),
+        Some("unit.start was lost at a restart and no unit runs")
+    );
+    w.rig.advance(300_000).unwrap();
+    let keys: Vec<&str> = w
+        .rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == po::UNIT_START)
+        .map(|r| r.key.as_str())
+        .collect();
+    assert_eq!(keys.len(), 2, "{:?}", w.asked());
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test_id(tgvmmo9)]
+#[test]
+fn a_brief_that_hangs_past_its_deadline_is_followed_by_a_second_attempt() {
+    let mut w = hanging(po::BRIEF);
+    w.rig.deliver(TOPIC_STREAM, wanted("p")).unwrap();
+    w.woken();
+    assert_eq!(w.carry().state, po::Phase::Briefing);
+    w.rig.advance(po::BRIEF_DEADLINE_MS).unwrap();
+    w.rig.advance(300_000).unwrap();
+    assert_eq!(
+        (w.count(po::OBSERVE), w.count(po::INTAKE_INSTALL)),
+        (2, 2),
+        "{:?}",
+        w.asked()
+    );
 }
 
 #[test_id(tv94k6i)]
