@@ -218,7 +218,8 @@ read-only, and the entry removes `round-fixtures` when it ends. The verification
 
 A policy run under `isolation = "offline"` adds no verb: the job's `ci_entry` carries the profile. The
 executor needs, for the user the pass runs as, a rootless container runtime (the backend and endpoint the
-pass exports) already holding each round check's image under its digest, `git`, and the round's tree as a git
+pass exports) already holding each round check's image under its digest (the first check's holding `sh`, `stat`,
+`find` and `cat`), `git`, and the round's tree as a git
 checkout. The profile's launch steps are part of the driver's `contract`, so a driver that predates them is
 refused before anything is prepared.
 
@@ -401,9 +402,13 @@ fixtures are removed when the entry ends.
 Under the policy's `isolation = "offline"` the pass first proves the runtime its client reaches is rootless
 and that it holds every check's image under its digest; otherwise it runs no check, leaves `isolation.refused`
 in the results naming the cause, and `run` exits 2 with no verdict. It never pulls. Each check runs with no
-network, every capability dropped and no new privileges, on its own fresh clone of the round's commit at
+network, every capability dropped and no new privileges, as the guest identity that owns that clone inside a
+container (the rootless runtime's user mapping decides it, so it may not be the image's default user), on its
+own fresh clone of the round's commit at
 `/work` (made under the pass's home, outside the results directory) with its fixtures read-only, and mounts
-nothing else. A rootful runtime, as a round VM's Podman is, is therefore refused.
+nothing else. A rootful runtime, as a round VM's Podman is, is therefore refused. Before the first check the
+pass proves that identity reads the tree and fixtures and writes the clone, and otherwise refuses the same way;
+that proof runs `stat`, `sh`, `find` and `cat` in the first check's image, which must hold them.
 
 ### Templates
 

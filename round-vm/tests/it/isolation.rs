@@ -1,16 +1,21 @@
 //! The entry of a profiled pass run by bash against a synthetic runtime client: what it refuses
 //! before any check, and what a check can reach when it runs.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use spira_config::check_policy::CheckPolicy;
+use round_vm::policy_run::{entry, executor_entry};
+use spira_config::check_policy::{digest_path, CheckPolicy};
 
 pub const IMAGE: &str =
     "img@sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
 /// Answers `pull`, `info` and `image inspect` from marker files and runs a `run`'s argv natively in the
-/// directory mounted at `/work`.
+/// directory mounted at `/work`, with mount targets rewritten to their sources. The user
+/// namespace is modelled: the bind sources belong to guest UID `guest-owner` (else 0), the
+/// image's default user is 0, and any other identity reads only what others may read. The
+/// marker `no-access` denies every identity.
 const FAKE_CLIENT: &str = r#"#!/bin/sh
 [ "$1" = -H ] && shift 2
 case $1 in
@@ -26,20 +31,39 @@ case $1 in
     exit 0 ;;
   image) [ -e "$HOME/no-image" ] && { echo "no such image" >&2; exit 1; }; exit 0 ;;
 esac
-echo "$@" >> "$HOME/runs"
+all="$*"
 shift
-: > "$HOME/container-c$$"
+owner=$(cat "$HOME/guest-owner" 2>/dev/null || echo 0)
+user=0; entry=; cidfile=; mounts=; vars=
 while [ $# -gt 0 ]; do
   case $1 in
-    --cidfile) echo "c$$" > "$2"; shift 2 ;;
+    --cidfile) cidfile=$2; shift 2 ;;
+    --user) user=${2%:*}; shift 2 ;;
+    --entrypoint) entry=$2; shift 2 ;;
     --rm|--pull=*|--http-proxy=*) shift ;;
-    -v) case $2 in *:/work:Z) tree=${2%:/work:Z} ;; esac; shift 2 ;;
-    --*|-w|-e) shift 2 ;;
+    -v) src=${2%%:*}; dst=${2#*:}; dst=${dst%%:*}; mounts="$mounts $dst=$src"
+        [ "$dst" = /work ] && tree=$src; shift 2 ;;
+    -e) vars="$vars $2"; shift 2 ;;
+    --*|-w) shift 2 ;;
     *) break ;;
   esac
 done
 shift
+[ "$entry" = stat ] && { echo "$owner:$owner"; exit 0; }
+[ -n "$entry" ] || echo "$all" >> "$HOME/runs"
+host() { for m in $mounts; do [ "${m%%=*}" = "$1" ] && { echo "${m#*=}"; return; }; done; printf '%s\n' "$1"; }
+for m in $mounts; do
+  if [ -e "$HOME/no-access" ] || { [ "$user" != "$owner" ] && [ -n "$(find "${m#*=}" ! -type l ! -perm -o=r -print -quit)" ]; }; then
+    echo "open ${m%%=*}: Permission denied" >&2; exit 1
+  fi
+done
+for v in $vars; do export "${v%%=*}=$(host "${v#*=}")"; done
+n=$#
+while [ "$n" -gt 0 ]; do a=$(host "$1"; echo .); a=${a%??}; shift; set -- "$@" "$a"; n=$((n-1)); done
 cd "$tree" || exit 125
+[ -n "$entry" ] && exec "$entry" "$@"
+: > "$HOME/container-c$$"
+[ -z "$cidfile" ] || echo "c$$" > "$cidfile"
 "$@"; rc=$?
 rm -f "$HOME/container-c$$"
 exit $rc
@@ -180,4 +204,65 @@ fn a_check_that_changes_a_committed_file_leaves_the_clone_as_it_was() {
         std::fs::read_to_string(p.tree().join("committed")).unwrap(),
         before
     );
+}
+
+const FIXTURE_CHECK: &str =
+    "cat committed && cat \"$SPIRA_FIXTURE_DATA\" && echo mine > own && cat own";
+
+/// A pass whose bind sources a guest UID other than the image's default user owns, with its
+/// delivered fixture, and the run it makes.
+fn mapped_pass() -> (Pass, spira_config::check_policy::RoundRun) {
+    let p = Pass::new("isolation-mapped");
+    std::fs::write(p.path("guest-owner"), "1000").unwrap();
+    std::fs::create_dir(p.path("round-fixtures")).unwrap();
+    let fixture = p.path("round-fixtures/data");
+    std::fs::write(&fixture, "fixed").unwrap();
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_round-vm"), p.path("bin/round-vm")).unwrap();
+    let check = serde_json::to_string(FIXTURE_CHECK).unwrap();
+    let digest = digest_path(&fixture).unwrap();
+    let policy = CheckPolicy::parse(
+        "r",
+        &format!(
+            "isolation = \"offline\"\n[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{IMAGE}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", {check}]\nimage = \"{IMAGE}\"\nfixtures = [\"data\"]\ntimeout = 60\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+            fixture.display()
+        ),
+    )
+    .unwrap();
+    (p, policy.round_run())
+}
+
+#[test_id(tbkfw4q)]
+#[test]
+fn under_umask_077_a_check_reads_and_writes_its_copy_when_another_guest_uid_owns_it() {
+    for build in [entry, executor_entry] {
+        for backend in ["podman", "docker"] {
+            let (p, run) = mapped_pass();
+            let o = p.bash(backend, &format!("umask 077\n{}", build(&run)));
+            let out = p.result("check.slow.out").unwrap_or_default();
+            assert!(o.status.success(), "{out} / {}", said(&o));
+            assert_eq!(out, "yesfixedmine\n", "{}", said(&o));
+            assert!(
+                p.read("runs").contains("--user 1000:1000"),
+                "{}",
+                p.read("runs")
+            );
+            assert!(!p.path("round-isolated").exists(), "the copy is removed");
+        }
+    }
+}
+
+#[test_id(tw0fu36)]
+#[test]
+fn a_copy_no_identity_can_be_given_access_to_runs_no_check_and_names_the_cause() {
+    for build in [entry, executor_entry] {
+        for backend in ["podman", "docker"] {
+            let (p, run) = mapped_pass();
+            std::fs::write(p.path("no-access"), "").unwrap();
+            let o = p.bash(backend, &format!("umask 077\n{}", build(&run)));
+            assert_refused(&p, &o, "Permission denied");
+            let why = p.result("isolation.refused").unwrap_or_default();
+            assert!(why.contains("1000:1000"), "{why}");
+        }
+    }
 }
