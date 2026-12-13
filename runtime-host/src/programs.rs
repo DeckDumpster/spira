@@ -831,6 +831,18 @@ mod tests {
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
 
+    #[test_id(tbqitn5)]
+    #[test]
+    fn a_program_late_with_its_reply_is_stopped_and_the_next_message_starts_another() {
+        let (host, program) = unhurried(&[Does::AnswersOnceItsClockHasMoved, Does::Answers]);
+        let Reply::Failed(why) = host.ask(&message(10)) else {
+            panic!("it was late");
+        };
+        assert!(why.contains("deadline"), "{why}");
+        assert!(matches!(host.ask(&message(10)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
     #[test_id(tn4z9bw)]
     #[test]
     fn a_program_found_exited_between_messages_fails_the_next_one_and_is_started_again_after_it() {
