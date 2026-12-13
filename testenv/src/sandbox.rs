@@ -13,6 +13,8 @@
 use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::{BufRead, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -295,15 +297,11 @@ pub const GIT_IDENTITY: &str = "[user]\n\tname = spirauser\n\temail = spirauser@
 impl Profile {
     /// The system gitconfig the sandbox names, kept beside the branch target.
     pub fn gitconfig(&self) -> PathBuf {
-        let mut p = self.target.clone().into_os_string();
-        p.push(".gitconfig");
-        PathBuf::from(p)
+        gitconfig_beside(&self.target)
     }
 
     fn alternates(&self) -> PathBuf {
-        let mut p = self.target.clone().into_os_string();
-        p.push(".alternates");
-        PathBuf::from(p)
+        alternates_beside(&self.target)
     }
 
     /// Writes [`Self::alternates_overlay`], when there is one, where [`Self::bwrap_args`] binds it from.
@@ -320,6 +318,18 @@ impl Profile {
         fs::write(self.gitconfig(), GIT_IDENTITY)
             .map_err(|e| format!("cannot write {}: {e}", self.gitconfig().display()))
     }
+}
+
+fn gitconfig_beside(target: &Path) -> PathBuf {
+    let mut p = target.as_os_str().to_owned();
+    p.push(".gitconfig");
+    PathBuf::from(p)
+}
+
+fn alternates_beside(target: &Path) -> PathBuf {
+    let mut p = target.as_os_str().to_owned();
+    p.push(".alternates");
+    PathBuf::from(p)
 }
 
 /// The repository's git directory a worktree's `.git` file points into (`gitdir: …/worktrees/x`),
@@ -438,9 +448,59 @@ pub fn route(
     }
 }
 
-/// Removes the least recently used branch targets under `root` past `keep`, never `current`.
-/// Returns the paths removed. A target's age is its directory's mtime, which every run touches.
+/// A run's hold on its target: a shared lock on the directory, freed by drop or by the holder
+/// dying.
+pub struct InUse {
+    _dir: fs::File,
+}
+
+fn flock(f: &fs::File, op: i32) -> std::io::Result<()> {
+    loop {
+        // SAFETY: flock on a descriptor we borrow; released when the File is dropped.
+        if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// Creates `target` and holds it against [`prune_targets`] until the returned value drops.
+pub fn hold_target(target: &Path) -> std::io::Result<InUse> {
+    loop {
+        fs::create_dir_all(target)?;
+        let dir = match fs::File::open(target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        flock(&dir, libc::LOCK_SH)?;
+        // A prune may have removed the directory before the lock was ours.
+        match fs::metadata(target) {
+            Ok(now) if now.ino() == dir.metadata()?.ino() => return Ok(InUse { _dir: dir }),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+}
+
+/// The exclusive lock on a target no run holds; `None` when one does, or it cannot be told.
+fn idle(target: &Path) -> Option<fs::File> {
+    let dir = fs::File::open(target).ok()?;
+    flock(&dir, libc::LOCK_EX | libc::LOCK_NB).ok()?;
+    Some(dir)
+}
+
+/// Removes the least recently used idle branch targets under `root` past `keep`, never
+/// `current`. A target a run holds ([`hold_target`]) is neither counted nor removed. Returns the
+/// paths removed. A target's age is its directory's mtime, which every run touches.
 pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
+    // One prune at a time: another's lock on an idle target would read here as a run holding it.
+    let Ok(_pruning) = fs::File::open(root).and_then(|r| flock(&r, libc::LOCK_EX).map(|()| r))
+    else {
+        return Vec::new();
+    };
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -459,15 +519,21 @@ pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
         })
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut kept = usize::from(dirs.iter().any(|(_, p)| p == current));
+    let mut kept = usize::from(dirs.iter().any(|(_, p)| p == current) && idle(current).is_some());
     let mut removed = Vec::new();
     for (_, p) in dirs {
         if p == current {
             continue;
         }
+        let Some(_lock) = idle(&p) else {
+            continue;
+        };
         if kept < keep {
             kept += 1;
         } else if fs::remove_dir_all(&p).is_ok() {
+            for beside in [gitconfig_beside(&p), alternates_beside(&p)] {
+                let _ = fs::remove_file(beside);
+            }
             removed.push(p);
         }
     }
@@ -1165,6 +1231,106 @@ mod tests {
             None,
             "an empty root must not make a store in the cwd"
         );
+    }
+
+    #[test_id(t35wf9m)]
+    #[test]
+    fn a_target_a_live_run_holds_is_neither_counted_nor_removed() {
+        let d = testkit::TempDir::new("sandbox-prune-held");
+        let mk = |n: &str, age: u64| {
+            let p = d.path().join(n);
+            fs::create_dir(&p).unwrap();
+            fs::File::open(&p)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            p
+        };
+        let live = mk("t-live", 400);
+        let held = hold_target(&live).unwrap();
+        let current = mk("t-current", 10);
+        let newer = mk("t-newer", 100);
+        let middle = mk("t-middle", 200);
+        let older = mk("t-older", 300);
+        let gone = prune_targets(d.path(), &current, 2);
+        assert_eq!(gone, [middle, older]);
+        assert!(live.exists() && current.exists() && newer.exists());
+        drop(held);
+        assert_eq!(prune_targets(d.path(), &current, 2), [live]);
+    }
+
+    #[test_id(tker4jh)]
+    #[test]
+    fn a_pruned_target_takes_the_files_kept_beside_it_with_it() {
+        let d = testkit::TempDir::new("sandbox-prune-sidecars");
+        let p = Profile {
+            target: d.path().join("t-gone"),
+            alternates_overlay: Some("x\n".into()),
+            ..profile()
+        };
+        fs::create_dir(&p.target).unwrap();
+        p.write_gitconfig().unwrap();
+        p.write_alternates().unwrap();
+        let current = d.path().join("t-current");
+        fs::create_dir(&current).unwrap();
+        assert_eq!(
+            prune_targets(d.path(), &current, 1),
+            std::slice::from_ref(&p.target)
+        );
+        assert!(!p.gitconfig().exists() && !p.alternates().exists());
+    }
+
+    fn lock_dir(dir: &Path) -> fs::File {
+        let f = fs::File::open(dir).unwrap();
+        flock(&f, libc::LOCK_EX).unwrap();
+        f
+    }
+
+    /// Until `waiter` is queued on the lock of `dir`; false if it finished without waiting.
+    fn waits_on<T>(dir: &Path, waiter: &std::thread::ScopedJoinHandle<'_, T>) -> bool {
+        while !testkit::flock_has_waiter(dir) {
+            if waiter.is_finished() {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    #[test_id(t97b1zz)]
+    #[test]
+    fn a_hold_that_waited_out_a_removal_holds_the_target_it_recreates() {
+        let d = testkit::TempDir::new("sandbox-hold-recreate");
+        let (target, current) = (d.path().join("t"), d.path().join("t-current"));
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(&current).unwrap();
+        let pruner = lock_dir(&target);
+        std::thread::scope(|s| {
+            let run = s.spawn(|| hold_target(&target).unwrap());
+            assert!(waits_on(&target, &run), "the hold did not wait");
+            fs::remove_dir_all(&target).unwrap();
+            drop(pruner);
+            let _held = run.join().unwrap();
+            assert!(prune_targets(d.path(), &current, 1).is_empty());
+            assert!(target.exists(), "the run holds no directory at its path");
+        });
+    }
+
+    #[test_id(tndmjaz)]
+    #[test]
+    fn a_prune_waits_for_the_one_already_running_under_the_root() {
+        let d = testkit::TempDir::new("sandbox-prune-serial");
+        let (old, current) = (d.path().join("t-old"), d.path().join("t-current"));
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&current).unwrap();
+        let other = lock_dir(d.path());
+        std::thread::scope(|s| {
+            let prune = s.spawn(|| prune_targets(d.path(), &current, 1));
+            assert!(waits_on(d.path(), &prune), "the prune did not wait");
+            assert!(old.exists());
+            drop(other);
+            assert_eq!(prune.join().unwrap(), std::slice::from_ref(&old));
+        });
     }
 
     #[test_id(ttc2c7f)]

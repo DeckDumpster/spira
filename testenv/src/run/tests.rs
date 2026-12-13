@@ -272,7 +272,7 @@ mod admission_wait {
                 .map(|v| crate::sandbox::Runner::parse(&v).unwrap())
                 .unwrap_or(crate::sandbox::Runner::Container),
             sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
-            sandbox_target_keep: 24,
+            sandbox_target_keep: num!("SPIRA_TESTENV_SANDBOX_TARGET_KEEP").unwrap_or(24),
             results_retention: spira_config::results_retention::Retention {
                 keep_days: 7,
                 max: 50,
@@ -2901,6 +2901,17 @@ fn sandboxed_unit_run_inspecting(
     stub: &str,
     inspect: &dyn Fn(&Path),
 ) -> (Vec<String>, Option<String>) {
+    sandboxed_unit_run_seeded(more_flags, keys, stub, &|_, _| {}, inspect)
+}
+
+/// `seed` sees the targets root and the fixture root before the run starts.
+fn sandboxed_unit_run_seeded(
+    more_flags: &[&str],
+    keys: &[(&str, &str)],
+    stub: &str,
+    seed: &dyn Fn(&Path, &Path),
+    inspect: &dyn Fn(&Path),
+) -> (Vec<String>, Option<String>) {
     let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
     let bwrap = tools.path().join("bwrap");
     testkit::write_exe(
@@ -2914,8 +2925,10 @@ fn sandboxed_unit_run_inspecting(
     crate::cap::OBSERVE_CAP.with(|o| o.set(true));
     let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
     let seen = at.clone();
-    let setup = move |_: &crate::fixture::fake::FakeRuntime, root: &Path| {
-        *seen.lock().unwrap() = root.to_path_buf()
+    let targets = tools.path().join("targets");
+    let setup = |_: &crate::fixture::fake::FakeRuntime, root: &Path| {
+        *seen.lock().unwrap() = root.to_path_buf();
+        seed(&targets, root);
     };
     let record = std::cell::RefCell::new(None);
     let after = || {
@@ -3286,6 +3299,119 @@ fn a_unit_run_beside_other_suites_still_leaves_out_the_denied_tests() {
     );
     let denied = fs::read_to_string(kept.path().join("unit-tests.deny"));
     assert_eq!(denied.ok().as_deref(), Some("::t0aaaaa\n"), "{lines:#?}");
+}
+
+/// `stale-0` is the most recently used of the `n` seeded targets.
+fn seed_stale_targets(targets: &Path, n: u64) {
+    for i in 0..n {
+        let p = targets.join(format!("stale-{i}"));
+        fs::create_dir_all(&p).unwrap();
+        fs::File::open(&p)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(1000 + i * 100))
+            .unwrap();
+    }
+}
+
+fn target_names(targets: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(targets)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+const KEEP_TWO: (&str, &str) = ("SPIRA_TESTENV_SANDBOX_TARGET_KEEP", "2");
+
+#[test_id(tiy7iye)]
+#[test]
+fn a_sandboxed_run_that_faults_after_creating_its_target_still_prunes() {
+    let left = std::cell::RefCell::new(Vec::new());
+    let (lines, _) = sandboxed_unit_run_seeded(
+        &[],
+        &[KEEP_TWO],
+        "exit 0",
+        &|targets, root| {
+            seed_stale_targets(targets, 3);
+            let info = root.join("repo/.git/objects/info");
+            fs::create_dir_all(&info).unwrap();
+            let gone = root.join("no-such-store");
+            fs::write(info.join("alternates"), format!("{}\n", gone.display())).unwrap();
+        },
+        &|targets| *left.borrow_mut() = target_names(targets),
+    );
+    assert!(
+        lines.last().unwrap().contains(" reason=sandbox-start "),
+        "{lines:?}"
+    );
+    let left = left.into_inner();
+    assert_eq!(left.len(), 2, "{left:?} {lines:?}");
+    assert!(left.contains(&"stale-0".to_string()), "{left:?}");
+}
+
+#[test_id(t1mfy2i)]
+#[test]
+fn a_green_sandboxed_run_leaves_its_own_target_and_the_most_recent_other() {
+    let left = std::cell::RefCell::new(Vec::new());
+    let (lines, _) = sandboxed_unit_run_seeded(
+        &[],
+        &[KEEP_TWO],
+        "echo built > \"$tree/target/unit-tests.built\"",
+        &|targets, _| seed_stale_targets(targets, 5),
+        &|targets| *left.borrow_mut() = target_names(targets),
+    );
+    assert!(
+        lines.last().unwrap().starts_with("VERDICT GREEN "),
+        "{lines:?}"
+    );
+    let left = left.into_inner();
+    assert_eq!(left.len(), 2, "{left:?} {lines:?}");
+    assert!(left[0].starts_with("spira-unit-cargo-target-"), "{left:?}");
+    assert_eq!(left[1], "stale-0", "{left:?}");
+}
+
+/// Runs `script` with `$t` naming the run's own target and `$note` a file the test reads back.
+fn on_own_target(script: &str, inspect: &dyn Fn(&Path, &Path)) {
+    let stub = format!(
+        "note=\"$(dirname \"$0\")\"/targets/.note\nfor t in \"$(dirname \"$0\")\"/targets/spira-*; do [ -d \"$t\" ] && {{ {script}; }}; done\nexit 0"
+    );
+    sandboxed_unit_run_inspecting(&[], &[], &stub, &|targets| {
+        let own = target_names(targets).pop().unwrap();
+        inspect(&targets.join(own), &targets.join(".note"));
+    });
+}
+
+#[test_id(tgvh18k)]
+#[test]
+fn a_sandboxed_run_holds_its_target_while_it_runs() {
+    let seen = std::cell::RefCell::new(String::new());
+    on_own_target(
+        "if flock -n -x \"$t\" true; then echo free; else echo held; fi > \"$note\"",
+        &|_, note| *seen.borrow_mut() = fs::read_to_string(note).unwrap(),
+    );
+    assert_eq!(seen.into_inner(), "held\n");
+}
+
+#[test_id(tdfhqns)]
+#[test]
+fn a_target_is_as_old_as_the_end_of_the_run_that_last_used_it() {
+    let age = std::cell::Cell::new(None);
+    on_own_target("touch -d @0 \"$t\"", &|own, _| {
+        age.set(
+            fs::metadata(own)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .ok(),
+        )
+    });
+    let age = age.get().unwrap();
+    assert!(age < Duration::from_secs(600), "{age:?}");
 }
 
 #[test_id(tw579qz)]
