@@ -155,3 +155,50 @@ fn an_item_whose_successor_has_not_landed_is_unheld_and_the_store_records_the_re
     assert!(!holds.contains("manual"), "{holds}");
     assert!(read_under_the_task(&store).contains(&"lifecycle/".to_string()));
 }
+
+#[test_id(tb1u41p)]
+#[test]
+fn an_item_holding_an_ask_is_sent_no_supersede_until_the_ask_is_answered() {
+    let store = LcStore::serving("supersede-duty-asked");
+    store.ok(&["create-bead", "sp-new", "--repo", "spira", "--ready"]);
+    held_for(&store, "sp-old", "sp-new");
+    store.ok(&[
+        "event",
+        "bead",
+        "sp-old",
+        "--expect",
+        "READY",
+        "--version",
+        "1",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Hold":{"kind":"Ask","cause":"operator-question","detail":"which successor?"}}"#,
+    ]);
+    let landed = serde_json::json!([{"bead_id": "sp-new", "state": "LANDED"}]);
+    let (mut rig, stream, tick) = rig(&store, Some(landed));
+    rig.tick(stream, tick.clone()).expect("the tick runs");
+    rig.advance(0)
+        .expect("the successor's state is read at once");
+    assert!(store_calls(&rig).is_empty(), "{:?}", store_calls(&rig));
+
+    store.ok(&[
+        "event",
+        "bead",
+        "sp-old",
+        "--expect",
+        "READY",
+        "--version",
+        "2",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Reply":{"message_id":"m1"}}"#,
+    ]);
+    rig.advance(90_000).expect("the next interval runs");
+    rig.tick(stream, tick).expect("the tick runs");
+    assert_eq!(
+        store_calls(&rig)[0],
+        ["supersede", "sp-old", "sp-new", "supersede-duty"]
+    );
+}

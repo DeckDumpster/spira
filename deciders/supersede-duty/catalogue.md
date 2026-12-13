@@ -4,7 +4,7 @@
 
 **Reads:** Every manual hold that is a supersede request, and the states of its successors
 
-**Writes or publishes:** Supersedes the item when the successor landed, lifts the hold otherwise, then the bd-side supersede and the evidence note, each a `store.call`; condition on `watch/supersede-duty/<id>`
+**Writes or publishes:** Supersedes the item when the successor landed, lifts the hold otherwise (an item holding an operator ask is superseded only once the ask is answered), then the bd-side supersede and the evidence note, each a `store.call`; condition on `watch/supersede-duty/<id>`
 
 **Library:** `decider` (the scheduler reads the store and runs the calls)
 
