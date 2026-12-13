@@ -7,6 +7,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod keep;
 mod read;
 mod steps;
 

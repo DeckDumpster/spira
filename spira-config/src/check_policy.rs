@@ -521,7 +521,27 @@ fn walk(root: &Path, rel: &Path, out: &mut String) -> Result<(), String> {
 /// The policy registered for `repo` in the document `spec` names, read without the rest of the
 /// schema: a policy that cannot be read is an `Err` and never an absent one.
 pub fn read_in(spec: &Path, repo: &str) -> Result<Option<CheckPolicy>, String> {
+    of(&crate::merge_layers(&spec.to_string_lossy())?, repo)
+}
+
+/// Every image a `check` or `round_check` of an `offline` policy names, over all registered
+/// repositories. One unreadable policy is an `Err`: a partial answer would read as "unused".
+pub fn offline_images_in(spec: &Path) -> Result<BTreeSet<String>, String> {
     let merged = crate::merge_layers(&spec.to_string_lossy())?;
+    let mut images = BTreeSet::new();
+    let repos = merged.get("repo").and_then(|r| r.as_table());
+    for name in repos.into_iter().flat_map(|r| r.keys()) {
+        if let Some(p) = of(&merged, name)?.filter(|p| p.isolation == Some(Isolation::Offline)) {
+            images.extend(p.check.into_iter().chain(p.round_check).map(|c| c.image));
+        }
+    }
+    Ok(images)
+}
+
+fn of(
+    merged: &toml::map::Map<String, toml::Value>,
+    repo: &str,
+) -> Result<Option<CheckPolicy>, String> {
     let Some(value) = merged
         .get("repo")
         .and_then(|r| r.get(repo))

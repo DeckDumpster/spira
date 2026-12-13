@@ -4,8 +4,9 @@
 
 use deciders::host_wire::{self as wire, UnitStep};
 
-use spira_config::container_backend::Backend;
+use spira_config::container_backend::{Backend, Cleanup, CLEANUP_KEY};
 
+use crate::keep;
 use crate::read::{self, Client, Host};
 
 /// One program a step runs, with the environment variables removed from its call.
@@ -13,18 +14,23 @@ pub struct Cmd {
     pub program: String,
     pub args: Vec<String>,
     pub scrub: &'static [&'static str],
+    /// The client whose offline images are kept before this command may run.
+    pub keeping: Option<Client>,
 }
 
-/// What a step runs, in order, and why it cannot run the part that needs the container backend.
+/// What a step runs, in order, why it cannot run the part that needs the container backend, and
+/// what it says of the part it leaves to others.
 pub struct Plan {
     pub cmds: Vec<Cmd>,
     pub refused: Option<String>,
+    pub left: Option<String>,
 }
 
-/// The programs and arguments `step` runs, in order. `backend` is asked only by a step that
-/// runs a container client.
+/// The programs and arguments `step` runs, in order. `cleanup` is asked only by the disk prune,
+/// and `backend` only by a step that runs a container client.
 pub fn argv(
     seams: &reconciler::Seams,
+    cleanup: &dyn Fn() -> Result<Cleanup, String>,
     backend: &dyn Fn() -> Result<Backend, String>,
     step: &str,
     input: &str,
@@ -41,9 +47,11 @@ pub fn argv(
         program: program.clone(),
         args,
         scrub: &[],
+        keeping: None,
     };
     let systemctl = |args: Vec<String>| vec![plain(&seams.systemctl, args)];
     let mut refused = None;
+    let mut left = None;
     let cmds = match step {
         wire::UNIT_START => systemctl(words(&["--user", "start", &unit()?.unit])),
         wire::UNIT_ENABLE => {
@@ -63,16 +71,25 @@ pub fn argv(
         ])),
         wire::DISK_PRUNE => {
             let mut cmds = vec![plain(&seams.target_reap, vec![])];
-            match backend() {
-                Ok(b) => {
-                    let client = Client::of(b, seams);
+            match cleanup().and_then(|owner| match owner {
+                Cleanup::External => Ok(None),
+                Cleanup::Spira => backend().map(Some),
+            }) {
+                Ok(Some(b)) => {
                     for verb in ["image", "volume"] {
+                        let client = Client::of(b.clone(), seams);
                         cmds.push(Cmd {
                             program: client.program.clone(),
                             args: client.argv(&[verb, "prune", "-f"]),
                             scrub: client.scrub(),
+                            keeping: (verb == "image").then_some(client),
                         });
                     }
+                }
+                Ok(None) => {
+                    left = Some(format!(
+                        "container cleanup belongs to the deployment ({CLEANUP_KEY} = external)"
+                    ))
                 }
                 Err(e) => refused = Some(e),
             }
@@ -82,7 +99,11 @@ pub fn argv(
         wire::COCKPIT_ENSURE => vec![plain(&seams.layout, words(&["ensure"]))],
         other => return Err(format!("no step {other:?}")),
     };
-    Ok(Plan { cmds, refused })
+    Ok(Plan {
+        cmds,
+        refused,
+        left,
+    })
 }
 
 /// Runs `step`; the answer names each program that ran, and a failure every one that failed.
@@ -90,15 +111,27 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
     if let Some(why) = host.held() {
         return Err(why);
     }
-    let plan = argv(&host.seams()?, &|| read::declared(host), step, input)?;
+    let cleanup = || Cleanup::parse(&host.cfg(CLEANUP_KEY)?);
+    let plan = argv(
+        &host.seams()?,
+        &cleanup,
+        &|| read::declared(host),
+        step,
+        input,
+    )?;
     let mut ran = vec![];
     let mut failed = vec![];
     for Cmd {
         program,
         args,
         scrub,
+        keeping,
     } in &plan.cmds
     {
+        if let Some(Err(e)) = keeping.as_ref().map(|c| keep::offline_images(host, c)) {
+            failed.push(e);
+            continue;
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         ran.push(format!("{program} {}", args.join(" ")).trim().to_string());
         if let Err(e) = host.run(program, &args, scrub) {
@@ -106,6 +139,7 @@ pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
         }
     }
     failed.extend(plan.refused);
+    ran.extend(plan.left);
     if failed.is_empty() {
         Ok(ran.join(" ; "))
     } else {
@@ -187,7 +221,9 @@ mod tests {
             assert!(why.contains(key), "{why}");
             assert_eq!(host.ran(), ["target-reap"]);
         }
-        let host = Fake::default();
+        let mut host = Fake::default();
+        host.config
+            .insert("SPIRA_CONTAINER_CLEANUP".into(), "spira".into());
         let why = run(&host, wire::DISK_PRUNE, "{}").unwrap_err();
         assert!(why.contains("SPIRA_CONTAINER_BACKEND"), "{why}");
         assert_eq!(host.ran(), ["target-reap"]);
@@ -222,6 +258,23 @@ mod tests {
         let host = Fake::default();
         assert!(run(&host, wire::UNIT_START, r#"{"unit":"--all"}"#).is_err());
         assert!(host.ran().is_empty());
+    }
+
+    #[test_id(t0a2elb)]
+    #[test]
+    fn a_missing_or_unknown_cleanup_owner_is_refused_naming_the_key_and_prunes_nothing() {
+        for owner in [None, Some("deployment")] {
+            let mut host = Fake::declaring("podman", "");
+            host.config.remove("SPIRA_CONTAINER_CLEANUP");
+            if let Some(owner) = owner {
+                host.config
+                    .insert("SPIRA_CONTAINER_CLEANUP".into(), owner.into());
+            }
+            let why = run(&host, wire::DISK_PRUNE, "{}").unwrap_err();
+            assert!(why.contains("SPIRA_CONTAINER_CLEANUP"), "{why}");
+            assert_eq!(host.ran(), ["target-reap"]);
+            assert!(host.client_calls().is_empty());
+        }
     }
 
     #[test_id(thxlaqz)]
