@@ -362,15 +362,17 @@ fn newest_close(raw: &str) -> Option<String> {
 /// readable instant there, those of the online window. The watermark moves only over closes read.
 pub fn detect_invalid_closed(cfg: &Config, door: &LcClient) -> String {
     let mark_file = watermark_path(cfg);
+    // One reading: a second one could tick over and add a slice.
+    let now = crate::timefmt::now();
     let mark = mark_file
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| t.trim().to_string())
         .filter(|t| crate::timefmt::parse_rfc3339(t).is_some())
         // Never no bound: a read of every close is cut at the request deadline and moves no mark.
-        .unwrap_or_else(|| crate::timefmt::utc_stamp(crate::timefmt::now() - ONLINE_WINDOW_SECS));
+        .unwrap_or_else(|| crate::timefmt::utc_stamp(now - ONLINE_WINDOW_SECS));
     // A part is kept: a mark that had to be read whole to move would fall further behind with every refusal.
-    let Some(ClosedRead { rows: raw, .. }) = read_closed(cfg, door, &mark) else {
+    let Some(ClosedRead { rows: raw, .. }) = read_closed(cfg, door, &mark, now) else {
         return String::new();
     };
     if let (Some(p), Some(newest)) = (&mark_file, newest_close(&raw)) {
@@ -389,7 +391,7 @@ pub fn detect_invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -
 /// [`detect_invalid_closed_since`] that keeps a refused read apart from an answered empty one:
 /// `None` is the store not answering, `Some("")` is it answering with no invalid close.
 pub fn invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -> Option<String> {
-    read_closed(cfg, door, after)
+    read_closed(cfg, door, after, crate::timefmt::now())
         .filter(|read| read.complete)
         .map(|read| classify_closed(&read.rows, cfg))
 }
@@ -405,9 +407,8 @@ struct ClosedRead {
 
 /// The scope's closes after `after`, a slice per request, oldest first; `None` when the first is
 /// refused or `after` is no instant.
-fn read_closed(cfg: &Config, door: &LcClient, after: &str) -> Option<ClosedRead> {
+fn read_closed(cfg: &Config, door: &LcClient, after: &str, now: i64) -> Option<ClosedRead> {
     let mut from = crate::timefmt::parse_rfc3339(after)?;
-    let now = crate::timefmt::now();
     let mut lower = after.to_string();
     let mut seen = HashSet::new();
     let mut rows: Vec<serde_json::Value> = Vec::new();
