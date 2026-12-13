@@ -85,7 +85,7 @@ info)
 run)
     all=("$@")
     name="" detached=0 stdin=0
-    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
+    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; --cidfile) [ -e "$2" ] && exit 125; echo stubid > "$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
     [ "$stdin" = 0 ] || cat >/dev/null
     if [ -n "${STUB_RUNS:-}" ]; then
         mkdir -p "$STUB_RUNS"
@@ -945,6 +945,39 @@ fn round_image_preflight_passes_when_setup_exits_zero_and_is_red_with_the_failin
         );
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tfx14n7)]
+#[test]
+fn round_image_preflight_names_its_container_in_a_cid_file_in_either_plan_and_removes_it() {
+    for b in BOTH {
+        for plan in [
+            "plan=setup",
+            "plan=package-list\napt_line=apt-get install -y x",
+        ] {
+            let rig = Rig::new(b);
+            rig.disk("1:1", 0);
+            rig.disk("2:2", 0);
+            write(
+                rig.dir.join("plan"),
+                &format!("{plan}\nnpaths=3\ntouched=flake.nix\n"),
+            );
+            let (rc, out) = rig.preflight(&["--force"]);
+            assert_eq!(rc, 0, "{out}");
+            let args = rig.run_files(".args");
+            assert_eq!(args.len(), 1, "{args:?}");
+            let name = args[0].file_stem().unwrap().to_str().unwrap().to_string();
+            assert!(name.starts_with("spira-round-image-preflight-"), "{name}");
+            let cid = Path::new(system_paths::TMP).join(format!("{name}.cid"));
+            let run = std::fs::read_to_string(&args[0]).unwrap();
+            assert!(
+                run.contains(&format!("--cidfile\0{}\0", cid.display())),
+                "{run:?}"
+            );
+            assert!(!cid.exists(), "cid file left: {}", cid.display());
+        }
     }
 }
 
