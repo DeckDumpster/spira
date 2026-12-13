@@ -1241,11 +1241,11 @@ impl Run<'_> {
     }
 }
 
-/// How a streak identity reads in a note or log line.
 fn pre_session_reason(why: Option<&str>) -> String {
     why.map(|w| format!("\nReason: {w}")).unwrap_or_default()
 }
 
+/// How a streak identity reads in a note or log line.
 fn stuck_at(identity: &str) -> String {
     if identity.is_empty() {
         "no commits of its own".into()

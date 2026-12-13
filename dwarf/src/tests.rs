@@ -5290,6 +5290,10 @@ pub(crate) mod verdict_run {
         let dir = testkit::TempDir::new("dwarf-pre-session-why");
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert(
+            "SPIRA_MAIL".into(),
+            dir.path().join("mail").display().to_string(),
+        );
         let ledger = dir.path().join("dwarf-ledger.log");
         let (seam, exec) = (
             Unverified(Seams(Default::default())),
@@ -5396,8 +5400,21 @@ pub(crate) mod verdict_run {
     #[test_id(tnd8yt5)]
     #[test]
     fn a_non_zero_pre_session_exit_writes_its_reason_to_the_log_and_the_note() {
-        let got = attempt_ends(|_, _| Err(Abort::Exit(3, "no land ref".into())));
-        assert_explained(&got, "Pre-session death (rc=3)", &["no land ref"]);
+        let got = attempt_ends(|r, dir| {
+            r.s.repo = dir.join("no-repo");
+            r.s.repo_name = "nowhere".into();
+            std::thread::scope(|sc| {
+                let done = r.work(sc);
+                r.hb_shutdown
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                done
+            })
+        });
+        assert_explained(
+            &got,
+            "Pre-session death (rc=1)",
+            &["repo:nowhere's land ref cannot be resolved"],
+        );
     }
 
     #[test_id(t75hnb2)]

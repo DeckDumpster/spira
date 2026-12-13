@@ -323,7 +323,6 @@ mod tests {
         lines.into_inner().unwrap()
     }
 
-    // covers: UC-safety-fences-21
     struct RefusesMove;
     impl Git for RefusesMove {
         fn git(&self, _: &Path, _: &[&str]) -> crate::util::Out {
@@ -343,6 +342,7 @@ mod tests {
         assert!(why.contains("rename to"), "{why}");
     }
 
+    // covers: UC-safety-fences-21
     #[test_id(td0nalm)]
     #[test]
     fn a_failed_hook_install_is_said_aloud_with_the_worktree_and_the_reason_and_a_good_one_is_silent(

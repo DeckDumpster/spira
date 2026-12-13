@@ -1972,7 +1972,7 @@ impl<'a> Run<'a> {
 
     // ==== the armed region =============================================================
 
-    fn work<'s>(&mut self, sc: &'s std::thread::Scope<'s, '_>) -> Result<(), Abort>
+    pub(crate) fn work<'s>(&mut self, sc: &'s std::thread::Scope<'s, '_>) -> Result<(), Abort>
     where
         'a: 's,
     {
