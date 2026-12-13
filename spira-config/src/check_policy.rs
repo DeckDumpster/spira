@@ -18,6 +18,9 @@ pub struct CheckPolicy {
     /// The isolation every gate and round check of the policy runs under; absent, they run as a tree's tiers do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
+    /// `false`: a queue.local repository lands no change by lint, a text-only one included; absent, `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_lands_by_lint: Option<bool>,
     #[serde(default)]
     pub check: Vec<Check>,
     /// The checks a round of the repository runs on its head; a `queue.local` policy has them.
@@ -276,6 +279,10 @@ impl CheckPolicy {
             }
         }
         Ok(fixtures)
+    }
+
+    pub fn text_lands_by_lint(&self) -> bool {
+        self.text_lands_by_lint.unwrap_or(true)
     }
 
     pub fn check_named(&self, name: &str) -> Option<&Check> {
@@ -681,6 +688,22 @@ mod tests {
             unprofiled_round.round_identity(),
             profiled_round.round_identity()
         );
+    }
+
+    #[test_id(tdp4d6k)]
+    #[test]
+    fn a_text_lands_by_lint_opt_out_round_trips_and_absent_means_it_lands() {
+        let text = format!("text_lands_by_lint = false\n{GOOD}{WITH_ROUND}");
+        let off = CheckPolicy::parse("r", &text).unwrap();
+        assert!(!off.text_lands_by_lint());
+        let shown = off.to_toml().unwrap();
+        assert!(shown.contains("text_lands_by_lint = false"), "{shown}");
+        assert_eq!(CheckPolicy::parse("r", &shown).unwrap(), off);
+        let plain = CheckPolicy::parse("r", &format!("{GOOD}{WITH_ROUND}")).unwrap();
+        assert!(plain.text_lands_by_lint());
+        assert!(!plain.to_toml().unwrap().contains("text_lands_by_lint"));
+        assert_eq!(off.identity(), plain.identity());
+        assert_eq!(off.round_identity(), plain.round_identity());
     }
 
     #[test_id(t3db5c3)]
