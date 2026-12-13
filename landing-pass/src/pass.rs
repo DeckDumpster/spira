@@ -1250,8 +1250,7 @@ impl<'a> Pass<'a> {
             ));
             return Flow::Next;
         }
-        let fix = is_base_fix(bead.external_ref.as_deref(), name);
-        match q.enqueue(&GateJob::new(name, br, id, tip, fix).with_priority(bead.priority).with_express(bead.express)) {
+        match q.enqueue(&self.gate_job(w, br, id, bead, tip)) {
             Ok(true) => {
                 self.log(&format!("CHECK6 {id}: {br} queued for gate-worker at {tip}"));
             }
@@ -1261,6 +1260,54 @@ impl<'a> Pass<'a> {
         Flow::Next
     }
 
+    fn gate_job(&self, w: &Walk, br: &str, id: &str, bead: &BeadRow, tip: &str) -> GateJob {
+        let name = &w.repo.name;
+        let fix = is_base_fix(bead.external_ref.as_deref(), name);
+        // What cannot be told counts, as the cut holds such a tip out too. A manual hold keeps
+        // the item out whatever its gate says, so its job gives way like any other.
+        let held = bead
+            .holds
+            .iter()
+            .any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) == Some("manual"));
+        let gate_owned = !held && !matches!(self.gate_owned_change(w, br, tip), Ok(None));
+        GateJob::new(name, br, id, tip, fix)
+            .with_priority(bead.priority)
+            .with_express(bead.express)
+            .with_gate_owned(gate_owned)
+    }
+
+    /// The gate-owned paths and the landing ref's commit when `tip` changes one of them; an
+    /// `Err` says what could not be read.
+    fn gate_owned_change(
+        &self,
+        w: &Walk,
+        br: &str,
+        tip: &str,
+    ) -> Result<Option<(Vec<String>, String)>, String> {
+        let (path, name) = (&w.repo.path, &w.repo.name);
+        let owned = gate::def::owned(
+            self.lib.gate_owned(name),
+            self.git.read_at(path, &w.base, gate::def::PATH),
+        )
+        .map_err(|e| format!("whether {br} changes a path its gate owns cannot be told: {e}"))?;
+        if owned.is_empty() {
+            return Ok(None);
+        }
+        let now = self.base_sha(w);
+        if now.is_empty() {
+            return Err(format!("the landing ref {} did not resolve", w.base));
+        }
+        let from = self
+            .git
+            .merge_base(path, &now, tip)
+            .ok_or_else(|| format!("where {br} forked from {now} could not be read"))?;
+        let changed = self
+            .git
+            .changed_paths(path, &from, tip)
+            .ok_or_else(|| format!("the paths {br} changes at {tip} could not be read"))?;
+        Ok((!gate::def::touched(&owned, &changed).is_empty()).then_some((owned, now)))
+    }
+
     /// Why a filed PASS may not certify `tip`: it changes a path its repository's gate owns, and
     /// the gate judged it on a landing ref whose gate-owned files have since changed, or the
     /// pass cannot be compared with the landing ref. None when the pass stands.
@@ -1268,32 +1315,12 @@ impl<'a> Pass<'a> {
         if run.outcome != GateOutcome::Pass {
             return None;
         }
-        let (path, name) = (&w.repo.path, &w.repo.name);
-        let owned = match gate::def::owned(
-            self.lib.gate_owned(name),
-            self.git.read_at(path, &w.base, gate::def::PATH),
-        ) {
-            Ok(o) if o.is_empty() => return None,
-            Ok(o) => o,
-            Err(e) => {
-                return Some(format!(
-                    "whether {br} changes a path its gate owns cannot be told: {e}"
-                ))
-            }
+        let (owned, now) = match self.gate_owned_change(w, br, tip) {
+            Ok(Some(change)) => change,
+            Ok(None) => return None,
+            Err(e) => return Some(e),
         };
-        let now = self.base_sha(w);
-        if now.is_empty() {
-            return Some(format!("the landing ref {} did not resolve", w.base));
-        }
-        let Some(from) = self.git.merge_base(path, &now, tip) else {
-            return Some(format!("where {br} forked from {now} could not be read"));
-        };
-        let Some(changed) = self.git.changed_paths(path, &from, tip) else {
-            return Some(format!("the paths {br} changes at {tip} could not be read"));
-        };
-        if gate::def::touched(&owned, &changed).is_empty() {
-            return None;
-        }
+        let path = &w.repo.path;
         let Some(judged) = run.merged_onto() else {
             return Some(format!("it changes a path its gate owns and the pass records no landing-ref commit it was judged on; the landing ref is {now}"));
         };

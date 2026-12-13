@@ -52,6 +52,9 @@ pub struct Job {
     pub fix: bool,
     #[serde(default)]
     pub express: bool,
+    /// The tip changes the gate's own files, so no round takes it until this gate passes it.
+    #[serde(default)]
+    pub gate_owned: bool,
     pub priority: u8,
     pub enqueued_ms: u64,
 }
@@ -59,6 +62,11 @@ pub struct Job {
 impl Job {
     pub fn key(&self) -> String {
         format!("{}.{}.{}", self.repo, self.branch, self.tip)
+    }
+
+    /// Whether the job is claimed, and left running, while a host round is open.
+    pub fn keeps_host(&self) -> bool {
+        self.express || self.gate_owned
     }
 }
 
@@ -85,7 +93,8 @@ pub struct Snapshot {
     pub run_dir: String,
     #[serde(default)]
     pub now_ms: u64,
-    /// A round placed on this host holds the host round slot; only an express job is claimed meanwhile.
+    /// A round placed on this host holds the host round slot; only a job that [`Job::keeps_host`]
+    /// is claimed meanwhile.
     #[serde(default)]
     pub host_round_open: bool,
     /// The host's io pressure `some avg10`; `None` when it could not be read.
@@ -259,9 +268,10 @@ pub struct Filing {
     pub finished_ms: u64,
 }
 
-/// Whether a queued job may start now: a host round holds back every job but an express one.
-pub fn startable_now(express: bool, host_round_open: bool) -> bool {
-    express || !host_round_open
+/// Whether a queued job may start now: a host round holds back every job but one that keeps
+/// the host.
+pub fn startable_now(keeps_host: bool, host_round_open: bool) -> bool {
+    keeps_host || !host_round_open
 }
 
 /// Whether a gate may start with `running` others held: a second one waits while a round
@@ -282,19 +292,21 @@ pub fn order_key(
     (!fix, !express, priority, running_in_repo, queued)
 }
 
-/// The job every slot takes next from the one queue.
+/// The job every slot takes next from the one queue: [`order_key`], with a gate-owned job ahead
+/// of every priority number so a backlog cannot hold it past its bound.
 pub fn pick(snap: &Snapshot) -> Option<Job> {
     let running = |repo: &str| snap.running_by_repo.get(repo).copied().unwrap_or(0) as usize;
     snap.inbox
         .iter()
         .min_by_key(|j| {
-            order_key(
+            let (fix, express, priority, running, queued) = order_key(
                 j.fix,
                 j.express,
                 i64::from(j.priority),
                 running(&j.repo),
                 u128::from(j.enqueued_ms),
-            )
+            );
+            (fix, express, !j.gate_owned, priority, running, queued)
         })
         .cloned()
 }
@@ -469,10 +481,10 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
     now_ms.saturating_sub(since) > STUCK_MS
 }
 
-/// A non-express gate gives the host to a round: an unasked leg's claim goes back to the queue, a
+/// A gate that does not keep the host gives it to a round: an unasked leg's claim goes back to the queue, a
 /// running or starting one is asked to cancel, again on each pass until it ends.
 fn yield_to_round(slot: &mut Slot, i: usize, job: &Job, snap: &Snapshot) -> Option<Effect> {
-    if !snap.host_round_open || job.express {
+    if !snap.host_round_open || job.keeps_host() {
         return None;
     }
     let running_or_starting = !slot.leg_started || snap.legs.get(&i).is_some_and(|l| l.running);
@@ -489,7 +501,7 @@ fn yield_to_round(slot: &mut Slot, i: usize, job: &Job, snap: &Snapshot) -> Opti
 
 /// What the observe's snapshot moves each slot to. A claimed file the slot's carry does not hold
 /// goes back to the inbox. An idle slot claims the next job while host
-/// admission has room and, while a host round is open, only an express one; a slot whose leg
+/// admission has room and, while a host round is open, only one that keeps the host; a slot whose leg
 /// ended moves on to filing; a slot stuck on an answer is recovered.
 fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
     let mut next = carry.clone();
@@ -516,7 +528,7 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
     let mut free = snap.free_slots;
     let mut running = held.len();
     let startable =
-        |j: &&Job| !held.contains(&j.key()) && startable_now(j.express, snap.host_round_open);
+        |j: &&Job| !held.contains(&j.key()) && startable_now(j.keeps_host(), snap.host_round_open);
     let mut queue = Snapshot {
         inbox: snap.inbox.iter().filter(startable).cloned().collect(),
         ..snap.clone()

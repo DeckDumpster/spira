@@ -88,6 +88,7 @@ pub fn task_job(j: &landing_pass::gateq::Job) -> Job {
         bead: j.bead.clone(),
         fix: j.fix,
         express: j.express,
+        gate_owned: j.gate_owned,
         priority: j.priority.clamp(0, i64::from(u8::MAX)) as u8,
         enqueued_ms: (j.queued / 1_000_000) as u64,
     }
@@ -407,6 +408,14 @@ mod tests {
         assert_eq!(get("SPIRA_RELEASE"), Some("rel"));
         assert_eq!(get("SPIRA_TOML"), Some("cfg"));
         assert_eq!(get("PATH"), Some("rel/bin:rel/spira:tail"));
+    }
+
+    #[test_id(tydd7hm)]
+    #[test]
+    fn the_job_the_decider_reads_carries_the_queues_gate_owned_mark() {
+        let job = landing_pass::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false)
+            .with_gate_owned(true);
+        assert!(crate::gate_worker::task_job(&job).gate_owned);
     }
 
     #[test_id(t0c0q7h)]
