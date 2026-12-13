@@ -24,7 +24,7 @@ without `law-`.
 | `show <slug \| §N.M>` | one statute's text, following pointers from old numbers and retired slugs |
 | `code [--check] [--texts <dir>]` | regenerate the book in the wiki checkout, or report drift |
 | `code --land` | bring the book up to date with the store, commit and push it |
-| `audit [--file --for <persona> [--repo <name>] [--max <n>]]` | list statutes and rune files that name a tool, verb, skill or path the release lacks; optionally file beads |
+| `audit [--file --for <persona> [--repo <name>] [--max <n>]]` | list statutes, rune files and published texts that name a tool, verb, skill or path the release lacks; optionally file beads |
 | `render-memories [<prefixes> [<budget> [<core>]]]` | print the statute section of a session prompt |
 | `system-prompt-split <sysfile> <taskfile> <statutes> <prompt>` | split a rendered prompt at `<!-- task -->` into two files |
 
@@ -140,8 +140,13 @@ in a plugin the release's marketplace lists. The audit reports every unshipped o
 `spira-lint/persona-prompt-refs-allow` holds them back in the gate only. A script's verb is read from its text. A
 compiled tool, or the one a wrapper script hands over to, is asked: `<tool> --verbs`, with an empty
 environment and a deadline, once per run. A tool that cannot answer is reported as one it cannot tell for,
-and its verbs are not judged; the run then exits 2. With `--file` it files one bead per finding not already named by an open bead,
-up to `--max`.
+and its verbs are not judged; the run then exits 2.
+
+It also reads the published texts of the release's source tree (the string literals and `spira-pub` script words
+`spira-lint`'s `published-command-refs` reads, recognised the same way) and prints `<path>:<line>: <token>` for
+each name the release lacks, then how many texts named one. No allowance applies. A release holding no workspace
+source is refused. With `--file` it files one bead per finding not already named by an open bead
+(a published text's finding is one path and token), up to `--max`.
 
 ## How it fails
 

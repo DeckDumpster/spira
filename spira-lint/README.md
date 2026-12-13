@@ -85,7 +85,7 @@ They come in two shapes.
 
 | Shape | Entry | How it stays exact |
 |---|---|---|
-| Count list | `<count>`, or `<count> <key>` where the rule counts a class of site separately (a variable name, a state class). No path: the allowance is a number of sites, found wherever the allowed code now is, so renaming, moving or splitting a file edits no allow file. A line of any other shape, a path among them, does not read, and the rule is refused. | The sites of a key over its count all fail and are printed; a count the sites no longer fill fails until it is lowered or removed; a count above the one the branch's base allowed fails. A site added anywhere, to a moved file or a new one, is over the count. |
+| Count list | `<count>`, or `<count> <key>` where the rule counts a class of site separately (a variable name, a state class, a named command). No path: the allowance is a number of sites, found wherever the allowed code now is, so renaming, moving or splitting a file edits no allow file. A line of any other shape, a path among them, does not read, and the rule is refused. | The sites of a key over its count all fail and are printed; a count the sites no longer fill fails until it is lowered or removed; a count above the one the branch's base allowed fails. A site added anywhere, to a moved file or a new one, is over the count. |
 | Exact list | A path, a regex or a `file:function` pair that names a thing by identity: `fence-scripts`, `lib-sh-shims`, `payload-argv-lint`, and `config-env-read` (a path with the reason it cannot resolve the key). | A listed entry with nothing left to allow is a finding against the list. |
 
 `--emit-allow` writes a count list for every rule in the first shape. It reports every site, so the list it prints is the count the tree has now.
@@ -115,11 +115,11 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock`, `workspace-license` and `persona-prompt-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock`, `workspace-license`, `persona-prompt-refs` and `published-command-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
@@ -184,6 +184,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `plan-matrix` | A Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |
 | `process-exit-in-library` | A call to `process::exit` outside `fn main`. | `spira-lint/process-exit-in-library-allow` |
+| `published-command-refs` | A published text naming a `*.sh` script, or a `tool verb` pair, the tree does not ship. The texts are every string literal outside test code in a workspace member (path arguments excepted) and every argument word of a `*.sh` that runs `spira-pub`. A bare pair counts in backticks, at the start of a text or after `: `, `; ` or `(`, for shipped tools only. Names resolve as `persona-prompt-refs` resolves them; `rule audit` reads the same texts in a release. | `spira-lint/published-command-refs-allow` (`<count> <token>`, the token as the finding names it) |
 | `release-spawn-env` | A release binary spawning `bash` or a script without putting its own release first on `PATH`. | `spira-lint/release-spawn-env-allow` |
 | `release-state-readers` | Operator-facing tooling reading release history files or the `current` link instead of `release status --json`. | `spira-lint/release-state-readers-allow` |
 | `release-tool-exec` | Executing a release-shipped tool by bare name instead of resolving it through the release. | `spira-lint/release-tool-exec-allow` |

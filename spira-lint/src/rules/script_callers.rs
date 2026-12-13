@@ -116,7 +116,7 @@ const WATCHERS: &str = "spira/watchers";
 /// Every `.sh`/`.py`-named literal argument to `PathBuf::from`/`Path::new`/`Command::new`
 /// in `src`, as (byte offset of the literal text, the text) — only where the capture itself
 /// is bytes the lexer classified as a literal (defensive; the regex already requires a `"`).
-fn literal_candidates(cl: &rust::Classified) -> Vec<(usize, String)> {
+pub(crate) fn literal_candidates(cl: &rust::Classified) -> Vec<(usize, String)> {
     let text = cl.without_comments();
     let s = String::from_utf8_lossy(&text);
     let mut out = Vec::new();

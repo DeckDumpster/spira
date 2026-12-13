@@ -18,9 +18,9 @@ fn write(root: &Path, rel: &str, text: &str) {
 
 const SKILL: &str = "spira/claude-plugins/p/skills/x/SKILL.md";
 
-/// The findings `--diff <base>` reports once `rel` is rewritten, or deleted when `text` is
-/// `None`, and committed on a branch.
-fn after_branch_rewrites(tag: &str, rel: &str, text: Option<&str>) -> Vec<String> {
+/// The findings `rule` reports under `--diff <base>` once `rel` is rewritten, or deleted when
+/// `text` is `None`, and committed on a branch.
+fn after_branch_rewrites(rule: &str, tag: &str, rel: &str, text: Option<&str>) -> Vec<String> {
     let t = testkit::TempDir::new(tag);
     for (path, text) in [
         (
@@ -30,7 +30,10 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: Option<&str>) -> Vec<String
         ("queue/Cargo.toml", "[package]\nname = \"queue\"\n"),
         ("queue/src/main.rs", WITH_SUBMIT),
         ("work/Cargo.toml", "[package]\nname = \"work\"\n"),
-        ("work/src/main.rs", "fn main() {}\n"),
+        (
+            "work/src/main.rs",
+            "fn main() { \"next: queue submit\"; }\n",
+        ),
         (
             "spira/claude-plugins/.claude-plugin/marketplace.json",
             r#"{"plugins": [{"name": "p", "source": "./p"}]}"#,
@@ -54,13 +57,13 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: Option<&str>) -> Vec<String
     let scope = DiffScope::from_tree(&tree).unwrap();
     let result = run(&tree, &all_rules())
         .into_iter()
-        .find(|r| r.rule == NAME)
+        .find(|r| r.rule == rule)
         .expect("the rule is registered");
     result
         .outcome
         .unwrap()
         .iter()
-        .filter(|f| kept_by(Some(&scope), NAME, f))
+        .filter(|f| kept_by(Some(&scope), rule, f))
         .map(|f| f.to_string())
         .collect()
 }
@@ -69,7 +72,12 @@ fn after_branch_rewrites(tag: &str, rel: &str, text: Option<&str>) -> Vec<String
 #[test]
 fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
     assert_eq!(
-        after_branch_rewrites("prompt-verb", "queue/src/main.rs", Some("fn main() {}\n")),
+        after_branch_rewrites(
+            NAME,
+            "prompt-verb",
+            "queue/src/main.rs",
+            Some("fn main() {}\n")
+        ),
         vec![FINDING.to_string()]
     );
 }
@@ -79,17 +87,31 @@ fn a_verb_the_branch_removes_is_kept_at_a_prompt_it_did_not_touch() {
 fn a_bin_the_branch_renames_is_reported_where_a_prompt_still_names_it() {
     let renamed = "[package]\nname = \"queue\"\n[[bin]]\nname = \"q2\"\npath = \"src/main.rs\"\n";
     assert_eq!(
-        after_branch_rewrites("prompt-bin", "queue/Cargo.toml", Some(renamed)),
+        after_branch_rewrites(NAME, "prompt-bin", "queue/Cargo.toml", Some(renamed)),
         vec![FINDING.to_string()]
     );
 }
 
-// covers: UC-safety-fences-37
 #[test_id(t9bn8st)]
 #[test]
 fn a_skill_the_branch_deletes_is_reported_where_a_prompt_still_names_it() {
     assert_eq!(
-        after_branch_rewrites("prompt-skill", SKILL, None),
+        after_branch_rewrites(NAME, "prompt-skill", SKILL, None),
         vec!["persona-prompt-refs: spira/runes/p.md:2: skill x".to_string()]
+    );
+}
+
+// covers: UC-safety-fences-38
+#[test_id(t4ri6la)]
+#[test]
+fn a_verb_the_branch_removes_is_kept_at_a_published_literal_it_did_not_touch() {
+    assert_eq!(
+        after_branch_rewrites(
+            "published-command-refs",
+            "published-verb",
+            "queue/src/main.rs",
+            Some("fn main() {}\n")
+        ),
+        vec!["published-command-refs: work/src/main.rs:1: queue submit".to_string()]
     );
 }

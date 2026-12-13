@@ -19,7 +19,7 @@ fn clean(tok: &str) -> &str {
         .trim_end_matches(EDGE)
 }
 
-fn is_verb(tok: &str) -> bool {
+pub(crate) fn is_verb(tok: &str) -> bool {
     let mut c = tok.chars();
     c.next().is_some_and(|f| f.is_ascii_lowercase())
         && tok

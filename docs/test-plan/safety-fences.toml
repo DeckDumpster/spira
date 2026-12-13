@@ -165,3 +165,8 @@ statement = "the gate's container fences (`grafana-load`, `metrics-ready`, `roun
 id = "UC-safety-fences-37"
 tier = "T1"
 statement = "a persona prompt names only skills the release ships"
+
+[[use_case]]
+id = "UC-safety-fences-38"
+tier = "T0"
+statement = "a command any component publishes names a script, tool and verb the tree or release ships"

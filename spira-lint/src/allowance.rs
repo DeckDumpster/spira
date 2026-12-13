@@ -14,8 +14,26 @@ pub(crate) const FORM: &str = "how many sites the rule allows, as `<count>` or `
 /// Allowed counts per key, each with the line it was read from.
 pub type Allowed = BTreeMap<String, (usize, usize)>;
 
+/// What a rule's allow lines may carry after the count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keys {
+    None,
+    Word,
+    Phrase,
+}
+
+impl Keys {
+    fn of(rule: &dyn Rule) -> Keys {
+        match (rule.counts_by_key(), rule.keys_are_phrases()) {
+            (false, _) => Keys::None,
+            (true, false) => Keys::Word,
+            (true, true) => Keys::Phrase,
+        }
+    }
+}
+
 /// A line of any other shape is refused, a path among them: a rule that keeps one count takes no key.
-pub fn parse(file: &str, text: &str, keyed: bool) -> Result<Allowed, LintError> {
+pub fn parse(file: &str, text: &str, keys: Keys) -> Result<Allowed, LintError> {
     let mut out = Allowed::new();
     for (i, l) in text.lines().enumerate() {
         let t = l.trim();
@@ -32,9 +50,9 @@ pub fn parse(file: &str, text: &str, keyed: bool) -> Result<Allowed, LintError> 
         let n: usize = count
             .parse()
             .ok()
-            .filter(|_| !key.contains(char::is_whitespace))
+            .filter(|_| keys == Keys::Phrase || !key.contains(char::is_whitespace))
             .ok_or_else(|| bad("want `<count>` or `<count> <key>`"))?;
-        if !keyed && !key.is_empty() {
+        if keys == Keys::None && !key.is_empty() {
             return Err(bad("this rule keeps one count: want `<count>`"));
         }
         if n == 0 {
@@ -77,7 +95,7 @@ pub fn apply(
     file: &'static str,
     found: Vec<Finding>,
 ) -> Result<Vec<Finding>, LintError> {
-    let allowed = parse(file, &tree.read_text(file), rule.counts_by_key())?;
+    let allowed = parse(file, &tree.read_text(file), Keys::of(rule))?;
     let (mut sites, mut out) = (BTreeMap::<String, Vec<Finding>>::new(), Vec::new());
     for f in found {
         if rule.counts_as_site(&f) {
@@ -156,7 +174,7 @@ fn base_allowed(tree: &Tree, rule: &dyn Rule, file: &str) -> Result<Option<Allow
     let Some(text) = tree.show(&base, file) else {
         return Ok(None);
     };
-    match parse(file, &text, rule.counts_by_key()) {
+    match parse(file, &text, Keys::of(rule)) {
         Ok(allowed) => Ok(Some(allowed)),
         Err(e) if text.contains(FORM) => Err(e),
         Err(_) => Ok(None),

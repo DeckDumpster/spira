@@ -1,0 +1,72 @@
+# published-command-refs: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only published-command-refs --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+1 -fence.sh
+1 -lint.sh
+2 ../ami-setup.sh
+1 /health.sh
+1 activate.sh
+1 ami-setup.sh
+1 bead timeline
+1 claude-stub.sh
+2 concierge.sh not
+1 concierge.sh will
+1 conf-gen.sh could
+2 conf.d.keys.generated.sh
+1 conf.sh could
+1 conf.sh directly
+1 conf.sh gave
+1 conf.sh is
+2 conf.sh sourcing
+1 conf.sh was
+2 confine.sh could
+1 credential.helper=!git-credential-app.sh
+1 dwarf-amend-block.sh
+2 dwarf-fence.sh
+1 dwarf-mail-deliver.sh
+1 dwarves heading
+1 dwarves.sh what
+5 escape.sh
+1 exclude.sh is
+5 forge catch-up
+1 gate back-off
+3 gate placement
+1 hel.sh
+1 incident.sh dedup
+6 incident.sh file
+1 incident.sh systemd
+2 landing.sh
+1 lib.sh can
+1 lib.sh context
+1 lib.sh could
+1 lib.sh did
+6 lib.sh set
+1 path.endswith('.sh
+1 ready.sh in
+1 release download
+7 round-vm/ami-setup.sh
+1 round-vm/setup-attempt.sh
+3 round-vm/src/template.sh
+1 round-vm/wait-image.sh
+1 round-vm/wait-setup.sh
+1 run.sh
+1 schema.sh through
+1 spira doctor
+1 spira task
+1 spira-lc same-user
+1 spira/bdq.sh
+1 spira/conf-gen.sh cannot
+1 spira/conf-gen.sh could
+2 spira/conf.d.keys.generated.sh
+1 spira/ctx-meter.sh
+2 spira/hooks/session.sh
+1 spira/install.sh
+1 spira/testlib/lc-fixture.sh
+1 statute-check-hook.sh
+3 template.sh
+2 test-x.sh
+4 testlib.sh
+4 verdict.sh
+1 work skuld-amend
+1 work skuld-file
