@@ -9,10 +9,10 @@ Type=exec
 RuntimeDirectory=spira-test-docker
 RuntimeDirectoryMode=0700
 Delegate=yes
-ExecStartPre=/bin/mkdir -p -m 0700 @SPIRA_TEST_DOCKER_DIR@
+ExecStartPre=/bin/mkdir -p -m 0700 @TEST_DOCKER_DIR@
 ExecStartPre=/bin/rm -f @SPIRA_TEST_DOCKER_SOCKET@
 # Its own --root: a test never sees or removes a container or image of the operator's store.
-ExecStart=/usr/bin/podman --root @SPIRA_TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
+ExecStart=/usr/bin/podman --root @TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
 KillMode=mixed
 TimeoutStopSec=90
 Restart=always

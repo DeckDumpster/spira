@@ -633,10 +633,10 @@ pub(crate) use unit_env_words;
 macro_rules! test_docker_fn {
     () => {
         concat!(
-            "test_docker_ready() {\n    daemon_words=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    export SPIRA_TEST_DOCKER_HOST=\"${SPIRA_ROUND_TEST_DOCKER_HOST:-",
+            "test_docker_ready() {\n    daemon_words=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    export SPIRA_TEST_DOCKER_HOST=\"${ROUND_TEST_DOCKER_HOST:-",
             system_paths::round_docker_host!(),
             r#"}"
-    export SPIRA_TEST_DOCKER_BIN="${SPIRA_ROUND_TEST_DOCKER_BIN:-}"
+    export SPIRA_TEST_DOCKER_BIN="${ROUND_TEST_DOCKER_BIN:-}"
     local out client="${SPIRA_TEST_DOCKER_BIN:+$SPIRA_TEST_DOCKER_BIN/}docker"
     out="$(timeout 30 "$client" -H "$SPIRA_TEST_DOCKER_HOST" info --format '{{.SecurityOptions}}' 2>&1)" || true
     case "$out" in
@@ -6280,7 +6280,7 @@ mod tests {
                     .args(["-c", &script])
                     .current_dir(d.path())
                     .env_clear()
-                    .envs(named.map(|h| ("SPIRA_ROUND_TEST_DOCKER_HOST", h)))
+                    .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
                     .env("HOME", d.path())
                     .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
                     .output()

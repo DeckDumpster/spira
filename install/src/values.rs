@@ -94,10 +94,7 @@ impl HostValues {
             "SPIRA_TEST_DOCKER_SOCKET".into(),
             self.test_docker_socket.clone(),
         );
-        m.insert(
-            "SPIRA_TEST_DOCKER_DIR".into(),
-            dirname(&self.test_docker_socket),
-        );
+        m.insert("TEST_DOCKER_DIR".into(), dirname(&self.test_docker_socket));
         m.insert("DOLT".into(), self.dolt.clone());
         m.insert("SPIRA_PROD".into(), prod.clone());
         m.insert("SPIRA_INSTANCE".into(), self.instance.clone());

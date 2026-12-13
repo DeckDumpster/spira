@@ -114,19 +114,17 @@ mod tests {
     #[test_id(tz9epnt)]
     #[test]
     fn the_test_daemons_socket_is_under_the_run_directory_unless_declared_and_keeps_its_name() {
+        let d = testkit::TempDir::new("test-daemon-socket");
+        let run = d.path().display().to_string();
         assert_eq!(
-            test_docker_socket("", "/srv/run").as_deref(),
-            Ok("/srv/run/test-docker/spira-test-docker.sock")
+            test_docker_socket("", &run),
+            Ok(format!("{run}/test-docker/{TEST_SOCKET_NAME}"))
         );
-        assert_eq!(
-            test_docker_socket("/mnt/s/spira-test-docker.sock", "/srv/run").as_deref(),
-            Ok("/mnt/s/spira-test-docker.sock")
-        );
-        for bad in [
-            "/run/user/1000/podman/podman.sock",
-            "rel/spira-test-docker.sock",
-        ] {
-            let e = test_docker_socket(bad, "/srv/run").unwrap_err();
+        let declared = d.path().join(TEST_SOCKET_NAME).display().to_string();
+        assert_eq!(test_docker_socket(&declared, &run), Ok(declared.clone()));
+        let own = d.path().join("podman.sock").display().to_string();
+        for bad in [own, format!("rel/{TEST_SOCKET_NAME}")] {
+            let e = test_docker_socket(&bad, &run).unwrap_err();
             assert!(e.contains(TEST_SOCKET_KEY), "{bad}: {e}");
         }
     }

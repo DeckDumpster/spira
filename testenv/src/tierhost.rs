@@ -49,7 +49,7 @@ fn entry_of(req: &RunRequest) -> String {
     let env = req.env.iter().map(|(k, v)| match k.as_str() {
         // A pass placed on a host has that host's test daemon, and a VM the image's.
         "SPIRA_DOCKER_HOST" if v == image_daemon => {
-            format!("\"{k}=${{SPIRA_ROUND_TEST_DOCKER_HOST:-{v}}}\"")
+            format!("\"{k}=${{ROUND_TEST_DOCKER_HOST:-{v}}}\"")
         }
         _ => shell_word(&format!("{k}={v}")),
     });
@@ -245,8 +245,8 @@ mod tests {
         ] {
             let out = Command::new("bash")
                 .args(["-c", &entry_of(&req)])
-                .env_remove("SPIRA_ROUND_TEST_DOCKER_HOST")
-                .envs(named.map(|h| ("SPIRA_ROUND_TEST_DOCKER_HOST", h)))
+                .env_remove("ROUND_TEST_DOCKER_HOST")
+                .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
                 .output()
                 .unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);

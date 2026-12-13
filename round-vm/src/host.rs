@@ -369,7 +369,7 @@ pub fn test_daemon_env(
     let Ok(socket) = socket else {
         return Vec::new();
     };
-    let mut env = vec![("SPIRA_ROUND_TEST_DOCKER_HOST", format!("unix://{socket}"))];
+    let mut env = vec![("ROUND_TEST_DOCKER_HOST", format!("unix://{socket}"))];
     let client = path.and_then(|p| {
         std::env::split_paths(p)
             .map(|d| d.join("docker"))
@@ -379,7 +379,7 @@ pub fn test_daemon_env(
         .and_then(|c| c.canonicalize().ok())
         .and_then(|c| c.parent().map(Path::to_path_buf))
     {
-        env.push(("SPIRA_ROUND_TEST_DOCKER_BIN", dir.display().to_string()));
+        env.push(("ROUND_TEST_DOCKER_BIN", dir.display().to_string()));
     }
     env
 }
@@ -874,22 +874,23 @@ mod tests {
     fn a_host_pass_is_handed_the_configured_test_daemon_and_the_client_it_finds() {
         let d = crate::testutil::TempDir::new();
         std::fs::write(d.path().join("docker"), "").unwrap();
-        let run = |k: &str| (k == "SPIRA_RUN").then(|| "/srv/run".to_string());
+        let root = d.path().display().to_string();
+        let run = |k: &str| (k == "SPIRA_RUN").then(|| root.clone());
         let env = super::test_daemon_env(&run, Some(d.path().as_os_str()));
         let client = d.path().canonicalize().unwrap().display().to_string();
         assert_eq!(
             env,
             [
                 (
-                    "SPIRA_ROUND_TEST_DOCKER_HOST",
-                    "unix:///srv/run/test-docker/spira-test-docker.sock".to_string()
+                    "ROUND_TEST_DOCKER_HOST",
+                    format!("unix://{root}/test-docker/spira-test-docker.sock")
                 ),
-                ("SPIRA_ROUND_TEST_DOCKER_BIN", client),
+                ("ROUND_TEST_DOCKER_BIN", client),
             ]
         );
         let own = |k: &str| match k {
-            "SPIRA_RUN" => Some("/srv/run".to_string()),
-            "SPIRA_TEST_DOCKER_SOCKET" => Some("/run/docker.sock".to_string()),
+            "SPIRA_RUN" => Some(root.clone()),
+            "SPIRA_TEST_DOCKER_SOCKET" => Some(d.path().join("docker.sock").display().to_string()),
             _ => None,
         };
         assert_eq!(

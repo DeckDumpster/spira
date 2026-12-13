@@ -413,7 +413,7 @@ impl Config {
             })
             .unwrap_or_default();
         let test_dir = test_socket.rsplit_once('/').map_or("", |(d, _)| d);
-        m.insert("SPIRA_TEST_DOCKER_DIR".into(), test_dir.to_string());
+        m.insert("TEST_DOCKER_DIR".into(), test_dir.to_string());
         m.insert("SPIRA_TEST_DOCKER_SOCKET".into(), test_socket);
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
         m.insert(
