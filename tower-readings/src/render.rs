@@ -99,6 +99,7 @@ reading `?` is one this pass COULD NOT READ — never treat it as a zero.
 
   unsent branches (total)             {sp_unsent}
     in-flight (open bead)             {unsent_inflight}
+      held by a manual hold           {sp_unsent_held}  {sp_unsent_held_names}
     stranded (closed bead)            {sp_closed_stranded}
   oldest in-flight (hours)            {sp_unsent_oldest_h}
   oldest stranded (hours)             {sp_closed_stranded_oldest_h}
@@ -216,6 +217,8 @@ absence alone. File through `work`, in this order, for each finding:
         nv_worst_key = nv_worst_key,
         sp_unsent = d.env.g("SP_UNSENT"),
         unsent_inflight = d.unsent_inflight_disp,
+        sp_unsent_held = d.env.g("SP_UNSENT_HELD"),
+        sp_unsent_held_names = d.env.raw("SP_UNSENT_HELD_NAMES").unwrap_or("?"),
         sp_closed_stranded = d.env.g("SP_CLOSED_STRANDED"),
         sp_unsent_oldest_h = d.env.g("SP_UNSENT_OLDEST_H"),
         sp_closed_stranded_oldest_h = d.env.g("SP_CLOSED_STRANDED_OLDEST_H"),
@@ -300,5 +303,27 @@ fn disp(oldest_wait: Option<i64>) -> String {
     match oldest_wait {
         Some(w) => format!("{w}s"),
         None => "?".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::readings;
+
+    #[test_id(tdhxst6)]
+    #[test]
+    fn the_hel_shows_how_many_unsent_branches_are_manually_held_and_names_them() {
+        let mut d = readings(1_000_000);
+        d.env.set("SP_UNSENT_HELD", "1");
+        d.env.set("SP_UNSENT_HELD_NAMES", "sp-g7807c");
+        let report = render(&d);
+        let hel = report.split("### The Hel").nth(1).unwrap();
+        let hel = hel.split("### The gate").next().unwrap();
+        let row = hel.lines().find(|l| l.contains("held by a manual hold"));
+        assert_eq!(
+            row.map(|r| r.split_whitespace().skip(5).collect::<Vec<_>>()),
+            Some(vec!["1", "sp-g7807c"])
+        );
     }
 }

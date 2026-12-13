@@ -436,7 +436,7 @@ pub fn holder_witnesses(run: &Path, id: &str, lc: &dyn ClaimProbe) -> Option<Str
         // No row: the machine answered that it has none, and a bead with no lifecycle row can
         // never be claimed — nobody is home (as for a branch whose bead never existed).
         Ok(None) => None,
-        Ok(Some(row)) if row.held("manual") && !row.terminal() => {
+        Ok(Some(row)) if row.manually_held() => {
             Some("a manual hold — a steward is working it outside the loop".to_string())
         }
         Ok(Some(row)) if row.working() => {
