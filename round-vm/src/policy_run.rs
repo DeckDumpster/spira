@@ -121,6 +121,31 @@ pub fn unremoved_lines(results_dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The check name and container ID of each record under `home` a client has written an ID for.
+pub fn recorded_containers(home: &Path) -> Vec<(String, String)> {
+    let mut held: Vec<(String, String)> = fs::read_dir(home.join(CHECK_RECORDS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().into_string().ok()?;
+            let (name, _) = file.strip_suffix(".cid")?.rsplit_once('.')?;
+            let id = fs::read_to_string(e.path()).ok()?.trim().to_string();
+            (!id.is_empty()).then(|| (name.to_string(), id))
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// Says in the results that `name`'s container `id` may still be there, and why.
+pub fn write_unremoved(results_dir: &Path, name: &str, id: &str, why: &str) -> std::io::Result<()> {
+    fs::write(
+        results_dir.join(format!("check.{name}{UNREMOVED}")),
+        format!("{id}\n{why}\n"),
+    )
+}
+
 /// Removes every check container recorded under `$HOME`, for a pass whose entry was killed. It
 /// exits non-zero while any cannot be removed.
 pub fn reap_script() -> String {

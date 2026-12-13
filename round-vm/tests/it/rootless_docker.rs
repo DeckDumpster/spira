@@ -305,8 +305,9 @@ mod check_containers {
         o.status.success()
     }
 
-    /// The check's container, as the daemon reports it starting.
-    fn started(daemon: &Daemon, since: u64) -> String {
+    /// The check's container, as the daemon reports it starting; `None` when no such start
+    /// comes within the cap, which only bounds a pass that never launched its check.
+    fn started(daemon: &Daemon, since: u64) -> Option<String> {
         let mut events = daemon
             .command()
             .args(["events", "--since", &since.to_string()])
@@ -315,13 +316,24 @@ mod check_containers {
             .spawn()
             .unwrap();
         let lines = std::io::BufReader::new(events.stdout.take().unwrap()).lines();
-        let id = lines.map(Result::unwrap).find(|id| {
-            let o = docker(daemon, &["inspect", "--format", "{{json .Config.Cmd}}", id]);
-            String::from_utf8_lossy(&o.stdout).contains(MARKER)
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for id in lines.map_while(Result::ok) {
+                if tx.send(id).is_err() {
+                    break;
+                }
+            }
         });
+        let id = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(60)).ok())
+            .find(|id| {
+                let o = docker(daemon, &["inspect", "--format", "{{json .Config.Cmd}}", id]);
+                String::from_utf8_lossy(&o.stdout).contains(MARKER)
+            });
         let _ = events.kill();
         let _ = events.wait();
-        id.expect("the daemon's events ended before the check started")
+        drop(rx);
+        let _ = reader.join();
+        id
     }
 
     fn policy(image: &str, timeout: &str) -> RoundRun {
@@ -383,6 +395,14 @@ mod check_containers {
             (testkit::ChildGuard::spawn(&mut c), since)
         }
 
+        fn never_started(&self) -> String {
+            panic!(
+                "the check never started: {} / {}",
+                self.result("check.slow.out"),
+                self.result("isolation.refused")
+            )
+        }
+
         fn result(&self, file: &str) -> String {
             std::fs::read_to_string(
                 self.dir
@@ -418,7 +438,7 @@ mod check_containers {
 
         let cut = Home::new(&daemon, &shared.0, "cut");
         let (mut pass, since) = cut.pass(&policy(&image, "timeout = 1\n"));
-        let id = started(&daemon, since);
+        let id = started(&daemon, since).unwrap_or_else(|| cut.never_started());
         pass.wait();
         let result = cut.result("check.slow.result");
         let words: Vec<&str> = result.split_whitespace().collect();
@@ -437,7 +457,7 @@ mod check_containers {
 
         let cancelled = Home::new(&daemon, &shared.0, "cancelled");
         let (mut pass, since) = cancelled.pass(&policy(&image, ""));
-        let id = started(&daemon, since);
+        let id = started(&daemon, since).unwrap_or_else(|| cancelled.never_started());
         // What an executor's `stop` does: end the pass's processes, then remove what they left.
         pass.kill();
         assert!(running(&daemon, &id), "the container outlives its client");

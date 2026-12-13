@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::time::Instant;
 
 use round_vm::host::LocalRemote;
 use round_vm::policy_run::{entry, executor_entry};
@@ -448,4 +449,36 @@ fn an_image_that_cannot_run_stat_leaves_the_probe_to_another_checks_image() {
     );
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(p.result("check.slow.out").unwrap_or_default(), "yes");
+}
+
+#[test_id(tpm285i)]
+#[test]
+fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_is_left() {
+    let p = Pass::new("isolation-hung");
+    let records = p.path("round-containers");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::create_dir_all(p.path("hung")).unwrap();
+    testkit::write_exe(p.path("hung/podman"), "#!/bin/sh\nexec sleep 20\n");
+    std::fs::write(
+        records.join("slow.abc123"),
+        format!(
+            "export SPIRA_CONTAINER_BACKEND=podman PATH={}:/usr/bin:/bin\n",
+            p.path("hung").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(records.join("slow.abc123.cid"), "c9\n").unwrap();
+    std::fs::write(p.path("round-pass.group"), "999999999 1 7\n").unwrap();
+    let remote = LocalRemote { home: p.path("") };
+    let (results, scratch) = (p.path("salvaged"), p.path("scratch"));
+    remote.end_signalled_pass(7, &results, &scratch, Instant::now() + CAP / 30);
+    let left = std::fs::read_to_string(results.join("check.slow.unremoved")).unwrap_or_default();
+    assert!(
+        left.starts_with("c9\n") && left.contains("not confirmed"),
+        "{left:?}"
+    );
+    assert!(
+        records.join("slow.abc123").exists(),
+        "the record is dropped"
+    );
 }

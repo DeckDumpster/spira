@@ -107,7 +107,8 @@ const FAKE_PODMAN: &str = r#"#!/bin/sh
 for id; do :; done
 case $1 in
   pull) exit 0 ;;
-  rm) rm -f "$HOME/container-$id"; exit 0 ;;
+  rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
+      rm -f "$HOME/container-$id"; exit 0 ;;
   container) [ -e "$HOME/container-$id" ] && { echo "$id"; exit 0; }; echo "Error: no such container $id" >&2; exit 1 ;;
 esac
 shift
@@ -131,7 +132,7 @@ done
 : > "$HOME/container-c$$"
 [ -z "$cidfile" ] || echo "c$$" > "$cidfile"
 env $envs "$@"; rc=$?
-rm -f "$HOME/container-c$$"
+[ -e "$HOME/rm-fails" ] || rm -f "$HOME/container-c$$"
 exit $rc
 "#;
 
@@ -1234,4 +1235,28 @@ fn ending_an_attached_pass_leaves_no_container_of_its_running_check_and_keeps_an
     attached.kill();
     assert_eq!(f.containers(), ["container-unrelated"], "{}", said(&out));
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+#[test_id(tg8rg1j)]
+#[test]
+fn a_run_names_each_container_it_could_not_remove_and_keeps_no_stale_one() {
+    let f = Fixture::new("exec-unremoved");
+    f.present_image();
+    put(&f.executor().join("work"), "rm-fails");
+    std::fs::create_dir_all(f.results()).unwrap();
+    std::fs::write(
+        f.results().join("check.gone.unremoved"),
+        "c0\nan earlier run\n",
+    )
+    .unwrap();
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let left =
+        std::fs::read_to_string(f.results().join("check.slow.unremoved")).unwrap_or_default();
+    let (id, why) = left.split_once('\n').unwrap_or_default();
+    assert!(why.contains("daemon busy"), "{left:?} / {}", said(&out));
+    let line = format!("round-vm run: check slow: container {id} could not be removed: ");
+    assert!(said(&out).contains(&line), "{}", said(&out));
+    assert!(!f.results().join("check.gone.unremoved").exists());
 }
