@@ -804,6 +804,36 @@ fn a_start_with_no_unit_is_a_harness_red() {
     }
 }
 
+#[test_id(tvzplhj)]
+#[test]
+fn a_session_that_ends_before_its_start_is_answered_is_recorded_as_ended() {
+    let unanswered = take(timed_out(UNIT_START, true), &mid(Phase::Starting), NOW).carry;
+    for starting in [mid(Phase::Starting), unanswered] {
+        let d = take(ran(Exit::Code(3)), &starting, NOW + 1);
+        assert_eq!(d.carry.state, Phase::Recording);
+        assert_eq!((d.carry.red, d.carry.swept_head.as_deref()), (0, Some("head-a")));
+        assert_eq!(names(&d), [LEDGER, CLEANUP]);
+        assert_eq!(line(requests(&d)[0]).rc, Some(3));
+        let late = take(
+            answered(UNIT_FACTS, facts(UnitState::Absent, None)),
+            &d.carry,
+            NOW + 2,
+        );
+        assert!(late.effects.is_empty(), "{:?}", late.effects);
+        assert_eq!(late.carry, d.carry);
+    }
+}
+
+#[test_id(tfcjmp7)]
+#[test]
+fn the_end_of_another_run_does_not_end_the_start_in_flight() {
+    let other = Event::Heard {
+        tag: UNIT_RAN.into(),
+        body: ran_body((NAME, "r0"), Exit::Code(0)),
+    };
+    unchanged(Phase::Starting, other);
+}
+
 #[test_id(tpjhwwg)]
 #[test]
 fn a_start_whose_unit_cannot_be_read_is_stopped_and_is_a_harness_red() {

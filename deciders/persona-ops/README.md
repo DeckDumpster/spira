@@ -12,6 +12,8 @@ cadences.
 A request that times out or is lost at a restart ends its phase as its failure does. A `unit.start`
 with no answer is never asked again, which could run two sessions: `unit.facts` says whether the
 session runs, ran or never started, and a unit that cannot be read is stopped and counted red.
+The run's `unit.ran` arriving before the start is answered records the session as ended, since an
+ended unit may already read as never started.
 
 `persona/ops/pass` is heard message by message, so a `finished` that follows a `wanted` before the
 next turn leaves the sweep wanted. The state is carried on the task's own stream; a session running

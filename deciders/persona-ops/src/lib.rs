@@ -356,7 +356,11 @@ fn rc_of(ran: &UnitRan, stopped: bool) -> i32 {
     if stopped {
         return 124;
     }
-    match ran.exit {
+    rc(ran.exit)
+}
+
+fn rc(exit: Exit) -> i32 {
+    match exit {
         Exit::Code(c) => c,
         Exit::Signal(s) => 128 + s,
         Exit::Unknown => 1,
@@ -530,6 +534,16 @@ fn ran(carry: &Carry, config: &Config, rc: i32) -> (Carry, Vec<Request>) {
     (with(carry, Phase::Recording), acts)
 }
 
+/// A session that started and ended with its `unit.start` still unanswered.
+fn ended_unanswered(carry: &Carry, config: &Config, exit: Exit, now: u64) -> (Carry, Vec<Request>) {
+    let carry = Carry {
+        start_lost: None,
+        ..carry.clone()
+    };
+    let (session, _) = started(&carry, config, now);
+    ran(&session, config, rc(exit))
+}
+
 /// What the `unit.facts` answer says became of the start; `None` is an answer that never came.
 fn settled(
     carry: &Carry,
@@ -558,13 +572,7 @@ fn settled(
             started(&carry, config, now)
         }
         UnitState::Inactive | UnitState::Failed => {
-            let (session, _) = started(&carry, config, now);
-            let end = UnitRan {
-                handle: UnitHandle::of(NAME, session.run_id.as_deref()?).ok()?,
-                exit: facts.exit.unwrap_or(Exit::Unknown),
-                duration_ms: 0,
-            };
-            ran(&session, config, rc_of(&end, false))
+            ended_unanswered(&carry, config, facts.exit.unwrap_or(Exit::Unknown), now)
         }
         UnitState::Absent => harness_red(
             &carry,
@@ -590,6 +598,11 @@ fn step(carry: &Carry, config: &Config, sig: &Sig, now: u64) -> Option<(Carry, V
         ),
         Sig::UnitRan(end) if matches!(s, Phase::Running | Phase::Stopping) => {
             Some(ran(carry, config, rc_of(end, s == Phase::Stopping)))
+        }
+        // The end can beat the start's answer, and an ended unit then reads as absent.
+        Sig::UnitRan(end) if s == Phase::Starting => {
+            (end.key_for(NAME).as_deref() == carry.run_id.as_deref())
+                .then(|| ended_unanswered(carry, config, end.exit, now))
         }
         Sig::Deadline if s == Phase::Running => {
             stop(carry).map(|stop| (with(carry, Phase::Stopping), vec![stop]))
