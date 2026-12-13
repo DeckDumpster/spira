@@ -5,6 +5,26 @@
 pub const BACKEND_KEY: &str = "SPIRA_CONTAINER_BACKEND";
 pub const DOCKER_HOST_KEY: &str = "SPIRA_DOCKER_HOST";
 
+pub const TEST_SOCKET_KEY: &str = "SPIRA_TEST_DOCKER_SOCKET";
+/// The file name of a test-only daemon's socket; the test sandbox hands in no other.
+pub const TEST_SOCKET_NAME: &str = "spira-test-docker.sock";
+
+/// Where this host's test-only daemon listens: the declared path, or one under the run directory.
+pub fn test_docker_socket(declared: &str, run: &str) -> Result<String, String> {
+    let socket = match declared.trim() {
+        "" => format!("{run}/test-docker/{TEST_SOCKET_NAME}"),
+        s => s.to_string(),
+    };
+    let p = std::path::Path::new(&socket);
+    if p.is_absolute() && p.file_name().is_some_and(|n| n == TEST_SOCKET_NAME) {
+        Ok(socket)
+    } else {
+        Err(format!(
+            "{TEST_SOCKET_KEY} = {socket:?} is not an absolute path to a {TEST_SOCKET_NAME}"
+        ))
+    }
+}
+
 /// The Docker client's own selectors of a daemon, removed from the environment of every call.
 pub const CLIENT_ENV: [&str; 6] = [
     "DOCKER_HOST",
@@ -90,6 +110,24 @@ impl Cleanup {
 mod tests {
     use super::*;
     use spira_test_id::test_id;
+
+    #[test_id(tz9epnt)]
+    #[test]
+    fn the_test_daemons_socket_is_under_the_run_directory_unless_declared_and_keeps_its_name() {
+        let d = testkit::TempDir::new("test-daemon-socket");
+        let run = d.path().display().to_string();
+        assert_eq!(
+            test_docker_socket("", &run),
+            Ok(format!("{run}/test-docker/{TEST_SOCKET_NAME}"))
+        );
+        let declared = d.path().join(TEST_SOCKET_NAME).display().to_string();
+        assert_eq!(test_docker_socket(&declared, &run), Ok(declared.clone()));
+        let own = d.path().join("podman.sock").display().to_string();
+        for bad in [own, format!("rel/{TEST_SOCKET_NAME}")] {
+            let e = test_docker_socket(&bad, &run).unwrap_err();
+            assert!(e.contains(TEST_SOCKET_KEY), "{bad}: {e}");
+        }
+    }
 
     #[test_id(t9br7xc)]
     #[test]

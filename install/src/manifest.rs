@@ -146,6 +146,8 @@ pub fn build(inputs: &Inputs) -> Manifest {
     m.units.push(t("spira-metrics-logs.service", true));
     m.units.push(t("spira-metrics-collector.service", true));
     m.units.push(t("spira-metrics-grafana.service", true));
+    // The daemon a host round's tests reach (`docker-rootless`), on a store of its own.
+    m.units.push(t("spira-test-docker.service", true));
 
     // sccache-dav.service: a template whose Environment= lines bind one box's own LAN
     // address — operator inventory, never a literal in the public harness
@@ -305,6 +307,16 @@ pub fn inst_name(template: &str, instance: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t28vjbc)]
+    #[test]
+    fn every_box_installs_and_enables_the_test_only_daemon() {
+        let m = build(&Inputs::default());
+        assert!(m
+            .units
+            .iter()
+            .any(|u| u.name == "spira-test-docker.service" && u.enable));
+    }
 
     fn inputs() -> Inputs {
         Inputs {
