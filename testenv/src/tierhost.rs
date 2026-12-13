@@ -8,7 +8,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What a round VM carries, from its image recipe (`round-vm/ami-setup.sh`).
-const VM_PROVIDES: [&str; 3] = ["git", "podman", "systemd"];
+const VM_PROVIDES: [&str; 4] = [DOCKER_ROOTLESS, "git", "podman", "systemd"];
+
+const DOCKER_ROOTLESS: &str = "docker-rootless";
+
+/// What the entry is told so it reaches what it needs.
+pub fn env_of_needs(needs: &[String]) -> Vec<(String, String)> {
+    if !needs.iter().any(|n| n == DOCKER_ROOTLESS) {
+        return Vec::new();
+    }
+    use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
+    vec![
+        (BACKEND_KEY.into(), "docker".into()),
+        (
+            DOCKER_HOST_KEY.into(),
+            system_paths::round_docker_host!().into(),
+        ),
+    ]
+}
 
 pub trait TierHost: Send + Sync {
     /// Each of `needs` this host cannot give, with why.
@@ -182,6 +199,27 @@ mod tests {
         std::fs::write(res.join("ci.result"), "ok 1 12 - - - 0\n").unwrap();
         assert_eq!(collect(&res, &req, 0), 0);
         assert_eq!(collect(&res, &req, RC_DEADLINE), RC_DEADLINE);
+    }
+
+    #[test_id(tcv8iba)]
+    #[test]
+    fn a_tier_needing_docker_rootless_is_given_the_round_images_daemon_and_no_other_tier_is() {
+        let needs: Vec<String> = vec!["docker-rootless".into()];
+        let vm = RoundVm {
+            round_vm: Ok(PathBuf::from("round-vm")),
+        };
+        assert_eq!(vm.missing(&needs), vec![]);
+        assert_eq!(
+            env_of_needs(&needs),
+            [
+                ("SPIRA_CONTAINER_BACKEND".into(), "docker".into()),
+                (
+                    "SPIRA_DOCKER_HOST".into(),
+                    "unix:///var/lib/spira-docker/sock/docker.sock".into()
+                )
+            ]
+        );
+        assert!(env_of_needs(&["podman".into()]).is_empty());
     }
 
     #[test_id(tumotch)]

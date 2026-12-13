@@ -35,7 +35,10 @@ case "$1 $2" in
 esac
 exec /usr/bin/podman "$@"
 SHIM
-chmod +x /usr/local/bin/systemctl /usr/local/bin/fstrim /usr/local/bin/podman
+# No daemon runs here, so the recipe's check of the one it started is answered for it.
+printf '#!/bin/sh\necho "[\\"name=rootless\\"]"\n' > /usr/local/bin/docker
+mkdir -p /etc/systemd/user
+chmod +x /usr/local/bin/systemctl /usr/local/bin/fstrim /usr/local/bin/podman /usr/local/bin/docker
 
 nix_bin=/nix/var/nix/profiles/default/bin
 mkdir -p "$nix_bin"

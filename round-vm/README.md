@@ -87,6 +87,14 @@ backend, endpoint, daemon ID and image ID in `round-container-backend` beside it
 round VM always uses the VM's Podman, whatever the controller selected; the controller's Docker keys are
 not sent to it.
 
+The round image also runs a second, rootless Docker daemon under its own user, `spira-docker`, for tests
+alone (`ami-setup.sh`). The round's integration tests, and their attribution reruns, are given it as
+`SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST`; the test sandbox hands in only the endpoint the
+round names (`SPIRA_TEST_DOCKER_HOST`), never the caller's own `SPIRA_DOCKER_HOST`. A test that needs it
+is gated `#[cfg(feature = "docker-rootless")]`, a feature only those runs enable, and faults
+(`FAULT: need docker-rootless: docker at <endpoint>: <cause>`) when the endpoint has no rootless daemon.
+A pass on this host has no such daemon, so those tests fault there.
+
 A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
 verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
 blamed. It is never read as an absent image and a round never falls to the other backend.

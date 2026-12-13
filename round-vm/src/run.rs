@@ -605,6 +605,7 @@ macro_rules! unit_env_words {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4226}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
+        ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} \
         GIT_AUTHOR_NAME=round GIT_AUTHOR_EMAIL=round@spira GIT_COMMITTER_NAME=round GIT_COMMITTER_EMAIL=round@spira \
         "#)
@@ -625,6 +626,25 @@ macro_rules! unit_env_fn {
 }
 pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
+
+/// Hands the integration tests that follow the image's rootless daemon.
+macro_rules! test_docker_export {
+    () => {
+        concat!(
+            "export SPIRA_TEST_DOCKER_HOST=",
+            system_paths::round_docker_host!()
+        )
+    };
+}
+pub(crate) use test_docker_export;
+
+/// Compiles in the integration tests that need that daemon; only a round passes it.
+macro_rules! docker_rootless_words {
+    () => {
+        " --features round-vm/docker-rootless"
+    };
+}
+pub(crate) use docker_rootless_words;
 
 #[cfg(test)]
 pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
@@ -1476,8 +1496,12 @@ if [ -n "$only" ]; then
         : > "$integ_hung"
         rc=0
         write_round_nextest_config
+        "#,
+    test_docker_export!(),
+    r#"
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
+    docker_rootless_words!(),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
@@ -1549,10 +1573,14 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
+"#,
+    test_docker_export!(),
+    r#"
 integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
+    docker_rootless_words!(),
     r#" || rc=$?
     return "$rc"
 }
@@ -9340,7 +9368,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         assert_eq!(
             first,
-            words.replace("\"$HOME", &home).replace("toml\"", "toml")
+            words.replace("\"$HOME", &home).replace("toml\"", "toml") + docker_rootless_words!()
         );
         assert!(first.starts_with("nextest run --config-file "), "{first}");
     }

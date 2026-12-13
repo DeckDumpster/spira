@@ -121,6 +121,15 @@ macro_rules! foreign_deny_list {
     };
 }
 
+/// The socket of the round image's rootless Docker daemon (`round-vm/ami-setup.sh`), as the
+/// `unix://` endpoint a test reaches it by.
+#[macro_export]
+macro_rules! round_docker_host {
+    () => {
+        "unix:///var/lib/spira-docker/sock/docker.sock"
+    };
+}
+
 #[macro_export]
 macro_rules! guest_user_home {
     () => {

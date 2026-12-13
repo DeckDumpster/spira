@@ -351,10 +351,10 @@ A registered repository whose tree has no `spira/` directory is tested through t
 | `default` | The tiers run when `--suites` is absent. Absent, all of them. |
 | `lint` | The tiers that are the fast compile-and-lint check `testenv lint` runs. |
 | `ci_entry`, `runtime`, `build_tools` | Read by other programs: the full check a round runs, and the declared language runtime. |
-| `[tier.<name>]` | `argv`, `env`, an optional `timeout`, an optional `image` for that tier only, `paths`, the paths whose change obliges a passing run of the tier (`testenv owed`), and `needs`, what the tier needs that its image lacks (`podman`, `systemd`, `git`). |
+| `[tier.<name>]` | `argv`, `env`, an optional `timeout`, an optional `image` for that tier only, `paths`, the paths whose change obliges a passing run of the tier (`testenv owed`), and `needs`, what the tier needs that its image lacks (`podman`, `systemd`, `git`, `docker-rootless`). |
 | `[ui]`, `[shots]` | How to run browser specs and capture screenshots. |
 
-A tier with `needs` is run on a round VM (`round-vm run --ci-entry`), never in a container on the spira host. Before it starts, each need is checked against the host: one it cannot give ends the run `VERDICT FAULT rc=2 reason=tier-needs`, with a line naming the need and how to get past it; a tier that ran and failed is still red. The VM's own failure is `reason=tier-host`.
+A tier with `needs` is run on a round VM (`round-vm run --ci-entry`), never in a container on the spira host. Before it starts, each need is checked against the host: one it cannot give ends the run `VERDICT FAULT rc=2 reason=tier-needs`, with a line naming the need and how to get past it; a tier that ran and failed is still red. The VM's own failure is `reason=tier-host`. A tier needing `docker-rootless` is given `SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST` naming the round image's own rootless daemon.
 
 Otherwise each tier is one `podman run --rm` of its image with the tree mounted, and `--suites` names tiers. A tier's
 output goes to `<results>/<tier>.log`, and a red tier prints its command, its first error and its last 60

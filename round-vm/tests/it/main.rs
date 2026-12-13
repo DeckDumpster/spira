@@ -4,4 +4,5 @@ extern crate spira_test_id;
 mod container_client;
 mod executor;
 mod isolation;
+mod rootless_docker;
 mod timed_check;

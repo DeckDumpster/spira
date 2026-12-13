@@ -1150,6 +1150,7 @@ impl TierRun<'_> {
                 .env
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
+                .chain(crate::tierhost::env_of_needs(&tier.needs))
                 .collect(),
             mounts: vec![],
             ro_mounts: vec![],

@@ -201,9 +201,16 @@ integration)
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
+    "#,
+    crate::run::test_docker_export!(),
+    r#"
+    daemon_tests=""
+    case " $scope " in *" --workspace "*|*" round-vm "*) daemon_tests=""#,
+    crate::run::docker_rootless_words!(),
+    r#"" ;; esac
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
-    r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+    r#" $daemon_tests $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi
@@ -783,7 +790,17 @@ mod tests {
                     .any(|l| l.starts_with("PATH=") && l.contains(&format!("{dir}/bin"))),
                 "{build}: {env}"
             );
-            assert!(!env.contains("SPIRA_"), "{build}: {env}");
+            let spira: Vec<&str> = env.lines().filter(|l| l.starts_with("SPIRA_")).collect();
+            let daemon = concat!(
+                "SPIRA_TEST_DOCKER_HOST=",
+                system_paths::round_docker_host!()
+            );
+            let expected: &[&str] = if build == "integration" {
+                &[daemon]
+            } else {
+                &[]
+            };
+            assert_eq!(spira, expected, "{build}: {env}");
             assert!(
                 env.lines()
                     .any(|l| l.starts_with("CARGO_TARGET_DIR=") && l.ends_with("home/attr-target")),
