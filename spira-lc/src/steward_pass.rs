@@ -371,11 +371,15 @@ fn redraft_body(
 }
 
 /// Whether the returned request resolves to a GitHub issue: its own reference, else its first origin's.
-fn has_issue(request: &str, origin: &str, world: &dyn World) -> Result<bool, String> {
-    if world.github_ref(request)?.is_some() {
+pub(crate) fn has_issue(
+    request: &str,
+    origin: &str,
+    github_ref: impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<bool, String> {
+    if github_ref(request)?.is_some() {
         return Ok(true);
     }
-    Ok(origin != request && world.github_ref(origin)?.is_some())
+    Ok(origin != request && github_ref(origin)?.is_some())
 }
 
 /// `work verdict`: records one verdict against a draft of the pass's request, or against its
@@ -460,7 +464,7 @@ pub fn verdict(
         );
         let resolves = cannot(
             &format!("reading the issue of {request}"),
-            has_issue(request, &origin, world),
+            has_issue(request, &origin, |id| world.github_ref(id)),
         )?;
         let redraft = cannot(
             "filing the redraft request; nothing was recorded",
@@ -702,7 +706,7 @@ impl World for Live {
     }
 
     fn github_ref(&self, id: &str) -> Result<Option<String>, String> {
-        Ok(crate::bd::external_ref_of(id)?.filter(|r| r.starts_with("github:")))
+        crate::bd::github_ref(id)
     }
 
     fn covered(&self, repo: &str) -> Vec<String> {

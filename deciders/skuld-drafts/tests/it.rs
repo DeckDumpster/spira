@@ -383,9 +383,13 @@ impl Filer {
     }
 
     fn create(&self, title: &str, labels: &str, priority: &str) -> String {
+        self.create_with(title, labels, priority, "## Build\nthe old thing")
+    }
+
+    fn create_with(&self, title: &str, labels: &str, priority: &str, brief: &str) -> String {
         let out = self.ok(&[
             "content", "create", title, "--silent", "-l", labels, "-p", priority, "-d",
-            "## Build\nthe old thing",
+            brief,
         ]);
         out.lines().last().expect("an id").trim().to_string()
     }
@@ -433,28 +437,70 @@ impl Filer {
     /// The revision the decider has read to is taken before it ends.
     fn request(&self, notes: &[&str], express: bool) -> (String, u64) {
         let id = self.create("Plan the work", "repo:demo,skuld", "1");
-        self.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
-        for note in notes {
-            self.ok(&["work", &id, "note", note, "--writer", "session"]);
-        }
-        if express {
-            self.ok(&["express", &id]);
-        }
-        self.judge(&id);
-        let carried = head_of(&self.ok(&["event-seq", "--head"]));
-        self.event(&id, r#"{"Done":{"delivers":"the drafts"}}"#);
+        let carried = self.done_after(&id, notes, express, drafts::source_check::Call::Match, serde_json::json!({}));
         (id, carried)
     }
 
+    /// A DONE Skuld request with the brief `BRIEF`, which the source check found `gaps` 2 on.
+    fn gapped(&self, notes: &[&str], express: bool) -> (String, u64) {
+        let id = self.create_with("Plan the work", "repo:demo,skuld", "1", BRIEF);
+        let carried = self.done_after(&id, notes, express, drafts::source_check::Call::Gaps(2), ledger());
+        (id, carried)
+    }
+
+    fn done_after(
+        &self,
+        id: &str,
+        notes: &[&str],
+        express: bool,
+        call: drafts::source_check::Call,
+        ledger: serde_json::Value,
+    ) -> u64 {
+        self.ok(&["create-bead", id, "--repo", "demo", "--ready"]);
+        for note in notes {
+            self.ok(&["work", id, "note", note, "--writer", "session"]);
+        }
+        if express {
+            self.ok(&["express", id]);
+        }
+        self.record_verdict(id, call, ledger);
+        let carried = head_of(&self.ok(&["event-seq", "--head"]));
+        self.event(id, r#"{"Done":{"delivers":"the drafts"}}"#);
+        carried
+    }
+
+    /// The Skuld requests other than `request`.
+    fn redrafts_of(&self, request: &str) -> Vec<String> {
+        let out = self.ok(&[
+            "content", "list", "--label", "skuld", "--all", "--limit", "0", "--json",
+        ]);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&out[out.find('[').expect("a list")..]).expect("a json list");
+        rows.iter()
+            .filter_map(|r| r["id"].as_str())
+            .filter(|id| *id != request)
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn declined(&self, request: &str, title: &str) -> String {
+        let key = draft_key(DraftMark::Declined, title);
+        self.issue(request)["metadata"][&key].as_str().unwrap_or("").to_string()
+    }
+
     fn judge(&self, request: &str) {
+        self.record_verdict(request, drafts::source_check::Call::Match, serde_json::json!({}));
+    }
+
+    fn record_verdict(&self, request: &str, call: drafts::source_check::Call, ledger: serde_json::Value) {
         let shown = self.issue(request);
         let metadata = shown["metadata"].as_object().cloned().unwrap_or_default();
         let session = drafts::Session::read(shown["notes"].as_str().unwrap(), &metadata)
             .expect("the notes read");
         let record = drafts::source_check::Record {
-            call: drafts::source_check::Call::Match,
+            call,
             judged: drafts::source_check::judgeable(&session, &metadata),
-            ledger: serde_json::json!({}),
+            ledger,
         };
         let pair = format!("{}={}", record.key(), record.encode());
         self.ok(&["content", "update", request, "--set-metadata", &pair]);
@@ -475,6 +521,17 @@ impl Filer {
             .unwrap_or_else(|| panic!("{title} is not recorded as filed"))
             .to_string()
     }
+}
+
+const BRIEF: &str = "## Build\nThe lantern must be trimmed before dusk.";
+
+/// Failing rows too long to all fit on a line.
+fn ledger() -> serde_json::Value {
+    let quote = |n: usize| format!("requirement number {n} {}", "that the draft drops ".repeat(8));
+    serde_json::json!({
+        "requirements": (1..=6).map(|n| serde_json::json!({"quote": quote(n), "mark": "missing"})).collect::<Vec<_>>(),
+        "findings": ["the last thing wrong"],
+    })
 }
 
 fn head_of(printed: &str) -> u64 {
@@ -813,4 +870,160 @@ fn the_cutoff_a_first_look_journals_survives_a_restart_and_keeps_an_older_done_r
     assert!(filer.items().is_empty());
     assert_eq!(f.line(&request), None);
     assert_eq!(f.w.cutoff(), "4000000000");
+}
+
+#[test_id(t0og8mh)]
+#[test]
+fn a_gaps_request_gets_its_redraft_filed_with_every_failing_row_and_its_drafts_declined() {
+    let filer = Filer::new("skuld-drafts-redraft");
+    let (request, carried) = filer.gapped(&[ONE, TWO], false);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed = filer.redrafts_of(&request);
+    assert_eq!(filed.len(), 1, "{filed:?} {:?}", f.w.published());
+    let redraft = &filed[0];
+    let issue = filer.issue(redraft);
+    assert_eq!(issue["title"], "Plan the work", "{issue}");
+    assert_eq!(issue["priority"], 1, "{issue}");
+    assert!(issue["labels"].to_string().contains("repo:demo"), "{issue}");
+    assert!(!filer.express(redraft));
+    let body = issue["description"].as_str().expect("a body");
+    // The fixture's repository meets no landing contract, so `bead.sh` notes its override on top.
+    let filed_body = body.lines().find(|l| {
+        !(l.is_empty() || l.starts_with("Contract considered:") || l.starts_with("cannot tell whether"))
+    });
+    assert_eq!(filed_body, Some(format!("Redraft of: {request}").as_str()), "{body}");
+    assert!(body.contains("The lantern must be trimmed before dusk."), "{body}");
+    assert!(body.contains(&format!("## Source-check gaps ({request})")), "{body}");
+    assert!(body.contains(&format!("work source-verdict show {request}")), "{body}");
+    let rows = drafts::source_check::failing_rows(&ledger());
+    assert_eq!(rows.len(), 7);
+    for row in rows {
+        assert!(body.contains(&row), "{row}\n{body}");
+    }
+    for title in ["One", "Two"] {
+        assert_eq!(filer.declined(&request, title), format!("redrafted as {redraft} after source-check gaps 2"), "{title}");
+    }
+    let said = f.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains(&request) && said[0].contains(redraft) && said[0].contains("\"One\"") && said[0].contains("\"Two\""),
+        "{said:?}"
+    );
+    assert_eq!(f.line(&request), None);
+    assert!(filer.items().is_empty());
+}
+
+#[test_id(twhfydj)]
+#[test]
+fn neither_a_later_look_nor_a_lost_answer_files_a_second_redraft() {
+    let filer = Filer::new("skuld-drafts-redraft-lost");
+    let (request, carried) = filer.gapped(&[ONE], true);
+    let mut f = filing_world(&filer, carried);
+    f.lose.store(true, Ordering::SeqCst);
+    f.w.woken();
+    assert_eq!(filer.redrafts_of(&request).len(), 1, "the filing was made");
+    assert!(f.said().is_empty());
+    f.lose.store(false, Ordering::SeqCst);
+    f.w.restarted();
+    f.again();
+    let filed = filer.redrafts_of(&request);
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert!(filer.express(&filed[0]), "an express request's redraft is express");
+    assert!(filer.declined(&request, "One").contains(&filed[0]));
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&filed[0]), "{said:?}");
+    f.again();
+    assert_eq!(filer.redrafts_of(&request).len(), 1);
+    assert_eq!(f.said().len(), 1);
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(t8kwhff)]
+#[test]
+fn a_redraft_filed_by_hand_is_not_filed_again_and_the_drafts_are_declined_against_it() {
+    let filer = Filer::new("skuld-drafts-redraft-hand");
+    let (request, carried) = filer.gapped(&[ONE, TWO], false);
+    filer.concierge(&[
+        "file", "Plan the work", "--for", "skuld", "--repo", "demo", "--priority", "1",
+        "--redraft-of", &request, "--no-issue",
+    ]);
+    let hand = filer.redrafts_of(&request);
+    assert_eq!(hand.len(), 1);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.redrafts_of(&request), hand);
+    for title in ["One", "Two"] {
+        assert!(filer.declined(&request, title).contains(&hand[0]), "{title}: {:?}", f.w.published());
+    }
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&hand[0]), "{said:?}");
+    assert_eq!(f.line(&request), None);
+}
+
+#[test_id(thi7kln)]
+#[test]
+fn a_filing_whose_answer_was_lost_before_a_restart_is_still_announced() {
+    let filer = Filer::new("skuld-drafts-late-restart");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.lose.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let id = filer.filed_as(&request, "One");
+    f.lose.store(false, Ordering::SeqCst);
+    f.w.restarted();
+    f.again();
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
+    assert_eq!(filer.items().len(), 1);
+}
+
+#[test_id(tvwst2u)]
+#[test]
+fn an_issue_backed_requests_redraft_carries_its_issue() {
+    let filer = Filer::new("skuld-drafts-redraft-issue");
+    let (request, carried) = filer.gapped(&[ONE], false);
+    filer.ok(&["content", "update", &request, "--external-ref", "github:o/r#7"]);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed = filer.redrafts_of(&request);
+    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+    assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+}
+
+#[test_id(txfjtb1)]
+#[test]
+fn a_redraft_that_still_has_gaps_is_redrafted_once_more_naming_the_first_origin() {
+    let filer = Filer::new("skuld-drafts-redraft-second");
+    let origin = filer.create("Plan the work", "repo:demo,skuld", "1");
+    let brief = format!("Redraft of: {origin}\n\n{BRIEF}");
+    let id = filer.create_with("Plan the work", "repo:demo,skuld", "1", &brief);
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed: Vec<String> = filer.redrafts_of(&id).into_iter().filter(|r| *r != origin).collect();
+    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+    let body = filer.issue(&filed[0])["description"].as_str().expect("a body").to_string();
+    let named: Vec<&str> = body.lines().filter(|l| l.starts_with("Redraft of:")).collect();
+    assert_eq!(named, [format!("Redraft of: {origin}")], "{body}");
+    assert!(filer.declined(&id, "One").contains(&filed[0]));
+    f.again();
+    assert_eq!(filer.redrafts_of(&id).len(), 2);
+}
+
+#[test_id(t9dgehh)]
+#[test]
+fn a_redraft_bead_sh_refuses_keeps_the_request_held_naming_the_refusal() {
+    let filer = Filer::new("skuld-drafts-redraft-refused");
+    let id = filer.create_with("Plan the work", "repo:demo,skuld", "1", "## Build\nthe forbidden phrase");
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let line = f.line(&id).expect("held");
+    assert!(line.contains("the redraft request was refused:"), "{line}");
+    assert!(filer.redrafts_of(&id).is_empty());
+    assert!(filer.declined(&id, "One").is_empty());
+    assert_eq!(f.filings(), 1);
+    f.again();
+    assert_eq!(f.filings(), 1, "the request is unchanged");
 }
