@@ -24,7 +24,7 @@ without `law-`.
 | `show <slug \| §N.M>` | one statute's text, following pointers from old numbers and retired slugs |
 | `code [--check] [--texts <dir>]` | regenerate the book in the wiki checkout, or report drift |
 | `code --land` | bring the book up to date with the store, commit and push it |
-| `audit [--file --for <persona> [--repo <name>] [--max <n>]]` | list statutes and rune files that name a tool, verb or path the release lacks; optionally file beads |
+| `audit [--file --for <persona> [--repo <name>] [--max <n>]]` | list statutes and rune files that name a tool, verb, skill or path the release lacks; optionally file beads |
 | `render-memories [<prefixes> [<budget> [<core>]]]` | print the statute section of a session prompt |
 | `system-prompt-split <sysfile> <taskfile> <statutes> <prompt>` | split a rendered prompt at `<!-- task -->` into two files |
 
@@ -134,7 +134,10 @@ core statute that would exceed the budget, appear as a list of slugs under a hea
 how to fetch the full text. Runbooks (`sop-` keys) get their own list.
 
 **Audit.** `audit` extracts from each statute and each rune file the script names, `tool verb` pairs in
-backticks and placeholder paths, and looks each up in the release. A script's verb is read from its text. A
+backticks and placeholder paths, and looks each up in the release. A rune file also names skills, as a
+backticked name followed by the word `skill`; each must be `spira/claude-plugins/<plugin>/skills/<name>/SKILL.md`
+in a plugin the release's marketplace lists. The audit reports every unshipped one: the allow list
+`spira-lint/persona-prompt-refs-allow` holds them back in the gate only. A script's verb is read from its text. A
 compiled tool, or the one a wrapper script hands over to, is asked: `<tool> --verbs`, with an empty
 environment and a deadline, once per run. A tool that cannot answer is reported as one it cannot tell for,
 and its verbs are not judged; the run then exits 2. With `--file` it files one bead per finding not already named by an open bead,

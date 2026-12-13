@@ -1428,22 +1428,211 @@ mod tests {
                     || tool.strip_prefix("Bash(").is_some_and(|c| c.contains(b))),
                 "{tool}"
             );
-            if let Some(git) = tool.strip_prefix("Bash(git ") {
-                let verb = git.strip_prefix("-C * ").unwrap_or(git);
-                let verb = verb.split_whitespace().next().unwrap_or_default();
-                assert!(
-                    [
-                        "cat-file",
-                        "grep",
-                        "status",
-                        "ls-tree",
-                        "for-each-ref",
-                        "rev-parse"
-                    ]
-                    .contains(&verb.trim_end_matches(['*', ')'])),
-                    "a git verb that can write a file: {tool}"
-                );
-            }
+            assert_git_writes_nothing(tool);
+        }
+    }
+
+    fn assert_git_writes_nothing(tool: &str) {
+        let Some(git) = tool.strip_prefix("Bash(git ") else {
+            return;
+        };
+        let verb = git.strip_prefix("-C * ").unwrap_or(git);
+        let verb = verb.split_whitespace().next().unwrap_or_default();
+        assert!(
+            [
+                "cat-file",
+                "grep",
+                "status",
+                "ls-tree",
+                "for-each-ref",
+                "rev-parse"
+            ]
+            .contains(&verb.trim_end_matches(['*', ')'])),
+            "a git verb that can write a file: {tool}"
+        );
+    }
+
+    fn shipped_rune(name: &str) -> String {
+        std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes").join(name))
+            .unwrap_or_else(|e| panic!("spira/runes/{name}: {e}"))
+    }
+
+    #[test_id(t86who5)]
+    #[test]
+    fn the_root_cause_brief_leaves_one_five_part_note_and_names_nothing_from_another_repository() {
+        let t = Tokens {
+            single: vec![
+                ("BEAD_ID", "sp-a".into()),
+                ("REPO_NAME", "spira".into()),
+                ("REPO", "w/sp-a".into()),
+                ("LANDING", "local/main".into()),
+            ],
+            bead: "the brief".into(),
+            deadline: "no deadline".into(),
+            ..Default::default()
+        };
+        let p = render_prompt(&shipped_rune("root-cause.md"), &t, None);
+        for said in [
+            "### Root cause",
+            "**Cause**",
+            "**Why it worked before**",
+            "**Unstick**",
+            "**Fix**",
+            "**Ruled out**",
+            "not found",
+            "Under 400 words",
+            "work note - < ./report.md",
+            "work done --delivers",
+            "Read `/proc/<pid>/environ`",
+            "`/proc/<pid>/cmdline`",
+            "root trace",
+            "the brief",
+        ] {
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+        for unsaid in ["brain", "scratch.sh", "$SPIRA_RUN", "{{"] {
+            assert!(!p.contains(unsaid), "{unsaid}\n{p}");
+        }
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(ta6pst6)]
+    #[test]
+    fn the_root_cause_tools_read_and_admit_nothing_that_acts() {
+        let rune = shipped_rune("root-cause.rune");
+        let field = |name: &str| -> Vec<String> {
+            rune.lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('=')?.strip_prefix('"'))
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_string)
+                .collect()
+        };
+        assert!(
+            rune.lines().any(|l| l == "RUNE_PERMISSIONS=enforced"),
+            "a tool list nothing enforces bars nothing"
+        );
+        let tools = field("RUNE_TOOLS");
+        let denied = field("RUNE_DENIED_TOOLS");
+        for needed in [
+            "Bash(spira-lc events*)",
+            "Bash(git cat-file -p *)",
+            "Bash(queue round status*)",
+            "Bash(readlink /proc/*/exe)",
+        ] {
+            assert!(tools.iter().any(|t| t == needed), "{needed}: {tools:?}");
+        }
+        for tool in &tools {
+            assert!(
+                tool != "Bash" && tool != "Edit" && tool != "Write",
+                "{tool}"
+            );
+            assert_git_writes_nothing(tool);
+        }
+        for barred in [
+            "cargo build",
+            "cargo test -p x",
+            "systemctl status x.service",
+            "systemctl stop x.service",
+            "kill 1",
+            "journalctl -u x",
+            "sudo ls",
+            "ps aux",
+            "pgrep x",
+            "du -sh /x",
+            "curl http://h/x",
+            "bead.sh file t",
+            "bead.sh amend x",
+            "cat /proc/1/environ",
+            "cat /proc/1/cmdline",
+            "spira-lc hold x",
+            "spira-lc unhold x",
+            "spira-lc drop-bead x",
+            "spira-lc unland x",
+            "spira-lc land x",
+            "work file t",
+            "work submit",
+            "queue eject x",
+            "queue resubmit x",
+            "queue land-local x",
+            "queue round open",
+            "release activate x",
+            "release rollback",
+            "batcher pause-set",
+            "dwarf direct builder x",
+            "test-registry disable --test x",
+            "git commit -m x",
+            "git push",
+            "git log --output=f",
+            "git show x",
+            "git diff",
+            "timeout 25 bash ./x.sh",
+            "timeout 25 python3 ./x.py",
+            "git -C . update-ref -m \"x rev-parse\" refs/heads/x HEAD",
+            "git -C . commit -m \"cat-file -p y\"",
+            "work note-on sp-y text",
+            "git -C x -c core.pager=sh grep -e x",
+        ] {
+            assert!(
+                !crate::persona_tools_tests::allows(&tools, barred),
+                "a barred command is admitted: {barred}"
+            );
+        }
+        // These fit an allowed shape, or a command the agent approves unasked: a deny refuses them.
+        for barred in [
+            "timeout 25 head -c 100 /proc/1/environ",
+            "timeout 25 tail -c 100 /proc/1/cmdline",
+            "timeout 25 grep -a x /proc/1/env*",
+            "cat /proc/1/environ",
+            "cd /proc/1",
+            "git grep -e x -Osh",
+            "git grep -e x --open-files-in-pager=sh",
+            "git log --output=f",
+            "git -C x show HEAD",
+            "find . -delete",
+        ] {
+            assert!(
+                crate::persona_tools_tests::allows(&denied, barred),
+                "a barred command is not denied: {barred}"
+            );
+        }
+        for read in [
+            "timeout 25 tail -c 100 /w/run/x.log",
+            "readlink /proc/1/exe",
+            "git grep -e environment local/main -- a",
+            "spira-lc events --stream s --since t --limit 5",
+        ] {
+            assert!(
+                crate::persona_tools_tests::allows(&tools, read)
+                    && !crate::persona_tools_tests::allows(&denied, read),
+                "a read the remit names is refused: {read}"
+            );
+        }
+        for file in ["environ", "cmdline"] {
+            let rule = format!("Read(//proc/**/{file})");
+            assert!(denied.contains(&rule), "{rule}: {denied:?}");
+        }
+    }
+
+    #[test_id(tcvut2x)]
+    #[test]
+    fn the_concierge_brief_says_how_to_call_the_root_cause_persona() {
+        let p = render_prompt(&shipped_rune("concierge.md"), &Tokens::default(), None);
+        let call = r#"bead.sh file "<title>" --for root-cause --repo <repo> --priority <n> --body-file <brief>"#;
+        let paragraph = p
+            .split("\n\n")
+            .find(|para| para.contains(call))
+            .unwrap_or_else(|| panic!("no paragraph names {call}"));
+        for said in [
+            "cause is not known",
+            "mitigat",
+            "symptom",
+            "timeline",
+            "ruled out",
+            "`### Root cause`",
+        ] {
+            assert!(paragraph.contains(said), "{said}\n{paragraph}");
         }
     }
 

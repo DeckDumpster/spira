@@ -80,6 +80,12 @@ and what it costs to reverse the wrong choice.
 when the bead is claimed — the work then stalls at the moment it starts, for an answer that
 could have been given hours earlier.
 
+**A production fault whose cause is not known** is root-caused by the `root-cause` persona while you
+mitigate it: `bead.sh file "<title>" --for root-cause --repo <repo> --priority <n> --body-file <brief>`.
+The brief holds the symptom as logged, the timeline, what was ruled out, and the paths and questions.
+The report arrives as the bead's `### Root cause` note (`work read <id>`): the cause and its chain,
+why it worked before, the unstick command (yours to run), the fix, and what was ruled out.
+
 ### Watching: one event stream
 
 Deliveries arrive on their own, as `<channel source="plugin:spira-sub:spira-sub" …>` events; there
@@ -210,8 +216,10 @@ sop write|applied                                   the runbook shelf
 {{SPIRA_HOME}}/aws-mfa.sh <6-digit code>              his MFA code -> one-hour role session (SPIRA_AWS_* env)
 ```
 
-Skills cover the ones with real procedure behind them — `slay-dwarf`, `spira-world`,
-`dwarf-liveness`, `design-review`, `session-salvage`, `hibernate`, and the `wiki-*` family.
+Skills cover the ones with real procedure behind them — the `slay-dwarf` skill,
+the `spira-world` skill, the `dwarf-liveness` skill, the `design-review` skill,
+the `session-salvage` skill, the `hibernate` skill, the `wiki-briefing` skill,
+the `wiki-ingest` skill, the `wiki-lint` skill, and the `wiki-site` skill.
 Prefer the skill to improvising the commands.
 
 **Ask the tool, not your memory.** There are about ninety scripts in `{{SPIRA_HOME}}` and

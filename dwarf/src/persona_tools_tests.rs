@@ -34,7 +34,7 @@ fn glob(pat: &str, s: &str) -> bool {
     }
 }
 
-fn allows(tools: &[String], cmd: &str) -> bool {
+pub(crate) fn allows(tools: &[String], cmd: &str) -> bool {
     tools
         .iter()
         .filter_map(|t| t.strip_prefix("Bash(")?.strip_suffix(')'))
@@ -125,15 +125,27 @@ fn workspace_bins(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// The `RUNE_BINS` of `persona`: what its session is given beside `model-bin/`.
+fn declared_bins(root: &Path, persona: &str) -> Vec<String> {
+    spira_config::runes::rune_get(&root.join("spira"), persona, "RUNE_BINS", "")
+        .split(',')
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The `Bash(…)` command words of `tools` that are workspace binaries a model cannot run.
-fn unrunnable(tools: &[String], bins: &BTreeSet<String>) -> BTreeSet<String> {
+fn unrunnable(tools: &[String], bins: &BTreeSet<String>, declared: &[String]) -> BTreeSet<String> {
     tools
         .iter()
         .filter_map(|t| t.strip_prefix("Bash(")?.strip_suffix(')'))
         .filter_map(|p| p.split_whitespace().next())
         // A `*`-led word is a tool invoked by path, which the restricted PATH does not decide.
         .map(|w| w.trim_end_matches('*'))
-        .filter(|w| bins.contains(*w) && !MODEL_BINS.contains(w))
+        .filter(|w| {
+            bins.contains(*w) && !MODEL_BINS.contains(w) && !declared.iter().any(|d| d == w)
+        })
         .map(str::to_string)
         .collect()
 }
@@ -154,7 +166,7 @@ fn every_workspace_binary_a_rune_names_is_one_the_model_can_run() {
             continue;
         };
         runes += 1;
-        for tool in unrunnable(&tools_of(persona), &bins) {
+        for tool in unrunnable(&tools_of(persona), &bins, &declared_bins(&root, persona)) {
             problems.push(format!(
                 "{name} names `{tool}`, a workspace binary not in MODEL_BINS"
             ));
@@ -177,5 +189,34 @@ fn a_rune_naming_a_workspace_binary_outside_model_bins_is_caught() {
         "Read",
     ]
     .map(str::to_string);
-    assert_eq!(unrunnable(&t, &bins), BTreeSet::from(["queue".to_string()]));
+    assert_eq!(
+        unrunnable(&t, &bins, &[]),
+        BTreeSet::from(["queue".to_string()])
+    );
+    assert!(unrunnable(&t, &bins, &["queue".to_string()]).is_empty());
+}
+
+#[test_id(t8l6j5t)]
+#[test]
+fn every_binary_a_rune_declares_is_a_workspace_binary() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let bins = workspace_bins(&root);
+    let mut declared = 0;
+    for e in fs::read_dir(root.join("spira/runes")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        let Some(persona) = name.strip_suffix(".rune") else {
+            continue;
+        };
+        for bin in declared_bins(&root, persona) {
+            declared += 1;
+            assert!(
+                bins.contains(&bin),
+                "{name} declares `{bin}`, which nothing builds"
+            );
+        }
+    }
+    assert!(
+        declared > 0,
+        "no rune declares a binary: the check read nothing"
+    );
 }

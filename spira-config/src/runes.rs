@@ -1421,6 +1421,7 @@ mod tests {
                 "mimir",
                 "ops",
                 "pilgrim",
+                "root-cause",
                 "skuld",
                 "source-check",
                 "steward",

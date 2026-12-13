@@ -1,0 +1,14 @@
+# persona-prompt-refs: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only persona-prompt-refs --emit-allow.
+#
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
+1 design-review
+1 dwarf-liveness
+1 hibernate
+1 session-salvage
+1 slay-dwarf
+1 spira-world
+1 wiki-briefing
+1 wiki-ingest
+1 wiki-lint
+1 wiki-site

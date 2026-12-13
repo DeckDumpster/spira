@@ -78,6 +78,40 @@ pub fn model_bin_dir(
     }
 }
 
+/// Links each of `rune`'s `RUNE_BINS` into `dir`, from the release `bin/` beside `model_bin`,
+/// so that rune's session alone finds them by name. Refuses a name that is a path, or a binary
+/// the release does not hold.
+pub fn link_rune_bins(
+    rune: &str,
+    bins: &[String],
+    model_bin: &str,
+    dir: &Path,
+    is_exe: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let refuse = |why: String| format!("{rune}: RUNE_BINS: {why} — refusing to start the model");
+    let release = Path::new(model_bin)
+        .parent()
+        .ok_or_else(|| refuse(format!("{model_bin} has no release directory")))?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)
+            .map_err(|e| refuse(format!("cannot clear {}: {e}", dir.display())))?;
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| refuse(format!("cannot create {}: {e}", dir.display())))?;
+    for name in bins {
+        let target = release.join("bin").join(name);
+        if name.contains('/') || !is_exe(&target) {
+            return Err(refuse(format!(
+                "{} is not a binary this release ships",
+                target.display()
+            )));
+        }
+        std::os::unix::fs::symlink(&target, dir.join(name))
+            .map_err(|e| refuse(format!("cannot link {name}: {e}")))?;
+    }
+    Ok(())
+}
+
 /// The allow-listed vars carried through unconditionally, always present (empty when the
 /// source is), exactly work-env.sh's `"KEY=$VAR"` tokens (no `${VAR:+…}` guard).
 const UNCONDITIONAL: &[&str] = &["HOME", "SPIRA_LC_SOCKET"];

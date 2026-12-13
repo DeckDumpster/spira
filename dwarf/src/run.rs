@@ -2723,13 +2723,8 @@ impl<'a> Run<'a> {
             flag,
             &sys_file.display().to_string(),
         ]);
-        a.extend(s(&[
-            "--model",
-            &model,
-            "--allowedTools",
-            &self.rune.tools,
-            "--dangerously-skip-permissions",
-        ]));
+        a.extend(s(&["--model", &model]));
+        a.extend(self.rune.permission_args());
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
         }
@@ -2902,6 +2897,20 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            if !self.rune.bins.is_empty() {
+                let dir = self.run_dir().join(format!("{bead}.bin"));
+                restrict::link_rune_bins(
+                    &self.rune.name,
+                    &self.rune.bins,
+                    &model_bin,
+                    &dir,
+                    is_executable,
+                )
+                .map_err(Abort::Die)?;
+                model_env
+                    .entry("PATH".to_string())
+                    .and_modify(|p| *p = format!("{p}:{}", dir.display()));
+            }
             let resolved: std::collections::BTreeMap<String, String> = self
                 .rune
                 .env
@@ -3013,6 +3022,9 @@ impl<'a> Run<'a> {
             }
         };
         drop(door);
+        if !self.rune.bins.is_empty() {
+            let _ = std::fs::remove_dir_all(self.run_dir().join(format!("{bead}.bin")));
+        }
         let exited = self.now();
         // Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
         if let Some(feed) = &self.s.feed {
