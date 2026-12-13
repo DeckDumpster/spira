@@ -48,8 +48,13 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-shift
-[ "$entry" = stat ] && { echo "$owner:$owner"; exit 0; }
+image=$1; shift
+if [ "$entry" = stat ]; then
+  case $image in bare@*) echo "stat: executable file not found" >&2; exit 127 ;; esac
+  [ -e "$HOME/stat-fails" ] && { echo "stat: cannot start the container" >&2; exit 125; }
+  [ -e "$HOME/stat-garbled" ] && { echo "nobody"; exit 0; }
+  echo "$owner:$owner"; exit 0
+fi
 [ -n "$entry" ] || echo "$all" >> "$HOME/runs"
 host() { for m in $mounts; do [ "${m%%=*}" = "$1" ] && { echo "${m#*=}"; return; }; done; printf '%s\n' "$1"; }
 for m in $mounts; do
@@ -265,4 +270,65 @@ fn a_copy_no_identity_can_be_given_access_to_runs_no_check_and_names_the_cause()
             assert!(why.contains("1000:1000"), "{why}");
         }
     }
+}
+
+/// Runs the VM entry on a mapped pass that `broken` has spoiled and requires a refusal.
+fn refused(broken: impl Fn(&Pass), cause: &str) {
+    for backend in ["podman", "docker"] {
+        let (p, run) = mapped_pass();
+        broken(&p);
+        let o = p.bash(backend, &entry(&run));
+        assert_refused(&p, &o, cause);
+    }
+}
+
+#[test_id(ts2mdq0)]
+#[test]
+fn an_identity_that_cannot_read_a_fixture_or_write_the_copy_runs_no_check() {
+    refused(
+        |p| std::fs::remove_file(p.path("round-fixtures/data")).unwrap(),
+        "cannot read and write",
+    );
+    refused(
+        |p| {
+            std::fs::create_dir(p.tree().join(".round-vm-probe")).unwrap();
+            std::fs::write(p.tree().join(".round-vm-probe/keep"), "").unwrap();
+            testkit::git(&p.tree(), &["add", ".round-vm-probe"]);
+            testkit::git(&p.tree(), &["commit", "-qm", "unwritable"]);
+        },
+        "cannot read and write",
+    );
+}
+
+#[test_id(t14sqi9)]
+#[test]
+fn a_copy_that_cannot_be_made_or_asked_about_runs_no_check_and_names_the_cause() {
+    refused(
+        |p| std::fs::remove_dir_all(p.tree().join(".git")).unwrap(),
+        "cannot make a private copy",
+    );
+    let marker = |name: &'static str| move |p: &Pass| std::fs::write(p.path(name), "").unwrap();
+    refused(marker("stat-fails"), "cannot start the container");
+    refused(marker("stat-garbled"), "it answered nobody");
+}
+
+#[test_id(tv1m566)]
+#[test]
+fn an_image_that_cannot_run_stat_leaves_the_probe_to_another_checks_image() {
+    let bare = "bare@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    let p = Pass::new("isolation-bare");
+    std::fs::write(p.path("guest-owner"), "1000").unwrap();
+    let policy = CheckPolicy::parse(
+        "r",
+        &format!(
+            "isolation = \"offline\"\n[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{IMAGE}\"\n[[round_check]]\nname = \"bare\"\nargv = [\"true\"]\nimage = \"{bare}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"cat\", \"committed\"]\nimage = \"{IMAGE}\"\n"
+        ),
+    )
+    .unwrap();
+    let o = p.bash(
+        "podman",
+        &format!("umask 077\n{}", entry(&policy.round_run())),
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(p.result("check.slow.out").unwrap_or_default(), "yes");
 }

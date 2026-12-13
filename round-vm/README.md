@@ -218,7 +218,7 @@ read-only, and the entry removes `round-fixtures` when it ends. The verification
 
 A policy run under `isolation = "offline"` adds no verb: the job's `ci_entry` carries the profile. The
 executor needs, for the user the pass runs as, a rootless container runtime (the backend and endpoint the
-pass exports) already holding each round check's image under its digest (the first check's holding `sh`, `stat`,
+pass exports) already holding each round check's image under its digest (at least one holding `sh`, `stat`,
 `find` and `cat`), `git`, and the round's tree as a git
 checkout. The profile's launch steps are part of the driver's `contract`, so a driver that predates them is
 refused before anything is prepared.
@@ -408,7 +408,8 @@ own fresh clone of the round's commit at
 `/work` (made under the pass's home, outside the results directory) with its fixtures read-only, and mounts
 nothing else. A rootful runtime, as a round VM's Podman is, is therefore refused. Before the first check the
 pass proves that identity reads the tree and fixtures and writes the clone, and otherwise refuses the same way;
-that proof runs `stat`, `sh`, `find` and `cat` in the first check's image, which must hold them.
+that proof runs `stat`, `sh`, `find` and `cat` in the first of the checks' images that can run `stat`, so at
+least one of them must hold all four.
 
 ### Templates
 
