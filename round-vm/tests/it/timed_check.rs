@@ -110,3 +110,49 @@ fn a_cut_container_that_cannot_be_removed_is_said_in_the_checks_output() {
         r.out
     );
 }
+
+/// One pass of a one-second check in `p`'s home, and what it said.
+fn cut_pass(p: &Pass, script: &str) -> String {
+    let script = serde_json::to_string(script).unwrap();
+    let policy = CheckPolicy::parse(
+        "r",
+        &format!(
+            "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{IMAGE}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", {script}]\nimage = \"{IMAGE}\"\ntimeout = 1\n"
+        ),
+    )
+    .unwrap();
+    let o = p.bash("podman", &entry(&policy.round_run()));
+    let output = p.result(&RoundRun::output_file("slow")).unwrap_or_default();
+    format!("{output}{}", said(&o))
+}
+
+#[test_id(t6x869b)]
+#[test]
+fn an_unremoved_container_is_named_in_the_results_and_removed_by_the_next_pass_first() {
+    let p = Pass::new("timed-check-reconcile");
+    std::fs::write(p.path("container-unrelated"), "").unwrap();
+    std::fs::write(p.path("rm-fails"), "").unwrap();
+    let said = cut_pass(&p, "exec sleep 30");
+    let left = p.result("check.slow.unremoved").unwrap_or_default();
+    let mut lines = left.lines();
+    let id = lines.next().unwrap_or_default().to_string();
+    assert!(
+        p.path(&format!("container-{id}")).exists(),
+        "{left:?} / {said}"
+    );
+    assert!(
+        lines.next().is_some_and(|l| l.contains("daemon busy")),
+        "{left:?}"
+    );
+    assert!(said.contains("check slow") && said.contains(&id), "{said}");
+
+    std::fs::remove_file(p.path("rm-fails")).unwrap();
+    let said = cut_pass(&p, &format!("test ! -e \"$HOME/container-{id}\""));
+    let result = p.result("check.slow.result").unwrap_or_default();
+    assert!(
+        result.starts_with("ok "),
+        "the old container was still there at the first check: {result} / {said}"
+    );
+    assert!(p.result("check.slow.unremoved").is_none(), "{said}");
+    assert!(p.path("container-unrelated").exists());
+}

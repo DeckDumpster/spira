@@ -4,9 +4,16 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::time::Instant;
 
+use round_vm::host::LocalRemote;
 use round_vm::policy_run::{entry, executor_entry};
-use spira_config::check_policy::{digest_path, CheckPolicy};
+use round_vm::run::{BatchJob, Remote};
+use spira_config::check_policy::{digest_path, CheckPolicy, RoundRun};
+use spira_config::container_backend::Backend;
+
+/// The deadline on a marker the system under test leaves; it only bounds a hang.
+const CAP: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub const IMAGE: &str =
     "img@sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -19,7 +26,9 @@ pub const IMAGE: &str =
 const FAKE_CLIENT: &str = r#"#!/bin/sh
 [ "$1" = -H ] && shift 2
 case $1 in
-  pull) exit 0 ;;
+  pull|kill) exit 0 ;;
+  container) for id; do :; done; [ -e "$HOME/container-$id" ] && { echo "$id"; exit 0; }
+      echo "Error: no such container $id" >&2; exit 1 ;;
   rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
       echo "$*" >> "$HOME/removals"
       for id; do :; done; rm -f "$HOME/container-$id"; exit 0 ;;
@@ -96,7 +105,7 @@ impl Pass {
     pub fn path(&self, rel: &str) -> PathBuf {
         self.home.path().join(rel)
     }
-    fn tree(&self) -> PathBuf {
+    pub fn tree(&self) -> PathBuf {
         self.path("round-work")
     }
     fn results(&self) -> PathBuf {
@@ -158,6 +167,115 @@ fn assert_refused(p: &Pass, o: &Output, cause: &str) {
     assert!(round_vm::policy_run::refusal(&p.results()).is_some_and(|r| r.contains("no check ran")));
 }
 
+/// The pass home's mirror of its own tree, which `git://` reaches without a daemon.
+fn mirror(p: &Pass) -> String {
+    let tree = p.tree();
+    let commit = testkit::git(&tree, &["rev-parse", "HEAD"]);
+    testkit::git(&tree, &["update-ref", "refs/rounds/cancelled", &commit]);
+    std::fs::rename(&tree, p.path("origin")).unwrap();
+    std::fs::write(
+        p.path(".gitconfig"),
+        format!(
+            "[url \"file://{}\"]\n\tinsteadOf = git://mirror:1/mirror.git\n",
+            p.path("origin").display()
+        ),
+    )
+    .unwrap();
+    commit
+}
+
+fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
+    BatchJob {
+        host_addr: "mirror".into(),
+        mirror_port: 1,
+        suites: None,
+        maxpar: 1,
+        toolchain: None,
+        components: vec![],
+        cache_home: None,
+        testenv_registry: None,
+        resume_url: None,
+        setup_alarm_secs: 0,
+        cap_secs: 600,
+        testenv_limits: String::new(),
+        pids_limit: 100,
+        post_guard_secs: 0,
+        ctr_fit_secs: 5,
+        lint: false,
+        image_tag: None,
+        ssh_log: p.path("ssh.log"),
+        round_ref: "refs/rounds/cancelled".into(),
+        round_sha: commit,
+        ci_entry: Some(format!(
+            "export PATH={}:$PATH\n{entry}",
+            p.path("bin").display()
+        )),
+        ci_image: Some(round_vm::run::ON_HOST.into()),
+        ci_workdir: None,
+        fences: String::new(),
+        deny_list: String::new(),
+        only: String::new(),
+        round_batch: String::new(),
+        members: vec![],
+        container: Backend::parse(backend, "unix:///synthetic").unwrap(),
+        cancel: Default::default(),
+    }
+}
+
+fn containers(p: &Pass) -> Vec<String> {
+    let mut held: Vec<String> = std::fs::read_dir(p.path(""))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("container-"))
+        .collect();
+    held.sort();
+    held
+}
+
+/// A check with no `timeout`, still running when the host pass is cancelled.
+fn cancelled_host_pass(build: fn(&RoundRun) -> String, backend: &str, isolation: &str) {
+    let p = Pass::new("isolation-cancel");
+    let commit = mirror(&p);
+    let check = serde_json::to_string("touch \"$HOME/check-running\"; exec sleep 300").unwrap();
+    let policy = CheckPolicy::parse(
+        "r",
+        &format!(
+            "{isolation}[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{IMAGE}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", {check}]\nimage = \"{IMAGE}\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(p.path("container-unrelated"), "").unwrap();
+    let job = host_job(&p, backend, &build(&policy.round_run()), commit);
+    let remote = LocalRemote { home: p.path("") };
+    let (running, rc) = std::thread::scope(|sc| {
+        let pass = sc.spawn(|| remote.run_batch("", &job));
+        let running = testkit::await_file(&p.path("check-running"), CAP, |_| {
+            (p.path("check-running").exists() || pass.is_finished()).then(|| containers(&p))
+        });
+        job.cancel.raise();
+        (running, pass.join().unwrap())
+    });
+    let said = p.read("round-batch.err");
+    assert_eq!(running.len(), 2, "the check never ran: {rc:?} {said}");
+    assert_eq!(
+        containers(&p),
+        ["container-unrelated"],
+        "{backend} {isolation}: {said}"
+    );
+}
+
+#[test_id(t1m1cpe)]
+#[test]
+fn a_cancelled_host_pass_leaves_no_container_of_an_untimed_check_and_keeps_any_other() {
+    for build in [entry, executor_entry] {
+        for backend in ["podman", "docker"] {
+            for isolation in ["isolation = \"offline\"\n", ""] {
+                cancelled_host_pass(build, backend, isolation);
+            }
+        }
+    }
+}
+
 #[test_id(ty04b2p)]
 #[test]
 fn an_absent_image_or_a_rootful_runtime_runs_no_check_and_names_the_cause() {
@@ -216,7 +334,7 @@ const FIXTURE_CHECK: &str =
 
 /// A pass whose bind sources a guest UID other than the image's default user owns, with its
 /// delivered fixture, and the run it makes.
-fn mapped_pass() -> (Pass, spira_config::check_policy::RoundRun) {
+fn mapped_pass() -> (Pass, RoundRun) {
     let p = Pass::new("isolation-mapped");
     std::fs::write(p.path("guest-owner"), "1000").unwrap();
     std::fs::create_dir(p.path("round-fixtures")).unwrap();
@@ -331,4 +449,36 @@ fn an_image_that_cannot_run_stat_leaves_the_probe_to_another_checks_image() {
     );
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(p.result("check.slow.out").unwrap_or_default(), "yes");
+}
+
+#[test_id(tpm285i)]
+#[test]
+fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_is_left() {
+    let p = Pass::new("isolation-hung");
+    let records = p.path("round-containers");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::create_dir_all(p.path("hung")).unwrap();
+    testkit::write_exe(p.path("hung/podman"), "#!/bin/sh\nexec sleep 20\n");
+    std::fs::write(
+        records.join("slow.abc123"),
+        format!(
+            "export SPIRA_CONTAINER_BACKEND=podman PATH={}:/usr/bin:/bin\n",
+            p.path("hung").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(records.join("slow.abc123.cid"), "c9\n").unwrap();
+    std::fs::write(p.path("round-pass.group"), "999999999 1 7\n").unwrap();
+    let remote = LocalRemote { home: p.path("") };
+    let (results, scratch) = (p.path("salvaged"), p.path("scratch"));
+    remote.end_signalled_pass(7, &results, &scratch, Instant::now() + CAP / 30);
+    let left = std::fs::read_to_string(results.join("check.slow.unremoved")).unwrap_or_default();
+    assert!(
+        left.starts_with("c9\n") && left.contains("not confirmed"),
+        "{left:?}"
+    );
+    assert!(
+        records.join("slow.abc123").exists(),
+        "the record is dropped"
+    );
 }

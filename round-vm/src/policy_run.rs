@@ -70,8 +70,90 @@ fn guest_fixture(name: &str) -> String {
     format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES)
 }
 
-/// Where a timed launch leaves its container's id: `timeout` kills the client, not the container.
-const CIDFILE: &str = "\"$HOME/round-check.cid\"";
+/// The directory under a pass's home that records each check container until the daemon no longer
+/// holds it.
+#[macro_export]
+macro_rules! check_records {
+    () => {
+        "round-containers"
+    };
+}
+pub const CHECK_RECORDS: &str = check_records!();
+
+/// The results file of a check whose container could not be removed: its id, then why.
+macro_rules! unremoved_suffix {
+    () => {
+        ".unremoved"
+    };
+}
+const UNREMOVED: &str = unremoved_suffix!();
+
+fn unremoved_name(file: &str) -> Option<&str> {
+    file.strip_prefix("check.")?.strip_suffix(UNREMOVED)
+}
+
+/// The names of the unremoved-container files in `dir`, sorted.
+pub fn unremoved_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| unremoved_name(n).is_some())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One line for each check container the pass's results say could not be removed.
+pub fn unremoved_lines(results_dir: &Path) -> Vec<String> {
+    unremoved_files(results_dir)
+        .iter()
+        .filter_map(|file| {
+            let text = fs::read_to_string(results_dir.join(file)).ok()?;
+            let (id, why) = text.split_once('\n')?;
+            Some(format!(
+                "round-vm run: check {}: container {id} could not be removed: {}",
+                unremoved_name(file)?,
+                why.trim()
+            ))
+        })
+        .collect()
+}
+
+/// The check name and container ID of each record under `home` a client has written an ID for.
+pub fn recorded_containers(home: &Path) -> Vec<(String, String)> {
+    let mut held: Vec<(String, String)> = fs::read_dir(home.join(CHECK_RECORDS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().into_string().ok()?;
+            let (name, _) = file.strip_suffix(".cid")?.rsplit_once('.')?;
+            let id = fs::read_to_string(e.path()).ok()?.trim().to_string();
+            (!id.is_empty()).then(|| (name.to_string(), id))
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// Says in the results that `name`'s container `id` may still be there, and why.
+pub fn write_unremoved(results_dir: &Path, name: &str, id: &str, why: &str) -> std::io::Result<()> {
+    fs::write(
+        results_dir.join(format!("check.{name}{UNREMOVED}")),
+        format!("{id}\n{why}\n"),
+    )
+}
+
+/// Removes every check container recorded under `$HOME`, for a pass whose entry was killed. It
+/// exits non-zero while any cannot be removed.
+pub fn reap_script() -> String {
+    format!(
+        "set -u\n{CLIENT}ctr_reap_all \"$HOME/{}\"\n",
+        crate::run::REMOTE_RESULTS.trim_end_matches('/')
+    )
+}
 
 /// The offline profile's words on `run`; `$proxy_env` is set by the profile's preflight.
 fn offline_run() -> String {
@@ -105,11 +187,8 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
         Some(Isolation::Offline) => ("$work/tree", offline_run() + " --user \"$who\""),
         None => ("$PWD", String::new()),
     };
-    let cidfile = c
-        .timeout
-        .map_or(String::new(), |_| format!(" --cidfile {CIDFILE}"));
     let mut words = vec![format!(
-        "{client} run --rm{cidfile} --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
+        "{client} run --rm --cidfile \"$rec.cid\" --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
     )];
     for n in &c.fixtures {
         words.push(format!(
@@ -127,20 +206,77 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
 }
 
 /// The client the entry starts containers with: the backend the pass exported, never a default.
-const CLIENT: &str = r#"ctr() {
+const CLIENT: &str = concat!(
+    r#"ctr() {
     case "${SPIRA_CONTAINER_BACKEND:?}" in
         podman) podman "$@" ;;
         docker) env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION "DOCKER_CONFIG=$HOME/docker-config" docker -H "${SPIRA_DOCKER_HOST:?}" "$@" ;;
         *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
     esac
 }
-ctr_remove_cut() {
-    local cid opts
-    cid=$(cat "$1" 2>/dev/null) && [ -n "$cid" ] || return 0
-    case "${SPIRA_CONTAINER_BACKEND:?}" in podman) opts='--ignore --time 0' ;; *) opts=--volumes ;; esac
-    timeout 30 bash -c "$(declare -f ctr); ctr \"\$@\"" ctr rm --force $opts "$cid"
+ctr_within() { timeout 30 bash -c "$(declare -f ctr); ctr \"\$@\"" ctr "$@"; }
+ctr_records="$HOME/"#,
+    check_records!(),
+    r#""
+# A launch's record names the client and daemon it used; the client writes the ID beside it.
+ctr_record() {
+    local rec
+    mkdir -p "$ctr_records" && rec=$(mktemp "$ctr_records/$1.XXXXXX") &&
+        printf 'export SPIRA_CONTAINER_BACKEND=%q SPIRA_DOCKER_HOST=%q PATH=%q\n' "${SPIRA_CONTAINER_BACKEND:?}" "${SPIRA_DOCKER_HOST-}" "$PATH" > "$rec" &&
+        printf '%s\n' "$rec"
 }
-"#;
+# Succeeds only when the daemon says it holds no container of that ID; else prints why it may.
+ctr_gone() {
+    local said
+    said=$(ctr_within container inspect --format '{{.Id}}' "$1" 2>&1) && { echo 'the daemon still holds it'; return 1; }
+    case "${said,,}" in *'no such container'*|*'no such object'*) return 0 ;; esac
+    printf '%s\n' "$said"
+    return 1
+}
+# Removes one record's container, and drops the record only once the daemon no longer holds the ID.
+ctr_reap() {
+    local rec="$1" res="$2" cid name why
+    [ -n "$rec" ] || return 0
+    cid=$(cat "$rec.cid" 2>/dev/null)
+    if [ -n "$cid" ]; then
+        name=${rec##*/}; name=${name%.*}
+        why=$(
+            # A record gone from under this one was dropped by another reaper, which confirmed it.
+            . "$rec" 2>/dev/null || exit 0
+            ctr_gone "$cid" >/dev/null && exit 0
+            # `docker rm --force` may first wait out the container's stop timeout; `kill` does not.
+            case "$SPIRA_CONTAINER_BACKEND" in
+                podman) opts='--ignore --time 0' ;;
+                *) opts=--volumes; ctr_within kill "$cid" >/dev/null 2>&1 ;;
+            esac
+            said=$(ctr_within rm --force $opts "$cid" 2>&1) && said=
+            # A removal already under way, as `--rm` starts one, is waited for.
+            case "$said" in *'already in progress'*) for _ in {1..50}; do ctr_gone "$cid" >/dev/null && exit 0; sleep 0.2; done ;; esac
+            held=$(ctr_gone "$cid") && exit 0
+            printf '%s' "${said:-$held}"
+            exit 1
+        ) || {
+            why=${why//$'\n'/ }
+            [ -d "$res" ] && printf '%s\n%s\n' "$cid" "$why" > "$res/check.$name"#,
+    unremoved_suffix!(),
+    r#""
+            printf 'round-vm: check %s: container %s could not be removed: %s\n' "$name" "$cid" "$why" >&2
+            return 1
+        }
+    fi
+    rm -f "$rec" "$rec.cid"
+}
+ctr_reap_all() {
+    local rec left=0
+    for rec in "$ctr_records"/*; do
+        case "$rec" in *.cid) continue ;; esac
+        [ -e "$rec" ] || continue
+        ctr_reap "$rec" "$1" || left=1
+    done
+    return "$left"
+}
+"#
+);
 
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
 /// (`<status> <secs> <rc>`, `fault` for a cut or an image that would not start) and
@@ -220,7 +356,7 @@ esac
 "#;
 
 const PROFILE_WORKDIR: &str = r#"work="$HOME/round-isolated"
-trap 'rm -rf "$fx" "$work"' EXIT
+trap 'ctr_reap_all "$res"; rm -rf "$fx" "$work"' EXIT
 rm -rf "$work" && mkdir "$work" || refuse_profile 'cannot make a private directory for the checks'
 "#;
 
@@ -312,8 +448,10 @@ pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String>
 }
 
 fn build_entry(run: &RoundRun, verify: bool) -> String {
+    // An entry ended by a signal it can see removes its containers; one killed outright leaves
+    // them recorded for whoever stops it, or for the next pass's first step.
     let mut s = format!(
-        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\nexport STEP_INPUTS_FILE=\"$res/step-inputs.jsonl\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
+        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\nexport STEP_INPUTS_FILE=\"$res/step-inputs.jsonl\"\ntrap 'ctr_reap_all \"$res\"; rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}rm -f \"$res\"/check.*{UNREMOVED}\nctr_reap_all \"$res\"\n"
     );
     if verify && !run.fixtures.is_empty() {
         s.push_str(VERIFY_PRELUDE);
@@ -336,18 +474,16 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
             RoundRun::result_file(&c.name),
         );
         let direct = !c.needs.is_empty() && run.isolation.is_none();
-        let (before, after) = if c.timeout.is_some() && !direct {
-            (
-                format!("rm -f {CIDFILE}\n"),
-                format!(
-                    "case \"$rc\" in 124|137) ctr_remove_cut {CIDFILE} >/dev/null 2>> \"$res/{out}\" || echo 'round-vm: the cut container could not be removed' >> \"$res/{out}\";; esac\n"
-                ),
-            )
-        } else {
+        let (before, after) = if direct {
             Default::default()
+        } else {
+            (
+                format!("rec=$(ctr_record {}) || rc=125\n", shell_quote(&c.name)),
+                format!("ctr_reap \"$rec\" \"$res\" 2>> \"$res/{out}\"\n"),
+            )
         };
         s.push_str(&format!(
-            "{before}t0=$(date +%s); rc=0\n{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\n{after}case \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
+            "t0=$(date +%s); rc=0\n{before}{}{} > \"$res/{out}\" 2>&1 || rc=$?\nelapsed=$(( $(date +%s) - t0 ))\n{after}case \"$rc\" in 0) st=ok;; 124|137{}) st=fault;; *) st=red;; esac\nprintf '%s %s %s\\n' \"$st\" \"$elapsed\" \"$rc\" > \"$res/{result}\"\ncase \"$st\" in fault) worst=3;; red) [ \"$worst\" -eq 0 ] && worst=1;; esac\n",
             if direct {
                 String::new()
             } else if run.isolation.is_some() {

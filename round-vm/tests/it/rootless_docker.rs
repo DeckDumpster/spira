@@ -192,3 +192,287 @@ fn the_recipe_starts_its_daemon_where_the_round_and_the_sandbox_look_for_it() {
         "unix:///var/lib/spira-docker/sock/spira-test-docker.sock"
     );
 }
+
+/// The entry against the daemon itself: what a cut and a cancelled check leave on it.
+#[cfg(feature = "docker-rootless")]
+mod check_containers {
+    use super::{need, Daemon};
+    use round_vm::policy_run::executor_entry;
+    use spira_config::check_policy::{CheckPolicy, RoundRun};
+    use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
+    use std::io::BufRead;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    const MARKER: &str = "round-vm-cut-check";
+
+    fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
+        daemon.command().args(args).output().unwrap()
+    }
+
+    fn done(daemon: &Daemon, args: &[&str]) -> String {
+        let o = docker(daemon, args);
+        assert!(o.status.success(), "docker {args:?}: {o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// A directory the daemon, outside the test sandbox, can mount: the sandbox's `/tmp` is its
+    /// own, the build directory is not.
+    struct Shared(PathBuf);
+
+    impl Shared {
+        fn new() -> Shared {
+            let target = std::env::current_exe().unwrap();
+            let dir = target
+                .ancestors()
+                .nth(3)
+                .unwrap()
+                .join(format!("round-vm-cut-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Shared(dir)
+        }
+    }
+
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An image of the host's static busybox, loaded into the daemon, under its digest.
+    fn image(daemon: &Daemon, dir: &Path) -> String {
+        let busybox = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join("busybox"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("FAULT: need a static busybox to make a test image from"));
+        let bin = dir.join("rootfs/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(busybox, bin.join("busybox")).unwrap();
+        for applet in ["sh", "sleep", "stat", "find", "cat"] {
+            std::os::unix::fs::symlink("busybox", bin.join(applet)).unwrap();
+        }
+        let tar = dir.join("rootfs.tar");
+        let packed = Command::new("tar")
+            .arg("-C")
+            .arg(dir.join("rootfs"))
+            .arg("-cf")
+            .arg(&tar)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let name = "localhost/round-vm-cut-check";
+        done(daemon, &["import", tar.to_str().unwrap(), name]);
+        let digests = done(
+            daemon,
+            &[
+                "image",
+                "inspect",
+                "--format",
+                "{{json .RepoDigests}}",
+                name,
+            ],
+        );
+        let digests: Vec<String> = serde_json::from_str(&digests).unwrap_or_default();
+        // A daemon whose store keeps no manifest digest for an import names it by content ID.
+        digests
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| done(daemon, &["image", "inspect", "--format", "{{.Id}}", name]))
+    }
+
+    struct Unrelated<'a>(&'a Daemon, String);
+
+    impl Drop for Unrelated<'_> {
+        fn drop(&mut self) {
+            docker(self.0, &["kill", &self.1]);
+            docker(self.0, &["rm", "--force", &self.1]);
+        }
+    }
+
+    fn running(daemon: &Daemon, id: &str) -> bool {
+        done(daemon, &["inspect", "--format", "{{.State.Running}}", id]) == "true"
+    }
+
+    fn held(daemon: &Daemon, id: &str) -> bool {
+        let o = docker(daemon, &["container", "inspect", "--format", "{{.Id}}", id]);
+        let said = String::from_utf8_lossy(&o.stderr).to_lowercase();
+        assert!(
+            o.status.success() || said.contains("no such"),
+            "the daemon cannot say whether it holds {id}: {o:?}"
+        );
+        o.status.success()
+    }
+
+    /// The check's container, as the daemon reports it starting; `None` when no such start
+    /// comes within the cap, which only bounds a pass that never launched its check.
+    fn started(daemon: &Daemon, since: u64) -> Option<String> {
+        let mut events = daemon
+            .command()
+            .args(["events", "--since", &since.to_string()])
+            .args(["--filter", "event=start", "--format", "{{.Actor.ID}}"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufReader::new(events.stdout.take().unwrap()).lines();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for id in lines.map_while(Result::ok) {
+                if tx.send(id).is_err() {
+                    break;
+                }
+            }
+        });
+        let id = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(60)).ok())
+            .find(|id| {
+                let o = docker(daemon, &["inspect", "--format", "{{json .Config.Cmd}}", id]);
+                String::from_utf8_lossy(&o.stdout).contains(MARKER)
+            });
+        let _ = events.kill();
+        let _ = events.wait();
+        drop(rx);
+        let _ = reader.join();
+        id
+    }
+
+    fn policy(image: &str, timeout: &str) -> RoundRun {
+        let pinned = format!("img@sha256:{}", "1".repeat(64));
+        let check = serde_json::to_string(&format!(
+            ": {MARKER}; trap '' TERM; while :; do sleep 1; done"
+        ))
+        .unwrap();
+        let mut run = CheckPolicy::parse(
+            "r",
+            &format!(
+                "isolation = \"offline\"\n[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"{pinned}\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", {check}]\nimage = \"{pinned}\"\n{timeout}"
+            ),
+        )
+        .unwrap()
+        .round_run();
+        run.checks[0].image = image.into();
+        run
+    }
+
+    struct Home<'a> {
+        daemon: &'a Daemon,
+        dir: PathBuf,
+    }
+
+    impl Home<'_> {
+        fn new<'a>(daemon: &'a Daemon, shared: &Path, name: &str) -> Home<'a> {
+            let dir = shared.join(name);
+            let tree = dir.join("round-work");
+            std::fs::create_dir_all(tree.join(".runtime/spira/batch-results")).unwrap();
+            testkit::git(&tree, &["init", "-q"]);
+            std::fs::write(tree.join("committed"), "yes").unwrap();
+            testkit::git(&tree, &["add", "committed"]);
+            testkit::git(&tree, &["commit", "-qm", "tree"]);
+            Home { daemon, dir }
+        }
+
+        fn command(&self, program: &std::ffi::OsStr) -> Command {
+            let mut c = Command::new(program);
+            c.current_dir(self.dir.join("round-work"))
+                .env_clear()
+                .env("HOME", &self.dir)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env(BACKEND_KEY, "docker")
+                .env(DOCKER_HOST_KEY, &self.daemon.endpoint)
+                .env("pids_limit", "100");
+            c
+        }
+
+        fn pass(&self, run: &RoundRun) -> (testkit::ChildGuard, u64) {
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let mut c = self.command("bash".as_ref());
+            c.args(["-c", &format!("umask 022\n{}", executor_entry(run))])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            (testkit::ChildGuard::spawn(&mut c), since)
+        }
+
+        fn never_started(&self) -> String {
+            panic!(
+                "the check never started: {} / {}",
+                self.result("check.slow.out"),
+                self.result("isolation.refused")
+            )
+        }
+
+        fn result(&self, file: &str) -> String {
+            std::fs::read_to_string(
+                self.dir
+                    .join("round-work/.runtime/spira/batch-results")
+                    .join(file),
+            )
+            .unwrap_or_default()
+        }
+    }
+
+    #[test_id(tfoktvy)]
+    #[test]
+    fn a_cut_or_cancelled_check_leaves_no_container_on_the_daemon_and_keeps_any_other() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let shared = Shared::new();
+        let image = image(&daemon, &shared.0);
+        let unrelated = Unrelated(
+            &daemon,
+            done(
+                &daemon,
+                &[
+                    "run",
+                    "--detach",
+                    "--network",
+                    "none",
+                    &image,
+                    "sleep",
+                    "600",
+                ],
+            ),
+        );
+
+        let cut = Home::new(&daemon, &shared.0, "cut");
+        let (mut pass, since) = cut.pass(&policy(&image, "timeout = 1\n"));
+        let id = started(&daemon, since).unwrap_or_else(|| cut.never_started());
+        pass.wait();
+        let result = cut.result("check.slow.result");
+        let words: Vec<&str> = result.split_whitespace().collect();
+        assert!(
+            matches!(words[..], ["fault", _, "124" | "137"]),
+            "{result} / {} / {}",
+            cut.result("check.slow.out"),
+            cut.result("isolation.refused")
+        );
+        assert!(
+            !held(&daemon, &id),
+            "the cut check's container {id} is left"
+        );
+        assert_eq!(cut.result("check.slow.unremoved"), "");
+        assert!(running(&daemon, &unrelated.1));
+
+        let cancelled = Home::new(&daemon, &shared.0, "cancelled");
+        let (mut pass, since) = cancelled.pass(&policy(&image, ""));
+        let id = started(&daemon, since).unwrap_or_else(|| cancelled.never_started());
+        // What an executor's `stop` does: end the pass's processes, then remove what they left.
+        pass.kill();
+        assert!(running(&daemon, &id), "the container outlives its client");
+        let reaped = cancelled
+            .command(testkit::bin_exe("round-vm").as_os_str())
+            .arg("reap-checks")
+            .output()
+            .unwrap();
+        let left = held(&daemon, &id);
+        if left {
+            docker(&daemon, &["rm", "--force", &id]);
+        }
+        assert!(!left, "the cancelled check's container is left: {reaped:?}");
+        // The daemon's own answer for an ID it no longer holds is what confirms a removal.
+        assert!(reaped.status.success(), "{reaped:?}");
+        assert!(running(&daemon, &unrelated.1));
+    }
+}

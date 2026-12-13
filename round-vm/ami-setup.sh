@@ -8,7 +8,7 @@ set -euo pipefail
 tree="$1" toolchain="$2" cache_home="${3:-${HOME:-/root}/.cargo}" foreign="${4:-}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq podman git curl build-essential pkg-config libssl-dev openssh-server jq sqlite3 xz-utils python3 make bubblewrap docker.io rootlesskit uidmap slirp4netns dbus-user-session systemd-container
+apt-get install -y -qq podman git curl build-essential pkg-config libssl-dev openssh-server jq sqlite3 xz-utils python3 make bubblewrap busybox-static docker.io rootlesskit uidmap slirp4netns dbus-user-session systemd-container
 systemctl enable --now ssh
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 # The daemon a test needing `docker-rootless` reaches: rootless, under its own user. The package's

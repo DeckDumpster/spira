@@ -472,6 +472,12 @@ impl LocalRemote {
     /// [`Self::stop_pass`], only when the recorded pass was started by `owner`: a round that
     /// ends must not kill the pass of another round-vm process.
     pub fn stop_pass_of(&self, owner: Option<u32>) {
+        self.halt(owner, true, None);
+    }
+
+    /// `say`: whether a check container left behind is printed here, or only in the results.
+    /// `within`: how long the caller can wait for their removal.
+    fn halt(&self, owner: Option<u32>, say: bool, within: Option<Duration>) {
         let text = fs::read_to_string(self.group_file()).unwrap_or_default();
         let mut words = text.split_whitespace();
         let pgid = words
@@ -487,6 +493,45 @@ impl LocalRemote {
             Self::kill_pass(pgid, started);
         }
         self.remove_entry_container();
+        self.remove_check_containers(say, within);
+    }
+
+    /// The check containers a killed policy entry left recorded under this home.
+    fn remove_check_containers(&self, say: bool, within: Option<Duration>) {
+        let records = self.home.join(crate::policy_run::CHECK_RECORDS);
+        if fs::read_dir(records).map_or(true, |mut d| d.next().is_none()) {
+            return;
+        }
+        let mut reap = self.shell(&crate::policy_run::reap_script());
+        reap.stdin(Stdio::null());
+        // Not joined past `within`: a daemon that hangs must not spend what the caller has left.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(reap.counted().output()));
+        let done = match within {
+            Some(within) => rx.recv_timeout(within).ok(),
+            None => rx.recv().ok(),
+        };
+        match done {
+            Some(Ok(o)) if !o.status.success() && say => {
+                eprint!("{}", String::from_utf8_lossy(&o.stderr))
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => eprintln!("round-vm: could not remove the check containers: {e}"),
+            None => self.say_unconfirmed(),
+        }
+    }
+
+    fn say_unconfirmed(&self) {
+        let results = self.at(crate::run::REMOTE_RESULTS);
+        let why = "its removal was not confirmed before the pass had to end";
+        for (name, id) in crate::policy_run::recorded_containers(&self.home) {
+            eprintln!("round-vm: check {name}: container {id} could not be removed: {why}");
+            if results.is_dir() {
+                if let Err(e) = crate::policy_run::write_unremoved(&results, &name, &id, why) {
+                    eprintln!("round-vm: {}: {e}", results.display());
+                }
+            }
+        }
     }
 
     /// Ends the pass a signalled round-vm has running here, keeping what a signalled VM run
@@ -501,7 +546,8 @@ impl LocalRemote {
         let ours = self.pass_owner() == Some(owner);
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
-        self.stop_pass_of(Some(owner));
+        let reap_within = deadline.saturating_duration_since(Instant::now()) * 2 / 3;
+        self.halt(Some(owner), true, Some(reap_within));
         if ours {
             let home = std::sync::Arc::new(LocalRemote {
                 home: self.home.clone(),
@@ -674,7 +720,8 @@ impl Remote for LocalRemote {
         .map_err(|e| format!("stdin: {e}"))?;
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("bash: {e}"))? {
-                self.stop_pass();
+                // The pass ended by itself: what it could not remove is in its results.
+                self.halt(None, false, None);
                 return Ok(st.code().unwrap_or(255));
             }
             if job.cancel.is_raised() {

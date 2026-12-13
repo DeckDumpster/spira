@@ -17,8 +17,12 @@ run_entry() {
   [ -n "$entry" ] || return 0
   mkdir -p "$EX/bin" "$EX/work/round-work/.runtime/spira/batch-results"
   printf '%s\n' "$entry" > "$EX/entry.sh"
-  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:$([ -e "$EX/no-round-vm" ] || echo @ROUND_VM_DIR@):/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1
+  # A process group of its own, which `stop` can end.
+  ( cd "$EX/work/round-work" && HOME="$EX/work" PATH="$EX/bin:$([ -e "$EX/no-round-vm" ] || echo @ROUND_VM_DIR@):/usr/bin:/bin" SPIRA_CONTAINER_BACKEND=podman pids_limit=100 exec setsid bash "$EX/entry.sh" ) >> "$EX/entry.out" 2>&1 &
+  echo $! > "$EX/entry.pgid"
+  wait $!
   rc=$?
+  rm -f "$EX/entry.pgid"
   r="$EX/work/round-work/.runtime/spira/batch-results"
   if [ $rc -eq 0 ]; then st=ok; else st=red; fi
   cp "$EX/entry.out" "$r/ci.out"; printf '%s 1 1 - - - %s\n' "$st" "$rc" > "$r/ci.result"
@@ -62,14 +66,20 @@ fixtures)
   [ -e "$EX/drop-fixtures" ] && exit 0
   mkdir -p "$EX/work/round-fixtures"; cp -r "$a_dir"/. "$EX/work/round-fixtures/"
   [ -e "$EX/corrupt-fixtures" ] && echo tampered >> "$EX/work/round-fixtures/data" ;;
-stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped > "$EX/passes/$a_round/state" ;;
+stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped > "$EX/passes/$a_round/state"
+  # End the pass's processes first, so no further check starts, then remove what they left.
+  [ -e "$EX/entry.pgid" ] && kill -KILL -- "-$(cat "$EX/entry.pgid")" 2>/dev/null
+  if [ -d "$EX/work" ]; then HOME="$EX/work" @ROUND_VM_DIR@/round-vm reap-checks || exit 1; fi ;;
 start)
   p="$EX/passes/$a_round"
   [ -e "$p/started" ] && exit 0
   mkdir -p "$p"; cat > "$p/job.json"; touch "$p/started"
+  # Read before `suite-runs`: a test lifts the hold once it sees that marker.
+  held=; [ -e "$EX/hold-pass" ] && held=1
   echo "$a_round" >> "$EX/suite-runs"
   echo running > "$p/state"
-  [ -e "$EX/hold-pass" ] || finish_pass
+  if [ -e "$EX/live-pass" ]; then finish_pass </dev/null >/dev/null 2>&1 &
+  else [ -n "$held" ] || finish_pass; fi
   [ -e "$EX/start-reply-lost" ] && exit 69 ;;
 status)
   p="$EX/passes/$a_round"
@@ -96,12 +106,19 @@ exit 0
 /// Runs a check's argv natively: the fixture mounts become their host paths, so the check reads
 /// the bytes the entry mounted, and each run is logged.
 const FAKE_PODMAN: &str = r#"#!/bin/sh
-case $1 in pull) exit 0 ;; esac
+for id; do :; done
+case $1 in
+  pull) exit 0 ;;
+  rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
+      rm -f "$HOME/container-$id"; exit 0 ;;
+  container) [ -e "$HOME/container-$id" ] && { echo "$id"; exit 0; }; echo "Error: no such container $id" >&2; exit 1 ;;
+esac
 shift
-maps=""; envs=""
+maps=""; envs=""; cidfile=
 while [ $# -gt 0 ]; do
   case $1 in
     --rm) shift ;;
+    --cidfile) cidfile=$2; shift 2 ;;
     --pids-limit|-w) shift 2 ;;
     -v) maps="$maps $2"; shift 2 ;;
     -e) envs="$envs $2"; shift 2 ;;
@@ -114,7 +131,11 @@ for m in $maps; do
   src=${m%%:*}; rest=${m#*:}; dst=${rest%%:*}
   envs=$(echo "$envs" | sed "s|=$dst\$|=$src|; s|=$dst |=$src |g")
 done
-exec env $envs "$@"
+: > "$HOME/container-c$$"
+[ -z "$cidfile" ] || echo "c$$" > "$cidfile"
+env $envs "$@"; rc=$?
+[ -e "$HOME/rm-fails" ] || rm -f "$HOME/container-c$$"
+exit $rc
 "#;
 
 struct Fixture {
@@ -290,16 +311,32 @@ impl Fixture {
         self.command(&args)
     }
 
+    /// The containers the executor's daemon holds.
+    fn containers(&self) -> Vec<String> {
+        let mut held: Vec<String> = std::fs::read_dir(self.executor().join("work"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("container-"))
+            .collect();
+        held.sort();
+        held
+    }
+
     /// A policy-run spec whose one round check reads the fixture `data` holding `bytes`.
     fn policy_spec(&self, bytes: &str) -> PathBuf {
+        self.policy_spec_running("cat $SPIRA_FIXTURE_DATA", bytes)
+    }
+
+    fn policy_spec_running(&self, script: &str, bytes: &str) -> PathBuf {
         let data = self.dir.path().join("fixture-data");
         std::fs::write(&data, bytes).unwrap();
         let digest = spira_config::check_policy::digest_path(&data).unwrap();
         let policy = spira_config::check_policy::CheckPolicy::parse(
             REPO,
             &format!(
-                "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"i\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", \"cat $SPIRA_FIXTURE_DATA\"]\nimage = \"img:1\"\nfixtures = [\"data\"]\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
-                data.display()
+                "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"i\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", {script}]\nimage = \"img:1\"\nfixtures = [\"data\"]\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+                data.display(),
+                script = serde_json::to_string(script).unwrap(),
             ),
         )
         .unwrap();
@@ -1173,4 +1210,55 @@ fn a_pass_that_finds_no_round_vm_to_check_the_fixtures_with_runs_no_check() {
         "{text}"
     );
     assert_eq!(f.check_runs(), 0, "{text}");
+}
+
+#[test_id(t2wvvbz)]
+#[test]
+fn ending_an_attached_pass_leaves_no_container_of_its_running_check_and_keeps_any_other() {
+    let f = ready("exec-end-attached");
+    let spec = f.policy_spec_running("touch \"$HOME/check-running\"; exec sleep 300", "bytes");
+    put(&f.executor(), "live-pass");
+    put(&f.executor().join("work"), "container-unrelated");
+    let quiet = |mut c: Command| {
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        c
+    };
+    let mut first =
+        testkit::ChildGuard::spawn(&mut quiet(f.policy_command(&spec, &["--pass-id", PASS])));
+    wait_for(&f.executor().join("work/check-running"));
+    first.kill();
+    let asked = f.pass_calls("status", PASS);
+    let mut attached =
+        testkit::ChildGuard::spawn(&mut quiet(f.policy_command(&spec, &["--pass-id", PASS])));
+    wait_for_status_calls(&f, asked + 2);
+    assert_eq!(f.containers().len(), 2, "the check is not running");
+    let out = f.round_vm(&["end-pass", "--repo", REPO, "--pass", PASS]);
+    attached.kill();
+    assert_eq!(f.containers(), ["container-unrelated"], "{}", said(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+#[test_id(tg8rg1j)]
+#[test]
+fn a_run_names_each_container_it_could_not_remove_and_keeps_no_stale_one() {
+    let f = Fixture::new("exec-unremoved");
+    f.present_image();
+    put(&f.executor().join("work"), "rm-fails");
+    std::fs::create_dir_all(f.results()).unwrap();
+    std::fs::write(
+        f.results().join("check.gone.unremoved"),
+        "c0\nan earlier run\n",
+    )
+    .unwrap();
+    let spec = f.policy_spec("registered bytes");
+    let out = f.policy_run(&spec, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let left =
+        std::fs::read_to_string(f.results().join("check.slow.unremoved")).unwrap_or_default();
+    let (id, why) = left.split_once('\n').unwrap_or_default();
+    assert!(why.contains("daemon busy"), "{left:?} / {}", said(&out));
+    let line = format!("round-vm run: check slow: container {id} could not be removed: ");
+    assert!(said(&out).contains(&line), "{}", said(&out));
+    assert!(!f.results().join("check.gone.unremoved").exists());
 }
