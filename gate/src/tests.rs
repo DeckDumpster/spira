@@ -270,6 +270,8 @@ struct Fake {
     cancel_at: Cell<Option<usize>>,
     /// The cancel request is one a round taking the host made.
     cancel_for_host_round: Cell<bool>,
+    /// A `gate cancel` lands while a test phase runs, cutting it.
+    cancel_during_tests: Cell<bool>,
 }
 
 fn ctx() -> Ctx {
@@ -481,6 +483,7 @@ impl Fake {
             machine_err: RefCell::default(),
             cancel_at: Cell::new(None),
             cancel_for_host_round: Cell::new(false),
+            cancel_during_tests: Cell::new(false),
             published: RefCell::default(),
             publish_discards: Cell::new(false),
         }
@@ -1297,7 +1300,12 @@ impl World for Fake {
         self.test_phases
             .borrow_mut()
             .push((timeout.to_string(), deadline));
-        self.scripted_build(tree, env, timeout, None, cmd)
+        let ran = self.scripted_build(tree, env, timeout, None, cmd);
+        if self.cancel_during_tests.get() {
+            self.signal.set(true);
+            self.cancel_at.set(Some(0));
+        }
+        ran
     }
     fn diff_raw(&self, _: &Path, _: &str, _: &str) -> Result<Vec<Changed>, String> {
         self.touched.borrow().clone()
@@ -11499,6 +11507,100 @@ fn a_trial_that_ran_no_testenv_takes_no_sender_from_what_its_tests_print() {
         Some(&serde_json::Value::Null),
         "{result}"
     );
+}
+
+// ---- a cancelled run's red tests
+
+const RED_STATUSES: [&str; 2] = ["FAIL", "SIGTERM"];
+/// Every status a cut run can show that is recorded as `fail` or `timeout`.
+const CUT_STATUSES: [&str; 3] = ["FAIL", "SIGTERM", "TIMEOUT"];
+
+fn red_output(status: &str) -> String {
+    format!("     {status} [   0.010s] (1/1) gate t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped")
+}
+
+fn cancelled_red_fake(status: &str, endpoint: &str) -> Fake {
+    let f = flip_fake_with(&red_output(status), Ok(vec![]));
+    f.cancel_during_tests.set(true);
+    *f.otlp_endpoint.borrow_mut() = endpoint.to_string();
+    f
+}
+
+fn outcomes(collector: &spira_otel::fixture::Collector) -> Vec<String> {
+    collector
+        .events()
+        .iter()
+        .map(|r| match r.attr("outcome") {
+            Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
+            other => panic!("outcome: {other:?} in {r:?}"),
+        })
+        .collect()
+}
+
+#[test_id(tse9fqc)]
+#[test]
+fn a_cancelled_run_publishes_its_result_and_no_red_test() {
+    for status in CUT_STATUSES {
+        let f = cancelled_red_fake(status, "");
+
+        assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+
+        assert!(
+            f.verdict_line().contains("reason=cancelled"),
+            "{}",
+            f.verdict_line()
+        );
+        let topics: Vec<String> = f.published.borrow().iter().map(|m| m.0.clone()).collect();
+        assert_eq!(topics, ["gate/spira/sp-a"], "{status}");
+    }
+}
+
+#[test_id(tvi0guz)]
+#[test]
+fn a_cancelled_run_records_no_test_as_failed() {
+    for status in CUT_STATUSES {
+        let collector = spira_otel::fixture::Collector::start();
+        let f = cancelled_red_fake(status, collector.addr());
+        let passed = "        PASS [   0.010s] (1/2) gate t::t0bbbbb\n";
+        f.unit_runs.borrow_mut().insert(
+            (MERGE_SHA.into(), "test"),
+            (101, format!("{passed}{}", red_output(status))),
+        );
+
+        assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+
+        assert!(
+            f.verdict_line().contains("reason=cancelled"),
+            "{}",
+            f.verdict_line()
+        );
+        assert_eq!(
+            outcomes(&collector),
+            ["pass"],
+            "{status}: what finished before the cancel is still recorded"
+        );
+    }
+}
+
+#[test_id(te7o8v5)]
+#[test]
+fn a_red_run_nobody_cancelled_publishes_and_records_the_red_test() {
+    for status in RED_STATUSES {
+        let collector = spira_otel::fixture::Collector::start();
+        let red = red_output(status);
+        let f = rerun_fake(&red, Some(&red));
+        *f.otlp_endpoint.borrow_mut() = collector.addr().to_string();
+
+        assert_eq!(f.run(), FAIL, "{status}: {}", f.stderr());
+
+        assert!(
+            f.verdict_line().contains("reason=branch-red"),
+            "{}",
+            f.verdict_line()
+        );
+        published(&f, "test/t0aaaaa/red");
+        assert_eq!(outcomes(&collector), ["fail"], "{status}");
+    }
 }
 
 // ---------------------------------------------------------------------------- test.result events

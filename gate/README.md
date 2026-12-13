@@ -106,6 +106,7 @@ tells every program the trial starts that it runs on the gate's admission slot a
 
 It publishes the retained state topic `gate/<repo>/<bead>` and the chatter topic `test/<id>/red`, writes a
 `gate-run` row to the time-series files, and sends `test.result` records to the log collector.
+A run that ends `cancelled` publishes no `test/` topic and sends no `fail` or `timeout` record.
 
 Library entry points used elsewhere: `def` (parsing `gate.steps`), `compose`, `cert` (tree certificates, read
 by the landing queue), `flip` (shared with the round), `fences`, `section` (the `Gate/gate` desired-state
