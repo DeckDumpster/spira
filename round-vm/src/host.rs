@@ -353,6 +353,37 @@ pub fn round_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, Str
     env
 }
 
+/// The host's test-only daemon, which a host round's script hands to the tests that declare the
+/// need, and the directory of the `docker` client this process finds, which the script's cleared
+/// `PATH` does not hold. A refused socket is handed on as the refusal, so the script's fault
+/// names it; with no run directory the script faults on the round image's endpoint.
+pub fn test_daemon_env(
+    declared: &dyn Fn(&str) -> Option<String>,
+    path: Option<&std::ffi::OsStr>,
+) -> Vec<(&'static str, String)> {
+    use spira_config::container_backend::{test_docker_socket, TEST_SOCKET_KEY};
+    let Some(run) = declared("SPIRA_RUN") else {
+        return Vec::new();
+    };
+    let host = match test_docker_socket(&declared(TEST_SOCKET_KEY).unwrap_or_default(), &run) {
+        Ok(socket) => format!("unix://{socket}"),
+        Err(refused) => return vec![("ROUND_TEST_DOCKER_HOST", format!("unusable: {refused}"))],
+    };
+    let mut env = vec![("ROUND_TEST_DOCKER_HOST", host)];
+    let client = path.and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join("docker"))
+            .find(|c| c.is_file())
+    });
+    if let Some(dir) = client
+        .and_then(|c| c.canonicalize().ok())
+        .and_then(|c| c.parent().map(Path::to_path_buf))
+    {
+        env.push(("ROUND_TEST_DOCKER_BIN", dir.display().to_string()));
+    }
+    env
+}
+
 /// What a host round leaves under its home that nothing reads again: the testenv scratch and the
 /// attribution work trees, results and build. The warm build target, resume store and releases stay.
 pub const RECLAIMED: [&str; 4] = ["round-scratch", "attr", "attr-results", "attr-target"];
@@ -404,6 +435,14 @@ impl LocalRemote {
     }
 
     fn shell(&self, script: &str) -> std::process::Command {
+        self.shell_declaring(script, &crate::config::declared)
+    }
+
+    fn shell_declaring(
+        &self,
+        script: &str,
+        declared: &dyn Fn(&str) -> Option<String>,
+    ) -> std::process::Command {
         let mut c = command("bash");
         c.arg("-c")
             .arg(script)
@@ -411,6 +450,9 @@ impl LocalRemote {
             .env_clear()
             .env("HOME", &self.home);
         for (k, v) in round_env(&|k| std::env::var(k).ok()) {
+            c.env(k, v);
+        }
+        for (k, v) in test_daemon_env(declared, std::env::var_os("PATH").as_deref()) {
             c.env(k, v);
         }
         c
@@ -832,6 +874,48 @@ fn proc_start(pid: i32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(ttqpvte)]
+    #[test]
+    fn a_host_pass_is_handed_the_configured_test_daemon_and_the_client_it_finds() {
+        let d = crate::testutil::TempDir::new();
+        std::fs::write(d.path().join("docker"), "").unwrap();
+        let root = d.path().display().to_string();
+        let run = |k: &str| (k == "SPIRA_RUN").then(|| root.clone());
+        let env = super::test_daemon_env(&run, Some(d.path().as_os_str()));
+        let client = d.path().canonicalize().unwrap().display().to_string();
+        assert_eq!(
+            env,
+            [
+                (
+                    "ROUND_TEST_DOCKER_HOST",
+                    format!("unix://{root}/test-docker/spira-test-docker.sock")
+                ),
+                ("ROUND_TEST_DOCKER_BIN", client),
+            ]
+        );
+        let own = |k: &str| match k {
+            "SPIRA_RUN" => Some(root.clone()),
+            "SPIRA_TEST_DOCKER_SOCKET" => Some(d.path().join("docker.sock").display().to_string()),
+            _ => None,
+        };
+        let refused = super::test_daemon_env(&own, None);
+        assert!(
+            matches!(&refused[..], [(_, why)] if why.starts_with("unusable: ")
+                && why.contains("SPIRA_TEST_DOCKER_SOCKET") && why.contains("docker.sock")),
+            "never another daemon: {refused:?}"
+        );
+        let child = super::LocalRemote {
+            home: d.path().to_path_buf(),
+        }
+        .shell_declaring("echo \"$ROUND_TEST_DOCKER_HOST\"", &run)
+        .output()
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&child.stdout).trim(),
+            format!("unix://{root}/test-docker/spira-test-docker.sock")
+        );
+    }
+
     #[test_id(t1poxqo)]
     #[test]
     fn a_pass_stop_finds_the_groups_below_its_leader_by_descent_and_leaves_out_its_own() {

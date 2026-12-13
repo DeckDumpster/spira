@@ -605,6 +605,8 @@ macro_rules! unit_env_words {
         concat!(r#"env -i RUST_TEST_THREADS="#, spira_config::run_test_threads_literal!(), r#" CARGO_BUILD_JOBS="$(nproc)" HOME="$HOME" PATH="$HOME/spira-env/bin:$CARGO_HOME/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
         CARGO_HOME="$CARGO_HOME" RUSTC_WRAPPER="${RUSTC_WRAPPER:-}" SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4226}" \
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
+        ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
+        ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
         ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} \
         GIT_AUTHOR_NAME=round GIT_AUTHOR_EMAIL=round@spira GIT_COMMITTER_NAME=round GIT_COMMITTER_EMAIL=round@spira \
         "#)
@@ -625,6 +627,41 @@ macro_rules! unit_env_fn {
 }
 pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
+
+/// `test_docker_ready` returns 3 (not judged) when a tree declaring the need has no rootless
+/// daemon. `daemon_tests` runs the declaring tests, and only their process is handed it.
+macro_rules! test_docker_fn {
+    () => {
+        concat!(
+            "test_docker_ready() {\n    daemon_host= daemon_bin=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
+            system_paths::round_docker_host!(),
+            r#"}"
+    daemon_bin="${ROUND_TEST_DOCKER_BIN:-}"
+    local out client="${daemon_bin:+$daemon_bin/}docker"
+    out="$(timeout 5 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
+    case "$out" in
+        *name=rootless*) ;;
+        *) echo "round-vm: FAULT: need docker-rootless: docker at $daemon_host: ${out##*$'\n'}" >&2; return 3 ;;
+    esac
+}
+daemon_tests() {
+    [ -n "$daemon_host" ] || return 0
+    local rc=0
+    SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
+            spira_config::unit_tier_integration!(
+                "\"$HOME/round-nextest.toml\"",
+                "unittest",
+                "$daemon_scope"
+            ),
+            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" || rc=$?
+    "${daemon_bin:+$daemon_bin/}docker" -H "$daemon_host" system prune --force --volumes >&2 || true
+    return "$rc"
+}
+"#
+        )
+    };
+}
+pub(crate) use test_docker_fn;
 
 #[cfg(test)]
 pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
@@ -1043,7 +1080,9 @@ unit_nextest() {
     spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#"
 }
-phase unit-build
+"#,
+    test_docker_fn!(),
+    r#"phase unit-build
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
@@ -1476,9 +1515,11 @@ if [ -n "$only" ]; then
         : > "$integ_hung"
         rc=0
         write_round_nextest_config
+        test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
+        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$?
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1549,11 +1590,13 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
+test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
 integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" || rc=$?
+    daemon_scope=--workspace daemon_tests || rc=$?
     return "$rc"
 }
 : > ~/round-integration-tests.log
@@ -1644,7 +1687,7 @@ echo "round-vm: INTEGRATION-TESTS took ${integ_secs}s (tests/, ${integ_total} te
 write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
 if [ "$integ_rc" -eq 0 ]; then
-    echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log) tests)" >&2
+    echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log | paste -sd+) tests)" >&2
 else
     phase_failed integration-tests "$integ_rc"
     echo "round-vm: INTEGRATION-TESTS: FAIL (integration run rc=$integ_rc):" >&2
@@ -6214,6 +6257,90 @@ mod tests {
         REMOTE_SCRIPT[a..end].to_string()
     }
 
+    #[test_id(tmjb8qo)]
+    #[test]
+    fn both_full_round_integration_paths_compile_the_daemon_tests_in_or_end_unjudged() {
+        let body = REMOTE_SCRIPT;
+        let only_from = body.find("if [ -n \"$only\" ]; then").unwrap();
+        let only_to = only_from + body[only_from..].find("\n    exit \"$rc\"\nfi\n").unwrap();
+        let only = format!("{}\n    exit \"$rc\"\nfi", &body[only_from..only_to]);
+        let cargo_from = body.find("\ninteg_cargo() {").unwrap();
+        let full_from = body[..cargo_from].rfind("\ntest_docker_ready ||").unwrap();
+        let full_to = cargo_from + body[cargo_from..].find("\n}\n").unwrap() + 3;
+        let full = format!("{}integ_cargo", &body[full_from..full_to]);
+        let image = system_paths::round_docker_host!();
+        let host = "unix:///srv/run/test-docker/spira-test-docker.sock";
+        for (path, out_file) in [(only, Some("round-integration-tests.log")), (full, None)] {
+            for (options, expected, named) in [
+                ("[name=rootless]", 0, None),
+                ("[name=rootless]", 0, Some(host)),
+                ("[name=seccomp]", 3, None),
+            ] {
+                let d = TempDir::new();
+                fs::create_dir_all(d.path().join("round-vm")).unwrap();
+                fs::write(
+                    d.path().join("round-vm/Cargo.toml"),
+                    "docker-rootless = []\n",
+                )
+                .unwrap();
+                testkit::write_exe(
+                    d.path().join("docker"),
+                    &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho \"$*\" >> \"$HOME/calls\"\necho '{options}'\n"),
+                );
+                let script = format!(
+                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
+                    script_fn("test_docker_ready") + &script_fn("daemon_tests"),
+                );
+                let out = std::process::Command::new("bash")
+                    .args(["-c", &script])
+                    .current_dir(d.path())
+                    .env_clear()
+                    .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
+                    .env("HOME", d.path())
+                    .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+                    .output()
+                    .unwrap();
+                let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+                if let Some(f) = out_file {
+                    said += &fs::read_to_string(d.path().join(f)).unwrap_or_default();
+                }
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(expected), "{said} {err}");
+                let asked = fs::read_to_string(d.path().join("asked")).unwrap_or_default();
+                assert_eq!(asked.trim(), named.unwrap_or(image), "{err}");
+                if expected == 0 {
+                    let ran: Vec<_> = said.lines().filter(|l| l.starts_with("ran ")).collect();
+                    let [others, daemons] = ran[..] else {
+                        panic!("{said} {err}")
+                    };
+                    let calls = fs::read_to_string(d.path().join("calls")).unwrap();
+                    assert!(
+                        calls.trim_end().ends_with("system prune --force --volumes"),
+                        "what the tests left stays on the daemon: {calls}"
+                    );
+                    assert!(daemons.contains("--no-tests=fail"), "{daemons}");
+                    assert!(others.ends_with("for="), "the daemon reached: {others}");
+                    assert!(!others.contains("docker-rootless"), "{others}");
+                    assert!(
+                        daemons.contains("--features round-vm/docker-rootless")
+                            && daemons.contains("test(~rootless_docker::)")
+                            && daemons.ends_with(&format!("for={}", named.unwrap_or(image))),
+                        "{daemons}"
+                    );
+                } else {
+                    assert!(
+                        said.contains("killed sampler") && !said.contains("ran "),
+                        "{said}"
+                    );
+                    assert!(
+                        err.contains("FAULT: need docker-rootless: docker at unix://"),
+                        "{err}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test_id(t8y213e)]
     #[test]
     fn an_empty_suite_list_runs_no_batch_and_reaches_the_integration_tests() {
@@ -9322,7 +9449,9 @@ mod tests {
         let out = std::process::Command::new("bash")
             .args([
                 "-c",
-                &format!("test_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"),
+                &format!(
+                    "daemon_tests() {{ echo daemon-pass; }}\ntest_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"
+                ),
             ])
             .output()
             .unwrap();

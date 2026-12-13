@@ -8,7 +8,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What a round VM carries, from its image recipe (`round-vm/ami-setup.sh`).
-const VM_PROVIDES: [&str; 3] = ["git", "podman", "systemd"];
+const VM_PROVIDES: [&str; 4] = [DOCKER_ROOTLESS, "git", "podman", "systemd"];
+
+const DOCKER_ROOTLESS: &str = "docker-rootless";
+
+/// What the entry is told so it reaches what it needs.
+pub fn env_of_needs(needs: &[String]) -> Vec<(String, String)> {
+    if !needs.iter().any(|n| n == DOCKER_ROOTLESS) {
+        return Vec::new();
+    }
+    use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
+    vec![
+        (BACKEND_KEY.into(), "docker".into()),
+        (
+            DOCKER_HOST_KEY.into(),
+            system_paths::round_docker_host!().into(),
+        ),
+    ]
+}
 
 pub trait TierHost: Send + Sync {
     /// Each of `needs` this host cannot give, with why.
@@ -28,8 +45,21 @@ fn shell_word(w: &str) -> String {
 
 /// The entry the VM runs: `req.argv` under `req.env`, each word quoted.
 fn entry_of(req: &RunRequest) -> String {
-    let env = req.env.iter().map(|(k, v)| shell_word(&format!("{k}={v}")));
+    let image_daemon = system_paths::round_docker_host!();
+    let env = req.env.iter().map(|(k, v)| match k.as_str() {
+        // A pass placed on a host has that host's test daemon, and a VM the image's.
+        "SPIRA_DOCKER_HOST" if v == image_daemon => {
+            format!("\"{k}=${{ROUND_TEST_DOCKER_HOST:-{v}}}\"")
+        }
+        _ => shell_word(&format!("{k}={v}")),
+    });
+    let host_client = req
+        .env
+        .iter()
+        .any(|(k, v)| k == "SPIRA_DOCKER_HOST" && v == image_daemon)
+        .then(|| r#""PATH=${ROUND_TEST_DOCKER_BIN:+$ROUND_TEST_DOCKER_BIN:}$PATH""#.to_string());
     std::iter::once("env".to_string())
+        .chain(host_client)
         .chain(env)
         .chain(req.argv.iter().map(|a| shell_word(a)))
         .collect::<Vec<_>>()
@@ -182,6 +212,59 @@ mod tests {
         std::fs::write(res.join("ci.result"), "ok 1 12 - - - 0\n").unwrap();
         assert_eq!(collect(&res, &req, 0), 0);
         assert_eq!(collect(&res, &req, RC_DEADLINE), RC_DEADLINE);
+    }
+
+    #[test_id(tcv8iba)]
+    #[test]
+    fn a_tier_needing_docker_rootless_is_given_the_round_images_daemon_and_no_other_tier_is() {
+        let needs: Vec<String> = vec!["docker-rootless".into()];
+        let vm = RoundVm {
+            round_vm: Ok(PathBuf::from("round-vm")),
+        };
+        assert_eq!(vm.missing(&needs), vec![]);
+        assert_eq!(
+            env_of_needs(&needs),
+            [
+                ("SPIRA_CONTAINER_BACKEND".into(), "docker".into()),
+                (
+                    "SPIRA_DOCKER_HOST".into(),
+                    "unix:///var/lib/spira-docker/sock/spira-test-docker.sock".into()
+                )
+            ]
+        );
+        assert!(env_of_needs(&["podman".into()]).is_empty());
+    }
+
+    #[test_id(ta5dl2e)]
+    #[test]
+    fn a_needing_tiers_entry_takes_a_host_passs_daemon_and_otherwise_the_images() {
+        let dir = testkit::TempDir::new("tierhost-daemon");
+        let mut req = request(dir.path());
+        req.env = env_of_needs(&["docker-rootless".into()]);
+        req.argv = vec!["printenv".into(), "SPIRA_DOCKER_HOST".into()];
+        for (named, expected) in [
+            (None, system_paths::round_docker_host!()),
+            (
+                Some("unix:///h/spira-test-docker.sock"),
+                "unix:///h/spira-test-docker.sock",
+            ),
+        ] {
+            let out = Command::new("bash")
+                .args(["-c", &entry_of(&req)])
+                .env_remove("ROUND_TEST_DOCKER_HOST")
+                .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+        }
+        testkit::write_exe(dir.path().join("docker"), "#!/bin/sh\necho handed\n");
+        req.argv = vec!["docker".into()];
+        let out = Command::new("bash")
+            .args(["-c", &entry_of(&req)])
+            .env("ROUND_TEST_DOCKER_BIN", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "handed");
     }
 
     #[test_id(tumotch)]
