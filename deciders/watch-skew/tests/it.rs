@@ -125,6 +125,30 @@ fn a_wake_asks_the_host_snapshot_and_a_release_trailing_its_base_is_asked_to_the
     assert_eq!(requests(&rig, ESCALATE).len(), 1, "a condition already asked is not asked again");
 }
 
+#[test_id(tkuomil)]
+#[test]
+fn two_conditions_raised_in_one_pass_are_both_requested_and_neither_is_refused_as_in_flight() {
+    let (declared, _) = registered();
+    let (stream, tick) = boot(&declared);
+    let snapshot = serde_json::to_string(&Snapshot {
+        manifest_commit: Some(RUNNING.into()),
+        ..serde_json::from_str(&trailing(Mode::Local)).unwrap()
+    })
+    .unwrap();
+    let mut rig = TaskRig::new(1, registered().1)
+        .expect("the row boots")
+        .double(OBSERVE, move |_| Ok(snapshot.clone()))
+        .double(ESCALATE, |_| Ok("asked".into()));
+    rig.tick(stream, tick).unwrap();
+    let refused: Vec<_> = rig
+        .wide_records()
+        .into_iter()
+        .filter(|r| r.get("unit") == Some(&"effect.refused".into()))
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(requests(&rig, ESCALATE).len(), 2, "{:?}", rig.requested());
+}
+
 #[test_id(ti3v72b)]
 #[test]
 fn the_state_the_earlier_release_journaled_is_resumed_so_a_condition_already_asked_is_not_asked_again() {

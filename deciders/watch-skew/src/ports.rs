@@ -89,6 +89,16 @@ pub trait World {
         body: &str,
         default_action: &str,
     ) -> Result<(), String>;
+    /// [`World::mail_send_question`] for a world that tells one condition's question from another's.
+    fn mail_send_condition_question(
+        &self,
+        _condition_key: &str,
+        subject: &str,
+        body: &str,
+        default_action: &str,
+    ) -> Result<(), String> {
+        self.mail_send_question(subject, body, default_action)
+    }
 
     // ---- filesystem / env ----
     /// `date +%Y%m%dT%H%M%SZ` (UTC) — used only to build a unique stash tag.
