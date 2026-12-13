@@ -5,6 +5,7 @@ mod capacity_topics;
 mod container_fences;
 mod executor;
 mod fences;
+mod rune_seam;
 mod session_clock;
 mod session_descendants;
 mod session_tmp_ignored;

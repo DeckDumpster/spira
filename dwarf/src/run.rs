@@ -2457,7 +2457,7 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn write_prompt(
+    pub(crate) fn write_prompt(
         &mut self,
         work: &Path,
         fixture_ms: u64,
@@ -2601,9 +2601,12 @@ impl<'a> Run<'a> {
         let (sys, mut task) = brief::split(&statutes, &prompt);
         task.push_str(&self.s.rejection_brief);
         task.push_str(&brief::dirty_brief(dirty));
-        task.push_str(resume);
-        task.push_str(slain);
-        task.push_str(&brief::already_done_brief(&self.s.base, &bead, &wdisp));
+        // These are about commits, and name commands an enforced session is refused.
+        if !self.rune.enforced {
+            task.push_str(resume);
+            task.push_str(slain);
+            task.push_str(&brief::already_done_brief(&self.s.base, &bead, &wdisp));
+        }
         task.push_str(rebase);
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.system.md")), sys);
         let _ = std::fs::write(self.run_dir().join(format!("{bead}.task.md")), task);

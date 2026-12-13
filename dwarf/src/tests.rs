@@ -47,7 +47,7 @@ pub(crate) mod verdict_run {
     use crate::conf::{Conf, Rune};
     use crate::ledger::Ledger;
     use crate::ports::{Bd, Env, Exec, Git, Seam};
-    use crate::run::{Deps, Mode, Run, State};
+    use crate::run::{Abort, Deps, Mode, Run, State};
     use crate::seam::Snapshot;
     use crate::session::{Launcher, SessionSpec, Stop};
     use crate::util::{Out, Sink};
@@ -5962,9 +5962,22 @@ pub(crate) mod verdict_run {
     }
 
     fn task_brief_in(exec: &dyn Exec, repo_name: &str) -> String {
+        let builder = Rune::from_vars("builder", &Default::default());
+        rendered_task(exec, repo_name, builder, |r| {
+            r.write_static_prompt(Path::new("w"), "", "", "")
+        })
+    }
+
+    fn rendered_task(
+        exec: &dyn Exec,
+        repo_name: &str,
+        rune: Rune,
+        render: impl FnOnce(&mut Run) -> Result<(), Abort>,
+    ) -> String {
         let dir = testkit::TempDir::new("dwarf-deps-brief");
         std::fs::create_dir_all(dir.path().join("runes")).unwrap();
-        std::fs::write(dir.path().join("runes/builder.md"), "You are a builder.").unwrap();
+        let template = format!("runes/{}.md", rune.name);
+        std::fs::write(dir.path().join(template), "You are a builder.").unwrap();
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
         vars.insert("SPIRA_HOME_REPO".into(), "spira".into());
@@ -5978,7 +5991,6 @@ pub(crate) mod verdict_run {
             },
             dir.path(),
         );
-        let rune = Rune::from_vars("builder", &Default::default());
         let env = Env::new(original, Default::default());
         let git = OnBase;
         let mut r = Run {
@@ -6020,11 +6032,28 @@ pub(crate) mod verdict_run {
                 ..Default::default()
             },
         };
-        assert!(
-            r.write_static_prompt(Path::new("w"), "", "", "").is_ok(),
-            "the prompt is written"
-        );
+        assert!(render(&mut r).is_ok(), "the prompt is written");
         std::fs::read_to_string(dir.path().join("sp-x.task.md")).unwrap()
+    }
+
+    #[test_id(t9iw13z)]
+    #[test]
+    fn an_enforced_runes_task_names_no_command_it_would_be_refused() {
+        let task = |permissions: &str| {
+            let vars = [("RUNE_PERMISSIONS".to_string(), permissions.to_string())];
+            let rune = Rune::from_vars("skuld", &vars.into_iter().collect());
+            rendered_task(&BlockedLc("sp-dep"), "spira", rune, |r| {
+                r.write_prompt(Path::new("w"), 0, "PRIOR-WORK", "SLAIN", "", &[])
+            })
+        };
+        let open = task("");
+        for said in ["PRIOR-WORK", "SLAIN", "work superseded-by", "git -C w log"] {
+            assert!(open.contains(said), "positive control: {said}\n{open}");
+        }
+        let enforced = task("enforced");
+        for unsaid in ["PRIOR-WORK", "SLAIN", "work superseded-by", "git -C"] {
+            assert!(!enforced.contains(unsaid), "{unsaid}\n{enforced}");
+        }
     }
 
     #[test_id(t9ya0x9)]
