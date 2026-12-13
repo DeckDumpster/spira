@@ -9,6 +9,8 @@ struct Fake {
     deps: Vec<Value>,
     counts: Vec<Value>,
     changed: Vec<Value>,
+    /// `(id, label)` pairs a label's id read answers from, when any are given.
+    tagged: Vec<(&'static str, &'static str)>,
     /// An `issues` read answers only the rows whose id it names.
     by_named_id: bool,
     columns: Mutex<Vec<(String, String)>>,
@@ -30,6 +32,14 @@ impl Sql for Fake {
         }
         if sql.contains("COUNT(*) AS n FROM `beads`.comments") {
             return Ok(self.counts.clone());
+        }
+        if !self.tagged.is_empty() && sql.contains(".labels WHERE label") {
+            return Ok(self
+                .tagged
+                .iter()
+                .filter(|(_, l)| sql.contains(&format!("'{l}'")))
+                .map(|(id, _)| json!({ "issue_id": id }))
+                .collect());
         }
         if sql.contains(".labels WHERE issue_id IN") {
             return Ok(self.labels.clone());
@@ -290,21 +300,32 @@ fn a_label_list_narrowed_by_open_status_or_a_time_window_keeps_the_one_statement
     }
 }
 
-#[test_id(tlbz0d1)]
+#[test_id(tbuap9z)]
 #[test]
-fn several_labels_select_the_ids_carrying_all_of_them() {
+fn labels_select_the_ids_carrying_every_label_and_one_of_the_any_labels() {
     let f = Fake {
-        issues: vec![issue("sp-a", "A")],
-        reply: Mutex::new(vec![json!({ "issue_id": "sp-a" })]),
+        issues: vec![issue("sp-both", "A")],
+        tagged: vec![
+            ("sp-both", "a"),
+            ("sp-both", "b"),
+            ("sp-both", "y"),
+            ("sp-only-a", "a"),
+            ("sp-only-a", "x"),
+            ("sp-only-b", "b"),
+            ("sp-only-b", "x"),
+            ("sp-no-any", "a"),
+            ("sp-no-any", "b"),
+        ],
         ..Fake::default()
     };
-    answer(&f, DB, &v(&["list", "--all", "--label", "a,b"])).unwrap();
+    answer(
+        &f,
+        DB,
+        &v(&["list", "--all", "--label", "a,b", "--label-any", "x,y"]),
+    )
+    .unwrap();
     let seen = f.seen.lock().unwrap().clone();
-    assert_eq!(
-        seen[1],
-        "SELECT issue_id FROM `beads`.labels WHERE label = 'b'"
-    );
-    assert!(seen[2].contains("id IN ('sp-a')"), "{}", seen[2]);
+    assert!(seen[3].contains("id IN ('sp-both')"), "{}", seen[3]);
 }
 
 #[test_id(teyp1fx)]
