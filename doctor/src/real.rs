@@ -5,7 +5,7 @@
 //! `$(dirname "${BASH_SOURCE[0]}")` for a bare interactive invocation. Everything conf.sh
 //! derives is captured ONCE at startup, so every check reads a consistent snapshot rather than re-sourcing per call.
 
-use crate::ports::{Placement, RootScan, RootWriter, StoreMeta, World};
+use crate::ports::{MetricsFlag, Placement, RootScan, RootWriter, StoreMeta, Unread, World};
 use spira_config::container_backend::Backend;
 use spira_config::fact_kind::FactKind;
 use std::collections::BTreeMap;
@@ -396,16 +396,15 @@ impl World for Real {
         }
     }
 
-    fn dolt_metrics_disabled(&self) -> bool {
-        spira_config::bounded::bounded(
-            self.env("SPIRA_DOLT_BIN")
-                .unwrap_or_else(|| "dolt".to_string()),
-        ) // STORE_DOOR_CONSIDERED="dolt's own global config file, read for one key; no database and no bead"
-        .args(["config", "--global", "--get", "metrics.disabled"])
-        .stdin(Stdio::null())
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
-        .unwrap_or(false)
+    fn dolt_metrics_disabled(&self) -> MetricsFlag {
+        let program = self
+            .env("SPIRA_DOLT_BIN")
+            .unwrap_or_else(|| "dolt".to_string());
+        let out = spira_config::bounded::bounded(&program) // STORE_DOOR_CONSIDERED="dolt's own global config file, read for one key; no database and no bead"
+            .args(["config", "--global", "--get", "metrics.disabled"])
+            .stdin(Stdio::null())
+            .output();
+        classify_metrics_flag(&program, out)
     }
     fn dolt_events_count(&self) -> usize {
         let dir = std::env::var_os("HOME")
@@ -1172,6 +1171,100 @@ pub fn target_roots_in(parent: &Path, root: &Path) -> Vec<PathBuf> {
         .collect();
     v.sort();
     v
+}
+
+/// Reads the exit statuses [`spira_config::bounded`] gives a read that did not finish; any
+/// other status is dolt's own answer.
+fn classify_metrics_flag(program: &str, out: std::io::Result<std::process::Output>) -> MetricsFlag {
+    let unreadable = |cause, stderr: &[u8]| MetricsFlag::Unreadable {
+        program: program.to_string(),
+        cause,
+        stderr: String::from_utf8_lossy(stderr).trim().to_string(),
+    };
+    let out = match out {
+        Ok(out) => out,
+        Err(e) => return unreadable(Unread::NotStarted(e.to_string()), b""),
+    };
+    let cause = match out.status.code() {
+        Some(spira_config::bounded::EXIT_DEADLINE) => Unread::Deadline {
+            secs: spira_config::bounded::CALL_TIMEOUT_SECS.to_string(),
+        },
+        Some(spira_config::bounded::EXIT_NOT_EXECUTABLE) => Unread::NotExecutable,
+        Some(spira_config::bounded::EXIT_NOT_FOUND) => Unread::NotFound,
+        Some(code) if code > 128 => Unread::Signal(code - 128),
+        Some(0) if String::from_utf8_lossy(&out.stdout).trim() == "true" => {
+            return MetricsFlag::True
+        }
+        _ => return MetricsFlag::NotTrue,
+    };
+    unreadable(cause, &out.stderr)
+}
+
+#[cfg(test)]
+mod metrics_flag_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn answered(code: i32, stdout: &str, stderr: &str) -> MetricsFlag {
+        classify_metrics_flag(
+            "dolt",
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            }),
+        )
+    }
+
+    fn unread(cause: Unread, stderr: &str) -> MetricsFlag {
+        MetricsFlag::Unreadable {
+            program: "dolt".into(),
+            cause,
+            stderr: stderr.into(),
+        }
+    }
+
+    #[test_id(tytdj0x)]
+    #[test]
+    fn a_read_that_did_not_finish_is_unreadable_and_an_answer_is_a_verdict() {
+        let deadline = Unread::Deadline {
+            secs: spira_config::bounded::CALL_TIMEOUT_SECS.into(),
+        };
+        assert_eq!(
+            answered(spira_config::bounded::EXIT_DEADLINE, "", "slow\n"),
+            unread(deadline, "slow")
+        );
+        assert_eq!(
+            answered(127, "", "no such\n"),
+            unread(Unread::NotFound, "no such")
+        );
+        assert_eq!(answered(126, "", ""), unread(Unread::NotExecutable, ""));
+        assert_eq!(answered(137, "", ""), unread(Unread::Signal(9), ""));
+        assert_eq!(answered(0, "true\n", ""), MetricsFlag::True);
+        assert_eq!(answered(0, "false\n", ""), MetricsFlag::NotTrue);
+        assert_eq!(answered(1, "", ""), MetricsFlag::NotTrue);
+    }
+
+    #[test_id(tja4mlq)]
+    #[test]
+    fn a_dolt_that_is_not_there_is_reported_as_not_found() {
+        let td = testkit::TempDir::new("doctor-no-dolt");
+        let program = td.path().join("absent").display().to_string();
+        let w = Real {
+            home: td.path().to_path_buf(),
+            env: BTreeMap::from([("SPIRA_DOLT_BIN".to_string(), program.clone())]),
+            lc: String::new(),
+            child_env: Vec::new(),
+        };
+        assert_eq!(
+            w.dolt_metrics_disabled(),
+            MetricsFlag::Unreadable {
+                program,
+                cause: Unread::NotFound,
+                stderr: String::new(),
+            }
+        );
+    }
 }
 
 #[cfg(test)]

@@ -76,7 +76,7 @@ In the tables below, "install" means `SPIRA_DOCTOR_INSTALLING` is set and "fixtu
 | server config | `<data dir>/dolt-server.yaml` exists. | `warn`. |
 | database service | `dolt-beads.service` is active. | `FAIL` with the start command; `warn` during install. |
 | unmanaged server | With no data directory set: a TCP connect to the host and port in `metadata.json`. | `FAIL ... no server answers on <host>:<port>`. |
-| telemetry | The database program's `metrics.disabled` setting; the count of files in its events directory. | `FAIL` when not disabled; `FAIL` when more than 100 files. Skipped when no data directory is set. |
+| telemetry | The database program's `metrics.disabled` setting; the count of files in its events directory. | `FAIL` when not disabled; `FAIL cannot read dolt metrics.disabled` (naming the deadline missed, the program not found or not executable, or the signal, with its error output) when the read did not finish; `FAIL` when more than 100 files. Skipped when no data directory is set. |
 | root account | Whether the database's root account accepts a login with no password. | `FAIL ... is passwordless`: run install. |
 | events substrate | Writes a probe event against the first bead and counts it back. | `FAIL` when the write is refused, or reported success and did not come back. `warn` when there is no database or no bead yet. |
 

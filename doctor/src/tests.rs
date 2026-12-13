@@ -5,7 +5,7 @@
 //! test-doctor-operator-channel.sh, test-doctor-snap-fresh.sh,
 //! test-doctor-store.sh — all retired by this bead, their coverage moved here).
 
-use crate::ports::{StoreMeta, World};
+use crate::ports::{MetricsFlag, StoreMeta, Unread, World};
 use crate::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub struct Fake {
     pub files: RefCell<Vec<PathBuf>>,
     pub contents: RefCell<BTreeMap<PathBuf, String>>,
     pub bd_list: RefCell<Result<String, String>>,
-    pub dolt_metrics_off: RefCell<bool>,
+    pub dolt_metrics: RefCell<MetricsFlag>,
     pub dolt_events: RefCell<usize>,
     pub store_meta: RefCell<BTreeMap<PathBuf, StoreMeta>>,
     pub active_units: RefCell<Vec<String>>,
@@ -96,7 +96,7 @@ impl Default for Fake {
             files: RefCell::new(Vec::new()),
             contents: RefCell::new(BTreeMap::new()),
             bd_list: RefCell::new(Err("no fixture".into())),
-            dolt_metrics_off: RefCell::new(true),
+            dolt_metrics: RefCell::new(MetricsFlag::True),
             dolt_events: RefCell::new(0),
             store_meta: RefCell::new(BTreeMap::new()),
             active_units: RefCell::new(Vec::new()),
@@ -231,8 +231,8 @@ impl World for Fake {
     fn tcp_connect(&self, _host: &str, _port: u16) -> bool {
         *self.tcp_open.borrow()
     }
-    fn dolt_metrics_disabled(&self) -> bool {
-        *self.dolt_metrics_off.borrow()
+    fn dolt_metrics_disabled(&self) -> MetricsFlag {
+        self.dolt_metrics.borrow().clone()
     }
     fn dolt_root_passwordless(&self, _host: &str, _port: u16) -> Option<bool> {
         *self.root_passwordless.borrow()
@@ -2343,13 +2343,70 @@ fn dolt_telemetry_check_fails_when_metrics_are_not_disabled() {
     f.env
         .borrow_mut()
         .insert("SPIRA_DOLT_DATA".into(), "d".into());
-    *f.dolt_metrics_off.borrow_mut() = false;
+    *f.dolt_metrics.borrow_mut() = MetricsFlag::NotTrue;
     let out = check_dolt_telemetry(&f);
     assert!(
         out.iter()
             .any(|l| l.level == Level::Fail && l.msg.contains("metrics.disabled")),
         "{out:?}"
     );
+}
+
+#[test_id(tln7lht)]
+#[test]
+fn dolt_telemetry_check_says_it_could_not_read_the_flag_and_why() {
+    let f = Fake::default();
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_DOLT_DATA".into(), "d".into());
+    *f.dolt_metrics.borrow_mut() = MetricsFlag::Unreadable {
+        program: "dolt".into(),
+        cause: Unread::Deadline { secs: "5".into() },
+        stderr: "warming up".into(),
+    };
+    let out = check_dolt_telemetry(&f);
+    let fails: Vec<_> = out.iter().filter(|l| l.level == Level::Fail).collect();
+    assert_eq!(fails.len(), 1, "{out:?}");
+    assert_eq!(
+        fails[0].msg,
+        "cannot read dolt metrics.disabled — no answer within 5 s"
+    );
+    let detail = fails[0].detail.as_deref().unwrap();
+    assert!(detail.contains("dolt stderr: warming up"), "{detail}");
+    assert!(!detail.contains("--add"), "{detail}");
+    assert!(
+        out.iter().all(|l| !l.msg.contains("is not true")),
+        "{out:?}"
+    );
+}
+
+#[test_id(tg68s52)]
+#[test]
+fn dolt_telemetry_check_names_each_way_the_read_did_not_finish() {
+    for (cause, observed) in [
+        (Unread::NotFound, "program not found"),
+        (Unread::NotExecutable, "not executable"),
+        (Unread::Signal(9), "killed by signal 9"),
+        (Unread::NotStarted("exec format".into()), "exec format"),
+    ] {
+        let f = Fake::default();
+        f.env
+            .borrow_mut()
+            .insert("SPIRA_DOLT_DATA".into(), "d".into());
+        *f.dolt_metrics.borrow_mut() = MetricsFlag::Unreadable {
+            program: "dolt".into(),
+            cause,
+            stderr: "said".into(),
+        };
+        let out = check_dolt_telemetry(&f);
+        let fails: Vec<_> = out.iter().filter(|l| l.level == Level::Fail).collect();
+        assert_eq!(fails.len(), 1, "{out:?}");
+        assert!(fails[0].msg.contains("cannot read"), "{out:?}");
+        assert!(fails[0].msg.contains(observed), "{out:?}");
+        let detail = fails[0].detail.as_deref().unwrap();
+        assert!(detail.contains("dolt stderr: said"), "{detail}");
+        assert!(!detail.contains("--add"), "{detail}");
+    }
 }
 
 #[test_id(t97gv7d)]
@@ -2373,7 +2430,7 @@ fn dolt_telemetry_check_fails_on_an_events_backlog_over_the_bound() {
 #[test]
 fn dolt_telemetry_check_is_silent_on_a_host_that_runs_no_dolt_server() {
     let f = Fake::default();
-    *f.dolt_metrics_off.borrow_mut() = false;
+    *f.dolt_metrics.borrow_mut() = MetricsFlag::NotTrue;
     *f.dolt_events.borrow_mut() = 500;
     assert!(check_dolt_telemetry(&f).is_empty());
 }
