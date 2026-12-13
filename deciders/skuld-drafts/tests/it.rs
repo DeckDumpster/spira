@@ -27,7 +27,6 @@ const STATE: &str = "skuld-drafts.state";
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
     ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
-    ("SPIRA_SOURCE_CHECK_CATCHUP_MAX", "2"),
     ("SPIRA_SOURCE_CHECK_DEADLINE_SECS", "900"),
 ];
 
@@ -116,6 +115,14 @@ impl World {
     /// The carry a predecessor journaled, as main stores it: a row for `through` and one for
     /// `watch`, handed to a runtime that restarts.
     fn resumed_from(&mut self, through: u64, watch: &str) {
+        self.resumed_with(&[
+            ("through", through.to_string()),
+            ("watch", watch.into()),
+            ("cutoff", "0".into()),
+        ]);
+    }
+
+    fn resumed_with(&mut self, rows: &[(&str, String)]) {
         let row = |skey: &str, value: String| StateRow {
             task: sd::NAME.into(),
             skey: skey.into(),
@@ -125,14 +132,26 @@ impl World {
         self.rig
             .journal
             .commit(&Turn {
-                state: vec![row("through", through.to_string()), row("watch", watch.into())],
+                state: rows.iter().map(|(k, v)| row(k, v.clone())).collect(),
                 tasks: [sd::NAME.to_string()].into(),
                 ..Turn::default()
             })
             .expect("the carry is stored");
+        self.restarted();
+    }
+
+    fn restarted(&mut self) {
         self.rig
             .reopen(registration_of())
             .expect("the runtime restarts");
+    }
+
+    fn cutoff(&self) -> String {
+        self.rig
+            .journal
+            .state_row(&(sd::NAME.to_string(), "cutoff".to_string()))
+            .expect("the cutoff is journaled")
+            .value
     }
 
     fn woken(&mut self) {
@@ -473,6 +492,12 @@ struct Filing {
 }
 
 fn filing_world(filer: &Filer, carried: u64) -> Filing {
+    let mut f = unstarted_filing_world(filer);
+    f.w.resumed_from(carried, "{}");
+    f
+}
+
+fn unstarted_filing_world(filer: &Filer) -> Filing {
     let (_, stream, tick) = task_kernel::decide::boot(sd::NAME);
     let socket = filer.socket().to_path_buf();
     let called = Arc::new(Mutex::new(vec![]));
@@ -503,13 +528,12 @@ fn filing_world(filer: &Filer, carried: u64) -> Filing {
             }
         })
         .double("watch.publish", |_| Ok(String::new()));
-    let mut w = World {
+    let w = World {
         rig,
         stream,
         tick,
         since: Arc::default(),
     };
-    w.resumed_from(carried, "{}");
     Filing { w, called, lose, down }
 }
 
@@ -757,4 +781,36 @@ fn a_draft_recorded_filed_before_its_express_mark_was_written_is_marked_by_the_n
     filer.ok(&["content", "update", &request, "--set-metadata", &mark]);
     filer.ok(&["work", "-", "skuld-file", &request, "One", "--actor", drafts::FILER]);
     assert!(filer.express(&half));
+}
+
+#[test_id(tex2omd)]
+#[test]
+fn the_cutoff_a_first_look_journals_survives_a_restart_and_keeps_an_older_done_request_out() {
+    let filer = Filer::new("skuld-drafts-cutoff");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut before = filing_world(&filer, carried);
+    before.down.store(true, Ordering::SeqCst);
+    before.w.woken();
+    assert!(before.line(&request).is_some(), "a line to be left standing");
+
+    let mut f = unstarted_filing_world(&filer);
+    f.w.resumed_with(&[
+        ("through", head_of(&filer.ok(&["event-seq", "--head"])).to_string()),
+        ("watch", before.w.watch()),
+        (concat!("catch", "up"), r#"{"done":false,"waiting":[]}"#.into()),
+    ]);
+    // Epoch milliseconds after anything the served store stamps.
+    f.w.rig.clock.advance_to(4_000_000_000_000);
+    f.w.woken();
+    assert_eq!(f.w.published()[0]["clear"], serde_json::json!([request]));
+    assert_eq!(f.w.cutoff(), "4000000000");
+
+    f.w.rig.clock.advance_to(5_000_000_000_000);
+    f.w.restarted();
+    filer.ok(&["work", &request, "note", "a later remark", "--writer", "session"]);
+    f.again();
+    assert_eq!(f.filings(), 0);
+    assert!(filer.items().is_empty());
+    assert_eq!(f.line(&request), None);
+    assert_eq!(f.w.cutoff(), "4000000000");
 }

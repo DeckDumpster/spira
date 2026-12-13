@@ -2538,7 +2538,6 @@ impl Applying for LiveHeld {
             request: request.to_string(),
             repo: repo.clone(),
             ready: crate::db::now_epoch(),
-            catchup: false,
             drafts: drafts.to_string(),
         };
         let body = format!("{}Item: {dep}\n", pass.body());

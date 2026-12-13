@@ -8,4 +8,4 @@
 
 **Library:** `decider`, with `drafts` for what became of each draft
 
-**On failure:** The first look takes the head as its baseline; a request that cannot be read keeps its condition, and one that was not held keeps the revision from moving past it.
+**On failure:** The first look takes the head as its baseline and fixes the cutoff before which a DONE request is left alone; a request that cannot be read keeps its condition, and one that was not held keeps the revision from moving past it.
