@@ -1544,6 +1544,9 @@ pub mod fake {
                 .clone()
                 .map_or(Ok(()), Err)
         }
+        fn check_access(&self, _: &crate::runtime::RunRequest) -> ExecOutcome {
+            ExecOutcome::default()
+        }
         fn run_once(&self, req: &crate::runtime::RunRequest) -> ExecOutcome {
             self.once_calls.lock().unwrap().push(req.clone());
             if let Some(hook) = &*self.on_run_once.lock().unwrap() {

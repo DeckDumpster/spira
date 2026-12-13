@@ -18,6 +18,9 @@ pub struct CheckPolicy {
     /// The isolation every gate and round check of the policy runs under; absent, they run as a tree's tiers do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
+    /// `false`: a queue.local repository lands no change by lint, a text-only one included; absent, `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_lands_by_lint: Option<bool>,
     #[serde(default)]
     pub check: Vec<Check>,
     /// The checks a round of the repository runs on its head; a `queue.local` policy has them.
@@ -278,6 +281,10 @@ impl CheckPolicy {
         Ok(fixtures)
     }
 
+    pub fn text_lands_by_lint(&self) -> bool {
+        self.text_lands_by_lint.unwrap_or(true)
+    }
+
     pub fn check_named(&self, name: &str) -> Option<&Check> {
         self.check.iter().find(|c| c.name == name)
     }
@@ -514,7 +521,27 @@ fn walk(root: &Path, rel: &Path, out: &mut String) -> Result<(), String> {
 /// The policy registered for `repo` in the document `spec` names, read without the rest of the
 /// schema: a policy that cannot be read is an `Err` and never an absent one.
 pub fn read_in(spec: &Path, repo: &str) -> Result<Option<CheckPolicy>, String> {
+    of(&crate::merge_layers(&spec.to_string_lossy())?, repo)
+}
+
+/// Every image a `check` or `round_check` of an `offline` policy names, over all registered
+/// repositories. One unreadable policy is an `Err`: a partial answer would read as "unused".
+pub fn offline_images_in(spec: &Path) -> Result<BTreeSet<String>, String> {
     let merged = crate::merge_layers(&spec.to_string_lossy())?;
+    let mut images = BTreeSet::new();
+    let repos = merged.get("repo").and_then(|r| r.as_table());
+    for name in repos.into_iter().flat_map(|r| r.keys()) {
+        if let Some(p) = of(&merged, name)?.filter(|p| p.isolation == Some(Isolation::Offline)) {
+            images.extend(p.check.into_iter().chain(p.round_check).map(|c| c.image));
+        }
+    }
+    Ok(images)
+}
+
+fn of(
+    merged: &toml::map::Map<String, toml::Value>,
+    repo: &str,
+) -> Result<Option<CheckPolicy>, String> {
     let Some(value) = merged
         .get("repo")
         .and_then(|r| r.get(repo))
@@ -681,6 +708,22 @@ mod tests {
             unprofiled_round.round_identity(),
             profiled_round.round_identity()
         );
+    }
+
+    #[test_id(tdp4d6k)]
+    #[test]
+    fn a_text_lands_by_lint_opt_out_round_trips_and_absent_means_it_lands() {
+        let text = format!("text_lands_by_lint = false\n{GOOD}{WITH_ROUND}");
+        let off = CheckPolicy::parse("r", &text).unwrap();
+        assert!(!off.text_lands_by_lint());
+        let shown = off.to_toml().unwrap();
+        assert!(shown.contains("text_lands_by_lint = false"), "{shown}");
+        assert_eq!(CheckPolicy::parse("r", &shown).unwrap(), off);
+        let plain = CheckPolicy::parse("r", &format!("{GOOD}{WITH_ROUND}")).unwrap();
+        assert!(plain.text_lands_by_lint());
+        assert!(!plain.to_toml().unwrap().contains("text_lands_by_lint"));
+        assert_eq!(off.identity(), plain.identity());
+        assert_eq!(off.round_identity(), plain.round_identity());
     }
 
     #[test_id(t3db5c3)]

@@ -1,6 +1,7 @@
 //! A round of a repository with a check policy: each registered round check runs once on the
 //! round VM, in its own image, with the fixtures it names mounted read-only.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -77,6 +78,10 @@ fn offline_run() -> String {
     format!(" {} {NEVER_PULL} $proxy_env", OFFLINE_FLAGS.join(" "))
 }
 
+fn fixture_mount(name: &str) -> String {
+    format!("-v \"$fx/{name}:{}:ro,z\"", guest_fixture(name))
+}
+
 fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     let argv: Vec<String> = c.argv.iter().map(|a| shell_quote(a)).collect();
     let timeout = c
@@ -97,7 +102,7 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
         "ctr"
     };
     let (tree, offline) = match isolation {
-        Some(Isolation::Offline) => ("$work/tree", offline_run()),
+        Some(Isolation::Offline) => ("$work/tree", offline_run() + " --user \"$who\""),
         None => ("$PWD", String::new()),
     };
     let cidfile = c
@@ -108,8 +113,8 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     )];
     for n in &c.fixtures {
         words.push(format!(
-            "-v \"$fx/{n}:{}:ro,z\" -e {}",
-            guest_fixture(n),
+            "{} -e {}",
+            fixture_mount(n),
             shell_quote(&format!("{}={}", fixture_env(n), guest_fixture(n)))
         ));
     }
@@ -229,6 +234,41 @@ fn image_line(image: &str) -> String {
     )
 }
 
+/// Before the first check: finds the guest identity that owns a private copy inside a container,
+/// which the rootless runtime's user mapping decides and the image's default user need not be,
+/// and proves that it reads the tree and every fixture and writes the copy. Checks run as it
+/// (`$who`). Any check's image that can run `stat` serves, the mapping being the runtime's.
+/// `-w /` because a runtime refuses to start in a workdir its user cannot enter.
+fn identity_probe(run: &RoundRun, images: &BTreeSet<&str>) -> String {
+    let images: Vec<String> = images.iter().map(|i| shell_quote(i)).collect();
+    let contain = format!(
+        "ctr run --rm --pids-limit \"$pids_limit\"{} -v \"$work/tree:/work:Z\"",
+        offline_run()
+    );
+    let mounts: String = run
+        .fixtures
+        .iter()
+        .map(|f| format!(" {}", fixture_mount(&f.name)))
+        .collect();
+    let paths: String = run
+        .fixtures
+        .iter()
+        .map(|f| format!(" {}", guest_fixture(&f.name)))
+        .collect();
+    format!(
+        r#"said=$(git clone --quiet --no-hardlinks "$PWD" "$work/tree" 2>&1) || refuse_profile "cannot make a private copy of the tree: $said"
+probe=
+for image in {images}; do
+    who=$({contain} -w / --entrypoint stat "$image" -c %u:%g /work 2>"$work/said") && {{ probe=$image; break; }}
+done
+[ -n "$probe" ] || refuse_profile "cannot read who owns the private copy in a container: $(cat "$work/said")"
+case "$who" in *[!0-9:]*|:*|*:|'') refuse_profile "cannot read who owns the private copy in a container: it answered $who" ;; esac
+said=$({contain}{mounts} --user "$who" -w /work --entrypoint sh "$probe" -c 'find . "$@" -type f -exec cat {{}} + >/dev/null && : > .round-vm-probe' sh{paths} 2>&1) || refuse_profile "the identity $who cannot read and write its private copy and fixtures: $said"
+"#,
+        images = images.join(" "),
+    )
+}
+
 /// A copy of the round's tree for one check, which leaves the results directory behind.
 fn private_copy(out: &str) -> String {
     format!(
@@ -283,12 +323,12 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
     }
     if run.isolation.is_some() {
         s.push_str(&PROFILE_PRELUDE.replace("PODMAN_NO_PROXY", PODMAN_NO_PROXY));
-        let images: std::collections::BTreeSet<&str> =
-            run.checks.iter().map(|c| c.image.as_str()).collect();
-        for image in images {
+        let images: BTreeSet<&str> = run.checks.iter().map(|c| c.image.as_str()).collect();
+        for image in &images {
             s.push_str(&image_line(image));
         }
         s.push_str(PROFILE_WORKDIR);
+        s.push_str(&identity_probe(run, &images));
     }
     for c in &run.checks {
         let (out, result) = (
@@ -463,7 +503,7 @@ mod tests {
         for e in both_entries("policy-run-profile-flags") {
             assert!(!e.contains("ctr pull"), "{e}");
             let runs = launches(&e);
-            assert_eq!(runs.len(), 2, "{e}");
+            assert_eq!(runs.len(), 4, "two identity probes and two checks: {e}");
             for run in runs {
                 for flag in [
                     "--network none",

@@ -65,6 +65,27 @@ impl Backend {
     }
 }
 
+pub const CLEANUP_KEY: &str = "SPIRA_CONTAINER_CLEANUP";
+
+/// Who removes the backend's unused images and volumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    Spira,
+    External,
+}
+
+impl Cleanup {
+    pub fn parse(value: &str) -> Result<Cleanup, String> {
+        match value.trim() {
+            "spira" => Ok(Cleanup::Spira),
+            "external" => Ok(Cleanup::External),
+            other => Err(format!(
+                "{CLEANUP_KEY} = {other:?} is not a cleanup owner: use spira or external"
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

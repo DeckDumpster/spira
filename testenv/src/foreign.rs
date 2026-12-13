@@ -218,6 +218,32 @@ fn fixture_mounts(tier: &Tier) -> FixtureMounts {
         .unzip()
 }
 
+/// Replaces each fixture's mount source with a private copy that any identity reads, verified
+/// against the registered digest, so the registered path's modes are neither relied on nor changed.
+fn copy_fixtures(
+    tier: &Tier,
+    run_dir: &Path,
+    mounts: &mut [(PathBuf, String)],
+) -> Result<(), String> {
+    for (f, mount) in tier.fixtures.iter().zip(mounts) {
+        let copy = run_dir.join("upper").join("fixtures").join(&f.name);
+        crate::offline::readable_copy(&f.host, &copy)
+            .map_err(|e| format!("fixture {}: {e}", f.name))?;
+        let held = spira_config::check_policy::digest_path(&copy)
+            .map_err(|e| format!("fixture {}: {e}", f.name))?;
+        if held != f.sha256 {
+            return Err(format!(
+                "fixture {}: registered digest {} but the copy of {} holds {held}",
+                f.name,
+                f.sha256,
+                f.host.display()
+            ));
+        }
+        mount.0 = copy;
+    }
+    Ok(())
+}
+
 fn path_covers(pattern: &str, path: &str) -> bool {
     match pattern.strip_prefix('*') {
         Some(suffix) => path.ends_with(suffix),
@@ -1035,7 +1061,7 @@ impl TierRun<'_> {
             .as_ref()
             .map(|_| self.cache.mounts())
             .unwrap_or_default();
-        let (ro_mounts, fixture_env) = fixture_mounts(tier);
+        let (mut ro_mounts, fixture_env) = fixture_mounts(tier);
         env.extend(fixture_env);
         if let Some(list) = self.deny_list.filter(|_| attached.is_some()) {
             use spira_config::unit_tier::DENY_LIST_ENV;
@@ -1053,13 +1079,24 @@ impl TierRun<'_> {
             None => self.tree.to_path_buf(),
             Some(of) => {
                 // Under `upper`, which every backend's tree remover takes whatever owns it.
-                let dir = self.cache.run_dir(&cname).join("upper").join("tree");
-                if let Err(e) = crate::worktree::private_checkout(of.repo, &dir, of.commit) {
+                let run = self.cache.run_dir(&cname);
+                let dir = run.join("upper").join("tree");
+                // Sealed before anything below it is opened.
+                let made = std::fs::create_dir_all(run.join("upper"))
+                    .map_err(|e| format!("{}: {e}", run.display()))
+                    .and_then(|()| crate::offline::seal_off_the_host(&run))
+                    .and_then(|()| crate::worktree::private_checkout(of.repo, &dir, of.commit))
+                    .and_then(|()| crate::offline::open_to_any_identity(&dir, true));
+                if let Err(e) = made {
                     (self.log)(&format!(
                         "{name}: cannot make its private checkout of {}: {e}; the check did not start",
                         of.commit
                     ));
                     return (Outcome::Fault("checkout"), t0.elapsed().as_secs());
+                }
+                if let Err(e) = copy_fixtures(tier, &run, &mut ro_mounts) {
+                    (self.log)(&format!("{name}: {e}; the check did not start"));
+                    return (Outcome::Fault("fixture"), t0.elapsed().as_secs());
                 }
                 dir
             }
@@ -1083,6 +1120,25 @@ impl TierRun<'_> {
             offline: self.isolated.is_some(),
         };
         running.log(&req.output);
+        if req.offline {
+            running.step("access");
+            let access = self.rt.check_access(&req);
+            crate::offline::forget_probe(&req.mount);
+            if !access.ok() {
+                (self.log)(&format!(
+                    "{name}: the check's container cannot use its private checkout (rc {}): {}; the check did not start",
+                    access.rc,
+                    access.output.trim()
+                ));
+                let out_of_time = req.deadline.is_some_and(|d| Instant::now() >= d);
+                let reason = match access.rc {
+                    RC_CANCELLED => "cancelled",
+                    _ if out_of_time => "deadline-suites",
+                    _ => "checkout",
+                };
+                return (Outcome::Fault(reason), t0.elapsed().as_secs());
+            }
+        }
         running.step("container");
         if let Some((run, owner)) = self.session {
             if let Err(e) = spira_config::session_containers::register(run, owner, &cname) {

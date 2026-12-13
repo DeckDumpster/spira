@@ -8248,6 +8248,105 @@ fn text_branch(t: &T, files: &[(&str, u32, u32)]) {
     t.git.stat("local/main", "t1", files);
 }
 
+/// Registers, through `repo policy set`, a policy of "spira" that lands nothing by lint.
+fn opt_out_of_lint(t: &mut T) {
+    let toml = t.dir.join("operator.toml");
+    fs::write(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\n[repo.spira]\npath = \"/srv/r\"\nmode = \"queue.local\"\nlanes = [\"plan\"]\n",
+    )
+    .unwrap();
+    spira_config::repo_policy::set(
+        "spira",
+        "home",
+        "text_lands_by_lint = false\n\
+         [[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"img\"\n\
+         [[round_check]]\nname = \"slow\"\nargv = [\"true\"]\nimage = \"img\"\n",
+        &spira_config::repo_admin::Targets {
+            map: None,
+            toml: Some(toml.clone()),
+        },
+    )
+    .unwrap();
+    t.lib.toml = Some(toml);
+}
+
+#[test_id(t4qrmbo)]
+#[test]
+fn submit_of_a_text_only_tip_is_gated_where_the_policy_opts_out_of_lint_and_lands_by_lint_elsewhere(
+) {
+    let mut t = T::new(LandMode::QueueLocal);
+    text_branch(&t, &[("docs/y.md", 1, 1)]);
+    opt_out_of_lint(&mut t);
+    t.repo("cubby", LandMode::QueueLocal);
+
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(tree_cert(&t).map(|c| c.source), None);
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"), "nothing landed");
+    assert!(t.out().contains("certified spira/sp-a"), "{}", t.out());
+
+    t.scripts.calls.borrow_mut().clear();
+    assert_eq!(t.run(&["submit", "spira/sp-a", "cubby"]), 0, "{}", t.err());
+    assert!(!gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(t.landed_ref().as_deref(), Some("t1"));
+}
+
+#[test_id(ttr9qis)]
+#[test]
+fn submit_of_a_text_only_tip_is_not_landed_by_lint_under_a_policy_that_cannot_be_read() {
+    let mut t = T::new(LandMode::QueueLocal);
+    text_branch(&t, &[("docs/y.md", 1, 1)]);
+    let toml = t.dir.join("operator.toml");
+    fs::write(&toml, "[repo.spira.check_policy]\nsurprise = 1\n").unwrap();
+    t.lib.toml = Some(toml);
+
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(tree_cert(&t).map(|c| c.source), None);
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"), "nothing landed");
+}
+
+#[test_id(tb4mocx)]
+#[test]
+fn land_local_takes_no_lint_only_certificate_where_the_policy_opts_out_of_lint() {
+    let mut t = T::new(LandMode::QueueLocal);
+    uncertified_local_repo(&t);
+    opt_out_of_lint(&mut t);
+    t.repo("cubby", LandMode::QueueLocal);
+    for repo in ["spira", "cubby"] {
+        let cert = gate::cert::Cert::lint_only(repo, T1.into(), "h1", "sp-a", "t".into(), 1);
+        gate::cert::write(&t.s().run.join("verdicts"), &cert).unwrap();
+    }
+
+    let args = [
+        "land-local",
+        "spira",
+        "--head",
+        "h1",
+        "--members",
+        "sp-a:ta",
+    ];
+    assert_eq!(t.run(&args), 1, "{}", t.out());
+    let e = t.err();
+    assert!(
+        e.contains("text_lands_by_lint") && e.contains("round"),
+        "{e}"
+    );
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"), "nothing moved");
+
+    let args = [
+        "land-local",
+        "cubby",
+        "--head",
+        "h1",
+        "--members",
+        "sp-a:ta",
+    ];
+    assert_eq!(t.run(&args), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("h1"));
+}
+
 #[test_id(tg4hanr)]
 #[test]
 fn submit_of_a_text_only_bead_lands_on_the_ref_by_lint_without_a_gate_or_round() {

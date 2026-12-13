@@ -28,8 +28,13 @@ adapter answers `status` with `ended` for the attempt: the controller unit missi
 restart or an executor the config no longer resolves leave it open with its slot held. The pass reads the
 executor from the store and resolves its adapter from the config it reads then, so it needs nothing the dwarf
 left behind. A live controller unit is not asked: a `RESERVED` or `STARTED` attempt moves to `RUNNING`, a
-`RUNNING` one waits for the unit's exit, and `ended` settles from that exit once the unit is gone
-(`COMPLETED` on 0, else `FAILED`; `CANCELLING` becomes `CANCELLED`). An unconfirmed attempt is listed as
+`RUNNING` one waits for the unit's exit, and once the unit is gone `ended` settles from that exit
+(`COMPLETED` on 0, else `FAILED` naming the code or signal; `CANCELLING` becomes `CANCELLED`). The manager
+collects a unit when it ends and then reports no exit for it, so the unit's first `ExecStopPost`
+(`worker-host record-exit`, ahead of the session reap) keeps it in `$SPIRA_RUN/attempt-exits/<attempt-id>`.
+A record never settles anything by itself; it is removed when its attempt settles, or by the next pass
+if the attempt was settled elsewhere. A local attempt settles by the same record on the pass that finds its
+unit gone. With no exit witnessed the attempt is `FAILED` and its outcome says so. An unconfirmed attempt is listed as
 unanswered with its reason, recorded as `awaiting_since` and `awaiting_why`, and asked again on the next pass;
 a `CANCELLING` one is also asked to `stop`. No timer frees it. The way past an adapter that never answers is
 `spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who released it and why.

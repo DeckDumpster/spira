@@ -22,7 +22,7 @@ pub const LOCKS_READ: &str = "source-host.queue-locks.read";
 pub const UNIT_START: &str = "host.unit.start";
 /// `systemctl --user enable [--now] <unit>`.
 pub const UNIT_ENABLE: &str = "host.unit.enable";
-/// `target-reap`, then the declared container backend's image and volume prunes, each whether or not the last succeeded.
+/// `target-reap`, then, where the harness owns container cleanup, the declared backend's image and volume prunes, each whether or not the last succeeded.
 pub const DISK_PRUNE: &str = "host.disk.prune";
 /// `systemctl --user start --no-block` of the store's online collection.
 pub const STORE_GC: &str = "host.store.gc";

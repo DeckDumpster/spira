@@ -1,6 +1,6 @@
 //! A host for the program's tests: every answer from its fields, every call recorded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -148,6 +148,8 @@ impl Fake {
             .insert("SPIRA_CONTAINER_BACKEND".into(), backend.into());
         fake.config
             .insert("SPIRA_DOCKER_HOST".into(), docker_host.into());
+        fake.config
+            .insert("SPIRA_CONTAINER_CLEANUP".into(), "spira".into());
         fake
     }
 
@@ -281,6 +283,15 @@ impl Host for Fake {
             Some(p) if p == program => Err(format!("{program} failed")),
             _ => Ok(()),
         }
+    }
+
+    fn output(&self, program: &str, args: &[&str], _: &[&str]) -> Result<String, String> {
+        self.call(format!("output {program} {}", args.join(" ")));
+        Ok(String::new())
+    }
+
+    fn offline_images(&self) -> Result<BTreeSet<String>, String> {
+        Ok(BTreeSet::new())
     }
 
     fn seams(&self) -> Result<reconciler::Seams, String> {

@@ -231,12 +231,12 @@ pub fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
         std::os::unix::fs::symlink(fs::read_link(src)?, dst)
     } else if m.is_dir() {
         fs::create_dir_all(dst)?;
-        fs::set_permissions(dst, m.permissions())?;
         for e in fs::read_dir(src)? {
             let e = e?;
             copy_tree(&e.path(), &dst.join(e.file_name()))?;
         }
-        Ok(())
+        // After filling: a read-only source directory would refuse its own entries.
+        fs::set_permissions(dst, m.permissions())
     } else {
         fs::copy(src, dst).map(|_| ())
     }
@@ -696,7 +696,10 @@ pub fn cache_template(
                     .then_some(())
                     .ok_or_else(|| "the fetched template has no READY".to_string())
             })
-            .and_then(|()| make_readable(&incoming).map_err(|e| format!("chmod: {e}")));
+            .and_then(|()| {
+                crate::offline::open_to_any_identity(&incoming, false)
+                    .map_err(|e| format!("chmod: {e}"))
+            });
         if let Err(e) = stored {
             remove_tree(&incoming);
             return Err(e);
@@ -710,24 +713,6 @@ pub fn cache_template(
     }
     touch_template(cache, key);
     Ok(evict_templates(cache, keep))
-}
-
-/// a+r on every file and a+rx on every directory under `p`, owner bits kept.
-fn make_readable(p: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let m = fs::symlink_metadata(p)?;
-    if m.file_type().is_symlink() {
-        return Ok(());
-    }
-    let mode = m.permissions().mode();
-    let add = if m.is_dir() { 0o555 } else { 0o444 };
-    fs::set_permissions(p, fs::Permissions::from_mode(mode | add))?;
-    if m.is_dir() {
-        for e in fs::read_dir(p)? {
-            make_readable(&e?.path())?;
-        }
-    }
-    Ok(())
 }
 
 /// Cut `cache` to its `keep` most recently used templates, and clear what a killed store or

@@ -20,6 +20,7 @@ pub mod duties_release;
 pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
+pub mod exit_record;
 pub mod filings;
 pub mod flow_watch;
 pub mod hold_sweep;

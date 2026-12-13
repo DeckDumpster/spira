@@ -596,6 +596,30 @@ impl ContainerRuntime for Docker {
         self.checked(images, results, false)
     }
 
+    fn check_access(&self, req: &RunRequest) -> ExecOutcome {
+        let probe = crate::offline::probe(req);
+        let Some(image_id) = self.state.lock().unwrap().images.get(&probe.image).cloned() else {
+            return ExecOutcome {
+                rc: RC_BACKEND,
+                output: self.unfit(
+                    &format!("{} was not resolved by the check", probe.image),
+                    "Run the tier through a run, which checks the backend first",
+                ),
+            };
+        };
+        let mut a = create_args(&probe, &image_id);
+        a[0] = "run".into();
+        a.insert(1, "--rm".into());
+        let answer = self.cli.query(
+            &crate::offline::with_sh_entrypoint(a),
+            runtime::probe_deadline(&probe),
+        );
+        if !answer.ok() {
+            self.ask(&["rm", "-f", &probe.name]);
+        }
+        answer
+    }
+
     fn tree_remover(&self) -> TreeRemover {
         let (cli, state) = (self.cli.clone(), self.state.clone());
         Arc::new(move |dir| {
@@ -688,7 +712,13 @@ pub mod scripted {
         pub daemon_id_after_check: Option<String>,
         pub exec_rc: i32,
         pub exec_output: String,
+        /// What a started tier does, given its `create` arguments; its answer is the exit code.
+        pub on_start: Option<StartHook>,
+        /// What the daemon answers the offline profile's access probe with; None = granted.
+        pub probe_refusal: Option<String>,
     }
+
+    pub type StartHook = Arc<dyn Fn(&[String]) -> i32 + Send + Sync>;
 
     pub struct Scripted {
         pub endpoint: String,
@@ -726,6 +756,8 @@ pub mod scripted {
                     daemon_id_after_check: None,
                     exec_rc: 0,
                     exec_output: String::new(),
+                    on_start: None,
+                    probe_refusal: None,
                 }),
             })
         }
@@ -869,6 +901,10 @@ pub mod scripted {
                         .collect();
                     ok(&hits.join("\n"))
                 }
+                ["run", "--entrypoint", "sh", "--rm", ..] => match &d.probe_refusal {
+                    Some(why) => fail(why),
+                    None => ok(""),
+                },
                 ["run", "--rm", ..] => {
                     let mount = flag(a, "-v").unwrap_or("");
                     let host = Path::new(mount.split(':').next().unwrap_or(""));
@@ -911,6 +947,16 @@ pub mod scripted {
                 .map(|(_, b)| b.clone())
                 .unwrap_or(Tier::Exit(0));
             let _ = fs::write(out, "tier output\n");
+            let tier = match &d.on_start {
+                Some(hook) => {
+                    let create = d
+                        .calls
+                        .iter()
+                        .find(|c| c[0] == "create" && flag(c, "--name") == Some(&name));
+                    Tier::Exit(hook(create.map_or(&[], Vec::as_slice)))
+                }
+                None => tier,
+            };
             let set = |d: &mut Daemon, exit: i32| {
                 if let Some(c) = d.containers.iter_mut().find(|c| c.name == name) {
                     c.exit = exit;

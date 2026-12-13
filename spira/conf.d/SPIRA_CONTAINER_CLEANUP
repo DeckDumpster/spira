@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=testenv
+DOC=WHO CLEANS UP THE CONTAINER BACKEND under disk pressure: `spira` (host.disk.prune prunes dangling images and unused volumes, keeping every image an offline check policy names) or `external` (the deployment does; host.disk.prune only reaps build targets). Any other value refuses the step, naming this key.
+SCHEMA=REQUIRED: Who cleans up the container backend under disk pressure: `spira` or `external`. spira-config init writes it on a fresh install and activation's config delta declares it on an upgrade; a reader never defaults it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_CONTAINER_CLEANUP:=spira}"
+SPIRA_CONF_DEFAULT_EOF

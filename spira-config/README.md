@@ -128,7 +128,9 @@ file's content; a symlink is refused.
 
 `isolation = "offline"` runs every gate and round check in an isolated container: a runtime verified rootless, an image
 already on it under its digest and never pulled, no network, no capabilities, no new privileges, and no mounts
-but a private checkout of the commit under test and the check's fixtures, read-only. It is refused, naming the
+but a private checkout of the commit under test and private copies of the check's fixtures, read-only. The image
+must hold `sh`: before each check, a container confined as the check is proves it can use both, and a check
+whose access is not proven does not start. It is refused, naming the
 field, with an image that is not `<ref>@sha256:<64 lowercase hex>` and with a check that sets `needs`. Both
 identities cover it; a policy without it keeps the identities it had. For what a round does under it, see
 `round-vm`'s README.
@@ -142,6 +144,11 @@ over the round checks and the registered digests of the fixtures they name, so c
 leaves round evidence valid, and the reverse. A round of such a repository is certified by running every
 round check, and lands only on a recorded pass of them for its tree under the identity in force
 (see `queue`'s README).
+
+`text_lands_by_lint = false`, a top-level field, makes a `queue.local` repository land nothing by lint: a
+text-only tip is gated at `queue submit` and rides a round, and a lint-only certificate is no evidence to
+`queue land-local` or to direct publication. Absent, it is `true`: a text-only tip lands by its lint. No other
+mode reads it, and it is part of neither identity.
 
 A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
 the policy fixes what runs, not what a script of the tree does.

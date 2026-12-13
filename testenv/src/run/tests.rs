@@ -1676,6 +1676,176 @@ mod admission_wait {
         );
     }
 
+    /// The process umask, held at an operator's restrictive one until dropped. nextest runs each
+    /// test in its own process.
+    struct Umask(libc::mode_t);
+
+    impl Umask {
+        fn set(mask: libc::mode_t) -> Self {
+            // SAFETY: umask cannot fail and touches only this process's mask.
+            Umask(unsafe { libc::umask(mask) })
+        }
+    }
+
+    impl Drop for Umask {
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            unsafe { libc::umask(self.0) };
+        }
+    }
+
+    /// What a check reading every file and creating one meets as a guest identity that is neither
+    /// the owner nor the group of the bind sources `args` mounts: only the "other" bits are its.
+    fn guest_check(args: &[String], workdir: &str) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        fn walk(path: &Path, need_dir: u32) -> Result<usize, String> {
+            let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            let need = if meta.is_dir() { need_dir } else { 0o4 };
+            if meta.permissions().mode() & need != need {
+                return Err(format!("{}: Permission denied", path.display()));
+            }
+            let mut files = usize::from(meta.is_file());
+            if meta.is_dir() {
+                for e in fs::read_dir(path).map_err(|e| e.to_string())? {
+                    files += walk(&e.map_err(|e| e.to_string())?.path(), need_dir)?;
+                }
+            }
+            Ok(files)
+        }
+        assert!(
+            !args.iter().any(|a| a == "--user"),
+            "the identity is the image's own: {args:?}"
+        );
+        let (mut tracked, mut fixtures) = (false, 0);
+        for spec in args.windows(2).filter(|w| w[0] == "-v").map(|w| &w[1]) {
+            let mut parts = spec.split(':');
+            let (host, at) = (Path::new(parts.next().unwrap()), parts.next().unwrap());
+            if at == workdir {
+                walk(host, 0o5)?;
+                if fs::metadata(host).unwrap().permissions().mode() & 0o2 == 0 {
+                    return Err(format!("{}: Permission denied", host.display()));
+                }
+                tracked = fs::read_to_string(host.join("f")).is_ok();
+                fs::write(host.join("written"), "x").map_err(|e| e.to_string())?;
+            } else {
+                assert!(spec.ends_with(":ro,z"), "{spec}");
+                fixtures += walk(host, 0o5)?;
+            }
+        }
+        assert!(tracked && fixtures == 2, "control: {args:?}");
+        Ok(())
+    }
+
+    const IMAGE: &str = "i@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+
+    /// An offline run whose one check names a directory fixture made under umask 077.
+    fn restricted_run(name: &str, rt: &dyn ContainerRuntime) -> ForeignRun {
+        let _umask = Umask::set(0o077);
+        let d = testkit::TempDir::new(&format!("{name}-fixture"));
+        let data = d.join("data");
+        fs::create_dir_all(data.join("sub")).unwrap();
+        fs::write(data.join("a"), "a").unwrap();
+        fs::write(data.join("sub/b"), "b").unwrap();
+        let digest = spira_config::check_policy::digest_path(&data).unwrap();
+        let text = format!(
+            "{OFFLINE}fixtures = [\"data\"]\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+            data.display()
+        );
+        foreign_run_via(
+            name,
+            "",
+            None,
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(Some(policy_of(&text))),
+            &[],
+            rt,
+        )
+    }
+
+    #[test_id(t1hyq4s)]
+    #[test]
+    fn a_profiled_podman_check_uses_its_checkout_and_fixture_under_a_restrictive_umask() {
+        let rt = FakeRuntime::new();
+        let seen: Arc<std::sync::Mutex<Vec<Result<(), String>>>> = Default::default();
+        let during = seen.clone();
+        let denied = Arc::new(std::sync::Mutex::new(false));
+        let failed = denied.clone();
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |req| {
+            let got = guest_check(&crate::runtime::podman_run_args(req), &req.workdir);
+            *failed.lock().unwrap() = got.is_err();
+            during.lock().unwrap().push(got);
+        }));
+        let run = restricted_run("testenv-offline-umask-podman", &rt);
+        assert_eq!(*seen.lock().unwrap(), [Ok(())], "{}", run.seen);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+    }
+
+    #[test_id(tdv08jb)]
+    #[test]
+    fn a_profiled_docker_check_uses_its_checkout_and_fixture_under_a_restrictive_umask() {
+        let s = Scripted::new();
+        let seen: Arc<std::sync::Mutex<Vec<Result<(), String>>>> = Default::default();
+        let during = seen.clone();
+        s.with(|d| {
+            d.images.insert(IMAGE.into(), "sha256:aaaa".into());
+            d.on_start = Some(Arc::new(move |create| {
+                let at = create.iter().position(|a| a == "-w").unwrap() + 1;
+                let got = guest_check(create, &create[at]);
+                let rc = i32::from(got.is_err());
+                during.lock().unwrap().push(got);
+                rc
+            }));
+        });
+        let rt = crate::docker::Docker::with_cli(s.clone());
+        let run = restricted_run("testenv-offline-umask-docker", &rt);
+        assert_eq!(*seen.lock().unwrap(), [Ok(())], "{}", run.seen);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+    }
+
+    #[test_id(tutealt)]
+    #[test]
+    fn a_checkout_the_check_cannot_use_is_a_fault_naming_it_and_the_check_never_starts() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.images.insert(IMAGE.into(), "sha256:aaaa".into());
+            d.probe_refusal = Some("cannot open .git/HEAD: Permission denied".into());
+            d.tiers.insert("reg".into(), Tier::Exit(1));
+        });
+        let rt = crate::docker::Docker::with_cli(s.clone());
+        let run = restricted_run("testenv-offline-inaccessible", &rt);
+        assert!(!s.called(&["create"]), "{:?}", s.calls());
+        assert!(
+            run.seen.contains("reason=checkout") && !run.seen.contains("VERDICT RED"),
+            "{}",
+            run.seen
+        );
+        assert!(
+            run.seen
+                .contains("cannot open .git/HEAD: Permission denied"),
+            "{}",
+            run.seen
+        );
+    }
+
+    #[test_id(tfznlbr)]
+    #[test]
+    fn a_profiled_checkout_open_to_the_guest_is_closed_to_the_hosts_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let _umask = Umask::set(0o022);
+        let rt = FakeRuntime::new();
+        let seen: Arc<std::sync::Mutex<Vec<(u32, u32)>>> = Default::default();
+        let during = seen.clone();
+        *rt.on_run_once.lock().unwrap() = Some(Box::new(move |req| {
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o007;
+            let runs = req.mount.ancestors().nth(3).unwrap();
+            assert!(runs.ends_with("runs"), "{}", runs.display());
+            during.lock().unwrap().push((mode(runs), mode(&req.mount)));
+        }));
+        let run = offline_run("testenv-offline-sealed", &rt, &[]);
+        assert_eq!(*seen.lock().unwrap(), [(0, 7)], "{}", run.seen);
+    }
+
     #[test_id(tblwr9y)]
     #[test]
     fn a_fixture_is_mounted_with_the_read_only_flag() {
