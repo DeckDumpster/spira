@@ -33,6 +33,7 @@ struct World {
     batches: Vec<(&'static str, &'static str)>,
     working: bool,
     asks: Vec<(&'static str, &'static str)>,
+    owed: Vec<&'static str>,
 }
 
 fn world(open: Vec<Duty>) -> World {
@@ -43,6 +44,7 @@ fn world(open: Vec<Duty>) -> World {
         batches: vec![],
         working: false,
         asks: vec![],
+        owed: vec![],
     }
 }
 
@@ -67,6 +69,7 @@ impl World {
                 ),
                 (STATES.to_string(), rows(&self.items, "bead_id")),
                 (ASKS.to_string(), rows(&self.asks, "ask_id")),
+                (OWED.to_string(), json!(self.owed).to_string()),
             ]
             .into(),
             ..Facts::default()
@@ -562,4 +565,38 @@ fn every_carry_field_survives_the_declared_rows() {
     let rows = task_kernel::decide::split::<Decide>(&body);
     let back: Carry = serde_json::from_str(&task_kernel::decide::join::<Decide>(&rows)).unwrap();
     assert_eq!(back, carry);
+}
+
+#[test_id(twe4mxz)]
+#[test]
+fn the_follow_through_duty_of_an_answered_ask_is_marked_due_on_the_turn_that_delivers_the_ask() {
+    let follow_through = Duty {
+        owner: "concierge".into(),
+        item: Some("sp-a".into()),
+        ..duty("d1", "WAITING", Some("ask-answered=sp-q"))
+    };
+    let mut w = world(vec![follow_through]);
+    w.asks = vec![("sp-q", "OPEN")];
+    let first = boot(&w, &Carry::default());
+    w.asks = vec![("sp-q", "ANSWERED")];
+    let d = turn(&w, Event::Woke, &["store:asks/sp-q"], &first.carry, NOW_MS);
+    assert_eq!(marks(&d), [("due".to_string(), "duties/d1/due/3".to_string())]);
+}
+
+#[test_id(t1t8yem)]
+#[test]
+fn a_duty_an_answered_ask_is_still_owed_is_asked_to_open_and_asked_again_while_owed() {
+    let mut w = world(vec![]);
+    w.owed = vec!["sp-q"];
+    let d = turn(&w, Event::Woke, &["store:asks/sp-q"], &Carry::default(), NOW_MS);
+    let calls: Vec<_> = asked(&d, STORE_CALL)
+        .iter()
+        .filter_map(|r| decider::store_argv(&r.input))
+        .collect();
+    assert_eq!(calls, [["open-ask-duty", "sp-q"].map(String::from)]);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + REDRIVE_MS));
+    w.owed = vec![];
+    let settled = turn(&w, Event::Woke, &[], &d.carry, NOW_MS + REDRIVE_MS);
+    assert!(asked(&settled, STORE_CALL).is_empty());
+    assert_eq!(settled.next_wake_ms, None);
 }

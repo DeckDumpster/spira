@@ -90,6 +90,20 @@ fn a_duty_on_an_ask_answered_before_it_was_added_is_marked_due_over_a_served_sto
     assert_eq!(serde_json::from_str::<serde_json::Value>(&shown).unwrap()["state"], "DUE", "{:?}", names(&rig));
 }
 
+#[test_id(ti5w5am)]
+#[test]
+fn the_duty_an_answer_opens_on_a_served_store_is_due_the_configured_seconds_after_it() {
+    let store = LcStore::serving_with("duties-follow-through", &[("SPIRA_ASK_FOLLOWTHROUGH_SECS", "777")]);
+    store.ok(&["create-ask", "sp-q"]);
+    store.ok(&["close-ask", "sp-q", "--exit", "answered", "--quote", "yes", "--channel", "pane", "--actor", "t"]);
+    let json = |argv: &[&str]| serde_json::from_str::<serde_json::Value>(&store.ok(argv)).unwrap();
+    let asks = json(&["list-asks", "--bare", "--ids", "sp-q"]);
+    let closed: u64 = asks[0]["closed_at"].as_str().unwrap().parse().unwrap();
+    let duties = json(&["list-duties", "--owner", "concierge"]);
+    assert_eq!(duties["duties"][0]["deadline"].as_u64(), Some(closed + 777), "{duties}");
+    assert_eq!(duties["duties"].as_array().unwrap().len(), 1);
+}
+
 #[test_id(t2s00tw)]
 #[test]
 fn the_registered_row_is_woken_by_every_store_key_the_decider_reads_a_move_from() {
