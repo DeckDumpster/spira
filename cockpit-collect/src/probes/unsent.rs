@@ -30,9 +30,6 @@ pub fn unsent_keys(cfg: &Cfg) -> Kv {
 fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
     let now = io::now();
 
-    let mut fail = false;
-    let mut t = Tally::default();
-
     let reg = io::repo_registry();
     let forge_repos: Vec<String> = reg
         .all()
@@ -48,9 +45,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
             .collect();
     // A branch's bead state is its lifecycle row's (design §3.4, sp-mve9i): one read for
     // every branch instead of a bd show per branch.
-    let lc_index = super::lc::state_index_of(&branch_ids(&reg));
-    // Unanswered rows skip every branch, so the totals would read a false zero.
-    fail |= lc_index.is_none();
+    let mut backlog = Backlog::new(super::lc::state_index_of(&branch_ids(&reg)));
     let batch_wait: i64 = cfg.queue_batch_wait;
     let grace: i64 = cfg.batched_stranded_grace;
 
@@ -71,42 +66,33 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
         };
         let forge_batch = forge.get(&rname);
 
-        match io::git_held(
+        let brs = io::git_held(
             rp_path,
             &[
                 "for-each-ref",
                 "--format=%(refname:short) %(committerdate:unix)",
                 "refs/heads/spira/*",
             ],
-        ) {
-            Some(brs) => {
-                let on_base = |b: &str| {
-                    base.as_deref().is_some_and(|base| {
-                        io::git_held(rp_path, &["merge-base", "--is-ancestor", b, base]).is_some()
-                    })
-                };
-                let ctx = Ctx {
-                    now,
-                    repo: &rname,
-                    batch_wait,
-                    grace,
-                    land: &land,
-                    in_delivery: &in_delivery,
-                    round_members: &round_members,
-                    forge_batch,
-                    rows: lc_index.as_ref(),
-                };
-                t.tally(
-                    &brs,
-                    &ctx,
-                    &|id| bead_status(id, lc_index.as_ref()),
-                    &on_base,
-                );
-            }
-            None => fail = true,
-        }
+        );
+        let on_base = |b: &str| {
+            base.as_deref().is_some_and(|base| {
+                io::git_held(rp_path, &["merge-base", "--is-ancestor", b, base]).is_some()
+            })
+        };
+        let ctx = Ctx {
+            now,
+            repo: &rname,
+            batch_wait,
+            grace,
+            land: &land,
+            in_delivery: &in_delivery,
+            round_members: &round_members,
+            forge_batch,
+        };
+        backlog.repo(&ctx, brs.as_deref(), &on_base);
     }
 
+    let t = &backlog.tally;
     push(out, "SP_BRANCH_DONE", t.done.to_string());
     push(out, "SP_UNADOPTED", t.unadopted.to_string());
     super::push(out, "SP_UNADOPTED_NAMES", t.unadopted_names.join(" "));
@@ -129,9 +115,43 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
         t.batched_too_long_names.join(" "),
     );
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
-    push_closed_stranded(out, &t);
-    push_backlog(out, &t, fail);
-    t.due
+    push_closed_stranded(out, t);
+    backlog.publish(out);
+    backlog.tally.due
+}
+
+/// The repositories' branches, classified by one read of their lifecycle rows.
+struct Backlog {
+    /// `None` when the machine did not answer.
+    rows: Option<HashMap<String, super::lc::Row>>,
+    tally: Tally,
+    fail: bool,
+}
+
+impl Backlog {
+    fn new(rows: Option<HashMap<String, super::lc::Row>>) -> Backlog {
+        Backlog {
+            // Unanswered rows skip every branch, so the totals would read a false zero.
+            fail: rows.is_none(),
+            rows,
+            tally: Tally::default(),
+        }
+    }
+
+    /// Adds one repository's `for-each-ref` answer; `None` when git did not give one.
+    fn repo(&mut self, ctx: &Ctx, brs: Option<&str>, on_base: &dyn Fn(&str) -> bool) {
+        let Some(brs) = brs else {
+            self.fail = true;
+            return;
+        };
+        let rows = self.rows.as_ref();
+        self.tally
+            .tally(brs, ctx, &|id| bead_status(id, rows), rows, on_base);
+    }
+
+    fn publish(&self, out: &mut Kv) {
+        push_backlog(out, &self.tally, self.fail);
+    }
 }
 
 fn push_backlog(out: &mut Kv, t: &Tally, unreadable: bool) {
@@ -186,8 +206,6 @@ struct Ctx<'a> {
     in_delivery: &'a HashMap<String, super::lc::LcRow>,
     round_members: &'a Option<HashSet<String>>,
     forge_batch: Option<&'a Option<ForgeBatch>>,
-    /// The branches' lifecycle rows; `None` when the machine did not answer.
-    rows: Option<&'a HashMap<String, super::lc::Row>>,
 }
 
 /// The branch backlog's counters across every repository.
@@ -227,6 +245,7 @@ impl Tally {
         brs: &str,
         ctx: &Ctx,
         status_of: &dyn Fn(&str) -> BeadStatus,
+        rows: Option<&HashMap<String, super::lc::Row>>,
         on_base: &dyn Fn(&str) -> bool,
     ) {
         let Ctx {
@@ -238,7 +257,6 @@ impl Tally {
             in_delivery,
             round_members,
             forge_batch,
-            rows,
         } = ctx;
         let (now, batch_wait, grace) = (*now, *batch_wait, *grace);
         for line in brs.lines() {
@@ -1196,7 +1214,6 @@ mod tests {
             in_delivery: &in_delivery,
             round_members: rounds,
             forge_batch: batch,
-            rows: None,
         };
         let status = |id: &str| match id {
             "sp-open" | "sp-bat" => BeadStatus::Open,
@@ -1212,7 +1229,7 @@ mod tests {
             _ => BeadStatus::NoBead,
         };
         let mut t = Tally::default();
-        t.tally(lines, &ctx, &status, &|b| b.ends_with("true-stray"));
+        t.tally(lines, &ctx, &status, None, &|b| b.ends_with("true-stray"));
         t
     }
 
@@ -1236,9 +1253,8 @@ mod tests {
                 in_delivery: &in_delivery,
                 round_members: &rounds,
                 forge_batch: None,
-                rows: None,
             };
-            t.tally(line, &ctx, &|_| BeadStatus::Open, &|_| false);
+            t.tally(line, &ctx, &|_| BeadStatus::Open, None, &|_| false);
         }
         push_oldest(&mut out, &t);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
@@ -1261,8 +1277,9 @@ mod tests {
         );
     }
 
-    /// Tallies `(repo, id, epoch, state, holds)` branches through the rows they are classified by.
-    fn backlog_of(branches: &[(&str, &str, i64, &str, &[&str])]) -> (Tally, Kv) {
+    /// Runs `(repo, id, epoch, state, holds)` branches through the backlog the probe publishes
+    /// from; `answered` is whether the lifecycle machine gave their rows.
+    fn backlog_of(branches: &[(&str, &str, i64, &str, &[&str])], answered: bool) -> (Tally, Kv) {
         let rows: HashMap<String, super::super::lc::Row> = branches
             .iter()
             .map(|(_, id, _, state, holds)| {
@@ -1276,7 +1293,7 @@ mod tests {
             .collect();
         let in_delivery = HashMap::new();
         let rounds = Some(HashSet::new());
-        let mut t = Tally::default();
+        let mut backlog = Backlog::new(answered.then_some(rows));
         for (repo, id, ts, _, _) in branches {
             let ctx = Ctx {
                 now: 200_000,
@@ -1287,14 +1304,12 @@ mod tests {
                 in_delivery: &in_delivery,
                 round_members: &rounds,
                 forge_batch: None,
-                rows: Some(&rows),
             };
-            let status = |id: &str| status_of_row(rows.get(id)).unwrap_or(BeadStatus::NoBead);
-            t.tally(&format!("spira/{id} {ts}\n"), &ctx, &status, &|_| false);
+            backlog.repo(&ctx, Some(&format!("spira/{id} {ts}\n")), &|_| false);
         }
         let mut out = Kv::new();
-        push_backlog(&mut out, &t, false);
-        (t, out)
+        backlog.publish(&mut out);
+        (backlog.tally, out)
     }
 
     fn value<'a>(out: &'a Kv, key: &str) -> Option<&'a str> {
@@ -1304,10 +1319,13 @@ mod tests {
     #[test_id(tzd22r6)]
     #[test]
     fn a_manually_held_branch_is_counted_and_named_but_is_never_the_oldest_unsent() {
-        let (_, out) = backlog_of(&[
-            ("alpha", "sp-held", 92000, "READY", &["manual"]),
-            ("beta", "sp-free", 196400, "READY", &[]),
-        ]);
+        let (_, out) = backlog_of(
+            &[
+                ("alpha", "sp-held", 92000, "READY", &["manual"]),
+                ("beta", "sp-free", 196400, "READY", &[]),
+            ],
+            true,
+        );
         assert_eq!(
             (
                 value(&out, "SP_UNSENT_OLDEST_BRANCH"),
@@ -1329,7 +1347,7 @@ mod tests {
     #[test_id(txcjqxz)]
     #[test]
     fn when_every_unsent_branch_is_manually_held_there_is_no_oldest() {
-        let (_, out) = backlog_of(&[("alpha", "sp-held", 92000, "READY", &["manual"])]);
+        let (_, out) = backlog_of(&[("alpha", "sp-held", 92000, "READY", &["manual"])], true);
         assert_eq!(
             (
                 value(&out, "SP_UNSENT_OLDEST_H"),
@@ -1344,7 +1362,7 @@ mod tests {
     #[test_id(t5cvkzx)]
     #[test]
     fn a_manual_hold_on_a_terminal_row_leaves_its_branch_classified_as_before() {
-        let (t, out) = backlog_of(&[("alpha", "sp-gone", 92000, "LANDED", &["manual"])]);
+        let (t, out) = backlog_of(&[("alpha", "sp-gone", 92000, "LANDED", &["manual"])], true);
         assert_eq!(value(&out, "SP_UNSENT_HELD"), Some("0"));
         assert_eq!(
             (t.done, t.closed_stranded_names),
@@ -1355,8 +1373,9 @@ mod tests {
     #[test_id(tosn7og)]
     #[test]
     fn an_unreadable_backlog_reads_unknown_held_branches_never_zero() {
-        let mut out = Kv::new();
-        push_backlog(&mut out, &Tally::default(), true);
+        let (_, out) = backlog_of(&[("alpha", "sp-a", 92000, "READY", &[])], false);
+        assert_eq!(value(&out, "SP_UNSENT"), Some("?"));
+        assert_eq!(value(&out, "SP_UNSENT_OLDEST_H"), Some("?"));
         assert_eq!(value(&out, "SP_UNSENT_HELD"), Some("?"));
         assert_eq!(value(&out, "SP_UNSENT_HELD_NAMES"), Some("?"));
     }
