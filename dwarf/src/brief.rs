@@ -883,6 +883,15 @@ pub fn missing_core(mem_json: &str, prefixes: &str, core_csv: &str) -> Vec<Strin
         .collect()
 }
 
+/// The command a session reads a statute with: an enforced rune's list admits `work`, not a script.
+pub fn statute_reader(enforced: bool, release: &str) -> String {
+    if enforced {
+        "work law".to_string()
+    } else {
+        format!("{release}/rule.sh show")
+    }
+}
+
 /// `render_memories <prefixes> [budget] [core]` over `bd memories --json`'s object.
 /// Core statutes in full (within the budget), every other one as a slug in its namespace's
 /// index. Trailing newlines stripped, as the `$(...)` that captured it did.
@@ -891,7 +900,7 @@ pub fn render_memories(
     prefixes: &str,
     budget: usize,
     core_csv: &str,
-    harness: &str,
+    reader: &str,
 ) -> String {
     let Ok(serde_json::Value::Object(d)) =
         serde_json::from_str::<serde_json::Value>(mem_json.trim())
@@ -936,7 +945,7 @@ pub fn render_memories(
             (
                 "law-",
                 format!(
-                    "## Statutes in force — full text on request\n\nThese are law and bind you exactly as the text above does. The slug states\nthe rule; read the reasoning and the scar behind any of them with:\n\n    {harness}/rule.sh show <slug-without-law-prefix>\n"
+                    "## Statutes in force — full text on request\n\nThese are law and bind you exactly as the text above does. The slug states\nthe rule; read the reasoning and the scar behind any of them with:\n\n    {reader} <slug-without-law-prefix>\n"
                 ),
             ),
             (
@@ -1669,6 +1678,8 @@ mod tests {
                 "work note -",
                 "work done --delivers \"x\"",
                 "work law",
+                "work ack am-1 --accept",
+                "work logs",
                 "git grep -e pattern local/main",
                 "git ls-tree local/main",
                 "cat a/b",
@@ -1701,6 +1712,26 @@ mod tests {
                 allows(&denied, "git log") && allows(&denied, "git diff"),
                 "{name}: the agent runs a read-only git verb unasked unless a deny names it"
             );
+        }
+    }
+
+    // covers: UC-safety-fences-30
+    #[test_id(t8fjh6l)]
+    #[test]
+    fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
+        use crate::persona_tools_tests::allows;
+        let json = r#"{"law-a":"A"}"#;
+        for name in ["root-cause", "skuld", "source-check", "steward"] {
+            let rune = shipped(name);
+            let reader = statute_reader(rune.enforced, "rel");
+            let brief = render_memories(json, "law-", 120000, "", &reader);
+            let command = brief
+                .lines()
+                .find_map(|l| l.strip_prefix("    "))
+                .unwrap_or_else(|| panic!("no command: {brief}"))
+                .replace("<slug-without-law-prefix>", "a");
+            let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
+            assert!(allows(&tools, &command), "{name}: {command}");
         }
     }
 
@@ -2349,7 +2380,7 @@ mod tests {
     #[test]
     fn memories_core_and_index() {
         let j = r#"{"law-b":" B text ","law-a":"A text","sop-x":"X","other":"no","law-c":7}"#;
-        let m = render_memories(j, "law-,sop-", 120000, "law-a", "h");
+        let m = render_memories(j, "law-,sop-", 120000, "law-a", "h/rule.sh show");
         assert!(
             m.starts_with("## law-a\n\nA text\n\n\n## Statutes in force"),
             "{m}"

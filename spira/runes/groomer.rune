@@ -15,9 +15,9 @@ RUNE_DESC="Groomer — the reconciler: splits unsplittable beads, merges duplica
 RUNE_LABELS="${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_GROOMER_LABEL"
 RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 
-# THE GROOMER NEVER COMMITS, so every close this persona makes is graph-only — true of a
-# groom-trigger.sh bead (which
-# stamps its own delivers:note) and equally true of one filed by hand with no delivers:
+# THE GROOMER IS BRIEFED TO EDIT THE GRAPH, NOT TO COMMIT, so this flag treats every close it
+# makes as graph-only — for a groom-trigger.sh bead (which
+# stamps its own delivers:note) and equally for one filed by hand with no delivers:
 # label at all (sp-yyzm3: filed by `overseer`, no such label, stranded in spira-submitted
 # forever because a graph edit never produces the commit that label waits for). dwarf.sh's
 # teardown reads this flag to skip that conversion for the whole persona, not bead by bead

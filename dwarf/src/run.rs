@@ -2660,7 +2660,7 @@ impl<'a> Run<'a> {
             &self.rune.memory_prefixes,
             120_000,
             &core,
-            &release.display().to_string(),
+            &brief::statute_reader(self.rune.enforced, &release.display().to_string()),
         ))
     }
 

@@ -105,7 +105,7 @@ pub fn statutes(
         &rune.memory_prefixes,
         120_000,
         &core,
-        &release.display().to_string(),
+        &brief::statute_reader(rune.enforced, &release.display().to_string()),
     ))
 }
 
