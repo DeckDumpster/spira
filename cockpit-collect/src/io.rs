@@ -437,8 +437,8 @@ pub fn live_beads(labels: &str) -> Option<String> {
 
 /// The window the cockpit's day counts read: THROUGHPUT and the landing funnel.
 pub const DAY_WINDOW_SECS: i64 = 86_400;
-/// The window of the czar triggers: the lifecycle store serves online data (law-the-lifecycle-store-serves-online-data).
-pub const ONLINE_WINDOW_SECS: i64 = 14 * 86_400;
+/// The window of the czar triggers.
+pub use spira_store::lc_call::ONLINE_WINDOW_SECS;
 
 /// Beads carrying `labels` updated in the `window_secs` before `now`, closed ones included, no
 /// descriptions. The window and the label filter are the store's.
