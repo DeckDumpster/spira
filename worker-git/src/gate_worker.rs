@@ -410,6 +410,14 @@ mod tests {
         assert_eq!(get("PATH"), Some("rel/bin:rel/spira:tail"));
     }
 
+    #[test_id(tydd7hm)]
+    #[test]
+    fn the_job_the_decider_reads_carries_the_queues_gate_owned_mark() {
+        let job = landing_pass::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false)
+            .with_gate_owned(true);
+        assert!(crate::gate_worker::task_job(&job).gate_owned);
+    }
+
     #[test_id(t0c0q7h)]
     #[test]
     fn a_filed_pass_carries_the_landing_commit_the_gate_merged_onto() {

@@ -201,6 +201,10 @@ impl Job {
         self.gate_owned = gate_owned;
         self
     }
+    /// Whether the gate worker claims it, and leaves it running, while a host round is open.
+    pub fn keeps_host(&self) -> bool {
+        self.express || self.gate_owned
+    }
 }
 
 impl GateQueue {
@@ -302,7 +306,7 @@ impl GateQueue {
     /// no longer exists.
     pub fn enqueue(&self, job: &Job) -> std::io::Result<bool> {
         if let Some(at) = self.find(&job.repo, &job.branch, &job.tip) {
-            if at == Where::Inbox && job.gate_owned {
+            if at == Where::Inbox {
                 self.mark_gate_owned(job)?;
             }
             return Ok(false);
@@ -330,15 +334,15 @@ impl GateQueue {
         let queued = fs::read_to_string(&path)
             .ok()
             .and_then(|t| serde_json::from_str::<Job>(&t).ok());
-        let Some(queued) = queued.filter(|q| !q.gate_owned) else {
+        let Some(queued) = queued.filter(|q| q.gate_owned != job.gate_owned) else {
             return Ok(());
         };
         let taken = path.with_extension("marking");
         if fs::rename(&path, &taken).is_err() {
             return Ok(());
         }
-        let body =
-            serde_json::to_string(&queued.with_gate_owned(true)).map_err(std::io::Error::other)?;
+        let body = serde_json::to_string(&queued.with_gate_owned(job.gate_owned))
+            .map_err(std::io::Error::other)?;
         match atomic_write(&path, &body) {
             Ok(()) => fs::remove_file(&taken),
             Err(e) => fs::rename(&taken, &path).and(Err(e)),

@@ -6574,6 +6574,17 @@ fn a_job_queued_without_the_mark_gains_it_at_the_next_pass_and_keeps_its_place()
     assert_eq!(kept.queued, job.queued);
 }
 
+#[test_id(t9tqwn4)]
+#[test]
+fn a_manually_held_item_is_queued_without_the_mark_and_loses_one_it_had() {
+    let h = gate_owned_and_plain();
+    h.run();
+    assert_eq!(gate_owned_marks(&h)[0], ("sp-g".to_string(), true));
+    h.beads.rows.borrow_mut().get_mut("sp-g").unwrap().holds = vec!["manual".into()];
+    h.run();
+    assert_eq!(gate_owned_marks(&h)[0], ("sp-g".to_string(), false));
+}
+
 #[test_id(tbjvud3)]
 #[test]
 fn a_tip_whose_changed_paths_cannot_be_read_is_queued_as_gate_owned_as_the_cut_holds_it() {

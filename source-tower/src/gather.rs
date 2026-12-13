@@ -502,7 +502,7 @@ fn read_gate_queue(
     let hold = gate_wait::Hold {
         host_round_open,
         released_at: newest_mtime(&run.join("rounds")),
-        startable: &|express| deciders::gate_worker::startable_now(express, host_round_open),
+        startable: &|keeps_host| deciders::gate_worker::startable_now(keeps_host, host_round_open),
     };
     (
         true,
@@ -802,6 +802,28 @@ mod gate_silence_tests {
         assert_eq!(s.waiting.len(), 1);
         assert_eq!(s.waiting[0].0, "sp-x");
         assert!(s.host_round_open);
+    }
+
+    #[test_id(tszrcvn)]
+    #[test]
+    fn a_gate_owned_job_is_silence_while_the_slot_is_held() {
+        let f = fixture();
+        let job = landing_pass::gateq::Job {
+            queued: (NOW as u128 - 3601) * 1_000_000_000,
+            ..landing_pass::gateq::Job::new("spira", "spira/sp-g", "sp-g", "t", false)
+        };
+        GateQueue::new(f.run.path())
+            .enqueue(&job.with_gate_owned(true))
+            .unwrap();
+        f.round_ended(60);
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+            .unwrap()
+            .unwrap();
+        let s = f
+            .read("")
+            .1
+            .expect("the worker would start the gate-owned job");
+        assert_eq!(s.waiting[0].0, "sp-g");
     }
 
     #[test_id(tw3c6vz)]

@@ -70,7 +70,7 @@ pub fn gates_of(
                 .then(|| holders.iter().find(|l| l.who == j.branch))
                 .flatten();
             let held = *w == Where::Inbox
-                && !deciders::gate_worker::startable_now(j.express, host_round_open);
+                && !deciders::gate_worker::startable_now(j.keeps_host(), host_round_open);
             (
                 j.bead.clone(),
                 lease.map_or(
@@ -502,6 +502,12 @@ mod tests {
         assert_eq!(open["b3"], Gating::Queued);
         assert!(!open.contains_key("b4"));
         assert_eq!(open["b5"], Gating::Queued);
+        let owned = Job {
+            gate_owned: true,
+            ..job("b6", "br6", false)
+        };
+        let marked = gates_of(&[(Where::Inbox, owned)], &[], true);
+        assert_eq!(marked["b6"], Gating::Queued);
         let closed = gates_of(&jobs, &[lease], false);
         assert_eq!(closed["b1"], Gating::Queued);
     }

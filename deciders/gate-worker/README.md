@@ -7,7 +7,7 @@ is open and how each started leg ended). From that snapshot an idle slot claims 
 fewest, then the oldest; only an express or gate-owned job while a host round is open; and no second gate while a host round is open and the host's io pressure `some avg10` is above `SPIRA_GATE_IO_SOME_AVG10_MAX`, until the pressure falls or the other gate ends), the claim asks the branch's tip, a tip
 that matches starts the gate as a transient unit keyed by its slot, and one that moved or is gone
 discards the claim. A gate-owned job is one whose tip changes the gate's own files (the landing
-pass marks it as it queues it): the batcher leaves such a change out of every cut until this gate
+pass marks it each time it queues it, and leaves a manually held item unmarked): the batcher leaves such a change out of every cut until this gate
 passes it, so it is gated while rounds run back to back instead of waiting for a gap that may
 never be long enough for a leg. While a host round is open every job that is neither express nor
 gate-owned gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. A leg that ended is filed: a verdict that is not PASS keeps its output first.

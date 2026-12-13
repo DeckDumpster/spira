@@ -107,7 +107,7 @@ pub struct Hold<'a> {
     pub host_round_open: bool,
     /// When the newest host round ended: a job it held back has been startable only since.
     pub released_at: Option<i64>,
-    /// The worker's own rule, asked with a job's `express`.
+    /// The worker's own rule, asked with whether a job keeps the host.
     pub startable: &'a dyn Fn(bool) -> bool,
 }
 
@@ -130,10 +130,14 @@ pub fn silence(
     }
     let mut waiting: Vec<(String, String, i64)> = pending
         .iter()
-        .filter(|(w, j)| matches!(w, Where::Inbox) && (hold.startable)(j.express))
+        .filter(|(w, j)| matches!(w, Where::Inbox) && (hold.startable)(j.keeps_host()))
         .filter_map(|(_, j)| {
             let queued = (j.queued / 1_000_000_000) as i64;
-            let held_until = if j.express { None } else { hold.released_at };
+            let held_until = if j.keeps_host() {
+                None
+            } else {
+                hold.released_at
+            };
             let startable_since = queued.max(held_until.unwrap_or(queued));
             (now - startable_since > window_s)
                 .then(|| (j.bead.clone(), j.repo.clone(), now - queued))
