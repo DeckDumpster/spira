@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deciders::host_wire::Activation;
+use ports::{Clock, VirtualClock};
 
 use crate::read::{Host, Later, Listing, Memo};
 
@@ -29,8 +30,7 @@ pub struct Fake {
     /// An `images` asked now does not answer until [`Fake::finish_images`].
     pub images_hang: bool,
     pub images_waiting: Mutex<Vec<Arc<Later>>>,
-    /// The host's clock, moved only by [`Fake::pass`].
-    pub now: Mutex<Instant>,
+    pub clock: VirtualClock,
     /// A free-space reading blocks until [`Fake::release`].
     pub free_hangs: bool,
     pub released: (Mutex<bool>, Condvar),
@@ -65,7 +65,7 @@ impl Default for Fake {
             info_waiting: Mutex::default(),
             images_hang: false,
             images_waiting: Mutex::default(),
-            now: Mutex::new(Instant::now()), // clock-safe: an origin the test moves by hand
+            clock: VirtualClock::new(0),
             free_hangs: false,
             released: Default::default(),
             absent: vec![],
@@ -128,10 +128,6 @@ impl Fake {
         for waiting in self.images_waiting.lock().unwrap().drain(..) {
             waiting.say(listed.map(String::from).ok_or_else(|| "exit 1".into()));
         }
-    }
-
-    pub fn pass(&self, time: Duration) {
-        *self.now.lock().unwrap() += time;
     }
 
     /// Ends every blocked free-space reading.
@@ -236,8 +232,8 @@ impl Host for Fake {
         Duration::ZERO
     }
 
-    fn now(&self) -> Instant {
-        *self.now.lock().unwrap()
+    fn clock(&self) -> &dyn Clock {
+        &self.clock
     }
 
     fn slow_after(&self) -> Duration {

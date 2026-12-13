@@ -196,6 +196,7 @@ mod tests {
     fn each_fact_the_declaration_names_is_answered_under_its_message_id_and_another_is_an_error() {
         let mut host = Fake::declaring("podman", "");
         host.podman_out.insert("info".into(), "graph".into());
+        host.podman_out.insert("images".into(), String::new());
         let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
         for fact in &ours.facts {

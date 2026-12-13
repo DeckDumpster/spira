@@ -15,6 +15,7 @@ use deciders::host_wire::{
     Activation, CockpitAsk, CockpitSeen, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen,
     PathSeen, ReleaseSeen, UnitSeen, UnitsSeen, READ_DEADLINE_MS,
 };
+use ports::{Clock, WallClock};
 use spira_config::cockpit_hooks;
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
 use unit_run::dbus::{bus_path, Conn, Val};
@@ -58,7 +59,7 @@ impl Later {
 #[derive(Clone)]
 struct Counting {
     key: Option<String>,
-    since: Instant,
+    since_ms: u64,
     run: Arc<Later>,
 }
 
@@ -162,8 +163,8 @@ pub trait Host: Sync {
     ) -> Arc<Later>;
     /// How long one reading waits, in all, on the client commands it needs.
     fn client_wait(&self) -> Duration;
-    /// The time a client command's run is aged by.
-    fn now(&self) -> Instant;
+    /// The clock a client command's run is aged by.
+    fn clock(&self) -> &dyn Clock;
     /// A request that takes longer than this is said.
     fn slow_after(&self) -> Duration;
     /// Puts `line` in the program's log.
@@ -396,16 +397,16 @@ fn counted(answer: Result<String, String>, key: Option<String>) -> Counted {
     Ok((key, n as u64))
 }
 
-/// The dangling images, none when the client could not list them. A count still running at
-/// `until` is answered with the last one, and is an error when there is none or the last run
-/// failed: it says how long this run has been going and why that one failed.
+/// The dangling images, or why the client could not list them. A count still running at `until`
+/// is answered with the last one, and is an error when there is none or the last run failed: it
+/// says how long this run has been going and why that one failed.
 fn dangling(
     host: &dyn Host,
     client: &Client,
     key: Option<String>,
     until: Instant,
-) -> Result<Option<u64>, String> {
-    let Counting { key, since, run } = {
+) -> Result<u64, String> {
+    let Counting { key, since_ms, run } = {
         let mut m = memo(host);
         let ended = m
             .counting
@@ -416,7 +417,7 @@ fn dangling(
             m.last_count = Some(counted(answer, k));
         }
         match &m.last_count {
-            Some(Ok((k, n))) if key.is_some() && *k == key => return Ok(Some(*n)),
+            Some(Ok((k, n))) if key.is_some() && *k == key => return Ok(*n),
             _ => {}
         }
         m.counting
@@ -424,7 +425,7 @@ fn dangling(
                 let rest = ["images", "--quiet", "--filter", "dangling=true"];
                 Counting {
                     key,
-                    since: host.now(),
+                    since_ms: host.clock().now_ms(),
                     run: start(host, client, &rest),
                 }
             })
@@ -434,11 +435,11 @@ fn dangling(
     let mut m = memo(host);
     let Some(answer) = answer else {
         let failed = match &m.last_count {
-            Some(Ok((_, n))) => return Ok(Some(*n)),
+            Some(Ok((_, n))) => return Ok(*n),
             Some(Err(why)) => format!("; the last one failed: {why}"),
             None => String::new(),
         };
-        let ran = host.now().saturating_duration_since(since).as_secs();
+        let ran = host.clock().now_ms().saturating_sub(since_ms) / 1000;
         return Err(format!(
             "{} images has not answered yet, running for {ran} s{failed}",
             client.backend.name()
@@ -451,9 +452,10 @@ fn dangling(
         m.counting = None;
     }
     let ended = counted(answer, key);
-    let n = ended.as_ref().ok().map(|(_, n)| *n);
-    m.last_count = Some(ended);
-    Ok(n)
+    m.last_count = Some(ended.clone());
+    ended
+        .map(|(_, n)| n)
+        .map_err(|why| format!("{} images failed: {why}", client.backend.name()))
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
@@ -510,7 +512,7 @@ pub fn images(host: &dyn Host) -> Result<ImagesSeen, String> {
         .then(|| storage_stamp(&root).map(|s| format!("{root}:{s}")))
         .flatten();
     let dangling = match dangling(host, &client, key, until) {
-        Ok(n) => n,
+        Ok(n) => Some(n),
         Err(why) if held.is_none() => return Err(why),
         Err(_) => None,
     };
@@ -791,8 +793,8 @@ impl Host for Real {
         Duration::from_millis(READ_DEADLINE_MS / 2)
     }
 
-    fn now(&self) -> Instant {
-        Instant::now()
+    fn clock(&self) -> &dyn Clock {
+        &WallClock
     }
 
     fn slow_after(&self) -> Duration {
@@ -997,6 +999,7 @@ mod tests {
     fn a_failed_info_is_asked_again_by_the_next_reading() {
         let mut host = Fake::declaring("podman", "");
         assert!(images(&host).is_err());
+        host.podman_out.insert("images".into(), String::new());
         host.podman_out.insert("info".into(), "graph".into());
         assert_eq!(images(&host).unwrap().root.as_deref(), Some("graph"));
         images(&host).unwrap();
@@ -1008,6 +1011,7 @@ mod tests {
     fn an_info_still_running_is_not_asked_twice_and_its_answer_is_taken() {
         let mut host = Fake::declaring("podman", "");
         host.info_hangs = true;
+        host.podman_out.insert("images".into(), String::new());
         for _ in 0..2 {
             let why = images(&host).unwrap_err();
             assert!(why.contains("has not answered yet"), "{why}");
@@ -1023,6 +1027,7 @@ mod tests {
     fn a_failure_that_finished_unread_is_not_reported_in_place_of_a_fresh_answer() {
         let mut host = Fake::declaring("podman", "");
         host.info_hangs = true;
+        host.podman_out.insert("images".into(), String::new());
         assert!(images(&host).is_err());
         host.finish_info(None);
         let why = images(&host).unwrap_err();
@@ -1119,7 +1124,8 @@ mod tests {
     fn a_count_that_failed_in_time_is_named_by_a_later_one_that_does_not_answer() {
         let mut host = Fake::declaring("podman", "");
         host.podman_out.insert("info".into(), "graph".into());
-        assert_eq!(images(&host).unwrap().dangling, None);
+        let why = images(&host).expect_err("a failed count is not an answer");
+        assert!(why.contains("podman images failed: exit 1"), "{why}");
         host.images_hang = true;
         let why = images(&host).unwrap_err();
         assert!(why.contains("the last one failed: exit 1"), "{why}");
@@ -1132,7 +1138,7 @@ mod tests {
         host.podman_out.insert("info".into(), "graph".into());
         host.images_hang = true;
         assert!(images(&host).is_err());
-        host.pass(Duration::from_secs(300));
+        host.clock.advance(300_000);
         let why = images(&host).unwrap_err();
         assert!(why.contains("running for 300 s"), "{why}");
         assert_eq!(host.podman_asked("images"), 1);

@@ -304,7 +304,7 @@ fn a_count_that_failed_is_not_run_again_within_the_same_reading() {
             dir.path().join("counts").display(),
         ),
     );
-    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
-    assert_eq!(seen.dangling, None);
+    let why = ask(&host, "images.read", "").err.unwrap();
+    assert!(why.contains("podman images failed: "), "{why}");
     assert_eq!(lines(&dir.path().join("counts")), ["x"]);
 }
