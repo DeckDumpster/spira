@@ -221,7 +221,7 @@ fn a_cut_write_whose_read_back_fails_reports_both_answers() {
     );
 }
 
-#[test_id(tgytx34)]
+#[test_id(t3ivyv0)]
 #[test]
 fn a_read_back_slower_than_one_attempt_is_waited_out_by_the_client() {
     let s = Seed::with_budget("8000", Writes::LostThenSlowRead, &[("law-two", "held\n")]);
@@ -230,7 +230,7 @@ fn a_read_back_slower_than_one_attempt_is_waited_out_by_the_client() {
     assert!(out.contains("wrote law-one"), "{out}");
 }
 
-#[test_id(t3ivyv0)]
+#[test_id(tgytx34)]
 #[test]
 fn a_cut_overwrite_is_written_only_when_the_new_text_is_in_force() {
     let old: &[(&str, &str)] = &[("law-one", "the old text\n")];
