@@ -9,6 +9,7 @@ mod door;
 mod events;
 mod hold;
 mod lc_backup_drill;
+mod seed;
 mod serve;
 mod submit;
 mod verbs;
