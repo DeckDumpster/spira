@@ -757,6 +757,13 @@ impl Run<'_> {
         let cause = d.requeue_cause.clone().unwrap_or_default();
         let status = d.ledger_status.clone();
         let thrash_minutes = self.conf.i("SPIRA_THRASH_MINUTES");
+        // These two notes carry the reason themselves. Any other disposition can follow a setup
+        // failure that came after `session_started` was set but before the launch.
+        if !matches!(d.note, NoteKey::PreSession | NoteKey::HarnessRed) {
+            if let Some(why) = &self.s.pre_session_why {
+                self.note(&format!("Pre-session death (rc={rc}): the dwarf died before its Claude session started.\nReason: {why}"));
+            }
+        }
         match d.note {
             NoteKey::SentBack => {
                 let why = sent_back_why.unwrap_or_default();
@@ -1033,7 +1040,8 @@ impl Run<'_> {
                 if rc == 0 {
                     rc = 1;
                 }
-                self.note(&format!("Pre-session death (rc={rc}): the dwarf died during setup before its Claude session started. Attempt charged — this failure repeats until the box state changes."));
+                let why = pre_session_reason(self.s.pre_session_why.as_deref());
+                self.note(&format!("Pre-session death (rc={rc}): the dwarf died during setup before its Claude session started. Attempt charged — this failure repeats until the box state changes.{why}"));
                 self.log(&format!(
                     "{f}: {id} pre-session death (rc={rc}) — attempt charged"
                 ));
@@ -1234,6 +1242,10 @@ impl Run<'_> {
 }
 
 /// How a streak identity reads in a note or log line.
+fn pre_session_reason(why: Option<&str>) -> String {
+    why.map(|w| format!("\nReason: {w}")).unwrap_or_default()
+}
+
 fn stuck_at(identity: &str) -> String {
     if identity.is_empty() {
         "no commits of its own".into()
