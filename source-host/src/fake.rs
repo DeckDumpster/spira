@@ -6,6 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use deciders::host_wire::Activation;
+use ports::{Clock, VirtualClock};
 
 use crate::read::{Host, Later, Listing, Memo};
 
@@ -29,6 +30,7 @@ pub struct Fake {
     /// An `images` asked now does not answer until [`Fake::finish_images`].
     pub images_hang: bool,
     pub images_waiting: Mutex<Vec<Arc<Later>>>,
+    pub clock: VirtualClock,
     /// A free-space reading blocks until [`Fake::release`].
     pub free_hangs: bool,
     pub released: (Mutex<bool>, Condvar),
@@ -63,6 +65,7 @@ impl Default for Fake {
             info_waiting: Mutex::default(),
             images_hang: false,
             images_waiting: Mutex::default(),
+            clock: VirtualClock::new(0),
             free_hangs: false,
             released: Default::default(),
             absent: vec![],
@@ -227,6 +230,10 @@ impl Host for Fake {
 
     fn client_wait(&self) -> Duration {
         Duration::ZERO
+    }
+
+    fn clock(&self) -> &dyn Clock {
+        &self.clock
     }
 
     fn slow_after(&self) -> Duration {
