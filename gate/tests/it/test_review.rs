@@ -3,7 +3,7 @@
 //! but the pack is written.
 
 use gate::test_review::git::Git;
-use gate::test_review::{run, Deps, ItemInfo, CUTOFF_KEY, MODEL_KEY};
+use gate::test_review::{command, run, Deps, ItemInfo, CUTOFF_KEY, MODEL_KEY};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -465,6 +465,162 @@ fn an_item_with_no_landing_or_branch_is_named_and_the_others_are_still_reviewed(
     assert_eq!(o.code, 1);
     assert!(o.err.contains("sp-ghost"), "{}", o.err);
     assert!(o.out.contains("sp-sub"), "{}", o.out);
+}
+
+fn invoke(repo: &Repo, mut fake: Fake, args: &[&str]) -> Outcome {
+    fake.run = Some(repo.dir.path().join("run"));
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(
+        &fake,
+        &args,
+        || Ok((repo.root(), "main".to_string())),
+        &mut out,
+        &mut err,
+    );
+    Outcome {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+        fake,
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test_id(tf9mvqi)]
+#[test]
+fn a_child_item_id_is_reviewed_beside_its_parent() {
+    let repo = fixture();
+    repo.git(&["branch", "spira/sp-sub.1", "spira/sp-sub"]);
+    let mut fake = with_states(CLEAN);
+    fake.states.insert("sp-sub.1".into(), "SUBMITTED".into());
+    let o = invoke(&repo, fake, &["sp-sub", "sp-sub.1"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(o.out.matches("pack: ").count(), 2, "{}", o.out);
+    assert_eq!(o.out.matches("verdict: clean").count(), 2, "{}", o.out);
+    assert!(o.out.contains("sp-sub.1-"), "{}", o.out);
+    assert_eq!(o.fake.seen.borrow().len(), 2);
+}
+
+#[test_id(tlwu5kl)]
+#[test]
+fn an_unsafe_id_is_named_with_its_reason_and_the_others_are_still_reviewed() {
+    let repo = fixture();
+    let mut fake = with_states(CLEAN);
+    fake.states.insert("../x".into(), "SUBMITTED".into());
+    let refused = ["../x", "-y", "", "a..b", "a/b", "a b", "a\u{1}b", "sp-sub"];
+    let o = invoke(&repo, fake, &refused);
+    assert_eq!(o.code, 1);
+    for want in [
+        "gate test-review: ../x: starts with `.`",
+        "gate test-review: -y: starts with `-`",
+        "gate test-review: : is empty",
+        "gate test-review: a..b: holds `..`",
+        "gate test-review: a/b: holds `/`",
+        "gate test-review: a b: holds whitespace",
+        "gate test-review: a\\u{1}b: holds a control character",
+    ] {
+        assert!(o.err.contains(want), "{want}\n{}", o.err);
+    }
+    assert!(!o.err.contains("usage:"), "{}", o.err);
+    assert_eq!(o.fake.seen.borrow().len(), 1);
+    assert_eq!(names(repo.dir.path()), ["repo", "run"]);
+    assert_eq!(names(&repo.dir.path().join("run")), ["test-review"]);
+    assert_eq!(names(&repo.dir.path().join("run/test-review")).len(), 1);
+}
+
+#[test_id(t1mwxzj)]
+#[test]
+fn a_refusal_of_the_whole_call_names_every_id() {
+    let repo = fixture();
+    let mut fake = with_states(CLEAN);
+    fake.missing = vec![MODEL_KEY];
+    let o = invoke(&repo, fake, &["sp-sub", "sp-sub.1"]);
+    assert_eq!(o.code, 1);
+    for id in ["sp-sub", "sp-sub.1"] {
+        let want = format!("gate test-review: {id}: refusing: {MODEL_KEY} ");
+        assert!(o.err.contains(&want), "{}", o.err);
+    }
+    assert!(o.fake.seen.borrow().is_empty());
+
+    let ids = ["sp-sub".to_string(), "sp-sub.1".to_string()];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let locate = || Err("no checkout".to_string());
+    let code = command(&with_states(CLEAN), &ids, locate, &mut out, &mut err);
+    assert_eq!(code, 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "gate test-review: sp-sub: no checkout\ngate test-review: sp-sub.1: no checkout\n"
+    );
+}
+
+#[test_id(tu8y01h)]
+#[test]
+fn with_no_harness_home_the_command_still_names_each_id() {
+    let dir = TempDir::new("test-review-no-home");
+    let start = |ids: &[&str]| {
+        let out = std::process::Command::new(testkit::bin_exe("gate"))
+            .arg("test-review")
+            .args(ids)
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("HOME", dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = start(&["sp-a", "sp-a.1"]);
+    assert_eq!(code, Some(1), "{err}");
+    for id in ["sp-a", "sp-a.1"] {
+        assert!(err.contains(&format!("gate test-review: {id}: ")), "{err}");
+    }
+    let (code, err) = start(&[]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("usage:"), "{err}");
+}
+
+#[test_id(tj9q6aj)]
+#[test]
+fn the_detached_entry_takes_a_child_id_and_refuses_an_unsafe_one_as_usage() {
+    let repo = fixture();
+    let start = |bead: &str| {
+        let out = std::process::Command::new(testkit::bin_exe("gate"))
+            .args(["test-review-run", "not-the-home-repo", bead, "abc123"])
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("HOME", repo.dir.path())
+            .env("SPIRA_HOME", repo.root().join("spira"))
+            .env("SPIRA_REPO", repo.root())
+            .env(
+                "SPIRA_TOML",
+                testkit::manifest_dir().join("../spira/testlib/complete.toml"),
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = start("sp-x.1");
+    assert_ne!(code, Some(2), "{err}");
+    assert!(!err.contains("usage:"), "{err}");
+    let (code, err) = start("../x");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("usage:"), "{err}");
 }
 
 #[test_id(t61yiti)]
