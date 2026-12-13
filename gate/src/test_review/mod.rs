@@ -213,11 +213,11 @@ pub fn command(
     }
 }
 
-pub fn main(args: &[String], home: &Path) -> i32 {
+pub fn main(args: &[String], home: impl FnOnce() -> Result<PathBuf, String>) -> i32 {
     command(
         &session::Real,
         args,
-        || located(home),
+        || located(&home()?),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     )

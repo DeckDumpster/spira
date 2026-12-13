@@ -516,12 +516,17 @@ fn an_unsafe_id_is_named_with_its_reason_and_the_others_are_still_reviewed() {
     let repo = fixture();
     let mut fake = with_states(CLEAN);
     fake.states.insert("../x".into(), "SUBMITTED".into());
-    let o = invoke(&repo, fake, &["../x", "-y", "a b", "sp-sub"]);
+    let refused = ["../x", "-y", "", "a..b", "a/b", "a b", "a\u{1}b", "sp-sub"];
+    let o = invoke(&repo, fake, &refused);
     assert_eq!(o.code, 1);
     for want in [
         "gate test-review: ../x: starts with `.`",
         "gate test-review: -y: starts with `-`",
+        "gate test-review: : is empty",
+        "gate test-review: a..b: holds `..`",
+        "gate test-review: a/b: holds `/`",
         "gate test-review: a b: holds whitespace",
+        "gate test-review: a\\u{1}b: holds a control character",
     ] {
         assert!(o.err.contains(want), "{want}\n{}", o.err);
     }
@@ -532,14 +537,58 @@ fn an_unsafe_id_is_named_with_its_reason_and_the_others_are_still_reviewed() {
     assert_eq!(names(&repo.dir.path().join("run/test-review")).len(), 1);
 }
 
-#[test_id(t06zyhd)]
+#[test_id(t1mwxzj)]
 #[test]
-fn only_an_empty_argument_list_is_usage() {
+fn a_refusal_of_the_whole_call_names_every_id() {
     let repo = fixture();
-    let o = invoke(&repo, with_states(CLEAN), &[]);
-    assert_eq!(o.code, 2);
-    assert!(o.err.contains("usage: gate test-review"), "{}", o.err);
+    let mut fake = with_states(CLEAN);
+    fake.missing = vec![MODEL_KEY];
+    let o = invoke(&repo, fake, &["sp-sub", "sp-sub.1"]);
+    assert_eq!(o.code, 1);
+    for id in ["sp-sub", "sp-sub.1"] {
+        let want = format!("gate test-review: {id}: refusing: {MODEL_KEY} ");
+        assert!(o.err.contains(&want), "{}", o.err);
+    }
     assert!(o.fake.seen.borrow().is_empty());
+
+    let ids = ["sp-sub".to_string(), "sp-sub.1".to_string()];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let locate = || Err("no checkout".to_string());
+    let code = command(&with_states(CLEAN), &ids, locate, &mut out, &mut err);
+    assert_eq!(code, 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "gate test-review: sp-sub: no checkout\ngate test-review: sp-sub.1: no checkout\n"
+    );
+}
+
+#[test_id(tu8y01h)]
+#[test]
+fn with_no_harness_home_the_command_still_names_each_id() {
+    let dir = TempDir::new("test-review-no-home");
+    let start = |ids: &[&str]| {
+        let out = std::process::Command::new(testkit::bin_exe("gate"))
+            .arg("test-review")
+            .args(ids)
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .env("HOME", dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = start(&["sp-a", "sp-a.1"]);
+    assert_eq!(code, Some(1), "{err}");
+    for id in ["sp-a", "sp-a.1"] {
+        assert!(err.contains(&format!("gate test-review: {id}: ")), "{err}");
+    }
+    let (code, err) = start(&[]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("usage:"), "{err}");
 }
 
 #[test_id(tj9q6aj)]
