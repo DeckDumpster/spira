@@ -209,7 +209,7 @@ bead = "sp-q48ih9"
 [[use_case]]
 id = "UC-dispatch-24"
 tier = "T0"
-statement = "ops tools are an allowlist of `Bash(pattern)` entries, never bare `Bash`"
+statement = "ops tools are a list of `Bash(pattern)` entries, never bare `Bash`; the session skips permissions, so the list refuses nothing"
 
 [[use_case]]
 id = "UC-dispatch-25"

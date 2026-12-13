@@ -86,7 +86,7 @@ whose predicate is empty or unscoped. The model is not taken from the rune at la
 Terms used in the table: a **reactive** rune is started in response to an event and is called outside the
 task pool; a **single-flight** rune has at most one live dwarf; an **elastic** rune scales up to the fleet
 maximum; **replace** means the rune's text replaces the agent's system prompt instead of being appended.
-Only a rune marked **enforced** has a tool call outside its list refused; every other session skips permissions.
+Only a rune marked **enforced** has a call outside its list that writes or acts refused; every other session skips permissions.
 
 | Rune | Lane label key | Scheduling | Lease | Session | Role, as its key file describes it |
 |---|---|---|---|---|---|

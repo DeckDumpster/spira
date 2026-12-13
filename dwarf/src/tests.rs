@@ -1868,6 +1868,10 @@ pub(crate) mod verdict_run {
     }
 
     fn statutes_with_release(release: Option<&str>) -> Result<String, String> {
+        statutes_of(release, false)
+    }
+
+    fn statutes_of(release: Option<&str>, enforced: bool) -> Result<String, String> {
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "r/0123abc".into());
         for k in [
@@ -1889,8 +1893,21 @@ pub(crate) mod verdict_run {
             &|| 0,
             &Seams(Default::default()),
             "",
-            |r| r.statutes(),
+            |r| {
+                r.rune.enforced = enforced;
+                r.statutes()
+            },
         )
+    }
+
+    #[test_id(thv5txh)]
+    #[test]
+    fn an_enforced_runes_statute_index_names_a_command_its_list_admits() {
+        let brief = statutes_of(Some("r/current"), true).unwrap();
+        assert!(
+            brief.contains("    work law <slug-without-law-prefix>") && !brief.contains("rule.sh"),
+            "{brief}"
+        );
     }
 
     #[test_id(tyupble)]

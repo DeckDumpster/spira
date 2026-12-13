@@ -21,10 +21,11 @@ RUNE_TIMEOUT_SECONDS=1800
 RUNE_LEASE_MINUTES=35
 RUNE_HEARTBEAT_SECONDS=30
 
-# Reads the checkout and records verdicts: an unlisted call is refused, so no Edit or Write, no filing
-# verb, no bead.sh, no `work read` (a builder's note and the Concierge's commentary are not its input).
-# `steward rule` commits and is not admitted. No `git -C`, whose wildcard would admit any verb after
-# it. git log and diff run unasked unless denied, and --output writes files.
+# Reads the checkout and records verdicts: an unlisted call that writes or acts is refused, so no
+# Edit or Write, no filing verb, no bead.sh, no `work read` (a builder's note and the Concierge's
+# commentary are not its input). `steward rule` commits and is not admitted. No `git -C`, whose
+# wildcard would admit any verb after it. git log and diff run unasked unless denied, and --output
+# writes files.
 RUNE_PERMISSIONS=enforced
 RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work show*),Bash(work verdict*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(steward machinery *),Bash(steward look *),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite"
 RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*)"
