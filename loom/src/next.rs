@@ -67,7 +67,7 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("menders", "rounds › menders"),
     ("epics", "more › epics"),
     ("inflight", "rounds › in flight"),
-    ("week", "header (week line)"),
+    ("accounts", "header (a week line per account)"),
 ];
 
 pub struct Page<'a> {
@@ -861,6 +861,35 @@ mod tests {
     }
 
     const STOPPED: &str = r#"[{"name":"worker-git","kind":"worker","state":"stopped","how":"exit status: 3","since":1000},{"name":"source-net","kind":"source","state":"running"}]"#;
+
+    #[test_id(tq6vwwp)]
+    #[test]
+    fn the_header_carries_one_week_element_for_each_account() {
+        let window = serde_json::json!({"pct": 93, "resets_at": 900_000});
+        let account = |name: &str| {
+            serde_json::json!({"name": name, "five_hour": window, "seven_day": window,
+                "full": "Unknown", "observed_at": 900})
+        };
+        let mut snap = serde_json::to_value(Snapshot::default()).unwrap();
+        snap["accounts"] = serde_json::json!([account("builder"), account("builder2")]);
+        let snap: Snapshot = serde_json::from_value(snap).unwrap();
+        let view = lcview::view(&snap);
+        let flight =
+            Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
+        let html = header(&Page {
+            snap: &snap,
+            view: &view,
+            flight: &flight,
+            units: &UnitsState::Pending,
+            now: 0,
+            age_s: 0,
+        });
+        let lines: Vec<&str> = html.split("<div class=week>").skip(1).collect();
+        assert_eq!(lines.len(), 2, "{html}");
+        for (line, name) in lines.iter().zip(["builder ", "builder2 "]) {
+            assert!(line.starts_with(name), "{name}: {html}");
+        }
+    }
 
     #[test_id(tusd3bw)]
     #[test]
