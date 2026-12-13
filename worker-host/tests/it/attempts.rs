@@ -9,6 +9,7 @@ use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
 use serde_json::Value;
 use testkit::lc_store::LcStore;
 use worker_host::attempts::{self, Adapters, Attempts, LcAttempts, Reconciled};
+use worker_host::sentinel_call::{self, Calling, Capacity};
 
 pub(crate) const SLOT: &str = "spira-dwarf-builder-1.service";
 pub(crate) const OTHER_SLOT: &str = "spira-dwarf-builder-2.service";
@@ -427,4 +428,209 @@ fn an_operator_release_settles_an_awaiting_attempt_once_names_who_and_why_and_re
         let (code, text) = rig.lc(&missing);
         assert_eq!(code, 3, "{missing:?}: {text}");
     }
+}
+
+/// A dwarf's start as `sentinel-call.unit_start` sends it, with the built program as the release's.
+struct Starting<'a> {
+    rig: &'a Rig,
+    run: std::path::PathBuf,
+}
+
+impl Calling for Starting<'_> {
+    fn attempts(&self) -> &dyn Attempts {
+        &self.rig.attempts
+    }
+    fn run_dir(&self) -> &std::path::Path {
+        &self.run
+    }
+    fn skew(&self) -> Option<String> {
+        None
+    }
+    fn capacity(&self, _: &str) -> Capacity {
+        Capacity::Clear
+    }
+    fn home(&self) -> Result<std::path::PathBuf, String> {
+        Ok(self.rig.root.join("home"))
+    }
+    fn dwarf(&self) -> Result<String, String> {
+        Ok("rel/bin/dwarf".into())
+    }
+    fn unit_env(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(vec![])
+    }
+    fn cpu_weight(&self) -> Result<u64, String> {
+        Ok(30)
+    }
+    fn stop_post(&self) -> Result<Vec<String>, String> {
+        Ok(vec![
+            self.rig.root.join("testenv").display().to_string(),
+            "session-reap".into(),
+        ])
+    }
+    fn recorder(&self) -> Result<String, String> {
+        Ok(testkit::bin_exe("worker-host").display().to_string())
+    }
+}
+
+impl Rig {
+    /// Starts a dwarf through the start path and reconciles its attempt to `RUNNING`.
+    fn started_dwarf(&self, executor: Option<&str>) -> (String, String) {
+        let home = self.root.join("home/runes");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("builder.rune"), "RUNE_NAME=builder\n").unwrap();
+        testkit::write_exe(
+            self.root.join("testenv"),
+            &format!(
+                "#!/bin/sh\necho \"$@\" >>{}\n",
+                self.root.join("reaps").display()
+            ),
+        );
+        self.units
+            .script(sentinel_call::NAME, 3_600_000, Exit::Code(0));
+        let calling = Starting {
+            rig: self,
+            run: self.root.join("run"),
+        };
+        let started = sentinel_call::unit_start(
+            &calling,
+            &self.units,
+            r#"{"rune":"builder","key":"builder-7-1","require_express":false}"#,
+        )
+        .expect("the dwarf starts");
+        let slot = serde_json::from_str::<Value>(&started).unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = self
+            .attempts
+            .open()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.slot == slot)
+            .expect("an attempt holds the slot")
+            .attempt_id;
+        if let Some(name) = executor {
+            self.ok(&["executor-attempt", &id, "--executor", name]);
+        }
+        self.pass();
+        assert_eq!(self.show(&id)["state"], "RUNNING");
+        (slot, id)
+    }
+
+    /// The main process ends as systemd reports it to `ExecStopPost`, each command running in
+    /// turn and the first failure ending the list, then the unit is collected.
+    fn main_ends(&self, slot: &str, code: &str, status: &str) {
+        for argv in self.units.props(slot).exec_stop_post {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "test scaffolding: stands in for the unit manager running ExecStopPost"
+            )]
+            let ran = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .env_clear()
+                .env("EXIT_CODE", code)
+                .env("EXIT_STATUS", status)
+                .status()
+                .expect("ExecStopPost runs");
+            assert!(ran.success(), "{argv:?}: {ran}");
+        }
+        self.units.install(slot, UnitFacts::absent());
+    }
+
+    fn exit_records(&self) -> usize {
+        std::fs::read_dir(self.root.join("run/attempt-exits")).map_or(0, |d| d.count())
+    }
+
+    fn settled(&self, id: &str, state: &str) -> String {
+        let shown = self.show(id);
+        assert_eq!(shown["state"], state, "{shown}");
+        assert_eq!(shown["holds_slot"], false, "{shown}");
+        shown["outcome"].as_str().unwrap().to_string()
+    }
+}
+
+/// A registered executor's attempt stays held while its adapter says `running`, then ends.
+fn adapter_confirms_after_running(rig: &Rig, id: &str) {
+    rig.adapter_says("running");
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    unanswered_why(&done, id);
+    held_open(rig, id, "RUNNING");
+    rig.adapter_says(&format!("ended:{id}"));
+    rig.pass();
+}
+
+#[test_id(tflih9b)]
+#[test]
+fn a_local_dwarf_that_exited_0_and_was_collected_is_completed() {
+    let rig = rig();
+    let (slot, id) = rig.started_dwarf(None);
+    rig.main_ends(&slot, "exited", "0");
+    let done = rig.pass();
+    assert_eq!(done.steps, [(id.clone(), "completed".to_string())]);
+    rig.settled(&id, "COMPLETED");
+    assert_eq!(rig.exit_records(), 0, "the record ends with the attempt");
+    let reaps = std::fs::read_to_string(rig.root.join("reaps")).unwrap();
+    assert_eq!(reaps, "session-reap\n");
+}
+
+#[test_id(tz7mn62)]
+#[test]
+fn a_registered_dwarf_that_exited_0_is_completed_only_once_its_adapter_confirms() {
+    let rig = rig();
+    let (slot, id) = rig.started_dwarf(Some("far"));
+    rig.main_ends(&slot, "exited", "0");
+    adapter_confirms_after_running(&rig, &id);
+    rig.settled(&id, "COMPLETED");
+    assert_eq!(rig.exit_records(), 0);
+}
+
+#[test_id(te2duk8)]
+#[test]
+fn a_collected_dwarf_that_exited_non_zero_or_was_killed_is_failed_naming_how() {
+    for executor in [None, Some("far")] {
+        for (code, status, named) in [
+            ("exited", "3", "code 3"),
+            ("killed", "TERM", "killed by signal TERM"),
+        ] {
+            let rig = rig();
+            let (slot, id) = rig.started_dwarf(executor);
+            rig.main_ends(&slot, code, status);
+            match executor {
+                None => drop(rig.pass()),
+                Some(_) => adapter_confirms_after_running(&rig, &id),
+            }
+            let outcome = rig.settled(&id, "FAILED");
+            assert!(outcome.contains(named), "{executor:?}: {outcome}");
+        }
+    }
+}
+
+#[test_id(tyfo9vu)]
+#[test]
+fn an_exit_nothing_witnessed_is_said_to_be_unwitnessed() {
+    for executor in [None, Some("far")] {
+        let rig = rig();
+        let (slot, id) = rig.started_dwarf(executor);
+        rig.units.install(&slot, UnitFacts::absent());
+        match executor {
+            None => drop(rig.pass()),
+            Some(_) => adapter_confirms_after_running(&rig, &id),
+        }
+        let outcome = rig.settled(&id, "FAILED");
+        assert!(outcome.contains("no exit was witnessed"), "{outcome}");
+        assert!(!outcome.contains("None"), "{outcome}");
+    }
+}
+
+#[test_id(tzdg3r2)]
+#[test]
+fn an_exit_record_left_by_an_attempt_settled_elsewhere_is_removed_by_the_next_pass() {
+    let rig = rig();
+    let (slot, id) = rig.started_dwarf(Some("far"));
+    rig.main_ends(&slot, "exited", "0");
+    rig.ok(&["settle-attempt", &id, "--to", "FAILED", "--why", "released"]);
+    assert_eq!(rig.exit_records(), 1);
+    rig.pass();
+    assert_eq!(rig.exit_records(), 0);
 }

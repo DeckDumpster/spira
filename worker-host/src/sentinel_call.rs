@@ -836,15 +836,17 @@ fn read_start(pidfile: &Path) -> Option<unit_model::fleet::StartRecord> {
         .ok()
 }
 
-/// The dwarf call's unit properties, and `stop_post`, the reap of its session's containers, when
-/// the unit ends.
+/// The dwarf call's unit properties. When the unit ends, `record_exit` keeps the main process's
+/// exit, then `stop_post` reaps its session's containers. The record comes first: the manager
+/// skips what follows a failed command, and a reap can fail.
 fn start_props(
     timeout: &str,
     cpu_weight: u64,
+    record_exit: Vec<String>,
     stop_post: Vec<String>,
 ) -> Result<units::UnitProps, String> {
     Ok(units::UnitProps {
-        exec_stop_post: vec![stop_post],
+        exec_stop_post: vec![record_exit, stop_post],
         ..units::dwarf_props(timeout, cpu_weight)?
     })
 }
@@ -887,6 +889,8 @@ pub trait Calling {
     fn cpu_weight(&self) -> Result<u64, String>;
     /// The command that reaps the session's containers when the unit ends.
     fn stop_post(&self) -> Result<Vec<String>, String>;
+    /// The program that records the main process's exit when the unit ends.
+    fn recorder(&self) -> Result<String, String>;
     /// The control store's attempts, where each start is reserved before it is sent.
     fn attempts(&self) -> &dyn crate::attempts::Attempts;
     /// The executor the unit starts on, as the attempt records it.
@@ -937,6 +941,9 @@ impl Calling for ProcessCalling {
     }
     fn stop_post(&self) -> Result<Vec<String>, String> {
         spira_config::session_containers::stop_post_for_process()
+    }
+    fn recorder(&self) -> Result<String, String> {
+        spira_config::release_env::tool(crate::NAME)
     }
 }
 
@@ -1008,7 +1015,12 @@ pub fn unit_start(
     let timeout = spira_config::runes::rune_get(&home, &start.rune, "RUNE_TIMEOUT_SECONDS", "3600");
     let input = serde_json::to_string(&units::StartSpec {
         unit,
-        props: start_props(&timeout, c.cpu_weight()?, c.stop_post()?)?,
+        props: start_props(
+            &timeout,
+            c.cpu_weight()?,
+            crate::exit_record::argv(&c.recorder()?, c.run_dir(), &attempt),
+            c.stop_post()?,
+        )?,
     })
     .map_err(|e| e.to_string())?;
     let started = units::effect(unitp, units::UNIT_START, &input)?;
