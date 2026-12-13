@@ -5,6 +5,8 @@ use spira_test_id::test_id;
 use std::time::Duration;
 use testenv::docker::{DockerCli, ProcDocker};
 
+#[path = "docker_client/access_probe.rs"]
+mod access_probe;
 #[path = "docker_client/verbs.rs"]
 mod verbs;
 

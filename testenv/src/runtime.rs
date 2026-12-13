@@ -268,6 +268,12 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     a
 }
 
+/// The sooner of the probe's own bound and the run's deadline.
+pub(crate) fn probe_deadline(probe: &RunRequest) -> Option<Instant> {
+    let own = probe.timeout.map(|t| Instant::now() + t);
+    [own, probe.deadline].into_iter().flatten().min()
+}
+
 /// The offline profile's fitness on Podman: `ask` answers `podman <args>`.
 fn podman_offline_fit(
     ask: &dyn Fn(&[&str]) -> ExecOutcome,
@@ -345,6 +351,11 @@ pub trait ContainerRuntime: Send + Sync {
     /// rootless and every image is already on it. Nothing is pulled.
     fn check_offline(&self, _images: &[String], _results: &Path) -> Result<(), String> {
         Err("this container backend cannot verify the offline isolation profile".into())
+    }
+    /// Whether the identity `req`'s container runs as can use its checkout and fixtures, asked
+    /// of the runtime before the check starts. Rc 0 is yes; otherwise the output says why.
+    fn check_access(&self, _req: &RunRequest) -> ExecOutcome {
+        refused("this container backend cannot verify a check's access to its checkout")
     }
     /// Removes a run directory whose files a container's user namespace owns.
     fn tree_remover(&self) -> TreeRemover {
@@ -696,6 +707,20 @@ impl ContainerRuntime for Podman {
 
     fn check_offline(&self, images: &[String], _results: &Path) -> Result<(), String> {
         podman_offline_fit(&|a| self.podman_ask(a), images)
+    }
+
+    fn check_access(&self, req: &RunRequest) -> ExecOutcome {
+        let probe = crate::offline::probe(req);
+        let mut cmd = match self.command() {
+            Ok(c) => c,
+            Err(e) => return refused(&e),
+        };
+        cmd.args(crate::offline::with_sh_entrypoint(podman_run_args(&probe)));
+        let answer = query(cmd, probe_deadline(&probe));
+        if !answer.ok() {
+            self.podman_quiet(&["rm", "-f", "-t", "0", &probe.name]);
+        }
+        answer
     }
 
     fn names_with_prefix(&self, prefix: &str) -> Vec<String> {
