@@ -132,8 +132,9 @@ fn a_filing_that_failed_is_not_recorded_and_a_read_that_failed_files_nothing() {
 }
 
 /// Returns once the store's tally holds `n` refusals of this test's caller: asked again only when
-/// the store says `refusals/` changed, and failing when a watch ends with no change.
+/// the store says `refusals/` changed, under one deadline over every change.
 fn tallied(lc: &LcClient, n: u64) {
+    let deadline = testkit::Deadline::after(std::time::Duration::from_secs(30));
     let mut from = 0u64;
     loop {
         let counted = lc
@@ -144,13 +145,15 @@ fn tallied(lc: &LcClient, n: u64) {
         if counted {
             return;
         }
+        let left = deadline.left("the store never tallied the refusals").as_millis().max(1);
         let watched = lc
-            .call(&["watch", "refusals/", "--from-rev", &from.to_string(), "--wait-ms", "30000"])
+            .call(&["watch", "refusals/", "--from-rev", &from.to_string(), "--wait-ms", &left.to_string()])
             .expect("the store answers a watch");
         let said: serde_json::Value = serde_json::from_str(&watched.out).expect("a watch is json");
         from = said["through"]
             .as_u64()
-            .unwrap_or_else(|| panic!("the store never tallied the refusals: {said}"));
+            .or_else(|| said["progress_rev"].as_u64())
+            .unwrap_or_else(|| panic!("a watch of the tally answered {said}"));
     }
 }
 

@@ -9,6 +9,29 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// When to stop waiting, shared by every wake of one wait.
+#[derive(Debug, Clone, Copy)]
+pub struct Deadline {
+    at: Instant,
+    within: Duration,
+}
+
+impl Deadline {
+    pub fn after(within: Duration) -> Deadline {
+        Deadline {
+            at: Instant::now() + within,
+            within,
+        }
+    }
+
+    /// The time still to wait. Panics once there is none, naming what never came.
+    pub fn left(&self, missing: impl std::fmt::Display) -> Duration {
+        let left = self.at.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "{missing} (waited {:?})", self.within);
+        left
+    }
+}
+
 /// State whose every change wakes whoever waits on it.
 #[derive(Debug, Default)]
 pub struct Signal<S> {
@@ -38,20 +61,20 @@ impl<S> Signal<S> {
     /// Blocks until `probe` answers `Ok`, asking again only when the state is told. Panics at
     /// the deadline with the last `Err`, which names what never came.
     pub fn wait<T>(&self, within: Duration, mut probe: impl FnMut(&S) -> Result<T, String>) -> T {
-        let deadline = Instant::now() + within;
+        let deadline = Deadline::after(within);
         let mut state = self.read();
         loop {
             let missing = match probe(&state) {
                 Ok(found) => return found,
                 Err(missing) => missing,
             };
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "{missing} (waited {within:?})");
-            state = self
+            let (woken, slept) = self
                 .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+                .wait_timeout(state, deadline.left(&missing))
+                .unwrap_or_else(|e| e.into_inner());
+            // A probe that would answer now was told of nothing: a lost wake is a failure.
+            assert!(!slept.timed_out(), "{missing} (waited {within:?})");
+            state = woken;
         }
     }
 }
@@ -114,18 +137,17 @@ pub fn await_file<T>(
         dir.display(),
         Error::last_os_error()
     );
-    let deadline = Instant::now() + within;
+    let deadline = Deadline::after(within);
+    let never = format!("{} never came", path.display());
     let mut buf = [0u8; 4096];
     // The watch is placed before the first look, so nothing written in between is missed.
     loop {
         if let Some(found) = probe(path) {
             return found;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
         assert!(
-            !left.is_zero() && readable([events.as_raw_fd()], left)[0],
-            "{} never came (waited {within:?})",
-            path.display()
+            readable([events.as_raw_fd()], deadline.left(&never))[0],
+            "{never} (waited {within:?})"
         );
         while events.read(&mut buf).is_ok_and(|n| n > 0) {}
     }

@@ -16,7 +16,7 @@ mod source_text;
 pub mod stall;
 mod wait;
 pub use source_text::{rejoined_calls, unwrapped_source};
-pub use wait::{await_file, Signal};
+pub use wait::{await_file, Deadline, Signal};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -1670,8 +1670,14 @@ mod tests {
     fn a_wait_returns_once_its_signal_fires() {
         let count = std::sync::Arc::new(Signal::new(0));
         let teller = std::sync::Arc::clone(&count);
-        let t = std::thread::spawn(move || teller.tell(|n| *n += 1));
+        let (looked, first_look) = std::sync::mpsc::channel();
+        // The probe runs under the state's lock, so the change lands only once the waiter sleeps.
+        let t = std::thread::spawn(move || {
+            first_look.recv().unwrap();
+            teller.tell(|n| *n += 1);
+        });
         let seen = count.wait(Duration::from_secs(30), |n| {
+            let _ = looked.send(());
             (*n > 0).then_some(*n).ok_or("the count never moved".into())
         });
         t.join().unwrap();
@@ -1693,16 +1699,17 @@ mod tests {
     #[test]
     fn a_wait_for_a_marker_returns_once_it_is_written() {
         let dir = TempDir::new("testkit-marker");
-        let marker = dir.join("m");
-        let written = marker.clone();
-        let t = std::thread::spawn(move || std::fs::write(written, "done\n").unwrap());
-        let said = await_file(&marker, Duration::from_secs(30), |p| {
-            std::fs::read_to_string(p)
-                .ok()
-                .filter(|s| s.ends_with('\n'))
+        let mut written = false;
+        // Written only after the first look found nothing, so only an event can answer.
+        let said = await_file(&dir.join("m"), Duration::from_secs(30), |p| {
+            if written {
+                return std::fs::read_to_string(p).ok();
+            }
+            std::fs::write(p, "done").unwrap();
+            written = true;
+            None
         });
-        t.join().unwrap();
-        assert_eq!(said, "done\n");
+        assert_eq!(said, "done");
     }
 
     #[test_id(ttwncde)]

@@ -29,6 +29,7 @@ No program. The library's entry points:
 | `index_touch_by(repo, file, read)` | Whether a git read took `index.lock` or rewrote the index while a file's cached stat data was stale. |
 | `alive(pid)`, `gone(pid)`, `gone_in(pid, within)` | Whether a process has not died (a zombie has); and a wait for one, a child or not, to die: true once it has, false at the deadline (30 s for `gone`). |
 | `Signal<S>` | State that wakes its waiters. `tell(change)` changes it; `wait(within, probe)` blocks until `probe` answers `Ok`, asking again only when told. |
+| `Deadline::after(within)` | One deadline over a wait that wakes more than once: `left(missing)` is the time remaining, and panics naming `missing` once none is. |
 | `await_file(path, within, probe)` | Blocks until `probe` of a marker file answers, asking when something in its directory is made, written or moved in. The directory must exist. |
 | `flock_has_waiter(lock)` | Whether the kernel lists a `flock` request queued behind the holder of a lock file. |
 | `otlp::Sink::start()` | A fixture OTLP/HTTP endpoint that keeps request bodies and offers `expect(needles, within)`. |
@@ -156,5 +157,6 @@ nesting against a concurrent `env`, the declaration check, and the staleness jud
 fabricated workspaces with controlled modification times and hand-written dep-info files, in both the layout
 `cargo build` leaves and the layout a round's test profile leaves. `alive`, `gone` and `gone_in` are tested against the
 test process itself and forked children, and `Signal` and `await_file` against a thread that does or does not
-give the signal. `settle_git_refs` is tested on a fresh repository with one commit. The broker
-module, the OTLP sinks, `write_exe`, `ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.
+give the signal. `settle_git_refs` is tested on a fresh repository with one commit. `tests/it/`
+covers a broker that exits before it is ready. The rest of the broker module, the OTLP sinks, `write_exe`,
+`ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.

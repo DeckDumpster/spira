@@ -4,7 +4,13 @@ license.workspace = true
 version = "0.1.0"
 edition = "2021"
 publish = false
+autotests = false
 description = "testkit — test scaffolding shared across the workspace: write an executable without an ETXTBSY race (dev-dependency only)."
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
 
 [features]
 integration = ["system-paths/integration", "spira-test-id/integration", "workspace-members/integration"]
