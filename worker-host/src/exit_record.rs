@@ -10,7 +10,6 @@ use runtime::units::Exit;
 pub const VERB: &str = "record-exit";
 
 const DIR: &str = "attempt-exits";
-const PART: &str = ".part";
 
 fn path(run: &Path, attempt: &str) -> PathBuf {
     run.join(DIR).join(attempt)
@@ -31,14 +30,11 @@ pub fn record(to: &Path, code: Option<String>, status: Option<String>) -> Result
     let (Some(code), Some(status)) = (code, status) else {
         return Ok(());
     };
-    let mut part = to.as_os_str().to_owned();
-    part.push(PART);
     let write = || {
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&part, format!("{code} {status}\n"))?;
-        std::fs::rename(&part, to)
+        spira_config::write_atomic(to, &format!("{code} {status}\n"))
     };
     write().map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -103,7 +99,12 @@ pub fn listed(run: &Path) -> Vec<PathBuf> {
 pub fn sweep(records: Vec<PathBuf>, open: impl Fn(&str) -> bool) {
     for record in records {
         let name = record.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !open(name.strip_suffix(PART).unwrap_or(name)) {
+        // `write_atomic`'s temp file is `.<name>.tmp.<pid>.<seq>`.
+        let attempt = name
+            .strip_prefix('.')
+            .and_then(|n| n.split_once(".tmp."))
+            .map_or(name, |(attempt, _)| attempt);
+        if !open(attempt) {
             let _ = std::fs::remove_file(&record);
         }
     }

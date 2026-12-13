@@ -634,3 +634,17 @@ fn an_exit_record_left_by_an_attempt_settled_elsewhere_is_removed_by_the_next_pa
     rig.pass();
     assert_eq!(rig.exit_records(), 0);
 }
+
+#[test_id(tqtb0ps)]
+#[test]
+fn an_exit_that_cannot_be_recorded_still_reaps_the_session_and_reads_as_unwitnessed() {
+    let rig = rig();
+    let (slot, id) = rig.started_dwarf(None);
+    std::fs::write(rig.root.join("run/attempt-exits"), "").unwrap();
+    rig.main_ends(&slot, "exited", "0");
+    let reaps = std::fs::read_to_string(rig.root.join("reaps")).unwrap();
+    assert_eq!(reaps, "session-reap\n");
+    rig.pass();
+    let outcome = rig.settled(&id, "FAILED");
+    assert!(outcome.contains("no exit was witnessed"), "{outcome}");
+}
