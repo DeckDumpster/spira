@@ -2730,11 +2730,17 @@ pub fn judged_inputs(
     s
 }
 
-/// The members the red's lines name a changed file of, with those lines; all of them when the
-/// lines name none, since a red nobody is returned for leaves everyone barred and unowned.
+/// The members whose changed file a failure line names (a failed test, or a `path:line` that
+/// raised), with those lines; all of them when none does, since a red nobody is returned for
+/// leaves everyone barred and unowned.
 fn implicated<'a>(w: &World, b: &'a Batch, out: &str) -> Vec<(&'a Member, Vec<String>)> {
     let mut hits = pytest_failures(out);
-    hits.extend(located_lines(out));
+    // A warning or a passing frame also carries `path:line`, and narrowing on it returns a bystander.
+    hits.extend(located_lines(out).into_iter().filter(|(_, l)| {
+        l.split_whitespace()
+            .map(|w| w.trim_end_matches(':'))
+            .any(|w| w.ends_with("Error") || w.ends_with("Exception"))
+    }));
     let named = members_changing(w, b, &hits);
     b.members
         .iter()

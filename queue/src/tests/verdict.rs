@@ -4631,6 +4631,41 @@ fn a_judgement_that_moves_nothing_returns_the_member_whose_file_the_red_names_an
     assert!(!bars.contains("sp-a") && bars.contains("sp-b tb"), "{bars}");
 }
 
+#[test_id(t74rhr3)]
+#[test]
+fn a_warning_that_names_a_members_file_does_not_narrow_who_is_returned() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.git.stat("b0", "tb", &[("app/db/tenant.py", 3, 1)]);
+    t.forge.status.borrow_mut().push(Some(
+        "red\nred-suite: test-a.sh\nstep-log: app/db/tenant.py:34: DeprecationWarning: old\nstep-log: FAILED tests/test_x.py::test_one - boom\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(returned_red(&t, "sp-a") && returned_red(&t, "sp-b"));
+}
+
+#[test_id(t9ua6hu)]
+#[test]
+fn a_return_refused_while_settling_keeps_the_batch_until_the_next_pass_returns_every_member() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta sp-b:tb", "DONE");
+    t.lc.event_refused.set(Some("the store is locked"));
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 1, "{}", t.out());
+    assert!(t.qfile("open").exists());
+    assert!(!has_call(&t.forge.calls, "pr-close") && !t.lc.has("abandon-batch"));
+    assert_eq!(note_on(&t, "sp-a"), "");
+
+    t.lc.event_refused.set(None);
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(!t.qfile("open").exists());
+    for id in ["sp-a", "sp-b"] {
+        assert!(note_on(&t, id).contains("sp-j1"), "{id}");
+        assert!(t.out().contains(&format!("{id} REWORK")), "{}", t.out());
+    }
+}
+
 #[test_id(tr6y1ds)]
 #[test]
 fn a_judgement_still_open_leaves_the_batch_as_it_is() {
