@@ -1,5 +1,0 @@
-[spira]
-root_cause_label = "root-cause"
-runes = ["spike", "builder", "groomer", "mimir", "ops", "czar", "warden", "mender", "skuld", "source-check", "root-cause"]
-[persona.root-cause]
-model = "claude-opus-5-5"

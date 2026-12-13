@@ -164,7 +164,7 @@ call_jitter = 20
 call_lock_wait = 30
 max_dwarves = 4
 max_live_dwarves = 2
-runes = ["spike", "builder", "groomer", "mimir", "ops", "czar", "warden", "mender", "skuld", "source-check"]
+runes = ["spike", "builder", "groomer", "mimir", "ops", "czar", "warden", "mender", "skuld", "source-check", "root-cause"]
 runtime_heartbeat_url = ""
 runtime_heartbeat_secs = 60
 runtime_stall_limit = 2
@@ -416,6 +416,8 @@ heimdall_sight_secs = 120
 heimdall_broker_secs = 120
 round_vm_ctr_fit_secs = 120
 session_hook_call_secs = 5
+ask_followthrough_secs = 3600
+root_cause_label = "root-cause"
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
@@ -447,4 +449,7 @@ runtime_intake_gh_secs = 60
 model = "claude-opus-5-5"
 
 [persona.source-check]
+model = "claude-opus-5-5"
+
+[persona.root-cause]
 model = "claude-opus-5-5"
