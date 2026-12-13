@@ -2,11 +2,11 @@
 //! `#[cfg(feature = "docker-rootless")]`, which only a round's run enables, and takes it from
 //! [`need`]; with no such daemon it faults, never skips.
 
+use round_vm::host::{reply, Client};
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
 use std::process::Command;
 
 const NEED: &str = "docker-rootless";
-const PROBE_SECS: &str = "30";
 
 #[derive(Debug)]
 pub struct Daemon {
@@ -17,70 +17,45 @@ impl Daemon {
     /// `docker -H <endpoint>`, with the client's own daemon selectors removed.
     #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
     pub fn command(&self) -> Command {
-        client(Command::new("docker"), &self.endpoint)
+        let mut c = Command::new("docker");
+        for k in CLIENT_ENV {
+            c.env_remove(k);
+        }
+        c.args(["-H", &self.endpoint]);
+        c
     }
-}
-
-fn client(mut c: Command, endpoint: &str) -> Command {
-    for k in CLIENT_ENV {
-        c.env_remove(k);
-    }
-    c.args(["-H", endpoint]);
-    c
-}
-
-/// The daemon's `SecurityOptions`, or why it gave none.
-fn security_options(endpoint: &str) -> Result<String, String> {
-    let mut c = Command::new("timeout");
-    c.args([PROBE_SECS, "docker"]);
-    let out = client(c, endpoint)
-        .args(["info", "--format", "{{json .SecurityOptions}}"])
-        .output()
-        .map_err(|e| format!("the client cannot be run: {e}"))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
-    let err = String::from_utf8_lossy(&out.stderr);
-    Err(format!(
-        "the daemon does not answer ({}: {})",
-        out.status,
-        err.trim().lines().last().unwrap_or("no error text")
-    ))
 }
 
 /// The rootless daemon the two declared values name, or the line the test faults with.
 pub fn find(
     backend: &str,
     docker_host: &str,
-    probe: impl FnOnce(&str) -> Result<String, String>,
+    client: impl FnOnce(&Backend) -> Client,
 ) -> Result<Daemon, String> {
-    let fault = |cause: String| {
-        let at = if docker_host.is_empty() {
-            "(unset)"
-        } else {
-            docker_host
-        };
-        format!("FAULT: need {NEED}: docker at {at}: {cause}")
+    let fault = |cause: String| format!("FAULT: need {NEED}: {cause}");
+    let at = if docker_host.is_empty() {
+        "(unset)"
+    } else {
+        docker_host
     };
-    let endpoint = match Backend::parse(backend, docker_host) {
-        Ok(Backend::Docker { endpoint }) => endpoint,
-        Ok(Backend::Podman) => return Err(fault(format!("{BACKEND_KEY} is podman, not docker"))),
-        Err(e) => return Err(fault(e)),
-    };
-    let options = probe(&endpoint).map_err(fault)?;
-    if !options.contains("name=rootless") {
+    let declared =
+        Backend::parse(backend, docker_host).map_err(|e| fault(format!("docker at {at}: {e}")))?;
+    let Backend::Docker { endpoint } = &declared else {
         return Err(fault(format!(
-            "the daemon is not rootless: {}",
-            options.trim()
+            "docker at {at}: {BACKEND_KEY} is podman, not docker"
         )));
-    }
-    Ok(Daemon { endpoint })
+    };
+    let scratch = testkit::TempDir::new("docker-client-config");
+    client(&declared).fit(scratch.path()).map_err(fault)?;
+    Ok(Daemon {
+        endpoint: endpoint.clone(),
+    })
 }
 
 #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
 pub fn need() -> Daemon {
     let var = |k| std::env::var(k).unwrap_or_default();
-    find(&var(BACKEND_KEY), &var(DOCKER_HOST_KEY), security_options)
+    find(&var(BACKEND_KEY), &var(DOCKER_HOST_KEY), Client::of)
         .unwrap_or_else(|line| panic!("{line}"))
 }
 
@@ -101,39 +76,57 @@ fn the_daemon_the_round_provides_is_rootless() {
 
 const ENDPOINT: &str = "unix:///nonexistent/rootless/docker.sock";
 
+fn answering(code: i32, stdout: &'static str) -> impl FnOnce(&Backend) -> Client {
+    move |backend| {
+        Client::scripted(
+            backend,
+            std::sync::Arc::new(move |_| Ok(reply(code, stdout, "connection refused"))),
+        )
+    }
+}
+
 #[test_id(t7gjr2d)]
 #[test]
 fn a_missing_or_rootful_daemon_faults_naming_the_need_the_endpoint_and_the_cause() {
-    let rootless = |_: &str| Ok(r#"["name=rootless"]"#.to_string());
-    let rootful = |_: &str| Ok(r#"["name=seccomp,profile=builtin"]"#.to_string());
-    let silent = |_: &str| Err("the daemon does not answer".to_string());
+    let rootless = r#"["name=rootless"]"#;
+    let rootful = r#"["name=seccomp,profile=builtin"]"#;
     for (line, cause) in [
-        (find("", "", rootless), "SPIRA_CONTAINER_BACKEND"),
-        (find("podman", "", rootless), "is podman"),
-        (find("docker", "", rootless), "SPIRA_DOCKER_HOST is not set"),
-        (find("docker", ENDPOINT, silent), "does not answer"),
-        (find("docker", ENDPOINT, rootful), "not rootless"),
+        (
+            find("", "", answering(0, rootless)),
+            "SPIRA_CONTAINER_BACKEND",
+        ),
+        (find("podman", "", answering(0, rootless)), "is podman"),
+        (
+            find("docker", "", answering(0, rootless)),
+            "SPIRA_DOCKER_HOST is not set",
+        ),
+        (
+            find("docker", ENDPOINT, answering(1, "")),
+            "does not answer",
+        ),
+        (
+            find("docker", ENDPOINT, answering(0, rootful)),
+            "not rootless",
+        ),
     ] {
         let line = line.unwrap_err();
+        assert!(line.starts_with("FAULT: need docker-rootless: "), "{line}");
         assert!(
-            line.starts_with("FAULT: need docker-rootless: docker at "),
+            line.contains("docker at ") && line.contains(cause),
             "{line}"
         );
-        assert!(line.contains(cause), "{line}");
     }
-    let line = find("docker", ENDPOINT, rootful).unwrap_err();
+    let line = find("docker", ENDPOINT, answering(0, rootful)).unwrap_err();
     assert!(line.contains(ENDPOINT), "{line}");
-    assert_eq!(
-        find("docker", ENDPOINT, rootless).unwrap().endpoint,
-        ENDPOINT
-    );
+    let found = find("docker", ENDPOINT, answering(0, rootless)).unwrap();
+    assert_eq!(found.endpoint, ENDPOINT);
 }
 
 #[test_id(tvjhrvy)]
 #[test]
 fn the_real_probe_of_an_endpoint_with_no_daemon_faults_rather_than_passing() {
     let _env = testkit::env_read();
-    let line = find("docker", ENDPOINT, security_options).unwrap_err();
+    let line = find("docker", ENDPOINT, Client::of).unwrap_err();
     assert!(line.contains(NEED) && line.contains(ENDPOINT), "{line}");
 }
 
@@ -181,5 +174,6 @@ fn the_round_hands_its_integration_tests_the_daemon_its_image_starts_and_compile
     ] {
         assert!(script.contains(&format!("export SPIRA_TEST_DOCKER_HOST={endpoint}")));
         assert!(script.contains("--features round-vm/docker-rootless"));
+        assert!(script.contains("test_docker_ready ||"));
     }
 }

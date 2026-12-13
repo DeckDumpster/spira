@@ -627,24 +627,26 @@ macro_rules! unit_env_fn {
 pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
 
-/// Hands the integration tests that follow the image's rootless daemon.
-macro_rules! test_docker_export {
+/// Before integration tests of a tree that declares the need: hands them the image's rootless
+/// daemon and sets `daemon_words` to compile them in, or returns 3 (not judged) naming why not.
+macro_rules! test_docker_fn {
     () => {
         concat!(
-            "export SPIRA_TEST_DOCKER_HOST=",
-            system_paths::round_docker_host!()
+            "test_docker_ready() {\n    daemon_words=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    export SPIRA_TEST_DOCKER_HOST=",
+            system_paths::round_docker_host!(),
+            r#"
+    local out
+    out="$(timeout 30 docker -H "$SPIRA_TEST_DOCKER_HOST" info --format '{{.SecurityOptions}}' 2>&1)" || true
+    case "$out" in
+        *name=rootless*) daemon_words="--features round-vm/docker-rootless" ;;
+        *) echo "round-vm: FAULT: need docker-rootless: docker at $SPIRA_TEST_DOCKER_HOST: ${out##*$'\n'}" >&2; return 3 ;;
+    esac
+}
+"#
         )
     };
 }
-pub(crate) use test_docker_export;
-
-/// Compiles in the integration tests that need that daemon; only a round passes it.
-macro_rules! docker_rootless_words {
-    () => {
-        " --features round-vm/docker-rootless"
-    };
-}
-pub(crate) use docker_rootless_words;
+pub(crate) use test_docker_fn;
 
 #[cfg(test)]
 pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
@@ -1063,7 +1065,9 @@ unit_nextest() {
     spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#"
 }
-phase unit-build
+"#,
+    test_docker_fn!(),
+    r#"phase unit-build
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
@@ -1496,13 +1500,10 @@ if [ -n "$only" ]; then
         : > "$integ_hung"
         rc=0
         write_round_nextest_config
-        "#,
-    test_docker_export!(),
-    r#"
+        test_docker_ready || exit 3
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
-    docker_rootless_words!(),
-    r#" > ~/round-integration-tests.log 2>&1 || rc=$?
+    r#" $daemon_words > ~/round-integration-tests.log 2>&1 || rc=$?
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1573,15 +1574,12 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
-"#,
-    test_docker_export!(),
-    r#"
+test_docker_ready || exit 3
 integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
-    docker_rootless_words!(),
-    r#" || rc=$?
+    r#" $daemon_words || rc=$?
     return "$rc"
 }
 : > ~/round-integration-tests.log
@@ -4551,6 +4549,20 @@ enum HostPlacement {
     },
 }
 
+/// Why a pass cannot run on this host: its tree, or its CI entry, needs the rootless Docker
+/// daemon only a round VM's image runs, and a test is never handed this host's own.
+fn host_cannot_give(args: &RunArgs) -> Option<String> {
+    let entry_needs_it = args
+        .ci_entry
+        .as_deref()
+        .is_some_and(|e| e.contains(system_paths::round_docker_host!()));
+    let tree_needs_it = args.ci_entry.is_none()
+        && std::fs::read_to_string(args.tree_dir.join("round-vm/Cargo.toml"))
+            .is_ok_and(|t| t.lines().any(|l| l.starts_with("docker-rootless")));
+    (entry_needs_it || tree_needs_it)
+        .then(|| "the pass needs docker-rootless, which only a round VM provides".to_string())
+}
+
 /// Offers a round to this host. A busy slot is waited for and pressure is only recorded; a
 /// slot that cannot be had is a refusal, never a reason to run elsewhere.
 fn place_on_host(
@@ -4560,6 +4572,19 @@ fn place_on_host(
     progress: &Mutex<crate::progress::Progress>,
     results_dir: &Path,
 ) -> HostPlacement {
+    if let Some(why) = host_cannot_give(args) {
+        return match (args.pin_host, env.host_plan) {
+            (true, _) => HostPlacement::Refused {
+                why: format!("{why}; the run was pinned by --place host and never runs on a VM"),
+                held_by: None,
+            },
+            (false, None) => HostPlacement::NotOffered(None),
+            (false, Some(_)) => HostPlacement::NotOffered(Some(Decision {
+                why,
+                load: Default::default(),
+            })),
+        };
+    }
     let checked = host_lacks_image(env, args, commit);
     let nameless = (args.ci_entry.is_some() && args.round_repo.is_none())
         .then(|| "no --round-repo names the repository's warm cache".to_string());
@@ -9350,7 +9375,9 @@ mod tests {
         let out = std::process::Command::new("bash")
             .args([
                 "-c",
-                &format!("test_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"),
+                &format!(
+                    "daemon_words=--daemon\ntest_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"
+                ),
             ])
             .output()
             .unwrap();
@@ -9368,7 +9395,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         assert_eq!(
             first,
-            words.replace("\"$HOME", &home).replace("toml\"", "toml") + docker_rootless_words!()
+            words.replace("\"$HOME", &home).replace("toml\"", "toml") + " --daemon"
         );
         assert!(first.starts_with("nextest run --config-file "), "{first}");
     }
@@ -12083,6 +12110,32 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             host_remote.pushes.lock().unwrap().is_empty(),
             "no S3 credentials go to the host"
         );
+    }
+
+    #[test_id(tmf4n9z)]
+    #[test]
+    fn a_tree_that_needs_the_rootless_daemon_takes_a_vm_though_the_host_is_free() {
+        let fx = fixture();
+        let plan = host_plan(FakeRemote::green(), CALM);
+        let tree_dir = fx.d.path().join("needs-daemon");
+        fs::create_dir_all(tree_dir.join("round-vm")).unwrap();
+        fs::write(
+            tree_dir.join("round-vm/Cargo.toml"),
+            "[features]\ndocker-rootless = []\n",
+        )
+        .unwrap();
+        let a = RunArgs {
+            tree_dir,
+            ..round_args(&fx)
+        };
+        go_with_host(&fx, &FakeRemote::green(), &plan, &a);
+        assert_eq!(fx.fp.count("clone"), 1, "a VM was leased");
+        assert!(runner_place(&fx)["why"].contains("docker-rootless"));
+        let pinned = RunArgs {
+            pin_host: true,
+            ..a
+        };
+        assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &pinned), 2);
     }
 
     #[test_id(tljb85q)]

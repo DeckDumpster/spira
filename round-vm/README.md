@@ -88,12 +88,12 @@ round VM always uses the VM's Podman, whatever the controller selected; the cont
 not sent to it.
 
 The round image also runs a second, rootless Docker daemon under its own user, `spira-docker`, for tests
-alone (`ami-setup.sh`). The round's integration tests, and their attribution reruns, are given it as
+alone (`ami-setup.sh`). A round VM's integration tests, and their attribution reruns, are given it as
 `SPIRA_CONTAINER_BACKEND=docker` and `SPIRA_DOCKER_HOST`; the test sandbox hands in only the endpoint the
 round names (`SPIRA_TEST_DOCKER_HOST`), never the caller's own `SPIRA_DOCKER_HOST`. A test that needs it
-is gated `#[cfg(feature = "docker-rootless")]`, a feature only those runs enable, and faults
-(`FAULT: need docker-rootless: docker at <endpoint>: <cause>`) when the endpoint has no rootless daemon.
-A pass on this host has no such daemon, so those tests fault there.
+is gated `#[cfg(feature = "docker-rootless")]`, so the gate, which runs on the Spira host, does not compile
+it. A VM with no rootless daemon at that endpoint ends the pass with exit 3, not judged, naming the need
+and the endpoint (rebuild the template); the test itself faults the same way when run without one.
 
 A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
 verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
@@ -147,6 +147,9 @@ A refused pass leases no machine: it does not fall back to the pool.
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
 five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
 is compared with them, and a reading that is absent is written as an empty value.
+
+A pass that needs `docker-rootless` (its tree declares that feature, or its CI entry names the daemon)
+is never placed on the host, which runs no daemon for tests; pinned there it is refused.
 
 `--place host` removes the pool as an alternative. A pinned pass waits for the slot in the same way, and is
 refused at once, with exit 2, when the host is `off`, when the host's store lacks the image, or when a

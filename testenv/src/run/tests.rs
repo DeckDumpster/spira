@@ -1756,6 +1756,24 @@ mod admission_wait {
         }
     }
 
+    #[test_id(tjh4rhw)]
+    #[test]
+    fn a_tier_needing_docker_rootless_reaches_the_host_with_the_round_daemon_in_its_env() {
+        let host = crate::fixture::fake::FakeHost {
+            provides: vec!["docker-rootless".into()],
+            ..Default::default()
+        };
+        let needs = "needs = [\"docker-rootless\"]\n";
+        foreign_run_on("testenv-tier-needs-docker", needs, None, &[], &host);
+        let env = host.calls.lock().unwrap()[0].0.env.clone();
+        for (k, v) in [
+            ("SPIRA_CONTAINER_BACKEND", "docker"),
+            ("SPIRA_DOCKER_HOST", system_paths::round_docker_host!()),
+        ] {
+            assert!(env.contains(&(k.to_string(), v.to_string())), "{env:?}");
+        }
+    }
+
     #[test_id(trann9q)]
     #[test]
     fn a_tier_whose_host_fails_is_a_fault_not_a_red() {

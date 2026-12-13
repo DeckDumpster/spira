@@ -128,6 +128,7 @@ set +e
 "#,
     crate::run::round_copy_fn!(),
     crate::run::unit_env_fn!(),
+    crate::run::test_docker_fn!(),
     r#"# suites= names packages, or package=test for a failing test: the run is then those tests alone,
 # unless a package is named bare, which keeps every test of the packages named.
 scope_of() {
@@ -201,16 +202,11 @@ integration)
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
-    "#,
-    crate::run::test_docker_export!(),
-    r#"
-    daemon_tests=""
-    case " $scope " in *" --workspace "*|*" round-vm "*) daemon_tests=""#,
-    crate::run::docker_rootless_words!(),
-    r#"" ;; esac
+    daemon_words=""
+    case " $scope " in *" --workspace "*|*" round-vm "*) test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;; esac
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
-    r#" $daemon_tests $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+    r#" $daemon_words $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi
@@ -711,6 +707,19 @@ mod tests {
         result: &str,
         launcher: Option<&str>,
     ) -> (i32, bool, String, String) {
+        attr_job_env_with(d, build, suites, cargo_rc, result, launcher, "")
+    }
+
+    /// [`attr_job_env`], with `cloned` run over the tree the job clones.
+    fn attr_job_env_with(
+        d: &TempDir,
+        build: &str,
+        suites: &str,
+        cargo_rc: i32,
+        result: &str,
+        launcher: Option<&str>,
+        cloned: &str,
+    ) -> (i32, bool, String, String) {
         let (bin, home) = (d.path().join("bin"), d.path().join("home"));
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&home).unwrap();
@@ -720,7 +729,7 @@ mod tests {
         let stub = |name: &str, body: &str| {
             testkit::write_exe(bin.join(name), &format!("#!/bin/bash\n{body}\n"))
         };
-        stub("git", "for a; do last=$a; done; mkdir -p \"$last/tools/test-sandbox\"; printf '#!/bin/bash\\n[ \"$1\" = --around ] || exit 97\\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 2\\nshift\\nexport VIA_AROUND=1\\nexec \"$@\"\\n' > \"$last/tools/test-sandbox/runner\"; chmod +x \"$last/tools/test-sandbox/runner\"");
+        stub("git", &format!("{}\n{cloned}", "for a; do last=$a; done; mkdir -p \"$last/tools/test-sandbox\"; printf '#!/bin/bash\\n[ \"$1\" = --around ] || exit 97\\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 2\\nshift\\nexport VIA_AROUND=1\\nexec \"$@\"\\n' > \"$last/tools/test-sandbox/runner\"; chmod +x \"$last/tools/test-sandbox/runner\""));
         let said = if cargo_rc == 0 {
             ""
         } else {
@@ -790,23 +799,51 @@ mod tests {
                     .any(|l| l.starts_with("PATH=") && l.contains(&format!("{dir}/bin"))),
                 "{build}: {env}"
             );
-            let spira: Vec<&str> = env.lines().filter(|l| l.starts_with("SPIRA_")).collect();
-            let daemon = concat!(
-                "SPIRA_TEST_DOCKER_HOST=",
-                system_paths::round_docker_host!()
-            );
-            let expected: &[&str] = if build == "integration" {
-                &[daemon]
-            } else {
-                &[]
-            };
-            assert_eq!(spira, expected, "{build}: {env}");
+            assert!(!env.contains("SPIRA_"), "{build}: {env}");
             assert!(
                 env.lines()
                     .any(|l| l.starts_with("CARGO_TARGET_DIR=") && l.ends_with("home/attr-target")),
                 "{build}: the target dir arrives unquoted: {env}"
             );
         }
+    }
+
+    #[test_id(t7h8dd3)]
+    #[test]
+    fn an_integration_probe_of_round_vm_takes_the_daemon_or_is_not_judged_and_no_other_scope_asks()
+    {
+        let declare = "for a; do last=$a; done; mkdir -p \"$last/round-vm\"; echo 'docker-rootless = []' > \"$last/round-vm/Cargo.toml\"";
+        let run = |suites: &str, options: &str| {
+            let d = TempDir::new();
+            fs::create_dir_all(d.path().join("bin")).unwrap();
+            testkit::write_exe(
+                d.path().join("bin/docker"),
+                &format!("#!/bin/bash\necho '{options}'\n"),
+            );
+            testkit::write_exe(
+                d.path().join("bin/declare-daemon"),
+                &format!("#!/bin/bash\n{declare}\n"),
+            );
+            let (rc, _, ran, env) = attr_job_env_with(
+                &d,
+                "integration",
+                suites,
+                0,
+                "integration-tests.result",
+                None,
+                "declare-daemon \"$@\"",
+            );
+            (rc, ran, env)
+        };
+        let (rc, ran, env) = run("round-vm", "[name=rootless]");
+        assert_eq!(rc, 0);
+        assert!(ran.contains("--features round-vm/docker-rootless"), "{ran}");
+        assert!(env.contains("SPIRA_TEST_DOCKER_HOST="), "{env}");
+        let (rc, ran, _) = run("testenv", "[name=rootless]");
+        assert_eq!(rc, 0);
+        assert!(!ran.contains("docker-rootless"), "{ran}");
+        let (rc, ran, _) = run("round-vm", "[name=seccomp]");
+        assert_eq!((rc, ran.as_str()), (3, ""), "not judged, and no test ran");
     }
 
     #[test_id(tpfuu3k)]
