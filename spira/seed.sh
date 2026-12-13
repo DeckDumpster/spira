@@ -28,19 +28,36 @@ DIR="$SPIRA_HOME/statutes"
     echo "      Set SPIRA_DB in the Spira config file, or run spira-install to create the store" >&2
     exit 1; }
 
+READ_BOUND=(timeout 5)
 # Every key in force, one per line. Asked once: a recall per statute is a round trip each.
 # A read that fails refuses: taken as "nothing in force", a down store costs a write per statute.
+# Given a key and a file, that key is listed only while its stored text is the file's.
 in_force() {
     local answer rc
-    answer="$(timeout 5 spira-lc content memories --json 2>&1)"; rc=$?
+    answer="$("${READ_BOUND[@]}" spira-lc content memories --json 2>&1)"; rc=$?
     if [ "$rc" -eq 0 ] && sed -n '/^[[{]/,$p' <<< "$answer" | python3 -c '
 import json, sys
 d, _ = json.JSONDecoder().raw_decode(sys.stdin.read())
-for k in sorted(d): print(k)' 2>/dev/null; then
+for k in sorted(d):
+    if sys.argv[1:2] != [k] or d[k] == open(sys.argv[2], encoding="utf-8").read():
+        print(k)' "$@" 2>/dev/null; then
         return 0
     fi
     printf 'seed: the store does not answer — %s\n' \
         "${answer:-no output (exit $rc from spira-lc content memories on ${SPIRA_LC_SOCKET:-an unset spira.lc_socket})}" >&2
+    return 1
+}
+
+# Whether a write the client could not vouch for is in force; says why when it is not. It only
+# reads: the write is never sent again. A key held before the write proves nothing by being
+# there, so it must hold the new text. Like the write, it is bounded by the client alone.
+landed() {   # landed <key> <file> <held>
+    local keys
+    local READ_BOUND=()
+    if [ "$3" = 1 ]; then keys="$(in_force "$1" "$2")" || return 1
+    else keys="$(in_force)" || return 1; fi
+    grep -qxF "$1" <<< "$keys" && return 0
+    echo "read back: $1 is not in force" >&2
     return 1
 }
 
@@ -88,18 +105,19 @@ for f in "$DIR"/law-*.txt; do
     # THE TEXT GOES IN AS ONE ARGUMENT READ FROM THE FILE, never interpolated into a
     # double-quoted string: backticks and $( ) in a statute are command substitution, and a
     # statute is prose about shell (law-commit-messages-via-stdin).
-    # batch-job: a one-time seed of every statute into a freshly initialised store; the first
-    # writes into a new database ran past 5 s under load and failed the install (R1 acceptance,
-    # 2026-10-07), so each write gets a bounded 30 s.
-    if _bd_err="$(timeout 30 spira-lc content remember --key "$key" <"$f" 2>&1)"; then
+    # No outer timeout: the client bounds the write by its own deadline and retry budget, and
+    # only says whether it landed once that is spent.
+    _out="$(spira-lc content remember --key "$key" <"$f" 2>&1)"; _rc=$?
+    # Exit 2 is the client's "cannot tell".
+    if [ "$_rc" -eq 0 ] || { [ "$_rc" -eq 2 ] && _read="$(landed "$key" "$f" "$held" 2>&1)"; }; then
         printf '  wrote %s\n' "$key"; wrote=$((wrote+1))
     else
         printf '  FAILED %s\n' "$key" >&2
         # Both streams: the client puts a served verb's failure to reach the store on stdout.
-        printf '%s\n' "${_bd_err:-no output (timed out after 30 s, or the write was killed)}" | sed 's/^/    /' >&2
+        printf '%s\n' "${_out:-no output (exit $_rc)}" ${_read:+"$_read"} | sed 's/^/    /' >&2
         failed=$((failed+1))
     fi
-    unset _bd_err
+    unset _out _read
 done
 
 [ "$MODE" = list ] && exit 0
