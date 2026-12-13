@@ -591,6 +591,26 @@ fn a_matched_requests_drafts_are_filed_in_order_with_their_edges_and_said_in_one
     assert_eq!(f.line(&request), None);
 }
 
+#[test_id(t3qv2q5)]
+#[test]
+fn the_narrow_listing_is_served_from_the_content_store_of_every_labelled_request() {
+    let filer = Filer::new("skuld-drafts-narrow");
+    let (done, _) = filer.request(&[ONE], false);
+    let open = filer.create("Plan again", "repo:demo,skuld", "1");
+    let out = filer.ok(&[
+        "content", "list", "--label", "skuld", "--all", "--limit", "0", "--descriptions", "--json",
+    ]);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&out[out.find('[').expect("a list")..]).expect("a json list");
+    let ids: std::collections::BTreeSet<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    assert_eq!(ids, [done.as_str(), open.as_str()].into());
+    for r in &rows {
+        let keys: std::collections::BTreeSet<&str> = r.as_object().expect("a row").keys().map(String::as_str).collect();
+        assert_eq!(keys, ["created_at", "description", "id"].into(), "{r}");
+        assert!(r["description"].as_str().unwrap().contains("the old thing"), "{r}");
+    }
+}
+
 #[test_id(tvpn9jr)]
 #[test]
 fn an_express_requests_items_are_filed_express() {

@@ -157,6 +157,8 @@ impl Bead {
 pub struct List {
     pub all: bool,
     pub brief: bool,
+    /// Rows of `id`, `description` and `created_at` alone, with no labels, edges or comments.
+    pub descriptions: bool,
     /// `None` is unlimited (`--limit 0`).
     pub limit: Option<u64>,
     pub ids: Vec<String>,
@@ -182,8 +184,9 @@ pub struct List {
     pub changed_after: Option<String>,
     /// Closes the window `changed_after` opens, at or before this.
     pub changed_before: Option<String>,
-    /// The ids that changed after `changed_after`, read before the list: what its WHERE selects by.
-    pub changed: Option<Vec<String>>,
+    /// Ids read before the list, those of the changed rows or of a label's beads: what its WHERE
+    /// selects by, a chunk at a time.
+    pub read_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -320,6 +323,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
         match flag {
             "--all" => l.all = true,
             "--brief" => l.brief = true,
+            "--descriptions" => l.descriptions = true,
             "--json" | "--long" | "--flat" | "--no-pager" | "--tree" | "-q" | "--quiet" => {}
             "--no-parent" => l.no_parent = true,
             _ => {
@@ -355,6 +359,9 @@ fn parse_list(a: &[String]) -> Result<List, String> {
             }
         }
         i += 1;
+    }
+    if l.brief && l.descriptions {
+        return Err("--brief leaves out the description --descriptions reads: give one".into());
     }
     if l.changed_before.is_some() && l.changed_after.is_none() {
         return Err(
@@ -624,8 +631,8 @@ impl List {
         for (col, op, at) in &self.times {
             w.push(format!("{col} {op} '{}'", escape(at)));
         }
-        match (&self.changed_after, &self.changed) {
-            (_, Some(changed)) => w.push(format!("id IN ({})", quoted(changed))),
+        match (&self.changed_after, &self.read_ids) {
+            (_, Some(ids)) => w.push(format!("id IN ({})", quoted(ids))),
             (Some(_), None) => w.push("FALSE".into()),
             (None, None) => {}
         }
@@ -633,9 +640,14 @@ impl List {
     }
 
     pub fn issues_sql(&self, db: &str) -> String {
+        let columns = if self.descriptions {
+            // `priority` for the chunk merge's order.
+            format!("id, priority, description, DATE_FORMAT(created_at, '{RFC3339}') AS created_at")
+        } else {
+            issue_columns(self.brief)
+        };
         format!(
-            "SELECT {} FROM {db}.issues WHERE {}{}",
-            issue_columns(self.brief),
+            "SELECT {columns} FROM {db}.issues WHERE {}{}",
             self.where_clause(db),
             Self::order(self.limit)
         )
@@ -717,15 +729,70 @@ fn changed_ids_sql(db: &str, after: &str, before: Option<&str>) -> [String; 3] {
     })
 }
 
-/// The `issues` rows `l` selects. A change set is read a chunk at a time: the first `limit` of
+/// Whether only a label narrows `l` once closed beads are in it: the label as a subquery is then
+/// planned as a walk of every issue.
+fn selects_by_label_alone(l: &List) -> bool {
+    let closed = match l.statuses.is_empty() {
+        true => l.all,
+        false => l.statuses.iter().any(|s| s == "closed"),
+    };
+    closed
+        && (!l.labels_all.is_empty() || !l.labels_any.is_empty())
+        && l.ids.is_empty()
+        && l.parent.is_none()
+        && l.changed_after.is_none()
+        && l.times.is_empty()
+        && l.external_ref.is_none()
+}
+
+/// The ids carrying every one of `l.labels_all` and, if any are named, one of `l.labels_any`.
+fn labelled_ids(sql: &dyn Sql, db: &str, l: &List) -> Res<Vec<String>> {
+    let mut wanted: Vec<String> = l
+        .labels_all
+        .iter()
+        .map(|x| format!("label = '{}'", escape(x)))
+        .collect();
+    if !l.labels_any.is_empty() {
+        wanted.push(format!("label IN ({})", quoted(&l.labels_any)));
+    }
+    let mut ids: Option<BTreeSet<String>> = None;
+    for clause in wanted {
+        let found: BTreeSet<String> = sql
+            .rows(&format!("SELECT issue_id FROM {db}.labels WHERE {clause}"))?
+            .iter()
+            .filter_map(|r| present(r, "issue_id"))
+            .collect();
+        ids = Some(match ids {
+            Some(before) => before.intersection(&found).cloned().collect(),
+            None => found,
+        });
+    }
+    Ok(ids.unwrap_or_default().into_iter().collect())
+}
+
+/// A `--descriptions` row: what the list selected, less the order's `priority`.
+fn described(row: &Value) -> Option<Value> {
+    let mut m = Map::new();
+    m.insert("id".into(), json!(present(row, "id")?));
+    if let Some(d) = present(row, "description") {
+        m.insert("description".into(), json!(d));
+    }
+    m.insert(
+        "created_at".into(),
+        json!(cell(row, "created_at").unwrap_or("")),
+    );
+    Some(Value::Object(m))
+}
+
+/// The `issues` rows `l` selects. Ids read ahead are read a chunk at a time: the first `limit` of
 /// all of it are among the first `limit` of each chunk, so the merge only re-applies the order.
 fn list_rows(sql: &dyn Sql, db: &str, mut l: List) -> Res<Vec<Value>> {
-    let Some(changed) = l.changed.take_if(|c| c.len() > ID_CHUNK) else {
+    let Some(ids) = l.read_ids.take_if(|c| c.len() > ID_CHUNK) else {
         return sql.rows(&l.issues_sql(db));
     };
     let mut rows = Vec::new();
-    for chunk in changed.chunks(ID_CHUNK) {
-        l.changed = Some(chunk.to_vec());
+    for chunk in ids.chunks(ID_CHUNK) {
+        l.read_ids = Some(chunk.to_vec());
         rows.extend(sql.rows(&l.issues_sql(db))?);
     }
     // The key of `List::order`.
@@ -814,10 +881,22 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
                 if changed.is_empty() {
                     return Ok("[]".to_string());
                 }
-                l.changed = Some(changed.into_iter().collect());
+                l.read_ids = Some(changed.into_iter().collect());
             }
-            let brief = l.brief;
+            if selects_by_label_alone(&l) {
+                let ids = labelled_ids(sql, db, &l)?;
+                if ids.is_empty() {
+                    return Ok("[]".to_string());
+                }
+                l.labels_all.clear();
+                l.labels_any.clear();
+                l.read_ids = Some(ids);
+            }
+            let (brief, descriptions) = (l.brief, l.descriptions);
             let issues = list_rows(sql, db, *l)?;
+            if descriptions {
+                return Ok(Value::Array(issues.iter().filter_map(described).collect()).to_string());
+            }
             Ok(array(fill(sql, db, &issues, brief)?))
         }
         Read::Show(ids) => {
