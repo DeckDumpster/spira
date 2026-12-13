@@ -202,12 +202,22 @@ integration)
     spira_config::unit_tier_wrapper_build!("unittest"),
     r#" >&2 || { cd "$HOME" && rm -rf "$d"; exit 4; }
     : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
-    daemon_words=""
-    case " $scope " in *" --workspace "*|*" round-vm "*) test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;; esac
+    daemon_host="" daemon_none="" daemon_scope="$scope"
+    case " $scope " in
+        " --workspace ") test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
+        *" round-vm "*) daemon_scope="-p round-vm"; test_docker_ready || { cd "$HOME" && rm -rf "$d"; exit 3; } ;;
+    esac
+    # Named tests may all be the daemon's, which only its own pass compiles.
+    [ -n "$filters" ] || daemon_none=""
     CARGO_TARGET_DIR="$HOME/attr-target" test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"),
-    r#" $daemon_words $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+    r#" $daemon_none $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
     rc=${PIPESTATUS[0]}
+    if [ -n "$daemon_host" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
+        CARGO_TARGET_DIR="$HOME/attr-target" daemon_tests $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+        drc=${PIPESTATUS[0]}
+        [ "$drc" -eq 0 ] || rc=$drc
+    fi
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi
     [ "$rc" -eq 0 ] || exit "$rc"
@@ -833,16 +843,33 @@ mod tests {
                 None,
                 "declare-daemon \"$@\"",
             );
-            (rc, ran, env)
+            let calls = fs::read_to_string(d.path().join("home/cargo.calls")).unwrap_or_default();
+            let others: Vec<_> = calls
+                .lines()
+                .filter(|l| l.starts_with("nextest") && !l.contains("docker-rootless"))
+                .map(str::to_string)
+                .collect();
+            (rc, ran, env, others)
         };
-        let (rc, ran, env) = run("round-vm", "[name=rootless]");
+        let (rc, ran, env, others) = run("round-vm", "[name=rootless]");
         assert_eq!(rc, 0);
         assert!(ran.contains("--features round-vm/docker-rootless"), "{ran}");
         assert!(env.contains("SPIRA_TEST_DOCKER_HOST="), "{env}");
-        let (rc, ran, _) = run("testenv", "[name=rootless]");
+        assert!(
+            others.len() == 1 && !others[0].contains("--no-tests"),
+            "{others:?}"
+        );
+        let (rc, ran, _, others) = run("round-vm=rootless_docker::named", "[name=rootless]");
+        assert_eq!(rc, 0);
+        assert!(others[0].contains("--no-tests=pass"), "{others:?}");
+        assert!(
+            ran.ends_with("-- --exact rootless_docker::named\n"),
+            "{ran}"
+        );
+        let (rc, ran, _, _) = run("testenv", "[name=rootless]");
         assert_eq!(rc, 0);
         assert!(!ran.contains("docker-rootless"), "{ran}");
-        let (rc, ran, _) = run("round-vm", "[name=seccomp]");
+        let (rc, ran, _, _) = run("round-vm", "[name=seccomp]");
         assert_eq!((rc, ran.as_str()), (3, ""), "not judged, and no test ran");
     }
 

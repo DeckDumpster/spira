@@ -53,7 +53,13 @@ fn entry_of(req: &RunRequest) -> String {
         }
         _ => shell_word(&format!("{k}={v}")),
     });
+    let host_client = req
+        .env
+        .iter()
+        .any(|(k, v)| k == "SPIRA_DOCKER_HOST" && v == image_daemon)
+        .then(|| r#""PATH=${ROUND_TEST_DOCKER_BIN:+$ROUND_TEST_DOCKER_BIN:}$PATH""#.to_string());
     std::iter::once("env".to_string())
+        .chain(host_client)
         .chain(env)
         .chain(req.argv.iter().map(|a| shell_word(a)))
         .collect::<Vec<_>>()
@@ -251,6 +257,14 @@ mod tests {
                 .unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
         }
+        testkit::write_exe(dir.path().join("docker"), "#!/bin/sh\necho handed\n");
+        req.argv = vec!["docker".into()];
+        let out = Command::new("bash")
+            .args(["-c", &entry_of(&req)])
+            .env("ROUND_TEST_DOCKER_BIN", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "handed");
     }
 
     #[test_id(tumotch)]

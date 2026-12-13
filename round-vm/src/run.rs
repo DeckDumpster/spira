@@ -628,21 +628,31 @@ macro_rules! unit_env_fn {
 pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
 
-/// Before integration tests of a tree that declares the need: hands them the image's rootless
-/// daemon and sets `daemon_words` to compile them in, or returns 3 (not judged) naming why not.
+/// `test_docker_ready` returns 3 (not judged) when a tree declaring the need has no rootless
+/// daemon. `daemon_tests` runs the declaring tests, and only their process is handed it.
 macro_rules! test_docker_fn {
     () => {
         concat!(
-            "test_docker_ready() {\n    daemon_words=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    export SPIRA_TEST_DOCKER_HOST=\"${ROUND_TEST_DOCKER_HOST:-",
+            "test_docker_ready() {\n    daemon_host= daemon_bin= daemon_none=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
             system_paths::round_docker_host!(),
             r#"}"
-    export SPIRA_TEST_DOCKER_BIN="${ROUND_TEST_DOCKER_BIN:-}"
-    local out client="${SPIRA_TEST_DOCKER_BIN:+$SPIRA_TEST_DOCKER_BIN/}docker"
-    out="$(timeout 30 "$client" -H "$SPIRA_TEST_DOCKER_HOST" info --format '{{.SecurityOptions}}' 2>&1)" || true
+    daemon_bin="${ROUND_TEST_DOCKER_BIN:-}"
+    local out client="${daemon_bin:+$daemon_bin/}docker"
+    out="$(timeout 30 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
     case "$out" in
-        *name=rootless*) daemon_words="--features round-vm/docker-rootless" ;;
-        *) echo "round-vm: FAULT: need docker-rootless: docker at $SPIRA_TEST_DOCKER_HOST: ${out##*$'\n'}" >&2; return 3 ;;
+        *name=rootless*) daemon_none="--no-tests=pass" ;;
+        *) echo "round-vm: FAULT: need docker-rootless: docker at $daemon_host: ${out##*$'\n'}" >&2; return 3 ;;
     esac
+}
+daemon_tests() {
+    [ -n "$daemon_host" ] || return 0
+    SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
+            spira_config::unit_tier_integration!(
+                "\"$HOME/round-nextest.toml\"",
+                "unittest",
+                "$daemon_scope"
+            ),
+            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=pass "$@"
 }
 "#
         )
@@ -1505,7 +1515,8 @@ if [ -n "$only" ]; then
         test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
-    r#" $daemon_words > ~/round-integration-tests.log 2>&1 || rc=$?
+    r#" > ~/round-integration-tests.log 2>&1 || rc=$?
+        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$?
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1581,7 +1592,8 @@ integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
-    r#" $daemon_words || rc=$?
+    r#" || rc=$?
+    daemon_scope=--workspace daemon_tests || rc=$?
     return "$rc"
 }
 : > ~/round-integration-tests.log
@@ -1672,7 +1684,7 @@ echo "round-vm: INTEGRATION-TESTS took ${integ_secs}s (tests/, ${integ_total} te
 write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
 if [ "$integ_rc" -eq 0 ]; then
-    echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log) tests)" >&2
+    echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log | paste -sd+) tests)" >&2
 else
     phase_failed integration-tests "$integ_rc"
     echo "round-vm: INTEGRATION-TESTS: FAIL (integration run rc=$integ_rc):" >&2
@@ -6273,8 +6285,8 @@ mod tests {
                     &format!("#!/bin/bash\necho \"$2\" > \"$HOME/asked\"\necho '{options}'\n"),
                 );
                 let script = format!(
-                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $*\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
-                    script_fn("test_docker_ready"),
+                    "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
+                    script_fn("test_docker_ready") + &script_fn("daemon_tests"),
                 );
                 let out = std::process::Command::new("bash")
                     .args(["-c", &script])
@@ -6294,9 +6306,17 @@ mod tests {
                 let asked = fs::read_to_string(d.path().join("asked")).unwrap_or_default();
                 assert_eq!(asked.trim(), named.unwrap_or(image), "{err}");
                 if expected == 0 {
+                    let ran: Vec<_> = said.lines().filter(|l| l.starts_with("ran ")).collect();
+                    let [others, daemons] = ran[..] else {
+                        panic!("{said} {err}")
+                    };
+                    assert!(others.ends_with("for="), "the daemon reached: {others}");
+                    assert!(!others.contains("docker-rootless"), "{others}");
                     assert!(
-                        said.contains("--features round-vm/docker-rootless"),
-                        "{said} {err}"
+                        daemons.contains("--features round-vm/docker-rootless")
+                            && daemons.contains("test(~rootless_docker::)")
+                            && daemons.ends_with(&format!("for={}", named.unwrap_or(image))),
+                        "{daemons}"
                     );
                 } else {
                     assert!(
@@ -9421,7 +9441,7 @@ mod tests {
             .args([
                 "-c",
                 &format!(
-                    "daemon_words=--daemon\ntest_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"
+                    "daemon_tests() {{ echo daemon-pass; }}\ntest_env() {{ echo \"$*\"; }}\n{body}\ninteg_cargo"
                 ),
             ])
             .output()
@@ -9440,7 +9460,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         assert_eq!(
             first,
-            words.replace("\"$HOME", &home).replace("toml\"", "toml") + " --daemon"
+            words.replace("\"$HOME", &home).replace("toml\"", "toml")
         );
         assert!(first.starts_with("nextest run --config-file "), "{first}");
     }

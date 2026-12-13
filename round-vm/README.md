@@ -87,10 +87,10 @@ backend, endpoint, daemon ID and image ID in `round-container-backend` beside it
 round VM always uses the VM's Podman, whatever the controller selected; the controller's Docker keys are
 not sent to it.
 
-A test that needs a real rootless Docker daemon is gated `#[cfg(feature = "docker-rootless")]`, a feature
-only a round's integration tests and their attribution reruns enable, so the gate does not compile it. The
-round gives those tests a daemon that is nobody's own, as `SPIRA_CONTAINER_BACKEND=docker` and
-`SPIRA_DOCKER_HOST`:
+A test that needs a real rootless Docker daemon lives in the `rootless_docker` module of
+`tests/it` and is gated `#[cfg(feature = "docker-rootless")]`. A round runs those tests in a pass of
+their own, the only one handed a daemon, which is nobody's own, as `SPIRA_CONTAINER_BACKEND=docker`
+and `SPIRA_DOCKER_HOST`:
 
 - a round VM's image runs a rootless `dockerd` under its own user, `spira-docker` (`ami-setup.sh`);
 - a pass on this host uses `spira-test-docker.service`, podman's Docker-compatible API over a store of its

@@ -355,8 +355,8 @@ pub fn round_env(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, Str
 
 /// The host's test-only daemon, which a host round's script hands to the tests that declare the
 /// need, and the directory of the `docker` client this process finds, which the script's cleared
-/// `PATH` does not hold. A run directory that cannot be read names none, and the script then
-/// faults on the round image's endpoint.
+/// `PATH` does not hold. A refused socket is handed on as the refusal, so the script's fault
+/// names it; with no run directory the script faults on the round image's endpoint.
 pub fn test_daemon_env(
     declared: &dyn Fn(&str) -> Option<String>,
     path: Option<&std::ffi::OsStr>,
@@ -365,11 +365,11 @@ pub fn test_daemon_env(
     let Some(run) = declared("SPIRA_RUN") else {
         return Vec::new();
     };
-    let socket = test_docker_socket(&declared(TEST_SOCKET_KEY).unwrap_or_default(), &run);
-    let Ok(socket) = socket else {
-        return Vec::new();
+    let host = match test_docker_socket(&declared(TEST_SOCKET_KEY).unwrap_or_default(), &run) {
+        Ok(socket) => format!("unix://{socket}"),
+        Err(refused) => return vec![("ROUND_TEST_DOCKER_HOST", format!("unusable: {refused}"))],
     };
-    let mut env = vec![("ROUND_TEST_DOCKER_HOST", format!("unix://{socket}"))];
+    let mut env = vec![("ROUND_TEST_DOCKER_HOST", host)];
     let client = path.and_then(|p| {
         std::env::split_paths(p)
             .map(|d| d.join("docker"))
@@ -435,6 +435,14 @@ impl LocalRemote {
     }
 
     fn shell(&self, script: &str) -> std::process::Command {
+        self.shell_declaring(script, &crate::config::declared)
+    }
+
+    fn shell_declaring(
+        &self,
+        script: &str,
+        declared: &dyn Fn(&str) -> Option<String>,
+    ) -> std::process::Command {
         let mut c = command("bash");
         c.arg("-c")
             .arg(script)
@@ -444,10 +452,7 @@ impl LocalRemote {
         for (k, v) in round_env(&|k| std::env::var(k).ok()) {
             c.env(k, v);
         }
-        for (k, v) in test_daemon_env(
-            &crate::config::declared,
-            std::env::var_os("PATH").as_deref(),
-        ) {
+        for (k, v) in test_daemon_env(declared, std::env::var_os("PATH").as_deref()) {
             c.env(k, v);
         }
         c
@@ -893,10 +898,21 @@ mod tests {
             "SPIRA_TEST_DOCKER_SOCKET" => Some(d.path().join("docker.sock").display().to_string()),
             _ => None,
         };
+        let refused = super::test_daemon_env(&own, None);
+        assert!(
+            matches!(&refused[..], [(_, why)] if why.starts_with("unusable: ")
+                && why.contains("SPIRA_TEST_DOCKER_SOCKET") && why.contains("docker.sock")),
+            "never another daemon: {refused:?}"
+        );
+        let child = super::LocalRemote {
+            home: d.path().to_path_buf(),
+        }
+        .shell_declaring("echo \"$ROUND_TEST_DOCKER_HOST\"", &run)
+        .output()
+        .unwrap();
         assert_eq!(
-            super::test_daemon_env(&own, None),
-            [],
-            "never another daemon"
+            String::from_utf8_lossy(&child.stdout).trim(),
+            format!("unix://{root}/test-docker/spira-test-docker.sock")
         );
     }
 
