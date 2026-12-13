@@ -26,6 +26,7 @@ pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
 use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::red_tip_record::batch_red_at;
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
@@ -406,6 +407,25 @@ pub fn lc_probe(env: &Env) -> Result<(), String> {
     lc_rows(env).map(|_| ())
 }
 
+/// A lifecycle row's `stack` column, as an object or the text of one.
+fn stack_of(row: &serde_json::Value) -> BTreeMap<String, String> {
+    let stack = match row.get("stack") {
+        Some(serde_json::Value::String(s)) => {
+            serde_json::from_str::<serde_json::Value>(s).unwrap_or(serde_json::Value::Null)
+        }
+        Some(other) => other.clone(),
+        None => return BTreeMap::new(),
+    };
+    stack
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// `id`'s stack (design stacked-dependents-2026-09-28 §1: `{prereq_bead_id: certified_tip}`)
 /// off the lifecycle machine's own bead row — `spira-lc show`. A row with no `stack` column
 /// (a bead the machine has never seen) is unstacked; a failed read or an unparseable reply is
@@ -436,22 +456,8 @@ fn read_stack(env: &Env, id: &str) -> BTreeMap<String, String> {
         };
         v.get("bead").cloned()
     };
-    let stack = match row.as_ref().and_then(|r| r.get("stack")) {
-        Some(serde_json::Value::String(s)) => {
-            serde_json::from_str::<serde_json::Value>(s).unwrap_or(serde_json::Value::Null)
-        }
-        Some(other) => other.clone(),
-        None => return BTreeMap::new(),
-    };
-    let entries: Vec<(String, String)> = stack
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let ids: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+    let entries = row.as_ref().map(stack_of).unwrap_or_default();
+    let ids: Vec<String> = entries.keys().cloned().collect();
     let finished = finished_blockers(env, &ids);
     entries
         .into_iter()
@@ -895,23 +901,65 @@ fn steward_check(
 }
 
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
-/// themselves: held, or ejected at their current tip.
+/// themselves: held, or ejected or batch-red at their current tip, or stacked on one that is.
 fn barred_ids(
     env: &Env,
+    repo: &Repo,
     stacked_on: &[String],
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let mut rows = lc_rows(env)?;
-    let pooled: std::collections::BTreeSet<&str> = rows
+    let mut seen = std::collections::BTreeSet::new();
+    let mut level: Vec<String> = stacked_on.to_vec();
+    while !level.is_empty() {
+        let pooled: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|r| r.get("bead_id")?.as_str())
+            .collect();
+        let outside: Vec<String> = level
+            .iter()
+            .filter(|id| !pooled.contains(id.as_str()))
+            .cloned()
+            .collect();
+        rows.extend(lc_rows_of(env, &outside)?);
+        seen.extend(level.iter().cloned());
+        level = rows
+            .iter()
+            .filter(|r| {
+                r.get("bead_id")
+                    .and_then(|i| i.as_str())
+                    .is_some_and(|i| level.iter().any(|l| l == i))
+            })
+            .flat_map(|r| stack_of(r).into_keys())
+            .filter(|p| !seen.contains(p))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    let mut barred = barred_of(&rows);
+    let unfinished: Vec<(&str, &serde_json::Value)> = rows
         .iter()
-        .filter_map(|r| r.get("bead_id")?.as_str())
+        .filter(|r| !row_finished(r))
+        .filter_map(|r| Some((r.get("bead_id")?.as_str()?, r)))
         .collect();
-    let outside: Vec<String> = stacked_on
+    barred.extend(unfinished.iter().filter_map(|(id, r)| {
+        let tip = r.get("tip")?.as_str().filter(|t| !t.is_empty())?;
+        batch_red_at(&env.queue_dir, &repo.name, id, tip).then(|| id.to_string())
+    }));
+    while let Some((id, _)) = unfinished
         .iter()
-        .filter(|id| !pooled.contains(id.as_str()))
-        .cloned()
-        .collect();
-    rows.extend(lc_rows_of(env, &outside)?);
-    Ok(barred_of(&rows))
+        .find(|(id, r)| !barred.contains(*id) && stack_of(r).keys().any(|p| barred.contains(p)))
+    {
+        barred.insert(id.to_string());
+    }
+    Ok(barred)
+}
+
+fn row_finished(r: &serde_json::Value) -> bool {
+    let state = r
+        .get("state")
+        .and_then(|x| x.as_str())
+        .and_then(lifecycle::bead::BeadState::from_str);
+    spira_config::edges::blocker_finished(state, None)
 }
 
 fn barred_of(rows: &[serde_json::Value]) -> std::collections::BTreeSet<String> {
@@ -1067,6 +1115,18 @@ pub fn certified_pool_left_out(
         .into_iter()
         .filter(|(id, tip, ..)| tip_current(tip, id, &branches))
         .collect();
+    let red = |id: &str, tip: &str| batch_red_at(&env.queue_dir, &repo.name, id, tip);
+    let (batch_red, certified): (Vec<_>, Vec<_>) = certified
+        .into_iter()
+        .partition(|(id, tip, ..)| red(id, tip));
+    for (id, tip, ..) in batch_red {
+        barred.insert(id.clone());
+        left.push(LeftOut {
+            id,
+            tip,
+            cause: Cause::BatchRed,
+        });
+    }
     let (certified, gate_left) = gate_own_check(repo, certified)?;
     barred.extend(gate_left.iter().map(|l| l.id.clone()));
     left.extend(gate_left);
@@ -1160,7 +1220,7 @@ pub fn certified_pool_left_out(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    barred.extend(barred_ids(env, &stacked_on)?);
+    barred.extend(barred_ids(env, repo, &stacked_on)?);
     let (out, waiting) = left_out_not_in_force(env, repo, out, &content_blockers);
     barred.extend(waiting.iter().map(|l| l.id.clone()));
     left.extend(waiting);
@@ -6836,5 +6896,159 @@ mod eject_refusal_tests {
         let held =
             format!("{EJECT_HELD}{{\"id\":\"sp-a\",\"reason\":\"\",\"csv\":\"\",\"said\":\"\"}}");
         assert_eq!(eject_failure("sp-a", "r1", held.clone()), held);
+    }
+}
+
+#[cfg(test)]
+mod batch_red_pool_tests {
+    use super::*;
+    use crate::gitport::Fake;
+    use spira_test_id::test_id;
+
+    fn sha(c: char) -> String {
+        std::iter::repeat_n(c, 40).collect()
+    }
+
+    /// (bead, state, tip, recorded stack as (prerequisite, tip)).
+    type Row<'a> = (&'a str, &'a str, char, &'a [(&'a str, char)]);
+
+    /// The pool a cut reads from the store's `members`, with `red_tips`
+    /// as the queue's record of tips that went red in a batch.
+    fn pool(members: &[Row], red_tips: &[(&str, char)]) -> (Vec<String>, Vec<(String, String)>) {
+        let dir = testkit::TempDir::new("batch-red-pool");
+        let heads = dir.path().join("repo/.git/refs/heads/spira");
+        fs::create_dir_all(&heads).unwrap();
+        for (id, _, tip, _) in members {
+            fs::write(heads.join(id), format!("{}\n", sha(*tip))).unwrap();
+        }
+        fs::create_dir_all(dir.path().join("queue/r")).unwrap();
+        let text: String = red_tips
+            .iter()
+            .map(|(id, tip)| format!("{id} {}\n", sha(*tip)))
+            .collect();
+        fs::write(dir.path().join("queue/r/red-tips"), text).unwrap();
+
+        let rows: Vec<serde_json::Value> = members
+            .iter()
+            .map(|(id, state, tip, stack)| {
+                let stack: BTreeMap<&str, String> =
+                    stack.iter().map(|(p, t)| (*p, sha(*t))).collect();
+                serde_json::json!({"bead_id": id, "repo": "r", "state": state,
+                    "tip": sha(*tip), "express": true, "stack": stack})
+            })
+            .collect();
+        let shown = rows.clone();
+        let pooled: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r["state"] == "CERTIFIED")
+            .collect();
+        let _fake = Fake::install(move |c| {
+            Some(Ok(match (c.args[0].as_str(), c.args[1].as_str()) {
+                ("show", id) => {
+                    let row = shown.iter().find(|r| r["bead_id"] == id);
+                    serde_json::json!({ "bead": row }).to_string()
+                }
+                ("plan", "items") if c.args.iter().any(|a| a == "--full") => {
+                    let items: Vec<_> = shown
+                        .iter()
+                        .map(|r| serde_json::json!({"id": r["bead_id"]}))
+                        .collect();
+                    serde_json::json!({ "items": items }).to_string()
+                }
+                ("plan", "items") => r#"{"items":[]}"#.to_string(),
+                ("list", _) => {
+                    let asked: Vec<&str> = c.args.iter().flat_map(|a| a.split(',')).collect();
+                    let rows = shown
+                        .iter()
+                        .filter(|r| asked.iter().any(|a| r["bead_id"] == *a));
+                    serde_json::Value::from_iter(rows.cloned()).to_string()
+                }
+                _ => "[]".to_string(),
+            }))
+        });
+        let mut env = lifecycle_tests_env(dir.path());
+        env.lc_bin = Some(dir.path().join("spira-lc"));
+        *env.lc_handed.lock().unwrap() = Some(pooled);
+        let repo = Repo {
+            name: "r".into(),
+            path: dir.path().join("repo"),
+            base: "main".into(),
+            forge: dir.path().join("forge"),
+            land: Land::Forge,
+        };
+        let (kept, left) = certified_pool_left_out(&env, &repo).unwrap();
+        (
+            kept.into_iter().map(|m| m.id).collect(),
+            left.into_iter().map(|l| (l.id.clone(), l.tag())).collect(),
+        )
+    }
+
+    fn named(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test_id(t4e7xso)]
+    #[test]
+    fn a_member_at_a_tip_that_went_red_in_a_batch_is_left_out_with_those_stacked_on_it() {
+        let (kept, left) = pool(
+            &[
+                ("sp-red", "CERTIFIED", 'a', &[]),
+                ("sp-on", "CERTIFIED", 'b', &[("sp-red", 'a')]),
+                ("sp-ok", "CERTIFIED", 'c', &[]),
+                ("sp-moved", "CERTIFIED", 'd', &[]),
+            ],
+            &[("sp-red", 'a'), ("sp-moved", 'e')],
+        );
+        assert_eq!(kept, ["sp-moved", "sp-ok"]);
+        assert_eq!(
+            left,
+            named(&[("sp-red", "batch-red"), ("sp-on", "stacked-on-barred")])
+        );
+    }
+
+    #[test_id(tm5c8rl)]
+    #[test]
+    fn a_member_stacked_on_a_red_tip_is_left_out_when_its_prerequisite_is_not_in_the_pool() {
+        let (kept, left) = pool(
+            &[
+                ("sp-gone", "REWORK", 'a', &[]),
+                ("sp-on", "CERTIFIED", 'b', &[("sp-gone", 'f')]),
+                ("sp-ok", "CERTIFIED", 'c', &[]),
+            ],
+            &[("sp-gone", 'a')],
+        );
+        assert_eq!(kept, ["sp-ok"]);
+        assert_eq!(left, named(&[("sp-on", "stacked-on-barred")]));
+    }
+
+    #[test_id(tne8w5h)]
+    #[test]
+    fn a_member_is_left_out_for_a_red_tip_further_down_its_stack() {
+        let (kept, left) = pool(
+            &[
+                ("sp-deep", "REWORK", 'a', &[]),
+                ("sp-mid", "REWORK", 'b', &[("sp-deep", 'a')]),
+                ("sp-top", "CERTIFIED", 'c', &[("sp-mid", 'b')]),
+            ],
+            &[("sp-deep", 'a')],
+        );
+        assert!(kept.is_empty(), "{kept:?}");
+        assert_eq!(left, named(&[("sp-top", "stacked-on-barred")]));
+    }
+
+    #[test_id(tlbxblx)]
+    #[test]
+    fn a_landed_prerequisite_with_a_red_tip_holds_nothing_back() {
+        let (kept, left) = pool(
+            &[
+                ("sp-done", "LANDED", 'a', &[]),
+                ("sp-on", "CERTIFIED", 'b', &[("sp-done", 'a')]),
+            ],
+            &[("sp-done", 'a')],
+        );
+        assert_eq!(kept, ["sp-on"]);
+        assert_eq!(left, named(&[]));
     }
 }

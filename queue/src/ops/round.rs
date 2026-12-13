@@ -2171,16 +2171,11 @@ pub(super) fn assemble(
         .ok_or_else(|| "the round worktree has no HEAD".to_string())
 }
 
-const RED_TIPS: &str = "red-tips";
+const RED_TIPS: &str = spira_config::red_tip_record::BATCH_RED_FILE;
 
 /// Whether `id` at exactly `tip` was already ejected red from a batch: only a new tip may rejoin.
 pub(super) fn batch_red_at(c: &Ctx, id: &str, tip: &str) -> bool {
-    let text = fs::read_to_string(c.queue_file(RED_TIPS)).unwrap_or_default();
-    text.lines().any(|l| {
-        l.split_once(' ').is_some_and(|(i, t)| {
-            i == id && !t.is_empty() && (tip.starts_with(t) || t.starts_with(tip))
-        })
-    })
+    spira_config::red_tip_record::batch_red_at(&c.s.queue_dir, &c.r.name, id, tip)
 }
 
 pub(super) fn record_batch_red(c: &Ctx, id: &str, tip: &str) -> std::io::Result<()> {
