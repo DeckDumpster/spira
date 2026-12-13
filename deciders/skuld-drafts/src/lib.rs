@@ -1561,6 +1561,7 @@ impl Decider for Decide {
         Row::Field("links"),
         Row::Field("raised"),
         Row::Field("refused"),
+        Row::Field("unanswered"),
         Row::Field("redrafting"),
         Row::Field("declining"),
     ];

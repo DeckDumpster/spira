@@ -961,3 +961,20 @@ fn a_redraft_filed_by_hand_is_not_filed_again_and_the_drafts_are_declined_agains
     assert!(said.len() == 1 && said[0].contains(&hand[0]), "{said:?}");
     assert_eq!(f.line(&request), None);
 }
+
+#[test_id(thi7kln)]
+#[test]
+fn a_filing_whose_answer_was_lost_before_a_restart_is_still_announced() {
+    let filer = Filer::new("skuld-drafts-late-restart");
+    let (request, carried) = filer.request(&[ONE], false);
+    let mut f = filing_world(&filer, carried);
+    f.lose.store(true, Ordering::SeqCst);
+    f.w.woken();
+    let id = filer.filed_as(&request, "One");
+    f.lose.store(false, Ordering::SeqCst);
+    f.w.restarted();
+    f.again();
+    let said = f.said();
+    assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
+    assert_eq!(filer.items().len(), 1);
+}
