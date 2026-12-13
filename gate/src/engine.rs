@@ -149,8 +149,8 @@ struct State {
     unit_timings: Option<spira_config::unit_tier::UnitTimings>,
     /// The workspace members composition parsed from the merged tree; empty when it parsed none.
     members: Vec<compose::Member>,
-    /// The sink of the test phase's `test.result` records, closed as the trial finishes.
-    test_events: Option<spira_otel::logs::LogPush>,
+    /// The test phase's `test.result` records, sent once the verdict is known.
+    test_events: Vec<crate::testevents::Held>,
     op_marks: OpMarks,
     /// The unit test phase failed and its nextest run named no test and printed no summary.
     nextest_unreported: bool,
@@ -2000,7 +2000,7 @@ impl<'w, W: World> Trial<'w, W> {
                 .iter()
                 .filter(|_| !w.otlp_endpoint().trim().is_empty())
             {
-                crate::testevents::emit(
+                crate::testevents::hold(
                     w,
                     &repo,
                     &self.s.members,
@@ -3753,12 +3753,13 @@ impl<'w, W: World> Trial<'w, W> {
         if let Some(t) = self.s.tmpdir.take() {
             w.remove_dir_all(&t);
         }
+        // Tests a `gate cancel` killed were not observed to fail.
+        let cancelled = vd.reason == "cancelled";
         // Before the verdict line, which stays the last line the gate prints.
-        if let Some(sink) = self.s.test_events.take() {
-            let lost = sink.close(crate::testevents::FLUSH);
-            if lost > 0 {
-                w.eprint(&format!("gate: {lost} test.result record(s) not sent to the Collector (the verdict does not read them)"));
-            }
+        let held = std::mem::take(&mut self.s.test_events);
+        let lost = crate::testevents::send(&w.otlp_endpoint(), held, cancelled);
+        if lost > 0 {
+            w.eprint(&format!("gate: {lost} test.result record(s) not sent to the Collector (the verdict does not read them)"));
         }
         if !vd.msg.is_empty() {
             w.eprint(&vd.msg);
@@ -3946,7 +3947,7 @@ impl<'w, W: World> Trial<'w, W> {
                 killed_by.as_ref(),
                 self.s.recording.as_ref(),
                 &self.s.branch_tree,
-                &self.s.red_tests,
+                if cancelled { &[] } else { &self.s.red_tests },
                 w.stamp(),
             ));
             w.push_metrics(&run);

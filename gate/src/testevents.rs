@@ -1,19 +1,20 @@
-//! The `test.result` events of a unit gate's test step. Best effort: nothing here is read by a
-//! verdict, and what cannot be sent is dropped and counted.
+//! The `test.result` events of a unit gate's test step, held until the verdict says whether the
+//! run was cancelled. Best effort: nothing here is read by a verdict, and what cannot be sent is
+//! dropped and counted.
 
 use crate::compose::{Member, Targets, SUBSTEP_MARK};
 use crate::ports::World;
 use spira_config::unit_tier::{self, TestLine};
 use spira_otel::logs::LogPush;
-use spira_otel::testresult::{self, Tier};
+use spira_otel::testresult::{self, Outcome, Tier};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// One request to the Collector.
 const DEADLINE: Duration = Duration::from_secs(2);
 /// The most a finishing gate waits for its queued records.
-pub const FLUSH: Duration = Duration::from_secs(5);
+const FLUSH: Duration = Duration::from_secs(5);
 /// Several times the whole workspace's tests: a step's records are queued at once.
 const QUEUE: usize = 1 << 16;
 
@@ -89,10 +90,12 @@ fn input_hashes<W: World>(
     ))
 }
 
-/// Queues one record per test `out`, a finished test phase's output, reports onto `sink`,
-/// opening it on first use.
+/// A record and when its test step ended.
+pub type Held = (SystemTime, testresult::Result);
+
+/// Holds one record per test `out`, a finished test phase's output, reports.
 #[allow(clippy::too_many_arguments)]
-pub fn emit<W: World>(
+pub fn hold<W: World>(
     w: &W,
     repo: &Path,
     members: &[Member],
@@ -100,7 +103,7 @@ pub fn emit<W: World>(
     at: &Judged,
     out: &str,
     load1: Option<f64>,
-    sink: &mut Option<LogPush>,
+    held: &mut Vec<Held>,
 ) {
     let tests = by_tier(out, targets);
     if tests.is_empty() {
@@ -114,8 +117,7 @@ pub fn emit<W: World>(
         BTreeMap::new()
     });
     let runner = crate::telemetry::host();
-    let endpoint = w.otlp_endpoint();
-    let sink = sink.get_or_insert_with(|| LogPush::new(&endpoint, "spira-gate", DEADLINE, QUEUE));
+    let ended = SystemTime::now();
     for (tier, t) in tests {
         let record = testresult::Result {
             test_id: t.test_id().to_string(),
@@ -135,8 +137,24 @@ pub fn emit<W: World>(
             round: String::new(),
             members: Vec::new(),
         };
-        sink.emit(testresult::EVENT, &testresult::attrs(&record));
+        held.push((ended, record));
     }
+}
+
+/// Sends what was held and returns how many records were not delivered. A cancelled run sends no
+/// `fail` or `timeout`: the cancel killed what was running, which is not a test observed to fail.
+pub fn send(endpoint: &str, held: Vec<Held>, cancelled: bool) -> u64 {
+    if held.is_empty() {
+        return 0;
+    }
+    let sink = LogPush::new(endpoint, "spira-gate", DEADLINE, QUEUE);
+    for (at, record) in held {
+        if cancelled && matches!(record.outcome, Outcome::Fail | Outcome::Timeout) {
+            continue;
+        }
+        sink.emit_at(testresult::EVENT, &testresult::attrs(&record), at);
+    }
+    sink.close(FLUSH)
 }
 
 #[cfg(test)]
