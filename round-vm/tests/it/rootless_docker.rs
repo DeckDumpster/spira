@@ -15,6 +15,7 @@ pub struct Daemon {
 
 impl Daemon {
     /// `docker -H <endpoint>`, with the client's own daemon selectors removed.
+    #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
     pub fn command(&self) -> Command {
         client(Command::new("docker"), &self.endpoint)
     }
