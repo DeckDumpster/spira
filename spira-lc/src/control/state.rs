@@ -681,8 +681,9 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
 }
 
 /// Why a `StackOn` is refused for what the prerequisites' own rows say, which the machine
-/// sees none of: each must wait at a tip in the row's repository, at the tip the stack names,
-/// and sit shallow enough that the stack stays within the cap.
+/// sees none of: each entry new to the row's stack must wait in the row's repository at the tip
+/// named, and every entry counts toward the depth cap. Carried entries are not re-judged, or two
+/// moved prerequisites could never be followed one at a time; `submit` still refuses them.
 fn stack_adoption_refusal<B: Backend>(
     store: &Store<B>,
     key: &str,
@@ -697,7 +698,10 @@ fn stack_adoption_refusal<B: Backend>(
     else {
         return Ok(None);
     };
-    let own_repo = store.record(key)?.and_then(|r| r.value.repo);
+    let (carried, own_repo) = store
+        .record(key)?
+        .map(|r| (r.value.row.stack, r.value.repo))
+        .unwrap_or_default();
     let (mut stale, mut needed) = (Vec::new(), 1);
     for (prereq, tip) in stack {
         let Some(rec) = store.record(prereq)? else {
@@ -706,15 +710,17 @@ fn stack_adoption_refusal<B: Backend>(
                 why: "it has no lifecycle row".into(),
             }));
         };
-        if let Some(refusal) = bead::stack_target_refusal(
-            &rec.value.row,
-            rec.value.repo.as_deref(),
-            own_repo.as_deref(),
-        ) {
-            return Ok(Some(refusal));
-        }
-        if rec.value.row.tip.as_deref() != Some(tip.as_str()) {
-            stale.push(prereq.clone());
+        if carried.get(prereq) != Some(tip) {
+            if let Some(refusal) = bead::stack_target_refusal(
+                &rec.value.row,
+                rec.value.repo.as_deref(),
+                own_repo.as_deref(),
+            ) {
+                return Ok(Some(refusal));
+            }
+            if rec.value.row.tip.as_deref() != Some(tip.as_str()) {
+                stale.push(prereq.clone());
+            }
         }
         needed = needed.max(rec.value.row.stack_depth + 1);
     }
