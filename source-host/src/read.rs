@@ -2,7 +2,7 @@
 //! taken while the world is halted or the remedies lane is stopped carries why, so the row takes
 //! no step on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -179,6 +179,10 @@ pub trait Host: Sync {
     /// Runs one step's program without `scrub` in its environment; the error names it and how it
     /// failed.
     fn run(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String>;
+    /// [`Host::run`] for a command whose output the step reads.
+    fn output(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<String, String>;
+    /// The images the registered offline check policies name.
+    fn offline_images(&self) -> Result<BTreeSet<String>, String>;
     /// The program a step names, resolved as the reconciler's seams resolve it.
     fn seams(&self) -> Result<reconciler::Seams, String>;
     fn memo(&self) -> &Mutex<Memo>;
@@ -837,6 +841,15 @@ impl Host for Real {
 
     fn run(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String> {
         reconciler::run_remedy_step_without(program, args, scrub)
+    }
+
+    fn output(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<String, String> {
+        reconciler::run_cmd_stdout_without(program, args, scrub)
+    }
+
+    fn offline_images(&self) -> Result<BTreeSet<String>, String> {
+        let spec = spira_config::process::spec()?;
+        spira_config::check_policy::offline_images_in(Path::new(&spec))
     }
 
     fn seams(&self) -> Result<reconciler::Seams, String> {

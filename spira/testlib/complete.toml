@@ -615,6 +615,7 @@ testenv_sandbox_target_keep = 2
 testenv_build_hang_secs = 2222
 testenv_scratch_root = "/tmp/spira-testenv-scratch"
 container_backend = "podman"
+container_cleanup = "spira"
 docker_host = ""
 preflight_cache_root = "/tmp/spira-preflight-cache"
 testenv_foreign_target_max_gib = 40

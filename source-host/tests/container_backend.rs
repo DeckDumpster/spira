@@ -44,7 +44,7 @@ fn client(path: &Path, log: &Path, root: &Path, count: u32, check: &str) {
     testkit::write_exe(
         path,
         &format!(
-            "#!/bin/sh\n{check}\necho \"$*\" >> '{log}'\n[ \"$1\" = -H ] && shift 2\ncase \"$1\" in\ninfo) echo '{root}' ;;\nimages) printf '{images}' ;;\nesac\n",
+            "#!/bin/sh\n{check}\necho \"$*\" >> '{log}'\n[ \"$1\" = -H ] && shift 2\ncase \"$1\" in\ninfo) echo '{root}' ;;\nimages) printf '{images}' ;;\nimage) if [ \"$2\" = inspect ]; then echo '[]'; fi ;;\nesac\n",
             log = log.display(),
             root = root.display(),
         ),
@@ -132,6 +132,7 @@ fn drive(backend: &str) {
             ("SPIRA_DOLT_DATA", &at("store").to_string_lossy()),
             ("SPIRA_CONTAINER_BACKEND", backend),
             ("SPIRA_DOCKER_HOST", ENDPOINT),
+            ("SPIRA_CONTAINER_CLEANUP", "spira"),
         ],
     );
     let _env = testkit::env(&[
@@ -186,6 +187,8 @@ fn drive(backend: &str) {
             said(&format!("info --format {info}")),
             said("images --quiet --filter dangling=true"),
             "target-reap".to_string(),
+            said("images --all --quiet --no-trunc"),
+            said("image inspect x"),
             said("image prune -f"),
             said("volume prune -f"),
         ]
@@ -307,4 +310,256 @@ fn a_count_that_failed_is_not_run_again_within_the_same_reading() {
     let why = ask(&host, "images.read", "").err.unwrap();
     assert!(why.contains("podman images failed: "), "{why}");
     assert_eq!(lines(&dir.path().join("counts")), ["x"]);
+}
+
+/// Docker's image store on disk, one directory an image holding its `tags` and `digests`, with the
+/// documented selection: `image prune` without `-a` removes every image that has no tag.
+const STORE_CLIENT: &str = r#"#!/bin/sh
+echo "$*" >> '@CALLS@'
+[ "$1" = -H ] && shift 2
+S='@STORE@'
+list() {
+    sep=
+    printf '['
+    while read -r l; do printf '%s"%s"' "$sep" "$l"; sep=,; done < "$1"
+    printf ']'
+}
+case "$1 $2" in
+"images --all") for d in "$S"/*; do [ -d "$d" ] && echo "sha256:${d##*/}"; done ;;
+"image inspect")
+    shift 2
+    sep=
+    printf '['
+    for i; do
+        d="$S/${i#sha256:}"
+        printf '%s{"Id":"%s","RepoTags":' "$sep" "$i"; list "$d/tags"
+        printf ',"RepoDigests":'; list "$d/digests"; printf '}'
+        sep=,
+    done
+    echo ']' ;;
+"image tag") echo "$4" >> "$S/${3#sha256:}/tags" ;;
+"image rm")
+    for d in "$S"/*; do
+        grep -qxF "$3" "$d/tags" || continue
+        grep -vxF "$3" "$d/tags" > "$d/left"
+        mv "$d/left" "$d/tags"
+        [ -s "$d/tags" ] || rm -r "$d"
+    done ;;
+"image prune") for d in "$S"/*; do [ -s "$d/tags" ] || rm -r "$d"; done ;;
+esac
+exit 0
+"#;
+
+fn pinned(name: &str, hex: char) -> String {
+    format!(
+        "registry.example/{name}@sha256:{}",
+        hex.to_string().repeat(64)
+    )
+}
+
+/// A host whose declared backend holds its images in `store`, with `policies` registered.
+struct Disk {
+    dir: testkit::TempDir,
+    _env: testkit::EnvGuard,
+    host: Real,
+}
+
+impl Disk {
+    fn new(backend: &str, cleanup: &str, policies: &str) -> Disk {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let dir = testkit::TempDir::new("source-host-prune");
+        let at = |p: &str| dir.path().join(p);
+        for d in ["bin", "release/bin", "run", "store"] {
+            fs::create_dir_all(at(d)).unwrap();
+        }
+        for tool in RELEASE_TOOLS {
+            testkit::write_exe(at("release/bin").join(tool), "#!/bin/sh\nexit 0\n");
+        }
+        let calls = at("calls");
+        testkit::write_exe(
+            at("release/bin/target-reap"),
+            &format!("#!/bin/sh\necho target-reap >> '{}'\n", calls.display()),
+        );
+        testkit::write_exe(
+            at("bin").join(backend),
+            &STORE_CLIENT
+                .replace("@CALLS@", &calls.to_string_lossy())
+                .replace("@STORE@", &at("store").to_string_lossy()),
+        );
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[
+                ("SPIRA_RUN", &at("run").to_string_lossy()),
+                ("SPIRA_CONTAINER_BACKEND", backend),
+                ("SPIRA_DOCKER_HOST", ENDPOINT),
+                ("SPIRA_CONTAINER_CLEANUP", cleanup),
+            ],
+        );
+        let mut text = fs::read_to_string(&toml).unwrap();
+        text.push_str(policies);
+        fs::write(&toml, text).unwrap();
+        let env = testkit::env(&[
+            (spira_config::process::TOML_ENV, toml.to_str()),
+            (spira_config::RELEASE_ENV, at("release").to_str()),
+            (
+                "PATH",
+                Some(&format!("{}:{path}", at("bin").to_string_lossy())),
+            ),
+        ]);
+        Disk {
+            dir,
+            _env: env,
+            host: Real::default(),
+        }
+    }
+
+    /// Holds `image` by digest alone, as a preload does, plus any `tags`.
+    fn load(&self, image: &str, tags: &str) {
+        let hex = image.rsplit(':').next().unwrap();
+        let d = self.dir.path().join("store").join(hex);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("digests"), format!("{image}\n")).unwrap();
+        fs::write(d.join("tags"), tags).unwrap();
+    }
+
+    fn resolves(&self, image: &str) -> bool {
+        fs::read_dir(self.dir.path().join("store"))
+            .unwrap()
+            .any(|d| {
+                lines(&d.unwrap().path().join("digests"))
+                    .iter()
+                    .any(|l| l == image)
+            })
+    }
+
+    fn prune(&self) -> Response {
+        ask(&self.host, "host.disk.prune", r#"{"path":"store"}"#)
+    }
+
+    fn calls(&self) -> Vec<String> {
+        lines(&self.dir.path().join("calls"))
+    }
+
+    fn called(&self, end: &str) -> bool {
+        self.calls().iter().any(|c| c.ends_with(end))
+    }
+}
+
+/// An offline `queue.local` repository naming `check` and `round`, and one that names `online`
+/// under no isolation profile.
+fn policies(check: &str, round: &str, online: &str) -> String {
+    format!(
+        r#"
+[repo.scratch]
+path = "scratch"
+mode = "queue.local"
+[repo.scratch.check_policy]
+isolation = "offline"
+[[repo.scratch.check_policy.check]]
+name = "lint"
+argv = ["true"]
+image = "{check}"
+[[repo.scratch.check_policy.round_check]]
+name = "full"
+argv = ["true"]
+image = "{round}"
+
+[repo.online]
+path = "online"
+mode = "push"
+[[repo.online.check_policy.check]]
+name = "lint"
+argv = ["true"]
+image = "{online}"
+"#
+    )
+}
+
+fn keeps_the_offline_images(backend: &str) {
+    let (p, q, online, u) = (
+        pinned("img", 'a'),
+        pinned("round", 'b'),
+        pinned("online", 'c'),
+        pinned("unrelated", 'd'),
+    );
+    let disk = Disk::new(backend, "spira", &policies(&p, &q, &online));
+    for image in [&p, &q, &online, &u] {
+        disk.load(image, "");
+    }
+    let pruned = disk.prune();
+    assert_eq!(pruned.err, None);
+    assert!(disk.resolves(&p), "a check's image was removed");
+    assert!(disk.resolves(&q), "a round check's image was removed");
+    assert!(!disk.resolves(&online), "no offline policy names it");
+    assert!(!disk.resolves(&u), "an unrelated dangling image stayed");
+    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+}
+
+#[test_id(t0e71mo)]
+#[test]
+fn docker_prune_keeps_every_offline_policys_image_and_removes_the_rest() {
+    keeps_the_offline_images("docker");
+}
+
+#[test_id(tolk2p1)]
+#[test]
+fn podman_prune_keeps_every_offline_policys_image_and_removes_the_rest() {
+    keeps_the_offline_images("podman");
+}
+
+#[test_id(t7olgv8)]
+#[test]
+fn an_image_its_policy_stops_naming_is_removed_by_the_next_prune() {
+    let (p, moved) = (pinned("img", 'a'), pinned("img", 'e'));
+    let disk = Disk::new("podman", "spira", &policies(&p, &p, &p));
+    disk.load(&p, "");
+    assert_eq!(disk.prune().err, None);
+    assert!(disk.resolves(&p));
+
+    let toml = disk.dir.path().join(spira_config::FILE_NAME);
+    let text = fs::read_to_string(&toml).unwrap().replace(&p, &moved);
+    fs::write(&toml, text).unwrap();
+    disk.load(&moved, "");
+    assert_eq!(disk.prune().err, None);
+    assert!(disk.resolves(&moved));
+    assert!(!disk.resolves(&p), "the superseded image was kept for good");
+}
+
+#[test_id(thps2v0)]
+#[test]
+fn a_policy_unreadable_when_the_prune_reads_it_removes_no_image_and_is_named() {
+    let (p, u) = (pinned("img", 'a'), pinned("unrelated", 'd'));
+    let disk = Disk::new("podman", "spira", &policies(&p, &p, &p));
+    disk.load(&p, "");
+    disk.load(&u, "");
+    // The file breaks while the step runs: a document broken before it is refused whole.
+    let toml = disk.dir.path().join(spira_config::FILE_NAME);
+    testkit::write_exe(
+        disk.dir.path().join("release/bin/target-reap"),
+        &format!(
+            "#!/bin/sh\necho target-reap >> '{}'\necho '[repo.scratch.check_policy.broken]' >> '{}'\n",
+            disk.dir.path().join("calls").display(),
+            toml.display(),
+        ),
+    );
+    let why = disk.prune().err.expect("the step is refused");
+    assert!(why.contains("check policies"), "{why}");
+    assert!(why.contains("repo.scratch.check_policy"), "{why}");
+    assert!(disk.resolves(&p) && disk.resolves(&u));
+    assert_eq!(disk.calls(), ["target-reap", "volume prune -f"]);
+}
+
+#[test_id(t7gkw0g)]
+#[test]
+fn external_cleanup_reaps_build_targets_and_never_calls_the_container_client() {
+    let (p, u) = (pinned("img", 'a'), pinned("unrelated", 'd'));
+    let disk = Disk::new("podman", "external", &policies(&p, &p, &p));
+    disk.load(&p, "");
+    disk.load(&u, "");
+    let pruned = disk.prune();
+    assert_eq!(pruned.err, None);
+    let said = pruned.ok.unwrap();
+    assert!(said.contains("belongs to the deployment"), "{said}");
+    assert_eq!(disk.calls(), ["target-reap"]);
+    assert!(disk.resolves(&p) && disk.resolves(&u));
 }
