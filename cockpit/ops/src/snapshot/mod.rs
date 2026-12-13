@@ -360,7 +360,7 @@ mod tests {
         let named = frags(&[
             (
                 "cockpit.ratelim",
-                frag(Good, 1_000, &[("SP_RATELIM_7D_MIN", "1500")]),
+                frag(Good, 1_000, &[("SP_RATELIM0_7D_MIN", "1500")]),
             ),
             ("cockpit.core_detail", frag(Good, 1_000, &[(DUE, "1300")])),
         ]);

@@ -84,6 +84,7 @@ system-paths = { path = "../../system-paths" }
 cockpit-collect = { path = "../../cockpit-collect" }
 round-vm = { path = "../../round-vm" }
 ring = "0.17"
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 spira-pub = { path = "../../spira-pub" }
 
 [dev-dependencies]

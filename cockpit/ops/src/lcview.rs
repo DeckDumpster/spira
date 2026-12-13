@@ -47,33 +47,58 @@ pub enum FullAt {
     Unknown,
 }
 
-/// The account's 7-day window as the collector's rate-limit probe published it; every unread
+/// One rate-limit window; `None` where the account's reading has no live value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    pub pct: Option<i64>,
+    pub resets_at: Option<i64>,
+}
+
+/// One roster account's windows as the collector's rate-limit probe published them; every unread
 /// field is unknown, never zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Week {
-    pub pct: Option<i64>,
+pub struct AccountUsage {
+    pub name: String,
+    pub five_hour: UsageWindow,
+    pub seven_day: UsageWindow,
+    /// When the seven-day window fills.
     pub full: FullAt,
-    pub resets_at: Option<i64>,
     pub observed_at: Option<i64>,
 }
 
-impl Week {
-    /// `env` as the snapshot stores it: `SP_RATELIM_AGE` is when the window was observed and
-    /// `SP_RATELIM_7D_MIN` when it resets. The ETA's seconds count from the observation.
-    pub fn from_cockpit_env(env: &crate::health::model::Snapshot) -> Week {
-        let n = |key: &str| env.get(key).and_then(|v| v.parse::<i64>().ok());
-        Week {
-            pct: n("SP_RATELIM_7D_PCT"),
-            full: match (env.get("SP_RATELIM_7D_ETA"), n("SP_RATELIM_7D_ETA")) {
-                (Some("-"), _) => FullAt::NotBeforeReset,
-                (_, Some(0)) => FullAt::Full,
-                (_, Some(secs)) => n("SP_RATELIM_AGE")
-                    .map_or(FullAt::Unknown, |observed| FullAt::At(observed + secs)),
-                _ => FullAt::Unknown,
-            },
-            resets_at: n("SP_RATELIM_7D_MIN"),
-            observed_at: n("SP_RATELIM_AGE"),
-        }
+impl AccountUsage {
+    /// Every account of `env`, in roster order; none when the roster is unknown. `_AGE` is when
+    /// the reading was observed and `_MIN` when its window resets. The ETA's seconds count from
+    /// the observation.
+    pub fn roster_from_cockpit_env(env: &crate::health::model::Snapshot) -> Vec<AccountUsage> {
+        let count = env
+            .get("SP_RATELIM_N")
+            .and_then(|v| v.parse::<usize>().ok());
+        (0..count.unwrap_or(0))
+            .map(|i| {
+                let get = |suffix: &str| env.get(&format!("SP_RATELIM{i}_{suffix}"));
+                let n = |suffix: &str| get(suffix).and_then(|v| v.parse::<i64>().ok());
+                let window = |w: &str| UsageWindow {
+                    pct: n(&format!("{w}_PCT")),
+                    resets_at: n(&format!("{w}_MIN")),
+                };
+                let observed_at = n("AGE");
+                AccountUsage {
+                    name: get("NAME").unwrap_or("?").to_string(),
+                    five_hour: window("5H"),
+                    seven_day: window("7D"),
+                    full: match (get("7D_ETA"), n("7D_ETA")) {
+                        (Some("-"), _) => FullAt::NotBeforeReset,
+                        (_, Some(0)) => FullAt::Full,
+                        (_, Some(secs)) => {
+                            observed_at.map_or(FullAt::Unknown, |at| FullAt::At(at + secs))
+                        }
+                        _ => FullAt::Unknown,
+                    },
+                    observed_at,
+                }
+            })
+            .collect()
     }
 }
 
@@ -835,7 +860,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub inflight: Inflight,
     #[serde(default)]
-    pub week: Week,
+    pub accounts: Vec<AccountUsage>,
 }
 
 /// A source that failed this pass keeps its last good read instead of drawing an empty
@@ -1507,7 +1532,7 @@ pub struct View {
     /// Open epics, as the server rolled them up, ordered by repo then name.
     pub epics: Vec<EpicRow>,
     pub inflight: Inflight,
-    pub week: Week,
+    pub accounts: Vec<AccountUsage>,
 }
 
 const CHAIN: [&str; 7] = [
@@ -2427,7 +2452,7 @@ pub fn view(s: &Snapshot) -> View {
         base: s.base.clone(),
         epics: s.epics.clone(),
         inflight: s.inflight.clone(),
-        week: s.week.clone(),
+        accounts: s.accounts.clone(),
         ..Default::default()
     };
     v.flow = vec![

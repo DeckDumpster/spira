@@ -59,8 +59,6 @@ enum Shape {
     Since,
     /// Whole units of this many seconds since.
     SinceIn(i64),
-    /// Whole minutes until, never negative.
-    CountdownMinutes,
     /// Whole minutes until, negative once past.
     LeaseMinutes,
     /// `42s`, `3m`, `5h`, `2d`.
@@ -78,8 +76,7 @@ fn field<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
 fn shape(key: &str) -> Option<Shape> {
     use Shape::*;
     Some(match key {
-        "SP_SENTINEL_AGE" | "SP_OPS_AGE" | "SP_RATELIM_AGE" => Since,
-        "SP_RATELIM_7D_MIN" => CountdownMinutes,
+        "SP_SENTINEL_AGE" | "SP_OPS_AGE" => Since,
         "SP_UNSENT_OLDEST_H" | "SP_CLOSED_STRANDED_OLDEST_H" => SinceIn(3600),
         "SP_AWAITING_AGE" => Short,
         "SP_BATCHED_STRANDED_AGES" => Pairs,
@@ -124,7 +121,6 @@ pub fn age_form(key: &str, value: &str, now: i64) -> String {
             Some(match shape {
                 Shape::Since => (now - t).to_string(),
                 Shape::SinceIn(unit) => ((now - t) / unit).to_string(),
-                Shape::CountdownMinutes => ((t - now) / 60).max(0).to_string(),
                 Shape::LeaseMinutes => ((t - now) / 60).to_string(),
                 Shape::Short => age((now - t).max(0)),
                 Shape::Pairs => return None,
@@ -144,11 +140,8 @@ mod tests {
     #[test]
     fn each_stored_time_reads_as_the_age_text_the_snapshot_used_to_carry() {
         let ago = |s: i64| (NOW - s).to_string();
-        let ahead = |s: i64| (NOW + s).to_string();
         for (key, stored, shown) in [
             ("SP_SENTINEL_AGE", ago(5), "5"),
-            ("SP_RATELIM_7D_MIN", ahead(3_600), "60"),
-            ("SP_RATELIM_7D_MIN", ago(90), "0"),
             ("SP_UNSENT_OLDEST_H", ago(7_300), "2"),
             ("SP_CLOSED_STRANDED_OLDEST_H", ago(441 * 3600), "441"),
             ("SP_AWAITING_AGE", ago(180), "3m"),
@@ -172,7 +165,7 @@ mod tests {
     #[test]
     fn a_value_that_is_not_a_time_and_a_key_that_holds_no_age_pass_through() {
         for (key, value) in [
-            ("SP_RATELIM_AGE", "?"),
+            ("SP_OPS_AGE", "?"),
             ("SP_AWAITING_AGE", "-"),
             ("SP_AWAITING_N", "1"),
             ("SP_DWARF0_BEAD", "sp-a"),

@@ -13,7 +13,7 @@
 
 #[cfg(test)]
 use crate::lcview::TEAL;
-use crate::lcview::{ask_tag, cut, repo_tag, FullAt, View};
+use crate::lcview::{ask_tag, cut, repo_tag, AccountUsage, FullAt, UsageWindow, View};
 use std::collections::{HashMap, HashSet};
 
 const B: &str = "\x1b[1m";
@@ -232,71 +232,99 @@ fn banner(v: &View) -> Vec<String> {
     out
 }
 
-/// The width the week line must fit whole, whatever it has to say.
+/// The width each account's line must fit whole, whatever it has to say.
 const WEEK_COLS: usize = 84;
-/// Shortening steps, cumulative: separators, then filler words; never a reading.
+/// Shortening steps, cumulative: the estimate, separators, filler words, then a long name;
+/// never a reading.
 const TIGHTEST: u8 = 4;
+/// What the last step cuts an account's name to.
+const NAME_CUT: usize = 12;
 
-/// The 7-day window, pinned under the banner. Loom's header draws the same line.
+/// One line per roster account, pinned under the banner. Loom's header draws the same lines.
 pub fn week_lines(v: &View) -> Vec<String> {
-    let fitted = (0..TIGHTEST)
-        .map(|tight| week_clause(v, tight))
-        .find(|l| visible_len(l) <= WEEK_COLS)
-        .unwrap_or_else(|| week_clause(v, TIGHTEST));
-    vec![fitted]
+    if v.accounts.is_empty() {
+        return vec!["week ?".into()];
+    }
+    v.accounts
+        .iter()
+        .map(|a| {
+            (0..TIGHTEST)
+                .map(|tight| account_clause(a, v.now, tight))
+                .find(|l| visible_len(l) <= WEEK_COLS)
+                .unwrap_or_else(|| account_clause(a, v.now, TIGHTEST))
+        })
+        .collect()
 }
 
-fn separator(tight: u8) -> &'static str {
-    if tight >= 1 {
-        " "
+fn band(pct: i64) -> &'static str {
+    if pct >= 90 {
+        RED
+    } else if pct >= 70 {
+        YEL
     } else {
-        " · "
+        GRN
     }
 }
 
-pub(crate) fn week_clause(v: &View, tight: u8) -> String {
+/// `at` as a US Pacific clock time, with the weekday when it is not `now`'s day.
+fn pacific_clock(at: i64, now: i64) -> Option<String> {
+    let zone = jiff::tz::db().get("America/Los_Angeles").ok()?;
+    let zoned = |t| Some(jiff::Timestamp::from_second(t).ok()?.to_zoned(zone.clone()));
+    let (at, now) = (zoned(at)?, zoned(now)?);
+    let format = if at.date() == now.date() {
+        "%H:%M"
+    } else {
+        "%a %H:%M"
+    };
+    Some(at.strftime(format).to_string())
+}
+
+fn account_clause(a: &AccountUsage, now: i64, tight: u8) -> String {
     use crate::health::sections::RATELIM_STALE_SECS;
-    let w = &v.week;
-    if w.pct.is_none() && w.full == FullAt::Unknown && w.resets_at.is_none() {
-        return "week ?".into();
+    let name = if tight >= 4 {
+        cut(&a.name, NAME_CUT)
+    } else {
+        a.name.clone()
+    };
+    let sep = if tight >= 2 { " " } else { " · " };
+    let live = |w: UsageWindow| w.pct.is_some() || w.resets_at.is_some();
+    if a.observed_at.is_none() && !live(a.five_hour) && !live(a.seven_day) {
+        return format!("{name} ?");
     }
-    let until = |epoch: i64| ctx_meter::fmt::dur((epoch - v.now) as f64 / 60.0);
-    let pct = match w.pct {
-        Some(p) => format!(
-            "{}{p}%{R}",
-            if p >= 90 {
-                RED
-            } else if p >= 70 {
-                YEL
-            } else {
-                GRN
-            }
-        ),
-        None => "?".into(),
-    };
-    let lead = if tight >= 3 { "full " } else { "full in " };
-    let full = match w.full {
-        FullAt::At(at) => format!("{lead}~{}", until(at)),
-        FullAt::Full => format!("{RED}FULL{R}"),
-        FullAt::NotBeforeReset => if tight >= 3 {
-            "not full"
-        } else {
-            "not full before reset"
+    let resets = if tight >= 3 { "→" } else { "resets " };
+    let mut parts: Vec<String> = [("5h", a.five_hour), ("7d", a.seven_day)]
+        .into_iter()
+        .filter(|(_, w)| live(*w))
+        .map(|(label, w)| {
+            let pct = w.pct.map_or("?".into(), |p| format!("{}{p}%{R}", band(p)));
+            let reset = w
+                .resets_at
+                .and_then(|at| pacific_clock(at, now))
+                .unwrap_or_else(|| "?".into());
+            format!("{label} {pct} {resets}{reset}")
+        })
+        .collect();
+    if parts.is_empty() {
+        parts.push("no live window".into());
+    }
+    if tight == 0 && live(a.seven_day) {
+        parts.push(match a.full {
+            FullAt::At(at) => format!("full in ~{}", ctx_meter::fmt::dur((at - now) as f64 / 60.0)),
+            FullAt::Full => format!("{RED}FULL{R}"),
+            FullAt::NotBeforeReset => "not full before reset".into(),
+            FullAt::Unknown => "full in ?".into(),
+        });
+    }
+    let ago = if tight >= 3 { "" } else { " ago" };
+    match a.observed_at.map(|at| now - at) {
+        Some(age) if age >= RATELIM_STALE_SECS => {
+            let line = parts.join(sep);
+            return format!("{name} {line} {D}({}m{ago}){R}", age / 60);
         }
-        .into(),
-        FullAt::Unknown => format!("{lead}?"),
-    };
-    let reset = w.resets_at.map_or("?".into(), until);
-    let sep = separator(tight);
-    let stale = match w.observed_at.map(|at| v.now - at) {
-        Some(age) if age >= RATELIM_STALE_SECS => format!(
-            " {D}({}m{}){R}",
-            age / 60,
-            if tight >= 2 { "" } else { " ago" }
-        ),
-        _ => String::new(),
-    };
-    format!("week {pct}{sep}{full}{sep}resets {reset}{stale}")
+        Some(age) => parts.push(format!("{}m{ago}", age.max(0) / 60)),
+        None => parts.push("age ?".into()),
+    }
+    format!("{name} {}", parts.join(sep))
 }
 
 const WAITING_SHOWN: usize = 5;
@@ -1645,7 +1673,7 @@ apply();setInterval(tick,POLL_MS);";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lcview::{Item, RoundMember, RoundView, SmEdge, SmState, Week};
+    use crate::lcview::{Item, RoundMember, RoundView, SmEdge, SmState};
 
     fn strip(s: &str) -> String {
         let mut out = String::new();
@@ -1848,24 +1876,28 @@ mod tests {
 
     const NOW: i64 = 1_000_000;
 
-    fn live_week() -> Week {
-        Week {
-            pct: Some(13),
+    fn live_account() -> AccountUsage {
+        AccountUsage {
+            name: "builder".into(),
+            five_hour: UsageWindow::default(),
+            seven_day: UsageWindow {
+                pct: Some(13),
+                resets_at: Some(NOW + 8_970 * 60),
+            },
             full: FullAt::At(NOW + 101_000),
-            resets_at: Some(NOW + 8_970 * 60),
             observed_at: Some(NOW),
         }
     }
 
-    fn week_view(week: Week) -> View {
+    fn week_view(accounts: Vec<AccountUsage>) -> View {
         let read = crate::lcview::view(&crate::lcview::Snapshot {
             now: NOW,
-            week,
+            accounts,
             ..Default::default()
         });
         View {
             now: NOW,
-            week: read.week,
+            accounts: read.accounts,
             ..busy_view()
         }
     }
@@ -1880,10 +1912,55 @@ mod tests {
     #[test_id(tv2e4ex)]
     #[test]
     fn the_week_line_is_the_window_alone() {
-        let lines = week_lines(&week_view(live_week()));
+        let lines = week_lines(&week_view(vec![live_account()]));
         assert_eq!(lines.len(), 1, "{lines:#?}");
-        assert_eq!(strip(&lines[0]), "week 13% · full in ~1d4h · resets 6d5h");
-        assert!(week_frame(&week_view(live_week()))[1].contains("week 13%"));
+        assert_eq!(
+            strip(&lines[0]),
+            "builder 7d 13% resets Sun 11:16 · full in ~1d4h · 0m ago"
+        );
+        assert!(week_frame(&week_view(vec![live_account()]))[1].contains("7d 13%"));
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(ta2g07j)]
+    #[test]
+    fn every_roster_account_has_its_own_line_with_pacific_reset_times_and_age() {
+        // 2027-01-15 10:00 Pacific, a Friday.
+        let now: i64 = 1_800_000_000 + 10 * 3600;
+        let window = |pct: i64, reset: i64| serde_json::json!({"pct": pct, "resets_at": reset});
+        let none = serde_json::json!({"pct": null, "resets_at": null});
+        let snap: crate::lcview::Snapshot = serde_json::from_value(serde_json::json!({
+            "now": now, "release": "", "world": "", "base": "", "rows": [], "meta": {},
+            "on_base": {}, "ceiling": 0, "tails": {}, "errors": [],
+            "accounts": [
+                {"name": "builder", "five_hour": window(40, now + 3 * 3600),
+                 "seven_day": window(99, now + 2 * 86_400 + 11 * 3600),
+                 "full": "Unknown", "observed_at": now - 180},
+                {"name": "builder2", "five_hour": none,
+                 "seven_day": window(93, now + 20 * 3600),
+                 "full": "NotBeforeReset", "observed_at": now - 3600},
+                {"name": "builder3", "five_hour": none, "seven_day": none,
+                 "full": "Unknown", "observed_at": null},
+            ],
+        }))
+        .unwrap();
+        let lines = week_lines(&crate::lcview::view(&snap));
+        assert!(lines.iter().all(|l| visible_len(l) <= 84), "{lines:#?}");
+        let lines: Vec<String> = lines.iter().map(|l| strip(l)).collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        for want in [
+            "builder ",
+            "5h 40% resets 13:00",
+            "7d 99% resets Sun 21:00",
+            "3m ago",
+        ] {
+            assert!(lines[0].contains(want), "{want}: {lines:#?}");
+        }
+        for want in ["builder2 ", "7d 93% resets Sat 06:00", "(60m ago)"] {
+            assert!(lines[1].contains(want), "{want}: {lines:#?}");
+        }
+        assert!(!lines[1].contains("5h"), "{lines:#?}");
+        assert_eq!(lines[2], "builder3 ?", "{lines:#?}");
     }
 
     // covers: UC-cockpit-observability-52
@@ -1901,30 +1978,32 @@ mod tests {
     #[test]
     fn the_collectors_unknown_and_not_before_reset_answers_reach_the_week_line() {
         let read = |env: &str| {
-            week_frame(&week_view(Week::from_cockpit_env(
-                &crate::health::model::Snapshot::parse(env),
-            )))[1]
-                .clone()
+            let env = format!("SP_RATELIM_N='1'\nSP_RATELIM0_NAME='builder'\n{env}");
+            let env = crate::health::model::Snapshot::parse(&env);
+            week_frame(&week_view(AccountUsage::roster_from_cockpit_env(&env)))[1].clone()
         };
-        let observed = format!("SP_RATELIM_AGE='{NOW}'\n");
-        let unread = read("SP_RATELIM_7D_PCT='?'\nSP_RATELIM_7D_ETA='?'\nSP_RATELIM_7D_MIN='?'\nSP_RATELIM_AGE='?'\n");
-        assert!(unread.starts_with("week ?"), "{unread}");
+        let observed = format!("SP_RATELIM0_AGE='{NOW}'\n");
+        let unread = read("SP_RATELIM0_7D_PCT='?'\nSP_RATELIM0_7D_ETA='?'\nSP_RATELIM0_7D_MIN='?'\nSP_RATELIM0_AGE='?'\n");
+        assert!(unread.starts_with("builder ?"), "{unread}");
         let holds = read(&format!(
-            "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='{}'\n{observed}",
+            "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='-'\nSP_RATELIM0_7D_MIN='{}'\n{observed}",
             NOW + 8_970 * 60
         ));
         assert!(
-            holds.contains("· not full before reset · resets 6d5h"),
+            holds.contains("7d 13% resets Sun 11:16 · not full before reset ·"),
             "{holds}"
         );
         let full = read(&format!(
-            "SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\n{observed}"
+            "SP_RATELIM0_7D_PCT='100'\nSP_RATELIM0_7D_ETA='0'\n{observed}"
         ));
-        assert!(full.contains("week 100% · FULL · resets ?"), "{full}");
+        assert!(full.contains("7d 100% resets ? · FULL"), "{full}");
         let slope = read(&format!(
-            "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='?'\n{observed}"
+            "SP_RATELIM0_7D_PCT='13'\nSP_RATELIM0_7D_ETA='?'\n{observed}"
         ));
         assert!(slope.contains("· full in ? ·"), "{slope}");
+        let unrostered = crate::health::model::Snapshot::parse("SP_RATELIM_N='?'\n");
+        let none = week_view(AccountUsage::roster_from_cockpit_env(&unrostered));
+        assert_eq!(week_frame(&none)[1], "week ?");
     }
 
     // covers: UC-cockpit-observability-52
@@ -1932,14 +2011,14 @@ mod tests {
     #[test]
     fn a_reading_as_old_as_the_health_panes_stale_bound_carries_its_age() {
         let aged = |secs: i64| {
-            week_frame(&week_view(Week {
+            week_frame(&week_view(vec![AccountUsage {
                 observed_at: Some(NOW - secs),
-                ..live_week()
-            }))[1]
+                ..live_account()
+            }]))[1]
                 .clone()
         };
         assert!(
-            aged(3600).contains("resets 6d5h (60m ago)"),
+            aged(3600).contains("full in ~1d4h (60m ago)"),
             "{}",
             aged(3600)
         );
@@ -1952,15 +2031,18 @@ mod tests {
     #[test]
     fn the_week_is_coloured_by_the_health_bands() {
         let line = |p: i64| {
-            banner(&week_view(Week {
-                pct: Some(p),
-                ..live_week()
-            }))[1]
+            banner(&week_view(vec![AccountUsage {
+                seven_day: UsageWindow {
+                    pct: Some(p),
+                    ..live_account().seven_day
+                },
+                ..live_account()
+            }]))[1]
                 .clone()
         };
         for (p, colour) in [(69, GRN), (70, YEL), (89, YEL), (90, RED)] {
             assert!(
-                line(p).starts_with(&format!("week {colour}{p}%")),
+                line(p).starts_with(&format!("builder 7d {colour}{p}%")),
                 "{p}: {:?}",
                 line(p)
             );
@@ -1972,26 +2054,34 @@ mod tests {
     #[test]
     fn the_longest_week_line_still_fits_84_columns_with_every_reading_on_it() {
         let day = 23 * 3600 + 59 * 60;
-        for full in [
-            FullAt::At(NOW + day),
-            FullAt::Full,
-            FullAt::NotBeforeReset,
-            FullAt::Unknown,
-        ] {
-            let week = Week {
-                pct: Some(100),
-                full,
-                resets_at: Some(NOW + day),
-                observed_at: Some(NOW - 99_999 * 60),
-            };
-            let line = strip(&banner(&week_view(week))[1]);
-            assert!(line.chars().count() <= 84, "{line}");
-            assert!(
-                line.contains("week 100%")
-                    && line.contains("resets 23h59m")
-                    && line.contains("(99999m"),
-                "{line}"
-            );
+        let window = UsageWindow {
+            pct: Some(100),
+            resets_at: Some(NOW + day),
+        };
+        for name in ["builder3", "a-config-directory-with-a-long-name"] {
+            for full in [
+                FullAt::At(NOW + day),
+                FullAt::Full,
+                FullAt::NotBeforeReset,
+                FullAt::Unknown,
+            ] {
+                let account = AccountUsage {
+                    name: name.into(),
+                    five_hour: window,
+                    seven_day: window,
+                    full,
+                    observed_at: Some(NOW - 99_999 * 60),
+                };
+                let line = strip(&banner(&week_view(vec![account]))[1]);
+                assert!(line.chars().count() <= 84, "{line}");
+                assert!(
+                    line.contains("5h 100%")
+                        && line.contains("7d 100%")
+                        && line.matches("Tue 05:45").count() == 2
+                        && line.contains("(99999m"),
+                    "{line}"
+                );
+            }
         }
     }
 

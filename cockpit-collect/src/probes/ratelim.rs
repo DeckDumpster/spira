@@ -1,7 +1,6 @@
-//! `ratelim_keys` — the seven-day window of the builder account whose reading was seen last, read
-//! from that account's own reading file under `<run>/account-reading.d` and from nothing else.
-//! The ETA is extrapolated from the readings the probe has itself seen for the account over the
-//! last day, held in memory.
+//! `ratelim_keys` — every builder account in roster order, each read from its own reading file
+//! under `<run>/account-reading.d` and from nothing else. An ETA is extrapolated from the
+//! readings the probe has itself seen for the account over the last day, held in memory.
 
 use super::windowed::Windowed;
 use super::{push, Kv};
@@ -10,19 +9,6 @@ use spira_config::claude_usage::{self, Held};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-const KEYS: &[&str] = &[
-    "SP_RATELIM_7D_PCT",
-    "SP_RATELIM_7D_ETA",
-    "SP_RATELIM_7D_MIN",
-    "SP_RATELIM_AGE",
-];
-
-fn all_question_marks() -> Kv {
-    KEYS.iter()
-        .map(|k| (k.to_string(), "?".to_string()))
-        .collect()
-}
 
 const DAY: i64 = 86_400;
 /// Readings are whole percents; half a point keeps float error from hiding a step.
@@ -117,26 +103,21 @@ struct Accounts {
     by_dir: HashMap<PathBuf, Account>,
 }
 
-/// One account's keys, and the stamp its age is.
+/// One account's live windows, its seven-day estimate and the stamp its age counts from.
 struct Published {
-    kv: Kv,
-    age: Option<i64>,
+    five: Option<Held>,
+    seven: Option<Held>,
+    eta: String,
+    age: i64,
 }
 
 impl Account {
-    fn publish(&mut self, run: &Path, dir: &Path, now: i64) -> Published {
-        let unread = || Published {
-            kv: all_question_marks(),
-            age: None,
-        };
-        let Some(reading) = claude_usage::read(run, dir) else {
-            return unread();
-        };
+    /// `None` for an account with no reading.
+    fn publish(&mut self, run: &Path, dir: &Path, now: i64) -> Option<Published> {
+        let reading = claude_usage::read(run, dir)?;
         let live = |h: Option<Held>| h.filter(|h| h.reset > now);
-        let seven = live(reading.seven_day);
-        let (Some(seen), Some(age)) = (reading.seen(), reading.age_stamp()) else {
-            return unread();
-        };
+        let (five, seven) = (live(reading.five_hour), live(reading.seven_day));
+        let (seen, age) = (reading.seen()?, reading.age_stamp()?);
 
         if self.rows.back().map(|r| r.0) != Some(seen) {
             self.rows.push_back((seen, seven.map(|h| h.util)));
@@ -155,40 +136,71 @@ impl Account {
             rows: (self.rows.len(), self.rows.back().map(|r| r.0)),
         };
         let rows = &self.rows;
-        let mut kv = self.eta.answer(
+        let held = self.eta.answer(
             input,
             |was, is| was != is,
             None,
             now,
             || {
-                let mut kv = Kv::new();
-                push(
-                    &mut kv,
-                    "SP_RATELIM_7D_ETA",
-                    eta_7d(rows, seven.map(|h| h.util), seven.map(|h| h.reset), now),
-                );
-                kv
+                let eta = eta_7d(rows, seven.map(|h| h.util), seven.map(|h| h.reset), now);
+                vec![("eta".to_string(), eta)]
             },
         );
-        push(
-            &mut kv,
-            "SP_RATELIM_7D_PCT",
-            seven.map_or("-".to_string(), |h| (h.util * 100.0).round().to_string()),
-        );
-        push(
-            &mut kv,
-            "SP_RATELIM_7D_MIN",
-            seven.map_or("-".to_string(), |h| h.reset.to_string()),
-        );
-        push(&mut kv, "SP_RATELIM_AGE", age.to_string());
-        Published { kv, age: Some(age) }
+        let eta = held.into_iter().next().map_or("?".to_string(), |(_, v)| v);
+        Some(Published {
+            five,
+            seven,
+            eta,
+            age,
+        })
     }
+}
+
+/// The config directory's last component names the account.
+fn account_name(dir: &Path) -> String {
+    dir.file_name()
+        .unwrap_or(dir.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `SP_RATELIM<i>_*`: `-` for a window with no live value, `?` for an account with no reading.
+fn push_account(kv: &mut Kv, i: usize, name: String, published: Option<Published>) {
+    let window = |h: Option<Held>| match h {
+        Some(h) => ((h.util * 100.0).round().to_string(), h.reset.to_string()),
+        None => ("-".to_string(), "-".to_string()),
+    };
+    let [five_pct, five_min, seven_pct, seven_min, eta, age] = match published {
+        Some(p) => {
+            let (five, seven) = (window(p.five), window(p.seven));
+            [five.0, five.1, seven.0, seven.1, p.eta, p.age.to_string()]
+        }
+        None => std::array::from_fn(|_| "?".to_string()),
+    };
+    for (suffix, value) in [
+        ("NAME", name),
+        ("5H_PCT", five_pct),
+        ("5H_MIN", five_min),
+        ("7D_PCT", seven_pct),
+        ("7D_MIN", seven_min),
+        ("7D_ETA", eta),
+        ("AGE", age),
+    ] {
+        push(kv, &format!("SP_RATELIM{i}_{suffix}"), value);
+    }
+}
+
+/// A roster that names no account: the count itself is unknown.
+fn no_accounts() -> Kv {
+    let mut kv = Kv::new();
+    push(&mut kv, "SP_RATELIM_N", "?".to_string());
+    kv
 }
 
 static ACCOUNTS: Mutex<Option<Accounts>> = Mutex::new(None);
 
-/// The builder's accounts in list order; a config that cannot be read names none, so every
-/// key is `?` rather than a guess at a default account.
+/// The builder's accounts in list order; a config that cannot be read names none, so the count
+/// is `?` rather than a guess at a default account.
 fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
     let Ok(spec) = spec else { return Vec::new() };
     spira_config::load(Path::new(&spec))
@@ -199,9 +211,6 @@ fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
 
 pub fn ratelim_keys() -> Kv {
     let dirs = builder_dirs(spira_config::process::spec());
-    if dirs.is_empty() {
-        return all_question_marks();
-    }
     ratelim_in(&ACCOUNTS, &io::run_dir(), &dirs, io::now())
 }
 
@@ -214,18 +223,20 @@ fn ratelim_in(held: &Mutex<Option<Accounts>>, run: &Path, dirs: &[PathBuf], now:
         run: run.to_path_buf(),
         ..Accounts::default()
     });
-    let mut latest: Option<(i64, Kv)> = None;
-    for dir in dirs {
-        let Published { kv, age } = accounts
+    if dirs.is_empty() {
+        return no_accounts();
+    }
+    let mut kv = Kv::new();
+    push(&mut kv, "SP_RATELIM_N", dirs.len().to_string());
+    for (i, dir) in dirs.iter().enumerate() {
+        let published = accounts
             .by_dir
             .entry(dir.clone())
             .or_default()
             .publish(run, dir, now);
-        if let Some(age) = age.filter(|a| latest.as_ref().is_none_or(|(best, _)| a > best)) {
-            latest = Some((age, kv));
-        }
+        push_account(&mut kv, i, account_name(dir), published);
     }
-    latest.map_or_else(all_question_marks, |(_, kv)| kv)
+    kv
 }
 
 #[cfg(test)]
@@ -283,28 +294,58 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-16
-    #[test_id(tj7wxst)]
+    #[test_id(tv221dy)]
     #[test]
-    fn the_keys_are_the_account_whose_reading_was_seen_last() {
-        let run = testkit::TempDir::new("ratelim-two");
-        let (a, b) = (Path::new("acc/builder"), Path::new("acc/builder2"));
-        let (r, x) = (NOW + 2 * DAY, 3 * DAY);
-        let (t0, t1) = (NOW - 600, NOW - 60);
-        put(run.path(), a, None, Some((0.17, r + x)), t0);
-        put(run.path(), b, None, Some((0.11, r)), t1);
-        let k = pass(&Mutex::new(None), run.path(), &[a, b], NOW);
-        assert_eq!(
-            k.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+    fn every_roster_account_is_published_in_roster_order_with_both_windows() {
+        let run = testkit::TempDir::new("ratelim-roster");
+        let (a, b, c) = (
+            Path::new("acc/builder"),
+            Path::new("acc/builder2"),
+            Path::new("acc/builder3"),
+        );
+        let (five, seven) = (NOW + 3600, NOW + 2 * DAY);
+        put(
+            run.path(),
+            a,
+            Some((0.40, five)),
+            Some((0.99, seven)),
+            NOW - 600,
+        );
+        put(run.path(), b, None, Some((0.93, seven + DAY)), NOW - 60);
+        let k = pass(&Mutex::new(None), run.path(), &[a, b, c], NOW);
+        let row = |i: usize| {
             [
-                "SP_RATELIM_7D_ETA",
-                "SP_RATELIM_7D_PCT",
-                "SP_RATELIM_7D_MIN",
-                "SP_RATELIM_AGE"
+                "NAME", "5H_PCT", "5H_MIN", "7D_PCT", "7D_MIN", "7D_ETA", "AGE",
+            ]
+            .map(|s| get(&k, &format!("SP_RATELIM{i}_{s}")).to_string())
+        };
+        assert_eq!(get(&k, "SP_RATELIM_N"), "3");
+        let text = |i: i64| i.to_string();
+        assert_eq!(
+            row(0),
+            [
+                "builder".to_string(),
+                "40".into(),
+                text(five),
+                "99".into(),
+                text(seven),
+                "?".into(),
+                text(NOW - 600)
             ]
         );
-        assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "11");
-        assert_eq!(get(&k, "SP_RATELIM_7D_MIN"), r.to_string());
-        assert_eq!(get(&k, "SP_RATELIM_AGE"), t1.to_string());
+        assert_eq!(
+            row(1),
+            [
+                "builder2".to_string(),
+                "-".into(),
+                "-".into(),
+                "93".into(),
+                text(seven + DAY),
+                "?".into(),
+                text(NOW - 60)
+            ]
+        );
+        assert_eq!(row(2), ["builder3", "?", "?", "?", "?", "?", "?"]);
     }
 
     // covers: UC-cockpit-observability-16
@@ -321,14 +362,9 @@ mod tests {
             NOW - 30,
         );
         let k = pass(&Mutex::new(None), run.path(), &[a, b], NOW);
-        assert_eq!(
-            get(&k, "SP_RATELIM_7D_PCT"),
-            "11",
-            "the keys are the account that has a reading"
-        );
-        let k = pass(&Mutex::new(None), run.path(), &[a], NOW);
-        assert!(k.iter().all(|(_, v)| v == "?"), "{k:?}");
-        assert_eq!(k.len(), 4);
+        assert_eq!(get(&k, "SP_RATELIM0_7D_PCT"), "?");
+        assert_eq!(get(&k, "SP_RATELIM0_AGE"), "?");
+        assert_eq!(get(&k, "SP_RATELIM1_7D_PCT"), "11");
     }
 
     #[test_id(thzdxb3)]
@@ -345,7 +381,7 @@ mod tests {
         );
         let k = pass(&Mutex::new(None), run.path(), &[a], NOW + 60);
         assert_eq!(
-            (get(&k, "SP_RATELIM_7D_PCT"), get(&k, "SP_RATELIM_7D_MIN")),
+            (get(&k, "SP_RATELIM0_7D_PCT"), get(&k, "SP_RATELIM0_7D_MIN")),
             ("-", "-")
         );
     }
@@ -364,7 +400,7 @@ mod tests {
             put(run.path(), b, None, Some((ub, reset)), t + 10);
             k = pass(&held, run.path(), &[a, b], t + 10);
         }
-        assert_eta(get(&k, "SP_RATELIM_7D_ETA"), 0.12, 0.02, 3600);
+        assert_eta(get(&k, "SP_RATELIM1_7D_ETA"), 0.12, 0.02, 3600);
     }
 
     #[test_id(tu9m0u8)]
@@ -378,14 +414,14 @@ mod tests {
         pass(&held, run.path(), &[a], NOW - 7200);
         put(run.path(), a, None, Some((0.12, reset)), NOW - 3600);
         let first = pass(&held, run.path(), &[a], NOW - 3600);
-        assert_eta(get(&first, "SP_RATELIM_7D_ETA"), 0.12, 0.02, 3600);
+        assert_eta(get(&first, "SP_RATELIM0_7D_ETA"), 0.12, 0.02, 3600);
         let later = pass(&held, run.path(), &[a], NOW);
         assert_eq!(
-            get(&later, "SP_RATELIM_7D_ETA"),
-            get(&first, "SP_RATELIM_7D_ETA")
+            get(&later, "SP_RATELIM0_7D_ETA"),
+            get(&first, "SP_RATELIM0_7D_ETA")
         );
         let restarted = pass(&Mutex::new(None), run.path(), &[a], NOW);
-        assert_eq!(get(&restarted, "SP_RATELIM_7D_ETA"), "?");
+        assert_eq!(get(&restarted, "SP_RATELIM0_7D_ETA"), "?");
     }
 
     #[test_id(tim46mu)]
@@ -397,7 +433,7 @@ mod tests {
             &[],
             NOW,
         );
-        assert_eq!(k.len(), 4);
+        assert_eq!(k.len(), 1);
         assert!(k.iter().all(|(_, v)| v == "?"), "{k:?}");
     }
 
@@ -415,8 +451,8 @@ mod tests {
             ("SPIRA_RUN", run.to_str()),
         ]);
         let k = ratelim_keys();
-        assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "?");
-        assert_eq!(k.len(), 4);
+        assert_eq!(get(&k, "SP_RATELIM_N"), "?");
+        assert_eq!(k.len(), 1);
     }
 
     #[test_id(t57noeq)]
@@ -428,7 +464,7 @@ mod tests {
         let age = || {
             get(
                 &pass(&Mutex::new(None), run.path(), &[a], NOW),
-                "SP_RATELIM_AGE",
+                "SP_RATELIM0_AGE",
             )
             .to_string()
         };
