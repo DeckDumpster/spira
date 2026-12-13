@@ -13,6 +13,8 @@
 use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::{BufRead, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -438,9 +440,59 @@ pub fn route(
     }
 }
 
-/// Removes the least recently used branch targets under `root` past `keep`, never `current`.
-/// Returns the paths removed. A target's age is its directory's mtime, which every run touches.
+/// A run's hold on its target: a shared lock on the directory, freed by drop or by the holder
+/// dying.
+pub struct InUse {
+    _dir: fs::File,
+}
+
+fn flock(f: &fs::File, op: i32) -> std::io::Result<()> {
+    loop {
+        // SAFETY: flock on a descriptor we borrow; released when the File is dropped.
+        if unsafe { libc::flock(f.as_raw_fd(), op) } == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// Creates `target` and holds it against [`prune_targets`] until the returned value drops.
+pub fn hold_target(target: &Path) -> std::io::Result<InUse> {
+    loop {
+        fs::create_dir_all(target)?;
+        let dir = match fs::File::open(target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        flock(&dir, libc::LOCK_SH)?;
+        // A prune may have removed the directory before the lock was ours.
+        match fs::metadata(target) {
+            Ok(now) if now.ino() == dir.metadata()?.ino() => return Ok(InUse { _dir: dir }),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+}
+
+/// The exclusive lock on a target no run holds; `None` when one does, or it cannot be told.
+fn idle(target: &Path) -> Option<fs::File> {
+    let dir = fs::File::open(target).ok()?;
+    flock(&dir, libc::LOCK_EX | libc::LOCK_NB).ok()?;
+    Some(dir)
+}
+
+/// Removes the least recently used idle branch targets under `root` past `keep`, never
+/// `current`. A target a run holds ([`hold_target`]) is neither counted nor removed. Returns the
+/// paths removed. A target's age is its directory's mtime, which every run touches.
 pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
+    // One prune at a time: another's lock on an idle target would read here as a run holding it.
+    let Ok(_pruning) = fs::File::open(root).and_then(|r| flock(&r, libc::LOCK_EX).map(|()| r))
+    else {
+        return Vec::new();
+    };
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -459,12 +511,15 @@ pub fn prune_targets(root: &Path, current: &Path, keep: usize) -> Vec<PathBuf> {
         })
         .collect();
     dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut kept = usize::from(dirs.iter().any(|(_, p)| p == current));
+    let mut kept = usize::from(dirs.iter().any(|(_, p)| p == current) && idle(current).is_some());
     let mut removed = Vec::new();
     for (_, p) in dirs {
         if p == current {
             continue;
         }
+        let Some(_lock) = idle(&p) else {
+            continue;
+        };
         if kept < keep {
             kept += 1;
         } else if fs::remove_dir_all(&p).is_ok() {
@@ -1165,6 +1220,32 @@ mod tests {
             None,
             "an empty root must not make a store in the cwd"
         );
+    }
+
+    #[test_id(t35wf9m)]
+    #[test]
+    fn a_target_a_live_run_holds_is_neither_counted_nor_removed() {
+        let d = testkit::TempDir::new("sandbox-prune-held");
+        let mk = |n: &str, age: u64| {
+            let p = d.path().join(n);
+            fs::create_dir(&p).unwrap();
+            fs::File::open(&p)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            p
+        };
+        let live = mk("t-live", 400);
+        let held = hold_target(&live).unwrap();
+        let current = mk("t-current", 10);
+        let newer = mk("t-newer", 100);
+        let middle = mk("t-middle", 200);
+        let older = mk("t-older", 300);
+        let gone = prune_targets(d.path(), &current, 2);
+        assert_eq!(gone, [middle, older]);
+        assert!(live.exists() && current.exists() && newer.exists());
+        drop(held);
+        assert_eq!(prune_targets(d.path(), &current, 2), [live]);
     }
 
     #[test_id(ttc2c7f)]

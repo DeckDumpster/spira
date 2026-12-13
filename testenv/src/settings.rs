@@ -107,7 +107,7 @@ pub struct Settings {
     /// sp-yx0yu9: where the sandbox keeps each branch's cargo target
     /// (`SPIRA_TESTENV_SANDBOX_TARGET_ROOT`); empty refuses a sandbox run.
     pub sandbox_target_root: String,
-    /// sp-7p5la8: the most branch targets the sandbox keeps (`SPIRA_TESTENV_SANDBOX_TARGET_KEEP`).
+    /// The most idle branch targets the sandbox keeps (`SPIRA_TESTENV_SANDBOX_TARGET_KEEP`).
     pub sandbox_target_keep: usize,
     /// Task limit of each container testenv starts (`SPIRA_TESTENV_PIDS_LIMIT`).
     pub pids_limit: u64,

@@ -3420,6 +3420,29 @@ fn no_nextest(deps: &Deps, runner: &str, ran: usize) -> Finish {
     Finish::fault(2, "unit-no-nextest", ran)
 }
 
+/// Ends the run's hold on its branch target and prunes the root, however the run returns.
+struct BranchTarget<'a, 'd> {
+    held: Option<crate::sandbox::InUse>,
+    root: &'a Path,
+    target: PathBuf,
+    keep: usize,
+    deps: &'a Deps<'d>,
+}
+
+impl Drop for BranchTarget<'_, '_> {
+    fn drop(&mut self) {
+        // Its age for a later prune is when it was last used, not when this run began.
+        crate::sandbox::touch(&self.target);
+        self.held = None;
+        for gone in crate::sandbox::prune_targets(self.root, &self.target, self.keep) {
+            self.deps.log(&format!(
+                "unit-tests: pruned the least recently used sandbox target {}",
+                gone.display()
+            ));
+        }
+    }
+}
+
 /// A filtered unit run in the sandbox (sp-yx0yu9): `spira/unit-tests.sh` under bwrap in this
 /// run's worktree, its cargo target kept per branch under `testenv.sandbox_target_root`. The
 /// same `.out`/`.result` files and verdict as the container path; no image, volume or test DB.
@@ -3458,13 +3481,34 @@ fn run_sandboxed(
         deps.log("unit-tests: runner=sandbox: HOME is not set — the sandbox replaces it and binds the toolchain back under it");
         return Finish::fault(2, "sandbox-home", 0);
     };
-    let _ = fs::create_dir_all(&target);
+    let root = s.sandbox_target_root.trim();
+    // Held for the run; the owned directory is not under the root, so nothing prunes it.
+    let _branch_target = if is_owned {
+        let _ = fs::create_dir_all(&target);
+        None
+    } else {
+        match crate::sandbox::hold_target(&target) {
+            Ok(held) => Some(BranchTarget {
+                held: Some(held),
+                root: Path::new(root),
+                target: target.clone(),
+                keep: s.sandbox_target_keep,
+                deps,
+            }),
+            Err(e) => {
+                deps.log(&format!(
+                    "unit-tests: runner=sandbox: cannot hold {}: {e}",
+                    target.display()
+                ));
+                return Finish::fault(2, "sandbox-target", 0);
+            }
+        }
+    };
     crate::sandbox::touch(&target);
     let threads = match plan_test_step(deps, s, tree) {
         Ok(t) => t,
         Err(fault) => return fault,
     };
-    let root = s.sandbox_target_root.trim();
     let profile =
         crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
     let out = results.join(format!("{script}.out"));
@@ -3511,17 +3555,6 @@ fn run_sandboxed(
         repo,
         &clean_sink(),
     );
-    let pruned = if !is_owned && !root.is_empty() {
-        crate::sandbox::prune_targets(Path::new(root), &target, s.sandbox_target_keep)
-    } else {
-        Vec::new()
-    };
-    for gone in pruned {
-        deps.log(&format!(
-            "unit-tests: pruned the least recently used sandbox target {}",
-            gone.display()
-        ));
-    }
     let text = fs::read_to_string(&out).unwrap_or_default();
     let compiled = text
         .lines()

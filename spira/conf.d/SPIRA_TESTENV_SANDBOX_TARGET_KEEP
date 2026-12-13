@@ -1,9 +1,8 @@
 TYPE=u32
 GROUP=testenv
-DOC=THE MOST BRANCH TARGETS THE UNIT SANDBOX KEEPS under SPIRA_TESTENV_SANDBOX_TARGET_ROOT; after a run the least recently used beyond this are removed, never the one just used.
+DOC=THE MOST IDLE BRANCH TARGETS THE UNIT SANDBOX KEEPS under SPIRA_TESTENV_SANDBOX_TARGET_ROOT, a few GB each. Dependencies stay warm in the shared .sccache store whatever is kept; an idle target only saves its branch's next amend the workspace compile and link. A target a live run holds is not counted or removed.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # THE MOST BRANCH TARGETS THE UNIT SANDBOX KEEPS (sp-7p5la8). Each is one branch's cargo
-    # target, a few GiB; after a run the least recently used past this count are removed, never
-    # the one just used. A removed branch's next run compiles its dependencies again.
-    : "${SPIRA_TESTENV_SANDBOX_TARGET_KEEP:=24}"
+    # THE MOST IDLE BRANCH TARGETS THE UNIT SANDBOX KEEPS, a few GB each. Dependencies are
+    # warm through the shared .sccache store, so a target saves only its branch's next amend.
+    : "${SPIRA_TESTENV_SANDBOX_TARGET_KEEP:=2}"
 SPIRA_CONF_DEFAULT_EOF
