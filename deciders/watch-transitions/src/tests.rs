@@ -2,6 +2,7 @@ use super::*;
 
 const NOW: u64 = 100_000;
 const NOW_MS: u64 = NOW * 1000;
+const GRACE_S: u64 = 240;
 
 fn cfg() -> Config {
     Config {
@@ -23,6 +24,7 @@ fn cfg() -> Config {
         repo_map: "fixture/map".into(),
         activation_bound_s: 90,
         run: "fixture/run".into(),
+        grace_s: GRACE_S,
     }
 }
 
@@ -958,4 +960,179 @@ mod marks {
         assert_eq!(part_of("mark_gated.backoffs", ""), ("the gate back-off records".to_string(), false));
         assert_eq!(part_of("whatever", "").0, "the observe's own start");
     }
+}
+
+const GRACE_END_MS: u64 = NOW_MS + GRACE_S * 1000;
+
+/// The turns of one observe that timed out at `at_ms` with `open` the phase it was in: the
+/// timeout, then the read of what stood.
+fn timed_out_at(carry: &Carry, at_ms: u64, open: (&str, bool)) -> [Decision<Carry>; 2] {
+    let timed_out = call(
+        answered(
+            OBSERVE,
+            "{}",
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
+        &facts(),
+        carry,
+        at_ms,
+    );
+    let [unasked] = &requested(&timed_out, UNANSWERED)[..] else {
+        panic!("the read of what stood: {:?}", timed_out.effects);
+    };
+    let found = Unanswered {
+        open: Some((open.0.to_string(), open.1)),
+        ..Default::default()
+    };
+    let read = call(
+        answered(
+            UNANSWERED,
+            &unasked.input,
+            Outcome::Succeeded(serde_json::to_string(&found).unwrap()),
+        ),
+        &facts(),
+        &timed_out.carry,
+        at_ms,
+    );
+    [timed_out, read]
+}
+
+const START_PHASE: (&str, bool) = ("the observe's own start had not answered", false);
+
+fn pages(turns: &[Decision<Carry>]) -> String {
+    turns.iter().flat_map(published).collect()
+}
+
+#[test_id(twtn4bd)]
+#[test]
+fn one_timed_out_observe_followed_by_a_good_one_publishes_nothing() {
+    let [timed_out, read] = timed_out_at(&Carry::default(), NOW_MS, START_PHASE);
+    assert!(logged(&read).contains("WAIT BLIND: the observe timed out"), "{}", logged(&read));
+    let good = Snapshot {
+        readable: true,
+        ..Default::default()
+    };
+    let answered = call(observed(&good), &facts(), &read.carry, NOW_MS + 60_000);
+    assert_eq!(pages(&[timed_out, read, answered]), "");
+}
+
+#[test_id(t4ktu0f)]
+#[test]
+fn observes_that_keep_timing_out_are_blind_once_on_the_first_turn_past_the_grace() {
+    let mut carry = Carry::default();
+    let mut said = vec![];
+    for at_ms in [NOW_MS, NOW_MS + 100_000, GRACE_END_MS - 1, GRACE_END_MS, GRACE_END_MS + 100_000] {
+        let turns = timed_out_at(&carry, at_ms, START_PHASE);
+        said.extend(turns.iter().flat_map(published).map(|p| (at_ms, p)));
+        if at_ms < GRACE_END_MS {
+            assert_eq!(turns[1].next_wake_ms, Some(GRACE_END_MS), "at {at_ms}");
+        } else {
+            assert_ne!(turns[1].next_wake_ms, Some(GRACE_END_MS), "a passed deadline is not re-armed");
+        }
+        carry = turns[1].carry.clone();
+    }
+    let [(at, page)] = &said[..] else {
+        panic!("BLIND once: {said:?}");
+    };
+    assert_eq!(*at, GRACE_END_MS);
+    assert!(page.contains("P0 BLIND: the observe could not finish (the observe timed out: the observe's own start"), "{page}");
+    assert!(page.contains("this is not an all-clear"), "{page}");
+}
+
+#[test_id(tmn2kdd)]
+#[test]
+fn the_wake_at_the_graces_end_survives_turns_that_read_nothing() {
+    let [timed_out, read] = timed_out_at(&Carry::default(), NOW_MS, START_PHASE);
+    assert_eq!(read.next_wake_ms, Some(GRACE_END_MS));
+    let woke = call(Event::Woke, &facts(), &read.carry, NOW_MS + 1_000);
+    assert_eq!(woke.next_wake_ms, Some(GRACE_END_MS));
+    let again = call(
+        answered(OBSERVE, "{}", Outcome::TimedOut { lost_at_restart: false }),
+        &facts(),
+        &woke.carry,
+        NOW_MS + 30_000,
+    );
+    assert_eq!(again.next_wake_ms, Some(GRACE_END_MS));
+    let logged_late = call(
+        answered(LOG_APPEND, "{}", Outcome::Succeeded(String::new())),
+        &facts(),
+        &again.carry,
+        NOW_MS + 31_000,
+    );
+    assert_eq!(logged_late.next_wake_ms, Some(GRACE_END_MS));
+    assert_eq!(pages(&[timed_out, read, woke, again, logged_late]), "");
+}
+
+#[test_id(t6i8qlz)]
+#[test]
+fn an_observe_the_worker_cut_itself_waits_the_grace_like_a_timeout() {
+    let cut = Snapshot {
+        not_store: true,
+        ..blind("the observe's own start had not answered in its bound of 25 s")
+    };
+    let one = call(observed(&cut), &facts(), &Carry::default(), NOW_MS);
+    assert_eq!(published(&one), Vec::<String>::new());
+    assert_eq!(one.next_wake_ms, Some(GRACE_END_MS));
+    let two = call(observed(&cut), &facts(), &one.carry, GRACE_END_MS);
+    assert!(published(&two).concat().contains("the observe could not finish"), "{:?}", two.effects);
+}
+
+#[test_id(t7gwmbi)]
+#[test]
+fn an_observe_that_answers_ends_the_run_so_the_next_cut_waits_the_whole_grace() {
+    let [_, read] = timed_out_at(&Carry::default(), NOW_MS, START_PHASE);
+    for dwell_after in [None, Some(7)] {
+        let good = Snapshot {
+            readable: true,
+            dwell_after,
+            ..Default::default()
+        };
+        let answered = call(observed(&good), &facts(), &read.carry, NOW_MS + 60_000);
+        let [_, again] = timed_out_at(&answered.carry, GRACE_END_MS, START_PHASE);
+        assert_eq!(published(&again), Vec::<String>::new(), "{dwell_after:?}");
+        assert_eq!(again.next_wake_ms, Some(GRACE_END_MS + GRACE_S * 1000));
+    }
+}
+
+#[test_id(tyjvqgq)]
+#[test]
+fn a_timed_out_store_read_is_blind_on_its_first_turn() {
+    let [_, read] = timed_out_at(&Carry::default(), NOW_MS, ("store read: dwell was open", true));
+    let page = published(&read).concat();
+    assert!(page.contains("P0 BLIND: the lifecycle control store cannot be read"), "{page}");
+}
+
+#[test_id(tixezj4)]
+#[test]
+fn a_config_with_no_reconciler_grace_is_refused_by_name() {
+    let given: Vec<(&str, &str)> = KEYS
+        .iter()
+        .filter(|k| **k != "SPIRA_RECONCILER_GRACE_SECS")
+        .map(|k| match *k {
+            "SPIRA_TRANSITIONS_TASK_BOUND" => (*k, "60"),
+            _ => (*k, "900"),
+        })
+        .collect();
+    assert!(KEYS.contains(&"SPIRA_RECONCILER_GRACE_SECS"));
+    let why = Decide::configure(&Values::of(given)).unwrap_err();
+    assert!(why.contains("SPIRA_RECONCILER_GRACE_SECS"), "{why}");
+}
+
+#[test_id(thkfsbp)]
+#[test]
+fn an_observe_that_answers_unreadable_ends_the_run_too() {
+    let [_, read] = timed_out_at(&Carry::default(), NOW_MS, START_PHASE);
+    let restarting = Snapshot {
+        activation: Some(Activation {
+            sha: "abcdef".into(),
+            since: NOW,
+        }),
+        ..blind("spira-lc dwell: refused")
+    };
+    let answered = call(observed(&restarting), &facts(), &read.carry, NOW_MS + 60_000);
+    let [_, again] = timed_out_at(&answered.carry, GRACE_END_MS, START_PHASE);
+    assert_eq!(published(&again), Vec::<String>::new());
+    assert_eq!(again.next_wake_ms, Some(GRACE_END_MS + GRACE_S * 1000));
 }

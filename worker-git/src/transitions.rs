@@ -541,6 +541,7 @@ mod unanswered {
             repo_map: run.join("map"),
             activation_bound_s: BOUND_S,
             run: run.into(),
+            grace_s: 300,
         }
     }
 
