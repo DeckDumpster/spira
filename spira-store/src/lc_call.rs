@@ -537,6 +537,10 @@ fn attempts(
     }
 }
 
+/// How far back a read of history reaches when nothing narrower is named: the lifecycle store
+/// serves online data (law-the-lifecycle-store-serves-online-data).
+pub const ONLINE_WINDOW_SECS: i64 = 14 * 86_400;
+
 const BOUNDING: &[&str] = &[
     "--id",
     "--label",
