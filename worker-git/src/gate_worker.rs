@@ -88,6 +88,7 @@ pub fn task_job(j: &landing_pass::gateq::Job) -> Job {
         bead: j.bead.clone(),
         fix: j.fix,
         express: j.express,
+        gate_owned: j.gate_owned,
         priority: j.priority.clamp(0, i64::from(u8::MAX)) as u8,
         enqueued_ms: (j.queued / 1_000_000) as u64,
     }

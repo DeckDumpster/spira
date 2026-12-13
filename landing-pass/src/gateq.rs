@@ -71,6 +71,9 @@ pub struct Job {
     /// An express bead outranks every non-fix job whatever its priority number.
     #[serde(default)]
     pub express: bool,
+    /// The tip changes the gate's own files, so no round takes it until its gate passes it.
+    #[serde(default)]
+    pub gate_owned: bool,
     /// Gate runs of this tip that died at the cap, each as its `ran=` and `phases=` evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deaths: Vec<String>,
@@ -182,6 +185,7 @@ impl Job {
             queued: nanos(),
             priority: no_priority(),
             express: false,
+            gate_owned: false,
             deaths: Vec::new(),
         }
     }
@@ -191,6 +195,10 @@ impl Job {
     }
     pub fn with_express(mut self, express: bool) -> Job {
         self.express = express;
+        self
+    }
+    pub fn with_gate_owned(mut self, gate_owned: bool) -> Job {
+        self.gate_owned = gate_owned;
         self
     }
 }
@@ -289,11 +297,14 @@ impl GateQueue {
         None
     }
 
-    /// Queue a job. Ok(false): this branch at this tip is already queued, claimed or done.
-    /// A job or verdict for the same branch at another tip is dropped: the tree it judged
+    /// Queue a job. Ok(false): this branch at this tip is already queued, claimed or done, and a
+    /// queued one takes the job's gate-owned mark. A job or verdict for the same branch at another tip is dropped: the tree it judged
     /// no longer exists.
     pub fn enqueue(&self, job: &Job) -> std::io::Result<bool> {
-        if self.find(&job.repo, &job.branch, &job.tip).is_some() {
+        if let Some(at) = self.find(&job.repo, &job.branch, &job.tip) {
+            if at == Where::Inbox && job.gate_owned {
+                self.mark_gate_owned(job)?;
+            }
             return Ok(false);
         }
         for w in [Where::Inbox, Where::Done] {
@@ -310,6 +321,28 @@ impl GateQueue {
         atomic_write(&self.dir(Where::Inbox).join(job.file()), &body)?;
         self.said(job, QUEUED, json!({}));
         Ok(true)
+    }
+
+    /// Out of the inbox while it is rewritten, so a claim meanwhile is refused and never leaves
+    /// a second copy queued.
+    fn mark_gate_owned(&self, job: &Job) -> std::io::Result<()> {
+        let path = self.dir(Where::Inbox).join(job.file());
+        let queued = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Job>(&t).ok());
+        let Some(queued) = queued.filter(|q| !q.gate_owned) else {
+            return Ok(());
+        };
+        let taken = path.with_extension("marking");
+        if fs::rename(&path, &taken).is_err() {
+            return Ok(());
+        }
+        let body =
+            serde_json::to_string(&queued.with_gate_owned(true)).map_err(std::io::Error::other)?;
+        match atomic_write(&path, &body) {
+            Ok(()) => fs::remove_file(&taken),
+            Err(e) => fs::rename(&taken, &path).and(Err(e)),
+        }
     }
 
     /// Drop this tip's job from the inbox; a claimed job is the worker's, cancelled by `gate cancel`.

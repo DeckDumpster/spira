@@ -6513,6 +6513,77 @@ fn a_held_tip_survives_another_landing_without_being_rebased() {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
+// A tip that changes the gate's own files is queued marked, so the gate worker keeps it gating
+// through host rounds
+
+fn gate_owned_marks(h: &H) -> Vec<(String, bool)> {
+    let mut marks: Vec<(String, bool)> = crate::gateq::GateQueue::new(&h.s.run)
+        .queued()
+        .iter()
+        .map(|j| serde_json::to_value(j).unwrap())
+        .map(|j| {
+            (
+                j["bead"].as_str().unwrap().to_string(),
+                j["gate_owned"] == true,
+            )
+        })
+        .collect();
+    marks.sort();
+    marks
+}
+
+fn gate_owned_and_plain() -> H {
+    let h = h_worker(LandMode::QueueLocal);
+    h.lib.owned.borrow_mut().push("ci/gate.toml".into());
+    *h.git.fork.borrow_mut() = Some("b0".into());
+    h.git
+        .shas
+        .borrow_mut()
+        .insert("local/main".into(), "b2".into());
+    for (id, tip, path) in [("sp-g", "t1", "ci/gate.toml"), ("sp-n", "t2", "src/a.rs")] {
+        h.closed(id, tip);
+        h.git
+            .changed
+            .borrow_mut()
+            .insert(tip.into(), vec![path.into()]);
+    }
+    h
+}
+
+#[test_id(t3700ip)]
+#[test]
+fn only_a_tip_that_changes_the_gates_own_files_is_queued_as_gate_owned() {
+    let h = gate_owned_and_plain();
+    h.run();
+    assert_eq!(
+        gate_owned_marks(&h),
+        [("sp-g".to_string(), true), ("sp-n".to_string(), false)]
+    );
+}
+
+#[test_id(t1bdsll)]
+#[test]
+fn a_job_queued_without_the_mark_gains_it_at_the_next_pass_and_keeps_its_place() {
+    let h = gate_owned_and_plain();
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    let job = crate::gateq::Job::new("spira", "spira/sp-g", "sp-g", "t1", false);
+    q.enqueue(&job).unwrap();
+    h.run();
+    assert_eq!(gate_owned_marks(&h)[0], ("sp-g".to_string(), true));
+    let kept = q.queued().into_iter().find(|j| j.bead == "sp-g").unwrap();
+    assert_eq!(kept.queued, job.queued);
+}
+
+#[test_id(tbjvud3)]
+#[test]
+fn a_tip_whose_changed_paths_cannot_be_read_is_queued_as_gate_owned_as_the_cut_holds_it() {
+    let h = gate_owned_and_plain();
+    h.git.changed.borrow_mut().remove("t1");
+    h.run();
+    assert_eq!(gate_owned_marks(&h)[0], ("sp-g".to_string(), true));
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 // A filed pass on a gate-owned change, against a landing ref that has since moved
 
 const OWNED: &str = "ci/gate.toml";

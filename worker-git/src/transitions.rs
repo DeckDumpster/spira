@@ -475,6 +475,7 @@ mod tests {
             queued: 0,
             priority: 1,
             express,
+            gate_owned: false,
             deaths: vec![],
         };
         let lease = spira_config::admission::Lease {
