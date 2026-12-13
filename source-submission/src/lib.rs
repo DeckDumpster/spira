@@ -156,7 +156,9 @@ impl Listener {
                 let said = Said::Listening(serving.addr.to_string());
                 self.state = State::Serving(serving);
                 self.next = None;
-                json(&said)
+                let said = json(&said)?;
+                say(said.clone()).await;
+                Ok(said)
             }
             Err(why) => {
                 let wait = deaf.as_ref().map_or(self.timing.bind_first, |(wait, _)| {
@@ -186,9 +188,8 @@ impl Listener {
     /// The look the timer asks for: the config again, or the bind again.
     async fn recheck(&mut self) {
         self.next = None;
-        if let Ok(said) = self.listen().await {
-            say(said).await;
-        }
+        // Each outcome is said where it is decided.
+        let _ = self.listen().await;
     }
 }
 

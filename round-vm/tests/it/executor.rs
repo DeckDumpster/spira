@@ -368,15 +368,11 @@ impl Fixture {
     }
 }
 
-/// Waits for the marker `path` that the system under test leaves; the cap only bounds a hang.
+/// The deadline on a marker the system under test leaves; it only bounds a hang.
+const CAP: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn wait_for(path: &Path) {
-    for _ in 0..1200 {
-        if path.exists() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: caps a wait for the named marker
-    }
-    panic!("{} never appeared", path.display());
+    testkit::await_file(path, CAP, |p| p.exists().then_some(()));
 }
 
 fn installed_driver() -> String {
@@ -603,8 +599,8 @@ fn an_attribution_rerun_for_the_repository_runs_through_the_adapter() {
         spool.to_str().unwrap(),
         "--no-corpus",
     ]));
-    let done = testkit::polled("the rerun finishes", || {
-        std::fs::read_to_string(spool.join("res/j1.done")).ok()
+    let done = testkit::await_file(&spool.join("res/j1.done"), CAP, |p| {
+        std::fs::read_to_string(p).ok()
     });
     put(&spool, "close");
     child.kill();
@@ -666,17 +662,13 @@ fn a_signalled_run_stops_the_pass_on_the_executor() {
         "--results-dir",
         results.to_str().unwrap(),
     ]));
-    testkit::polled("the pass starts on the executor", || {
-        f.executor().join("running").exists().then_some(())
-    });
+    wait_for(&f.executor().join("running"));
     let sent = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
         .unwrap();
     assert!(sent.success());
-    testkit::polled("the executor is told to stop", || {
-        f.executor().join("stopped").exists().then_some(())
-    });
+    wait_for(&f.executor().join("stopped"));
     child.kill();
     assert!(f.calls().contains("stop "), "{}", f.calls());
 }
@@ -727,8 +719,8 @@ fn an_attribution_rerun_whose_adapter_exits_255_is_a_fault_not_a_verdict() {
         spool.to_str().unwrap(),
         "--no-corpus",
     ]));
-    let done = testkit::polled("the rerun finishes", || {
-        std::fs::read_to_string(spool.join("res/j1.done")).ok()
+    let done = testkit::await_file(&spool.join("res/j1.done"), CAP, |p| {
+        std::fs::read_to_string(p).ok()
     });
     put(&spool, "close");
     child.kill();

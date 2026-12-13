@@ -192,23 +192,8 @@ fn a_probe_that_overruns_is_stopped_with_what_it_started_and_is_not_ready() {
         .trim()
         .parse()
         .unwrap();
-    assert!(exited(child), "the probe's child {child} is still running");
-}
-
-/// Whether `pid` has exited: a pidfd turns readable at its exit, and a process already reaped
-/// cannot be opened.
-fn exited(pid: libc::pid_t) -> bool {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    if fd < 0 {
-        return true;
-    }
-    let mut p = libc::pollfd {
-        fd: fd as i32,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // clock-safe: the pidfd is the signal; the cap only bounds a child that was never killed.
-    let readable = unsafe { libc::poll(&mut p, 1, 10_000) } == 1;
-    unsafe { libc::close(fd as i32) };
-    readable
+    assert!(
+        testkit::gone_in(child as u32, std::time::Duration::from_secs(10)),
+        "the probe's child {child} is still running"
+    );
 }

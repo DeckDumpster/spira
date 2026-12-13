@@ -188,14 +188,13 @@ fn a_shipped_revision_older_than_the_stores_head_past_its_bound_holds_the_lag_me
     );
 }
 
-/// The served store's head, and when its shipper first saw a revision waiting: `ship-status`
-/// asked until it names one.
+/// The served store's head, and when its shipper first saw a revision waiting. The shipper is up
+/// before serve is ready and names a committed revision when asked, so one read answers.
 fn waiting(store: &LcStore) -> (u64, u64) {
-    testkit::polled("the served shipper never named a revision waiting", || {
-        let said: serde_json::Value =
-            serde_json::from_str(&store.ok(&["ship-status"])).expect("ship-status is json");
-        Some((said["head"].as_u64()?, said["oldest_unshipped"]["since_ms"].as_u64()?))
-    })
+    let said: serde_json::Value =
+        serde_json::from_str(&store.ok(&["ship-status"])).expect("ship-status is json");
+    let named = said["head"].as_u64().zip(said["oldest_unshipped"]["since_ms"].as_u64());
+    named.unwrap_or_else(|| panic!("the served shipper names no revision waiting: {said}"))
 }
 
 #[test_id(t5ep7wn)]

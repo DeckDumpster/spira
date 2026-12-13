@@ -14,18 +14,21 @@ pub mod lc_store;
 pub mod scenarios;
 mod source_text;
 pub mod stall;
+mod wait;
 pub use source_text::{rejoined_calls, unwrapped_source};
+pub use wait::{await_file, Deadline, Signal};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::ops::Deref;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// A fresh scratch directory under the system temp dir, removed with everything under it
 /// when dropped — including when a failing test unwinds. The only way test code in this
@@ -1637,8 +1640,86 @@ mod tests {
 
     #[test_id(tdr89zv)]
     #[test]
-    fn a_process_that_outlives_the_polls_is_not_gone() {
-        assert!(!gone_within(std::process::id(), 2));
+    fn a_process_that_stays_alive_is_not_gone_at_the_deadline() {
+        assert!(!gone_in(std::process::id(), Duration::from_millis(10)));
+    }
+
+    #[test_id(tpy0l7h)]
+    #[test]
+    fn a_killed_child_nobody_has_reaped_is_gone() {
+        // SAFETY: the child only calls `pause` and `_exit`, both async-signal-safe.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                libc::pause();
+                libc::_exit(0)
+            };
+        }
+        assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+        // SAFETY: a signal to the child forked above, which nothing has reaped.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        let dead = gone(pid as u32);
+        let mut status = 0;
+        // SAFETY: `waitpid` writes only into `status`.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(dead, "the killed child {pid} was reported alive");
+    }
+
+    #[test_id(te7fyfs)]
+    #[test]
+    fn a_wait_returns_once_its_signal_fires() {
+        let count = std::sync::Arc::new(Signal::new(0));
+        let teller = std::sync::Arc::clone(&count);
+        let (looked, first_look) = std::sync::mpsc::channel();
+        // The probe runs under the state's lock, so the change lands only once the waiter sleeps.
+        let t = std::thread::spawn(move || {
+            first_look.recv().unwrap();
+            teller.tell(|n| *n += 1);
+        });
+        let seen = count.wait(Duration::from_secs(30), |n| {
+            let _ = looked.send(());
+            (*n > 0).then_some(*n).ok_or("the count never moved".into())
+        });
+        t.join().unwrap();
+        assert_eq!(seen, 1);
+    }
+
+    #[test_id(tbko36w)]
+    #[test]
+    #[should_panic(expected = "the count never reached 1")]
+    fn a_wait_whose_signal_never_fires_fails_at_its_deadline_naming_what_never_came() {
+        Signal::new(0).wait(Duration::from_millis(10), |n| {
+            (*n > 0)
+                .then_some(())
+                .ok_or("the count never reached 1".into())
+        });
+    }
+
+    #[test_id(t37h4tu)]
+    #[test]
+    fn a_wait_for_a_marker_returns_once_it_is_written() {
+        let dir = TempDir::new("testkit-marker");
+        let mut written = false;
+        // Written only after the first look found nothing, so only an event can answer.
+        let said = await_file(&dir.join("m"), Duration::from_secs(30), |p| {
+            if written {
+                return std::fs::read_to_string(p).ok();
+            }
+            std::fs::write(p, "done").unwrap();
+            written = true;
+            None
+        });
+        assert_eq!(said, "done");
+    }
+
+    #[test_id(ttwncde)]
+    #[test]
+    #[should_panic(expected = "never-written never came")]
+    fn a_wait_for_a_marker_nobody_writes_fails_at_its_deadline_naming_it() {
+        let dir = TempDir::new("testkit-marker");
+        await_file(&dir.join("never-written"), Duration::from_millis(10), |p| {
+            p.exists().then_some(())
+        });
     }
 
     #[test_id(tb39apy)]
@@ -1679,38 +1760,35 @@ pub fn alive(pid: u32) -> bool {
     })
 }
 
-/// Waits, up to a cap, for `pid` to die; false if it outlived the cap.
+/// Waits for `pid`, a child of this process or not, to die; false if it outlives 30 s.
 pub fn gone(pid: u32) -> bool {
-    gone_within(pid, 3000)
+    gone_in(pid, Duration::from_secs(30))
 }
 
-fn gone_within(pid: u32, polls: u32) -> bool {
-    (0..polls).any(|_| {
-        let dead = !alive(pid);
-        if !dead {
-            std::thread::sleep(std::time::Duration::from_millis(10)); // clock-safe: caps the wait for a killed process to be reaped
-        }
-        dead
-    })
+/// [`gone`] with its own deadline.
+pub fn gone_in(pid: u32, within: Duration) -> bool {
+    wait::pidfd(pid).is_none_or(|fd| wait::readable([fd.as_raw_fd()], within)[0])
 }
 
 /// A fixture OTLP/HTTP metrics endpoint: accepts every push, answers 204 and keeps the bodies.
 pub mod otlp {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::Signal;
 
     pub struct Sink {
         pub addr: String,
-        got: Arc<Mutex<Vec<u8>>>,
+        got: Arc<Signal<Vec<u8>>>,
     }
 
     impl Sink {
         pub fn start() -> Sink {
             let l = TcpListener::bind("127.0.0.1:0").expect("bind the fixture sink");
             let addr = l.local_addr().expect("sink addr").to_string();
-            let got = Arc::new(Mutex::new(Vec::new()));
+            let got = Arc::new(Signal::new(Vec::new()));
             let keep = Arc::clone(&got);
             std::thread::spawn(move || {
                 for c in l.incoming().flatten() {
@@ -1723,29 +1801,24 @@ pub mod otlp {
 
         /// Every body pushed so far.
         pub fn received(&self) -> String {
-            String::from_utf8_lossy(&self.got.lock().expect("sink lock")).into_owned()
+            String::from_utf8_lossy(&self.got.read()).into_owned()
         }
 
         /// Waits up to `within` for every needle to appear in the pushed bodies; panics naming the missing ones.
         pub fn expect(&self, needles: &[&str], within: Duration) -> String {
-            let end = Instant::now() + within;
-            loop {
-                let text =
-                    String::from_utf8_lossy(&self.got.lock().expect("sink lock")).into_owned();
+            self.got.wait(within, |got| {
+                let text = String::from_utf8_lossy(got).into_owned();
                 let missing: Vec<&&str> = needles.iter().filter(|n| !text.contains(**n)).collect();
                 if missing.is_empty() {
-                    return text;
+                    Ok(text)
+                } else {
+                    Err(format!("the sink never received {missing:?}; got {text:?}"))
                 }
-                assert!(
-                    Instant::now() < end,
-                    "the sink never received {missing:?}; got {text:?}"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            })
         }
     }
 
-    fn serve(mut c: std::net::TcpStream, keep: &Mutex<Vec<u8>>) {
+    fn serve(mut c: std::net::TcpStream, keep: &Signal<Vec<u8>>) {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -1765,9 +1838,7 @@ pub mod otlp {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
             if buf.len() >= i + 4 + len {
-                keep.lock()
-                    .expect("sink lock")
-                    .extend_from_slice(&buf[i + 4..]);
+                keep.tell(|got| got.extend_from_slice(&buf[i + 4..]));
                 let _ = c.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
                 return;
             }
@@ -1786,15 +1857,4 @@ pub fn mkdirs(dirs: &[PathBuf]) {
     for dir in dirs {
         std::fs::create_dir_all(dir).unwrap();
     }
-}
-
-/// `probe` retried until it answers; the thing waited on is another process, so only its answer ends the wait.
-pub fn polled<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..6000 {
-        if let Some(found) = probe() {
-            return found;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s cap on a served process answering
-    }
-    panic!("{what}");
 }

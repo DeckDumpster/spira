@@ -27,11 +27,14 @@ No program. The library's entry points:
 | `settle_git_refs(repo)` | Backdates the recently written paths among `.git/refs`, `HEAD` and `packed-refs`, so `spira_config::git_refs::refs_digest` does not move again as the write settles. `.git` must be a directory. |
 | `union_repo(tag)` | A fixture repository whose merge is clean only if merge attributes are read from the target branch's tree. |
 | `index_touch_by(repo, file, read)` | Whether a git read took `index.lock` or rewrote the index while a file's cached stat data was stale. |
-| `alive(pid)`, `gone(pid)` | Whether a process has not died (a zombie has); and a bounded wait for it to die. |
+| `alive(pid)`, `gone(pid)`, `gone_in(pid, within)` | Whether a process has not died (a zombie has); and a wait for one, a child or not, to die: true once it has, false at the deadline (30 s for `gone`). |
+| `Signal<S>` | State that wakes its waiters. `tell(change)` changes it; `wait(within, probe)` blocks until `probe` answers `Ok`, asking again only when told. |
+| `Deadline::after(within)` | One deadline over a wait that wakes more than once: `left(missing)` is the time remaining, and panics naming `missing` once none is. |
+| `await_file(path, within, probe)` | Blocks until `probe` of a marker file answers, asking when something in its directory is made, written or moved in. The directory must exist. |
 | `flock_has_waiter(lock)` | Whether the kernel lists a `flock` request queued behind the holder of a lock file. |
 | `otlp::Sink::start()` | A fixture OTLP/HTTP endpoint that keeps request bodies and offers `expect(needles, within)`. |
 | `broker::Broker::up()` | A throwaway MQTT broker: the `mosquitto` on `PATH` running the shipped configuration on a Unix socket. |
-| `broker::Process::start(dir, conf)`, `stop_clean()` | One `mosquitto` process running a configuration the test placed itself. `stop_clean` ends it with SIGTERM and requires a clean exit, which is when a persisting broker writes its database. |
+| `broker::Process::start(dir, conf)`, `stop_clean()` | One `mosquitto` process running a configuration the test placed itself. `stop_clean` ends it with one SIGTERM and requires a clean exit, which is when a persisting broker writes its database; the configuration needs a `listener 0 <socket>` line. |
 | `broker::Subscriber::to(socket, filters)`, `to_v5`, `recv()` | An independent subscriber over MQTT 3.1.1 or 5, returned once the broker has acknowledged every filter. `recv` returns the next message. |
 | `broker::retain(socket, values)` | Publishes each `(topic, payload)` retained at QoS 1 and returns once every publish is acknowledged. |
 | `broker::retained(socket, filter)` | Each retained `(topic, payload)` a subscriber arriving now would be handed for the filter. |
@@ -112,9 +115,13 @@ inotify events on `.git` after the read returns, so a lock created and removed d
 and nothing has to poll. Whether the index was rewritten is a comparison of its inode and content before and
 after.
 
-**Processes.** `alive` is false for a pid with no `/proc` entry and for a zombie, which has died and only
-awaits its parent. `gone` polls `alive` under a bound, for a killed process that is not the test's child and
-so offers nothing to wait on.
+**Waits.** No wait here sleeps and looks again: each blocks on a signal and has a deadline. `alive` is false
+for a pid with no `/proc` entry and for a zombie, which has died and only awaits its parent. `gone` polls a
+pidfd, which turns readable when the process exits and works for one that is not the test's child.
+`Signal::wait` sleeps on a condition variable, `await_file` on inotify events, and `Sink::expect` on the
+sink's own `Signal`. `Process::start` waits for either the readiness datagram or the broker's exit.
+`stop_clean` first has a CONNECT answered, because the broker reports ready before its main loop sets the run
+flag that a SIGTERM clears, and only then signals.
 
 **OTLP sinks.** Both listen on a loopback port, read one HTTP request per connection by its `Content-Length`,
 and answer `204`. Metric names and label values are plain text inside the protobuf body, so tests assert on
@@ -134,18 +141,22 @@ it.
 | `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so its age cannot be judged" | Fix the name. |
 | `manifest_dir` | `CARGO_MANIFEST_DIR` unset | "... is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest" | Run under cargo. |
 | `broker::Process::start` | `mosquitto` missing or exits early | Spawn panic, or "mosquitto exited before it reported ready: STATUS" | Install `mosquitto`; read its stderr in the test output. A test that needs a broker never skips. |
-| `broker::Process::stop_clean` | `mosquitto` ignores SIGTERM for 30 s, or exits with a failure | "mosquitto ignored SIGTERM for ...", "mosquitto did not exit cleanly: STATUS" | Read its stderr in the test output. |
+| `broker::Process::stop_clean` | No CONNECT answer, `mosquitto` ignores SIGTERM for 30 s, or exits with a failure | "the broker never answered a CONNECT", "mosquitto ignored SIGTERM for ...", "mosquitto did not exit cleanly: STATUS" | Read its stderr in the test output. |
 | `broker::*` | No acknowledgement or message within 30 s | "the broker never acknowledged the subscription", "no message arrived", "the end marker never arrived" | Investigate the broker. |
 | `otlp::Sink::expect` | Needles not seen in time | "the sink never received [...]; got ..." | The code under test did not push. |
+| `Signal::wait` | The probe never answers `Ok` | The probe's last `Err`, naming what never came, and the deadline | The code under test did not give the signal. |
+| `await_file` | The marker never answers | "PATH never came (waited ...)" | The code under test did not write it. |
 | `git` | Non-zero exit | "git ARGS: STDERR" | Fix the fixture. |
 
-`gone(pid)` does not panic: it returns false after about 30 s.
+`gone(pid)` and `gone_in` do not panic on a process that stays alive: they return false at the deadline.
 
 ## How it is tested
 
 Unit tests in `src/lib.rs`. They cover `TempDir` freshness and removal (including after a panic), `env_read`
 nesting against a concurrent `env`, the declaration check, and the staleness judgement in detail using
 fabricated workspaces with controlled modification times and hand-written dep-info files, in both the layout
-`cargo build` leaves and the layout a round's test profile leaves. `alive` and `gone` are tested against the
-test process itself and a forked child. `settle_git_refs` is tested on a fresh repository with one commit. The broker
-module, the OTLP sinks, `write_exe`, `ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.
+`cargo build` leaves and the layout a round's test profile leaves. `alive`, `gone` and `gone_in` are tested against the
+test process itself and forked children, and `Signal` and `await_file` against a thread that does or does not
+give the signal. `settle_git_refs` is tested on a fresh repository with one commit. `tests/it/`
+covers a broker that exits before it is ready. The rest of the broker module, the OTLP sinks, `write_exe`,
+`ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.
