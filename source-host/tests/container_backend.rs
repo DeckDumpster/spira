@@ -563,3 +563,35 @@ fn external_cleanup_reaps_build_targets_and_never_calls_the_container_client() {
     assert_eq!(disk.calls(), ["target-reap"]);
     assert!(disk.resolves(&p) && disk.resolves(&u));
 }
+
+#[test_id(t1jqzdl)]
+#[test]
+fn a_policy_broken_before_the_step_refuses_it_whole_and_removes_no_image() {
+    let p = pinned("img", 'a');
+    let broken = policies(&p, &p, &p).replace("name = \"full\"", "name = \"full\"\nbogus = 1");
+    let disk = Disk::new("podman", "spira", &broken);
+    disk.load(&p, "");
+    let why = disk.prune().err.expect("the step is refused");
+    assert!(why.contains("repo.scratch.check_policy"), "{why}");
+    assert!(disk.resolves(&p));
+    assert_eq!(disk.calls(), Vec::<String>::new());
+}
+
+#[test_id(tz1ow4w)]
+#[test]
+fn an_image_that_cannot_be_kept_stops_the_image_prune_and_not_the_volume_prune() {
+    let (p, u) = (pinned("img", 'a'), pinned("unrelated", 'd'));
+    let disk = Disk::new("podman", "spira", &policies(&p, &p, &p));
+    disk.load(&p, "");
+    disk.load(&u, "");
+    let client = disk.dir.path().join("bin/podman");
+    let script = fs::read_to_string(&client)
+        .unwrap()
+        .replace("\"image tag\") echo", "\"image tag\") exit 1; echo");
+    testkit::write_exe(client, &script);
+    let why = disk.prune().err.expect("the step is refused");
+    assert!(why.contains("keeping the offline images"), "{why}");
+    assert!(disk.resolves(&p) && disk.resolves(&u));
+    assert!(!disk.called("image prune -f"), "{:?}", disk.calls());
+    assert!(disk.called("volume prune -f"), "{:?}", disk.calls());
+}
