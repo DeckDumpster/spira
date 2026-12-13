@@ -34,20 +34,47 @@ pub fn unfinished_count(
     lc: &std::collections::HashMap<String, spira_store::lc_state::Row>,
 ) -> u64 {
     ids.iter()
-        .filter(|id| {
-            lc.get(*id)
-                .is_some_and(|r| !r.past_builder() && !r.held("poison"))
-        })
+        .filter(|id| lc.get(*id).is_some_and(still_open))
         .count() as u64
+}
+
+fn still_open(r: &spira_store::lc_state::Row) -> bool {
+    !r.past_builder() && !r.held("poison")
 }
 
 /// `spira_open_trigger_count <labels>` over the store's door: the beads carrying every label in
 /// `labels` (comma-separated) whose lifecycle row is still before its builder's hand-off and not
 /// poisoned. `Err` when either read gives no answer; an unreadable count is never zero.
+///
+/// The rows are read first and the listing is asked about their ids alone: a listing by label
+/// reads every trigger ever filed and outlives the request deadline.
 pub fn open_trigger_count_on(lc: &LcClient, labels: &str) -> Result<u64, String> {
+    let rows = spira_store::lc_state::list_live_on(lc)
+        .map_err(|e| format!("lifecycle state unreadable ({e})"))?;
+    let rows = spira_store::lc_state::index(rows);
+    let mut open: Vec<&str> = rows
+        .values()
+        .filter(|r| still_open(r))
+        .map(|r| r.bead_id.as_str())
+        .collect();
+    open.sort_unstable();
+    // An empty `--id` narrows nothing.
+    if open.is_empty() {
+        return Ok(0);
+    }
     let listed = lc
         .call(&[
-            "content", "list", "--all", "--limit", "0", "--label", labels, "--json",
+            "content",
+            "list",
+            "--all",
+            "--limit",
+            "0",
+            "--label",
+            labels,
+            "--id",
+            &open.join(","),
+            "--descriptions",
+            "--json",
         ])
         .map_err(|e| format!("content list unreadable ({e})"))?;
     if listed.code != 0 {
@@ -59,12 +86,7 @@ pub fn open_trigger_count_on(lc: &LcClient, labels: &str) -> Result<u64, String>
     }
     let text = listed.out.find('[').map_or("", |i| &listed.out[i..]);
     let ids = json_ids(text).ok_or("content list output is not a JSON array")?;
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    let rows = spira_store::lc_state::list_live_on(lc)
-        .map_err(|e| format!("lifecycle state unreadable ({e})"))?;
-    Ok(unfinished_count(&ids, &spira_store::lc_state::index(rows)))
+    Ok(unfinished_count(&ids, &rows))
 }
 
 /// The value of `key` in the pinned `config`, or a refusal naming it.
@@ -418,18 +440,30 @@ mod tests {
 
     struct Store(Mutex<Vec<Vec<String>>>);
 
+    /// As the content door does, a listing answers only the ids its `--id` names.
+    fn listing(argv: &[String]) -> String {
+        let asked = argv.iter().skip_while(|a| *a != "--id").nth(1);
+        let named = |id: &str| asked.is_none_or(|l| l.split(',').any(|x| x == id));
+        let rows: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .filter(|id| named(id))
+            .map(|id| serde_json::json!({ "id": id }))
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
     impl Transport for Store {
         fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
             self.0.lock().unwrap().push(argv.to_vec());
             let out = match argv.first().map(String::as_str) {
-                Some("content") => r#"[{"id":"a"},{"id":"b"},{"id":"c"}]"#,
+                Some("content") => listing(argv),
                 _ => {
-                    r#"[{"bead_id":"a","state":"READY"},{"bead_id":"b","state":"DONE"},{"bead_id":"c","state":"WORKING","holds":["poison"]}]"#
+                    r#"[{"bead_id":"a","state":"READY"},{"bead_id":"b","state":"DONE"},{"bead_id":"c","state":"WORKING","holds":["poison"]}]"#.to_string()
                 }
             };
             Ok(Reply {
                 code: 0,
-                out: out.into(),
+                out,
                 err: String::new(),
                 read_ended: false,
             })
@@ -442,8 +476,10 @@ mod tests {
         let t = Arc::new(Store(Mutex::new(vec![])));
         let lc = LcClient::over(t.clone(), true);
         assert_eq!(open_trigger_count_on(&lc, "spira,mimir"), Ok(1));
+        let calls = t.0.lock().unwrap();
+        assert_eq!(calls[0], ["list", "--live"]);
         assert_eq!(
-            t.0.lock().unwrap()[0],
+            calls[1],
             [
                 "content",
                 "list",
@@ -452,8 +488,37 @@ mod tests {
                 "0",
                 "--label",
                 "spira,mimir",
+                "--id",
+                "a",
+                "--descriptions",
                 "--json"
-            ]
+            ],
+            "the listing is bounded to the open rows and fills no labels, edges or comments"
         );
+        assert_eq!(calls.len(), 2);
+    }
+
+    #[test_id(t9krjnw)]
+    #[test]
+    fn with_no_open_row_the_count_is_zero_and_nothing_is_listed() {
+        struct Idle(Mutex<Vec<Vec<String>>>);
+        impl Transport for Idle {
+            fn exchange(
+                &self,
+                argv: &[String],
+                _: Option<&str>,
+                _: Duration,
+            ) -> Result<Reply, String> {
+                self.0.lock().unwrap().push(argv.to_vec());
+                Ok(Reply {
+                    out: r#"[{"bead_id":"b","state":"DONE"}]"#.into(),
+                    ..Reply::default()
+                })
+            }
+        }
+        let t = Arc::new(Idle(Mutex::new(vec![])));
+        let lc = LcClient::over(t.clone(), true);
+        assert_eq!(open_trigger_count_on(&lc, "spira,mimir"), Ok(0));
+        assert_eq!(*t.0.lock().unwrap(), [["list", "--live"]]);
     }
 }
