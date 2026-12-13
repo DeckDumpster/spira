@@ -387,7 +387,7 @@ A failing run prints `seed <N>: <why>`; `sim run <scenario> --seed <N>` repeats 
 
 ## Conventions the code enforces
 
-Each convention below is checked by a lint rule, a clippy setting or a test, and fails the gate.
+Each convention below is checked by a lint rule, a clippy setting or a test, and fails the gate, except where its row says the reviewer judges it.
 
 | Convention | What it means | Enforced by |
 |---|---|---|
