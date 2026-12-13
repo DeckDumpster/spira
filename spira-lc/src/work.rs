@@ -7838,6 +7838,34 @@ mod tests {
         r
     }
 
+    #[test_id(t98a3bg)]
+    #[test]
+    fn the_first_step_refuses_what_the_record_step_would_and_names_an_exit_that_can_be_taken() {
+        use self::bead::BeadState::{Done, Dropped, Landed, Submitted, Superseded};
+        let mut own = stacked_row("sp-own", bead::BeadState::Working, "t", 1);
+        own.stack = bead::Stack::from([("sp-old".to_string(), "o1".to_string())]);
+        let adopt = |state, carried_depth: u32| {
+            let sib = stacked_row("sp-sib", state, "s1", 0);
+            super::stack_after_adopting(
+                &own,
+                Some("spira"),
+                &sib,
+                Some("spira"),
+                &|_| Some(carried_depth),
+                4,
+            )
+        };
+        let (code, out) = adopt(Submitted, 4).unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(out.contains("cap is 4"), "a carried entry counts: {out}");
+        for state in [Landed, Superseded, Dropped, Done] {
+            let (code, out) = adopt(state, 0).unwrap_err();
+            assert_eq!(code, REFUSED);
+            assert!(!out.contains("once it has submitted"), "{out}");
+            assert!(out.contains("stacking on it"), "{out}");
+        }
+    }
+
     #[test_id(t0dgbtt)]
     #[test]
     fn adopting_a_submitted_sibling_records_its_tip_and_one_more_than_its_depth() {

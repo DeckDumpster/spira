@@ -2413,10 +2413,14 @@ pub fn stack_target_refusal(
         prereq.state,
         BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
     ) {
-        format!(
-            "it is {}; stack on it once it has submitted",
-            prereq.state.as_str()
-        )
+        let state = prereq.state.as_str();
+        match prereq.state {
+            BeadState::Landed => format!("it is {state}; its change is on the landing ref, so rebase onto that instead of stacking on it"),
+            BeadState::Superseded | BeadState::Dropped | BeadState::Done => {
+                format!("it is {state} and will not submit; finish this item without stacking on it")
+            }
+            _ => format!("it is {state}; stack on it once it has submitted"),
+        }
     } else if own_repo.is_none() || prereq_repo != own_repo {
         "it is in another repository".to_string()
     } else if known_red(prereq) {

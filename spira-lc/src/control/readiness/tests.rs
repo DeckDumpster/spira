@@ -482,6 +482,36 @@ fn submit_refusal(r: &Rig, id: &str, prereqs: &[&str]) -> Option<Refusal> {
     lifecycle::bead::submit_refusal_for_stale_stack(&row(id), &prereqs)
 }
 
+#[test_id(twav2f5)]
+#[test]
+fn a_recorded_prerequisite_that_landed_at_its_tip_stays_when_another_sibling_is_adopted() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    assert_eq!(r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4).0, 0);
+    r.applied(
+        "sp-b",
+        json!({ "GatePass": { "tip": TIP, "gate_key": "k" } }),
+    );
+    r.applied("sp-b", json!("Deliver"));
+    r.applied(
+        "sp-b",
+        json!({ "Delivered": { "merge_sha": TIP2, "proof": "p" } }),
+    );
+    r.submitted("sp-c", "spira", TIP2);
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP, "sp-c": TIP2 }), 1, 4);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(r.stack_of("sp-a"), json!({ "sp-b": TIP, "sp-c": TIP2 }));
+
+    r.working("sp-d", "spira");
+    let (code, out) = r.stack_on("sp-d", json!({ "sp-b": TIP }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(
+        out.contains("LANDED") && !out.contains("once it has submitted"),
+        "a landed item is never adopted anew, and never told to wait for a submit: {out}"
+    );
+}
+
 fn red(tip: &str) -> Value {
     json!({ "GateRed": { "tip": tip, "reason": "suites-failed" } })
 }
