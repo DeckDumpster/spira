@@ -2730,9 +2730,25 @@ pub fn judged_inputs(
     s
 }
 
+/// The members the red's lines name a changed file of, with those lines; all of them when the
+/// lines name none, since a red nobody is returned for leaves everyone barred and unowned.
+fn implicated<'a>(w: &World, b: &'a Batch, out: &str) -> Vec<(&'a Member, Vec<String>)> {
+    let mut hits = pytest_failures(out);
+    hits.extend(located_lines(out));
+    let named = members_changing(w, b, &hits);
+    b.members
+        .iter()
+        .filter_map(|m| match named.iter().find(|(n, _)| n.id == m.id) {
+            Some((_, lines)) => Some((m, capped(lines.iter().map(String::as_str)))),
+            None => named.is_empty().then(|| (m, Vec::new())),
+        })
+        .collect()
+}
+
 /// The red batch's judgement has ended: close the PR and free the lane. A member whose branch
-/// the judgement moved is requeued at the head; an unmoved member of a one-member batch goes to
-/// REWORK with the judgement and the red's lines; any other is requeued at its tip, still barred.
+/// the judgement moved is requeued at the head. When it moved none, the implicated members go to
+/// REWORK with the judgement and the red's lines. Any other member is requeued at its tip with its
+/// bar lifted: no builder claims a SUBMITTED item, so a barred one would never get a new tip.
 ///
 /// The batch ends last: the machine lists no ended batch, so one ended over a refused member is
 /// never driven again.
@@ -2746,8 +2762,15 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
         None => rebase_stale::seam::BeadStatus::Unreachable,
     };
     w.git.prune_superseded(b.path, &status);
-    for m in &b.members {
-        if let Some(head) = moved_head(w, b.path, m) {
+    let heads: Vec<Option<String>> = b.members.iter().map(|m| moved_head(w, b.path, m)).collect();
+    let returned = if heads.iter().all(Option::is_none) {
+        implicated(w, b, out)
+    } else {
+        Vec::new()
+    };
+    let mut requeued = Vec::new();
+    for (m, head) in b.members.iter().zip(heads) {
+        if let Some(head) = head {
             // Submit is illegal from delivery.
             if super::round::requeue_stranded(w, name, &m.id, &head).is_none() {
                 failed = true;
@@ -2781,28 +2804,16 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 "verdict {name}: {} requeued SUBMITTED at {head}; judgement {judgement} moved its branch",
                 m.id
             ));
-        } else if b.members.len() == 1 {
-            if super::batch::lc_return(w, &m.id, true).is_err() {
-                failed = true;
-                continue;
-            }
-            w.lib.comment(
-                &m.id,
-                &format!(
-                    "Returned from batch PR {pr}: judgement {judgement} ended without moving the branch from {}.\n\n{}",
-                    m.tip,
-                    lines.join("\n")
-                ),
-            );
-            w.out(format!(
-                "verdict {name}: {} REWORK; judgement {judgement} left its branch at {}",
-                m.id, m.tip
+        } else if returned.iter().any(|(r, _)| r.id == m.id) {
+            failed |= super::batch::lc_return(w, &m.id, true).is_err();
+        } else if let Err(e) = super::round::forget_batch_red(c, &m.id, &m.tip) {
+            w.err(format!(
+                "verdict {name}: cannot lift {}'s red-tip bar: {e}",
+                m.id
             ));
+            failed = true;
         } else {
-            w.out(format!(
-                "verdict {name}: {} requeued at {}; judgement {judgement} left its branch unmoved",
-                m.id, m.tip
-            ));
+            requeued.push(m);
         }
     }
     if failed {
@@ -2811,6 +2822,28 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
     // Abandon first: a closed PR over an open batch is reconciled, never judged again.
     if !lc_requeue(w, c, b, &format!("judgement {judgement} ended")) {
         return FAIL;
+    }
+    for (m, own) in &returned {
+        let mut said = lines.clone();
+        said.extend(own.iter().filter(|l| !lines.contains(l)).cloned());
+        w.lib.comment(
+            &m.id,
+            &format!(
+                "Returned from batch PR {pr}: judgement {judgement} ended without moving the branch from {}.\n\n{}",
+                m.tip,
+                said.join("\n")
+            ),
+        );
+        w.out(format!(
+            "verdict {name}: {} REWORK; judgement {judgement} left its branch at {}",
+            m.id, m.tip
+        ));
+    }
+    for m in requeued {
+        w.out(format!(
+            "verdict {name}: {} requeued at {}, bar lifted; judgement {judgement} left its branch unmoved",
+            m.id, m.tip
+        ));
     }
     w.lib.cancel_runs(&c.s.forge, b.path, &b.branch);
     w.forge.pr_close(&c.s.forge, b.path, pr);
