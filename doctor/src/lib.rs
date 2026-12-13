@@ -12,7 +12,7 @@ pub mod real;
 #[cfg(test)]
 mod tests;
 
-use ports::World;
+use ports::{MetricsFlag, Unread, World};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -735,14 +735,18 @@ pub fn check_dolt_telemetry(w: &dyn World) -> Vec<Line> {
     if w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty()).is_none() {
         return out;
     }
-    if w.dolt_metrics_disabled() {
-        out.push(ok("dolt metrics.disabled is true"));
-    } else {
-        out.push(fail(
+    out.push(match w.dolt_metrics_disabled() {
+        MetricsFlag::True => ok("dolt metrics.disabled is true"),
+        MetricsFlag::NotTrue => fail(
             "dolt metrics.disabled is not true — every dolt CLI start scans the telemetry backlog",
             "Fix: dolt config --global --add metrics.disabled true",
-        ));
-    }
+        ),
+        MetricsFlag::Unreadable {
+            program,
+            cause,
+            stderr,
+        } => unreadable_metrics_flag(&program, &cause, &stderr),
+    });
     let n = w.dolt_events_count();
     if n > DOLT_EVENTS_MAX {
         out.push(fail(
@@ -753,6 +757,40 @@ pub fn check_dolt_telemetry(w: &dyn World) -> Vec<Line> {
         out.push(ok(format!("~/.dolt/eventsData holds {n} files")));
     }
     out
+}
+
+fn unreadable_metrics_flag(program: &str, cause: &Unread, stderr: &str) -> Line {
+    let read = format!("{program} config --global --get metrics.disabled");
+    let (observed, fix) = match cause {
+        Unread::Deadline { secs } => (
+            format!("no answer within {secs} s"),
+            format!("Fix: run `time {read}` and find why it takes longer than {secs} s."),
+        ),
+        Unread::NotFound => (
+            format!("{program}: program not found"),
+            "Fix: install dolt on PATH, or point SPIRA_DOLT_BIN at it.".to_string(),
+        ),
+        Unread::NotExecutable => (
+            format!("{program}: not executable"),
+            "Fix: make it executable, or point SPIRA_DOLT_BIN at an executable dolt.".to_string(),
+        ),
+        Unread::Signal(n) => (
+            format!("{program} was killed by signal {n}"),
+            format!("Fix: run `{read}` and find what kills it."),
+        ),
+        Unread::NotStarted(why) => (
+            format!("{program} could not be run: {why}"),
+            format!("Fix: run `{read}` and clear the error it gives."),
+        ),
+    };
+    let said: String = stderr
+        .lines()
+        .map(|l| format!("\n        dolt stderr: {l}"))
+        .collect();
+    fail(
+        format!("cannot read dolt metrics.disabled — {observed}"),
+        format!("{fix}{said}"),
+    )
 }
 
 // ============================================================================ duckdb

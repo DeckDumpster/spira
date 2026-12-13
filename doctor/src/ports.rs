@@ -67,8 +67,9 @@ pub trait World {
     fn read_store_meta(&self, metadata_json: &Path) -> Option<StoreMeta>;
     fn systemd_user_is_active(&self, unit: &str) -> bool;
     fn tcp_connect(&self, host: &str, port: u16) -> bool;
-    /// `dolt config --global --get metrics.disabled` is `true`; false when unset or dolt cannot run.
-    fn dolt_metrics_disabled(&self) -> bool;
+    /// What `dolt config --global --get metrics.disabled` answered. A read that did not finish
+    /// is `Unreadable`, never `NotTrue`: it fails on its own terms.
+    fn dolt_metrics_disabled(&self) -> MetricsFlag;
     /// Files in `~/.dolt/eventsData` — every dolt CLI start scans them.
     fn dolt_events_count(&self) -> usize;
     /// Whether `root` logs in to the server at `host:port` with an empty password; `None` when
@@ -199,6 +200,27 @@ pub trait World {
     fn declared_roster(&self) -> Option<(Vec<String>, String)>;
 
     fn out(&self, s: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricsFlag {
+    True,
+    NotTrue,
+    Unreadable {
+        program: String,
+        cause: Unread,
+        stderr: String,
+    },
+}
+
+/// Why the flag could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    Deadline { secs: String },
+    NotFound,
+    NotExecutable,
+    Signal(i32),
+    NotStarted(String),
 }
 
 /// Where a path's canonical form lives, relative to the root filesystem.
