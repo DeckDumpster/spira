@@ -680,10 +680,8 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     answer(outcome)
 }
 
-/// Why a `StackOn` is refused for what the prerequisites' own rows say, which the machine
-/// sees none of: each entry new to the row's stack must wait in the row's repository at the tip
-/// named, and every entry counts toward the depth cap. Carried entries are not re-judged, or two
-/// moved prerequisites could never be followed one at a time; `submit` still refuses them.
+/// Why a `StackOn` is refused for what the prerequisites' rows say. Carried entries are not
+/// re-judged, or two moved prerequisites could never be followed one at a time.
 fn stack_adoption_refusal<B: Backend>(
     store: &Store<B>,
     key: &str,
