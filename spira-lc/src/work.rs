@@ -2833,7 +2833,7 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
     let [request] = args.as_slice() else {
         return (
             REFUSED,
-            "refused: usage: work skuld-redraft <request>".to_string(),
+            "refused: usage: skuld-redraft <request>".to_string(),
         );
     };
     match redraft_filed(request) {
@@ -2910,7 +2910,7 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
     let [request, title, reason] = args.as_slice() else {
         return (
             REFUSED,
-            "refused: usage: work skuld-decline <request> <title> <reason>".to_string(),
+            "refused: usage: skuld-decline <request> <title> <reason>".to_string(),
         );
     };
     match crate::bd::metadata(request) {

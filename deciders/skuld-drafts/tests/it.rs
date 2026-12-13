@@ -889,10 +889,9 @@ fn a_gaps_request_gets_its_redraft_filed_with_every_failing_row_and_its_drafts_d
     assert!(!filer.express(redraft));
     let body = issue["description"].as_str().expect("a body");
     // The fixture's repository meets no landing contract, so `bead.sh` notes its override on top.
-    let filed_body = body
-        .lines()
-        .skip_while(|l| l.is_empty() || l.starts_with("Contract considered:") || l.starts_with("cannot tell whether"))
-        .next();
+    let filed_body = body.lines().find(|l| {
+        !(l.is_empty() || l.starts_with("Contract considered:") || l.starts_with("cannot tell whether"))
+    });
     assert_eq!(filed_body, Some(format!("Redraft of: {request}").as_str()), "{body}");
     assert!(body.contains("The lantern must be trimmed before dusk."), "{body}");
     assert!(body.contains(&format!("## Source-check gaps ({request})")), "{body}");
