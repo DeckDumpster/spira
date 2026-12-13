@@ -10,6 +10,9 @@ pub const BIAS_CURRENT: &str = "bias/current";
 pub const READINESS: &str = "readiness/";
 pub const DELIVERIES: &str = "deliveries/";
 pub const ASKS: &str = "asks/";
+/// One empty row per answered ask whose follow-through duty is not yet open: written in the txn
+/// that answers it, deleted in the txn that opens the duty.
+pub const ASK_DUTY_OWED: &str = "ask-duty-owed/";
 pub const MENDINGS: &str = "mendings/";
 /// Each duty, `duties/<id>`; the allocator behind the id is [`DUTY_SEQ`].
 pub const DUTIES: &str = "duties/";
@@ -129,6 +132,10 @@ pub fn delivery(id: &str) -> String {
 
 pub fn ask(id: &str) -> String {
     format!("{ASKS}{id}")
+}
+
+pub fn ask_duty_owed(id: &str) -> String {
+    format!("{ASK_DUTY_OWED}{id}")
 }
 
 pub fn attempt(id: &str) -> String {

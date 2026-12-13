@@ -65,7 +65,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Caller reads | `state`, `holds`, `held`, `list-held`, `list-state` | One-word and one-line answers for scripts |
 | Composed | `close`, `close-epic`, `reopen`, `unland`, `drop-bead`, `unclaim`, `bd-supersede`, `bd-note`, `close-on-land` | Do a lifecycle move and the matching planning-store write in the right order |
 | Reconcilers | `reconcile-closed`, `reconcile-asks`, `reconcile-epics`, `reconcile-content`, `requeue-orphans`, `drop-orphans`, `sync-claim-inputs`, `backfill-repo`, `backfill-claim-inputs`, `backfill-history-audits` | Bring one record into line with another; most are dry runs unless given `--apply` |
-| Asks | `create-ask`, `show-ask`, `list-asks`, `close-ask --exit answered\|default\|withdrawn --quote Q --actor A [--channel C] [--account T]` | The ask records |
+| Asks | `create-ask`, `show-ask`, `list-asks`, `close-ask --exit answered\|default\|withdrawn --quote Q --actor A [--channel C] [--account T]`, `list-ask-duties-owed`, `open-ask-duty <id>` | The ask records, and the follow-through duty each answer is owed |
 | Duties | `create-duty --owner O --deadline EPOCH --text T [--item I] [--when C]`, `show-duty ID`, `list-duties [--owner O] [--item I] [--state S] [--overdue] [--limit N] [--after ID]`, `change-duty ID [--deadline EPOCH] [--when C] [--text T]`, `close-duty ID --exit done|withdrawn --text T`, `mark-duty ID --as due|overdue`, `duty-deadlines [--through EPOCH] [--limit N]` | What an agent owes; the `duty` tool is their client, and the scheduler's `duties` row sets the two marks |
 | Rounds | `cut`, `stage`, `promote`, `land`, `abandon-batch`, `eject-member`, `show-batch`, `batches-of`, `batch-progress`, `rc get\|list\|txn\|lock\|renew\|release` | The batch and delivery rows of a round, and the round driver's own records |
 | Mending | `mending pickup\|bind\|event\|mend\|carry\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
@@ -229,7 +229,9 @@ demands break-glass.
 
 An ask hold is different: it cannot be removed with `unhold`. An ask is a record of its own (`create-ask`),
 tied to the bead it blocks. `close-ask` closes the record and lifts the ask hold on the bead in the same
-transaction; `reply <id> <message-id>` and `withdraw-ask` do the same from the bead's side. `reconcile-asks`
+transaction. An answer also owes the Concierge a duty to check its follow-through: the same transaction records
+it as owed, `close-ask` opens it next, and the `duties` task redrives `open-ask-duty` until it exists.
+`reply <id> <message-id>` and `withdraw-ask` do the same from the bead's side. `reconcile-asks`
 repairs any bead whose ask closed without its hold lifting.
 
 ### Certification and delivery
