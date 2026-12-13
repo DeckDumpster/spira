@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dwarf::executor::{resolve_named, Invocation, Registered};
-use runtime::units::{is_live_dwarf, Exit, UnitHandle, Units};
+use runtime::units::{is_live_dwarf, UnitHandle, Units};
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
+
+use crate::exit_record::{self, Witnessed};
 
 /// How long each store call of an attempt may take.
 pub const VERB_DEADLINE: Duration = Duration::from_millis(2_000);
@@ -174,7 +176,8 @@ pub struct Reconciled {
 
 /// Reads each non-terminal attempt's invocation from the executor and takes the one idempotent step
 /// that brings the attempt to what it reports. A pass that stops halfway is finished by the next.
-/// An attempt that records a registered executor ends only on that adapter's `ended`.
+/// An attempt that records a registered executor ends only on that adapter's `ended`. How it
+/// ended is the exit its unit recorded, or the unit's own while the manager still holds it.
 pub fn reconcile(
     attempts: &dyn Attempts,
     units: &dyn Units,
@@ -182,7 +185,12 @@ pub fn reconcile(
     now_s: i64,
 ) -> Result<Reconciled, String> {
     let mut done = Reconciled::default();
-    for a in attempts.open()? {
+    // Listed before the attempts are read: a record is only ever written for an attempt already
+    // reserved, so one listed here and not open is finished with.
+    let records = exit_record::listed(&adapters.run_dir);
+    let open = attempts.open()?;
+    exit_record::sweep(records, |id| open.iter().any(|a| a.attempt_id == id));
+    for a in open {
         let handle = UnitHandle::named(&a.slot);
         let facts = match units.facts(&handle) {
             Ok(f) => f,
@@ -192,14 +200,14 @@ pub fn reconcile(
             }
         };
         let live = is_live_dwarf(&a.slot, facts.state);
-        let clean = facts.exit == Some(Exit::Code(0));
-        let ended_as = |to_clean: bool| {
-            if to_clean {
-                ("completed", "COMPLETED")
-            } else {
-                ("failed", "FAILED")
-            }
+        let exit = exit_record::read(&adapters.run_dir, &a.attempt_id)
+            .or_else(|| facts.exit.and_then(Witnessed::of));
+        let (ended_what, ended_to) = if exit.as_ref().is_some_and(Witnessed::clean) {
+            ("completed", "COMPLETED")
+        } else {
+            ("failed", "FAILED")
         };
+        let ended = format!("unit ended: {}", Witnessed::say(exit.as_ref()));
         let step = match (a.executor.as_deref(), a.state.as_str(), live) {
             (_, "RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
             (_, "CANCELLING", true) => Some(("stop", units.stop(&handle).map_err(|e| e.to_string()))),
@@ -209,13 +217,10 @@ pub fn reconcile(
                 "failed",
                 attempts.settle(&a.attempt_id, "FAILED", "its unit was never started"),
             )),
-            (None, "STARTED" | "RUNNING", false) => {
-                let (what, to) = ended_as(clean);
-                Some((
-                    what,
-                    attempts.settle(&a.attempt_id, to, &format!("unit ended: {:?}", facts.exit)),
-                ))
-            }
+            (None, "STARTED" | "RUNNING", false) => Some((
+                ended_what,
+                attempts.settle(&a.attempt_id, ended_to, &ended),
+            )),
             (None, "CANCELLING", false) => Some((
                 "cancelled",
                 attempts.settle(&a.attempt_id, "CANCELLED", "its unit is gone"),
@@ -241,20 +246,14 @@ pub fn reconcile(
                                 ),
                             ),
                         ),
-                        _ => {
-                            let (what, to) = ended_as(clean);
-                            (
-                                what,
-                                attempts.settle(
-                                    &a.attempt_id,
-                                    to,
-                                    &format!(
-                                        "unit ended: {:?}; executor {executor} confirmed the invocation ended",
-                                        facts.exit
-                                    ),
-                                ),
-                            )
-                        }
+                        _ => (
+                            ended_what,
+                            attempts.settle(
+                                &a.attempt_id,
+                                ended_to,
+                                &format!("{ended}; executor {executor} confirmed the invocation ended"),
+                            ),
+                        ),
                     }),
                     unconfirmed => {
                         let why = match unconfirmed {
@@ -283,7 +282,12 @@ pub fn reconcile(
             _ => None,
         };
         match step {
-            Some((what, Ok(()))) => done.steps.push((a.attempt_id, what.into())),
+            Some((what, Ok(()))) => {
+                if matches!(what, "completed" | "failed" | "cancelled") {
+                    exit_record::forget(&adapters.run_dir, &a.attempt_id);
+                }
+                done.steps.push((a.attempt_id, what.into()));
+            }
             Some((_, Err(why))) => done.unanswered.push((a.attempt_id, why)),
             None => {}
         }

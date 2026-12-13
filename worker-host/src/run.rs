@@ -395,6 +395,9 @@ mod tests {
         fn stop_post(&self) -> Result<Vec<String>, String> {
             Ok(vec!["rel/bin/testenv".into(), "session-reap".into()])
         }
+        fn recorder(&self) -> Result<String, String> {
+            Ok("rel/bin/worker-host".into())
+        }
     }
 
     /// Each host's outbox, by file name and text, and the filings acknowledged so far.
@@ -523,7 +526,17 @@ mod tests {
             cwd: None,
         };
         let props = UnitProps {
-            exec_stop_post: vec![vec!["rel/bin/testenv".into(), "session-reap".into()]],
+            exec_stop_post: vec![
+                vec![
+                    "rel/bin/worker-host".into(),
+                    "record-exit".into(),
+                    root.path()
+                        .join("run/attempt-exits/at-1")
+                        .display()
+                        .to_string(),
+                ],
+                vec!["rel/bin/testenv".into(), "session-reap".into()],
+            ],
             ..units::dwarf_props("1800", 30).unwrap()
         };
         assert_eq!(units.all(), [(unit, props)]);

@@ -39,7 +39,24 @@ fn reflect() -> i32 {
     }
 }
 
+/// A dwarf unit's `ExecStopPost`. It always exits 0: the manager would skip the session reap
+/// that follows.
+fn record_exit() {
+    let Some(path) = std::env::args_os().nth(2) else {
+        eprintln!("worker-host record-exit: no record path"); // loop-safe: no event loop here
+        return;
+    };
+    let code = std::env::var("EXIT_CODE").ok();
+    let status = std::env::var("EXIT_STATUS").ok();
+    if let Err(e) = worker_host::exit_record::record(path.as_ref(), code, status) {
+        eprintln!("worker-host record-exit: {e}"); // loop-safe: no event loop here
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(worker_host::exit_record::VERB) {
+        return record_exit();
+    }
     if std::env::args().nth(1).as_deref() == Some(sentinel::reflect::VERB) {
         std::process::exit(reflect()); // loop-safe: no event loop here
     }
