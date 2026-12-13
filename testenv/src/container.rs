@@ -220,7 +220,7 @@ pub const HARNESS_MARKER: &str = "spira/testenv/Containerfile";
 
 pub const USAGE: &[&str] = &[
     "usage: testenv container up|down|exec|probe|tag|image|publish|prune|running [OPTIONS]",
-    "  up      [--name NAME] [--checkout PATH] [--queue-timeout SECS] [--pids-limit N] [--memory SIZE] [--testdb-cache DIR] [--state-volume]",
+    "  up      [--name NAME] [--checkout PATH] [--queue-timeout SECS] [--pids-limit N] [--memory SIZE] [--testdb-cache DIR] [--state-volume] [--nested-containers]",
     "  down    [--name NAME] [--volumes | --volumes-of NAME] [--no-grace] [--force-foreign]",
     "  exec    [--name NAME] [--user USER] CMD ARGS...",
     "  probe   [--name NAME]",
@@ -1164,6 +1164,7 @@ impl Driver<'_> {
         let mut target_volume: Option<String> = None;
         let mut testdb_cache: Option<String> = None;
         let mut state_volume = false;
+        let mut nested = false;
         let mut i = 0;
         while i < args.len() {
             if args[i] == "--no-build" {
@@ -1173,6 +1174,11 @@ impl Driver<'_> {
             }
             if args[i] == "--state-volume" {
                 state_volume = true;
+                i += 1;
+                continue;
+            }
+            if args[i] == "--nested-containers" {
+                nested = true;
                 i += 1;
                 continue;
             }
@@ -1339,6 +1345,22 @@ impl Driver<'_> {
             s("--security-opt"),
             s("apparmor=unconfined"),
         ])
+        // For a caller that runs containers inside this one: the inner network needs a tap
+        // device, and the runtime's sethostname is refused by the default seccomp profile
+        // without CAP_SYS_ADMIN.
+        .chain(
+            nested
+                .then(|| {
+                    [
+                        s("--device"),
+                        s(system_paths::DEV_NET_TUN),
+                        s("--security-opt"),
+                        s("seccomp=unconfined"),
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
         .chain(self.conf.cpus.iter().flat_map(|c| [s("--cpus"), c.clone()]))
         .chain(memory.iter().flat_map(|m| [s("--memory"), m.clone()]))
         .chain(extra_mounts)

@@ -391,7 +391,7 @@ executable as a child.
 
 | Verb | What it does |
 |---|---|
-| `up [--name N] [--checkout PATH] [--no-build] ...` | Acquire the image, wait for an admission slot, start the container with the checkout mounted, and wait for its init and its user session. Exit 66 when `--no-build` finds no image, 71 when no slot came free. |
+| `up [--name N] [--checkout PATH] [--no-build] ...` | Acquire the image, wait for an admission slot, start the container with the checkout mounted, and wait for its init and its user session. `--state-volume` mounts a named volume over the user's data directory; `--nested-containers` lets the container run containers of its own (the tun device, no seccomp filter). Exit 66 when `--no-build` finds no image, 71 when no slot came free. |
 | `down [--name N] [--volumes \| --volumes-of NAME] [--no-grace] [--force-foreign]` | Stop and remove the container. |
 | `exec [--name N] [--user U] CMD...` | Replace this process with `podman exec`. |
 | `probe [--name N]` | Check that the suite user's session manager is active in the container. |

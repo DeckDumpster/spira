@@ -28,6 +28,8 @@ const POLL_SECS: u64 = 5;
 const KICK_SECS: u64 = 120;
 
 pub const SCRATCH_NAME: &str = "smoke-repo";
+/// The container backend the smoke's config declares.
+const CONTAINER_BACKEND: &str = "podman";
 const LANDED_LIFECYCLE: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
 
 #[derive(Debug, Clone)]
@@ -335,9 +337,8 @@ impl<'h> Smoke<'h> {
             Self::s(&o.releases()),
             Self::s(&data.join("dolt"))
         ));
-        c.push_str(
-            "cr_tz = UTC\ncr_open_hour = 6\ntailscale = false\ncontainer_backend = podman\n",
-        );
+        c.push_str("cr_tz = UTC\ncr_open_hour = 6\ntailscale = false\n");
+        c.push_str(&format!("container_backend = {CONTAINER_BACKEND}\n"));
         c.push_str("operated = 0\nmetrics_flush_minutes = 60\ngate_target_cap_mib = 81920\n");
         c.push_str(&format!(
             "metrics_data = {}\nmetrics_grafana_addr = 127.0.0.1:3000\n",

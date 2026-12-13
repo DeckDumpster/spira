@@ -22,6 +22,8 @@ pub const DEV_NULL: &str = "/dev/null";
 pub const DEV_URANDOM: &str = "/dev/urandom";
 /// The process's standard input as a path.
 pub const DEV_STDIN: &str = "/dev/stdin";
+/// The tun/tap device a rootless container network is built on.
+pub const DEV_NET_TUN: &str = "/dev/net/tun";
 /// The system temp directory.
 pub const TMP: &str = "/tmp";
 /// The persistent temp directory.
