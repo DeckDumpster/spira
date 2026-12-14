@@ -419,6 +419,22 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Whether one of the agent's `Bash(<pattern>)` rules in `tools` admits `command`; `*` is any run.
+pub fn bash_allows<S: AsRef<str>>(tools: &[S], command: &str) -> bool {
+    fn glob(pattern: &str, text: &str) -> bool {
+        match pattern.split_once('*') {
+            None => pattern == text,
+            Some((head, tail)) => text.strip_prefix(head).is_some_and(|rest| {
+                (0..=rest.len()).any(|at| rest.is_char_boundary(at) && glob(tail, &rest[at..]))
+            }),
+        }
+    }
+    tools
+        .iter()
+        .filter_map(|t| t.as_ref().strip_prefix("Bash(")?.strip_suffix(')'))
+        .any(|pattern| glob(pattern, command))
+}
+
 /// Write `body` to `path` as an executable (mode 0755) that a test will then exec,
 /// WITHOUT THIS PROCESS EVER HOLDING A WRITE DESCRIPTOR ON IT.
 ///

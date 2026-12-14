@@ -161,20 +161,8 @@ fn a_prescribed_body_travels_outside_the_bash_command() {
     );
 }
 
-fn glob(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((head, tail)) => text.strip_prefix(head).is_some_and(|rest| {
-            (0..=rest.len()).any(|at| rest.is_char_boundary(at) && glob(tail, &rest[at..]))
-        }),
-    }
-}
-
-fn bash_admits(rules: &str, command: &str) -> bool {
-    rules
-        .split(',')
-        .filter_map(|r| r.strip_prefix("Bash(")?.strip_suffix(')'))
-        .any(|r| glob(r, command))
+fn admits_bash(rules: &str, command: &str) -> bool {
+    testkit::bash_allows(&rules.split(',').collect::<Vec<_>>(), command)
 }
 
 /// The agent matches a file write against `Edit(..)` rules only: `//` is absolute, `./` the
@@ -200,10 +188,10 @@ fn a_rune_as_shipped_admits_every_call_its_prompt_prescribes_for_a_body() {
         let (_, argv) = shipped_through_the_seam(name);
         let at = argv.iter().position(|a| a == "--allowedTools").unwrap();
         let rules = &argv[at + 1];
-        assert!(!bash_admits(rules, "work file t"), "{name}: {rules}");
+        assert!(!admits_bash(rules, "work file t"), "{name}: {rules}");
         assert!(!edit_admits(rules, "srv/elsewhere/x"), "{name}: {rules}");
         for call in prescribed(name, verb) {
-            if !bash_admits(rules, &call.command) {
+            if !admits_bash(rules, &call.command) {
                 refused.push(format!("{name}: the command of {verb}"));
             }
             if !edit_admits(rules, &call.body_file) {

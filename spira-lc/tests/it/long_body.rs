@@ -87,16 +87,19 @@ fn save(store: &FilingStore, scratch: &Path, rune: &str, bead: &str, command: &s
     );
 }
 
-/// `head` padded to `BODY_LEN` with lines a trim or a shell would disturb.
+/// Text a trim or a shell would disturb.
+const AWKWARD: &str = "$HOME `x` \"q\" 'a' \\ %s — é";
+
+/// `head` padded to `BODY_LEN` with [`AWKWARD`] lines, newline terminated.
 fn body(head: &str) -> String {
     let mut out = head.to_string();
     for n in 0.. {
         if out.len() >= BODY_LEN {
             break;
         }
-        out.push_str(&format!("  {n}: $HOME `x` \"q\" 'a' \\ %s — é\n"));
+        out.push_str(&format!("  {n}: {AWKWARD}\n"));
     }
-    out.push_str("end");
+    out.push_str("end\n");
     out
 }
 
@@ -175,6 +178,7 @@ fn done(store: &FilingStore, request: &str) {
     ]);
 }
 
+/// `want` has no final newline: the store's note append and its verdict judge both drop one.
 fn assert_holds(store: &FilingStore, id: &str, want: &str, what: &str) {
     let held = stored(store, id);
     assert!(
@@ -196,12 +200,12 @@ fn every_prescribed_form_stores_a_long_body_as_sent() {
     let draft = body("### Draft: One\n\n## Build\nthe thing\n");
     let note = prescribed("skuld", "work note ", &scratch);
     save(&store, &scratch, "skuld", &plan, &note, &draft);
-    assert_holds(&store, &plan, &draft, "a Skuld draft");
+    assert_holds(&store, &plan, draft.trim_end(), "a Skuld draft");
 
     let report = body("### Root cause\n\n");
     let note = prescribed("root-cause", "work note ", &scratch);
     save(&store, &scratch, "root-cause", &plan, &note, &report);
-    assert_holds(&store, &plan, &report, "a root-cause report");
+    assert_holds(&store, &plan, report.trim_end(), "a root-cause report");
 
     let second = body("### Draft: Two\n\n## Build\nthe thing\n");
     let note = prescribed("skuld", "work note ", &scratch);
@@ -214,14 +218,14 @@ fn every_prescribed_form_stores_a_long_body_as_sent() {
     let command = prescribed("steward", "work verdict \"<title>\" fits-with", &scratch)
         .replace("<title>", "One");
     save(&store, &scratch, "steward", &pass, &command, &fits);
-    assert_holds(&store, &plan, &fits, "a fits-with verdict");
+    assert_holds(&store, &plan, fits.trim_end(), "a fits-with verdict");
 
     let back = body(&format!("It misses the convention. {cite}\n"));
     let command = prescribed("steward", "work verdict \"<title>\" return", &scratch)
         .replace("<title>", "Two")
         .replace("<the draft's words>", "## Build");
     save(&store, &scratch, "steward", &pass, &command, &back);
-    assert_holds(&store, &plan, &back, "a return verdict");
+    assert_holds(&store, &plan, back.trim_end(), "a return verdict");
 
     let out = store.ok(&[
         "content",
@@ -236,15 +240,19 @@ fn every_prescribed_form_stores_a_long_body_as_sent() {
     let pass = out.lines().last().expect("an id").trim().to_string();
     store.ok(&["create-bead", &pass, "--repo", "demo", "--ready"]);
 
-    let finding = "y".repeat(BODY_LEN);
-    let ledger = format!("finding: names no source\nfinding: {finding}\n");
+    let long = format!("{AWKWARD} ").repeat(BODY_LEN / AWKWARD.len() + 1);
+    let findings = ["names no source", long.trim_end(), "the last row, `$x` — é"];
+    let ledger: String = findings.iter().map(|f| format!("finding: {f}\n")).collect();
+    assert!(ledger.len() >= BODY_LEN);
     let command =
-        prescribed("source-check", "work source-verdict gaps ", &scratch).replace("<n>", "2");
+        prescribed("source-check", "work source-verdict gaps ", &scratch).replace("<n>", "3");
     save(&store, &scratch, "source-check", &pass, &command, &ledger);
     let recorded = store.ok(&["work", "-", "source-verdict", "show", &plan]);
-    assert!(
-        recorded.contains(&finding),
-        "a ledger: {} characters read back",
-        recorded.len()
-    );
+    for finding in findings {
+        assert!(
+            recorded.contains(finding),
+            "a ledger row of {} characters is not read back as sent: {recorded}",
+            finding.len()
+        );
+    }
 }

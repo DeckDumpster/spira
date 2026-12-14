@@ -1101,7 +1101,7 @@ pub fn collect_mender_body(
 
 /// The body and arguments for `verb`: the one entry `main` calls. `mender` always carries stdin
 /// as the body, and so does `source-verdict match|gaps` unless a file flag names it. The store's
-/// parsers for [`DASH_VERBS`] take a `-` where the body goes and no file flag.
+/// note parser takes a `-` where the body goes and no file flag.
 pub fn gather_body(
     verb: &str,
     args: &[String],
@@ -1122,7 +1122,7 @@ pub fn gather_body(
         }
         _ => {
             let (mut args, body) = collect_body(args, read_file, read_stdin)?;
-            if body.is_some() && DASH_VERBS.contains(&verb) {
+            if body.is_some() && verb == "note" {
                 if let Some(at) = args.iter().position(|a| FILE_FLAGS.contains(&a.as_str())) {
                     args.remove(at);
                 }
@@ -1131,8 +1131,6 @@ pub fn gather_body(
         }
     }
 }
-
-const DASH_VERBS: &[&str] = &["note", "verdict"];
 
 /// Builds the argv `work.rs` on the server expects: `[bound, verb, ...]`. Evidence the
 /// dwarf's own environment must supply (git's HEAD for `submit`, the actor) is threaded in
@@ -1467,7 +1465,7 @@ mod tests {
             (
                 "verdict",
                 &["T", "return", "--quote", "q", "--body-file", "f"][..],
-                &["T", "return", "--quote", "q", "-"][..],
+                &["T", "return", "--quote", "q", "--body-file", "-"][..],
             ),
             (
                 "source-verdict",
