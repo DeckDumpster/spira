@@ -55,13 +55,11 @@ impl Install {
             rel.join("bin/spira-lc"),
             "#!/bin/sh\ncase \"$1\" in list) echo '[]' ;; *) echo ok ;; esac\n",
         );
-        let manifest = Manifest {
-            commit: SHA.into(),
-            built: None,
-            repo: None,
-            entries: Manifest::scan(&rel).unwrap(),
-        };
-        std::fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
+        std::fs::copy(
+            repo_spira.join("testlib/complete.toml"),
+            dir.join("base.toml"),
+        )
+        .unwrap();
 
         testkit::write_exe(
             dir.join("systemctl"),
@@ -80,7 +78,22 @@ impl Install {
         .unwrap();
         let bus = dir.join("bus");
         serve_user_manager(UnixListener::bind(&bus).unwrap());
-        Install { dir, bus }
+        let install = Install { dir, bus };
+        install.seal();
+        install
+    }
+
+    /// Writes the release's MANIFEST over its files as they stand.
+    fn seal(&self) {
+        let rel = self.dir.join("releases").join(SHA);
+        let _ = std::fs::remove_file(rel.join("MANIFEST"));
+        let manifest = Manifest {
+            commit: SHA.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        std::fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -97,7 +110,6 @@ impl Install {
 
     /// `command` with the fixture's environment and no other but `PATH`.
     fn isolated(&self, mut command: Command) -> Command {
-        let complete = testkit::manifest_dir().join("../spira/testlib/complete.toml");
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -110,7 +122,7 @@ impl Install {
                 "SPIRA_TOML",
                 format!(
                     "{}:{}",
-                    complete.display(),
+                    self.dir.join("base.toml").display(),
                     self.dir.join("override.toml").display()
                 ),
             )
@@ -184,6 +196,63 @@ fn activate_and_rollback_beside_a_running_activation_exit_75_and_activating_name
     let out = install.release(&["activating"]);
     let answered: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answered["sha"], SHA);
+}
+
+/// Activates a release whose registry declares a key no layer holds and whose delta, in `file`,
+/// sets it to `value`.
+fn a_new_delta_key_is_written_before_anything_reads_without_it(file: &str, value: &str) {
+    const KEY: &str = "SPIRA_ZZ_NEW_URL";
+    let install = Install::new();
+    let rel = install.dir.join("releases").join(SHA);
+    let conf_d = rel.join("spira/conf.d");
+    let shipped = std::fs::read_link(&conf_d).unwrap();
+    std::fs::remove_file(&conf_d).unwrap();
+    std::fs::create_dir(&conf_d).unwrap();
+    for f in std::fs::read_dir(shipped).unwrap() {
+        let f = f.unwrap();
+        if f.path().is_file() {
+            std::fs::copy(f.path(), conf_d.join(f.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        conf_d.join(KEY),
+        "TYPE=string\nGROUP=metrics\nDOC=d\nSCHEMA=No default.\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT.\nSPIRA_CONF_DEFAULT_EOF\n",
+    )
+    .unwrap();
+    let delta = rel.join("spira").join(file);
+    std::fs::create_dir_all(delta.parent().unwrap()).unwrap();
+    std::fs::write(delta, format!("[spira]\nzz_new_url = \"{value}\"\n")).unwrap();
+    install.seal();
+
+    let out = install.activate();
+
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!said.contains("is not declared"), "{said}");
+    install.assert_activated(out);
+    let live = std::fs::read_to_string(install.dir.join("base.toml")).unwrap();
+    let live: toml::Value = live.parse().unwrap();
+    assert_eq!(live["spira"]["zz_new_url"].as_str(), Some(value));
+}
+
+#[test_id(tzuc3c6)]
+#[test]
+fn an_empty_new_key_from_the_base_delta_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it("config-delta.toml", "");
+}
+
+#[test_id(t98xz9m)]
+#[test]
+fn an_empty_new_key_from_a_delta_fragment_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it("config-delta.d/x.toml", "");
+}
+
+#[test_id(tk5lbr1)]
+#[test]
+fn a_non_empty_new_key_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it(
+        "config-delta.d/x.toml",
+        "http://fixture.invalid",
+    );
 }
 
 /// The hold must be one a second locker is refused by, or the case proves nothing.
