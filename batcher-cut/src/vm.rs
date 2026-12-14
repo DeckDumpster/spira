@@ -1291,9 +1291,10 @@ impl<'a> VmRunner<'a> {
         Ok(())
     }
 
-    /// Did the corpus run end without a verdict the round can be judged on?
+    /// Did the corpus run end without a verdict, or a pass or rerun never reach the executor?
     pub fn harness_fault(&self) -> bool {
-        self.harness_fault
+        // round-vm writes the marker as it exits, so ask after `close`.
+        self.harness_fault || self.results.join("runner.unavailable").is_file()
     }
 
     /// Tells round-vm the round is done with the VM and waits for it to release it.
@@ -1327,6 +1328,8 @@ impl VmRunner<'_> {
         a.extend(["--results-dir".into(), self.results.clone().into()]);
         a.extend(["--attr-spool".into(), self.spool.clone().into()]);
         a.extend(["--base".into(), self.repo.base.clone().into()]);
+        // Without it round-vm cannot find the repository's `round_executor`.
+        a.extend(["--round-repo".into(), self.repo.name.clone().into()]);
         a.extend(self.deny_args());
         // The lint's members and the progress topic only: this runner records the pass on the
         // batch itself.

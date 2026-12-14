@@ -4054,7 +4054,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         ..*env
     };
     let rc = run_pass_in(&env, args, facts, Some(&executor));
-    if executor.recoverable && executor.was_unreachable() {
+    if executor.was_unreachable() {
         let _ = fs::create_dir_all(&results).and_then(|()| {
             fs::write(
                 results.join(crate::executor::UNAVAILABLE_FILE),
