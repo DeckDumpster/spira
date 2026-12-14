@@ -1656,7 +1656,13 @@ mod tests {
         let sel = ["gate".to_string(), "queue".to_string()];
         let [build, test] = unit_commands_with(&sel, &[], ALL, false, 4, &Default::default());
         let harnesses = build.1.split(" && ").last().unwrap();
-        for command in test.1.split("; ").filter(|c| c.contains(" nextest run ")) {
+        let tiers: Vec<&str> = test
+            .1
+            .split("; ")
+            .filter(|c| c.contains(" nextest run "))
+            .collect();
+        assert_eq!(tiers.len(), 2, "unit and integration: {}", test.1);
+        for command in tiers {
             for kind in ["--lib", "--bins", "--test"] {
                 assert!(
                     !command.contains(&format!(" {kind}"))
