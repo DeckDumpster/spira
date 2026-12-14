@@ -82,12 +82,8 @@ pub fn one_off(unit: &str) -> bool {
     }
     // `_2d` and `_2f` are a `-` and a `/` escaped into a task's key.
     let keyed = stem.rsplit_once("_2d").is_some_and(|(_, n)| digits(n));
-    let marked = stem.strip_prefix("spira-run-").is_some_and(|rest| {
-        rest.replace("_2d", "-")
-            .replace("_2f", "-")
-            .split(['-', '.', ':'])
-            .any(run_mark)
-    });
+    let marked = unit_model::parse_unit_name(unit)
+        .is_some_and(|(_, key)| key.split(['-', '/', '.', ':']).any(run_mark));
     let numbered = NUMBERED.iter().any(|p| stem.starts_with(p))
         && stem.rsplit_once('-').is_some_and(|(_, n)| digits(n));
     // What `systemd-run` names a unit it was given no name for.
