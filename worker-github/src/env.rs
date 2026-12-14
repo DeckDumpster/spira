@@ -33,6 +33,8 @@ pub struct Env {
     pub registry: Make<Registry>,
     /// A key that changes when any of the files does.
     pub stamp: fn(&[PathBuf]) -> String,
+    /// What `intake.gh`'s observe has read since this process started.
+    pub intake_read: std::sync::Mutex<crate::intake_gh::ReadRecord>,
     /// GitHub, as `intake.gh` reads it: one credential per observe.
     pub gh_http: Box<dyn Fn() -> Box<dyn Http> + Send + Sync>,
     /// The closeout ports, mailing through the program the request pins.
@@ -69,6 +71,7 @@ impl Env {
             lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
             run_dir,
             clock,
+            intake_read: Default::default(),
             proc: Arc::new(runtime::ports::SysProc),
             home: Box::new(spira_config::resolve::locate_home_for_process),
             held_registry: Box::new(move |who| {

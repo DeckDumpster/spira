@@ -51,6 +51,7 @@ fn snap(existing: Option<ExistingIssues>, issues: Vec<GhIssue>) -> Snapshot {
         reopens: vec![],
         closed: vec![],
         offline: false,
+        read: Default::default(),
     }
 }
 
@@ -191,7 +192,7 @@ fn a_wake_asks_the_observe_for_the_carry_the_config_and_the_refs_the_store_holds
         open: BTreeMap::from([(SLUG.to_string(), vec![1])]),
         ..seen(&[1])
     };
-    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&refs_fact(rows)), &[]);
+    let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&refs_fact(rows)), &["forge:issue"]);
     let Effect::Probe(p) = &d.effects[0] else {
         panic!("{:?}", d.effects)
     };
@@ -225,44 +226,42 @@ fn the_ref_read_asks_the_store_for_every_github_ref_and_nothing_else() {
 
 #[test_id(tu71v0e)]
 #[test]
-fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_owes_a_read_to_the_next_cause() {
+fn a_wake_whose_facts_did_not_arrive_asks_nothing_and_arms_a_retry() {
     let carry = seen(&[1]);
     let d = turn_with(Event::Woke, &carry, NOW_MS, Err("the store is down"), &[]);
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, None);
-    assert_eq!(d.carry.look_at, Some(NOW_MS), "a read is owed");
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
+    assert_eq!(d.carry.look_at, d.next_wake_ms, "a read is owed");
     let unreadable = Facts {
         reads: [(REFS.to_string(), "not json".to_string())].into(),
         ..Facts::default()
     };
     let d = turn_with(Event::Woke, &carry, NOW_MS, Ok(&unreadable), &[]);
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
 }
 
 #[test_id(tfluuqf)]
 #[test]
-fn a_wake_the_store_alone_brings_reads_offline_and_any_other_cause_or_a_due_reached_reads_whole() {
+fn a_wake_reads_whole_only_on_a_delivery_or_a_due_reached_and_offline_otherwise() {
     let asked = |d: Decision<Carry>| -> bool {
         let Effect::Probe(p) = &d.effects[0] else {
             panic!()
         };
         serde_json::from_str::<ObserveIn>(&p.input).unwrap().offline
     };
-    assert!(asked(woke(&Carry::default(), &["store:lifecycle/sp-1"])));
-    assert!(!asked(woke(&Carry::default(), &[])));
-    assert!(!asked(woke(&Carry::default(), &["store:*"])));
+    for delivered in [&[][..], &["store:*"], &["store:planning/sp-1"], &["store:lifecycle/sp-1"]] {
+        assert!(asked(woke(&Carry::default(), delivered)), "{delivered:?}");
+    }
+    assert!(!asked(woke(&Carry::default(), &["forge:issue"])));
     assert!(!asked(woke(&Carry::default(), &["store:planning/sp-1", "forge:issue"])));
-    let due = Carry {
-        look_at: Some(NOW_MS),
-        ..Carry::default()
+    let armed = observed(&Carry::default(), &rate_limited(NOW + 90)).carry;
+    let due = armed.look_at.expect("the reset is armed");
+    let at = |now| {
+        turn_with(Event::Woke, &armed, now, Ok(&refs_fact(serde_json::json!([]))), &["store:*"])
     };
-    assert!(!asked(woke(&due, &["store:planning/sp-1"])));
-    let ahead = Carry {
-        look_at: Some(NOW_MS + 1),
-        ..Carry::default()
-    };
-    assert!(asked(woke(&ahead, &["store:planning/sp-1"])));
+    assert!(asked(at(due - 1)));
+    assert!(!asked(at(due)));
 }
 
 #[test_id(tr22tqc)]
@@ -505,8 +504,8 @@ fn a_rate_limited_read_wakes_at_the_reset_and_a_retry_apart_when_it_names_none_a
     assert!(requests(&d).is_empty());
     for reset in [0, NOW - 1] {
         let d = observed(&Carry::default(), &rate_limited(reset));
-        assert_eq!(d.next_wake_ms, Some(10_008_001_000), "only the alarm's own bound");
-        assert_eq!(d.carry.look_at, Some(NOW_MS), "the repo not read is owed to the next cause");
+        assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS), "the repo not read is retried");
+        assert_eq!(d.carry.look_at, d.next_wake_ms);
     }
 }
 
@@ -555,7 +554,7 @@ fn a_page_that_errored_or_is_missing_leaves_the_slug_untouched_and_a_failed_read
     let d = observed(&carry, &s);
     assert!(requests(&d).is_empty());
     assert_eq!(d.carry.seen, carry.seen);
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
     s.pages.clear();
     let d = observed(&carry, &s);
     assert_eq!((d.carry.seen, d.next_wake_ms), (carry.seen, None));
@@ -563,14 +562,14 @@ fn a_page_that_errored_or_is_missing_leaves_the_slug_untouched_and_a_failed_read
 
 #[test_id(tz1ipzo)]
 #[test]
-fn a_carried_open_number_the_page_lacks_is_looked_at_again_a_retry_later_until_an_answer_settles_it() {
+fn a_carried_open_number_the_page_lacks_is_retried_until_an_answer_settles_it() {
     let mut carry = seen(&[3]);
     carry.open.insert(SLUG.into(), vec![3]);
     let s = snap(Some(ExistingIssues::FromNow), vec![]);
     let d = observed(&carry, &s);
     assert!(topics(&d).is_none());
     assert_eq!(d.carry.open[SLUG], [3]);
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
     let mut answered = s.clone();
     answered.closed = vec![Closed {
         slug: SLUG.into(),
@@ -792,7 +791,7 @@ fn a_failed_declared_read_leaves_the_reopen_for_a_later_turn_and_decides_the_res
     let d = observed_with(&carry, &s, &facts);
     let filed: Vec<_> = requests(&d).iter().filter(|r| r.name == FILE_WORK).map(|r| r.key.clone()).collect();
     assert_eq!(filed, ["github:org/repo#10"]);
-    assert_eq!(d.next_wake_ms, None);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
 }
 
 #[test_id(tlcy52b)]
@@ -887,7 +886,7 @@ fn filed_answer(name: &str, ext_ref: &str, outcome: Outcome, at: u64) -> Decisio
 
 #[test_id(tc7phw7)]
 #[test]
-fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_looked_at_again_a_retry_later() {
+fn a_work_filing_that_failed_or_a_door_that_refused_is_remembered_and_arms_no_read() {
     let failed = filed_answer(FILE_WORK, "github:org/repo#1", Outcome::Failed("no".into()), NOW_MS);
     let r = &failed.carry.refused["github:org/repo#1"];
     assert_eq!((r.why.as_str(), r.door, r.bead_repo.as_str()), ("no", false, "brepo"));
@@ -984,30 +983,166 @@ fn a_refusal_over_the_topic_bound_is_held_losing_its_middle_and_keeping_the_exit
 
 #[test_id(tm2ogh2)]
 #[test]
-fn an_answer_that_failed_or_timed_out_is_looked_at_again_at_the_earlier_of_a_retry_and_a_due_ahead() {
-    let failed = |carry: &Carry, outcome| {
-        turn_with(answer(decider::STORE_CALL, "", outcome), carry, 100, Ok(&Facts::default()), &[])
+fn a_store_write_that_failed_or_timed_out_owes_no_github_read() {
+    let carry = Carry {
+        look_at: Some(NOW_MS + 300),
+        ..seen(&[1])
     };
-    let mut carry = Carry::default();
-    assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, None);
-    carry.look_at = Some(300);
-    let d = failed(&carry, Outcome::TimedOut { lost_at_restart: false });
-    assert_eq!((d.next_wake_ms, d.carry.look_at), (Some(300), Some(100)));
-    carry.look_at = Some(50);
-    let d = failed(&carry, Outcome::Failed("no".into()));
-    assert_eq!((d.next_wake_ms, d.carry.look_at), (None, Some(100)));
+    for outcome in [Outcome::Failed("no".into()), Outcome::TimedOut { lost_at_restart: false }] {
+        let d = turn_with(
+            answer(decider::STORE_CALL, "", outcome),
+            &carry,
+            NOW_MS,
+            Ok(&Facts::default()),
+            &[],
+        );
+        assert_eq!(d.carry, carry);
+        let next = woke(&d.carry, &["store:planning/sp-1"]);
+        let Effect::Probe(p) = &next.effects[0] else { panic!("{:?}", next.effects) };
+        assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().offline);
+    }
+}
+
+/// The due each of six failures in a row arms, and the turn the sixth leaves.
+fn six_failures(
+    carry: Carry,
+    fail: impl Fn(&Carry) -> Decision<Carry>,
+) -> Decision<Carry> {
+    let mut d = Decision { effects: vec![], carry, next_wake_ms: None };
+    for wait_s in [60, 120, 240, 480, 960] {
+        d = fail(&d.carry);
+        assert_eq!(d.next_wake_ms, Some(NOW_MS + wait_s * 1_000));
+        assert_eq!(d.carry.look_at, d.next_wake_ms);
+        assert!(d.carry.watch.held.is_empty(), "{:?}", d.carry.watch.held);
+    }
+    let d = fail(&d.carry);
+    assert_eq!((d.next_wake_ms, d.carry.look_at), (None, None));
+    d
+}
+
+fn asks_offline(carry: &Carry) -> ObserveIn {
+    let d = woke(carry, &["store:planning/sp-1"]);
+    let Effect::Probe(p) = &d.effects[0] else { panic!("{:?}", d.effects) };
+    let asked: ObserveIn = serde_json::from_str(&p.input).unwrap();
+    assert!(asked.offline);
+    asked
+}
+
+/// The one condition held, published on `subject`.
+fn given_up(d: &Decision<Carry>, subject: &str) -> String {
+    let [held] = &d.carry.watch.held[..] else { panic!("{:?}", d.carry.watch.held) };
+    assert_eq!(held.subject, subject);
+    let change = published(d).expect("the condition is published");
+    assert_eq!(change.set.keys().collect::<Vec<_>>(), [subject]);
+    held.line.clone()
+}
+
+#[test_id(tn4cd7w)]
+#[test]
+fn a_page_that_keeps_failing_is_retried_on_five_dues_and_then_held_until_a_good_read() {
+    let mut failing = snap(Some(ExistingIssues::File), vec![]);
+    failing.pages.insert(SLUG.into(), Pages::Error("boom".into()));
+    let d = six_failures(seen(&[]), |c| observed(c, &failing));
+    let line = given_up(&d, "brepo");
+    assert!(
+        line.contains(SLUG) && line.contains("boom") && line.contains(&NOW.to_string()),
+        "{line}"
+    );
+    assert_eq!(asks_offline(&d.carry).owed, [SLUG.to_string()].into());
+
+    let good = observed(&d.carry, &snap(Some(ExistingIssues::File), vec![]));
+    assert!(good.carry.watch.held.is_empty(), "{:?}", good.carry.watch.held);
+    assert_eq!(published(&good).expect("lifted").clear, ["brepo"]);
+    let again = observed(&good.carry, &failing);
+    assert_eq!(again.next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS), "the count starts again");
+}
+
+#[test_id(tq8hm2s)]
+#[test]
+fn an_observe_that_keeps_failing_is_retried_on_five_dues_and_then_held_on_all() {
+    for outcome in [Outcome::Failed("no token".into()), Outcome::TimedOut { lost_at_restart: false }] {
+        let d = six_failures(seen(&[]), |c| {
+            let event = answer(OBSERVE, "", outcome.clone());
+            turn_with(event, c, NOW_MS, Ok(&Facts::default()), &[])
+        });
+        let line = given_up(&d, "all");
+        assert!(line.contains("observe") && line.contains(&NOW.to_string()), "{line}");
+        assert!(asks_offline(&d.carry).no_start);
+        let good = observed(&d.carry, &snap(Some(ExistingIssues::File), vec![]));
+        assert!(good.carry.watch.held.is_empty() && good.carry.failing.is_empty());
+    }
+}
+
+#[test_id(tw5jx9d)]
+#[test]
+fn a_departed_number_no_answer_settles_is_retried_on_five_dues_and_then_held() {
+    let mut carry = seen(&[3]);
+    carry.open.insert(SLUG.into(), vec![3]);
+    let s = snap(Some(ExistingIssues::FromNow), vec![]);
+    let d = six_failures(carry, |c| observed(c, &s));
+    let line = given_up(&d, "brepo");
+    assert!(line.contains(SLUG) && line.contains("#3"), "{line}");
+}
+
+#[test_id(tz8nv3c)]
+#[test]
+fn a_failing_slug_a_rate_limit_stopped_the_read_before_keeps_a_due() {
+    const LATER: &str = "org/later";
+    let mut s = rate_limited(0);
+    s.targets.push(Target { slug: LATER.into(), ..target(None) });
+    let mut carry = seen(&[]);
+    let reached = Failing { bead_repo: "brepo".into(), count: 2, since: 1, why: "boom".into(), due: Some(NOW_MS) };
+    carry.failing.insert(LATER.into(), reached);
+    let d = observed(&carry, &s);
+    let later = &d.carry.failing[LATER];
+    assert_eq!((later.count, later.due), (3, Some(NOW_MS + 4 * decider::RETRY_BASE_MS)));
+    let waiting = observed(&carry, &Snapshot { pages: rate_limited(NOW + 90).pages, ..s });
+    assert_eq!(waiting.carry.failing[LATER].count, 2, "a reset ahead retries it");
+    assert_eq!(waiting.next_wake_ms, Some(NOW_MS + 90_000));
+}
+
+#[test_id(tg3mp6a)]
+#[test]
+fn a_store_wake_between_dues_does_not_spend_a_retry_on_a_fact_that_is_still_unread() {
+    let carry = seen(&[1]);
+    let first = turn_with(Event::Woke, &carry, NOW_MS, Err("the store is down"), &[]);
+    let between = turn_with(Event::Woke, &first.carry, NOW_MS + 1, Err("the store is down"), &[]);
+    assert_eq!((&between.carry, between.next_wake_ms), (&first.carry, first.next_wake_ms));
+    let due = turn_with(
+        Event::Woke,
+        &first.carry,
+        NOW_MS + decider::RETRY_BASE_MS,
+        Err("the store is down"),
+        &[],
+    );
+    assert_eq!(due.next_wake_ms, Some(NOW_MS + 3 * decider::RETRY_BASE_MS));
+}
+
+#[test_id(tk7rv4e)]
+#[test]
+fn a_slug_the_observe_read_on_its_own_while_asked_offline_is_judged_as_a_read() {
+    let mut s = snap(Some(ExistingIssues::File), vec![issue(1)]);
+    s.accept = vec![accept(1, true)];
+    s.offline = true;
+    assert!(names(&observed(&Carry::default(), &s)).is_empty());
+    s.read = [SLUG.to_string()].into();
+    let d = observed(&Carry::default(), &s);
+    assert_eq!(names(&d), [FILE_WORK]);
+    assert_eq!(d.carry.last_ok_hour, Some(NOW / HOUR_S));
+    s.pages.insert(SLUG.into(), Pages::Error("boom".into()));
+    assert_eq!(observed(&seen(&[]), &s).next_wake_ms, Some(NOW_MS + decider::RETRY_BASE_MS));
 }
 
 #[test_id(tifqcii)]
 #[test]
-fn a_lost_observe_a_success_or_a_request_lost_at_restart_asks_for_nothing_it_did_not_ask_for_before() {
+fn only_a_failed_observe_arms_a_retry_and_a_success_or_a_lost_request_asks_for_nothing() {
     let ask = |name, outcome| turn_with(answer(name, "", outcome), &seen(&[1]), 100, Ok(&Facts::default()), &[]);
     let ok = ask(decider::STORE_CALL, Outcome::Succeeded("noted".into()));
     assert!(ok.effects.is_empty() && ok.next_wake_ms.is_none());
     let lost = ask(decider::STORE_CALL, Outcome::TimedOut { lost_at_restart: true });
     assert!(lost.effects.is_empty() && lost.next_wake_ms.is_none());
     let observe_failed = ask(OBSERVE, Outcome::Failed("no token".into()));
-    assert_eq!(observe_failed.next_wake_ms, None);
+    assert_eq!(observe_failed.next_wake_ms, Some(100 + decider::RETRY_BASE_MS));
     let not_a_snapshot = ask(OBSERVE, Outcome::Succeeded("garbage".into()));
     assert!(not_a_snapshot.effects.is_empty() && not_a_snapshot.next_wake_ms.is_none());
 }
