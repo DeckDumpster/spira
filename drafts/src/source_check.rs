@@ -551,24 +551,43 @@ pub fn redraft_round(
     Some(round)
 }
 
-/// [`redraft_chain`] of `request` over the Skuld requests `listed` as `content list
-/// --descriptions --json` prints them.
-pub fn listed_chain(listed: &str, request: &str) -> Result<Option<(Vec<String>, usize)>, String> {
+/// The redrafts that may carry on from `request` among the Skuld requests `listed`, oldest first:
+/// those made from it, those made beside it from the same request, and any later member of its
+/// chain that records no request it was made from.
+pub fn listed_successors(listed: &str, request: &str) -> Result<Vec<String>, String> {
     let at = listed.find('[').ok_or("no JSON list of requests")?;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&listed[at..]).map_err(|e| e.to_string())?;
     let requests: Vec<_> = rows
         .iter()
         .filter_map(|r| {
+            let description = r["description"].as_str().unwrap_or("");
             Some((
                 r["id"].as_str()?,
-                redraft_of(r["description"].as_str().unwrap_or("")),
+                redraft_of(description),
+                redrafted_from(description),
                 r["created_at"].as_str().unwrap_or(""),
             ))
         })
         .collect();
-    Ok(redraft_chain(&requests, request)
-        .map(|(m, round)| (m.into_iter().map(str::to_string).collect(), round)))
+    let ordered: Vec<_> = requests.iter().map(|r| (r.0, r.1, r.3)).collect();
+    let Some((members, round)) = redraft_chain(&ordered, request) else {
+        return Ok(vec![]);
+    };
+    let parent = |id: &str| requests.iter().find(|r| r.0 == id).and_then(|r| r.2);
+    let beside = parent(request);
+    Ok(members
+        .iter()
+        .enumerate()
+        .filter(|(n, id)| {
+            **id != request
+                && match parent(id) {
+                    Some(from) => from == request || Some(from) == beside,
+                    None => *n >= round,
+                }
+        })
+        .map(|(_, id)| id.to_string())
+        .collect())
 }
 
 /// The redrafts made from `request` among the Skuld requests `listed` as `content list

@@ -802,7 +802,7 @@ fn file(r: &Req, now_ms: u64) -> (Effect, Filing) {
 /// The operator ask for the round of a chain that still has gaps: its subject, and the call.
 fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effect) {
     let id = &r.id;
-    let chain = p.members.iter().take(LAST_ROUND).cloned().collect::<Vec<_>>().join(", ");
+    let chain = p.members.join(", ");
     let subject = format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round);
     let ledger: String = rows.iter().map(|row| format!("- {row}\n")).collect();
     let body = format!(
@@ -2847,6 +2847,38 @@ mod tests {
         }
         world.listing = Value::from(rows).to_string();
         world
+    }
+
+    #[test_id(ta65c9i)]
+    #[test]
+    fn redrafts_made_beside_each_other_are_one_round_and_the_ask_waits_for_the_third() {
+        let rows = [("sp-r1", "", "1"), ("sp-r2", "sp-r1", "2"), ("sp-r3", "sp-r1", "3"), ("sp-r4", "sp-r3", "4")];
+        let listing = |upto: usize| {
+            let rows: Vec<Value> = rows[..upto]
+                .iter()
+                .map(|(id, from, at)| {
+                    let description = match *from {
+                        "" => String::new(),
+                        from => format!("Redraft of: sp-r1\nRedrafted from: {from}\n\n{}", drafts::source_check::drafts_section(&["A"])),
+                    };
+                    serde_json::json!({"id": id, "description": description, "created_at": at})
+                })
+                .collect();
+            Value::from(rows).to_string()
+        };
+        let gapped_at = |id: &str, upto: usize| {
+            let mut world = rostered_world().with(id, "DONE", Ok(drafted(&["A"], &[gaps_over(&["A"], 1)])));
+            world.listing = listing(upto);
+            look(&at(40), 60, &[id], &world, NOW)
+        };
+        let second = gapped_at("sp-r3", 3);
+        assert!(asks(&second).is_empty());
+        assert!(line_of(&second, "sp-r3").contains("Spira is filing the redraft request"), "{}", line_of(&second, "sp-r3"));
+        let third = gapped_at("sp-r4", 4);
+        let raised = asks(&third);
+        assert_eq!(raised.len(), 1);
+        let body = &raised[0][raised[0].iter().position(|a| a == "--stdin").unwrap() + 1];
+        assert!(body.contains("sp-r1, sp-r2, sp-r3, sp-r4"), "{body}");
     }
 
     #[test_id(tmm15l5)]
