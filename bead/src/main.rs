@@ -3565,7 +3565,11 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
             return rc;
         }
     }
-    let mut metadata = row.metadata;
+    // Read again, so of two declines made at once one sees both.
+    let Some(mut metadata) = shown_row(&request).map(|r| r.metadata) else {
+        complain(&format!("bead: decline-draft: recorded on {request}, which could not be read again to release what it holds (decline again)"));
+        return 1;
+    };
     metadata.insert(
         bead::draft_key(bead::DraftMark::Declined, &title),
         reason.into(),
@@ -7838,6 +7842,25 @@ mod tests {
             moved,
             [("sp-f".to_string(), bead::source_check::hold_why("sp-next"))]
         );
+    }
+
+    #[test_id(t9oh5jr)]
+    #[test]
+    fn a_decline_made_meanwhile_is_seen_and_the_hold_lifts() {
+        let d = install(vec![
+            ("content show sp-req", 0, a_declined()),
+            ("content show sp-f", 0, FOLLOW_UP),
+            ("content list", 0, REQUESTS),
+            ("list --live", 0, under_review()),
+        ]);
+        let before = request_noting(TWO_DRAFTS, None);
+        d.first
+            .lock()
+            .unwrap()
+            .push(("content show sp-req", 0, before));
+        let args = ["--request", "sp-req", "--title", "B", "--reason", "dup"];
+        assert_eq!(decline_over(&args), 0, "{}", said());
+        assert_eq!(lifted(&d).0, ["sp-f manual"], "{:?}", sent(&d));
     }
 
     #[test_id(tgywd0z)]
