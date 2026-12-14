@@ -150,6 +150,19 @@ fn a_live_rootless_daemon_slower_than_the_call_deadline_is_fit() {
     assert_eq!(client.fit(dir.path()), Ok(()));
 }
 
+#[test_id(tvx6n78)]
+#[test]
+fn a_daemon_that_accepts_and_never_answers_faults_at_the_probe_deadline() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("hung-daemon");
+    let docker = dir.path().join("docker");
+    testkit::write_exe(&docker, "#!/bin/sh\nexec sleep 600\n");
+    let backend = Backend::parse("docker", ENDPOINT).unwrap();
+    let client = Client::at(&backend, docker.to_str().unwrap()).fit_within("0.2");
+    let line = client.fit(dir.path()).unwrap_err();
+    assert!(line.contains("does not answer"), "{line}");
+}
+
 /// The test sandbox's own `--print-args`, the statement of the environment it hands a test.
 fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
