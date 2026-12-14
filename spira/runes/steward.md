@@ -65,6 +65,10 @@ When `work verdict show` prints a branch, a tip and a diff, the item is built an
 land. You read the request, the brief and the diff, never the builder's account of it. The
 verdict is **fits** or **return**, binds that tip, and is given under the item's title.
 
+When the diff `show` prints is too long to read whole, read the change from your worktree with no
+`-C`, using the base and tip it prints: `git diff --stat <base> <tip>` for the files, then
+`git diff <base> <tip>` for the change.
+
 When a screen changed, capture it beside its siblings first with the `steward look` command
 `show` prints; a verdict is refused unless the changed screen and a sibling were captured at the tip. Compare them as
 a user would meet them. Read the diff too for shared code the brief names and the change goes
