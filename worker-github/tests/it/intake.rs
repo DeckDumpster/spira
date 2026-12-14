@@ -2,15 +2,21 @@
 // the built program running each is answered by it, and with it not running each fails naming it
 // while a request no program hosts still runs.
 
-use std::sync::atomic::AtomicBool;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use deciders::intake_gh as intake;
+use runtime::event::{
+    EventKind, ForgeChanged, ForgeKind, StoreChanged, FORGE_STREAM, STORE_STREAM,
+};
 use runtime::host::EffectRunner;
 use runtime::ports::VirtualClock;
+use runtime::taskrig::TaskRig;
 use runtime::EffectSpec;
-use runtime_host::programs::Hosted;
-use spira_runtime::Effects;
-use worker_github::intake_gh::{observe, ObservePorts, ReadRecord};
+use runtime_host::programs::{Hosted, Spawn, Started};
+use spira_runtime::{Effects, Settings};
+use worker_github::intake_gh::{join, observe, ObservePorts, ReadRecord};
 
 use super::{once_over, world, HOME_REPO, WORKER};
 
@@ -102,6 +108,16 @@ impl gh_intake::ports::Http for Pages {
     }
 }
 
+/// The observe the run of an owed read's due asks.
+fn catch_up(
+    root: &testkit::TempDir,
+    record: &std::sync::Mutex<ReadRecord>,
+    http: &Pages,
+) -> (usize, Snapshot) {
+    let asked = serde_json::json!({ "offline": true, "catch_up": true });
+    ask_observe(root, record, http, asked)
+}
+
 /// The answers one observe asked offline over two targets gets from GitHub, and what it said.
 fn offline_ask(
     root: &testkit::TempDir,
@@ -169,10 +185,12 @@ fn an_offline_ask_reads_each_target_its_process_has_not_read_and_then_none() {
     let (root, record) = (checkout(), Default::default());
     let http = Pages { down: 0.into() };
     let (calls, snap) = offline_ask(&root, &record, &http);
+    assert_eq!((calls, snap.owes), (0, true));
+    let (calls, snap) = catch_up(&root, &record, &http);
     assert_eq!(calls, 2);
     assert!(snap.offline && snap.was_read("org/app") && snap.was_read("org/other"));
     let (calls, snap) = offline_ask(&root, &record, &http);
-    assert_eq!(calls, 0);
+    assert_eq!((calls, snap.owes), (0, false));
     assert!(!snap.was_read("org/app") && !snap.was_read("org/other"));
 }
 
@@ -181,13 +199,14 @@ fn an_offline_ask_reads_each_target_its_process_has_not_read_and_then_none() {
 fn a_first_read_that_failed_is_asked_again_by_the_next_offline_ask() {
     let (root, record) = (checkout(), Default::default());
     let http = Pages { down: 1.into() };
-    let (calls, snap) = offline_ask(&root, &record, &http);
+    let (calls, snap) = catch_up(&root, &record, &http);
     assert_eq!(calls, 2);
     assert!(matches!(
         snap.pages["org/other"],
         deciders::intake_gh::Pages::Error(_)
     ));
-    let (calls, snap) = offline_ask(&root, &record, &http);
+    assert!(offline_ask(&root, &record, &http).1.owes);
+    let (calls, snap) = catch_up(&root, &record, &http);
     assert_eq!(calls, 1);
     assert!(snap.was_read("org/other") && !snap.was_read("org/app"));
 }
@@ -197,9 +216,9 @@ fn a_first_read_that_failed_is_asked_again_by_the_next_offline_ask() {
 fn an_offline_ask_leaves_the_first_read_of_what_the_decider_is_retrying() {
     let (root, record) = (checkout(), Default::default());
     let http = Pages { down: 0.into() };
-    let failing = serde_json::json!({ "offline": true, "no_start": true });
+    let failing = serde_json::json!({ "offline": true, "catch_up": true, "no_start": true });
     assert_eq!(ask_observe(&root, &record, &http, failing).0, 0);
-    let owed = serde_json::json!({ "offline": true, "owed": ["org/app"] });
+    let owed = serde_json::json!({ "offline": true, "catch_up": true, "owed": ["org/app"] });
     let (calls, snap) = ask_observe(&root, &record, &http, owed);
     assert_eq!(calls, 1);
     assert!(snap.was_read("org/other") && !snap.was_read("org/app"));
@@ -218,7 +237,7 @@ impl gh_intake::ports::Http for Spent {
 #[test]
 fn after_a_rate_limit_no_offline_ask_reads_until_an_asked_read_succeeds() {
     let (root, record) = (checkout(), Default::default());
-    let offline = || serde_json::json!({ "offline": true });
+    let offline = || serde_json::json!({ "offline": true, "catch_up": true });
     assert!(ask_observe(&root, &record, &Spent, offline()).0 > 0);
     assert_eq!(ask_observe(&root, &record, &Spent, offline()).0, 0);
     let http = Pages { down: 0.into() };
@@ -271,6 +290,7 @@ fn a_settled_reopen_is_read_by_one_offline_ask_and_again_when_its_beads_settle_a
     let calls = |last_write: u64| {
         let asked = serde_json::json!({
             "offline": true,
+            "catch_up": true,
             "seen": { "org/app": [7], "org/other": [7] },
             "settled": [{ "slug": "org/app", "number": 7, "last_write": last_write }],
         });
@@ -279,4 +299,413 @@ fn a_settled_reopen_is_read_by_one_offline_ask_and_again_when_its_beads_settle_a
     assert_eq!(calls(1), 3, "two pages and the reopen's events");
     assert_eq!(calls(1), 0);
     assert_eq!(calls(2), 1, "settled anew");
+}
+
+/// A GitHub listener for the built program: every request is counted, the first is held while
+/// `hold` is set until a permit arrives, and the home repo's one open issue is as `reopened` says.
+struct Forge {
+    api: String,
+    asked: Arc<AtomicUsize>,
+    down: Arc<AtomicBool>,
+    reopened: Arc<AtomicBool>,
+    held: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+fn forge(hold: bool) -> Forge {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (down, reopened) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (told, held) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (count, is_down, is_reopened) = (asked.clone(), down.clone(), reopened.clone());
+    std::thread::spawn(move || {
+        let gate = Arc::new(std::sync::Mutex::new(gate));
+        for conn in listener.incoming().flatten() {
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            let listing = !request.contains("/events");
+            let (status, body) = if is_down.load(Ordering::SeqCst) {
+                ("500 Server Error", "{}".to_string())
+            } else if listing && is_reopened.load(Ordering::SeqCst) {
+                let issue = serde_json::json!([{ "number": 7, "title": "t",
+                    "state_reason": "reopened", "labels": [], "user": { "login": "a", "type": "User" } }]);
+                ("200 OK", issue.to_string())
+            } else {
+                ("200 OK", "[]".to_string())
+            };
+            let etag = if is_reopened.load(Ordering::SeqCst) {
+                "v2"
+            } else {
+                "v1"
+            };
+            let (gate, told) = (gate.clone(), told.clone());
+            std::thread::spawn(move || {
+                if hold && first {
+                    let _ = told.send(());
+                    let _ = gate.lock().unwrap().recv();
+                }
+                let mut conn = conn;
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nETag: \"{etag}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    Forge {
+        api,
+        asked,
+        down,
+        reopened,
+        held,
+        release,
+    }
+}
+
+/// A release whose broker mints a token, so the built program's GitHub client asks the listener.
+fn release() -> testkit::TempDir {
+    let root = testkit::TempDir::new("github-intake-release");
+    std::fs::create_dir_all(root.path().join("bin")).unwrap();
+    testkit::write_exe(
+        root.path().join("bin/broker"),
+        "#!/bin/sh\necho fixture-token\n",
+    );
+    root
+}
+
+/// Starts another instance of the built program each time it is asked to.
+struct Each(Arc<super::World>, testkit::TempDir);
+
+impl Spawn for Each {
+    fn start(&self, program: &str) -> Result<Started, String> {
+        let mut once = once_over(&self.0, AtomicBool::new(false));
+        once.env.push((
+            "SPIRA_RELEASE",
+            self.1.path().to_string_lossy().into_owned(),
+        ));
+        once.start(program)
+    }
+}
+
+/// The program as the scheduler hosts it, over `w`'s run directory.
+fn hosted(w: &Arc<super::World>) -> Arc<Hosted> {
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    Arc::new(
+        Hosted::new([WORKER.to_string()], Arc::new(Each(w.clone(), release())))
+            .on_virtual_clock(VirtualClock::new(0))
+            .running(WORKER, ours.effects),
+    )
+}
+
+fn program(programs: Arc<Hosted>) -> Effects {
+    Effects {
+        programs: Some(programs),
+        ..Effects::default()
+    }
+}
+
+fn observe_input(api: &str, offline: bool) -> String {
+    serde_json::json!({
+        "cfg": { "SPIRA_GH_INTAKE_API": api },
+        "seen": { "org/app": [] },
+        "offline": offline,
+    })
+    .to_string()
+}
+
+#[test_id(t1hy66t)]
+#[test]
+fn a_second_instance_started_while_the_first_holds_a_long_request_asks_github_nothing() {
+    let w = Arc::new(world());
+    let github = forge(true);
+    let programs = hosted(&w);
+    let first = {
+        let (e, input) = (program(programs.clone()), observe_input(&github.api, false));
+        std::thread::spawn(move || ask(&e, "intake.gh.observe", &input))
+    };
+    github
+        .held
+        .recv()
+        .expect("the first instance is asking GitHub");
+    let before = github.asked.load(Ordering::SeqCst);
+    let second = ask(
+        &program(programs),
+        "intake.gh.observe",
+        &observe_input(&github.api, true),
+    );
+    let made = github.asked.load(Ordering::SeqCst) - before;
+    github.release.send(()).unwrap();
+    second.expect("the second instance answers");
+    first
+        .join()
+        .unwrap()
+        .expect("the first answers once released");
+    assert_eq!(made, 0, "requests of an instance that is no start");
+}
+
+/// The lifecycle state of issue 7's bead, as the store would answer it now.
+struct Store(Arc<std::sync::Mutex<&'static str>>);
+
+impl runtime::facts::FactSource for Store {
+    fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        let mut facts = decider::Facts::default();
+        for ask in asks {
+            if let decider::Ask::Read { fact, .. } = ask {
+                let text = if fact == intake::REFS {
+                    serde_json::json!([{ "id": "b-7", "external_ref": "github:org/app#7", "labels": [] }])
+                } else {
+                    serde_json::json!([{ "bead_id": "b-7", "state": *self.0.lock().unwrap(), "updated_at": 0 }])
+                };
+                facts.reads.insert(fact.clone(), text.to_string());
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// `intake.gh` as the service registers it, on a virtual clock, its observe the built program's.
+struct Scheduler {
+    rig: TaskRig,
+    github: Forge,
+    bead: Arc<std::sync::Mutex<&'static str>>,
+    rev: u64,
+    runs: usize,
+    asked: usize,
+}
+
+const STREAM: &str = "task.intake.gh";
+
+impl Scheduler {
+    fn new(
+        github: Forge,
+        observe: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Scheduler {
+        let api = github.api.clone();
+        let settings = Settings::from_lookup(&move |k| {
+            let fixture: toml::Table = spira_config::process::complete_fixture_text()
+                .parse()
+                .expect("complete.toml parses");
+            Ok(match k {
+                "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
+                "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
+                "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
+                "SPIRA_GH_INTAKE_API" => api.clone(),
+                "SPIRA_GH_INTAKE_REPO" => "org/app".into(),
+                "SPIRA_GH_INTAKE_BEAD_REPO" => HOME_REPO.into(),
+                k if k.ends_with("_CALENDAR") => fixture["spira"]
+                    [spira_config::registry::field_of(k)]
+                .as_str()
+                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
+                .to_string(),
+                _ => "300".into(),
+            })
+        })
+        .expect("the settings resolve");
+        let row = spira_runtime::registrations(&settings)
+            .into_iter()
+            .find(|r| r.name == intake::NAME)
+            .expect("intake.gh is registered");
+        let bead = Arc::new(std::sync::Mutex::new("READY"));
+        let mut rig = TaskRig::new(1, row)
+            .expect("the row boots")
+            .with_facts(Arc::new(Store(bead.clone())))
+            .with_sweep()
+            .double(intake::OBSERVE, observe);
+        for quiet in [
+            intake::PUBLISH,
+            intake::DIGEST,
+            intake::UNVERIFIABLE,
+            "watch.publish",
+            "store.call",
+        ] {
+            rig = rig.double(quiet, |_| Ok(String::new()));
+        }
+        rig.declare(intake::NAME, STREAM, EventKind::new(intake::TICK, ""));
+        Scheduler {
+            rig,
+            github,
+            bead,
+            rev: 0,
+            runs: 0,
+            asked: 0,
+        }
+    }
+
+    fn store_wake(&mut self) {
+        self.rev += 1;
+        let change = StoreChanged {
+            rev: self.rev,
+            keys: vec!["lifecycle/b-7".into()],
+            reload: false,
+            after: None,
+            unmoved: vec![],
+        };
+        self.rig
+            .deliver(STORE_STREAM, change.kind())
+            .expect("the store wake");
+    }
+
+    fn delivery(&mut self) {
+        self.rev += 1;
+        let change = ForgeChanged {
+            repository: "org/app".into(),
+            kind: ForgeKind::Issue,
+            number: Some(self.rev),
+        };
+        self.rig
+            .deliver(FORGE_STREAM, change.kind())
+            .expect("the delivery");
+    }
+
+    /// The causes of the runs begun and the requests GitHub got since the last look.
+    fn since(&mut self) -> (Vec<String>, usize) {
+        let said = |r: &runtime::wide::Fields, k: &str| match r.get(k) {
+            Some(runtime::wide::Value::Str(v)) => v.clone(),
+            _ => String::new(),
+        };
+        let runs: Vec<String> = self
+            .rig
+            .wide_records()
+            .iter()
+            .filter(|r| said(r, "task") == intake::NAME && !said(r, "cause").is_empty())
+            .map(|r| said(r, "cause"))
+            .collect();
+        let new = runs[self.runs..].to_vec();
+        self.runs = runs.len();
+        let asked = self.github.asked.load(Ordering::SeqCst);
+        let made = asked - std::mem::replace(&mut self.asked, asked);
+        (new, made)
+    }
+
+    /// Lets every due of the next `ms` run, one millisecond at a time through the first few.
+    fn settle(&mut self, ms: u64) -> Vec<(Vec<String>, usize)> {
+        let mut seen = vec![self.since()];
+        for _ in 0..5 {
+            self.rig.advance(1).expect("the clock moves");
+            seen.push(self.since());
+        }
+        self.rig.advance(ms).expect("the clock moves");
+        seen.push(self.since());
+        seen.retain(|(runs, made)| !runs.is_empty() || *made > 0);
+        seen
+    }
+}
+
+/// Every request of `seen` was made in a run a delivery or a due began, and some were made.
+fn caused(what: &str, seen: &[(Vec<String>, usize)]) {
+    assert!(
+        seen.iter().any(|(_, made)| *made > 0),
+        "{what} reads GitHub: {seen:?}"
+    );
+    for (runs, made) in seen.iter().filter(|(_, made)| *made > 0) {
+        assert!(
+            !runs.is_empty() && runs.iter().all(|c| c == "forge" || c == "timer"),
+            "{what}: {made} request(s) in a run caused by {runs:?}: {seen:?}"
+        );
+    }
+}
+
+fn quiet(what: &str, seen: &[(Vec<String>, usize)]) {
+    let made: usize = seen.iter().map(|(_, made)| made).sum();
+    assert_eq!(made, 0, "{what}: {seen:?}");
+}
+
+#[test_id(tcnyr5l)]
+#[test]
+fn an_idle_hour_of_store_wakes_each_reaching_a_fresh_instance_asks_github_nothing() {
+    let w = Arc::new(world());
+    let github = forge(false);
+    let kept = hosted(&w);
+    ask(
+        &program(kept.clone()),
+        "intake.gh.observe",
+        &observe_input(&github.api, false),
+    )
+    .expect("the program's start reads");
+    let each = w.clone();
+    let mut s = Scheduler::new(github, move |input| {
+        // The kept instance is busy elsewhere, so the host starts one more for this ask.
+        ask(&program(hosted(&each)), "intake.gh.observe", input)
+    });
+    s.since();
+    let mut made = 0;
+    for _ in 0..60 {
+        s.store_wake();
+        made += s.settle(60_000).iter().map(|(_, m)| m).sum::<usize>();
+    }
+    assert_eq!(made, 0, "requests in an idle hour of 60 store wakes");
+}
+
+#[test_id(tw3t2h6)]
+#[test]
+fn every_read_intake_keeps_is_made_in_a_run_a_delivery_or_a_due_began() {
+    let w = Arc::new(world());
+    let effects = program(hosted(&w));
+    let mut s = Scheduler::new(forge(false), move |input| {
+        ask(&effects, "intake.gh.observe", input)
+    });
+
+    s.store_wake();
+    caused("a start", &s.settle(1_000));
+    s.store_wake();
+    quiet("a store wake after the start", &s.settle(1_000));
+
+    s.delivery();
+    caused("a delivery", &s.settle(1_000));
+
+    s.github.down.store(true, Ordering::SeqCst);
+    s.delivery();
+    caused("a delivery GitHub fails", &s.settle(1_000));
+    s.github.down.store(false, Ordering::SeqCst);
+    s.store_wake();
+    quiet("a store wake before the retry is due", &s.settle(1_000));
+    caused("the retry's due", &s.settle(decider::RETRY_BASE_MS));
+
+    s.github.reopened.store(true, Ordering::SeqCst);
+    s.delivery();
+    caused("a delivery of the reopen", &s.settle(1_000));
+    s.store_wake();
+    quiet(
+        "a store wake with the reopened issue's bead in flight",
+        &s.settle(1_000),
+    );
+    *s.bead.lock().unwrap() = "DONE";
+    s.store_wake();
+    caused("the settled reopen", &s.settle(1_000));
+    s.store_wake();
+    quiet("a store wake after the settled reopen", &s.settle(1_000));
+}
+
+#[test_id(t6yv0wt)]
+#[test]
+fn a_new_instance_owes_the_read_only_once_none_is_left_or_the_scheduler_changed() {
+    let root = checkout();
+    let run = root.path().join("run");
+    let http = Pages { down: 0.into() };
+    let owes = || offline_ask(&root, &Default::default(), &http).1.owes;
+    let reads = || assert_eq!(catch_up(&root, &Default::default(), &http).0, 2);
+    let first = join(&run, 1).expect("the first instance");
+    reads();
+    let second = join(&run, 1).expect("an instance beside it");
+    assert!(!owes(), "a second instance is no start");
+    drop((first, second));
+    let restarted = join(&run, 1).expect("an instance after the program's exit");
+    assert!(owes(), "a restart after the last exit is a start");
+    reads();
+    let _next = join(&run, 2).expect("an instance of a new scheduler");
+    assert!(owes(), "another scheduler's record is not this one's");
+    drop(restarted);
 }

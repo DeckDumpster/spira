@@ -12,15 +12,21 @@ is the turn around it.
 
 ## What reads GitHub
 
-- **An issue delivery**, or **a due the decider armed** once reached: every target is read whole.
-- **The first ask after the observe's process starts**: any other wake asks offline, and the
-  observe then reads whole each target it has not read since it started, and the rest from the
-  held pages. A target whose read failed is asked again, unless the decider is retrying it.
-- **A reopened issue whose beads have just all settled**: its reopen is read by the first wake
-  that finds them so, and after that only on a delivery or a due.
+Every read is made in a run a delivery or a due began, which the scheduler records `forge` or
+`timer`.
 
-Nothing else does: a store change, `store:*`, a sweep and a failed store write decide from the
-store and the held pages.
+- **An issue delivery**, or **a retry's or the rate limit's due** once reached: every target is
+  read whole.
+- **A real start** of the scheduler, or of the observe's program once none of its instances is
+  left: the wake that finds it asks offline, the observe answers that it owes a read, and the
+  decider arms a due at once. That due's run reads whole each target not yet read; a target whose
+  read failed is asked again, unless the decider is retrying it.
+- **A reopened issue whose beads have just all settled**: the same way, its reopen is read by the
+  run of a due armed at once, and after that only on a delivery or a due.
+
+Any other wake asks offline, and an offline ask makes no request: it decides from the store and
+the held pages. The program's instances share one record of what has been read, so a second
+instance the host starts while the first is busy is not a start.
 
 ## Dues
 

@@ -171,6 +171,9 @@ pub struct Snapshot {
     /// The slugs an offline ask read whole all the same, its process not having read them yet.
     #[serde(default)]
     pub read: BTreeSet<String>,
+    /// An offline ask that may not read found a read the observe has not made.
+    #[serde(default)]
+    pub owes: bool,
 }
 
 impl Snapshot {
@@ -225,6 +228,10 @@ pub struct Carry {
     /// The ids of the work beads of the issues last read as reopened, comma-joined, which the
     /// next turn's lifecycle read asks the store for; [`NO_IDS`] for none.
     pub asking: String,
+    /// The due armed, ms, for the reads the observe said it owes.
+    pub owed_at: Option<u64>,
+    /// When the unanswered ask that reads GitHub went out, ms.
+    pub reading: Option<u64>,
 }
 
 impl Default for Carry {
@@ -243,6 +250,8 @@ impl Default for Carry {
             limit_at: None,
             failing: BTreeMap::new(),
             asking: NO_IDS.to_string(),
+            owed_at: None,
+            reading: None,
         }
     }
 }
@@ -371,6 +380,8 @@ pub struct ObserveIn {
     pub untrusted: BTreeMap<String, Vec<u64>>,
     pub open: BTreeMap<String, Vec<u64>>,
     pub offline: bool,
+    /// The run of a due armed for owed reads: an offline ask makes those reads, and no other.
+    pub catch_up: bool,
     /// Slugs whose failed read the decider retries itself: an offline ask leaves them.
     pub owed: BTreeSet<String>,
     /// The observe itself is failing: an offline ask reads nothing.
@@ -431,6 +442,8 @@ impl Decider for Decide {
         Row::Field("limit_at"),
         Row::Map("failing"),
         Row::Field("asking"),
+        Row::Field("owed_at"),
+        Row::Field("reading"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
     const DELIVERS_KEYS: bool = true;

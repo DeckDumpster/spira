@@ -145,15 +145,64 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
     }
 }
 
-/// What this process has read of GitHub since it started.
-#[derive(Debug, Default)]
+/// What the program's instances have read of GitHub since it last started. It is shared through the
+/// run directory: the host starts a second instance whenever the first is busy, which is no start.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReadRecord {
+    /// The scheduler whose instances these reads are.
+    owner: u32,
     /// The slugs read whole.
     read: BTreeSet<String>,
     /// The last read met the rate limit, so none is made without a cause.
     limited: bool,
-    /// The settled reopens asked about: a store wake asks each once.
+    /// The settled reopens asked about: each is owed once.
     reopens: BTreeSet<Asked>,
+}
+
+/// The record beside the run state, and the lock every live instance holds shared.
+const RECORD_FILE: &str = "intake-gh-read.json";
+const INSTANCES_LOCK: &str = "intake-gh-instances.lock";
+
+impl ReadRecord {
+    fn held(run: &Path) -> Option<ReadRecord> {
+        serde_json::from_slice(&std::fs::read(run.join(RECORD_FILE)).ok()?).ok()
+    }
+
+    fn keep(&self, run: &Path) {
+        let file = run.join(RECORD_FILE);
+        let tmp = run.join(format!("{RECORD_FILE}.{}", std::process::id()));
+        let written = std::fs::create_dir_all(run)
+            .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(self).unwrap_or_default()))
+            .and_then(|()| std::fs::rename(&tmp, &file));
+        if let Err(e) = written {
+            eprintln!("{NAME}: the read record is not kept: {e}");
+        }
+    }
+}
+
+/// Joins the instances serving scheduler `owner`, for as long as the lock returned is held. An
+/// instance that finds no other alive, or another scheduler's record, is a start: nothing is read.
+pub fn join(run: &Path, owner: u32) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(run)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(run.join(INSTANCES_LOCK))?;
+    let alone = lock.try_lock().is_ok();
+    if alone || ReadRecord::held(run).is_none_or(|r| r.owner != owner) {
+        ReadRecord {
+            owner,
+            ..ReadRecord::default()
+        }
+        .keep(run);
+    }
+    if alone {
+        lock.unlock()?;
+    }
+    lock.lock_shared()?;
+    Ok(lock)
 }
 
 /// A reopened issue's (slug, number, last write of its beads).
@@ -178,8 +227,8 @@ pub struct ObservePorts<'a> {
 }
 
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
-/// issue not yet handled, GitHub's trust answer. Asked offline it reads the held pages, and
-/// whole only the targets this process has not read.
+/// issue not yet handled, GitHub's trust answer. Asked offline it reads the held pages and makes
+/// no request, saying whether it owes a read; a catch-up makes the owed reads.
 pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
     let mut input: ObserveIn =
         serde_json::from_str(input).map_err(|e| format!("{NAME}: unreadable input: {e}"))?;
@@ -198,6 +247,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         closed: vec![],
         offline: false,
         read: BTreeSet::new(),
+        owes: false,
     };
     if halted {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
@@ -235,6 +285,9 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
             .collect())
     };
     let mut record = p.record.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(shared) = ReadRecord::held(p.run) {
+        *record = shared;
+    }
     let probed = probe(
         &targets, &http, &held, &api, &input, &record, now, p.now_secs, &by_ref,
     )?;
@@ -243,9 +296,21 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
     let reopens = probed.asked.clone();
     let said = serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
         .map_err(|e| e.to_string())?;
+    // Another instance may have recorded its own reads meanwhile; a later scheduler's record is
+    // not this one's to write.
+    let shared = ReadRecord::held(p.run);
+    if shared.as_ref().is_some_and(|s| s.owner != record.owner) {
+        return Ok(said);
+    }
+    if let Some(shared) = shared {
+        record.limited = shared.limited;
+        record.read.extend(shared.read);
+        record.reopens.extend(shared.reopens);
+    }
     record.limited = limited || (record.limited && input.offline);
     record.read.extend(answered);
     record.reopens.extend(reopens);
+    record.keep(p.run);
     Ok(said)
 }
 
@@ -344,6 +409,8 @@ struct Probed {
     closed: Vec<Closed>,
     /// The slugs an offline ask read whole.
     read: BTreeSet<String>,
+    /// A read an ask that may not make it found owed.
+    owes: bool,
     /// The slugs whose whole read answered.
     answered: Vec<String>,
     /// The settled reopens asked about.
@@ -370,6 +437,7 @@ impl Probed {
             closed: self.closed,
             offline,
             read: self.read,
+            owes: self.owes,
         }
     }
 }
@@ -388,15 +456,17 @@ fn probe(
 ) -> Result<Probed, String> {
     let mut out = Probed::default();
     let mut lookups = Lookups::new(clock);
+    let may_read = !input.offline || input.catch_up;
     for t in targets {
-        let first = !input.no_start
+        let unread = !input.no_start
             && !record.limited
             && !input.owed.contains(&t.slug)
             && !record.read.contains(&t.slug);
-        let whole = !input.offline || first;
+        let whole = !input.offline || (input.catch_up && unread);
         if input.offline && whole {
             out.read.insert(t.slug.clone());
         }
+        out.owes |= !may_read && unread;
         let pages_http: &dyn gh_intake::ports::Http = if whole { http } else { &HeldOnly };
         match gh::fetch_open_issues_held(pages_http, api, &t.slug, held) {
             Err(gh::Fetch::RateLimited) => {
@@ -436,6 +506,12 @@ fn probe(
                     })
                     .cloned()
                     .collect();
+                let settled = if may_read {
+                    settled
+                } else {
+                    out.owes |= !settled.is_empty();
+                    vec![]
+                };
                 out.asked.extend(
                     settled
                         .iter()
