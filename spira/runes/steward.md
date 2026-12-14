@@ -41,6 +41,12 @@ A citation is `brief: "<whole line>"` (one to a line), ``path: `<path at the lan
 following the request: when the request itself departs from the brief, give fits and
 note the amendment you propose, as an upkeep pass does.
 
+## A submitted change
+
+When `work verdict show` prints a branch, a tip and a diff, the item is built. Nothing waits on you:
+it may be in a round or landed already, and your verdict is the record of what you found. You read the request,
+the brief and the diff, never the builder's account of it. The verdict is **fits** or **departs**, binds that
+tip, and is given under the item's title.
 When the diff `show` prints is too long to read whole, read the change from your worktree with no
 `-C`, using the base and tip it prints: `git diff --stat <base> <tip>` for the files, then
 `git diff <base> <tip>` for the change.
@@ -49,6 +55,14 @@ When a screen changed, capture it beside its siblings first with the `steward lo
 `show` prints; a verdict is refused unless the changed screen and a sibling were captured at the
 tip. Compare them as a user would meet them. Read the diff too for shared code the brief names and
 the change goes around. For Spira itself, read the diff against the tenets.
+
+A **departs** notes the departure on the item and it is entered in the brief's Known departures. Quote the
+diff's own words and cite the brief line they depart from, as above:
+
+    work verdict "<title>" departs --quote "<the diff's words>" --body-file {{SCRATCH}}/departs-1.md
+
+There is no return for a built change. If the item has moved off the tip while you read, you may end the
+pass without one.
 
 ## For Spira's own repository
 

@@ -1,4 +1,5 @@
-//! `steward look`: a branch tip's named screens, captured through testenv's capture path.
+//! `steward look`: named screens of an item's tip, or of any commit, captured through testenv's
+//! capture path.
 
 use crate::brief;
 use crate::rule::{CANNOT_TELL, REFUSED};
@@ -18,25 +19,45 @@ fn done(code: i32, text: String) -> Outcome {
     Outcome { code, text }
 }
 
+/// The screen names in `args`, and the widths `--widths` gives in place of the declared ones.
+fn parse_args(args: &[String]) -> Result<(Vec<&str>, Option<Vec<u32>>), String> {
+    let (mut named, mut widths) = (Vec::new(), None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg != "--widths" {
+            named.push(arg.as_str());
+            continue;
+        }
+        let value = args.next().map_or("", String::as_str);
+        widths = Some(shots::parse_widths(value).ok_or_else(|| {
+            format!("steward look: --widths {value:?} is not a comma list of positive pixel widths; pass it as --widths 390,1440")
+        })?);
+    }
+    Ok((named, widths))
+}
+
+/// `reference` is an item's `spira/<id>[@<commit>]`, filed under the item, or any other ref or
+/// commit of `repo`, filed under `commit.<repo_name>`, which no item id can be.
 pub fn look(
+    repo_name: &str,
     repo: &Path,
     run: &Path,
-    branch: &str,
-    named: &[String],
+    reference: &str,
+    args: &[String],
     rt: &dyn ContainerRuntime,
     harness: &Path,
 ) -> Outcome {
+    let (named, widths) = match parse_args(args) {
+        Ok(a) => a,
+        Err(e) => return done(REFUSED, e),
+    };
     // `<branch>@<commit>` names the commit itself, so a landed tip is captured with its branch gone.
-    let (branch, at) = match branch.split_once('@') {
-        Some((branch, at)) => (branch, at),
-        None => (branch, branch),
+    let (branch, at) = match reference.split_once('@') {
+        Some((branch, at)) if branch.starts_with(BRANCH_PREFIX) => (branch, at),
+        _ => (reference, reference),
     };
-    let Some(bead) = branch.strip_prefix(BRANCH_PREFIX).filter(|b| !b.is_empty()) else {
-        return done(
-            REFUSED,
-            format!("steward look: {branch} is not an item's branch ({BRANCH_PREFIX}<id>)"),
-        );
-    };
+    let item = branch.strip_prefix(BRANCH_PREFIX).filter(|b| !b.is_empty());
+    let key = item.map_or_else(|| format!("commit.{repo_name}"), str::to_string);
     let Some(tip) = shots::git(
         repo,
         &["rev-parse", "--verify", &format!("{at}^{{commit}}")],
@@ -92,7 +113,7 @@ pub fn look(
                 ),
             );
         };
-        let Some(page) = &screen.page else {
+        if screen.pages.is_empty() {
             return done(
                 REFUSED,
                 format!(
@@ -101,8 +122,10 @@ pub fn look(
             );
         };
         seen.push(&screen.name);
-        if !pages.contains(page) {
-            pages.push(page.clone());
+        for page in &screen.pages {
+            if !pages.contains(page) {
+                pages.push(page.clone());
+            }
         }
     }
     if pages.is_empty() {
@@ -114,18 +137,19 @@ pub fn look(
     let (rc, msg) = shots::capture_commit(
         repo,
         run,
-        bead,
+        &key,
         &tip,
         &decl,
         declared,
         &pages,
-        &declared.widths,
+        widths.as_deref().unwrap_or(&declared.widths),
         rt,
         harness,
     );
     match rc {
+        0 if item.is_none() => done(0, msg),
         0 => match std::fs::write(
-            shots::shot_dir(run, bead, &tip).join(spira_config::change_pass::LOOK_FILE),
+            shots::shot_dir(run, &key, &tip).join(spira_config::change_pass::LOOK_FILE),
             seen.join("\n"),
         ) {
             Ok(()) => done(0, msg),

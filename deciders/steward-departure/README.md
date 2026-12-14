@@ -1,6 +1,6 @@
 # steward-departure
 
-Enters each departure the steward recorded on an item from a trusted GitHub issue under the product brief's
+Enters each departure the steward recorded on an item under the product brief's
 **Known departures**, by `steward depart <item>`, without asking anyone. Nothing waits on it: the item is never
 held, and no landing path asks this row.
 

@@ -44,7 +44,6 @@ pub trait World {
     fn standing(&self, item: &str) -> Result<Standing, String>;
     /// When the item was last submitted, if its history says.
     fn submitted_at(&self, item: &str) -> Option<i64>;
-    fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
     /// The bead's own `github:` reference, if it has one.
     fn github_ref(&self, id: &str) -> Result<Option<String>, String>;
@@ -52,6 +51,7 @@ pub trait World {
     fn covered(&self, _repo: &str) -> Vec<String> {
         Vec::new()
     }
+    fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
     fn now(&self) -> i64;
     fn count(&mut self, verdict: &Counted);
@@ -174,7 +174,7 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
 }
 
 fn parse(args: &[String], stdin: Option<&str>) -> Result<(String, Said), (i32, String)> {
-    const USAGE: &str = "work verdict show | work verdict \"<item title>\" fits|return [--quote <text>] [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because <why>] [-]";
+    const USAGE: &str = "work verdict show | work verdict \"<item title>\" fits|departs [--quote <text>] [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because <why>] [-]";
     let (Some(title), Some(call)) = (args.first(), args.get(1)) else {
         return Err(refused(format!("usage: {USAGE}")));
     };
@@ -239,17 +239,6 @@ pub fn verdict(
         return Err(no_tip(bound));
     };
     change::verdict(&item, &pass, &change, &title, said, world)
-}
-
-/// The event a returned tip is sent back with; its reason bars that tip from being certified again.
-pub(crate) fn return_event(tip: &str, why: &str) -> lifecycle::bead::BeadEventKind {
-    lifecycle::bead::BeadEventKind::GateRed {
-        tip: tip.to_string(),
-        reason: lifecycle::reason::GateRedReason::PolicyViolation,
-        step: Some(steward::RUNE.to_string()),
-        message: Some(why.to_string()),
-        deny: None,
-    }
 }
 
 /// The real broker: the content store, `bead.sh`, the repository registry and `steward machinery`.
@@ -403,13 +392,6 @@ impl World for Live {
         }
     }
 
-    fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String> {
-        match crate::plane::apply(item, steward::RUNE, return_event(tip, why)) {
-            (0, _) => Ok(()),
-            (code, said) => Err(format!("rc={code}: {said}")),
-        }
-    }
-
     fn is_home(&self, repo: &str) -> Result<bool, String> {
         spira_config::process::cfg("SPIRA_HOME_REPO").map(|h| h == repo)
     }
@@ -423,6 +405,10 @@ impl World for Live {
             Ok(Some((root, _))) => spira_config::change_pass::covered(&root),
             _ => Vec::new(),
         }
+    }
+
+    fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
+        crate::bd::request_metadata(id, key, value)
     }
 
     fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
@@ -489,13 +475,13 @@ mod tests {
     struct Fake {
         rows: BTreeMap<String, Row>,
         notes: BTreeMap<String, String>,
+        metadata: serde_json::Map<String, serde_json::Value>,
         counted: Vec<Counted>,
         changed: Vec<String>,
         facts: spira_config::change_pass::Facts,
         captured: Vec<String>,
         standing: Option<Standing>,
         submitted: Option<i64>,
-        sent_back: Vec<(String, String)>,
     }
 
     impl World for Fake {
@@ -514,6 +500,10 @@ mod tests {
         }
         fn github_ref(&self, _: &str) -> Result<Option<String>, String> {
             Ok(None)
+        }
+        fn set_metadata(&mut self, _: &str, key: &str, value: &str) -> Result<(), String> {
+            self.metadata.insert(key.into(), value.into());
+            Ok(())
         }
         fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
             self.notes.entry(id.into()).or_default().push_str(text);
@@ -537,13 +527,6 @@ mod tests {
         }
         fn submitted_at(&self, _: &str) -> Option<i64> {
             self.submitted
-        }
-        fn send_back(&mut self, item: &str, _: &str, why: &str) -> Result<(), String> {
-            self.sent_back.push((item.into(), why.into()));
-            if let Some(s) = &mut self.standing {
-                s.awaits = false;
-            }
-            Ok(())
         }
         fn now(&self) -> i64 {
             160
@@ -654,6 +637,8 @@ mod tests {
     }
 
     const RETURNS: [&str; 5] = ["Draw", "return", "--quote", "draw_cards_by_hand", "-"];
+    const DIFF_DEPARTS: [&str; 5] = ["Draw", "departs", "--quote", "draw_cards_by_hand", "-"];
+    const USES_HELPER: &str = "brief: \"use the helper\"";
 
     #[test_id(tcryf1p)]
     #[test]
@@ -680,32 +665,29 @@ mod tests {
         }
     }
 
-    #[test_id(trqipre)]
+    #[test_id(tmph9w5)]
     #[test]
-    fn a_return_on_a_submitted_item_sends_it_to_rework_with_the_citation_in_a_note() {
+    fn a_departure_on_a_built_change_is_noted_and_recorded_and_a_return_is_refused() {
         let mut w = submitted(&["lib/draw.rs"]);
         assert!(unjudged("sp-pass", &w).is_some());
-        say(
-            &mut w,
-            "sp-pass",
-            &RETURNS,
-            Some("brief: \"use the helper\""),
-        )
-        .unwrap();
-        assert_eq!(w.sent_back[0].0, "sp-x");
+        let (code, why) = say(&mut w, "sp-pass", &RETURNS, Some(USES_HELPER)).unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(why.contains("fits or departs"), "{why}");
+        assert!(w.facts.is_empty());
+
+        say(&mut w, "sp-pass", &DIFF_DEPARTS, Some(USES_HELPER)).unwrap();
+        let note = &w.notes["sp-x"];
         assert!(
-            w.notes["sp-x"].contains("brief: \"use the helper\""),
-            "{}",
-            w.notes["sp-x"]
+            note.contains("Steward verdict: departs at t1") && note.contains("draw_cards_by_hand"),
+            "{note}"
         );
-        assert_eq!(
-            spira_config::change_pass::verdict_at(&w.facts, "t1"),
-            Some("return")
-        );
+        let kinds: Vec<&str> = w.facts.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(kinds, ["steward-departure", "steward-verdict"]);
+        assert!(steward::recorded(&w.metadata, "Draw").is_some());
         assert_eq!(unjudged("sp-pass", &w), None);
         assert_eq!(
             (w.counted[0].verdict, w.counted[0].seconds),
-            ("return", 120)
+            ("departs", 120)
         );
     }
 
@@ -714,36 +696,27 @@ mod tests {
     fn a_verdict_on_a_screen_change_with_no_recorded_sibling_capture_is_refused() {
         let mut w = submitted(&["web/cards.rs"]);
         w.captured = vec!["Cards".into()];
-        for args in [vec!["Draw", "fits"], RETURNS.to_vec()] {
+        for args in [vec!["Draw", "fits"], DIFF_DEPARTS.to_vec()] {
             let (code, why) = say(&mut w, "sp-pass", &args, Some("")).unwrap_err();
             assert_eq!(code, REFUSED);
             assert!(why.contains("\"Decks\""), "{why}");
         }
-        assert!(w.facts.is_empty() && w.counted.is_empty() && w.sent_back.is_empty());
+        assert!(w.facts.is_empty() && w.counted.is_empty());
         w.captured.push("Decks".into());
         say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
         assert_eq!(
             spira_config::change_pass::verdict_at(&w.facts, "t1"),
             Some("fits")
         );
-        assert!(w.sent_back.is_empty());
         assert!(w.notes["sp-x"].contains("Captured: Cards, Decks"));
     }
 
-    #[test_id(twsekqk)]
+    #[test_id(tc7yy1j)]
     #[test]
-    fn a_tip_takes_one_verdict_and_a_landed_item_is_read_without_being_moved() {
+    fn a_tip_takes_one_verdict() {
         let mut w = submitted(&["lib/draw.rs"]);
-        w.standing.as_mut().unwrap().awaits = false;
-        say(
-            &mut w,
-            "sp-pass",
-            &RETURNS,
-            Some("brief: \"use the helper\""),
-        )
-        .unwrap();
-        assert!(w.sent_back.is_empty());
-        assert!(say(&mut w, "sp-pass", &["Draw", "fits"], None)
+        say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
+        assert!(say(&mut w, "sp-pass", &DIFF_DEPARTS, Some(USES_HELPER))
             .unwrap_err()
             .1
             .contains("already has a verdict"));
@@ -751,21 +724,14 @@ mod tests {
 
     #[test_id(t2hr69j)]
     #[test]
-    fn an_overruled_return_takes_no_further_verdict_and_is_not_sent_back_again() {
+    fn an_overruled_return_takes_no_further_verdict() {
         let mut w = submitted(&["lib/draw.rs"]);
         w.facts
             .push(("steward-verdict".into(), "t1 return\nwhy".into()));
         w.facts
             .push(("steward-overrule".into(), "t1 by=pat\nfine".into()));
-        let refused = say(
-            &mut w,
-            "sp-pass",
-            &RETURNS,
-            Some("brief: \"use the helper\""),
-        )
-        .unwrap_err();
+        let refused = say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap_err();
         assert!(refused.1.contains("overruled"), "{refused:?}");
-        assert!(w.sent_back.is_empty());
     }
 
     #[test_id(tga29oj)]

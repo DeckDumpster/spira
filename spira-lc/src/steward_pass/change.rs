@@ -1,9 +1,10 @@
-//! The steward's pass on a submitted item's tip (`spira_config::change_pass`): its verdict
-//! binds that tip, and a return sends the item back to REWORK.
+//! The steward's pass on a built change (`spira_config::change_pass`). It advises: the verdict is
+//! fits or departs, it is noted on the item, and it moves nothing.
 
 use ::bead::steward::{self, Call, Change, Pass, Said};
+use ::bead::{draft_key, DraftMark};
 use spira_config::change_pass::{self, Selection};
-use spira_config::fact_kind::STEWARD_VERDICT;
+use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_VERDICT};
 
 use super::{cannot, refused, Counted, World, CHANGE_PASS};
 
@@ -116,26 +117,19 @@ pub(super) fn verdict(
             row.title
         )));
     }
-    if !matches!(Call::parse(&said.call), Some(Call::Fits | Call::Return)) {
-        return Err(refused("a built change is fits or return"));
+    if !matches!(Call::parse(&said.call), Some(Call::Fits | Call::Departs)) {
+        return Err(refused("a built change is fits or departs"));
     }
-    let standing = cannot(&format!("reading {item}'s row"), world.standing(item))?;
-    let awaits = standing.awaits && standing.tip == tip;
     let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
     if change_pass::at(&facts, spira_config::fact_kind::STEWARD_OVERRULE, tip).is_some() {
         return Err(refused(format!(
             "the operator overruled the return of {item} at {tip}; it takes no further verdict"
         )));
     }
-    match change_pass::verdict_at(&facts, tip) {
-        // A return whose item never moved is said again.
-        Some(change_pass::RETURN) if awaits => {}
-        Some(_) => {
-            return Err(refused(format!(
-                "{item} at {tip} already has a verdict; a tip takes one"
-            )))
-        }
-        None => {}
+    if change_pass::verdict_at(&facts, tip).is_some() {
+        return Err(refused(format!(
+            "{item} at {tip} already has a verdict; a tip takes one"
+        )));
     }
     let sources = cannot(
         "reading what citations resolve against",
@@ -154,7 +148,6 @@ pub(super) fn verdict(
         &said,
         &steward::Judged {
             draft: &diff,
-            request_body: &row.description,
             asks_mechanism,
         },
         sources.as_ref(),
@@ -162,6 +155,37 @@ pub(super) fn verdict(
     .map_err(refused)?;
 
     let call = verdict.call.as_str();
+    let departs = verdict.call == Call::Departs;
+    // The departure is recorded first, and the verdict last: a failure before it can be said again.
+    if departs {
+        cannot(
+            "recording the departure; the verdict was not recorded",
+            world.record(
+                item,
+                STEWARD_DEPARTURE,
+                &format!("{} {title}", verdict.draft),
+            ),
+        )?;
+        cannot(
+            "recording the departure's line; the verdict was not recorded",
+            world.set_metadata(
+                item,
+                &draft_key(DraftMark::Verdict, title),
+                &verdict.encode(),
+            ),
+        )?;
+    }
+    let mut note = format!("Steward verdict: {call} at {tip}");
+    if !captured.is_empty() {
+        note.push_str(&format!("\nCaptured: {}", captured.join(", ")));
+    }
+    if let Some(quote) = said.quote.as_deref().filter(|_| departs) {
+        note.push_str(&format!("\n\nThe diff says: \"{}\"", quote.trim()));
+    }
+    if !verdict.text.is_empty() {
+        note.push_str(&format!("\n\n{}", verdict.text));
+    }
+    cannot("noting the verdict on the item", world.note(item, &note))?;
     cannot(
         "recording the verdict",
         world.record(
@@ -170,22 +194,7 @@ pub(super) fn verdict(
             format!("{tip} {call}\n{}", verdict.text).trim_end(),
         ),
     )?;
-    let mut note = format!("Steward verdict: {call} at {tip}");
-    if !captured.is_empty() {
-        note.push_str(&format!("\nCaptured: {}", captured.join(", ")));
-    }
-    if !verdict.text.is_empty() {
-        note.push_str(&format!("\n\n{}", verdict.text));
-    }
-    cannot("noting the verdict on the item", world.note(item, &note))?;
-    let mut answer = format!("recorded {call} for {item} at {tip}");
-    if verdict.call == Call::Return && awaits {
-        cannot(
-            "the return is recorded but the item was not sent back (give the verdict again)",
-            world.send_back(item, tip, &verdict.text),
-        )?;
-        answer.push_str("; it is back in REWORK");
-    }
+    let answer = format!("recorded {call} for {item} at {tip}");
     world.count(&Counted {
         product: pass.repo.clone(),
         pass: CHANGE_PASS,

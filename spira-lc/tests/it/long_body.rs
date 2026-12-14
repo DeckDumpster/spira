@@ -210,11 +210,11 @@ fn every_prescribed_form_stores_a_long_body_as_sent() {
     let (item, pass) = built_item(&store);
     let cite = format!("brief: \"{CONVENTION}\"");
     let back = body(&format!("It misses the convention. {cite}\n"));
-    let command = prescribed("steward", "work verdict \"<title>\" return", &scratch)
+    let command = prescribed("steward", "work verdict \"<title>\" departs", &scratch)
         .replace("<title>", "Two")
         .replace("<the diff's words>", "## Build");
     save(&store, &scratch, "steward", &pass, &command, &back);
-    assert_holds(&store, &item, back.trim_end(), "a return verdict");
+    assert_holds(&store, &item, back.trim_end(), "a departs verdict");
 
     let out = store.ok(&[
         "content",

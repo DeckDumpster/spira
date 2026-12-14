@@ -516,6 +516,7 @@ mod fixture_up {
 mod check_containers {
     use super::{need, Daemon};
     use round_vm::policy_run::{executor_entry, recorded_containers};
+    use round_vm::run::{shell_quote, FOREIGN_SCRIPT};
     use spira_config::check_policy::{CheckPolicy, RoundRun};
     use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
     use std::io::{BufRead, Read};
@@ -837,6 +838,136 @@ mod check_containers {
         }
     }
 
+    /// The foreign script's own entry phase, run in `home` against `endpoint`. Its `timeout`
+    /// is replaced so the client stays in the group the test kills.
+    fn foreign_entry(home: &Path, endpoint: &str, image: &str) -> testkit::ChildGuard {
+        let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
+        let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
+        let entry = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
+        let script = format!(
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=()\nctr_init\n{}",
+            &FOREIGN_SCRIPT[from..to],
+            shell_quote(endpoint),
+            shell_quote(image),
+            &FOREIGN_SCRIPT[entry..]
+        );
+        let mut c = Command::new("bash");
+        c.args(["-c", &script])
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        testkit::ChildGuard::spawn(&mut c)
+    }
+
+    /// The id files of the foreign entries recorded under `home`.
+    fn entry_cids(home: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "cid"))
+            .collect()
+    }
+
+    /// The containers recorded by a foreign entry, removed however the test ends.
+    struct Recorded<'a>(&'a Daemon, PathBuf);
+
+    impl Drop for Recorded<'_> {
+        fn drop(&mut self) {
+            for cid_file in entry_cids(&self.1) {
+                if let Ok(id) = std::fs::read_to_string(cid_file) {
+                    docker(self.0, &["kill", id.trim()]);
+                    docker(self.0, &["rm", "--force", id.trim()]);
+                }
+            }
+        }
+    }
+
+    #[test_id(tvmm9iv)]
+    #[test]
+    fn a_stopped_foreign_entrys_container_is_recorded_until_its_own_daemon_drops_it() {
+        let _env = testkit::env_read();
+        let daemon = &need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tag = Tag(daemon, format!("localhost/{run}"));
+        let bin = shared.0.join("rootfs/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(bin.join("bash"), "#!/bin/sh\nexec sh \"$@\"\n");
+        let image = image(daemon, &shared.0, &tag.1);
+        let unrelated = Unrelated(
+            daemon,
+            done(
+                daemon,
+                &[
+                    "run",
+                    "--detach",
+                    "--network",
+                    "none",
+                    &image,
+                    "sleep",
+                    "600",
+                ],
+            ),
+        );
+        let home = shared.0.join("foreign");
+        std::fs::create_dir_all(home.join("round-work")).unwrap();
+        // The recorded endpoint is a link to the daemon's socket, so it can be made unreachable.
+        let links = testkit::TempDir::new("entry-daemon");
+        let link = links.path().join("d.sock");
+        let socket = daemon
+            .endpoint
+            .strip_prefix("unix://")
+            .expect("a unix socket");
+        std::os::unix::fs::symlink(socket, &link).unwrap();
+        let endpoint = format!("unix://{}", link.display());
+
+        let _recorded = Recorded(daemon, home.clone());
+        let mut pass = foreign_entry(&home, &endpoint, &image);
+        let mut up = String::new();
+        let mut lines = std::io::BufReader::new(pass.pipes().0.unwrap());
+        while up.trim() != "up" {
+            up.clear();
+            assert_ne!(lines.read_line(&mut up).unwrap(), 0, "the entry never ran");
+        }
+        pass.kill();
+        let cids = entry_cids(&home);
+        let [cid_file] = &cids[..] else {
+            panic!("one record: {cids:?}");
+        };
+        let id = std::fs::read_to_string(cid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(running(daemon, &id), "the container outlives its client");
+
+        let reap = || {
+            Command::new(testkit::bin_exe("round-vm"))
+                .arg("reap-checks")
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .output()
+                .unwrap()
+        };
+        std::fs::remove_file(&link).unwrap();
+        let blind = reap();
+        assert!(!blind.status.success(), "{blind:?}");
+        assert!(
+            String::from_utf8_lossy(&blind.stderr).contains(&id),
+            "{blind:?}"
+        );
+        assert_eq!(std::fs::read_to_string(cid_file).unwrap().trim(), id);
+
+        std::os::unix::fs::symlink(socket, &link).unwrap();
+        let reaped = reap();
+        assert!(reaped.status.success(), "{reaped:?}");
+        assert!(!held(daemon, &id), "the entry's container {id} is left");
+        assert!(entry_cids(&home).is_empty());
+        assert!(running(daemon, &unrelated.1));
+    }
+
     #[test_id(tfoktvy)]
     #[test]
     fn a_cut_or_cancelled_check_leaves_no_container_on_the_daemon_and_keeps_any_other() {
@@ -1062,6 +1193,7 @@ mod fixture_network {
             testenv_limits: "testenv_pids_limit = \"256\"".into(),
             pids_limit: 256,
             testenv_network: Network::Offline,
+            testenv_security: spira_config::testenv_security::FixtureSecurity::Builtin,
             tailscale: false,
             post_guard_secs: 0,
             ctr_fit_secs: 5,
@@ -1190,6 +1322,254 @@ mod fixture_network {
         );
         let _ = Command::new(shim.join("podman")).arg("control").status();
         assert!(asked.exists(), "positive control: the recorder records");
+    }
+
+    /// Packages whose files make a userland that boots systemd, a user session and bubblewrap.
+    /// The libraries named are those systemd opens at run time, which no linker lists.
+    const PACKAGES: &[&str] = &[
+        "systemd",
+        "libpam-systemd",
+        "dbus",
+        "dbus-bin",
+        "dbus-daemon",
+        "dbus-user-session",
+        "dbus-system-bus-common",
+        "dbus-session-bus-common",
+        "bash",
+        "coreutils",
+        "coreutils-from-uutils",
+        "rust-coreutils",
+        "gnu-coreutils",
+        "bubblewrap",
+        "git",
+        "libpam-modules",
+        "libpam0g",
+        "libc-bin",
+        "libmount1",
+        "libblkid1",
+        "libseccomp2",
+        "libapparmor1",
+        "libaudit1",
+        "libkmod2",
+        "libcap2",
+        "libacl1",
+    ];
+
+    /// The words a system program prints; a package or file it does not know adds none.
+    fn system(program: &str, args: &[&str]) -> Vec<String> {
+        let out = Command::new(program)
+            .args(args)
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .output()
+            .unwrap_or_else(|e| panic!("FAULT: need {program} on the system path: {e}"));
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `path` with the merged-/usr links above it resolved, so it lands inside the copy.
+    fn real_place(path: &Path) -> Option<std::path::PathBuf> {
+        let parent = path.parent()?.canonicalize().ok()?;
+        Some(parent.join(path.file_name()?))
+    }
+
+    /// Imports this machine's own systemd userland as `name`: a test builds no image.
+    fn import_systemd(daemon: &Daemon, name: &str) {
+        let top = Path::new(std::path::Component::RootDir.as_os_str());
+        let scratch = testkit::TempDir::new("systemd-rootfs");
+        // What the machine's files do not carry: the merged-/usr links and a few files of /etc.
+        let root = scratch.path().join("overlay");
+        let mut wanted = std::collections::BTreeSet::new();
+        for package in PACKAGES {
+            for file in system("dpkg", &["-L", package]) {
+                wanted.insert(std::path::PathBuf::from(file));
+            }
+        }
+        assert!(!wanted.is_empty(), "FAULT: need dpkg's file lists");
+        // Of the shared data only the bus's own configuration is read while booting.
+        let share = top.join("usr").join("share");
+        wanted.retain(|p| {
+            (p.is_symlink() || p.is_file())
+                && (!p.starts_with(&share) || p.starts_with(share.join("dbus-1")))
+        });
+        let targets: Vec<_> = wanted
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect();
+        wanted.extend(targets);
+        let elf = |p: &std::path::PathBuf| {
+            let mut magic = [0; 4];
+            std::fs::File::open(p)
+                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+                .is_ok()
+                && magic == *b"\x7fELF"
+        };
+        let elves: Vec<String> = wanted
+            .iter()
+            .filter(|p| elf(p))
+            .map(|p| p.display().to_string())
+            .collect();
+        for chunk in elves.chunks(200) {
+            let args: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            for word in system("ldd", &args) {
+                let library = std::path::PathBuf::from(word.trim_end_matches(':'));
+                if library.is_absolute() && library.is_file() {
+                    wanted.extend(library.canonicalize().ok());
+                    wanted.insert(library);
+                }
+            }
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        for link in ["bin", "sbin", "lib", "lib64"] {
+            if let Ok(to) = std::fs::read_link(top.join(link)) {
+                std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+            }
+        }
+        let listed: std::collections::BTreeSet<String> = wanted
+            .iter()
+            .filter_map(|p| real_place(p))
+            .filter(|p| p.is_symlink() || p.is_file())
+            .map(|p| p.strip_prefix(top).unwrap().display().to_string())
+            .collect();
+        let list = scratch.path().join("files");
+        std::fs::write(&list, listed.into_iter().collect::<Vec<_>>().join("\n")).unwrap();
+        for made in [
+            "etc/pam.d",
+            "etc/systemd/system",
+            "proc",
+            "sys",
+            "dev",
+            "run",
+            "tmp",
+            "var/lib",
+            "var/log",
+            "root",
+            "home/spirauser",
+            "workspace",
+        ] {
+            std::fs::create_dir_all(root.join(made)).unwrap();
+        }
+        let pam = "account required pam_permit.so\nsession required pam_permit.so\nsession optional pam_systemd.so\n";
+        for (file, text) in [
+            ("etc/passwd", "root:x:0:0:root:/root:/usr/bin/bash\nspirauser:x:1001:1001::/home/spirauser:/usr/bin/bash\nmessagebus:x:101:101::/nonexistent:/usr/sbin/nologin\n"),
+            ("etc/group", "root:x:0:\nspirauser:x:1001:\nmessagebus:x:101:\ntty:x:5:\nutmp:x:43:\nshadow:x:42:\n"),
+            ("etc/shadow", "root:*:1::::::\nspirauser:*:1::::::\nmessagebus:*:1::::::\n"),
+            ("etc/nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\n"),
+            ("etc/pam.d/systemd-user", pam),
+            ("etc/pam.d/other", pam),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let tar = scratch.path().join("rootfs.tar");
+        let tar_as_root = |args: &[&std::ffi::OsStr]| {
+            let packed = Command::new("tar")
+                .args(["--owner=0", "--group=0", "--numeric-owner"])
+                .arg("-f")
+                .arg(&tar)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(packed.success(), "tar {args:?}");
+        };
+        tar_as_root(&[
+            "-c".as_ref(),
+            "-C".as_ref(),
+            top.as_os_str(),
+            "--no-recursion".as_ref(),
+            "-T".as_ref(),
+            list.as_os_str(),
+        ]);
+        tar_as_root(&["-r".as_ref(), "-C".as_ref(), root.as_os_str(), ".".as_ref()]);
+        let init = r#"CMD ["/usr/lib/systemd/systemd"]"#;
+        let path = "ENV PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+        let tar = tar.to_str().unwrap();
+        // systemd ignores SIGTERM: without its own signal a removal waits out the stop timeout.
+        let stop = "STOPSIGNAL SIGRTMIN+3";
+        done(
+            daemon,
+            &[
+                "import", "--change", init, "--change", path, "--change", stop, tar, name,
+            ],
+        );
+    }
+
+    #[test_id(tyxodln)]
+    #[test]
+    fn a_fixture_under_a_privileged_site_value_boots_a_user_session_in_which_bwrap_runs() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tree = shared.0.join("tree");
+        checkout(&tree, &run);
+        let home = shared.0.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let at = |leaf: &str| home.join(leaf).display().to_string();
+        let Backend::Docker { endpoint } =
+            Backend::parse("docker", &daemon.endpoint).expect("the daemon's own endpoint")
+        else {
+            unreachable!()
+        };
+        let config = testkit::config_fixture::fixture(
+            &testkit::manifest_dir().join("../spira"),
+            &home,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", &endpoint),
+                ("SPIRA_TESTENV_FIXTURE_SECURITY", r#"["--privileged"]"#),
+                ("SPIRA_TESTENV_PIDS_LIMIT", "4096"),
+                ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
+                ("SPIRA_RUN", &at("run")),
+            ],
+        );
+        let fixture = Fixture {
+            daemon: &daemon,
+            config,
+            dir: home.clone(),
+            name: run.clone(),
+        };
+        let tagged = fixture.testenv(&["tag", "--tree", tree.to_str().unwrap()]);
+        assert!(tagged.status.success(), "{tagged:?}");
+        let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        import_systemd(&daemon, &image.1);
+
+        let up = fixture.testenv(&[
+            "up",
+            "--no-build",
+            "--name",
+            &fixture.name,
+            "--checkout",
+            tree.to_str().unwrap(),
+        ]);
+        assert!(up.status.success(), "{up:?}");
+        let privileged = done(
+            &daemon,
+            &["inspect", "--format", "{{.HostConfig.Privileged}}", &run],
+        );
+        assert_eq!(privileged, "true");
+        let inside = |argv: &[&str]| {
+            let mut args = vec!["exec", "--name", &fixture.name, "--user", "spirauser"];
+            args.extend_from_slice(argv);
+            fixture.testenv(&args)
+        };
+        let session = inside(&["systemctl", "--user", "is-system-running", "--wait"]);
+        let state = String::from_utf8_lossy(&session.stdout).trim().to_string();
+        assert!(["running", "degraded"].contains(&&*state), "{session:?}");
+        let bwrap = inside(&[
+            "bwrap",
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            system_paths::PROC,
+            "true",
+        ]);
+        assert!(bwrap.status.success(), "{bwrap:?}");
     }
 
     /// The interfaces and the default routes a fixture brought up under `profile` sees.

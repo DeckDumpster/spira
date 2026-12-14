@@ -63,7 +63,7 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    the text under `### Draft: <title>` in that request's notes exactly; with no `--body-file` the body is
    taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
    the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
-   verdict is asked of a draft, and no steward pass is filed for the item. A steward session (`SPIRA_RUNE=steward`)
+   verdict is asked of a draft. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 

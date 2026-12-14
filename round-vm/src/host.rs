@@ -234,14 +234,15 @@ fn with_config_dir<T>(
 pub const HOST_HANDLE: &str = "host";
 pub const SLOT_FILE: &str = "host-round.lock";
 pub const PASS_GROUP_FILE: &str = "round-pass.group";
-/// Where [`FOREIGN_SCRIPT`] on this host has podman write its entry's container id, under its home.
+/// The prefix of a foreign entry's records under its home: `<record>.cid` is the container's id,
+/// `<record>` the daemon that started it. Each launch takes a name of its own: podman deletes a
+/// container's cidfile with the container, which would take a later launch's at the same path.
 #[macro_export]
-macro_rules! entry_cid_file {
+macro_rules! entry_record {
     () => {
-        "round-entry.cid"
+        "round-entry"
     };
 }
-pub const ENTRY_CID_FILE: &str = entry_cid_file!();
 
 /// The home a host round runs under: one per `run_dir`, shared by every pass on this host.
 pub fn round_home(run_dir: &Path) -> PathBuf {
@@ -502,14 +503,15 @@ impl LocalRemote {
     }
 
     /// [`Self::stop_pass`], only when the recorded pass was started by `owner`: a round that
-    /// ends must not kill the pass of another round-vm process.
-    pub fn stop_pass_of(&self, owner: Option<u32>) {
-        self.halt(owner, true, None);
+    /// ends must not kill the pass of another round-vm process. Returns, and prints, a line for
+    /// each entry container that could not be removed; its record stays.
+    pub fn stop_pass_of(&self, owner: Option<u32>) -> Vec<String> {
+        self.halt(owner, true, None)
     }
 
     /// `say`: whether a check container left behind is printed here, or only in the results.
     /// `within`: how long the caller can wait for their removal.
-    fn halt(&self, owner: Option<u32>, say: bool, within: Option<Duration>) {
+    fn halt(&self, owner: Option<u32>, say: bool, within: Option<Duration>) -> Vec<String> {
         let text = fs::read_to_string(self.group_file()).unwrap_or_default();
         let mut words = text.split_whitespace();
         let pgid = words
@@ -518,14 +520,42 @@ impl LocalRemote {
             .filter(|p| *p > 1);
         let started = words.next().map(str::to_string);
         if owner.is_some() && self.pass_owner() != owner {
-            return;
+            return Vec::new();
         }
         let _ = fs::remove_file(self.group_file());
         if let Some(pgid) = pgid {
             Self::kill_pass(pgid, started);
         }
-        self.remove_entry_container();
-        self.remove_check_containers(say, within);
+        let by = within.map(|w| Instant::now() + w);
+        let left = self.remove_entry_containers(within);
+        for line in &left {
+            eprintln!("{line}");
+        }
+        self.remove_check_containers(say, by.map(|b| b.saturating_duration_since(Instant::now())));
+        left
+    }
+
+    /// [`reap_entry_containers`] over this home, not joined past `within`.
+    fn remove_entry_containers(&self, within: Option<Duration>) -> Vec<String> {
+        let client = entry_client();
+        let Some(within) = within else {
+            return reap_entry_containers(&self.home, &client);
+        };
+        let home = self.home.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(reap_entry_containers(&home, &client)));
+        rx.recv_timeout(within).unwrap_or_else(|_| {
+            entry_records(&self.home)
+                .iter()
+                .filter_map(|r| r.id())
+                .map(|id| {
+                    unremoved_entry(
+                        &id,
+                        "its removal was not confirmed before the pass had to end",
+                    )
+                })
+                .collect()
+        })
     }
 
     /// The check containers a killed policy entry left recorded under this home.
@@ -623,48 +653,6 @@ impl LocalRemote {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    /// A container outlives the podman client that started it, so killing the pass is not enough.
-    fn remove_entry_container(&self) {
-        self.remove_entry_container_via(|| declared_backend().map(|b| Client::of(&b)));
-    }
-
-    fn remove_entry_container_via(&self, client: impl FnOnce() -> Result<Client, String>) {
-        let file = self.home.join(ENTRY_CID_FILE);
-        let Ok(cid) = fs::read_to_string(&file) else {
-            return;
-        };
-        if !cid.trim().is_empty() {
-            let client = match client() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!(
-                        "round-vm: could not remove the entry's container {}: {e}",
-                        cid.trim()
-                    );
-                    return;
-                }
-            };
-            match self
-                .shell(&removal_command(&client, cid.trim()))
-                .stdin(Stdio::null())
-                .counted()
-                .output()
-            {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => eprintln!(
-                    "round-vm: could not remove the entry's container {}: {}",
-                    cid.trim(),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ),
-                Err(e) => eprintln!(
-                    "round-vm: could not remove the entry's container {}: {e}",
-                    cid.trim()
-                ),
-            }
-        }
-        let _ = fs::remove_file(&file);
     }
 
     fn start_pass(&self, mut cmd: std::process::Command) -> std::io::Result<std::process::Child> {
@@ -848,28 +836,184 @@ impl Remote for LocalRemote {
     }
 }
 
-#[cfg(test)]
-fn entry_removal(cid: &str) -> String {
-    removal_command(&Client::of(&Backend::Podman), cid)
+/// One foreign entry record under a pass's home.
+struct EntryRecord {
+    cid_file: PathBuf,
+    daemon_file: PathBuf,
 }
 
-fn removal_command(client: &Client, cid: &str) -> String {
-    let program = if client
-        .program
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
-    {
-        client.program.clone()
-    } else {
-        crate::run::shell_quote(&client.program)
-    };
-    let cid = crate::run::shell_quote(cid);
-    match &client.backend {
-        Backend::Podman => format!("timeout 30 {program} rm --force --ignore --time 0 {cid}"),
-        Backend::Docker { endpoint } => format!(
-            "timeout 30 {program} -H {} rm --force --volumes {cid}",
-            crate::run::shell_quote(endpoint)
-        ),
+impl EntryRecord {
+    fn id(&self) -> Option<String> {
+        let id = fs::read_to_string(&self.cid_file).ok()?.trim().to_string();
+        (!id.is_empty()).then_some(id)
+    }
+
+    /// The daemon that started the container, never the one declared now.
+    fn backend(&self) -> Result<Backend, String> {
+        let text = fs::read_to_string(&self.daemon_file).map_err(|e| {
+            format!(
+                "{} records no daemon ({e}); remove the container by hand, then delete {}",
+                self.daemon_file.display(),
+                self.cid_file.display()
+            )
+        })?;
+        // Written by bash's `%q`.
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(|v| {
+                    if v == "''" {
+                        String::new()
+                    } else {
+                        v.replace('\\', "")
+                    }
+                })
+                .unwrap_or_default()
+        };
+        Backend::parse(
+            &value("SPIRA_CONTAINER_BACKEND"),
+            &value("SPIRA_DOCKER_HOST"),
+        )
+        .map_err(|e| format!("{}: {e}", self.daemon_file.display()))
+    }
+
+    /// The id goes first: a daemon record with no id is nothing to remove. A podman daemon has
+    /// already deleted the id's file when it removed the container.
+    fn discard(&self) -> std::io::Result<()> {
+        for file in [&self.cid_file, &self.daemon_file] {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The record files under `home`: the id files, or the daemon files.
+fn entry_files(home: &Path, ids: bool) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(entry_record!()) && name.ends_with(".cid") == ids
+        })
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    files
+}
+
+fn entry_records(home: &Path) -> Vec<EntryRecord> {
+    entry_files(home, true)
+        .into_iter()
+        .map(|cid_file| EntryRecord {
+            daemon_file: cid_file.with_extension(""),
+            cid_file,
+        })
+        .collect()
+}
+
+fn unremoved_entry(id: &str, why: &str) -> String {
+    format!("round-vm: could not remove the entry's container {id}: {why}")
+}
+
+/// Removes each foreign entry container recorded under `home`, on the daemon that started it, and
+/// drops a record only once that daemon no longer holds the id. Returns a line for each one left.
+/// No pass may be running in `home`: a daemon file with no id yet is dropped.
+pub fn reap_entry_containers(home: &Path, client: &dyn Fn(&Backend) -> Client) -> Vec<String> {
+    for file in entry_files(home, false) {
+        if !file.with_extension("cid").exists() {
+            let _ = fs::remove_file(&file);
+        }
+    }
+    entry_records(home)
+        .iter()
+        .filter_map(|record| {
+            let Some(id) = record.id() else {
+                let _ = record.discard();
+                return None;
+            };
+            let removed = record.backend().and_then(|backend| {
+                let client = client(&backend);
+                remove_confirmed(&client, &id).map_err(|why| client.fault(&why))
+            });
+            removed
+                .and_then(|()| record.discard().map_err(|e| e.to_string()))
+                .err()
+                .map(|why| unremoved_entry(&id, &why))
+        })
+        .collect()
+}
+
+/// The deadline of each call that removes a container.
+const REMOVE_TIMEOUT_SECS: &str = "30";
+
+/// `Ok` only when the daemon answers that it holds no container of that id.
+fn remove_confirmed(client: &Client, id: &str) -> Result<(), String> {
+    with_config_dir(client, |scratch| {
+        let call = |args: &[&str]| client.call_within(REMOVE_TIMEOUT_SECS, scratch, args);
+        let gone = || -> Result<(), String> {
+            let o = call(&["container", "inspect", "--format", "{{.Id}}", id])?;
+            if o.status.success() {
+                return Err("the daemon still holds it".into());
+            }
+            let said = String::from_utf8_lossy(&o.stderr).to_lowercase();
+            if said.contains("no such container") || said.contains("no such object") {
+                return Ok(());
+            }
+            Err(last_line(&o.stderr))
+        };
+        if gone().is_ok() {
+            return Ok(());
+        }
+        let removal: &[&str] = match client.backend {
+            Backend::Podman => &["rm", "--force", "--ignore", "--time", "0", id],
+            // `docker rm --force` may first wait out the stop timeout; `kill` does not.
+            Backend::Docker { .. } => {
+                let _ = call(&["kill", id]);
+                &["rm", "--force", "--volumes", id]
+            }
+        };
+        let said = match call(removal) {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => Some(last_line(&o.stderr)),
+            Err(e) => Some(e),
+        };
+        // A removal already under way, as `--rm` starts one, is waited for.
+        if said
+            .as_deref()
+            .is_some_and(|s| s.contains("already in progress"))
+        {
+            // clock-safe: a cap on the wait for the daemon to finish its own removal
+            for _ in 0..50 {
+                if gone().is_ok() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        gone().map_err(|held| said.unwrap_or(held))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCRIPTED_ENTRY_DAEMON: std::cell::RefCell<Option<Runner>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The client of a recorded backend; a test on this thread may script its daemon.
+fn entry_client() -> impl Fn(&Backend) -> Client + Send + 'static {
+    #[cfg(test)]
+    let scripted = SCRIPTED_ENTRY_DAEMON.with(|s| s.borrow().clone());
+    #[cfg(not(test))]
+    let scripted: Option<Runner> = None;
+    move |backend| match &scripted {
+        Some(runner) => Client::scripted(backend, runner.clone()),
+        None => Client::of(backend),
     }
 }
 
@@ -1089,6 +1233,7 @@ mod tests {
     }
 
     const ENDPOINT: &str = "unix:///run/user/1/docker.sock";
+    const ENTRY_CID_FILE: &str = concat!(entry_record!(), ".cid");
 
     fn docker() -> Backend {
         Backend::Docker {
@@ -1169,29 +1314,204 @@ mod tests {
         assert_eq!(c.program, "docker");
         assert_eq!(c.label(), format!("docker at {ENDPOINT}"));
         assert_eq!(Client::of(&Backend::Podman).program, "podman");
-        let removal = removal_command(&c, "ours");
+        let (runner, calls) = entry_daemon(true);
         assert_eq!(
-            removal,
-            format!("timeout 30 docker -H '{ENDPOINT}' rm --force --volumes 'ours'")
+            remove_confirmed(&Client::scripted(&docker(), runner), "ours"),
+            Ok(())
         );
-        assert!(!removal.contains("podman"));
+        let calls = calls.lock().unwrap();
+        assert!(calls.contains(&argv(&["rm", "--force", "--volumes", "ours"])));
+        assert!(calls.iter().all(|a| a[0] == "docker"), "{calls:?}");
     }
 
     #[test_id(tqlrd89)]
     #[test]
     fn a_stopped_pass_removes_its_entry_container_on_the_declared_daemon_and_keeps_an_unrelated_one(
     ) {
-        let removal = removal_command(&Client::of(&docker()), "ours");
-        assert!(removal.contains("rm --force --volumes 'ours'"), "{removal}");
-        assert!(!removal.contains("unrelated"));
-        assert!(removal.contains(&format!("-H '{ENDPOINT}'")), "{removal}");
+        let (runner, calls) = entry_daemon(true);
+        remove_confirmed(&Client::scripted(&docker(), runner), "ours").unwrap();
+        let calls = calls.lock().unwrap();
+        assert!(calls.contains(&argv(&["rm", "--force", "--volumes", "ours"])));
+        assert!(!format!("{calls:?}").contains("unrelated"));
+        assert!(calls.iter().all(|a| a[..3] == ["docker", "-H", ENDPOINT]));
         let home = dir("stop-docker-home");
         fs::write(home.path().join(ENTRY_CID_FILE), "\n").unwrap();
         let remote = LocalRemote {
             home: home.path().to_path_buf(),
         };
-        remote.remove_entry_container_via(|| panic!("an empty id needs no client"));
+        let left = reap_entry_containers(&remote.home, &|_| panic!("an empty id needs no client"));
+        assert!(left.is_empty(), "{left:?}");
         assert!(!home.path().join(ENTRY_CID_FILE).exists());
+    }
+
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
+    fn argv(verb: &[&str]) -> Vec<String> {
+        ["docker", "-H", ENDPOINT]
+            .iter()
+            .chain(verb)
+            .map(|a| a.to_string())
+            .collect()
+    }
+
+    /// Holds one container until `rm`, which it refuses when `removes` is false.
+    fn entry_daemon(removes: bool) -> (Runner, Calls) {
+        let calls: Calls = Default::default();
+        let (log, held) = (calls.clone(), std::sync::atomic::AtomicBool::new(true));
+        let runner: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            use std::sync::atomic::Ordering::SeqCst;
+            log.lock().unwrap().push(argv.to_vec());
+            Ok(if argv.iter().any(|a| a == "inspect") {
+                if held.load(SeqCst) {
+                    reply(0, "id", "")
+                } else {
+                    reply(1, "", "Error: No such container: id")
+                }
+            } else if argv.iter().any(|a| a == "rm") {
+                if removes {
+                    held.store(false, SeqCst);
+                    reply(0, "", "")
+                } else {
+                    reply(1, "", "Error response from daemon: permission denied")
+                }
+            } else {
+                reply(0, "", "")
+            })
+        });
+        (runner, calls)
+    }
+
+    #[test_id(tx00yt9)]
+    #[test]
+    fn a_refused_entry_removal_keeps_the_record_until_its_own_daemon_confirms_the_id_gone() {
+        let _env = testkit::env(&[
+            ("SPIRA_CONTAINER_BACKEND", Some("docker")),
+            ("SPIRA_DOCKER_HOST", Some("unix:///declared/docker.sock")),
+        ]);
+        let home = dir("entry-kept");
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
+        let cid = home.path().join(ENTRY_CID_FILE);
+        let record = home.path().join(entry_record!());
+        let daemon = format!("SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST={ENDPOINT}\n");
+        fs::write(&cid, "abc123").unwrap();
+        fs::write(&record, &daemon).unwrap();
+        fs::write(home.path().join(PASS_GROUP_FILE), "999999999 1 7\n").unwrap();
+
+        let (refusing, _) = entry_daemon(false);
+        SCRIPTED_ENTRY_DAEMON.set(Some(refusing));
+        let left = remote.stop_pass_of(Some(7));
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(
+            left[0].contains("abc123") && left[0].contains("permission denied"),
+            "{left:?}"
+        );
+        assert_eq!(fs::read_to_string(&cid).unwrap(), "abc123");
+        assert_eq!(fs::read_to_string(&record).unwrap(), daemon);
+
+        let (removing, calls) = entry_daemon(true);
+        SCRIPTED_ENTRY_DAEMON.set(Some(removing));
+        let left = remote.stop_pass_of(None);
+        SCRIPTED_ENTRY_DAEMON.set(None);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!cid.exists() && !record.exists());
+        let calls = calls.lock().unwrap();
+        assert!(calls.contains(&argv(&["rm", "--force", "--volumes", "abc123"])));
+        assert!(
+            calls.iter().all(|a| a[..3] == ["docker", "-H", ENDPOINT]),
+            "{calls:?}"
+        );
+    }
+
+    #[test_id(tappp38)]
+    #[test]
+    fn a_daemon_that_deletes_the_cidfile_with_the_container_leaves_no_record() {
+        let home = dir("entry-podman");
+        let cid = home.path().join(ENTRY_CID_FILE);
+        fs::write(&cid, "abc123").unwrap();
+        fs::write(
+            home.path().join(entry_record!()),
+            format!("SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST={ENDPOINT}\n"),
+        )
+        .unwrap();
+        let (daemon, _) = entry_daemon(true);
+        let deleted = cid.clone();
+        let podman: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            if argv.iter().any(|a| a == "rm") {
+                fs::remove_file(&deleted)?;
+            }
+            daemon(argv)
+        });
+        let left = reap_entry_containers(home.path(), &|b| Client::scripted(b, podman.clone()));
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    #[test_id(tleq8oa)]
+    #[test]
+    fn a_removal_already_under_way_is_waited_for_before_the_record_is_dropped() {
+        let inspected = std::sync::atomic::AtomicUsize::new(0);
+        let runner: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            Ok(if argv.iter().any(|a| a == "inspect") {
+                // Held before the removal and on the first look after it.
+                if inspected.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                    reply(0, "id", "")
+                } else {
+                    reply(1, "", "Error: No such container: id")
+                }
+            } else if argv.iter().any(|a| a == "rm") {
+                reply(1, "", "removal of container id is already in progress")
+            } else {
+                reply(0, "", "")
+            })
+        });
+        assert_eq!(
+            remove_confirmed(&Client::scripted(&docker(), runner), "id"),
+            Ok(())
+        );
+    }
+
+    #[test_id(tm5uqk9)]
+    #[test]
+    fn an_entry_record_that_names_no_daemon_is_kept_and_asks_none() {
+        let home = dir("entry-no-daemon");
+        let cid = home.path().join(ENTRY_CID_FILE);
+        fs::write(&cid, "abc123").unwrap();
+        let left = reap_entry_containers(home.path(), &|_| panic!("no daemon is recorded"));
+        assert!(left[0].contains("abc123"), "{left:?}");
+        assert!(cid.exists());
+    }
+
+    #[test_id(t6u4qx5)]
+    #[test]
+    fn a_removal_that_outlasts_the_callers_deadline_keeps_the_record_and_names_the_id() {
+        let home = dir("entry-late");
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
+        let cid = home.path().join(ENTRY_CID_FILE);
+        fs::write(&cid, "abc123").unwrap();
+        fs::write(
+            home.path().join(entry_record!()),
+            "SPIRA_CONTAINER_BACKEND=podman\nSPIRA_DOCKER_HOST=''\n",
+        )
+        .unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        SCRIPTED_ENTRY_DAEMON.set(Some(std::sync::Arc::new(move |_: &[String]| {
+            let _ = held.lock().unwrap().recv();
+            Ok(reply(1, "", "cannot say"))
+        })));
+        let left = remote.halt(None, true, Some(Duration::ZERO));
+        SCRIPTED_ENTRY_DAEMON.set(None);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(
+            left[0].contains("abc123") && left[0].contains("not confirmed"),
+            "{left:?}"
+        );
+        assert!(cid.exists(), "an unconfirmed removal keeps the record");
+        drop(release);
     }
 
     #[test_id(th4dmfh)]
@@ -1505,10 +1825,13 @@ mod tests {
         assert!(cid.exists());
         remote.stop_pass_of(Some(7));
         assert!(!cid.exists());
-        assert_eq!(
-            entry_removal("abc"),
-            "timeout 30 podman rm --force --ignore --time 0 'abc'"
-        );
+        let (runner, calls) = entry_daemon(true);
+        remove_confirmed(&Client::scripted(&Backend::Podman, runner), "abc").unwrap();
+        assert!(calls.lock().unwrap().contains(
+            &["podman", "rm", "--force", "--ignore", "--time", "0", "abc"]
+                .map(String::from)
+                .to_vec()
+        ));
     }
 
     // Spawns `cp`: copying the results folder is the host's real pull.

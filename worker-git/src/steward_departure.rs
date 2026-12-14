@@ -8,7 +8,7 @@ use spira_config::change_pass;
 use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY};
 use spira_config::{brief, upkeep};
 use spira_store::lc_state;
-use steward::departure::{is_dead, HANDED};
+use steward::departure::{is_dead, unentered, HANDED};
 
 pub use deciders::steward_departure::{Action, Owed, Snapshot, ACT, NAME, OBSERVE};
 
@@ -25,8 +25,15 @@ fn json(env: &Env, argv: &[&str]) -> Result<serde_json::Value, String> {
     serde_json::from_str(&text[at..]).map_err(|e| format!("{argv:?}: {e}"))
 }
 
-/// Each departed item's carrier, if an attempt reached the queue.
-fn departed(env: &Env) -> Result<BTreeMap<String, Option<String>>, String> {
+#[derive(Default)]
+struct Departed {
+    /// The item that carried the last entry handed to the queue.
+    carrier: Option<String>,
+    /// A departure was recorded after that hand-over.
+    again: bool,
+}
+
+fn departed(env: &Env) -> Result<BTreeMap<String, Departed>, String> {
     let kinds = format!(
         "{},{}",
         STEWARD_DEPARTURE.as_str(),
@@ -34,42 +41,55 @@ fn departed(env: &Env) -> Result<BTreeMap<String, Option<String>>, String> {
     );
     let listed = json(env, &["fact", "list", "--kinds", &kinds])?;
     let rows = listed.as_array().ok_or("fact list: not a list")?;
-    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut handed: BTreeMap<String, String> = BTreeMap::new();
+    let mut out: BTreeMap<String, Departed> = BTreeMap::new();
+    let mut handed: BTreeMap<String, Departed> = BTreeMap::new();
     for row in rows {
         let text = |k: &str| row[k].as_str().unwrap_or_default();
         let id = text("bead_id").to_string();
         if text("event_type") == STEWARD_DEPARTURE.as_str() {
-            out.insert(id, None);
+            out.entry(id.clone()).or_default();
+            if let Some(last) = handed.get_mut(&id) {
+                last.again = true;
+            }
         } else if let Some(carrier) = text("new_value")
             .strip_prefix(HANDED)
             .and_then(|c| c.strip_prefix(' '))
         {
-            handed.insert(id, carrier.to_string());
+            let carrier = Some(carrier.to_string());
+            handed.insert(
+                id,
+                Departed {
+                    carrier,
+                    again: false,
+                },
+            );
         }
     }
-    for (id, carrier) in handed {
+    for (id, last) in handed {
         if let Some(entry) = out.get_mut(&id) {
-            *entry = Some(carrier);
+            *entry = last;
         }
     }
     Ok(out)
 }
 
 /// What `id` still owes, if anything.
-fn owes(env: &Env, id: &str, carrier: Option<&str>) -> Result<Option<Owed>, String> {
+fn owes(env: &Env, id: &str, departed: &Departed) -> Result<Option<Owed>, String> {
     let mut state = "-".to_string();
     let mut sent_back = None;
-    if let Some(carrier) = carrier {
+    if let Some(carrier) = departed.carrier.as_deref() {
         let rows = json(env, &["list", "--ids", carrier])?;
         let Some(row) = rows.as_array().and_then(|r| r.first()) else {
             return Err(format!("{carrier} has no row"));
         };
         state = lc_state::row_of(row)?.state;
-        if lc_state::past_builder(&state) && !is_dead(&state) {
+        let landed_before_it = state == "LANDED" && departed.again;
+        if lc_state::past_builder(&state) && !is_dead(&state) && !landed_before_it {
             return Ok(None);
         }
-        sent_back = Some(format!("{carrier}, which carried it, is {state}"));
+        if !landed_before_it {
+            sent_back = Some(format!("{carrier}, which carried it, is {state}"));
+        }
     }
     let content = json(env, &["content", "show", id, "--json"])?;
     let content = content
@@ -95,10 +115,17 @@ fn owes(env: &Env, id: &str, carrier: Option<&str>) -> Result<Option<Owed>, Stri
     let Some(text) = change_pass::read_brief(&land_ref, git)? else {
         return Ok(None);
     };
-    if brief::departures(&text)
-        .iter()
-        .any(|d| upkeep::introduces(&d.entry, id))
+    let title = content["title"].as_str().unwrap_or_default();
+    let entered = match content["metadata"]
+        .as_object()
+        .and_then(|m| unentered(&text, id, title, m))
     {
+        Some(lines) => lines.is_empty(),
+        None => brief::departures(&text)
+            .iter()
+            .any(|d| upkeep::introduces(&d.entry, id)),
+    };
+    if entered {
         return Ok(None);
     }
     let head = git(&["rev-parse", &land_ref])?.trim().to_string();
@@ -111,8 +138,8 @@ fn owes(env: &Env, id: &str, carrier: Option<&str>) -> Result<Option<Owed>, Stri
 
 pub fn observe(env: &Env) -> Result<String, String> {
     let mut snap = Snapshot::default();
-    for (id, carrier) in departed(env)? {
-        match owes(env, &id, carrier.as_deref()) {
+    for (id, departed) in departed(env)? {
+        match owes(env, &id, &departed) {
             Ok(Some(owed)) => snap.owed.push(owed),
             Ok(None) => {}
             Err(_) => snap.unreadable.push(id),
@@ -170,6 +197,11 @@ mod tests {
                     fact("sp-done", "steward-departure", "d t"),
                     fact("sp-dead", "steward-departure", "d t"),
                     fact("sp-dead", "steward-departure-entry", "handed sp-carry3"),
+                    fact("sp-once", "steward-departure", "d t"),
+                    fact("sp-once", "steward-departure-entry", "handed sp-carry4"),
+                    fact("sp-twice", "steward-departure", "d t"),
+                    fact("sp-twice", "steward-departure-entry", "handed sp-carry4"),
+                    fact("sp-twice", "steward-departure", "e t"),
                 ])
                 .to_string(),
                 ["list", "--ids", "sp-carry1"] => {
@@ -180,6 +212,9 @@ mod tests {
                 }
                 ["list", "--ids", "sp-carry3"] => {
                     r#"[{"bead_id":"sp-carry3","state":"DROPPED"}]"#.into()
+                }
+                ["list", "--ids", "sp-carry4"] => {
+                    r#"[{"bead_id":"sp-carry4","state":"LANDED"}]"#.into()
                 }
                 ["content", "show", ..] => r#"[{"labels":["repo:app"]}]"#.into(),
                 _ => return Err(format!("no such store read: {argv:?}")),
@@ -202,7 +237,7 @@ mod tests {
             } else if asked.contains("show local/main:") {
                 format!(
                     "## Known departures\n- {}\n",
-                    upkeep::departure_entry("sp-done", "github:o/r#1", "a line")
+                    upkeep::departure_entry("sp-done", None, "a line")
                 )
             } else if asked.contains("rev-parse") {
                 "head1\n".to_string()
@@ -236,7 +271,12 @@ mod tests {
         let root = testkit::TempDir::new("git-departure-observe");
         let snap: Snapshot = serde_json::from_str(&observe(&env(root.path())).unwrap()).unwrap();
         let ids: Vec<&str> = snap.owed.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, ["sp-back", "sp-dead", "sp-new"], "{snap:?}");
+        assert_eq!(
+            ids,
+            ["sp-back", "sp-dead", "sp-new", "sp-twice"],
+            "{snap:?}"
+        );
+        assert_eq!(snap.owed[3].sent_back, None);
         assert!(snap.owed[0]
             .sent_back
             .as_deref()

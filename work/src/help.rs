@@ -281,13 +281,13 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "verdict",
         group: Group::Ask,
-        does: "The steward's: on a submitted change, `show` prints the item, the brief and the diff, the verdict is fits or return and binds the tip, and a return sends the item to REWORK. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
+        does: "The steward's: on a built change, `show` prints the item, the brief and the diff, the verdict is fits or departs and binds the tip, departs is noted and recorded on the item, and neither moves its state. `show` on an upkeep pass prints what the landing left to judge, which takes no verdict. No Skuld draft takes a verdict.",
         when: "Steward persona only, once for each submitted tip.",
-        args: &["show", "\"<item title>\" fits|return [-]   (return reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words objected to>\"]   (return)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
+        args: &["show", "\"<item title>\" fits|departs [-]   (departs reads its text on stdin, or from --body-file)", "[--quote \"<the diff's words>\"]   (departs)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
         checks: &[
             "each citation resolves: brief: \"<a whole line of the brief>\" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`",
-            "a return cites at least one of the three and quotes the diff, never words that are the item's own",
-            "a submitted tip takes one verdict",
+            "departs cites a brief line and quotes the diff's words",
+            "a built tip takes one verdict",
             "a change to a screen needs a `steward look` capture of a sibling at the tip",
         ],
         refusals: &[],

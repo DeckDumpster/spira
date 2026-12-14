@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, refuse, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--executor <path>] [--ack]";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|worker (batch|attr|image)|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--executor <path>] [--ack]";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -240,10 +240,10 @@ fn fixture_check_verb(args: &[String]) -> i32 {
     }
 }
 
-/// `round-vm reap-checks`: removes the check containers recorded under `$HOME`; a round
-/// executor's `stop` runs it once it has ended the pass's processes.
+/// `round-vm reap-checks`: removes the check and foreign entry containers recorded under `$HOME`;
+/// a round executor's `stop` runs it once it has ended the pass's processes.
 fn reap_checks_verb() -> i32 {
-    match crate::procs::command("bash")
+    let checks = match crate::procs::command("bash")
         .arg("-c")
         .arg(crate::policy_run::reap_script())
         .counted()
@@ -254,6 +254,19 @@ fn reap_checks_verb() -> i32 {
             eprintln!("round-vm reap-checks: bash: {e}");
             2
         }
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return checks;
+    };
+    let left =
+        crate::host::reap_entry_containers(std::path::Path::new(&home), &crate::host::Client::of);
+    for line in &left {
+        eprintln!("{line}");
+    }
+    if checks == 0 && !left.is_empty() {
+        1
+    } else {
+        checks
     }
 }
 
@@ -264,6 +277,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
     }
     if args.first().map(String::as_str) == Some("fixture-check") {
         return fixture_check_verb(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("worker") {
+        return crate::worker::verb(&args[1..]);
     }
     if args.as_slice() == ["reap-checks"] {
         return reap_checks_verb();

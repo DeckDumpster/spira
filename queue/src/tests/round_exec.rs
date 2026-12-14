@@ -14,6 +14,7 @@ fn executor_world() -> (T, String) {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
+        fixture_security: "[\"builtin\"]".into(),
         executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
@@ -161,6 +162,7 @@ fn a_changed_driver_contract_names_the_driver_and_runs_a_new_pass() {
         driver: "release=1;contract=c2".into(),
         policy: "none".into(),
         network: "default".into(),
+        fixture_security: "[\"builtin\"]".into(),
         executor: "exec/one".into(),
     });
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
@@ -302,6 +304,7 @@ fn a_profiled_pass_whose_start_reply_was_lost_is_recovered_as_the_same_pass() {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
+        fixture_security: "[\"builtin\"]".into(),
         executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
@@ -369,6 +372,7 @@ fn policy_executor_world() -> (T, Doc, String) {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
+        fixture_security: "[\"builtin\"]".into(),
         executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
@@ -596,6 +600,19 @@ fn a_pass_started_under_another_network_profile_is_not_collected() {
     assert_superseded(&t, &batch, "testenv-network (default then, offline now)");
 }
 
+#[test_id(ttupvmh)]
+#[test]
+fn a_pass_started_under_another_fixture_security_profile_is_not_collected() {
+    let (t, batch) = controller_lost_after_the_pass();
+    reconfigure(&t, |c| c.fixture_security = "[\"--privileged\"]".into());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_superseded(
+        &t,
+        &batch,
+        "testenv-fixture-security ([\"builtin\"] then, [\"--privileged\"] now)",
+    );
+}
+
 #[test_id(tn7hzlv)]
 #[test]
 fn a_pass_on_a_replaced_executor_is_not_collected_and_is_stopped_on_the_one_that_holds_it() {
@@ -639,6 +656,25 @@ fn an_unreadable_network_profile_recovers_nothing_even_when_it_was_unreadable_be
     left_open(&t);
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_superseded(&t, &batch, "testenv-network (unreadable: no such key then");
+}
+
+#[test_id(tkxyt30)]
+#[test]
+fn an_unreadable_fixture_security_profile_recovers_nothing_even_when_it_was_unreadable_before() {
+    let (t, batch) = executor_world();
+    reconfigure(&t, |c| {
+        c.fixture_security = "unreadable: no such key".into()
+    });
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_superseded(
+        &t,
+        &batch,
+        "testenv-fixture-security (unreadable: no such key then",
+    );
 }
 
 #[test_id(tkrz78e)]

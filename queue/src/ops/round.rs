@@ -2621,17 +2621,14 @@ fn open_with_steps(
                             None if super::simple::lands_by_lint(w, &c, &path, &base, &tip) => {
                                 skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
                             }
-                            None => match super::steward::admit(w, &c, &path, &m.id, &tip, None) {
-                                Err(why) => skips.push(skip(&m.id, "steward", why)),
-                                Ok(_) => {
-                                    if r.state == "SUBMITTED" {
-                                        provisional.push(m.id.clone());
-                                    }
-                                    used.extend(claimed);
-                                    blockers.insert(m.id.clone(), r.blocked_by.clone());
-                                    admitted.push(Member { id: m.id, tip })
+                            None => {
+                                if r.state == "SUBMITTED" {
+                                    provisional.push(m.id.clone());
                                 }
-                            },
+                                used.extend(claimed);
+                                blockers.insert(m.id.clone(), r.blocked_by.clone());
+                                admitted.push(Member { id: m.id, tip })
+                            }
                         },
                     },
                 },

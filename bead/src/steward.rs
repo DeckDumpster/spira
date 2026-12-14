@@ -150,7 +150,7 @@ fn resolve(cite: &Cite, from: &dyn Sources) -> Result<(), String> {
 pub struct Said {
     pub call: String,
     pub text: String,
-    /// A return's quote of the draft text it objects to.
+    /// A departure's quote of the diff's words.
     pub quote: Option<String>,
     /// Whether the draft adds a store of state, a channel, a periodic task or a rule that decides
     /// a cause: `yes` or `no`.
@@ -160,14 +160,13 @@ pub struct Said {
     pub unused_because: Option<String>,
 }
 
-/// What is judged: the draft, the request it came from, and whether the mechanism question applies.
+/// What is judged: the diff, and whether the mechanism question applies.
 pub struct Judged<'a> {
     pub draft: &'a str,
-    pub request_body: &'a str,
     pub asks_mechanism: bool,
 }
 
-/// The draft's own words a return or a departure is about.
+/// The diff's own words a departure is about.
 fn quoted<'a>(said: &'a Said, draft: &str) -> Result<&'a str, String> {
     let Some(quote) = said
         .quote
@@ -176,13 +175,13 @@ fn quoted<'a>(said: &'a Said, draft: &str) -> Result<&'a str, String> {
         .filter(|q| !q.is_empty())
     else {
         return Err(format!(
-            "a {} quotes the draft text it objects to: --quote \"<the draft's words>\"",
+            "a {} quotes the diff text it objects to: --quote \"<the diff's words>\"",
             said.call
         ));
     };
     if !draft.contains(quote) {
         return Err(format!(
-            "the draft does not say \"{quote}\"; quote it as written"
+            "the diff does not say \"{quote}\"; quote it as written"
         ));
     }
     Ok(quote)
@@ -191,10 +190,7 @@ fn quoted<'a>(said: &'a Said, draft: &str) -> Result<&'a str, String> {
 /// The verdict `said` records, or why it is refused.
 pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict, String> {
     let Some(call) = Call::parse(&said.call) else {
-        return Err(format!(
-            "{:?} is not a verdict: fits, return or departs",
-            said.call
-        ));
+        return Err(format!("{:?} is not a verdict: fits or departs", said.call));
     };
     let text = said.text.trim();
     let cites = citations(text);
@@ -207,38 +203,31 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
         Call::Departs => {
             if !cites.iter().any(|c| matches!(c, Cite::Brief(_))) {
                 return Err(
-                    "departs cites the brief line the draft departs from: brief: \"<line>\"".into(),
+                    "departs cites the brief line the change departs from: brief: \"<line>\""
+                        .into(),
                 );
             }
             quoted(said, judged.draft)?;
         }
-        Call::Return => {
-            if cites.is_empty() {
-                return Err("a return cites a brief line (brief: \"<line>\"), an existing path (path: `<path>`) or an existing mechanism (mechanism: `<name>`), and this one cites none".into());
-            }
-            let quote = quoted(said, judged.draft)?;
-            if judged.request_body.contains(quote) {
-                return Err("the quoted words are the request's own, and a draft is not returned for following its request; give fits and note the brief amendment you propose with `work note`".into());
-            }
-        }
+        Call::Return => return Err("a built change takes no return: fits or departs".into()),
     }
     if judged.asks_mechanism {
         match said.adds_mechanism.as_deref() {
             Some("no") => {}
             Some("yes") => {
                 let Some(existing) = said.existing.as_deref().map(str::trim).filter(|e| !e.is_empty()) else {
-                    return Err("a draft that adds a mechanism needs --existing <what already does this, or nothing>".into());
+                    return Err("a change that adds a mechanism needs --existing <what already does this, or nothing>".into());
                 };
                 if existing != "nothing" {
                     if !from.mechanisms()?.iter().any(|m| m == existing) && !from.path_exists(existing) {
                         return Err(format!("--existing {existing:?} is neither a name `steward machinery` returns nor a path in the tree"));
                     }
-                    if call != Call::Return && said.unused_because.as_deref().is_none_or(|w| w.trim().is_empty()) {
-                        return Err(format!("say why {existing} is not used: --unused-because \"<why>\", or return the draft"));
+                    if said.unused_because.as_deref().is_none_or(|w| w.trim().is_empty()) {
+                        return Err(format!("say why {existing} is not used: --unused-because \"<why>\""));
                     }
                 }
             }
-            _ => return Err("say whether the draft adds a store of state, a channel between components, a periodic task or a rule that decides a cause: --adds-mechanism yes|no".into()),
+            _ => return Err("say whether the change adds a store of state, a channel between components, a periodic task or a rule that decides a cause: --adds-mechanism yes|no".into()),
         }
     }
     Ok(Verdict {
@@ -377,31 +366,31 @@ mod tests {
             said,
             &Judged {
                 draft: DRAFT,
-                request_body: "keep the states",
                 asks_mechanism,
             },
             &Tree,
         )
     }
 
-    #[test_id(t457joy)]
+    #[test_id(thuzc2z)]
     #[test]
-    fn a_return_with_no_citation_is_refused_and_one_that_cites_each_kind_is_kept() {
-        assert!(judged(&said("return", "it misses the helper"), false)
+    fn a_departure_that_cites_no_brief_line_is_refused_and_a_return_is_no_verdict() {
+        assert!(judged(&said("departs", "path: `src/table.rs`"), false)
             .unwrap_err()
-            .contains("cites none"));
+            .contains("cites the brief line"));
         for cite in [
             "brief: \"tables use the shared helper\"",
             "brief: \"- ids are \"opaque\"\"",
-            "path: `src/table.rs`",
-            "mechanism: `bead_state`",
         ] {
             assert_eq!(
-                judged(&said("return", cite), false).unwrap().call,
-                Call::Return,
+                judged(&said("departs", cite), false).unwrap().call,
+                Call::Departs,
                 "{cite}"
             );
         }
+        assert!(judged(&said("return", "path: `src/table.rs`"), false)
+            .unwrap_err()
+            .contains("fits or departs"));
     }
 
     #[test_id(thbgtfh)]
@@ -412,32 +401,9 @@ mod tests {
             ("path: `src/none.rs`", "no path"),
             ("mechanism: `nothing_here`", "returns no"),
         ] {
-            let refused = judged(&said("return", cite), false).unwrap_err();
+            let refused = judged(&said("departs", cite), false).unwrap_err();
             assert!(refused.contains(why), "{cite}: {refused}");
         }
-    }
-
-    #[test_id(t8e8q8h)]
-    #[test]
-    fn a_return_quoting_the_requests_own_words_is_refused_with_the_amendment_exit() {
-        let s = Said {
-            quote: Some("keep the states".into()),
-            ..said("return", "path: `src/table.rs`")
-        };
-        let refused = judge(
-            &s,
-            &Judged {
-                draft: "keep the states",
-                request_body: "keep the states",
-                asks_mechanism: false,
-            },
-            &Tree,
-        )
-        .unwrap_err();
-        assert!(
-            refused.contains("give fits and note the brief amendment"),
-            "{refused}"
-        );
     }
 
     #[test_id(te0skzz)]

@@ -14,14 +14,19 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
 | Known departures | names an item id, or reads `accepted, because ...`; it may add `still: `text` in `path`` (the departure stands while that text is in that file), which upkeep reads as the departure's own check |
 
-`steward look <repo> <branch>[@<commit>] <screen>...` captures the named screens of `spira/<id>`'s tip,
-or of the commit named (a landed one, its branch gone), through
-`testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`,
-with the screens captured listed in its `look` file.
-A screen is a Surfaces entry's label; the page captured is the entry's backticked URL path (a span starting
-with `/`). Exit 1: the product did not start or a capture is missing (its last output lines are printed and
-nothing is recorded); 2: could not tell; 3: refused (not an item branch, no brief, no `[shots]`, a screen the
-brief does not name, listing the named ones).
+`steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` captures the named screens of a commit through
+`testenv shots`' capture path (its `[shots]` declaration and image). `<ref>` is one of:
+
+| `<ref>` | Kept in |
+|---|---|
+| `spira/<id>`, or `spira/<id>@<commit>` (a landed tip, its branch gone) | `<run>/shots/<id>/<tip>/`, with the screens captured listed in its `look` file |
+| any other ref or commit of the checkout (`origin/main`, a sha) | `<run>/shots/commit.<repo>/<sha>/`, printed; it stands as no item's capture |
+
+A screen is a Surfaces entry's label; every backticked URL path (a span starting with `/`) its entry lists
+before `siblings:` is captured, each once (an entry with none there gives the ones after it). `--widths` names the pixel widths in place of the declared ones; the height is the
+capture script's. Exit 1: the product did not start or a capture is missing (its last output lines are
+printed and nothing is recorded); 2: could not tell; 3: refused (no brief, no `[shots]`, a malformed
+`--widths`, a screen the brief does not name, listing the named ones, or one with no URL path).
 
 `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits a new brief on the operator's recorded
 answer, read from the fields of the ask record: state `ANSWERED` with a quote, closed either by the operator
@@ -36,14 +41,16 @@ saying so and naming the session that recorded it), on `spira/<item-id>`, and ha
 `queue submit`, so the repository's own landing path lands it. Exit 2 means it could not tell; if the queue
 failed, the branch keeps the ruling and `queue submit spira/<item-id> <repo>` submits it again.
 
-`steward depart <item>` enters a departure the steward recorded on `<item>` under **Known departures**, without an ask:
-its authority is the trusted GitHub issue (`github:`) of the request `<item>` was drafted from, or of that
-request's redraft origin. The entry names the item, the issue and the brief line, and reads `introduced by
-<item>`, so upkeep does not propose striking it when `<item>` lands. It is committed and submitted as `rule`
+`steward depart <item>` enters a departure the steward recorded on `<item>` under **Known departures**, without an ask.
+The entry names the item and the brief line and reads `introduced by <item>`, so upkeep does not propose
+striking it when `<item>` lands. Where the request `<item>` was drafted from, or that request's redraft origin,
+is a trusted GitHub issue (`github:`), the entry and the commit name the issue as their authority; otherwise
+they say it is accepted because the steward advises and never blocks. It is committed and submitted as `rule`
 does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
-its commit reached the queue. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
+its commit reached the queue. A departure recorded
+after that, on a line no entry of the item yet names, gets an entry of its own. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
 try releases it; a carrier sent back is committed again from the new landing ref, a submitted one is left as it
-is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, no trusted issue, a brief that would fail the
+is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, a brief that would fail the
 check). Exit 2: could not tell. The `steward-departure` task runs it; nothing holds `<item>` for it.
 
 `work submit` refuses any branch that changes `.spira/product.md`; `rule` is its exit.
@@ -69,16 +76,16 @@ No Skuld draft takes a steward verdict: `work done` files no pass for a request 
 
 ## The change pass
 
-A submitted tip whose diff touches a file the brief at that tip lists under Surfaces or Conventions lands,
-in every land mode, only on a fits at that tip, with the exceptions below (`spira_config::change_pass`; the queue and the landing pass
-both ask it). The runtime's `steward-change` task files the pass at submit, with the item's request, brief,
-diff and branch and no note of the builder's. `work verdict` records fits or return as a fact bound to the
-tip; a return sends the item to REWORK with the citation as a note; a change to a screen is refused unless
-that screen and a sibling were captured at the tip. A tip with no verdict by `SPIRA_STEWARD_DEADLINE_SECS` is a retained condition
-on `watch/steward-change/<item>`. An express item, a break-glass landing, or an item an operator's issue
-filed (a `github:` reference the intake trusted) is never held for want of a verdict: its pass is filed once
-it has landed. A `return` recorded at the tip still holds an issue's item. The landing pass does not rebase
-a selected tip it is waiting on while it still merges.
+The steward reads a built change and leaves a note. It never blocks: no landing path in any land mode reads a
+steward fact, and a tip is admitted, rebased and landed the same with or without one.
+
+A submitted tip is read when its diff touches a file the brief at that tip lists under Surfaces or Conventions
+(`spira_config::change_pass`). The runtime's `steward-change` task files one pass per such tip at submit, with
+the item's request, brief, diff and branch and no note of the builder's, and records each such landing.
+`work verdict` takes `fits` or `departs`, on an item SUBMITTED, in a round or already LANDED. `departs` quotes
+the diff and cites the brief line; it is noted on the item and recorded as a `steward-departure` fact, which
+`steward depart` enters. `return` is refused, and no verdict moves the item's state. A pass that fails, stalls
+or is never claimed leaves only a missing note, and a pass whose tip the item has moved off may end with none.
 
 ## Overruled returns
 

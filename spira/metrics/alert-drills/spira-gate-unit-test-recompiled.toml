@@ -1,0 +1,6 @@
+# The seconds feed the summary; without them Grafana reads the whole rule as no data.
+samples = [
+    { series = 'spira_gate_unit_test_recompiled_total{repo="drill"}', value = 0, age = 300 },
+    { series = 'spira_gate_unit_test_recompiled_total{repo="drill"}', value = 3, age = 60 },
+    { series = 'spira_gate_unit_test_recompile_seconds{repo="drill"}', value = 40, age = 60 },
+]

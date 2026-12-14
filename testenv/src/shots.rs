@@ -139,7 +139,7 @@ pub(crate) fn changed_paths(repo: &Path, tip: &str, bases: &[&str]) -> Option<St
     git(repo, &["diff", "--name-only", &format!("{base}...{tip}")])
 }
 
-fn parse_widths(v: &str) -> Option<Vec<u32>> {
+pub fn parse_widths(v: &str) -> Option<Vec<u32>> {
     let w: Option<Vec<u32>> = v
         .split(',')
         .map(|x| x.parse::<u32>().ok().filter(|n| *n > 0))

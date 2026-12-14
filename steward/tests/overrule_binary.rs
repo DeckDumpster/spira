@@ -10,6 +10,8 @@ const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conve
 mod departure;
 #[path = "overrule_binary/draft_notes.rs"]
 mod draft_notes;
+#[path = "overrule_binary/look.rs"]
+mod look;
 #[path = "overrule_binary/verbs.rs"]
 mod verbs;
 

@@ -24,7 +24,8 @@ The program is `round-vm`.
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
 | `image-check --repo NAME --tree DIR --rev SHA` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
-| `reap-checks` | remove the check containers a policy pass recorded under `$HOME`; non-zero while one cannot be removed |
+| `worker batch\|attr\|image` | on an executor host, run the job an adapter was sent, or answer its image question (see [the worker](#the-worker)) |
+| `reap-checks` | remove the containers recorded under `$HOME`: a policy pass's check containers and a foreign pass's entry container, each on the daemon that started it; non-zero while any record of either kind remains, stderr naming each container left |
 
 `release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
 `provisioning: pid <pid>|none` and `outage: <reason>|none`. An unknown verb
@@ -132,7 +133,8 @@ Under `<run>`:
 |---|---|
 | `host-round/`, `host-round-foreign/` | the home a host round runs under, kept so the build target stays warm |
 | `host-round*/round-containers/` | one record per policy check container the daemon has not yet been seen to drop: the client and daemon that started it, and its ID. The same directory is kept under a pass's home on a VM or an executor |
-| `host-round*/round-pass.group`, `round-entry.cid` | the process group of the pass running in that home and who started it; the container id of a foreign entry |
+| `host-round*/round-pass.group` | the process group of the pass running in that home and who started it |
+| `host-round*/round-entry-<suffix>`, `round-entry-<suffix>.cid` | one pair per foreign entry: the daemon that started it, and its container's id, kept until that daemon no longer holds the id. The same files are kept under a pass's home on a VM or an executor |
 | `tsd/` | time-series rows merged from the machine, each tagged with the machine, its vcpus and its slots |
 | `tsd/cert-pass.jsonl` | one row per pass that names a round, however the pass ends: where it ran, its waits and phase seconds, its verdict |
 | the results directory | `<suite>.result` files, `runner.meta`, `runner.place`, phase records, timings, fault evidence |
@@ -186,6 +188,10 @@ tag; an unreachable executor ends it with exit 2 and no verdict, naming the exec
 nothing on this host for an executor's absent image; it readmits the members once `image-check` says
 `present`.
 
+An adapter's `run`, `start`, `attr` and `image` verbs delegate to [`round-vm worker`](#the-worker), the
+supported receiver on the executor host: it decodes the job itself, so a key added to the job needs no
+adapter change.
+
 The adapter is run as `<adapter> <verb> --round <name> [flags]`. `<name>` identifies the run (`round-<pid>`)
 and is the same in every call of one run. The adapter answers by exit status:
 
@@ -209,18 +215,20 @@ and is the same in every call of one run. The adapter answers by exit status:
 | `start` | the job as JSON on stdin | none. Starts the pass named by `--round` and returns at once; the pass runs on the executor, apart from this call. Asked again for an identifier it already knows, it starts nothing. The pass's own output is kept as `round-pass.log` |
 | `status` | none | stdout `unknown`, `running` or `finished <exit>`: what the executor holds under `--round`. `finished` carries the pass's own exit code, which is never 69 or 255 |
 | `ack` | none | none. Drops the results and checkouts kept for the pass; asked again it does nothing. Until it is asked the executor keeps a finished pass's results |
-| `stop` | none | none. Ends the pass in flight; called when `round-vm` gives up on a pass or ends one on purpose, from the process that started it or another. A pass started with `start` is not stopped by a signal to `round-vm`. The adapter first ends every process of the pass, so no further check starts, then runs `round-vm reap-checks` with `HOME` the home the pass ran in, which no other running pass shares; a killed client leaves its container running, and only this removes it. A non-zero `reap-checks` fails the verb, its stderr naming each check and container left |
+| `stop` | none | none. Ends the pass in flight; called when `round-vm` gives up on a pass or ends one on purpose, from the process that started it or another. A pass started with `start` is not stopped by a signal to `round-vm`. The adapter first ends every process of the pass, so no further check starts, then runs `round-vm reap-checks` with `HOME` the home the pass ran in, which no other running pass shares; a killed client leaves its container running, a policy check's or a foreign entry's, and only this removes it. A non-zero `reap-checks` fails the verb, its stderr naming each check and container left |
 | `release` | none | none. Drops every checkout this run prepared; called once when the run ends |
 
 `REL` is relative to the home the pass runs in on the executor: `round-work/.runtime/spira/batch-results/` for
 the results, `round-bins/` for the binaries, `round-work/.runtime/spira/tsd/` for the time series, and the
 files `round-runner.out`, `round-batch.out`, `round-batch.err` and `round-setup.log`, the same layout a
 pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `toolchain`, `components`,
-`cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`, `tailscale`,
+`cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`,
+`testenv_fixture_security` (a list of engine argument words), `tailscale`,
 `post_guard_secs`, `lint`,
-`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch` and `members`;
-the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
-protocol. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
+`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`
+and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
+`build` word of the spool protocol. `contract` is the sending release's driver contract, the one `driver`
+states. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
 file order and empty when it declares none; the adapter installs each with `toolchain`, and `start` is sent the
 same job as `run`.
 
@@ -232,6 +240,37 @@ tree the executor reports and the manifest's are both exactly the tree that was 
 is there with its digest and no other executable is. Anything else is INCOMPLETE (exit 2): nothing is
 installed, the pass is recorded incomplete and is not acknowledged, so `run --pass-id` collects it again. A
 `build=round` attribution rerun that passed or went red is held to the same rule and is otherwise `rc=2`.
+
+#### The worker
+
+On the executor host, with the job's JSON on stdin:
+
+```
+round-vm worker batch --checkout DIR [--base DIR] --home DIR --cargo-home DIR    # `run` and `start`
+round-vm worker attr  --checkout DIR --home DIR                                  # `attr`
+round-vm worker image --tag TAG                                                  # `image`
+```
+
+The site owns placement, transport and supervision, and names every input:
+
+| Argument | What it is |
+|---|---|
+| `--checkout` | the checkout `prepare` made for this call: `round`, or `attr-<job>`. A batch whose checkout's HEAD is not the job's `commit` is refused, naming both |
+| `--base` | the `base` checkout; required unless the job has a `ci_entry` and no `lint` |
+| `--home` | the home the pass runs in, one per pass and shared by its attribution reruns; `fetch` paths are relative to it |
+| `--cargo-home` | the pass's Cargo home, used in place of the job's `cache_home`, which is a path of the controller's. A foreign entry's container mounts its `target/` and `cargo/` as the warm cache |
+
+The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_MIRROR_PORT` and
+`SPIRA_ROUND_VM_CTR_FIT_SECS` come from the executor host's own `spira-config`. The round scripts clone from a
+bare mirror the worker keeps in the home, through a rewrite in the home's `.gitconfig`; no git daemon runs.
+
+The batch and attribution verbs run the engine a pass on the host uses, so the stages, image check and result
+layout are those of [a pass on the host](#a-pass-on-the-host). Their exit status is the pass's own, and 2
+where the pass ended on 69 or 255, which are no verdict. A refusal is exit 2 before any stage: a missing
+input, named, or a job whose `contract` is absent or is not this worker's, naming both and the worker's
+release; install a driver of the controller's contract. A signal to `worker batch` kills the pass it started.
+`worker image` prints `present` or `absent`. The worker removes nothing from a home that is kept between
+passes: bounding it is the site's.
 
 #### Fixtures
 
@@ -272,8 +311,10 @@ abandoned, a member ejected beside the pass, or the pass superseded by one on ot
 finds the executor unreachable is listed in `executor-owed` in the state directory, and made the next time
 `round-vm` reaches that executor.
 
-An executor that cannot be reached ends the run with exit 2, no verdict, and the file `runner.unavailable` in
-the results. The pass is still open under the same identifier: the next `run --pass-id ID` asks for it.
+An executor that cannot be reached leaves the file `runner.unavailable` in the results once the run ends.
+A pass it could not be asked for ends with exit 2 and no verdict; under `--pass-id` it is still open under that
+identifier, and the next `run --pass-id ID` asks for it. An `--attr-spool` job it could not be asked for is
+answered `rc=2`, and the run keeps the corpus's own exit code.
 
 ### A pass on the host
 
@@ -377,7 +418,18 @@ Without `--base` neither runs.
 The script refuses with `IMAGE-ABSENT`, exit 3, when the machine's container store lacks the image the
 tree needs: a round never builds its image. It prints `SETUP-SLOW` when the time from its start to the
 suites exceeds `SPIRA_ROUND_VM_SETUP_ALARM_SECS`, which means something was built or fetched that the
-template should hold. When the suites run past the cap it writes `over-cap guard=suites-cap ...` to
+template should hold.
+
+The `image` phase then proves the sandbox. It starts a real fixture of the round's image with
+`testenv container up` under the round's frozen config, so it has the controller's
+`SPIRA_TESTENV_FIXTURE_SECURITY` and `SPIRA_TESTENV_NETWORK` exactly as every suite's fixture does, waits for
+its init and `spirauser`'s user session (asking for up to 30 seconds), runs `bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc
+true` in it as `spirauser`, and removes it. Each failure exits 3 before any suite, carrying the engine's or
+`bwrap`'s own words: `BWRAP-PROBE-START-FAILED` (the fixture did not start, a rejected profile included),
+`BWRAP-PROBE-SESSION-FAILED` (the user session did not come up) and `BWRAP-PROBE-FAILED` (`bwrap` was
+refused). A site qualifies its own security value by this probe passing.
+
+When the suites run past the cap it writes `over-cap guard=suites-cap ...` to
 `round-fault-kind` and exits 124; `testenv`'s own suite cap is reported the same way, with the suites it
 never reached.
 
@@ -423,7 +475,11 @@ repository's own CI entry point in its declared image. Its exit status is the on
 `--ci-image` with the tree mounted at `--ci-workdir`, under `SPIRA_TESTENV_PIDS_LIMIT`. Its own shell writes
 `ci.started` before the command, which is how a caller tells a pass whose entry never started from one that
 lost its connection later. A failed image pull, or a container that could not start, is a fault with exit 3
-and no `ci.result`, never a red. The cap covers the entry alone: an entry still running at the cap is cut,
+and no `ci.result`, never a red. Before the run the script records the backend and endpoint in a
+`round-entry-<suffix>` of its own, and the client writes the container's id beside it, to
+`round-entry-<suffix>.cid`; a podman daemon deletes that file with the container. A pass starting in a home
+that holds an earlier record first removes that container on its recorded daemon, and keeps the record if the
+daemon does not confirm it gone. The cap covers the entry alone: an entry still running at the cap is cut,
 exits 124, records `over-cap guard=ci-entry-cap` in `round-fault-kind` and writes no `ci.result`. A deny
 list, when given, is mounted into the container and named by `SPIRA_TEST_DENY_LIST`. No suite ordering,
 lint, fences or binaries apply to such a pass.

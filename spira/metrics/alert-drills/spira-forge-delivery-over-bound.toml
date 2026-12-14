@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_runtime_forge_delivery_to_act_seconds{task="intake.gh",kind="issue"}', value = 30, age = 60 },
+]

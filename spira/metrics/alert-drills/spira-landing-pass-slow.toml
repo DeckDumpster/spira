@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_component_duration_seconds{component="landing-pass",operation="land"}', value = 1801, age = 60 },
+]

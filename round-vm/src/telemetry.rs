@@ -6,6 +6,7 @@ pub const OPERATIONS: &[&str] = &[
     "template",
     "refresh",
     "recipe-sha",
+    "worker",
 ];
 
 pub fn endpoint() -> Option<String> {

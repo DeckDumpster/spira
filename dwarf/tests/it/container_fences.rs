@@ -25,6 +25,7 @@ const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' 
 const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
+[ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
 if [ "${2:-}" = --follow ]; then
     finished="" listening=""
     : > "$3"
@@ -58,6 +59,72 @@ case " $* " in
 esac
 exec "$(dirname "$0")/../sysbin/timeout" "$@"
 "#;
+/// The scripted client's `exec` for an alert drill: what is written to a store is kept, and its
+/// `nc` relays what the scripted Grafana and the probes send to that store's stand-in.
+const DRILL_EXEC: &str = r#"#!/bin/bash
+[ "$1" != -i ] || shift
+store="$1"; shift
+mkdir -p "$STUB_DRILL"
+case "$1" in
+sh) case "$3" in *samples*) cat >> "$STUB_DRILL/$store.samples" ;; *) cat >/dev/null ;; esac ;;
+wget) echo "/probe probe" >> "$STUB_DRILL/$store.heard" ;;
+nc) touch "$STUB_DRILL/$store.heard"; exec tail -n +1 -f "$STUB_DRILL/$store.heard" >&2 ;;
+esac
+"#;
+/// The scripted Grafana, started beside a store: a rule of `$STUB_RULES` (`uid address metric
+/// threshold`) notifies when the largest value written for its metric exceeds the threshold;
+/// metric `-` is a rule that always fires. As the real one does, it takes each address from its
+/// environment, and evaluates often enough to fire only with the lowered interval in both its
+/// environment and the provisioning it has mounted.
+const DRILL_GRAFANA: &str = r#"#!/bin/bash
+store="$1"
+mkdir -p "$STUB_DRILL"
+touch "$STUB_DRILL/$store.samples"
+unreachable=""
+! tr '\0' '\n' < "$STUB_RUNS/$store.args" | grep -qx -- -httpListenAddr=:8429 || unreachable=1
+args="$(tr '\0' '\n' < "$STUB_RUNS/${store%-v*}-g${store##*-v}.args")"
+grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
+mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
+intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
+[ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
+while read -r uid address metric threshold; do
+    url="$(grep -m1 "^$address=" <<<"$args")"
+    case "$url" in "$address=http://127.0.0.1:9999/"*) path="${url##*/}" ;; *) continue ;; esac
+    name="$uid"
+    if [ -n "$unreachable" ]; then
+        name=DatasourceError
+    elif [ "$metric" != - ]; then
+        over=""
+        while read -r series value _; do
+            case "$series" in "$metric"|"$metric{"*) [ "$value" -le "$threshold" ] || over=1 ;; esac
+        done < "$STUB_DRILL/$store.samples"
+        [ -n "$over" ] || continue
+    fi
+    printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
+        "$path" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
+done < "$STUB_RULES"
+if [ -p "$STUB_READING" ]; then exec 9>"$STUB_READING"; echo "$$" >&9; fi
+"#;
+const RULES: &str = "\
+spira-forge-calls-without-a-cause SPIRA_ALARM_URL spira_gh_api_calls 0
+spira-forge-delivery-over-bound SPIRA_ALARM_URL spira_runtime_forge_delivery_to_act_seconds 10
+spira-gate-unit-test-recompiled SPIRA_ALARM_URL spira_gate_unit_test_recompiled_total 0
+spira-restart-downtime-over-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
+spira-restart-downtime-without-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
+spira-alert-path-alive SPIRA_METRICS_ALERT_PATH_PING_URL - 0
+spira-concierge-reading SPIRA_METRICS_CONCIERGE_READING_PING_URL spira_sub_acking_reader 0
+spira-bead-store-error-burst SPIRA_ALARM_URL spira_bead_store_calls 9
+spira-bead-store-all-failing SPIRA_ALARM_URL spira_bead_store_calls 0
+spira-builder-sessions-timing-out SPIRA_ALARM_URL spira_tsd_value -1
+spira-builder-sessions-not-submitting SPIRA_ALARM_URL spira_tsd_value -1
+spira-config-resolve-failed SPIRA_ALARM_URL spira_config_resolve_failures 0
+spira-landing-pass-slow SPIRA_ALARM_URL spira_component_duration_seconds 1800
+spira-lc-requests-over-limit SPIRA_ALARM_URL spira_lc_requests_over 4
+spira-lifecycle-refusal-repeats SPIRA_ALARM_URL spira_tsd_value 2
+spira-prod-unit-timed-out SPIRA_ALARM_URL spira_unit_runs 0
+spira-release-activate-failed SPIRA_ALARM_URL spira_component_invocations 0
+spira-release-verify-failed SPIRA_ALARM_URL spira_component_invocations 0
+";
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash
 for last; do :; done
@@ -84,8 +151,8 @@ info)
     esac ;;
 run)
     all=("$@")
-    name="" detached=0 stdin=0
-    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; --cidfile) [ -e "$2" ] && exit 125; echo stubid > "$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
+    name="" detached=0 stdin=0 network=""
+    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; --network) network="$2"; shift ;; --cidfile) [ -e "$2" ] && exit 125; echo stubid > "$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
     [ "$stdin" = 0 ] || cat >/dev/null
     if [ -n "${STUB_RUNS:-}" ]; then
         mkdir -p "$STUB_RUNS"
@@ -106,6 +173,7 @@ run)
         done
     fi
     echo running > "$state/$name"
+    case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
@@ -121,8 +189,9 @@ logs)
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
-image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || exit 1 ;;
-exec) [ -z "${STUB_HEALTH_DOWN:-}" ] ;;
+image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
+    case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
+exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
 *) ;;
 esac
 "#;
@@ -229,6 +298,8 @@ impl Rig {
             ("gate", GATE),
             ("round-vm", ROUND_VM),
             ("findmnt", FINDMNT),
+            ("drill-exec", DRILL_EXEC),
+            ("drill-grafana", DRILL_GRAFANA),
             (live, CLIENT),
             (other, TRIPWIRE),
         ] {
@@ -266,6 +337,7 @@ impl Rig {
             dir.join("metrics-data/grafana/plugins/victoriametrics-logs-datasource/plugin.json"),
             "{\n  \"info\": {\n    \"version\": \"0.33.1\"\n  }\n}\n",
         );
+        write(dir.join("rules"), RULES);
         write(
             dir.join("plan"),
             "plan=setup\nnpaths=3\ntouched=flake.nix\n",
@@ -427,6 +499,8 @@ impl Rig {
             .env("STUB_READING", self.dir.join("reading"))
             .env("STUB_RUN_OUT", self.dir.join("run-out"))
             .env("STUB_PLAN", self.dir.join("plan"))
+            .env("STUB_DRILL", self.dir.join("drill"))
+            .env("STUB_RULES", self.dir.join("rules"))
             .env("STUB_ENDPOINT", &self.endpoint)
             .env("STUB_STORAGE", self.dir.join("daemon-storage"))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
@@ -1480,4 +1554,288 @@ fn a_fence_that_judged_or_skipped_reports_no_inputs() {
     let (rc, out) = rig.metrics(&["--base", "HEAD~1"]);
     assert_eq!(rc, 0, "{out}");
     assert!(!record.exists(), "a skipped fence reports nothing");
+}
+
+const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
+
+/// A rig whose tree carries the shipped alert rules and drills, drilled by the built gate.
+fn drill_rig(b: Backend) -> Rig {
+    let mut rig = Rig::new(b);
+    for dir in [ALERTING, "spira/metrics/alert-drills"] {
+        std::fs::create_dir_all(rig.tree.join(dir)).unwrap();
+        let from = spira().join("..").join(dir);
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), rig.tree.join(dir).join(e.file_name())).unwrap();
+        }
+    }
+    git(&rig.tree, &["add", "-A"]);
+    let mut c = COMMIT.to_vec();
+    c.extend(["commit", "-qm", "rules"]);
+    git(&rig.tree, &c);
+    write(rig.dir.join("logs"), PROVISIONED);
+    let gate = testkit::bin_exe("gate").display().to_string();
+    rig.set("STUB_REAL_GATE", &gate);
+    rig
+}
+
+fn amend(rig: &Rig, file: &str, from: &str, to: &str) {
+    let path = rig.tree.join(file);
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(before.contains(from), "{file} holds no {from}");
+    write(path, &before.replace(from, to));
+    rig.commit(file);
+}
+
+fn drilled(out: &str) -> &str {
+    out.lines()
+        .find(|l| l.starts_with("fence: alert-drill checked"))
+        .unwrap_or_else(|| panic!("no drill fence line: {out}"))
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t34meuk)]
+#[test]
+fn a_changed_rule_file_drills_its_rules_on_unpublished_containers_and_they_fire() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        assert_eq!(rc, 0, "{out}");
+        let line = drilled(&out);
+        assert!(
+            line.contains("checked 1 rules: spira-gate-unit-test-recompiled "),
+            "{line}"
+        );
+        rig.assert_nothing_left();
+        rig.assert_endpoint_only();
+        let runs: Vec<String> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c.contains(" run -d --name spira-alert-drill-"))
+            .collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(runs[0].contains("--network none"), "{runs:?}");
+        assert!(
+            runs[1].contains("--network container:spira-alert-drill-"),
+            "{runs:?}"
+        );
+        assert!(
+            runs.iter()
+                .all(|r| r.contains("--pull never") && !r.contains(" -p ")),
+            "{runs:?}"
+        );
+        // Each ends and removes itself past the 60s limit, Grafana before the store it lives in.
+        let lifetime = |run: &str| -> u64 {
+            assert!(run.contains(" --rm --entrypoint timeout "), "{run}");
+            let mut words = run
+                .split(' ')
+                .skip_while(|w| !w.contains(':') || !w.contains('/'));
+            while let Some(w) = words.next() {
+                if w.contains("victoria-metrics:") || w.contains("grafana/grafana:") {
+                    return words.next().unwrap().parse().unwrap();
+                }
+            }
+            panic!("no image in {run}")
+        };
+        let (store, grafana) = (lifetime(&runs[0]), lifetime(&runs[1]));
+        for run in &runs {
+            assert!(run.contains(" entrypoint-of-"), "{run}");
+        }
+        assert!(60 < grafana && grafana < store, "{grafana} {store}");
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tam1g1z)]
+#[test]
+fn a_changed_ping_rule_file_passes_each_of_its_rules_by_its_own_ping() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        let line = drilled(&out);
+        assert!(
+            line.contains("checked 2 rules: spira-alert-path-alive "),
+            "{line}"
+        );
+        assert!(line.contains(", spira-concierge-reading "), "{line}");
+        rig.assert_nothing_left();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(txjbcnc)]
+#[test]
+fn a_drill_under_its_rules_threshold_is_red_at_the_time_limit_and_leaves_nothing() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        amend(
+            &rig,
+            "spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml",
+            "value = 3,",
+            "value = 0,",
+        );
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(
+            out.contains("red: spira-gate-unit-test-recompiled: did not fire within 3s"),
+            "{out}"
+        );
+        rig.assert_nothing_left();
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tfa5oxl)]
+#[test]
+fn a_rule_added_without_a_drill_is_red_by_name_and_its_neighbour_is_still_drilled() {
+    let rig = drill_rig(Backend::Podman);
+    let file = format!("{ALERTING}/gate-recompile.yaml");
+    let added = "      - uid: spira-new-rule\n        title: New\n        condition: C\n";
+    let path = rig.tree.join(&file);
+    let before = std::fs::read_to_string(&path).unwrap();
+    write(path, &format!("{before}{added}"));
+    rig.commit(&file);
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains("red: spira-new-rule: the rule has no drill"),
+        "{out}"
+    );
+    assert!(
+        drilled(&out).contains("spira-gate-unit-test-recompiled "),
+        "{out}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tpxov43)]
+#[test]
+fn a_branch_touching_no_alert_input_starts_no_drill() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        rig.commit("README");
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(rig.calls().is_empty(), "client called: {:?}", rig.calls());
+        assert!(!out.contains("alert-drill"), "{out}");
+        rig.commit("spira/metrics/grafana/dashboards/d.json");
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            !rig.calls().iter().any(|c| c.contains("spira-alert-drill-")),
+            "{:?}",
+            rig.calls()
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tss5bay)]
+#[test]
+fn an_interrupted_drill_leaves_no_container_and_no_scratch() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        write(rig.dir.join("rules"), "");
+        // A drill file alone is no load input, so the drill is the only thing running.
+        rig.commit("spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml");
+        let reading = follower(&rig);
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let mut child = rig
+            .command(
+                "grafana-load.sh",
+                &["--tree", &tree, "--gate-bin", &gate, "--base", "HEAD~1"],
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(heard(&reading).is_some());
+        let drill = format!("spira-alert-drill-{}-", child.id());
+        assert_eq!(rig.state(), [format!("{drill}g0"), format!("{drill}v0")]);
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        rig.assert_nothing_left();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tqv1pm8)]
+#[test]
+fn a_backend_without_the_pinned_store_image_could_not_drill_and_names_it() {
+    for b in BOTH {
+        let mut rig = drill_rig(b);
+        rig.set("STUB_IMAGE_ABSENT", "victoria-metrics");
+        rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(
+            out.contains("could not run: ")
+                && out.contains("has no docker.io/victoriametrics/victoria-metrics:v1.102.1"),
+            "{out}"
+        );
+        assert!(
+            !rig.calls().iter().any(|c| c.contains(" run ")),
+            "{:?}",
+            rig.calls()
+        );
+        rig.assert_nothing_left();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t0rvzun)]
+#[test]
+fn the_sweep_removes_an_orphaned_drills_containers_and_keeps_a_live_drills() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let live = format!("spira-alert-drill-{}-v0", std::process::id());
+        for n in [
+            "spira-alert-drill-999999-g0",
+            "spira-alert-drill-999999-v0",
+            live.as_str(),
+        ] {
+            write(rig.dir.join("state").join(n), "running\n");
+        }
+        write(rig.dir.join("batch-ps"), "");
+        let mut sweep = rig.command("gate-sweep.sh", &[&rig.tree.display().to_string()]);
+        sweep.env("SPIRA_PODMAN_PS_FILE", rig.dir.join("batch-ps"));
+        let o = sweep.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(rig.state(), vec![live]);
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tl1gk82)]
+#[test]
+fn an_unreachable_store_drill_starts_the_store_elsewhere_writes_nothing_and_passes_on_the_error() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        let file = "spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml";
+        write(rig.tree.join(file), "store = \"unreachable\"\n");
+        rig.commit(file);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            drilled(&out).contains("spira-gate-unit-test-recompiled "),
+            "{out}"
+        );
+        let calls = rig.calls();
+        let store = calls
+            .iter()
+            .find(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("-v0 "))
+            .unwrap_or_else(|| panic!("no store: {calls:?}"));
+        assert!(store.contains("-httpListenAddr=:8429"), "{store}");
+        assert!(
+            !calls.iter().any(|c| c.contains("--post-file=")),
+            "{calls:?}"
+        );
+        rig.assert_nothing_left();
+    }
 }

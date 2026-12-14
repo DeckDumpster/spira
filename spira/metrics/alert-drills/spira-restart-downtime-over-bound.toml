@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_release_restart_downtime_seconds{unit="drill"}', value = 100, age = 60 },
+    { series = 'spira_release_restart_bound_seconds{unit="drill"}', value = 10, age = 60 },
+]
