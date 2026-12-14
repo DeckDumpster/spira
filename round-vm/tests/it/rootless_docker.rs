@@ -1160,8 +1160,9 @@ mod pass_fixture {
         }
 
         let up = home.join("held");
-        let made = Command::new("mkfifo").arg(&up).status().unwrap();
-        assert!(made.success());
+        let pipe = std::ffi::CString::new(up.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path owned by this frame.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let shim = home.join("shim");
         std::fs::create_dir_all(&shim).unwrap();
         testkit::write_exe(
