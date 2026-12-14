@@ -1376,11 +1376,7 @@ check_round_owned() {
         frozen_value="$(spira-config get "spira.$key")" || { echo "round-vm: ROUND-CONFIG: cannot read $key from the round's frozen config; the controller sent '$want'" >&2; exit 2; }
         [ "$frozen_value" = "$want" ] || { echo "round-vm: ROUND-CONFIG: $key is '$frozen_value' in the round's frozen config and '$want' from the controller" >&2; exit 2; }
     done
-    case "$ctr_backend:$ctr_endpoint" in
-        podman:*|docker:unix:///?*) ;;
-        docker:*) echo "round-vm: ROUND-CONFIG: docker_host '$ctr_endpoint' is not a unix:// URL with an absolute path (frozen and from the controller)" >&2; exit 2 ;;
-        *) echo "round-vm: ROUND-CONFIG: container_backend '$ctr_backend' is not podman or docker (frozen and from the controller)" >&2; exit 2 ;;
-    esac
+    spira-config container-backend > /dev/null || { echo "round-vm: ROUND-CONFIG: container_backend '$ctr_backend' and docker_host '$ctr_endpoint', frozen and from the controller, are refused" >&2; exit 2; }
 }
 check_round_owned
 # The attribution reruns (spool.rs REMOTE_ATTR_SCRIPT) source this and run the batch, which
@@ -9300,6 +9296,10 @@ mod tests {
 
     const PASS_DOCKER: &str = "unix:///run/user/1000/docker.sock";
 
+    // These run bash because the config writer and the pre-suite check exist only as shell text.
+    // Their programs are shell stubs, so no test builds or launches a binary of the workspace;
+    // the real readers judge the same lines in tests/it/rootless_docker.rs.
+
     /// The config layers the round's own lines freeze for `job`, run under bash over the
     /// complete fixture with `release config-stage` appending `delta` as a last layer.
     fn frozen_round_config(job: &BatchJob, delta: Option<&str>) -> (TempDir, String, String) {
@@ -9449,7 +9449,7 @@ mod tests {
     /// The pre-suite check over a frozen config reading `frozen` for `container_backend`.
     fn round_owned_check(frozen: &str, endpoint: &str) -> std::process::Output {
         let script = format!(
-            "set -Eeuo pipefail\nctr_backend=docker ctr_endpoint={} testenv_network=offline tailscale=false\nspira-config() {{ case \"$2\" in spira.container_backend) echo {frozen} ;; spira.docker_host) echo \"$ctr_endpoint\" ;; spira.testenv_network) echo offline ;; spira.tailscale) echo false ;; esac; }}\n{}check_round_owned\necho went-on\n",
+            "set -Eeuo pipefail\nctr_backend=docker ctr_endpoint={} testenv_network=offline tailscale=false\nspira-config() {{ [ \"$1\" = get ] || {{ case \"$ctr_endpoint\" in unix://*) return 0 ;; *) return 1 ;; esac; }}; case \"$2\" in spira.container_backend) echo {frozen} ;; spira.docker_host) echo \"$ctr_endpoint\" ;; spira.testenv_network) echo offline ;; spira.tailscale) echo false ;; esac; }}\n{}check_round_owned\necho went-on\n",
             shell_quote(endpoint),
             script_fn("check_round_owned"),
         );

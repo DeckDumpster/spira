@@ -1088,13 +1088,14 @@ mod fixture_network {
         let from = REMOTE_SCRIPT
             .find("cat > \"$HOME/round-config.toml\"")
             .unwrap();
-        let to = REMOTE_SCRIPT
-            .find("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" target/release/spira-config validate")
-            .unwrap();
+        let to = REMOTE_SCRIPT.find("\nrelease_red() {").unwrap();
+        let check_from = REMOTE_SCRIPT.find("check_round_owned() {").unwrap();
+        let check_to = check_from + REMOTE_SCRIPT[check_from..].find("\n}\n").unwrap() + 3;
         let script = format!(
-            "set -Eeuo pipefail\nset -- {args}\n{}\nCARGO_HOME=cargo\ncd \"$HOME/round-work\"\nexport SPIRA_TOML=\"$HOME/round-base-complete.toml:$HOME/round-config.toml\"\n{}\nprintf %s \"$SPIRA_TOML\"",
+            "set -Eeuo pipefail\nset -- {args}\n{}\nCARGO_HOME=cargo\ncd \"$HOME/round-work\"\nexport SPIRA_TOML=\"$HOME/round-base-complete.toml:$HOME/round-config.toml\"\n{}\nexport SPIRA_TOML SPIRA_HOME=\"$HOME/round-work/spira\" PATH=\"$HOME/round-work/target/release:$PATH\"\n{}check_round_owned\nprintf %s \"$SPIRA_TOML\"",
             &REMOTE_SCRIPT[header_from..header_to],
-            &REMOTE_SCRIPT[from..to]
+            &REMOTE_SCRIPT[from..to],
+            &REMOTE_SCRIPT[check_from..check_to]
         );
         let out = Command::new("bash")
             .args(["-c", &script])
@@ -1133,6 +1134,8 @@ mod fixture_network {
         };
         assert_eq!(reader("spira.docker_host"), daemon.endpoint);
         assert_eq!(reader("spira.container_backend"), "docker");
+        assert_eq!(reader("spira.testenv_network"), "offline");
+        assert_eq!(reader("spira.tailscale"), "false");
 
         // Podman stands as a recorder ahead of the real one: a pass that chose it shows here.
         let shim = shared.0.join("shim");
