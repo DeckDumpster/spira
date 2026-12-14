@@ -1386,6 +1386,30 @@ mod tests {
         (req, read.get())
     }
 
+    #[test_id(tco9iw5)]
+    #[test]
+    fn a_rows_variables_never_enforce_purity_without_a_build_top() {
+        let shell = repo_contract::shell::parse_dev_env(
+            r#"{"variables":{
+                "PATH":{"type":"exported","value":"tools"},
+                "NIX_BUILD_TOP":{"type":"exported","value":"top"},
+                "NIX_ENFORCE_PURITY":{"type":"exported","value":"1"},
+                "NIX_STORE":{"type":"exported","value":"store"}}}"#,
+        )
+        .unwrap();
+        let process = row_vars(Some(&shell), "sp-3m1p9");
+        let build: Vec<(String, String)> = shell
+            .row_vars()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for vars in [process, build] {
+            let get = |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            assert_eq!(get("NIX_BUILD_TOP"), None);
+            assert_ne!(get("NIX_ENFORCE_PURITY"), Some("1"));
+            assert_eq!(get("NIX_STORE"), Some("store"));
+        }
+    }
+
     #[test_id(t0ledg1)]
     #[test]
     fn a_source_verdict_ledger_on_stdin_is_the_request_body_with_or_without_a_dash() {

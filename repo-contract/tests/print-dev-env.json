@@ -5,6 +5,7 @@
   "variables": {
     "HOME": {"type": "exported", "value": "/homeless-shelter"},
     "NIX_BUILD_TOP": {"type": "exported", "value": "/tmp"},
+    "NIX_ENFORCE_PURITY": {"type": "exported", "value": "1"},
     "PATH": {"type": "exported", "value": "/nix/store/aaa-jq-1.7.1-bin/bin:/nix/store/bbb-coreutils-9.5/bin:/nix/store/ccc-bash-5.2/bin"},
     "name": {"type": "var", "value": "nix-shell-env"},
     "buildInputs": {"type": "array", "value": ["/nix/store/aaa-jq-1.7.1-bin"]},
