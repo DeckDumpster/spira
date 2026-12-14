@@ -144,6 +144,19 @@ pub fn verdict(outcome: Result<Outcome, String>) -> Result<(), String> {
     }
 }
 
+/// The whole readiness step: watches the process `mainpid` names and the socket `served` names.
+pub fn await_ready(
+    mainpid: Option<&str>,
+    served: &Path,
+    stop: BorrowedFd<'_>,
+) -> Result<(), String> {
+    verdict(
+        main_pid(mainpid)
+            .and_then(ProcessWatch::arm)
+            .and_then(|main| SocketWatch::arm(&watched_socket(served)?)?.wait(stop, &main)),
+    )
+}
+
 /// A descriptor that becomes readable when this process is sent SIGTERM, which systemd does to a
 /// start step at the unit's start deadline.
 pub fn on_sigterm() -> Result<OwnedFd, String> {
