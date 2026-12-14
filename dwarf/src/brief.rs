@@ -1271,6 +1271,19 @@ mod tests {
         assert!(p.contains("run the crates' suites"), "{p}");
     }
 
+    #[test_id(t9jtg8b)]
+    #[test]
+    fn skuld_says_why_it_cannot_deliver_in_an_ask_to_the_concierge() {
+        let p = include_str!("../../spira/runes/skuld.md");
+        let call = p
+            .split("\n\n")
+            .find(|block| block.trim_start().starts_with("work blocked \""));
+        assert!(
+            call.is_some_and(|c| c.contains("--default \"") && c.contains("--to concierge")),
+            "{p}"
+        );
+    }
+
     #[test_id(taw9c0t)]
     #[test]
     fn the_steward_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
