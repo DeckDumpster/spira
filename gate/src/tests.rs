@@ -587,6 +587,7 @@ impl Fake {
             if !env
                 .iter()
                 .any(|(k, v)| k == "CARGO_TERM_VERBOSE" && v == "true")
+                && !cmd.contains(" --cargo-verbose")
             {
                 o = o
                     .lines()
@@ -3791,17 +3792,16 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
     );
     assert_eq!(
         cmds[2],
-        crate::compose::unit_commands(
+        crate::compose::unit_test_phase(
             &["queue".into(), "spira-config".into()],
             crate::compose::Targets {
                 lib: true,
                 bin: true,
                 test: true
             },
-            8,
-            &Default::default()
-        )[1]
-        .1
+            &Default::default(),
+            crate::rebuilt::VERBOSE_TESTS
+        )
     );
     assert!(!cmds[2].contains("--test-threads"), "{}", cmds[2]);
     let cfg = f.unit_config.borrow().clone();
@@ -12038,6 +12038,54 @@ fn a_cold_unit_and_a_warm_one_within_the_threshold_write_no_explanation() {
         assert_eq!(f.run(), PASS, "{}", f.stderr());
         assert!(!meter(f).contains("rebuilt_"), "{}", meter(f));
         assert!(tsd_row(f).get("rebuilt").is_none());
+    }
+}
+
+const VERBOSE_NOISE: &str = "       Fresh serde v1.0.0\n     Running `rustc --crate-name queue`\n";
+
+fn test_phase_run(compile: &str, fin: &str) -> Fake {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    warm(&f);
+    f.phase_secs.set(300);
+    let out = format!("{compile}{SPLIT_FIN} {fin}\n        PASS [   0.250s] (1/1) queue t::a\n     Summary [   1.000s] 1 test run: 1 passed, 0 skipped\ngate-substep unit secs=250\n");
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (0, out));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    f
+}
+
+#[test_id(t11jkuj)]
+#[test]
+fn a_recompiling_test_phase_names_each_package_it_compiled_with_cargos_reason() {
+    for (fin, secs) in [("3m 27s", 207), ("45.00s", 45)] {
+        let f = test_phase_run(&format!("{DIRTY_BUILD}\n"), fin);
+        let want = format!("{secs}s;{DIRTY_REASONS}");
+        assert_eq!(
+            token(&f, "rebuilt_test"),
+            Some(want.clone()),
+            "{}",
+            meter(&f)
+        );
+        let row = tsd_row(&f)["rebuilt"].to_string();
+        assert!(row.contains(&format!("rebuilt_test={want}")), "{row}");
+    }
+    let f = test_phase_run(&format!("{DIRTY_BUILD}\n"), "12.00s");
+    assert_eq!(token(&f, "rebuilt_test"), None, "{}", meter(&f));
+}
+
+#[test_id(t8svxvn)]
+#[test]
+fn a_verbose_test_phase_reads_as_the_same_phase_printed_quiet() {
+    let compiling = "   Compiling queue v0.1.0 (/t/queue)\n";
+    let quiet = test_phase_run(compiling, "3m 27s");
+    let verbose = test_phase_run(
+        &format!("{VERBOSE_NOISE}{DIRTY_BUILD}\n{compiling}"),
+        "3m 27s",
+    );
+    for key in ["phases", "unit_run_secs", "unit_tests"] {
+        assert!(token(&quiet, key).is_some(), "{key}: {}", meter(&quiet));
+        assert_eq!(token(&verbose, key), token(&quiet, key), "{key}");
     }
 }
 

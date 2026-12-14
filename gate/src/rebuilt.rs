@@ -1,10 +1,15 @@
 //! Why a kept build directory compiled anyway: cargo's own `Dirty <package>: <reason>` lines,
 //! which it prints only when verbose, grouped by reason.
 
+use crate::compose::SUBSTEP_MARK;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Set on a compile phase so cargo says why it rebuilds.
 pub const VERBOSE: (&str, &str) = ("CARGO_TERM_VERBOSE", "true");
+
+/// [`VERBOSE`] for a test command: a flag of nextest's, since the sandbox hands `CARGO_*`
+/// variables on to the tests themselves.
+pub const VERBOSE_TESTS: &str = " --cargo-verbose";
 
 /// The line a fence step that compiles prints: `gate-compile <step> secs=<n> units=<groups>`.
 pub const MARK: &str = "gate-compile";
@@ -40,6 +45,12 @@ impl Rebuilt {
     pub fn phase(&mut self, phase: String, secs: u64, output: &str) -> String {
         self.add(phase, secs, &groups(output));
         quiet(output)
+    }
+
+    /// A test phase already judged a recompile, so `over` does not apply to it.
+    pub fn test(&mut self, secs: u64, compile: &str) {
+        self.found
+            .push(("test".into(), format!("{secs}s;{}", groups(compile))));
     }
 
     /// Reads the [`MARK`] lines of the fence steps in `output`.
@@ -142,13 +153,37 @@ pub fn groups(output: &str) -> String {
 pub fn quiet(output: &str) -> String {
     output
         .split_inclusive('\n')
-        .filter(|l| {
-            let l = l.trim_start();
-            !["Running `", "Fresh ", "Dirty "]
-                .iter()
-                .any(|p| l.starts_with(p))
-        })
+        .filter(|l| !verbose_only(l))
         .collect()
+}
+
+fn verbose_only(line: &str) -> bool {
+    let l = line.trim_start();
+    ["Running `", "Fresh ", "Dirty "]
+        .iter()
+        .any(|p| l.starts_with(p))
+}
+
+/// A verbose test phase as (cargo's compile lines of every tier, the output a quiet one would
+/// print). A tier's compile ends at cargo's `Finished` line; what follows is the tests' own
+/// words, which are neither read for reasons nor dropped.
+pub fn test_output(output: &str) -> (String, String) {
+    let (mut cargo, mut kept) = (String::new(), String::new());
+    let mut compiles = true;
+    for l in output.split_inclusive('\n') {
+        if compiles {
+            cargo.push_str(l);
+        }
+        if !(compiles && verbose_only(l)) {
+            kept.push_str(l);
+        }
+        if l.starts_with(SUBSTEP_MARK) {
+            compiles = true;
+        } else if l.trim_start().starts_with("Finished `") {
+            compiles = false;
+        }
+    }
+    (cargo, kept)
 }
 
 #[cfg(test)]
@@ -208,6 +243,21 @@ mod tests {
         assert_eq!(
             r.suffix(),
             " rebuilt_build=61s;cargo_named_no_unit rebuilt_build_2=62s;cargo_named_no_unit rebuilt_spawn-tally=75s;x=a"
+        );
+    }
+
+    #[test_id(ta29rj0)]
+    #[test]
+    fn only_cargos_compile_of_each_tier_is_read_and_quieted() {
+        let tier = "       Dirty a v0.1.0 (/t/a): stale\n     Running `rustc`\n    Finished `test` profile\n     Running `said by a test`\n       Dirty t v1.0.0: said by a test\n";
+        let second = tier.replace("Dirty a", "Dirty b");
+        let out = format!("{tier}gate-substep unit secs=1\n{second}");
+        let (cargo, kept) = test_output(&out);
+        assert_eq!(groups(&cargo), "stale=a,b");
+        assert_eq!(kept.matches("said by a test").count(), 4, "{kept}");
+        assert!(
+            !kept.contains("`rustc`") && !kept.contains("stale"),
+            "{kept}"
         );
     }
 }
