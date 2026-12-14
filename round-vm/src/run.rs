@@ -2,6 +2,7 @@
 //! telemetry and binaries → manifest → install by tree sha → release.
 
 use spira_config::bounded::Counted as _;
+use spira_config::testenv_network::Network;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
@@ -233,6 +234,8 @@ pub struct BatchJob {
     pub testenv_limits: String,
     /// The task limit the foreign entry's container runs under: host testenv's `SPIRA_TESTENV_PIDS_LIMIT`.
     pub pids_limit: u64,
+    /// The controller's fixture network profile; the pass's testenv never takes it from the tree.
+    pub testenv_network: Network,
     /// Seconds the VM waits for the unit-test job once the cap clock has stopped.
     pub post_guard_secs: u64,
     /// Seconds the script waits for the container backend's first answer (`$30`).
@@ -697,7 +700,7 @@ macro_rules! round_script {
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
@@ -752,6 +755,7 @@ round_exit() {
 trap round_exit EXIT
 phase preflight
 [ -n "$testenv_limits" ] || { echo "round-vm: the host sent no testenv limits; a round never takes them from the tree's test fixture" >&2; exit 2; }
+case "$testenv_network" in default|offline) ;; *) echo "round-vm: the host sent no testenv network profile ('$testenv_network'); a round never takes it from the tree" >&2; exit 2 ;; esac
 t_start=$(date +%s)
 export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 if ! command -v cargo >/dev/null 2>&1; then
@@ -1306,6 +1310,7 @@ testenv_scratch_root = "$HOME/round-scratch"
 preflight_cache_root = "$HOME/round-preflight"
 home_repo = "spira"
 batch_maxpar = $maxpar
+testenv_network = "$testenv_network"
 $testenv_limits
 
 # home_repo names the repo; this section says where it is on the VM and what its base is
@@ -1376,6 +1381,7 @@ fi
 # rootful podman, as testenv starts it (unmasked /proc, AppArmor-unconfined). Proved here,
 # before any suite, in bwrap's own words: a refusal now names its cause instead of a red suite.
 if [ "$ctr_backend" = podman ]; then probe_opts=(--security-opt 'unmask=/proc/*' --security-opt apparmor=unconfined); else probe_opts=(); fi
+if [ "$testenv_network" = offline ]; then probe_opts+=(--network none); fi
 if bwrap_probe="$(ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>&1)"; then
     echo "round-vm: BWRAP-PROBE: ok — bwrap made its namespaces and /proc inside localhost/spira-testenv:$tag as spirauser" >&2
 else
@@ -1925,6 +1931,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     });
     args.push(job.components.join(" "));
     args.push(job.ctr_fit_secs.to_string());
+    args.push(job.testenv_network.name().to_string());
     args
 }
 
@@ -4974,6 +4981,7 @@ fn on_vm_run(
         cap_secs: cfg.cap_secs,
         testenv_limits: cfg.testenv_limits.clone(),
         pids_limit: cfg.pids_limit,
+        testenv_network: cfg.testenv_network,
         post_guard_secs: cfg.post_guard_secs,
         ctr_fit_secs: cfg.ctr_fit_secs,
         lint: lints(args),
@@ -9161,6 +9169,7 @@ mod tests {
             deny_list: String::new(),
             only: String::new(),
             pids_limit: 32768,
+            testenv_network: Network::Default,
             round_batch: String::new(),
             members: Vec::new(),
             container: Backend::Podman,
@@ -9168,11 +9177,95 @@ mod tests {
         }
     }
 
+    fn offline_job() -> BatchJob {
+        BatchJob {
+            testenv_network: Network::Offline,
+            ..sample_job()
+        }
+    }
+
+    #[test_id(t6kzocl)]
+    #[test]
+    fn the_executor_job_and_the_ssh_arguments_carry_the_controllers_network_profile() {
+        for (job, want) in [(sample_job(), "default"), (offline_job(), "offline")] {
+            let json: serde_json::Value =
+                serde_json::from_str(&crate::executor::job_json(&job)).unwrap();
+            assert_eq!(json["testenv_network"], want);
+            assert_reads_match_one(REMOTE_SCRIPT, &job, "testenv_network", want);
+        }
+    }
+
+    fn assert_reads_match_one(script: &str, job: &BatchJob, name: &str, want: &str) {
+        let (_, pos) = positional_reads(script)
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("the script does not read {name}"));
+        assert_eq!(remote_args(job)[pos - 1], want);
+    }
+
+    #[test_id(tzlgzal)]
+    #[test]
+    fn the_round_config_declares_the_controllers_network_profile_to_the_passs_testenv() {
+        let start = REMOTE_SCRIPT.find("<<ROUNDCFG").unwrap();
+        let end = start + REMOTE_SCRIPT[start..].find("\n[repo.spira]").unwrap();
+        assert!(
+            REMOTE_SCRIPT[start..end].contains("\ntestenv_network = \"$testenv_network\"\n"),
+            "declared under [spira], over the tree's fixture"
+        );
+    }
+
+    /// The argv the round's probe lines hand the container client under `profile`: only the
+    /// shell that runs those lines can say, and it starts nothing but itself.
+    fn probe_argv(backend: &str, profile: &str) -> Vec<String> {
+        let start = REMOTE_SCRIPT
+            .find("if [ \"$ctr_backend\" = podman ]; then probe_opts=")
+            .expect("the probe's options");
+        let end = start
+            + REMOTE_SCRIPT[start..]
+                .find("\n    echo \"round-vm: BWRAP-PROBE: ok")
+                .unwrap();
+        let script = format!(
+            "set -Eeuo pipefail\nctr_backend={backend} testenv_network={profile} image_id=img\nctr() {{ printf '%s\\n' \"$@\"; }}\n{}\n    printf '%s' \"$bwrap_probe\"\nfi\n",
+            &REMOTE_SCRIPT[start..end]
+        );
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test_id(tn0repu)]
+    #[test]
+    fn an_offline_rounds_bwrap_probe_runs_with_the_fixtures_network_and_no_other_change() {
+        for backend in ["podman", "docker"] {
+            let usual = probe_argv(backend, "default");
+            assert!(!usual.iter().any(|a| a == "--network"), "{usual:?}");
+            let mut offline = probe_argv(backend, "offline");
+            let at = offline
+                .iter()
+                .position(|a| a == "--network")
+                .unwrap_or_else(|| panic!("no --network: {offline:?}"));
+            let network: Vec<String> = offline.drain(at..at + 2).collect();
+            assert_eq!(network[1], spira_config::testenv_network::OFFLINE_NETWORK);
+            assert_eq!(offline, usual);
+        }
+    }
+
     #[test_id(t4zo14p)]
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default'", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -9327,6 +9420,7 @@ mod tests {
                 ("ctr_endpoint", String::new()),
                 ("components", String::new()),
                 ("ctr_fit_secs", job.ctr_fit_secs.to_string()),
+                ("testenv_network", "default".into()),
             ],
         );
     }
@@ -9509,14 +9603,14 @@ mod tests {
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default'",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job).ends_with(
-            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'"
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default'"
         ));
     }
 
@@ -9548,7 +9642,7 @@ mod tests {
             ..sample_job()
         };
         assert!(remote_command(&job)
-            .ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120'"));
+            .ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default'"));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(
@@ -9917,6 +10011,7 @@ mod tests {
         let rendered = REMOTE_SCRIPT[start..end]
             .replace("$maxpar", "16")
             .replace("$testenv_limits", "testenv_suite_cap = 600")
+            .replace("$testenv_network", "offline")
             .replace("$HOME", system_paths::ROOT_HOME)
             .replace("$CARGO_HOME", "opt/spira/cargo");
         assert!(
@@ -10017,13 +10112,15 @@ mod tests {
             deny_list: String::new(),
             only: String::new(),
             pids_limit: 1,
+            testenv_network: Network::Default,
             round_batch: String::new(),
             members: Vec::new(),
             container: Backend::Podman,
             cancel: Default::default(),
         };
-        assert!(remote_command(&job)
-            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1'"));
+        assert!(remote_command(&job).ends_with(
+            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default'"
+        ));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
             "the script never carries a key"
@@ -10732,6 +10829,7 @@ mod tests {
             cap_secs: 1234,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 12345,
+            testenv_network: Network::Default,
             post_guard_secs: 77,
             vm_budget_secs: 300,
             build_budget_secs: 600,
@@ -12414,7 +12512,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         job.container = pass_container(Some(&plan), "vm-3");
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
-        assert!(cmd.ends_with(" 'podman' '' '' '120'"), "{cmd}");
+        assert!(cmd.ends_with(" 'podman' '' '' '120' 'default'"), "{cmd}");
         assert!(!cmd.contains("docker"), "{cmd}");
     }
 
@@ -12429,7 +12527,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         job.container = pass_container(Some(&plan), crate::host::HOST_HANDLE);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(&format!(" 'docker' '{DOCKER}' '' '120'")),
+            cmd.ends_with(&format!(" 'docker' '{DOCKER}' '' '120' 'default'")),
             "{cmd}"
         );
         assert_eq!(
@@ -12909,7 +13007,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let jobs = remote.jobs.lock().unwrap();
         assert!(
             jobs.iter().any(|j| j.starts_with("bash -c ")
-                && j.ends_with(" '12345' 'r-1' '' 'podman' '' '' '120'")),
+                && j.ends_with(" '12345' 'r-1' '' 'podman' '' '' '120' 'default'")),
             "{jobs:?}"
         );
     }

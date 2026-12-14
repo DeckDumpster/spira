@@ -1,9 +1,8 @@
-// What the hold sweep files: the diagnosing session's call, an incident, or a request to a persona.
+// What the hold sweep files: the diagnosing session's call, or a request to a persona.
 
-/// A bead the sweep files: the diagnosing session's call, an incident, or a request to a persona.
+/// A bead the sweep files: the diagnosing session's call, or a request to a persona.
 pub enum FilingKind<'a> {
     Diagnosis { labels: &'a str, reference: &'a str },
-    Incident { reference: &'a str },
     Request { persona: &'a str },
 }
 

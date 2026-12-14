@@ -4,7 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "reconciler-flow — flow invariants (backlog trend, stage velocities vs a trailing baseline, stage dwell, round health) over the run/tsd/ time series."
+description = "reconciler-flow — the backlog count and the backlog time series under run/tsd/."
 
 [[test]]
 name = "it"
@@ -12,19 +12,11 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["reconciler-engine/integration", "reconciler-pure/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["spira-store/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
-reconciler-pure = { path = "../reconciler-pure" }
-spira-otel = { path = "../spira-otel" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-toml = "0.8"
-reconciler-engine = { path = "../reconciler-engine" }
 tsd = { path = "../tsd" }
-spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
-spira-otel = { path = "../spira-otel" }
 testkit = { path = "../testkit" }

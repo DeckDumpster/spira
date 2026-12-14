@@ -57,6 +57,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_INSTANCE", "it"),
     ("SPIRA_WARDEN_LABEL", "warden"),
     ("SPIRA_SCOPE_LABEL", "scope"),
+    (hs::HOME_REPO_KEY, "home-repo"),
 ];
 
 fn argv(input: &str) -> Vec<String> {
@@ -127,7 +128,7 @@ fn the_directory_alone_declares_the_requests_the_causes_and_the_keys_and_no_peri
     assert_eq!(declared.stream_name(), hs::STREAM);
     assert_eq!(
         declared.effects,
-        [hs::OBSERVE, hs::RECORD, hs::START, hs::CASE, hs::FILE, hs::MAIL, decider::STORE_CALL]
+        [hs::OBSERVE, hs::RECORD, hs::START, hs::CASE, hs::MAIL, decider::STORE_CALL]
     );
     assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "history/", "deliveries/", "asks/"]);
@@ -201,5 +202,5 @@ fn the_state_the_earlier_release_journaled_is_resumed_and_an_observe_that_failed
     rig.advance(3_600_000).unwrap();
     let asked = |name: &str| rig.requested().iter().filter(|q| q.name == name).count();
     assert!(asked(hs::OBSERVE) >= 1, "{:?}", rig.requested());
-    assert_eq!(asked(hs::START) + asked(hs::FILE), 0, "a failed look files nothing");
+    assert_eq!(asked(hs::START) + asked("store.call"), 0, "a failed look files nothing");
 }

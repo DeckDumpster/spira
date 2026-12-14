@@ -178,17 +178,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::hold_sweep::CASE, |env, input| {
         crate::hold_sweep::Hold(&env.world()).hold_sweep_case(input)
     }),
-    (deciders::hold_sweep::FILE, |env, input| {
-        crate::hold_sweep::Hold(&env.world()).hold_sweep_file(input)
-    }),
     (deciders::hold_sweep::RECORD, |env, input| {
         crate::hold_sweep::Hold(&env.world()).hold_sweep_record(input)
     }),
     (deciders::flow_watch::OBSERVE, |env, input| {
         crate::flow_watch::Flow(&env.flow_world()?).flow_snapshot(input)
-    }),
-    (deciders::flow_watch::STATUS, |env, input| {
-        crate::flow_watch::Flow(&env.flow_world()?).flow_status(input)
     }),
     (intake_filings::OBSERVE, |env, input| {
         crate::filings::observe(&*env.filings, input)

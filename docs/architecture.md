@@ -165,7 +165,7 @@ committed change:
 2. The store's bridge publishes the bead's new state on the topic `bead/<id>/state` (and `ask/<id>`,
    `incident/<ref>` for those records).
 3. The scheduler runs `tsd-lifecycle-export`, which copies the audit log into the `bead-stage` series that
-   flow detectors and dashboards read.
+   dashboards read.
 
 ### Topics
 

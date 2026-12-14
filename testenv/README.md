@@ -375,7 +375,9 @@ a tier; with `docker`, `SPIRA_DOCKER_HOST` is the rootless daemon's `unix://` en
 `DOCKER_CONTEXT` and the client's own configuration never choose it. An unknown backend, or `docker` without an
 endpoint, refuses naming the key. Before any tier starts the run checks the backend: the client runs, the
 endpoint answers, the daemon is rootless and enforces the CPU and pids limits (it needs cgroup v2 with systemd),
-and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. Any failure ends
+and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. When `docker info`
+does not answer `CpuCfsQuota: true` (podman's Docker API never does on cgroup v2), the check runs one tier image
+with `--cpus 0.5` and requires its `cpu.max` to read that quota. Any failure ends
 `VERDICT FAULT rc=2 reason=container-backend` naming the backend, the endpoint, the cause and the fix, and
 Podman is never tried instead. `container-backend.check.json` and `<tier>.container-backend.json` in the results
 record the backend, endpoint, daemon identity and image ID at the check and at each tier's container; a difference is
@@ -418,6 +420,17 @@ caller claimed it first, and `down` refuses a container whose live owner is neit
 ancestor of it, unless `--force-foreign` is given. After acquiring a new image the driver removes every
 harness image except that one, the newest other one and the one the home repository's landing ref asks
 for, and never anything a container uses.
+
+#### The fixture's network
+
+`SPIRA_TESTENV_NETWORK` (`spira-config set spira.testenv_network`) sets the network of every fixture container
+`up` starts. `default` is the backend's isolated network: `bridge` on rootless Docker and rootful Podman,
+`pasta` without loopback forwarding on rootless Podman. `offline` is loopback alone, with no other interface
+and no default route. Any other value refuses, naming the key. The rootless checks are the same under both.
+A warm spare booted under the other profile is discarded. A round runs under the controller's value, never the
+tree's, and its bubblewrap probe runs on the same network. Under `offline`, anything inside the fixture that
+needs the network, such as fetching crates or a networked compiler cache, fails as that test's own failure.
+This is separate from a check policy's `isolation = "offline"`, above, which covers registered checks only.
 
 ### Test databases
 

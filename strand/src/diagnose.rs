@@ -181,12 +181,10 @@ fn execute(
         )
         .map(drop)
     })?;
-    let request = |persona: &str, title: String, body: String| {
+    type Stated<'s> = &'s dyn Fn() -> Result<Vec<String>, String>;
+    let request = |persona: &str, repo: &str, stated: Stated, title: String, body: String| {
         diagnosis::once(case, "filing", || {
-            let issue = match persona {
-                "skuld" => issue_flags(door, bead)?,
-                _ => vec![],
-            };
+            let issue = stated()?;
             let issue: Vec<&str> = issue.iter().map(String::as_str).collect();
             file(door, (persona, &issue), &title, &body, repo).map(drop)
         })
@@ -195,16 +193,23 @@ fn execute(
     match answer.kind {
         Kind::Split => request(
             "groomer",
+            repo,
+            &|| Ok(vec![]),
             format!("split {bead}: {said}"),
             format!("item: {bead}\n{}\n\n{account}", ep.what()),
         ),
         Kind::Rewrite => request(
             "skuld",
+            repo,
+            &|| issue_flags(door, bead),
             format!("rewrite {bead}: {said}"),
             format!("item: {bead}\n{}\n\n{account}", ep.what()),
         ),
+        // The item's GitHub issue is not the harness's defect.
         Kind::Harness => request(
-            "ops",
+            "skuld",
+            &cfg.home_repo,
+            &|| Ok(vec!["--no-issue".into()]),
             format!("{bead} {}: harness defect — {said}", ep.what()),
             format!("item: {bead}\n\ndefect: {account}"),
         ),
@@ -530,10 +535,28 @@ mod tests {
 
     #[test_id(tqx2vns)]
     #[test]
-    fn a_harness_verdict_files_the_defect_for_ops_and_sends_no_mail() {
-        let rig = Rig::answered(Kind::Harness, "");
+    fn a_harness_verdict_files_the_defect_for_skuld_in_the_home_repo_and_sends_no_mail() {
+        let rig = Rig::new();
+        *rig.store.external_ref.lock().unwrap() = Some("github:o/r#7".into());
+        rig.pass();
+        rig.answer(Kind::Harness, "");
+        rig.pass();
         acted_without_mail(&rig);
-        assert_eq!(files_for(&rig, "warden"), 1);
+        assert_eq!(files_for(&rig, "skuld"), 1);
+        assert_eq!(files_for(&rig, "ops"), 0);
+        let calls = rig.calls();
+        let filed = calls
+            .iter()
+            .find(|c| c.contains("--for skuld"))
+            .expect("the skuld filing");
+        assert!(
+            filed.starts_with("work - file sp-x ")
+                && filed.contains("--repo home-repo --no-issue --body-file -")
+                && filed.contains("item: sp-x")
+                && filed.contains("the detail")
+                && filed.contains("the diagnosis"),
+            "{filed}"
+        );
     }
 
     #[test_id(tw5bk3a)]
