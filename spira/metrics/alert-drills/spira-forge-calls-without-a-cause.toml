@@ -1,0 +1,4 @@
+# A forge task made calls, and no run of it was armed by a delivery or a timer.
+samples = [
+    { series = 'spira_gh_api_calls{caller="queue.step"}', value = 5, age = 60 },
+]

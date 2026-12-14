@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_sub_acking_reader{subscriber="concierge"}', value = 1, age = 30 },
+    { series = 'spira_sub_oldest_unacked_sent_seconds{subscriber="concierge"}', value = 0, age = 30 },
+]

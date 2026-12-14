@@ -829,6 +829,7 @@ dependencies = [
  "runtime",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2",
  "source-reads",
  "spira-config",

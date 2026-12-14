@@ -115,12 +115,14 @@ ${_bh_name}
 done
 
 # GRAFANA LOAD CONTAINERS — grafana-load.sh names its container spira-grafana-load-<pid of the
-# step>, on the selected backend. One whose step process is gone was orphaned by a SIGKILL; a live pid is another gate's.
+# step>, and its alert drills' spira-alert-drill-<pid>-<part>, on the selected backend. One whose step process is gone was
+# orphaned by a SIGKILL; a live pid is another gate's. Sorted: a drill's Grafana goes before the store it shares a network with.
 . "$(dirname "$0")/container-client.sh"
 _gl_scratch="$(mktemp -d)" || exit 0
 if ctr_select gate-sweep "$_gl_scratch"; then
-    for _gl in $(timeout 5 "${CTR[@]}" ps -a --filter name=spira-grafana-load- --format '{{.Names}}' 2>/dev/null); do
+    for _gl in $(for _gl_prefix in spira-grafana-load- spira-alert-drill-; do timeout 5 "${CTR[@]}" ps -a --filter "name=$_gl_prefix" --format '{{.Names}}' 2>/dev/null | sort; done); do
         _gl_pid="${_gl#spira-grafana-load-}"
+        case "$_gl" in spira-alert-drill-*) _gl_pid="${_gl#spira-alert-drill-}"; _gl_pid="${_gl_pid%-*}" ;; esac
         case "$_gl_pid" in ''|*[!0-9]*) continue ;; esac
         kill -0 "$_gl_pid" 2>/dev/null && continue
         if _gl_out="$(timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$_gl" 2>&1)"; then

@@ -87,6 +87,9 @@ fn main() {
     if argv.first().map(String::as_str) == Some("testenv-image") {
         std::process::exit(gate::testenv_image::main(&argv[1..]));
     }
+    if argv.first().map(String::as_str) == Some("alert-drill") {
+        std::process::exit(gate::alert_drill::main(&argv[1..]));
+    }
     if argv.first().map(String::as_str) == Some("grafana-log") {
         std::process::exit(gate::grafana_log::main(&argv[1..]));
     }

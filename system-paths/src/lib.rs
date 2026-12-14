@@ -1,5 +1,8 @@
 //! Every real absolute system path the code names. Contract: DESIGN.md.
 
+/// Where services keep their state.
+pub const VAR_LIB: &str = "/var/lib";
+
 /// The root directory.
 pub const ROOT: &str = "/";
 /// The proc filesystem root.
