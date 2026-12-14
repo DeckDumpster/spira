@@ -376,7 +376,7 @@ mod fixture_up {
     use std::process::{Command, Output};
 
     /// A checkout whose image tag no other run shares, so importing it replaces nothing.
-    fn checkout(tree: &Path, run: &str) {
+    pub(super) fn checkout(tree: &Path, run: &str) {
         let root = testkit::manifest_dir().join("..");
         for rel in [
             "spira/testenv/Containerfile",
@@ -394,7 +394,7 @@ mod fixture_up {
     }
 
     /// Busybox that idles, with an init and a login manager that answer yes to `up`.
-    fn import(daemon: &Daemon, dir: &Path, name: &str) {
+    pub(super) fn import(daemon: &Daemon, dir: &Path, name: &str) {
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(on_path("busybox"), bin.join("busybox")).unwrap();
@@ -404,6 +404,13 @@ mod fixture_up {
         for yes in ["systemctl", "loginctl", "git", "bash"] {
             testkit::write_exe(bin.join(yes), "#!/bin/sh\nexit 0\n");
         }
+        // The user `probe` and the setup exec run as.
+        std::fs::create_dir_all(dir.join("rootfs/etc")).unwrap();
+        std::fs::write(
+            dir.join("rootfs/etc/passwd"),
+            "spirauser:x:1001:1001::/tmp:/bin/sh\n",
+        )
+        .unwrap();
         let tar = dir.join("rootfs.tar");
         let packed = Command::new("tar")
             .arg("-C")
@@ -651,7 +658,7 @@ mod check_containers {
         done(daemon, &["image", "inspect", "--format", "{{.Id}}", &under]);
     }
 
-    struct Unrelated<'a>(&'a Daemon, String);
+    pub(super) struct Unrelated<'a>(pub(super) &'a Daemon, pub(super) String);
 
     impl Drop for Unrelated<'_> {
         fn drop(&mut self) {
@@ -660,11 +667,11 @@ mod check_containers {
         }
     }
 
-    fn running(daemon: &Daemon, id: &str) -> bool {
+    pub(super) fn running(daemon: &Daemon, id: &str) -> bool {
         done(daemon, &["inspect", "--format", "{{.State.Running}}", id]) == "true"
     }
 
-    fn held(daemon: &Daemon, id: &str) -> bool {
+    pub(super) fn held(daemon: &Daemon, id: &str) -> bool {
         let o = docker(daemon, &["container", "inspect", "--format", "{{.Id}}", id]);
         let said = String::from_utf8_lossy(&o.stderr).to_lowercase();
         assert!(
@@ -1094,6 +1101,253 @@ mod check_containers {
         // The daemon's own answer for an ID it no longer holds is what confirms a removal.
         assert!(reaped.status.success(), "{reaped:?}");
         assert!(running(daemon, &unrelated.1));
+    }
+}
+
+/// An ordinary pass stopped while its testenv fixture is up.
+#[cfg(feature = "docker-rootless")]
+mod pass_fixture {
+    use super::check_containers::{
+        done, held, image, on_path, run_name, running, Shared, Tag, Unrelated,
+    };
+    use super::fixture_up::{checkout, import};
+    use super::{need, Daemon};
+    use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
+    use round_vm::run::PASS_HOME_EXPORT;
+    use spira_config::admission::{Procs, RealProcs};
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// The pass's process group, killed with the test.
+    struct Group(std::process::Child);
+
+    impl Group {
+        /// SIGKILL to the whole group, as an executor's `stop` ends a pass.
+        fn kill(&mut self) {
+            // SAFETY: a plain signal(2) to the group this test's child leads.
+            unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Drop for Group {
+        fn drop(&mut self) {
+            self.kill();
+        }
+    }
+
+    /// `testenv` as the ordinary round script runs it, under `home`, held inside its setup exec
+    /// with the fixture up: the client on its `PATH` never answers that exec. The group, the
+    /// fixture's name, and the image it was started from.
+    fn pass<'a>(
+        daemon: &'a Daemon,
+        shared: &Path,
+        run: &str,
+        home: &Path,
+    ) -> (Group, String, Tag<'a>) {
+        let tree = home.join("round-work");
+        checkout(&tree, run);
+        std::fs::create_dir_all(tree.join("spira")).unwrap();
+        // The imported image cannot run testenv's setup, so the pass is held in that exec and
+        // this suite only has to be selectable.
+        std::fs::write(
+            tree.join("spira/test-hold.sh"),
+            "#!/usr/bin/env bash\nset -uo pipefail\n",
+        )
+        .unwrap();
+        std::fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        testkit::git(&tree, &["init", "-q", "-b", "main"]);
+        testkit::git(&tree, &["add", "."]);
+        testkit::git(&tree, &["commit", "-qm", "base"]);
+        testkit::git(&tree, &["checkout", "-qb", "round"]);
+        std::fs::write(tree.join("member"), "x").unwrap();
+        testkit::git(&tree, &["add", "member"]);
+        testkit::git(&tree, &["commit", "-qm", "round"]);
+
+        let bins = shared.join("bins");
+        std::fs::create_dir_all(&bins).unwrap();
+        for name in ["spira-config", "test-plan", "testenv"] {
+            testkit::write_exe(bins.join(name), "#!/bin/sh\nexit 0\n");
+        }
+
+        let up = home.join("held");
+        let pipe = std::ffi::CString::new(up.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path owned by this frame.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let shim = home.join("shim");
+        std::fs::create_dir_all(&shim).unwrap();
+        testkit::write_exe(
+            shim.join("docker"),
+            &format!(
+                "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = plan ]; then echo \"$two\" > \"$HOME/held\"; exec sleep 600; fi\n  two=$one one=$a\ndone\nexec {} \"$@\"\n",
+                on_path("docker").display()
+            ),
+        );
+        let at = |leaf: &str| shared.join(leaf).display().to_string();
+        let config = testkit::config_fixture::fixture(
+            &testkit::manifest_dir().join("../spira"),
+            home,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", &daemon.endpoint),
+                ("SPIRA_TESTENV_PIDS_LIMIT", "256"),
+                ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
+                ("SPIRA_RUN", &at("run")),
+                ("SPIRA_TESTENV_RUN_SCOPE", "false"),
+                ("SPIRA_TESTENV_LOAD_MAX_PCT", "0"),
+            ],
+        );
+        let tagged = Command::new(testkit::bin_exe("testenv"))
+            .args(["container", "tag", "--tree", tree.to_str().unwrap()])
+            .env("SPIRA_TOML", &config)
+            .env("SPIRA_TESTENV_HARNESS", &tree)
+            .output()
+            .unwrap();
+        assert!(tagged.status.success(), "{tagged:?}");
+        let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
+        let image = Tag(daemon, format!("localhost/spira-testenv:{tag}"));
+        import(daemon, shared, &image.1);
+
+        let mut path = shim.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let log = std::fs::File::create(home.join("testenv.log")).unwrap();
+        let mut script = Command::new("bash");
+        script
+            .args([
+                "-c",
+                &format!(
+                    "{PASS_HOME_EXPORT}exec \"$0\" --mode parallel --artifacts \"$1\" --suites test-hold.sh round"
+                ),
+            ])
+            .arg(testkit::bin_exe("testenv"))
+            .arg(&bins)
+            .current_dir(&tree)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", path)
+            .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+            .env("SPIRA_TESTENV_HARNESS", &tree)
+            .env("SPIRA_TOML", &config)
+            .env("SPIRA_TESTENV_WARM_SLOTS", "0")
+            .env("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0")
+            .env("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0")
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .process_group(0);
+        let mut group = Group(script.spawn().unwrap());
+
+        let (tx, said) = std::sync::mpsc::channel();
+        let read = tx.clone();
+        std::thread::spawn(move || {
+            let mut name = String::new();
+            let opened = std::fs::File::open(up).unwrap();
+            std::io::BufReader::new(opened)
+                .read_line(&mut name)
+                .unwrap();
+            let _ = read.send(Ok(name.trim().to_string()));
+        });
+        let log = home.join("testenv.log");
+        let pid = group.0.id() as i32;
+        std::thread::spawn(move || {
+            // SAFETY: waitid with WNOWAIT leaves the child for `Group` to reap.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    pid as u32,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                );
+            }
+            let _ = tx.send(Err(std::fs::read_to_string(log).unwrap_or_default()));
+        });
+        match said.recv_timeout(std::time::Duration::from_secs(50)) {
+            Ok(Ok(name)) => (group, name, image),
+            other => {
+                group.kill();
+                panic!(
+                    "the pass never held its fixture: {other:?}\n{}",
+                    std::fs::read_to_string(home.join("testenv.log")).unwrap_or_default()
+                )
+            }
+        }
+    }
+
+    /// One stopped pass beside an unrelated container: `stop` must remove the fixture alone.
+    fn stopped_pass(stop: impl FnOnce(&Path, &mut Group, &dyn Fn() -> bool)) {
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tag = Tag(&daemon, format!("localhost/{run}"));
+        let other = image(&daemon, &shared.0.join("other"), &tag.1);
+        let unrelated = Unrelated(
+            &daemon,
+            done(
+                &daemon,
+                &[
+                    "run",
+                    "--detach",
+                    "--network",
+                    "none",
+                    &other,
+                    "sleep",
+                    "600",
+                ],
+            ),
+        );
+        let home: PathBuf = shared.0.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let (mut group, name, _image) = pass(&daemon, &shared.0, &run, &home);
+        let fixture = Unrelated(
+            &daemon,
+            done(&daemon, &["inspect", "--format", "{{.Id}}", &name]),
+        );
+
+        stop(&home, &mut group, &|| running(&daemon, &fixture.1));
+
+        assert!(
+            !held(&daemon, &fixture.1),
+            "the stopped pass's fixture {name} is left"
+        );
+        assert!(running(&daemon, &unrelated.1));
+    }
+
+    #[test_id(tu1vss0)]
+    #[test]
+    fn reap_checks_removes_the_fixture_a_stopped_pass_left_and_nothing_else() {
+        let _env = testkit::env_read();
+        stopped_pass(|home, group, fixture_up| {
+            group.kill();
+            assert!(fixture_up(), "the fixture outlives the pass");
+            let reaped = Command::new(testkit::bin_exe("round-vm"))
+                .arg("reap-checks")
+                .env_clear()
+                .env("HOME", home)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .output()
+                .unwrap();
+            assert!(reaped.status.success(), "{reaped:?}");
+        });
+    }
+
+    #[test_id(t2k42sy)]
+    #[test]
+    fn stopping_a_host_pass_removes_its_fixture_and_nothing_else() {
+        let _env = testkit::env_read();
+        stopped_pass(|home, group, _| {
+            let pid = group.0.id();
+            let start = RealProcs.start_of(pid).unwrap();
+            let me = std::process::id();
+            std::fs::write(home.join(PASS_GROUP_FILE), format!("{pid} {start} {me}\n")).unwrap();
+            LocalRemote {
+                home: home.to_path_buf(),
+            }
+            .stop_pass_of(Some(me));
+            let _ = group.0.wait();
+        });
     }
 }
 

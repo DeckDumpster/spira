@@ -273,7 +273,7 @@ ctr_reap_all() {
     local rec left=0
     for rec in "$ctr_records"/*; do
         case "$rec" in *.cid) continue ;; esac
-        [ -e "$rec" ] || continue
+        [ -f "$rec" ] || continue
         ctr_reap "$rec" "$1" || left=1
     done
     return "$left"

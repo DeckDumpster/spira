@@ -958,7 +958,9 @@ impl Drop for ContainerGuard<'_> {
         let name = &self.session.name;
         let mut gone = false;
         if mine {
-            match self.session.teardown(self.settled.get()) {
+            // A pass removes its container inline: a detached removal cannot be confirmed here.
+            let detach = self.settled.get() && self.session.pass_record.is_none();
+            match self.session.teardown(detach) {
                 Teardown::Detached(reap) => {
                     self.deps.log(&format!(
                         "container {name} renamed {reap}, removed detached (rm -f -t 0); the orphan sweep removes it if that fails"
@@ -980,6 +982,7 @@ impl Drop for ContainerGuard<'_> {
             ));
         }
         let _ = fs::remove_dir_all(&self.home);
+        forget_if_gone(self.session, self.deps);
         if gone {
             let _ = fs::remove_file(&self.owner_file);
             if let Some(run) = &self.recorded_in {
@@ -994,6 +997,54 @@ impl Drop for ContainerGuard<'_> {
                 let _ = fs::remove_file(k);
             }
         }
+    }
+}
+
+/// The record of `name` for a pass whose home is `pass`, made before the container starts.
+fn pass_record(pass: &Path, name: &str, deps: &Deps) -> Result<PathBuf, String> {
+    let daemon = deps
+        .rt
+        .daemon()
+        .ok_or("the container runtime names no daemon")?;
+    spira_config::pass_fixtures::create(pass, name, std::process::id(), &daemon)
+        .map_err(|e| e.to_string())
+}
+
+/// Makes sure the pass's record holds the container's ID; a claimed spare, and a container
+/// that was already there, had no client to write it.
+fn identify(session: &Session, deps: &Deps) -> Result<(), String> {
+    use spira_config::pass_fixtures as records;
+    let Some(record) = &session.pass_record else {
+        return Ok(());
+    };
+    if records::id(record).map_err(|e| e.to_string())?.is_some() {
+        return Ok(());
+    }
+    let id = deps
+        .rt
+        .inspect(&session.name, "{{.Id}}")
+        .ok_or_else(|| format!("the daemon gives no ID for {}", session.name))?;
+    records::set_id(record, &id).map_err(|e| e.to_string())
+}
+
+/// Drops the pass's record once the daemon no longer holds its container.
+fn forget_if_gone(session: &Session, deps: &Deps) {
+    use spira_config::pass_fixtures as records;
+    let Some(record) = &session.pass_record else {
+        return;
+    };
+    let gone = match records::id(record) {
+        Ok(Some(id)) => deps.rt.gone(&id),
+        Ok(None) => deps.rt.gone(&session.name),
+        Err(_) => false,
+    };
+    if !gone {
+        deps.log(&format!(
+            "{} may still be there — keeping the pass's record of it",
+            session.name
+        ));
+    } else if let Err(e) = records::remove(record) {
+        deps.log(&format!("cannot drop the record {}: {e}", record.display()));
     }
 }
 
@@ -2401,8 +2452,26 @@ fn run_recorded(
                 None
             }
         });
+    let recorded = match &s.pass_home {
+        Some(pass) => pass_record(pass, &session.name, deps).map(Some),
+        None => Ok(None),
+    };
+    session.pass_record = recorded.as_ref().ok().cloned().flatten();
     let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps)
         .recorded_in(recorded_in);
+    if let Err(e) = recorded {
+        deps.log(&format!(
+            "cannot record {} under the pass's home: {e}",
+            session.name
+        ));
+        return Finish::fault(2, "pass-record", 0);
+    }
+    // A spare is already running: on record with its ID before any other work.
+    let spare_named = if claimed {
+        identify(&session, deps)
+    } else {
+        Ok(())
+    };
 
     // sp-vkmgmx: only a `# requires: testenv` suite uses the instance's systemd user units, so
     // a session whose suites declare none is configured (every suite's SPIRA_TOML) and never
@@ -2429,13 +2498,18 @@ fn run_recorded(
             "claimed warm spare {} (branch {br}) — booted before this trial, torn down after it",
             session.name
         ));
-        session.probe()
+        match spare_named {
+            Ok(()) => session.probe(),
+            Err(e) => Err(crate::fixture::Fault::Up(e)),
+        }
     } else {
         deps.log(&format!(
             "starting container {} (branch {br})",
             session.name
         ));
-        session.up(&wt.path)
+        session
+            .up(&wt.path)
+            .and_then(|()| identify(&session, deps).map_err(crate::fixture::Fault::Up))
     };
     ph.mark("up");
     let setup_res = up.is_ok().then(|| {
