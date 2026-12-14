@@ -220,7 +220,7 @@ pub fn fired(line: &str, rule: &Rule, drill: &Drill) -> bool {
     let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
     };
-    let view = format!("/grafana/{}/view", rule.uid);
+    let view = format!("/grafana/{}/view", rule.uid); // not a path: part of a Grafana URL
     body["alerts"].as_array().into_iter().flatten().any(|a| {
         let name = a["labels"]["alertname"].as_str().unwrap_or("");
         a["status"] == "firing"
@@ -437,7 +437,7 @@ struct Receiving {
     lines: Receiver<String>,
 }
 
-const PROBE: &str = "/probe";
+const PROBE: &str = "/probe"; // not a path: the probe's request path
 
 /// Posts to the stand-in until it says it heard, so that a silent rule is never a deaf receiver.
 fn listening(client: &Client, store: &str, lines: &Receiver<String>) -> Result<(), String> {
@@ -574,18 +574,10 @@ fn drill_rule(
     write_samples(&client, &store, samples)?;
 
     let port = RECEIVER_PORT.to_string();
+    let received = format!("{}/receive", system_paths::TMP);
     let mut nc = client.command(
         args.limit.as_secs() + 120,
-        &[
-            "exec",
-            &store,
-            "nc",
-            "-lk",
-            "-p",
-            &port,
-            "-e",
-            "/tmp/receive",
-        ],
+        &["exec", &store, "nc", "-lk", "-p", &port, "-e", &received],
     );
     nc.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -641,14 +633,22 @@ fn drill_rule(
         run.extend(["-e".into(), e]);
     }
     let dashboards = args.tree.join("spira/metrics/grafana/dashboards");
+    // Where the container looks, under the same roots as a host's.
+    let (etc, lib) = (system_paths::ETC, system_paths::VAR_LIB);
     let mut mounts = vec![
-        (args.token.as_path(), "/run/alarm-token"), // not a path: inside the container
-        (stage.hosts.as_path(), "/etc/hosts"),      // not a path: inside the container
-        (stage.provisioning.as_path(), "/etc/grafana/provisioning"), // not a path: inside the container
-        (dashboards.as_path(), "/var/lib/grafana-dashboards"), // not a path: inside the container
+        (
+            args.token.as_path(),
+            format!("{}/alarm-token", system_paths::RUN),
+        ),
+        (stage.hosts.as_path(), format!("{etc}/hosts")),
+        (
+            stage.provisioning.as_path(),
+            format!("{etc}/grafana/provisioning"),
+        ),
+        (dashboards.as_path(), format!("{lib}/grafana-dashboards")),
     ];
     if let Some(p) = &args.plugins {
-        mounts.push((p.as_path(), "/var/lib/grafana/plugins")); // not a path: inside the container
+        mounts.push((p.as_path(), format!("{lib}/grafana/plugins")));
     }
     for (from, to) in mounts {
         run.extend(["-v".into(), format!("{}:{to}:ro", from.display())]);
@@ -977,7 +977,7 @@ policies:
             notification("OTHER", "a", "T", "firing"),
             notification("BUS", "ab", "T", "firing"),
             notification("BUS", "a", "T", "resolved"),
-            "/BUS not json".into(),
+            "/BUS not json".into(), // not a path: a heard line
         ] {
             assert!(!fired(&line, &r, &samples), "{line}");
         }

@@ -49,7 +49,7 @@ fn notifications_that_arrive_together_each_stay_one_whole_line() {
     }
     let mut heard: Vec<String> = reader.join().unwrap().lines().map(str::to_string).collect();
     heard.sort();
-    let whole: Vec<String> = bodies.iter().map(|b| format!("/hook {b}")).collect();
+    let whole: Vec<String> = bodies.iter().map(|b| format!("/hook {b}")).collect(); // not a path: a request path
     assert!(
         heard == whole,
         "{} lines heard for {} notifications",
