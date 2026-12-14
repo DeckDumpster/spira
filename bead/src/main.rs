@@ -188,6 +188,35 @@ fn door(args: &[String]) -> (i32, String) {
 }
 
 /// The row `id` shows through the door, or `None` when there is no such bead.
+/// The body of a redraft of `named`, titled `title`, carrying the section naming the drafts it
+/// redrafts. A section the body brings is kept, unless it was copied from `named`'s own; without
+/// one, the request's own title redrafts every unfiled draft and `Redraft: <draft>` that draft.
+fn naming_drafts(body: &str, title: &str, named: &bead::ShowRow) -> String {
+    let body = bead::steward::without_redraft_line(body);
+    let brought = bead::steward::drafts_named(&body);
+    if !brought.is_empty() && brought != bead::steward::drafts_named(&named.description) {
+        return body;
+    }
+    let mut titles: Vec<String> = bead::Session::read(&named.notes, &named.metadata)
+        .map(|session| bead::draft_dispositions(&session, &named.metadata))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, d)| *d == bead::Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    if title != named.title {
+        let one = title.strip_prefix("Redraft: ");
+        titles.retain(|t| Some(t.as_str()) == one);
+    }
+    format!(
+        "{}\n\n{}",
+        bead::steward::without_drafts_section(&body).trim_end(),
+        bead::steward::drafts_section(&titles)
+    )
+    .trim_start()
+    .to_string()
+}
+
 fn shown_row(id: &str) -> Option<bead::ShowRow> {
     let (_, out) = door(&s(&["show", id, "--json"]));
     parse_show_row(&out)
@@ -1538,13 +1567,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 return 2;
             }
         };
+        let body = naming_drafts(&body, &title, &row);
         let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
         if let Err(e) = std::fs::write(
             &path,
             format!(
-                "{}\n\n{}",
+                "{}\n{}\n\n{body}",
                 bead::steward::redraft_line(origin),
-                bead::steward::without_redraft_line(&body)
+                bead::steward::from_line(named),
             ),
         ) {
             eprintln!("bead: writing {}: {e}", path.display());

@@ -19,7 +19,7 @@ use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
 };
-use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_chain, redraft_of, uncovered, Pass};
+use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, drafts_named, redraft_chain, redraft_of, redraft_round, redrafted_from, uncovered, Pass};
 use drafts::{
     depends_line, draft_blocks, draft_dispositions, draft_key, is_bead_token, last_headed,
     unjudged, Called, DraftMark, Disposition, Filing as Answer, Kind, Session,
@@ -295,8 +295,6 @@ pub struct Look {
     pub held_items: BTreeSet<String>,
     /// A call that was not answered, to be made again after a cadence.
     pub retry: bool,
-    /// The redraft filed in this look, by request.
-    pub redrafted: BTreeMap<String, String>,
 }
 
 /// A Skuld request as the chain of redrafts sees it: the origin it names and when it was made.
@@ -305,6 +303,12 @@ pub struct Link {
     pub id: String,
     pub origin: Option<String>,
     pub created: String,
+    /// The request this redraft was made from.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The drafts of that request it names.
+    #[serde(default)]
+    pub names: Vec<String>,
 }
 
 /// A pass filing not yet recorded on its request, owed until [`Filing::due_ms`].
@@ -439,24 +443,41 @@ fn plain(title: &str) -> String {
 /// Where a request stands in its chain of redrafts, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
+    /// The chain up to this request's round.
     pub members: Vec<String>,
     pub round: usize,
-}
-
-impl Position {
-    fn redrafted(&self) -> bool {
-        self.round < self.members.len()
-    }
 }
 
 /// The place of `id` among the requests that descend from the same origin.
 fn position(links: &[Link], id: &str) -> Option<Position> {
     let requests: Vec<_> = links
         .iter()
-        .map(|l| (l.id.as_str(), l.origin.as_deref(), l.created.as_str()))
+        .map(|l| (l.id.as_str(), l.origin.as_deref(), l.parent.as_deref(), l.created.as_str()))
         .collect();
-    let (members, round) = redraft_chain(&requests, id)?;
-    Some(Position { members: members.into_iter().map(str::to_string).collect(), round })
+    let round = redraft_round(&requests, id)?;
+    let ordered: Vec<_> = requests.iter().map(|r| (r.0, r.1, r.3)).collect();
+    let members = redraft_chain(&ordered, id)?
+        .0
+        .into_iter()
+        .filter(|m| redraft_round(&requests, m).is_some_and(|at| at <= round))
+        .map(str::to_string)
+        .collect();
+    Some(Position { members, round })
+}
+
+/// The newest redraft made from `request` that names the draft `title`.
+fn naming<'a>(links: &'a [Link], request: &str, title: &str) -> Option<&'a str> {
+    links
+        .iter()
+        .filter(|l| l.parent.as_deref() == Some(request) && l.names.iter().any(|n| n == title))
+        .max_by_key(|l| (&l.created, &l.id))
+        .map(|l| l.id.as_str())
+}
+
+/// Whether `r` has a redraft, and one names each of its unfiled drafts.
+fn redrafted(links: &[Link], r: &Req) -> bool {
+    links.iter().any(|l| l.parent.as_deref() == Some(r.id.as_str()))
+        && r.todo.iter().all(|t| naming(links, &r.id, &t.title).is_some())
 }
 
 /// The count of the gaps that `r` is held with, once no steward pass is owed.
@@ -748,6 +769,8 @@ fn links(printed: &str) -> Result<Vec<Link>, String> {
                 id: r["id"].as_str()?.to_string(),
                 origin: redraft_of(r["description"].as_str().unwrap_or("")).map(str::to_string),
                 created: r["created_at"].as_str().unwrap_or("").to_string(),
+                parent: redrafted_from(r["description"].as_str().unwrap_or("")).map(str::to_string),
+                names: drafts_named(r["description"].as_str().unwrap_or("")),
             })
         })
         .collect())
@@ -1170,7 +1193,7 @@ impl Decide {
     }
 
     /// The redraft to file, or to ask again for: one for each gapped request before the last
-    /// round of its chain that has none.
+    /// round of its chain with a draft no redraft of it names.
     fn next_redraft<'a>(carry: &Carry, look: &'a Look) -> Option<(&'a Req, Vec<String>)> {
         if look.rostered != Some(true) {
             return None;
@@ -1183,12 +1206,13 @@ impl Decide {
                 carry.redrafting.contains(&r.id)
                     || (gapped(r).is_some()
                         && refusal(&carry.refused, r, REDRAFT).is_none()
-                        && position(chains, &r.id).is_some_and(|p| p.round < LAST_ROUND && !p.redrafted()))
+                        && !redrafted(chains, r)
+                        && position(chains, &r.id).is_some_and(|p| p.round < LAST_ROUND))
             })
             .map(|r| (r, redraft_argv(&r.id)))
     }
 
-    /// Adds to `declining` every unfiled draft of each gapped request that has a redraft.
+    /// Adds to `declining` each unfiled draft of a gapped request that a redraft of it names.
     fn plan_declines(carry: &Carry, look: &Look, declining: &mut Declining) {
         if look.rostered != Some(true) {
             return;
@@ -1196,15 +1220,11 @@ impl Decide {
         let chains: &[Link] = look.links.as_deref().unwrap_or(&carry.links);
         for r in &look.requests {
             let Some(gaps) = gapped(r) else { continue };
-            let by_chain = || {
-                let p = position(chains, &r.id)?;
-                p.members.get(p.round).cloned()
-            };
-            let Some(redraft) = look.redrafted.get(&r.id).cloned().or_else(by_chain) else { continue };
             for t in &r.todo {
+                let Some(redraft) = naming(chains, &r.id, &t.title) else { continue };
                 if !look.tried.contains(&(r.id.clone(), t.title.clone())) {
                     let drafts = declining.entry(r.id.clone()).or_default();
-                    drafts.entry(t.title.clone()).or_insert_with(|| decline_reason(&redraft, gaps));
+                    drafts.entry(t.title.clone()).or_insert_with(|| decline_reason(redraft, gaps));
                 }
             }
         }
@@ -1261,11 +1281,13 @@ impl Decide {
         if answer.is_some() && !owed {
             look.answered.push(called);
         }
+        // What a redraft names is read from the store before any draft is declined against it.
+        let mut relist = false;
         match answer {
             Some(Answer::Done(id)) => {
                 let said = match argv[2].as_str() {
                     REDRAFT_VERB => {
-                        look.redrafted.insert(request.clone(), id.clone());
+                        relist = true;
                         format!("filed the redraft {id}")
                     }
                     DECLINE_VERB => {
@@ -1294,6 +1316,11 @@ impl Decide {
             }
             Some(Answer::Waiting) => look.held_items.extend(argv.get(4).cloned()),
             None => look.retry = true,
+        }
+        if relist {
+            look.chain_asked = false;
+            look.fresh = true;
+            return Self::next_round(input, look, vec![]);
         }
         Self::act(input, look, vec![])
     }
@@ -1351,7 +1378,7 @@ impl Decide {
                 (Check::Gaps { .. }, true) => position(chains, &r.id),
                 _ => None,
             };
-            if at.as_ref().is_some_and(Position::redrafted) || look.redrafted.contains_key(&r.id) {
+            if at.is_some() && redrafted(chains, r) {
                 continue;
             }
             if let (Some(p), Check::Gaps { n, rows }) = (&at, &r.check) {
@@ -2591,7 +2618,9 @@ mod tests {
     fn link_rows(rows: &[(&str, Option<&str>, &str)]) -> String {
         rows.iter()
             .map(|(id, origin, at)| {
-                let description = origin.map_or(String::new(), |o| format!("Redraft of: {o}\n\nbody"));
+                let description = origin.map_or(String::new(), |o| {
+                    format!("Redraft of: {o}\nRedrafted from: {o}\n\nbody\n\n{}", drafts::source_check::drafts_section(&["A"]))
+                });
                 serde_json::json!({"id": id, "description": description, "created_at": at})
             })
             .collect::<Vec<_>>()
@@ -2810,7 +2839,13 @@ mod tests {
         for (id, _, _) in &all[..upto] {
             world = world.with(id, "DONE", Ok(drafted(&["A"], &[gaps_over(&["A"], 1)])));
         }
-        world.listing = link_rows(&all[..upto]);
+        // The third is made from the second, not from the origin, so each is a round.
+        let mut rows: Vec<Value> = serde_json::from_str(&link_rows(&all[..upto])).unwrap();
+        if let Some(third) = rows.get_mut(2) {
+            let description = third["description"].as_str().unwrap().replace("Redrafted from: sp-r1", "Redrafted from: sp-r2");
+            third["description"] = description.into();
+        }
+        world.listing = Value::from(rows).to_string();
         world
     }
 

@@ -467,6 +467,90 @@ pub fn redraft_chain<'a>(
     Some((members.into_iter().map(|r| r.0).collect(), round))
 }
 
+const REDRAFTED_FROM: &str = "Redrafted from: ";
+const DRAFTS_HEADING: &str = "## Drafts to redraft";
+
+/// The line naming the request a redraft was made from, which may itself be a redraft.
+pub fn from_line(parent: &str) -> String {
+    format!("{REDRAFTED_FROM}{parent}")
+}
+
+pub fn redrafted_from(description: &str) -> Option<&str> {
+    description
+        .lines()
+        .find_map(|l| l.strip_prefix(REDRAFTED_FROM))
+        .map(str::trim)
+}
+
+/// The section of a redraft's body naming the drafts it redrafts.
+pub fn drafts_section<S: AsRef<str>>(titles: &[S]) -> String {
+    let rows: String = titles
+        .iter()
+        .map(|t| format!("- {}\n", t.as_ref().trim()))
+        .collect();
+    format!("{DRAFTS_HEADING}\n\n{rows}")
+}
+
+/// The drafts the last [`drafts_section`] of `description` names.
+pub fn drafts_named(description: &str) -> Vec<String> {
+    let mut named = vec![];
+    let mut inside = false;
+    for line in description.lines() {
+        if line.trim_end() == DRAFTS_HEADING {
+            named.clear();
+            inside = true;
+        } else if line.starts_with("## ") {
+            inside = false;
+        } else if inside {
+            if let Some(title) = line.strip_prefix("- ") {
+                named.push(title.trim().to_string());
+            }
+        }
+    }
+    named
+}
+
+pub fn without_drafts_section(body: &str) -> String {
+    let mut inside = false;
+    body.split_inclusive('\n')
+        .filter(|l| {
+            if l.trim_end() == DRAFTS_HEADING {
+                inside = true;
+            } else if l.starts_with("## ") {
+                inside = false;
+            }
+            !inside
+        })
+        .collect()
+}
+
+/// The round of `id` in its chain: the origin is 1 and a redraft is one past the request it was
+/// made from, so two redrafts of one request share a round. A redraft that records no such request
+/// is one past the member made before it. Each request is `(id, origin, made from, when made)`.
+pub fn redraft_round(
+    requests: &[(&str, Option<&str>, Option<&str>, &str)],
+    id: &str,
+) -> Option<usize> {
+    let ordered: Vec<_> = requests.iter().map(|r| (r.0, r.1, r.3)).collect();
+    let (members, at) = redraft_chain(&ordered, id)?;
+    let mut at = at - 1;
+    let mut round = 1;
+    for _ in 0..members.len() {
+        if at == 0 {
+            break;
+        }
+        let parent = requests
+            .iter()
+            .find(|r| r.0 == members[at])
+            .and_then(|r| r.2);
+        at = parent
+            .and_then(|p| members.iter().position(|m| *m == p))
+            .unwrap_or(at - 1);
+        round += 1;
+    }
+    Some(round)
+}
+
 /// [`redraft_chain`] of `request` over the Skuld requests `listed` as `content list
 /// --descriptions --json` prints them.
 pub fn listed_chain(listed: &str, request: &str) -> Result<Option<(Vec<String>, usize)>, String> {
@@ -485,6 +569,27 @@ pub fn listed_chain(listed: &str, request: &str) -> Result<Option<(Vec<String>, 
         .collect();
     Ok(redraft_chain(&requests, request)
         .map(|(m, round)| (m.into_iter().map(str::to_string).collect(), round)))
+}
+
+/// The redrafts made from `request` among the Skuld requests `listed` as `content list
+/// --descriptions --json` prints them, oldest first, each with the drafts it names.
+pub fn listed_redrafts(listed: &str, request: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let at = listed.find('[').ok_or("no JSON list of requests")?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&listed[at..]).map_err(|e| e.to_string())?;
+    let mut made: Vec<_> = rows
+        .iter()
+        .filter_map(|r| {
+            let description = r["description"].as_str().unwrap_or("");
+            let id = r["id"].as_str()?;
+            (redrafted_from(description) == Some(request)).then(|| {
+                let created = r["created_at"].as_str().unwrap_or("");
+                (created, id.to_string(), drafts_named(description))
+            })
+        })
+        .collect();
+    made.sort();
+    Ok(made.into_iter().map(|(_, id, names)| (id, names)).collect())
 }
 
 /// The request-metadata key naming the pass called for a request ([`Called`]).
@@ -520,6 +625,47 @@ pub fn pass_title(request: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(ty90yzy)]
+    #[test]
+    fn redrafts_made_from_one_request_share_its_next_round() {
+        let requests = [
+            ("sp-z", None, None, "t1"),
+            ("sp-a", Some("sp-z"), Some("sp-z"), "t2"),
+            ("sp-b", Some("sp-z"), Some("sp-z"), "t3"),
+            ("sp-c", Some("sp-z"), Some("sp-b"), "t4"),
+        ];
+        let round = |id| super::redraft_round(&requests, id);
+        assert_eq!(
+            [round("sp-z"), round("sp-a"), round("sp-b"), round("sp-c")],
+            [Some(1), Some(2), Some(2), Some(3)]
+        );
+    }
+
+    #[test_id(tkri3jv)]
+    #[test]
+    fn a_redraft_recording_no_parent_is_one_round_past_the_member_before_it() {
+        let requests = [
+            ("sp-z", None, None, "t1"),
+            ("sp-a", Some("sp-z"), None, "t2"),
+            ("sp-b", Some("sp-z"), None, "t3"),
+        ];
+        assert_eq!(super::redraft_round(&requests, "sp-b"), Some(3));
+    }
+
+    #[test_id(t8ouv1y)]
+    #[test]
+    fn only_the_last_drafts_section_names_the_drafts_and_stripping_removes_it() {
+        let body = format!(
+            "## Drafts to redraft\n\n- Old\n\n## Build\n- not one\n\n{}",
+            super::drafts_section(&["One", "Two"])
+        );
+        assert_eq!(super::drafts_named(&body), ["One", "Two"]);
+        assert_eq!(
+            super::without_drafts_section(&body),
+            "## Build\n- not one\n\n"
+        );
+    }
+
     #[test_id(tlq5z69)]
     #[test]
     fn a_chain_puts_the_origin_first_even_when_a_redraft_was_made_in_the_same_second() {
