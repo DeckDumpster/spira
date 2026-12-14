@@ -1794,7 +1794,7 @@ fn an_unreachable_store_drill_starts_the_store_elsewhere_writes_nothing_and_pass
             .unwrap_or_else(|| panic!("no store: {calls:?}"));
         assert!(store.contains("-httpListenAddr=:8429"), "{store}");
         assert!(
-            !calls.iter().any(|c| c.contains("/tmp/samples")),
+            !calls.iter().any(|c| c.contains("--post-file=")),
             "{calls:?}"
         );
         rig.assert_nothing_left();
