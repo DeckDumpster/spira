@@ -440,34 +440,45 @@ fn serve_value(
 fn a_span_cut_at_its_deadline_says_where_its_time_went() {
     let _env = testkit::env_read();
     let sink = Spans::new();
-    let parked = rig(true, fifty_ms());
-    let cut = send_spanned(
-        &parked.door,
-        Some(&sink.sink),
-        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
-        None,
-        None,
-    );
-    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
-    parked.notes.release();
-    let ledgered = rig(true, fifty_ms());
-    let cut = send_spanned(
-        &ledgered.door,
-        Some(&sink.sink),
-        &["content", "note", "sp-b", "y", "--writer", "bead.sh"],
-        None,
-        Some("req-stages"),
-    );
-    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
-    ledgered.notes.release();
+    let waited = Duration::from_millis(200);
+    for request_id in [None, Some("req-stages")] {
+        cut_of_a_request_received(&sink, waited, request_id);
+    }
     let spans = sink.received();
     assert_eq!(spans.len(), 2);
     for span in &spans {
-        check_stages(span);
+        check_stages(span, waited);
     }
 }
 
-fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span) {
+/// One write received `ago` before it is served and worked by nothing until it has been answered:
+/// the cut and every stage are then decided without a race.
+fn cut_of_a_request_received(sink: &Spans, ago: Duration, request_id: Option<&str>) {
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let parked = Mutex::new(parked);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = parked.lock().unwrap().recv();
+        crate::callers::Answer::default()
+    });
+    let door = Arc::new(super::Door {
+        ledger: super::Ledger::new(Duration::from_secs(60)),
+        work,
+        deadlines: fifty_ms(),
+        task_reads: None,
+    });
+    let cut = send_held(
+        &door,
+        Some(&sink.sink),
+        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
+        None,
+        request_id,
+        move || std::time::Instant::now().checked_sub(ago).unwrap(),
+    );
+    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
+    drop(release);
+}
+
+fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span, waited: Duration) {
     use opentelemetry_proto::tonic::common::v1::any_value::Value;
     let us = |k: &str| match serve_value(span, k) {
         Value::IntValue(n) => n as u64,
@@ -475,8 +486,8 @@ fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span) {
     };
     assert_eq!(serve_value(span, "spira.serve.cut"), Value::BoolValue(true));
     assert!(
-        us("spira.serve.before_work_us") + us("spira.serve.answer_wait_us") >= 50_000,
-        "the cutoff was waited out, counted from receipt"
+        us("spira.serve.before_work_us") >= waited.as_micros() as u64,
+        "the time before the work is counted from receipt"
     );
     let stages = us("spira.serve.before_work_us")
         + us("spira.serve.answer_wait_us")
@@ -780,14 +791,7 @@ fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts
     let took = std::time::Duration::from_millis(6535);
     super::count_answer(&called, took);
     let spans = Spans::new();
-    super::record_served(
-        Some(&spans.sink),
-        &called,
-        94,
-        std::time::SystemTime::now(),
-        now,
-        took,
-    );
+    super::record_served(Some(&spans.sink), &called, 94, now, took);
 
     let got = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<(&str, &str)> = got
@@ -964,7 +968,6 @@ fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned
         Some(&spans.sink),
         &called,
         0,
-        std::time::SystemTime::now(),
         now,
         std::time::Duration::ZERO,
     );

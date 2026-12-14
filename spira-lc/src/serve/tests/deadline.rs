@@ -1057,20 +1057,14 @@ fn line_cut_at(
     ]);
     let (observer, at_step, release) = parking(parks);
     let door = door_cut_at(work, Duration::from_millis(50));
-    let arm = move || {
+    let receipt = move || {
         super::super::STEP_HOLD.with(|h| *h.borrow_mut() = Some(observer));
         super::super::DEADLINE_HOLD
             .with(|h| *h.borrow_mut() = Some(Box::new(move || entered(&at_step))));
+        held_receipt()
     };
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let got = send_held(
-        &door,
-        None,
-        &argv,
-        None,
-        Some("req-step"),
-        Some(Box::new(arm)),
-    );
+    let got = send_held(&door, None, &argv, None, Some("req-step"), receipt);
     drop(release);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     std::fs::read_to_string(&log).unwrap()
