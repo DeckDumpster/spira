@@ -2976,21 +2976,8 @@ fn redraft_filed(request: &str) -> Result<Option<String>, String> {
     ]
     .map(str::to_string);
     let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))?;
-    let at = printed.find('[').ok_or("no JSON list of requests")?;
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(&printed[at..]).map_err(|e| e.to_string())?;
-    let requests: Vec<_> = rows
-        .iter()
-        .filter_map(|r| {
-            Some((
-                r["id"].as_str()?,
-                ::bead::source_check::redraft_of(r["description"].as_str().unwrap_or("")),
-                r["created_at"].as_str().unwrap_or(""),
-            ))
-        })
-        .collect();
-    Ok(::bead::source_check::redraft_chain(&requests, request)
-        .and_then(|(members, round)| members.get(round).map(|id| id.to_string())))
+    Ok(::bead::source_check::listed_chain(&printed, request)?
+        .and_then(|(members, round)| members.get(round).cloned()))
 }
 
 /// `work - skuld-redraft <request>`: files the redraft of a request the source check found gaps
@@ -3079,11 +3066,22 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
             "refused: usage: skuld-decline <request> <title> <reason>".to_string(),
         );
     };
-    // Declined again under the standing reason, so a hold left by a cut-short run is lifted.
-    let reason = match crate::bd::metadata(request) {
-        Ok(m) => drafts::declined_reason(&m, title).unwrap_or_else(|| reason.clone()),
-        Err(e) => return cannot_tell(request, &e),
-    };
+    match crate::bd::metadata(request) {
+        Ok(m) => decline_as_standing(&m, request, title, reason, |argv| as_the_concierge(argv)),
+        Err(e) => cannot_tell(request, &e),
+    }
+}
+
+/// Runs `decline-draft` even over a declined draft, under its standing reason, so a hold a
+/// cut-short run left is still lifted.
+fn decline_as_standing(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    request: &str,
+    title: &str,
+    reason: &str,
+    run: impl FnOnce(&[String]) -> (i32, String),
+) -> (i32, String) {
+    let reason = drafts::declined_reason(metadata, title).unwrap_or_else(|| reason.to_string());
     let argv = [
         "decline-draft",
         "--request",
@@ -3094,9 +3092,9 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
         &reason,
     ]
     .map(str::to_string);
-    let (code, out) = as_the_concierge(&argv);
+    let (code, out) = run(&argv);
     match code {
-        0 => answer(drafts::Filing::Done(request.clone())),
+        0 => answer(drafts::Filing::Done(request.to_string())),
         2 => answer(drafts::Filing::Refused(out.trim().to_string())),
         _ => cannot_tell(request, &format!("bead.sh exited {code}: {}", out.trim())),
     }
@@ -7324,6 +7322,21 @@ mod tests {
             None
         );
         assert_eq!(world.reasons.borrow()["sp-f1"], parked);
+    }
+
+    #[test_id(t25ik8x)]
+    #[test]
+    fn the_verb_declines_a_declined_draft_again_under_its_standing_reason() {
+        let mut metadata = serde_json::Map::new();
+        let key = ::bead::draft_key(::bead::DraftMark::Declined, "T");
+        metadata.insert(key, "as first said".into());
+        let mut ran = Vec::new();
+        let (code, said) = super::decline_as_standing(&metadata, "sp-r1", "T", "other", |argv| {
+            ran = argv.to_vec();
+            (1, "not released".into())
+        });
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert_eq!(ran.last().map(String::as_str), Some("as first said"));
     }
 
     #[test_id(tn1ksl8)]
