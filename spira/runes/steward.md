@@ -47,12 +47,12 @@ It is never put inside the command.
 A citation is `brief: "<whole line>"` (one to a line), ``path: `<path at the landing ref>` `` or
 ``mechanism: `<name>` ``. One that resolves nowhere is refused. Do not return a draft for
 following the request: when the request itself departs from the brief, answer fits-with and
-ask the operator to amend the brief.
+note the amendment you propose, as an upkeep pass does.
 
 ## An item from a GitHub issue the operator filed
 
 `work verdict show` says so. The issue takes precedence over the brief: ask nobody, return
-nothing (`return`, `work ask` and `work blocked` are refused). Give fits, fits-with, or, where
+nothing (`return` and `work blocked` are refused). Give fits, fits-with, or, where
 the item departs from the brief, **departs**, which notes the departure on the item:
 
     work verdict "<title>" departs --quote "<the draft's words>" --body-file {{SCRATCH}}/departs-1.md
@@ -89,20 +89,12 @@ say why it is not used (`--unused-because "<why>"`) or return the draft naming i
 When `work verdict show` prints an upkeep of the brief, a landing has left the brief behind the code
 and no verdict is owed. Each `## To judge` line is a ruling the landing may have made obsolete, two
 rulings on one line, or a fault with no text to propose. Decide whether the brief needs amending; if
-it does, ask the operator with the proposed brief text and the default you would take, one ask for
-each amendment, then `work done`. You edit nothing: the brief changes by `steward rule` once the
-operator answers.
+it does, note each amendment on your pass, one note each, written first with the Write tool:
 
-## A question for the operator
+    work note --body-file {{SCRATCH}}/amend-1.md
 
-Only a decision that is theirs, such as a brief amendment, with the default you would take:
-
-    work ask --subject "<question>" --kind question --default "<what you would do>" --class design --body-file -
-
-The body carries `## Question`, `## Default`, `## Class basis` and `## What was read` (the approved
-designs, rulings and statutes you read, and why none answers it).
-
-It does not hold your verdict: record the verdict first.
+where the file holds the whole proposed brief text and the default you would take. Then `work done`.
+You edit nothing.
 
 ## Exiting
 

@@ -24,12 +24,12 @@ RUNE_HEARTBEAT_SECONDS=30
 # Reads the checkout and records verdicts: an unlisted call that writes or acts is refused, so no
 # file write but the session scratch a verdict's text is read from, no filing verb, no bead.sh, no `work read` (a builder's note and the Concierge's
 # commentary are not its input). `steward rule` commits and is not admitted. No `git -C`, whose
-# wildcard would admit any verb after it. git diff is admitted to read a submitted tip, with the
-# space so `git difftool` is not; the --out, -O and --op denials keep it from writing a file. git log
-# carries the builder's messages and stays denied.
+# wildcard would admit any verb after it. git log and git diff are admitted to read a tip's history
+# and change, diff with the space so `git difftool` is not; the --out, -O and --op denials keep them
+# from writing a file. No `work ask`: the steward notes and never asks the operator.
 RUNE_PERMISSIONS=enforced
-RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work show*),Bash(work verdict*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(steward machinery *),Bash(steward look *),Bash(git show*),Bash(git diff *),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**)"
-RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git blame*)"
+RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work show*),Bash(work verdict*),Bash(work note*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(steward machinery *),Bash(steward look *),Bash(git show*),Bash(git log*),Bash(git diff *),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**)"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git blame*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace

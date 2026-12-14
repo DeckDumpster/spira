@@ -1356,7 +1356,7 @@ mod tests {
             .collect();
         for needed in [
             "Bash(work verdict*)",
-            "Bash(work ask*)",
+            "Bash(work note*)",
             "Bash(steward machinery *)",
             "Bash(steward look *)",
         ] {
@@ -1378,7 +1378,6 @@ mod tests {
             "Bash(git*--out*)",
             "Bash(git* -O*)",
             "Bash(git*--op*)",
-            "Bash(git log*)",
             "Bash(git blame*)",
         ] {
             assert!(denied.contains(&kept), "{kept}: {denied:?}");
