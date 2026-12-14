@@ -277,6 +277,11 @@ refused on `pr`, `queue.forge` and `queue.local` repositories and on the home re
 it away. A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's
 hands.
 
+For repositories with no check policy, the site-wide `spira-config set spira.testenv_network offline` runs
+every ordinary Testenv fixture container, and the round's bubblewrap probe, with loopback and no other
+network; `default` leaves the backend's isolated network. Anything inside a fixture that needs the network,
+such as fetching crates or a networked compiler cache, then fails as that test's own failure.
+
 **The repository contract.** The harness reads five things from the repository itself. `repo-contract`
 names them as clauses:
 

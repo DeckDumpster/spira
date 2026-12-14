@@ -348,11 +348,11 @@ mod check_containers {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
+    pub(super) fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
         daemon.command().args(args).output().unwrap()
     }
 
-    fn done(daemon: &Daemon, args: &[&str]) -> String {
+    pub(super) fn done(daemon: &Daemon, args: &[&str]) -> String {
         let o = docker(daemon, args);
         assert!(o.status.success(), "docker {args:?}: {o:?}");
         String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -361,7 +361,7 @@ mod check_containers {
     /// A name no other run of the body has, in this process or another: it names what a run
     /// puts on the daemon and on disk. The pid alone repeats across the sandbox's pid
     /// namespaces.
-    fn run_name() -> String {
+    pub(super) fn run_name() -> String {
         let scratch = testkit::TempDir::new("round-vm-cut");
         let name = scratch.path().file_name().unwrap();
         name.to_str().unwrap().to_string()
@@ -369,10 +369,10 @@ mod check_containers {
 
     /// A directory the daemon, outside the test sandbox, can mount: the sandbox's `/tmp` is its
     /// own, the build directory is not.
-    struct Shared(PathBuf);
+    pub(super) struct Shared(pub(super) PathBuf);
 
     impl Shared {
-        fn new(run: &str) -> Shared {
+        pub(super) fn new(run: &str) -> Shared {
             let target = std::env::current_exe().unwrap();
             let dir = target.ancestors().nth(3).unwrap().join(run);
             std::fs::create_dir(&dir).unwrap();
@@ -386,7 +386,7 @@ mod check_containers {
         }
     }
 
-    fn on_path(program: &str) -> PathBuf {
+    pub(super) fn on_path(program: &str) -> PathBuf {
         spira_config::deps::which(&std::env::var("PATH").unwrap(), program)
             .unwrap_or_else(|| panic!("FAULT: need {program} on PATH"))
     }
@@ -398,7 +398,7 @@ mod check_containers {
     }
 
     /// A run's own image name, removed from the daemon with the run.
-    struct Tag<'a>(&'a Daemon, String);
+    pub(super) struct Tag<'a>(pub(super) &'a Daemon, pub(super) String);
 
     impl Drop for Tag<'_> {
         fn drop(&mut self) {
@@ -757,5 +757,188 @@ mod check_containers {
         // The daemon's own answer for an ID it no longer holds is what confirms a removal.
         assert!(reaped.status.success(), "{reaped:?}");
         assert!(running(daemon, &unrelated.1));
+    }
+}
+
+/// The fixture's network as `testenv container up` really launches it.
+#[cfg(feature = "docker-rootless")]
+mod fixture_network {
+    use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
+    use super::{need, Daemon};
+    use spira_config::container_backend::Backend;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// A checkout whose image tag no other run shares, so importing it replaces nothing.
+    fn checkout(tree: &Path, run: &str) {
+        let root = testkit::manifest_dir().join("..");
+        for rel in [
+            "spira/testenv/Containerfile",
+            "spira/deps.toml",
+            "rust-toolchain.toml",
+        ] {
+            let to = tree.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root.join(rel), to).unwrap();
+        }
+        let file = tree.join("spira/testenv/Containerfile");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(&format!("\nLABEL spira.fixture-network-test={run}\n"));
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// Busybox that idles, with an init and a login manager that answer yes to `up`.
+    fn import(daemon: &Daemon, dir: &Path, name: &str) {
+        let bin = dir.join("rootfs/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(on_path("busybox"), bin.join("busybox")).unwrap();
+        for applet in ["sh", "sleep", "ls", "cat"] {
+            std::os::unix::fs::symlink("busybox", bin.join(applet)).unwrap();
+        }
+        for yes in ["systemctl", "loginctl", "git", "bash"] {
+            testkit::write_exe(bin.join(yes), "#!/bin/sh\nexit 0\n");
+        }
+        let tar = dir.join("rootfs.tar");
+        let packed = Command::new("tar")
+            .arg("-C")
+            .arg(dir.join("rootfs"))
+            .arg("-cf")
+            .arg(&tar)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let cmd = r#"CMD ["/bin/sleep","600"]"#;
+        let path = "ENV PATH=/bin";
+        let tar = tar.to_str().unwrap();
+        done(
+            daemon,
+            &["import", "--change", cmd, "--change", path, tar, name],
+        );
+    }
+
+    struct Fixture<'a> {
+        daemon: &'a Daemon,
+        config: std::path::PathBuf,
+        dir: std::path::PathBuf,
+        name: String,
+    }
+
+    impl Fixture<'_> {
+        fn testenv(&self, args: &[&str]) -> std::process::Output {
+            Command::new(testkit::bin_exe("testenv"))
+                .arg("container")
+                .args(args)
+                .env_clear()
+                .env("HOME", &self.dir)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+                .env("SPIRA_TOML", &self.config)
+                .output()
+                .unwrap()
+        }
+
+        fn inside(&self, argv: &[&str]) -> String {
+            let mut args = vec!["exec", &self.name];
+            args.extend_from_slice(argv);
+            done(self.daemon, &args)
+        }
+    }
+
+    impl Drop for Fixture<'_> {
+        fn drop(&mut self) {
+            self.testenv(&["down", "--name", &self.name, "--volumes", "--no-grace"]);
+            docker(self.daemon, &["rm", "--force", &self.name]);
+        }
+    }
+
+    /// The interfaces and the default routes a fixture brought up under `profile` sees.
+    fn network_under(daemon: &Daemon, dir: &Path, run: &str, profile: &str) -> (String, usize) {
+        let home = dir.join(profile);
+        std::fs::create_dir_all(&home).unwrap();
+        let at = |leaf: &str| home.join(leaf).display().to_string();
+        let Backend::Docker { endpoint } =
+            Backend::parse("docker", &daemon.endpoint).expect("the daemon's own endpoint")
+        else {
+            unreachable!()
+        };
+        let config = testkit::config_fixture::fixture(
+            &testkit::manifest_dir().join("../spira"),
+            &home,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", &endpoint),
+                ("SPIRA_TESTENV_NETWORK", profile),
+                ("SPIRA_TESTENV_PIDS_LIMIT", "256"),
+                ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
+                ("SPIRA_RUN", &at("run")),
+            ],
+        );
+        let fixture = Fixture {
+            daemon,
+            config,
+            dir: home.clone(),
+            name: format!("{run}-{profile}"),
+        };
+        let tree = dir.join("tree");
+        let up = fixture.testenv(&[
+            "up",
+            "--no-build",
+            "--name",
+            &fixture.name,
+            "--checkout",
+            tree.to_str().unwrap(),
+        ]);
+        assert!(up.status.success(), "{profile}: {up:?}");
+        let interfaces = fixture.inside(&["ls", "/sys/class/net"]);
+        let routes = fixture.inside(&["cat", "/proc/net/route"]);
+        let defaults = routes
+            .lines()
+            .skip(1)
+            .filter(|l| l.split_whitespace().nth(1) == Some("00000000"))
+            .count();
+        (interfaces, defaults)
+    }
+
+    #[test_id(ttwl0fa)]
+    #[test]
+    fn an_offline_fixture_has_only_loopback_and_no_default_route() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tree = shared.0.join("tree");
+        checkout(&tree, &run);
+        let tagger = Command::new(testkit::bin_exe("testenv"))
+            .args(["container", "tag", "--tree"])
+            .arg(&tree)
+            .env_clear()
+            .env("HOME", &shared.0)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("SPIRA_TOML", {
+                testkit::config_fixture::fixture(
+                    &testkit::manifest_dir().join("../spira"),
+                    &shared.0,
+                    &[],
+                )
+            })
+            .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+            .output()
+            .unwrap();
+        assert!(tagger.status.success(), "{tagger:?}");
+        let tag = String::from_utf8_lossy(&tagger.stdout).trim().to_string();
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        import(&daemon, &shared.0, &image.1);
+
+        let (interfaces, defaults) = network_under(&daemon, &shared.0, &run, "default");
+        assert!(
+            interfaces.lines().any(|i| i != "lo"),
+            "positive control: {interfaces}"
+        );
+        assert_eq!(defaults, 1, "positive control");
+
+        let (interfaces, defaults) = network_under(&daemon, &shared.0, &run, "offline");
+        assert_eq!(interfaces, "lo");
+        assert_eq!(defaults, 0);
     }
 }
