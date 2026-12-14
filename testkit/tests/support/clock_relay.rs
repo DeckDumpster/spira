@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -21,9 +21,12 @@ pub const CAP: Duration = Duration::from_secs(45);
 /// The head line is trimmed before it is parsed. A call dropped before the first space reaches
 /// the client as a drop, which it sends again by its own rules.
 const BEAT: Duration = Duration::from_secs(1);
-/// How often running a request again may give the same read-limit answer before it is the
-/// request's answer: a write's is recorded under its id and comes back unchanged.
-const SAME_ANSWERS: u32 = 20;
+/// Between two sends of a request whose answer can be given again at once.
+const PACE: Duration = Duration::from_millis(50);
+/// Where a client's connection stands: nothing written to it, kept waiting by a space, or closed.
+const SILENT: u8 = 0;
+const BEATEN: u8 = 1;
+const DROPPED: u8 = 2;
 
 /// What an answer the clock gave said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,22 +370,44 @@ fn created(out: &str) -> Option<String> {
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
 }
 
+fn pause() {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: paces re-sends, decides no verdict"
+    )]
+    std::thread::sleep(PACE);
+}
+
+/// The code's answer to a read of the relay's own.
+fn own(upstream: &Path, argv: &[&str], until: Instant) -> Result<Reply, String> {
+    loop {
+        let request = Request::own(argv);
+        let left = until.saturating_duration_since(Instant::now());
+        let reply = send(upstream, &request, left).map_err(|e| e.to_string());
+        match &reply {
+            Ok(r) if clock(&request.argv, r).is_none() => return reply,
+            _ if Instant::now() >= until => {
+                let last = reply.map(|r| r.text()).unwrap_or_else(|e| e);
+                return Err(format!("`{}` was not answered: {last}", argv.join(" ")));
+            }
+            _ => pause(),
+        }
+    }
+}
+
 /// Waits until the store holds `owed`: each look is followed by a `watch` of the item's record,
 /// which answers when the record next changes.
-fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
-    let began = Instant::now();
+fn arrived(upstream: &Path, owed: &Owed, until: Instant) -> Result<(), String> {
     let record = format!("lifecycle/{}", owed.id());
     let mut from = 0;
     loop {
-        let left = within.saturating_sub(began.elapsed());
-        if left.is_zero() {
-            return false;
-        }
-        let Ok(shown) = send(upstream, &Request::own(&["show", owed.id()]), left) else {
-            return false;
-        };
+        let shown = own(upstream, &["show", owed.id()], until)?;
         if owed.is_in(&shown) {
-            return true;
+            return Ok(());
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("the store never held {owed:?}"));
         }
         let wait = left.min(Duration::from_secs(30)).as_millis().to_string();
         let watch = [
@@ -393,11 +418,9 @@ fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
             "--wait-ms",
             &wait,
         ];
-        let Ok(seen) = send(upstream, &Request::own(&watch), left) else {
-            return false;
-        };
+        let seen = own(upstream, &watch, until)?;
         let Ok(v) = serde_json::from_str::<Value>(&seen.out) else {
-            return false;
+            return Err(format!("`watch {record}` answered {}", seen.text()));
         };
         from = ["through", "progress_rev", "list_rev"]
             .iter()
@@ -407,9 +430,18 @@ fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
 }
 
 /// The answer to `request` once the code gives one, with whatever a cut write owes the store.
-/// `None` when the server gave no answer at all: the client is dropped, as the server dropped it.
-fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> Option<Reply> {
+/// `None` when the server dropped a call whose client has been written nothing: the client is
+/// dropped too, and sends it again by its own rules. A client already kept waiting would read the
+/// drop as a broken answer, so its request is sent again from here, under the same id.
+fn answer(
+    upstream: &Path,
+    mut request: Request,
+    cuts: &Cuts,
+    cap: Duration,
+    client: &AtomicU8,
+) -> Option<Reply> {
     let began = Instant::now();
+    let until = began + cap;
     let verb = request.verb();
     let gave_up = |last: &str| {
         Some(Reply {
@@ -422,38 +454,52 @@ fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> 
     };
     let mut cut = false;
     let mut last = "no answer".to_string();
-    let mut same = 0;
     for n in 0.. {
-        let left = cap.saturating_sub(began.elapsed());
+        // The first send has the whole cap to be read, however short this one is.
+        let left = if n == 0 {
+            cap.max(CAP)
+        } else {
+            until.saturating_duration_since(Instant::now())
+        };
         if left.is_zero() {
             break;
         }
         let reply = match send(upstream, &request, left) {
             Ok(reply) => reply,
-            Err(e) if began.elapsed() >= cap => return gave_up(&format!("{e}, after {last}")),
-            Err(_) => return None,
+            Err(e) if Instant::now() >= until => return gave_up(&format!("{e}, after {last}")),
+            Err(e) => {
+                if client
+                    .compare_exchange(SILENT, DROPPED, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return None;
+                }
+                last = format!("{e}, after {last}");
+                pause();
+                continue;
+            }
         };
-        let said = reply.text();
-        same = if said == last { same + 1 } else { 0 };
-        let kind =
-            clock(&request.argv, &reply).filter(|k| *k != Clock::ReadEnded || same < SAME_ANSWERS);
-        let Some(kind) = kind else {
+        let Some(kind) = clock(&request.argv, &reply) else {
             if cut && reply.code == 0 {
                 for owed in Owed::of(&request.argv, &reply.out) {
-                    if !arrived(upstream, &owed, cap.saturating_sub(began.elapsed())) {
-                        return gave_up(&format!("the store never held {owed:?}"));
+                    if let Err(why) = arrived(upstream, &owed, until) {
+                        return gave_up(&why);
                     }
                 }
             }
             return Some(reply);
         };
         cut |= kind == Clock::DeadlineCut;
-        last = said;
+        last = reply.text();
         cuts.tell(|seen| seen.push((verb.clone(), kind)));
         // A guard refusal and a cut are re-run or awaited under the same id; a refused commit is
         // the recorded answer of its id.
         if kind == Clock::DeadlineRefused {
             request.renamed(n);
+        }
+        // A write whose read ended is recorded under its id and comes straight back.
+        if kind == Clock::ReadEnded {
+            pause();
         }
     }
     gave_up(&last)
@@ -467,15 +513,19 @@ fn relay(client: UnixStream, upstream: PathBuf, cuts: Cuts, cap: Duration) {
     else {
         return;
     };
+    let state = Arc::new(AtomicU8::new(SILENT));
     let (done, answered) = mpsc::channel();
+    let seen = state.clone();
     std::thread::spawn(move || {
-        done.send(answer(&upstream, request, &cuts, cap).map(|r| frame(&r)))
+        done.send(answer(&upstream, request, &cuts, cap, &seen).map(|r| frame(&r)))
     });
     loop {
         match answered.recv_timeout(BEAT) {
             Ok(Some(frame)) => return drop((&client).write_all(&frame)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if (&client).write_all(b" ").is_err() {
+                let was =
+                    state.compare_exchange(SILENT, BEATEN, Ordering::SeqCst, Ordering::SeqCst);
+                if was != Err(DROPPED) && (&client).write_all(b" ").is_err() {
                     return;
                 }
             }

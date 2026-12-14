@@ -3,14 +3,18 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use testkit::clock_relay::{self, Clock, Cuts};
 use testkit::{Signal, TempDir};
 
-/// Exit code, stdout, stderr, `read_ended`; a negative code drops the call unanswered.
+/// Exit code, stdout, stderr, `read_ended`; a negative code drops the call unanswered, at once
+/// for [`DROP`] and when released for [`HELD_DROP`]; [`HELD_OK`] answers when released.
 type Scripted = (i32, &'static str, &'static str, bool);
+const DROP: i32 = -1;
+const HELD_DROP: i32 = -2;
+const HELD_OK: i32 = -3;
 
 /// The server's answers in order, the last repeating; `seen` holds each request's id and argv.
 struct Server {
@@ -18,6 +22,7 @@ struct Server {
     front: std::path::PathBuf,
     seen: Arc<Mutex<Vec<(String, String)>>>,
     cuts: Cuts,
+    release: mpsc::Sender<()>,
 }
 
 fn server(answers: &'static [Scripted], cap: Duration) -> Server {
@@ -26,6 +31,7 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
     let listener = UnixListener::bind(&upstream).expect("a socket");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let ids = seen.clone();
+    let (release, released) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
@@ -38,9 +44,14 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
             let argv: Vec<String> = head["argv"].as_array().unwrap().iter().map(word).collect();
             ids.push((word(&head["request_id"]), argv.join(" ")));
             let (code, out, err, ended) = answers[(ids.len() - 1).min(answers.len() - 1)];
-            if code < 0 {
+            drop(ids);
+            if code == HELD_DROP || code == HELD_OK {
+                released.recv().expect("the test releases");
+            }
+            if code == DROP || code == HELD_DROP {
                 continue;
             }
+            let code = code.max(0);
             let _ = write!(
                 &stream,
                 "{{\"exit_code\":{code},\"len\":{},\"err_len\":{},\"read_ended\":{ended}}}\n{out}{err}",
@@ -56,6 +67,7 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
         front,
         seen,
         cuts,
+        release,
     }
 }
 
@@ -180,16 +192,15 @@ fn a_read_ended_at_its_limit_is_read_again() {
 
 #[test_id(ttb6frq)]
 #[test]
-fn an_answer_that_keeps_saying_a_read_ended_is_the_requests_answer() {
+fn an_answer_that_keeps_saying_a_read_ended_fails_at_the_cap_naming_it() {
     let s = server(
         &[(2, "", "cannot tell: the write is unknown", true)],
-        clock_relay::CAP,
+        Duration::from_millis(200),
     );
     let (code, _, err) = s.create();
-    assert_eq!(
-        (code, err.as_str()),
-        (2, "cannot tell: the write is unknown")
-    );
+    assert_eq!(code, 2);
+    assert!(err.starts_with("served filing store: waited "), "{err}");
+    assert!(err.contains("the write is unknown"), "{err}");
     assert!(s.seen().iter().all(|id| id == "call:1"), "{:?}", s.seen());
 }
 
@@ -245,7 +256,7 @@ fn a_cut_write_is_answered_once_the_store_holds_what_it_owes() {
 #[test_id(twyu3uc)]
 #[test]
 fn a_call_the_server_drops_is_dropped_for_the_client_to_send_again() {
-    let s = server(&[(-1, "", "", false)], clock_relay::CAP);
+    let s = server(&[(DROP, "", "", false)], clock_relay::CAP);
     let stream = UnixStream::connect(&s.front).expect("the relay");
     (&stream)
         .write_all(b"{\"argv\":[\"list\"],\"request_id\":\"call:1\"}\n")
@@ -253,6 +264,53 @@ fn a_call_the_server_drops_is_dropped_for_the_client_to_send_again() {
     let mut got = Vec::new();
     (&stream).read_to_end(&mut got).expect("the close");
     assert_eq!(String::from_utf8_lossy(&got), "");
+}
+
+/// A client that bounds each read as the store's does, having been kept waiting once.
+fn kept_waiting(s: &Server) -> UnixStream {
+    let stream = UnixStream::connect(&s.front).expect("the relay");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    (&stream)
+        .write_all(b"{\"argv\":[\"list\"],\"request_id\":\"call:1\"}\n")
+        .unwrap();
+    let mut space = [0];
+    (&stream)
+        .read_exact(&mut space)
+        .expect("something to read inside the client's bound");
+    assert_eq!(&space, b" ");
+    stream
+}
+
+fn rest(stream: UnixStream) -> String {
+    let mut got = String::new();
+    BufReader::new(stream)
+        .read_to_string(&mut got)
+        .expect("the answer");
+    got.trim_start().to_string()
+}
+
+#[test_id(tds59si)]
+#[test]
+fn a_client_is_kept_waiting_while_the_server_has_not_answered() {
+    let s = server(&[(HELD_OK, "ok", "", false)], clock_relay::CAP);
+    let stream = kept_waiting(&s);
+    s.release.send(()).unwrap();
+    assert!(rest(stream).ends_with("\nok"));
+}
+
+#[test_id(tmd2rwm)]
+#[test]
+fn a_drop_the_client_has_been_kept_waiting_through_is_sent_again_under_the_same_id() {
+    let s = server(
+        &[(HELD_DROP, "", "", false), (0, "ok", "", false)],
+        clock_relay::CAP,
+    );
+    let stream = kept_waiting(&s);
+    s.release.send(()).unwrap();
+    assert!(rest(stream).ends_with("\nok"));
+    assert_eq!(s.seen(), ["call:1", "call:1"]);
 }
 
 #[test_id(t0kzrp5)]
