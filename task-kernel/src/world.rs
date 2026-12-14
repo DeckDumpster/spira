@@ -6,9 +6,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-/// The key of the slots sampling cadence: the flow watcher reads the samples the cockpit's slow tier writes at it.
-pub const SLOTS_CADENCE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS";
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
     pub run_dir: PathBuf,
@@ -31,10 +28,6 @@ pub struct World {
     pub cockpit_view_dir: PathBuf,
     pub metrics_endpoint: Option<String>,
     pub scope_label: String,
-    /// Events per hour the queue stage must keep up; `None` when the operator declares none.
-    pub velocity_floor: Option<f64>,
-    /// Seconds a bead may stay SUBMITTED before review is overdue; `None` when none is declared.
-    pub dwell_limit: Option<u64>,
     pub export_bin: String,
     /// The batch machine is served from the control store, so a round the store does not hold is stale.
     pub batches_on_store: bool,

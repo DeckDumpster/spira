@@ -1971,16 +1971,9 @@ dependencies = [
 name = "reconciler-flow"
 version = "1.0.0"
 dependencies = [
- "reconciler-engine",
- "reconciler-pure",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
  "spira-store",
  "spira-test-id",
  "testkit",
- "toml",
  "tsd",
 ]
 

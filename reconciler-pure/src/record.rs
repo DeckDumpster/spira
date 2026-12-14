@@ -8,12 +8,6 @@ use crate::core::{HysteresisState, RawStatus, Verdict};
 
 pub type StateMap = BTreeMap<String, HysteresisState>;
 
-/// Which streak (`since`) each invariant last alerted for — the persisted half of
-/// [`crate::alert::should_alert`]'s dedup, shared by every caller of the alert path
-/// (reconciler-flow among them) instead of each keeping its own copy of this file
-/// format.
-pub type AlertedSinceMap = BTreeMap<String, u64>;
-
 /// One `reconciler-status` row, owned so a decision made in one place can be pushed from another.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatusRecord {
