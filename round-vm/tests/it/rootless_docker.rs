@@ -626,7 +626,7 @@ mod check_containers {
             .unwrap_or_else(|| done(daemon, &["image", "inspect", "--format", "{{.Id}}", name]))
     }
 
-    struct Unrelated<'a>(&'a Daemon, String);
+    pub(super) struct Unrelated<'a>(pub(super) &'a Daemon, pub(super) String);
 
     impl Drop for Unrelated<'_> {
         fn drop(&mut self) {
@@ -635,11 +635,11 @@ mod check_containers {
         }
     }
 
-    fn running(daemon: &Daemon, id: &str) -> bool {
+    pub(super) fn running(daemon: &Daemon, id: &str) -> bool {
         done(daemon, &["inspect", "--format", "{{.State.Running}}", id]) == "true"
     }
 
-    fn held(daemon: &Daemon, id: &str) -> bool {
+    pub(super) fn held(daemon: &Daemon, id: &str) -> bool {
         let o = docker(daemon, &["container", "inspect", "--format", "{{.Id}}", id]);
         let said = String::from_utf8_lossy(&o.stderr).to_lowercase();
         assert!(
@@ -1075,7 +1075,9 @@ mod check_containers {
 /// An ordinary pass stopped while its testenv fixture is up.
 #[cfg(feature = "docker-rootless")]
 mod pass_fixture {
-    use super::check_containers::{docker, done, image, on_path, run_name, Shared, Tag};
+    use super::check_containers::{
+        done, held, image, on_path, run_name, running, Shared, Tag, Unrelated,
+    };
     use super::fixture_up::{checkout, import};
     use super::{need, Daemon};
     use round_vm::host::{LocalRemote, PASS_GROUP_FILE};
@@ -1085,15 +1087,6 @@ mod pass_fixture {
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-
-    struct Removed<'a>(&'a Daemon, String);
-
-    impl Drop for Removed<'_> {
-        fn drop(&mut self) {
-            docker(self.0, &["kill", &self.1]);
-            docker(self.0, &["rm", "--force", &self.1]);
-        }
-    }
 
     /// The pass's process group, killed with the test.
     struct Group(std::process::Child);
@@ -1111,20 +1104,6 @@ mod pass_fixture {
         fn drop(&mut self) {
             self.kill();
         }
-    }
-
-    fn held(daemon: &Daemon, id: &str) -> bool {
-        let o = docker(daemon, &["container", "inspect", "--format", "{{.Id}}", id]);
-        let said = String::from_utf8_lossy(&o.stderr).to_lowercase();
-        assert!(
-            o.status.success() || said.contains("no such"),
-            "the daemon cannot say whether it holds {id}: {o:?}"
-        );
-        o.status.success()
-    }
-
-    fn running(daemon: &Daemon, id: &str) -> bool {
-        done(daemon, &["inspect", "--format", "{{.State.Running}}", id]) == "true"
     }
 
     /// `testenv` as the ordinary round script runs it, under `home`, held inside its setup exec
@@ -1270,7 +1249,7 @@ mod pass_fixture {
         let shared = Shared::new(&run);
         let tag = Tag(&daemon, format!("localhost/{run}"));
         let other = image(&daemon, &shared.0.join("other"), &tag.1);
-        let unrelated = Removed(
+        let unrelated = Unrelated(
             &daemon,
             done(
                 &daemon,
@@ -1288,7 +1267,7 @@ mod pass_fixture {
         let home: PathBuf = shared.0.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let (mut group, name, _image) = pass(&daemon, &shared.0, &run, &home);
-        let fixture = Removed(
+        let fixture = Unrelated(
             &daemon,
             done(&daemon, &["inspect", "--format", "{{.Id}}", &name]),
         );

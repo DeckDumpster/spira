@@ -1602,8 +1602,12 @@ pub mod fake {
             Some(spira_config::container_backend::Backend::Podman)
         }
         fn gone(&self, id: &str) -> bool {
+            // A container keeps its ID through a rename.
+            let name = id.strip_prefix("id-").unwrap_or(id);
+            let renamed = self.renames.lock().unwrap().clone();
             !*self.daemon_silent.lock().unwrap()
-                && !id.strip_prefix("id-").is_some_and(|n| self.exists(n))
+                && !self.exists(name)
+                && !renamed.iter().any(|(f, t)| f == name && self.exists(t))
         }
         fn inspect(&self, name: &str, format: &str) -> Option<String> {
             if format == "{{.Id}}" && self.exists(name) {

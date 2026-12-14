@@ -126,6 +126,7 @@ rm -rf "$SPIRA_BATCH_RESULTS"; mkdir -p "$SPIRA_BATCH_RESULTS"
 tenv="$HOME/round-work/target/release/testenv"
 set +e
 "#,
+    crate::run::rerun_home_export!(),
     crate::run::round_copy_fn!(),
     crate::run::unit_env_fn!(),
     crate::run::test_docker_fn!(),
@@ -597,6 +598,17 @@ pub fn linger<'s, 'a: 's>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tnbq72a)]
+    #[test]
+    fn an_attribution_rerun_records_its_fixtures_under_the_reruns_home() {
+        let export = format!(
+            "export ROUND_PASS_HOME=\"$HOME/{}\"\n",
+            spira_config::pass_fixtures::RERUN_HOME
+        );
+        let at = REMOTE_ATTR_SCRIPT.find(&export).expect("exported");
+        assert!(at < REMOTE_ATTR_SCRIPT.find("case \"$build\" in").unwrap());
+    }
     use crate::testutil::TempDir;
 
     /// sp-anhnd6: the corpus writes `round-launcher.env` and every rerun sources it; a launcher

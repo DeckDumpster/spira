@@ -743,7 +743,11 @@ mod admission_wait {
     /// `watched` at `up` and while the suite ran.
     fn passed_run(watched: &Path, inside: bool, silent: bool) -> (Seen, Vec<String>) {
         let seen: Seen = Default::default();
+        // Held until the run is over: a detached removal stays in flight under it.
+        let (_in_flight, hold) = std::sync::mpsc::channel::<()>();
+        let hold = std::cell::Cell::new(Some(hold));
         let setup = |rt: &FakeRuntime, _: &Path| {
+            *rt.detached_hold.lock().unwrap() = hold.take();
             let (at_up, pass) = (seen.clone(), watched.to_path_buf());
             *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args| {
                 if args.first().map(String::as_str) == Some("up") {
@@ -817,6 +821,93 @@ mod admission_wait {
         let left = on_record(pass.path());
         assert_eq!(left.len(), 1, "{lines:#?}");
         assert_eq!(left[0].1, Some(format!("id-{}", left[0].0)));
+    }
+
+    #[test_id(t4p8ngv)]
+    #[test]
+    fn a_pass_keeps_the_record_of_a_failed_start_the_daemon_cannot_answer_for() {
+        let pass = testkit::TempDir::new("testenv-pass-failed-up");
+        let home = pass.path().display().to_string();
+        let setup = |rt: &FakeRuntime, _: &Path| {
+            rt.testenv_rc.lock().unwrap().insert("up".into(), 1);
+            *rt.daemon_silent.lock().unwrap() = true;
+        };
+        let (_, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &[("ROUND_PASS_HOME", home.as_str())],
+            &setup,
+            &|| {},
+        );
+        let left = on_record(pass.path());
+        assert_eq!(left.len(), 1, "{lines:#?}");
+        assert_eq!(left[0].1, None, "{lines:#?}");
+    }
+
+    #[test_id(t8sz1kl)]
+    #[test]
+    fn a_pass_records_the_warm_spare_it_claims_and_drops_the_record_once_it_is_gone() {
+        const SPARE: &str = "spira-warm-0-1-2";
+        let _env = testkit::env_read();
+        let pass = testkit::TempDir::new("testenv-pass-spare");
+        let home = pass.path().display().to_string();
+        let seen: Seen = Default::default();
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            let scratch = root.join("run/scratch");
+            fs::create_dir_all(&scratch).unwrap();
+            let spare = crate::warm::Spare {
+                name: SPARE.into(),
+                tag: "tag123".into(),
+                booted: 1,
+            };
+            crate::warm::write_spare(&crate::warm::paths(&scratch, 0).2, &spare).unwrap();
+            rt.containers.lock().unwrap().push(SPARE.into());
+            rt.running_answers(&[Some("true")]);
+            // The claim's mount proof: the spare reads back the nonce written into the slot.
+            let root = root.to_path_buf();
+            rt.on(
+                |r| r.argv[0] == "cat" && r.argv[1].ends_with(crate::warm::NONCE_FILE),
+                move |_| crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: find_file(&root.join("run/scratch"), crate::warm::NONCE_FILE)
+                        .map(|p| fs::read_to_string(p).unwrap())
+                        .unwrap_or_default(),
+                },
+            );
+            let (in_suite, pass) = (seen.clone(), pass.path().to_path_buf());
+            rt.on_suite("test-a.sh", move |_| {
+                in_suite.lock().unwrap().push(on_record(&pass));
+                crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: "TAP version 14\n1..1\nok 1 - one\n".into(),
+                }
+            });
+        };
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh", "--deadline", "600"],
+            "",
+            &[
+                ("SPIRA_TESTENV_WARM_SLOTS", "1"),
+                ("ROUND_PASS_HOME", home.as_str()),
+            ],
+            &setup,
+            &|| {},
+        );
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [vec![(SPARE.to_string(), Some(format!("id-{SPARE}")))]],
+            "{lines:#?}"
+        );
+        assert_eq!(on_record(pass.path()), [], "{lines:#?}");
     }
 
     #[test_id(tsxtdrb)]

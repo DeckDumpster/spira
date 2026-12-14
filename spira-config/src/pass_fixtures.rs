@@ -12,6 +12,10 @@ pub const PASS_HOME_ENV: &str = "ROUND_PASS_HOME";
 /// Under a pass's home. A directory of its own: the check records beside it are shell files.
 pub const RECORDS: &str = "round-containers/fixtures";
 
+/// Under a pass's home: the home its attribution reruns record under. They outlive the pass
+/// script, so only a stop of the whole pass may reap them.
+pub const RERUN_HOME: &str = "round-reruns";
+
 const CID: &str = "cid";
 
 pub fn dir(home: &Path) -> PathBuf {

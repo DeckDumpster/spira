@@ -765,6 +765,14 @@ macro_rules! pass_home_export {
 }
 pub const PASS_HOME_EXPORT: &str = pass_home_export!();
 
+/// The same for an attribution rerun, under [`spira_config::pass_fixtures::RERUN_HOME`].
+macro_rules! rerun_home_export {
+    () => {
+        "export ROUND_PASS_HOME=\"$HOME/round-reruns\"\n"
+    };
+}
+pub(crate) use rerun_home_export;
+
 /// The VM side of a round. The VM is a LAUNCHER (design runtime-is-a-release, sp-dvfea): it
 /// builds the round's tree, stages that build as a release (`release build --bin-dir`, the
 /// same layout production and GitHub CI run, sp-6cbna) and sets `SPIRA_RELEASE` and `PATH`

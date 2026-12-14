@@ -1035,7 +1035,7 @@ fn forget_if_gone(session: &Session, deps: &Deps) {
     };
     let gone = match records::id(record) {
         Ok(Some(id)) => deps.rt.gone(&id),
-        Ok(None) => !deps.rt.exists(&session.name),
+        Ok(None) => deps.rt.gone(&session.name),
         Err(_) => false,
     };
     if !gone {
@@ -2466,6 +2466,12 @@ fn run_recorded(
         ));
         return Finish::fault(2, "pass-record", 0);
     }
+    // A spare is already running: on record with its ID before any other work.
+    let spare_named = if claimed {
+        identify(&session, deps)
+    } else {
+        Ok(())
+    };
 
     // sp-vkmgmx: only a `# requires: testenv` suite uses the instance's systemd user units, so
     // a session whose suites declare none is configured (every suite's SPIRA_TOML) and never
@@ -2492,7 +2498,7 @@ fn run_recorded(
             "claimed warm spare {} (branch {br}) — booted before this trial, torn down after it",
             session.name
         ));
-        match identify(&session, deps) {
+        match spare_named {
             Ok(()) => session.probe(),
             Err(e) => Err(crate::fixture::Fault::Up(e)),
         }

@@ -338,7 +338,8 @@ pub trait ContainerRuntime: Send + Sync {
     fn daemon(&self) -> Option<Backend> {
         None
     }
-    /// Whether the daemon itself says it holds no container `id`; a call that fails is not that.
+    /// Whether the daemon itself says it holds no container `id` (or of that name); a call that
+    /// fails is not that.
     fn gone(&self, _id: &str) -> bool {
         false
     }

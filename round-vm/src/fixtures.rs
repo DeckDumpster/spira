@@ -24,11 +24,28 @@ impl Left {
 }
 
 /// The containers on record under `home`, with the ID of each.
-pub fn held(home: &Path) -> Vec<(PathBuf, String)> {
-    records::all(home)
-        .unwrap_or_default()
-        .into_iter()
+pub fn held(home: &Path, reruns: bool) -> Vec<(PathBuf, String)> {
+    homes(home, reruns)
+        .iter()
+        .flat_map(|h| records::all(h).unwrap_or_default())
         .filter_map(|r| records::id(&r).ok().flatten().map(|id| (r, id)))
+        .collect()
+}
+
+/// The homes a reap covers under a pass's `home`; `reruns` once no attribution rerun may be live.
+fn homes(home: &Path, reruns: bool) -> Vec<PathBuf> {
+    let mut homes = vec![home.to_path_buf()];
+    if reruns {
+        homes.push(home.join(records::RERUN_HOME));
+    }
+    homes
+}
+
+/// [`reap`] over a pass's home, and over its reruns' when `reruns`.
+pub fn reap_pass(home: &Path, reruns: bool, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
+    homes(home, reruns)
+        .iter()
+        .flat_map(|h| reap(h, client))
         .collect()
 }
 

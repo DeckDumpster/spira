@@ -258,10 +258,22 @@ fn reap_checks_verb() -> i32 {
     let Some(home) = std::env::var_os("HOME") else {
         return checks;
     };
-    let home = std::path::Path::new(&home);
-    let mut left = crate::host::reap_entry_containers(home, &crate::host::Client::of);
+    reap_recorded(
+        std::path::Path::new(&home),
+        checks,
+        &crate::host::Client::of,
+    )
+}
+
+/// `reap-checks` after the check records: `checks` is their exit.
+fn reap_recorded(
+    home: &std::path::Path,
+    checks: i32,
+    client: &dyn Fn(&spira_config::container_backend::Backend) -> crate::host::Client,
+) -> i32 {
+    let mut left = crate::host::reap_entry_containers(home, client);
     left.extend(
-        crate::fixtures::reap(home, &crate::host::Client::of)
+        crate::fixtures::reap_pass(home, true, client)
             .iter()
             .map(crate::fixtures::Left::line),
     );
@@ -919,6 +931,21 @@ fn image_check_verb(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tb03dyo)]
+    #[test]
+    fn reap_checks_exits_non_zero_while_a_fixture_it_cannot_remove_stays_on_record() {
+        use spira_config::container_backend::Backend;
+        use spira_config::pass_fixtures as records;
+        let home = testkit::TempDir::new("reap-checks-fixture");
+        let record = records::create(home.path(), "spira-batch-aa", 7, &Backend::Podman).unwrap();
+        records::set_id(&record, "abc123").unwrap();
+        let silent: crate::host::Runner =
+            std::sync::Arc::new(|_: &[String]| Ok(crate::host::reply(1, "", "cannot say")));
+        let client = |backend: &Backend| crate::host::Client::scripted(backend, silent.clone());
+        assert_eq!(reap_recorded(home.path(), 0, &client), 1);
+        assert!(record.exists());
+    }
 
     #[test_id(tdrh7f9)]
     #[test]
