@@ -1054,8 +1054,7 @@ fn file_item_pass(home: &str, item: &str, repo: &str, after_landing: bool, contr
 
 /// The steward reads a replacement applied from an issue-sourced request as it reads its filings.
 fn read_replaced_from_issue(home: &str, item: &str, request: &str) {
-    let (_, shown) = door(&s(&["show", item, "--json"]));
-    let row = bead::parse_show_row(&shown);
+    let row = row_or_retry(item).ok().flatten();
     let repo = row.as_ref().and_then(|r| {
         r.labels
             .iter()
