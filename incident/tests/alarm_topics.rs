@@ -13,6 +13,8 @@ use incident::recovery::ended;
 use runtime::ports::{os_seed, SeededRng, VirtualClock, WallClock};
 use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
 use serde_json::Value;
+use spira_pub::report::retain_within;
+use spira_pub::{topics, Ended};
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -23,8 +25,8 @@ use testkit::held_lane::HeldLane;
 const REFERENCE: &str = "incident:dolt/drop";
 const TOPIC: &str = "alarm/incident:dolt-drop";
 
-/// Publishes as `incident` does, but outwaits a loaded host; a stopped broker is still refused
-/// at once.
+/// `incident`'s write with deadlines load cannot reach; a stopped broker is still refused at
+/// once.
 struct Patient(PathBuf);
 
 impl Retain for Patient {
@@ -36,12 +38,8 @@ impl Retain for Patient {
         options.connect_deadline = patience;
         let publisher =
             spira_pub::Publisher::with("incident", options).map_err(|e| e.to_string())?;
-        match value {
-            Some(value) => publisher.publish(spira_pub::Class::State, topic, value),
-            None => publisher.clear(topic),
-        }
-        .and_then(|()| publisher.flush(patience))
-        .map_err(|e| e.to_string())
+        publisher.ended_values(Ended::Clears, &[topics::ALARMS]);
+        retain_within(&publisher, topic, value, patience).map_err(|e| e.to_string())
     }
 }
 
