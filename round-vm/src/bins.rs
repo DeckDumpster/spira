@@ -178,8 +178,18 @@ pub fn replace_executables(
     };
     let mut name = std::ffi::OsString::from(".");
     name.push(target.file_name().unwrap_or_default());
-    name.push(format!(".installing.{}", std::process::id()));
-    let staging = target.with_file_name(name);
+    name.push(".installing");
+    let staging = target.with_file_name(&name);
+    // One staging name, so a killed install's copy is removed by the next; the lock keeps a
+    // second install off a live one.
+    name.push(".lock");
+    let lock = target.with_file_name(name);
+    let held = lock
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::File::create(&lock))
+        .and_then(|f| f.lock().map(|()| f))
+        .map_err(|e| (lock.clone(), e))?;
     let swapped = assemble(pulled, manifest, &target, &staging).and_then(|()| {
         let moved = if target.exists() {
             exchange(&staging, &target)
@@ -194,6 +204,7 @@ pub fn replace_executables(
             eprintln!("round-vm run: could not remove {}: {e}", staging.display());
         }
     }
+    drop(held);
     swapped
 }
 
@@ -207,9 +218,6 @@ fn assemble(
         let p = p.to_path_buf();
         move |e| (p, e)
     };
-    if let Some(parent) = staging.parent() {
-        fs::create_dir_all(parent).map_err(at(parent))?;
-    }
     let _ = fs::remove_dir_all(staging);
     fs::create_dir(staging).map_err(at(staging))?;
     if target.exists() {

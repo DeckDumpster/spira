@@ -117,7 +117,9 @@ attr)
   cat > "$EX/attr-$a_name.json"
   d="$EX/work/attr-results/${a_name#attr-}"
   mkdir -p "$d"; echo ok > "$d/a.result"
-  [ "$(jq -r .build < "$EX/attr-$a_name.json")" != round ] || stage_release "$(cat "$EX/checkouts/$a_name")" "$d" ;;
+  [ "$(jq -r .build < "$EX/attr-$a_name.json")" != round ] || stage_release "$(cat "$EX/checkouts/$a_name")" "$d"
+  [ -e "$EX/attr-red" ] && exit 1
+  [ -e "$EX/attr-build-failed" ] && exit 4 ;;
 fetch)
   [ -e "$EX/running" ] && touch "$EX/fetched-during-run"
   [ "$a_path" = round-bins/ ] && [ -e "$EX/bins-fail" ] && { echo "bins link torn" >&2; exit 3; }
@@ -1711,9 +1713,9 @@ fn a_pass_whose_binaries_were_not_collected_is_collected_again_without_running_a
 }
 
 /// The `rc=` line of one attribution rerun over an executor whose binaries cannot be fetched.
-fn attribution_rc(tag: &str, build: &str, marker: Option<&str>) -> String {
+fn attribution_rc(tag: &str, build: &str, markers: &[&str]) -> String {
     let f = ready(tag);
-    if let Some(marker) = marker {
+    for marker in markers {
         put(&f.executor(), marker);
     }
     let spool = f.dir.path().join("spool");
@@ -1749,22 +1751,39 @@ fn attribution_rc(tag: &str, build: &str, marker: Option<&str>) -> String {
 #[test_id(tlae1qu)]
 #[test]
 fn a_round_rerun_counts_only_with_its_binaries_collected_complete() {
-    assert_eq!(attribution_rc("attr-bins-ok", "round", None), "rc=0");
+    assert_eq!(attribution_rc("attr-bins-ok", "round", &[]), "rc=0");
     for marker in ["bins-fail", "bins-missing", "bins-partial"] {
         let tag = format!("attr-{marker}");
-        assert_eq!(
-            attribution_rc(&tag, "round", Some(marker)),
-            "rc=2",
-            "{marker}"
-        );
+        assert_eq!(attribution_rc(&tag, "round", &[marker]), "rc=2", "{marker}");
     }
+}
+
+#[test_id(t6wx9qx)]
+#[test]
+fn a_red_round_rerun_needs_its_binaries_and_a_failed_build_keeps_its_own_code() {
+    assert_eq!(
+        attribution_rc("attr-red-ok", "round", &["attr-red"]),
+        "rc=1"
+    );
+    assert_eq!(
+        attribution_rc("attr-red-bins", "round", &["attr-red", "bins-fail"]),
+        "rc=2"
+    );
+    assert_eq!(
+        attribution_rc(
+            "attr-built-not",
+            "round",
+            &["attr-build-failed", "bins-fail"]
+        ),
+        "rc=4"
+    );
 }
 
 #[test_id(tst4r9u)]
 #[test]
 fn a_rerun_that_builds_no_release_needs_no_binaries() {
     assert_eq!(
-        attribution_rc("attr-artifacts", "artifacts", Some("bins-fail")),
+        attribution_rc("attr-artifacts", "artifacts", &["bins-fail"]),
         "rc=0"
     );
 }

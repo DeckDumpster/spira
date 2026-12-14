@@ -10731,9 +10731,13 @@ mod tests {
         exe(&pulled.join("fakebin"));
         fs::write(pulled.join("not-executable"), "x").unwrap();
         manifest(&pulled, "expectedsha", &[("fakebin", "x")]);
+        let killed = d.path().join("wt/target/.release.installing");
+        exe(&killed.join("leftover"));
         install_bins(&pulled, "expectedsha", Some("expectedsha"), None, &target).unwrap();
         assert!(target.join("fakebin").is_file());
         assert!(!target.join("not-executable").exists());
+        assert!(!killed.exists());
+        assert!(!target.join("leftover").exists());
         let none = install_bins(
             &d.path().join("absent"),
             "expectedsha",
@@ -10745,6 +10749,7 @@ mod tests {
         assert!(none.contains(crate::bins::MANIFEST_FILE), "{none}");
     }
 
+    // In this tier because the round script's functions are private to this module.
     #[test_id(ty7du98)]
     #[test]
     fn what_the_round_script_stages_is_accepted_as_the_build_of_its_tree() {
@@ -14011,6 +14016,33 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(fx.fp.live_vms().len(), 1, "the VM is kept for its results");
     }
 
+    #[test_id(tzne9jq)]
+    #[test]
+    fn a_red_pass_still_leaves_its_binaries_in_the_release() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.rc = Ok(1);
+        assert_eq!(go(&fx, &remote, &round_args(&fx)), 1);
+        assert!(fx.d.path().join("tree/target/release/batcher").is_file());
+    }
+
+    #[test_id(trp0oca)]
+    #[test]
+    fn a_red_pass_of_another_tree_installs_nothing() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.rc = Ok(1);
+        remote.files.insert(
+            "round-work/.runtime/spira/batch-results/",
+            vec![
+                ("KEY/test-a.sh.result", "red 1 2 fp p e 1\n"),
+                ("KEY/batch.meta", "key=KEY\ntree=othersha\n"),
+            ],
+        );
+        assert_eq!(go(&fx, &remote, &round_args(&fx)), 1);
+        assert!(!fx.d.path().join("tree/target/release/batcher").exists());
+    }
+
     #[test_id(tt1sc82)]
     #[test]
     fn a_complete_set_that_cannot_be_installed_is_incomplete_and_changes_nothing() {
@@ -14027,11 +14059,10 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             fs::read_to_string(release.join("stale")).unwrap(),
             "stale bytes"
         );
-        let left: Vec<_> = fs::read_dir(release.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["release"], "no staging directory is left");
+        assert!(
+            !release.with_file_name(".release.installing").exists(),
+            "no staging directory is left"
+        );
         let calls = record.calls.lock().unwrap();
         assert!(calls.contains(&"incomplete r-1".to_string()), "{calls:?}");
     }
