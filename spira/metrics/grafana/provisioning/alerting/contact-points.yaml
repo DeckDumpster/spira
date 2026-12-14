@@ -11,6 +11,16 @@ contactPoints:
           authorization_scheme: Bearer
           authorization_credentials: $__file{/run/alarm-token}
   - orgId: 1
+    name: spira-page-cleared
+    receivers:
+      - uid: spira-page-cleared-webhook
+        type: webhook
+        settings:
+          url: $__env{SPIRA_ALARM_URL}
+          httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: $__file{/run/alarm-token}
+  - orgId: 1
     name: spira-alert-path-ping
     receivers:
       - uid: spira-alert-path-ping-webhook

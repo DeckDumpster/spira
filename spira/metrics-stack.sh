@@ -199,14 +199,13 @@ grafana)
     alert_path_at="$(ping_target SPIRA_METRICS_ALERT_PATH_PING_URL)" || exit 2
     concierge_at="$(ping_target SPIRA_METRICS_CONCIERGE_READING_PING_URL)" || exit 2
     escalation_at="$(ping_target SPIRA_METRICS_ESCALATION_URL)" || exit 2
-    # Grafana repeats a resolution for only this long, and a silence that outlasts it swallows it: the
-    # alarm's topic would stay firing.
+    # A silence that outlasts either retention swallows a resolution, and the alarm's topic stays firing.
     start_container grafana "HTTP Server Listen" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
         -e GF_DATABASE_WAL=true \
-        -e GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h \
+        -e GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h -e GF_UNIFIED_ALERTING_NOTIFICATION_LOG_RETENTION=720h \
         -e "SPIRA_ALARM_URL=http://$alarms_at/grafana" \
         -e "SPIRA_METRICS_ALERT_PATH_PING_URL=$alert_path_at" -e "SPIRA_METRICS_CONCIERGE_READING_PING_URL=$concierge_at" \
         -e "SPIRA_METRICS_ESCALATION_URL=$escalation_at" \

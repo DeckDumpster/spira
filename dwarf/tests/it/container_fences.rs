@@ -594,6 +594,7 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         "GF_AUTH_ANONYMOUS_ENABLED=false",
         "GF_DATABASE_WAL=true",
         "GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h",
+        "GF_UNIFIED_ALERTING_NOTIFICATION_LOG_RETENTION=720h",
         "SPIRA_ALARM_URL=http://192.0.2.1:9433/grafana",
         "SPIRA_METRICS_ALERT_PATH_PING_URL=http://192.0.2.1:9",
         "SPIRA_METRICS_CONCIERGE_READING_PING_URL=http://192.0.2.1:9",

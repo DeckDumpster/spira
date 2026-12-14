@@ -696,19 +696,20 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
 
 #[test_id(tdcklke)]
 #[test]
-fn grafana_keeps_repeating_a_resolution_for_longer_than_a_silence_lasts() {
+fn grafana_keeps_a_resolution_deliverable_for_longer_than_a_silence_lasts() {
     let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
 
     let out = u.run(&["grafana"]);
 
     let calls = u.log("client.log");
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("-e GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h ")),
-        "{calls:?} {}",
-        stderr(&out)
-    );
+    for setting in ["RESOLVED_ALERT_RETENTION", "NOTIFICATION_LOG_RETENTION"] {
+        let arg = format!("-e GF_UNIFIED_ALERTING_{setting}=720h ");
+        assert!(
+            calls.iter().any(|c| c.contains(&arg)),
+            "{setting}: {calls:?} {}",
+            stderr(&out)
+        );
+    }
 }
 
 #[test_id(ts65aw3)]
@@ -800,6 +801,8 @@ fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
 }
 
 const BUS_CONTACT: &str = "spira-page";
+/// The same bus, on a repeat long enough that its notification log outlives a silence.
+const CLEARED_CONTACT: &str = "spira-page-cleared";
 const ALERT_PATH_CONTACT: &str = "spira-alert-path-ping";
 const CONCIERGE_CONTACT: &str = "spira-concierge-reading-ping";
 const ESCALATION_CONTACT: &str = "spira-escalation";
@@ -828,22 +831,6 @@ fn contact<'a>(contacts: &'a [(String, String)], name: &str) -> &'a str {
         .find(|(n, _)| n == name)
         .unwrap_or_else(|| panic!("no contact point {name}"))
         .1
-}
-
-/// Every provisioned rule's own block, by uid.
-fn rules() -> std::collections::BTreeMap<String, String> {
-    let mut rules = std::collections::BTreeMap::new();
-    for entry in std::fs::read_dir(alerting_dir()).unwrap() {
-        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        if !text.contains("rules:") {
-            continue;
-        }
-        for rule in text.split("      - uid: ").skip(1) {
-            let uid = rule.lines().next().unwrap().trim();
-            rules.insert(uid.to_string(), rule.to_string());
-        }
-    }
-    rules
 }
 
 /// The first value of `key` in `block`.
@@ -937,7 +924,7 @@ fn provisioned_rules() -> std::collections::BTreeMap<String, serde_yaml::Value> 
 #[test]
 fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {
     let contacts = contact_points();
-    assert_eq!(contacts.len(), 4, "{contacts:?}");
+    assert_eq!(contacts.len(), 5, "{contacts:?}");
     let bus = contact(&contacts, BUS_CONTACT);
     assert!(bus.contains("url: $__env{SPIRA_ALARM_URL}"), "{bus}");
     assert!(
@@ -945,13 +932,23 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
         "{bus}"
     );
 
+    let settings = |name| {
+        let block = contact(&contacts, name);
+        block[block.find("settings:").unwrap()..].trim_end()
+    };
+    assert_eq!(settings(CLEARED_CONTACT), settings(BUS_CONTACT));
+
     let mut bus_uids = Vec::new();
     let mut pinging = Vec::new();
     for (uid, rule) in provisioned_rules() {
         let receivers: Vec<String> = deliveries(&rule).into_iter().map(|r| r.receiver).collect();
         if receivers.iter().any(|r| r == BUS_CONTACT) {
             assert_eq!(text(&rule["labels"]["spira_rule"]), uid, "{uid}");
-            assert_eq!(receivers, [BUS_CONTACT, ESCALATION_CONTACT], "{uid}");
+            assert!(
+                receivers == [BUS_CONTACT, ESCALATION_CONTACT]
+                    || receivers == [BUS_CONTACT, CLEARED_CONTACT, ESCALATION_CONTACT],
+                "{uid}: {receivers:?}"
+            );
             bus_uids.push(uid);
         } else {
             pinging.push((uid, receivers));
@@ -1025,8 +1022,19 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
         // One group per label set, so each waits its own time and is posted once.
         let escalation = route(ESCALATION_CONTACT, &["..."], &after, "8760h");
         assert_eq!(sent.last(), Some(&escalation), "{uid}");
-        assert_eq!(sent.len(), 2, "{uid}: {sent:?}");
         assert_eq!(sent[0].receiver, BUS_CONTACT, "{uid}");
+        // The log entry that carries a resolution past a silence lives twice the repeat.
+        let kept: Vec<&Route> = sent
+            .iter()
+            .filter(|r| r.receiver != ESCALATION_CONTACT && r.repeat_interval == "8760h")
+            .collect();
+        assert_eq!(kept.len(), 1, "{uid}: {sent:?}");
+        let extra = usize::from(sent[0].repeat_interval != "8760h");
+        assert_eq!(sent.len(), 2 + extra, "{uid}: {sent:?}");
+        if extra == 1 {
+            assert_eq!(sent[1].receiver, CLEARED_CONTACT, "{uid}");
+            assert_eq!(sent[1].group_by, sent[0].group_by, "{uid}");
+        }
     }
     for (uid, group_by, repeat) in bus {
         assert_eq!(
@@ -1055,43 +1063,37 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
 #[test_id(tfo43a9)]
 #[test]
 fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
-    let rules = rules();
-    let rule = |uid: &str| {
-        rules
-            .get(uid)
-            .unwrap_or_else(|| panic!("no rule {uid}"))
-            .as_str()
-    };
+    let rules = provisioned_rules();
+    let rule = |uid: &str| rules.get(uid).unwrap_or_else(|| panic!("no rule {uid}"));
     let alert_path = rule(ALERT_PATH_RULE);
     let concierge = rule(CONCIERGE_RULE);
 
-    // The group header precedes the first rule, which `rules()` drops.
-    let file = std::fs::read_to_string(alerting_dir().join("outside-monitor.yaml")).unwrap();
-    assert_eq!(file.matches("  - orgId:").count(), 1, "{file}");
-    assert_eq!(field(&file, "interval:"), "5m", "{file}");
+    let groups = list(&provisioned("outside-monitor.yaml")["groups"]);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(text(&groups[0]["interval"]), "5m");
 
     for (r, contact_name) in [
         (alert_path, ALERT_PATH_CONTACT),
         (concierge, CONCIERGE_CONTACT),
     ] {
-        assert_eq!(field(r, "receiver:"), contact_name, "{r}");
-        assert_eq!(r.matches("receiver:").count(), 1, "{r}");
-        assert_eq!(field(r, "datasourceUid:"), "spira-vm", "{r}");
-        assert_eq!(field(r, "noDataState:"), "OK", "{r}");
-        assert_eq!(field(r, "execErrState:"), "OK", "{r}");
+        let settings = &r["notification_settings"];
+        assert_eq!(text(&settings["receiver"]), contact_name, "{r:?}");
+        assert_eq!(text(&r["data"][0]["datasourceUid"]), "spira-vm", "{r:?}");
+        assert_eq!(text(&r["noDataState"]), "OK", "{r:?}");
+        assert_eq!(text(&r["execErrState"]), "OK", "{r:?}");
         // A repeat shorter than the group's interval sends at every flush.
-        assert_eq!(field(r, "group_interval:"), "5m", "{r}");
-        assert_eq!(field(r, "repeat_interval:"), "1m", "{r}");
-        assert!(r.contains("evaluator: { type: gt, params: [0] }"), "{r}");
-        assert!(
-            !r.contains("spira_page") && !r.contains("spira-page"),
-            "{r}"
-        );
+        assert_eq!(text(&settings["group_interval"]), "5m", "{r:?}");
+        assert_eq!(text(&settings["repeat_interval"]), "1m", "{r:?}");
+        let evaluator = &r["data"][1]["model"]["conditions"][0]["evaluator"];
+        assert_eq!(text(&evaluator["type"]), "gt", "{r:?}");
+        assert_eq!(evaluator["params"][0].as_i64(), Some(0), "{r:?}");
+        assert!(r["labels"].is_null(), "{r:?}");
     }
 
-    assert_eq!(field(alert_path, "expr:"), "vector(1)");
+    let expression = |r: &serde_yaml::Value| text(&r["data"][0]["model"]["expr"]);
+    assert_eq!(expression(alert_path), "vector(1)");
 
-    let expr = field(concierge, "expr:");
+    let expr = expression(concierge);
     // The names spira-sub pushes: a rename there must turn this red, not silence the check.
     let read = |series: &str| {
         format!(
