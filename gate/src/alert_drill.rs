@@ -1,0 +1,843 @@
+//! `gate alert-drill`: drives each selected Grafana alert rule to firing on a throwaway
+//! VictoriaMetrics and Grafana, and requires its notification at the route's address
+//! (README.md "Alert drills"). `spira/grafana-load.sh` starts it and picks the client.
+
+use serde_yaml::Value;
+use spira_config::bounded::{bounded_for, BoundedChild};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DRILLS: &str = "spira/metrics/alert-drills";
+const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
+/// A change to one of these can move any rule's notification, or how it is observed.
+const EVERY_RULE: [&str; 4] = [
+    "spira/metrics/grafana/provisioning/alerting/policies.yaml",
+    "spira/metrics/grafana/provisioning/alerting/contact-points.yaml",
+    "spira/grafana-load.sh",
+    "gate/src/alert_drill.rs",
+];
+const EVALUATION_SECS: u64 = 10;
+const RECEIVER_PORT: u16 = 9999;
+const AT_ONCE: usize = 4;
+const PROBES: u32 = 30;
+/// A loaded host can be slow to tear a container down, and a leaked one is worse.
+const REMOVE_SECS: u64 = 90;
+const REWRITE: Duration = Duration::from_secs(30);
+const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
+/// busybox `nc -e` puts the connection on stdin and stdout; stderr stays the caller's and is shared
+/// by every connection, so a line longer than one write is written under a lock.
+pub const RECEIVE: &str = r#"#!/bin/sh
+read -r method path rest
+len=0
+while IFS= read -r header; do
+    header=${header%?}
+    [ -n "$header" ] || break
+    case "$header" in [Cc]ontent-[Ll]ength:*) len=$((${header#*:} + 0)) ;; esac
+done
+body=$(head -c "$len" | tr -d '\n')
+printf '%s %s\n' "$path" "$body" > "$0.$$"
+flock "$0.lock" cat "$0.$$" >&2
+rm "$0.$$"
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+"#;
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub uid: String,
+    pub file: String,
+    /// The env var of the contact point's address: the rule's ping route, or the bus.
+    pub route: String,
+}
+
+#[derive(Debug)]
+pub struct Provisioning {
+    pub rules: Vec<Rule>,
+    /// Every contact point's address variable.
+    pub addresses: BTreeSet<String>,
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub series: String,
+    pub value: f64,
+    /// Seconds before the write.
+    pub age: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Drill {
+    Samples(Vec<Sample>),
+    StoreUnreachable,
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key)
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// Reads `(file, content)` pairs of the alerting directory.
+pub fn read_provisioning(files: &[(String, String)]) -> Result<Provisioning, String> {
+    let mut points = BTreeMap::new();
+    let mut bus = None;
+    let mut rules = Vec::new();
+    let docs = files
+        .iter()
+        .map(|(f, c)| {
+            serde_yaml::from_str::<Value>(c)
+                .map(|d| (f, d))
+                .map_err(|e| format!("{f}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (file, doc) in &docs {
+        for point in list(doc, "contactPoints") {
+            let name = text(point, "name").ok_or(format!("{file}: a contact point has no name"))?;
+            for receiver in list(point, "receivers") {
+                let var = receiver
+                    .get("settings")
+                    .and_then(|s| text(s, "url"))
+                    .and_then(|u| u.strip_prefix("$__env{")?.strip_suffix('}'))
+                    .ok_or(format!(
+                        "{file}: contact point {name} has no $__env address the drill can point at its stand-in"
+                    ))?;
+                points.insert(name.to_string(), var.to_string());
+            }
+        }
+        for policy in list(doc, "policies") {
+            bus = text(policy, "receiver").map(str::to_string);
+        }
+    }
+    for (file, doc) in &docs {
+        for rule in list(doc, "groups").flat_map(|g| list(g, "rules")) {
+            let uid = text(rule, "uid").ok_or(format!("{file}: a rule has no uid"))?;
+            let receiver = rule
+                .get("notification_settings")
+                .and_then(|n| text(n, "receiver"))
+                .or(bus.as_deref())
+                .ok_or(format!(
+                    "{file}: rule {uid} has no receiver and no root policy"
+                ))?;
+            let route = points.get(receiver).ok_or(format!(
+                "{file}: rule {uid} routes to {receiver}, which is no contact point"
+            ))?;
+            rules.push(Rule {
+                uid: uid.to_string(),
+                file: (*file).clone(),
+                route: route.clone(),
+            });
+        }
+    }
+    Ok(Provisioning {
+        rules,
+        addresses: points.into_values().collect(),
+    })
+}
+
+/// The rules the changed paths call for.
+pub fn select<'a>(rules: &'a [Rule], changed: &[String]) -> Vec<&'a Rule> {
+    let every = changed.iter().any(|c| EVERY_RULE.contains(&c.as_str()));
+    rules
+        .iter()
+        .filter(|r| {
+            every
+                || changed.iter().any(|c| {
+                    *c == format!("{ALERTING}/{}", r.file)
+                        || *c == format!("{DRILLS}/{}.toml", r.uid)
+                })
+        })
+        .collect()
+}
+
+/// `store = "unreachable"`, or `samples = [{ series, value, age }]`.
+pub fn read_drill(content: &str) -> Result<Drill, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        store: Option<String>,
+        samples: Option<Vec<Sample>>,
+    }
+    let f: File = toml::from_str(content).map_err(|e| e.to_string())?;
+    match (f.store.as_deref(), f.samples) {
+        (Some("unreachable"), None) => Ok(Drill::StoreUnreachable),
+        (None, Some(s)) => Ok(Drill::Samples(s)),
+        _ => Err("a drill holds `samples` or `store = \"unreachable\"`".into()),
+    }
+}
+
+/// The group interval is the one thing of the tree's provisioning the drill changes.
+pub fn hasten(content: &str) -> Result<String, String> {
+    let mut doc: Value = serde_yaml::from_str(content).map_err(|e| e.to_string())?;
+    if let Some(groups) = doc.get_mut("groups").and_then(Value::as_sequence_mut) {
+        for g in groups.iter_mut().filter_map(Value::as_mapping_mut) {
+            g.insert("interval".into(), format!("{EVALUATION_SECS}s").into());
+        }
+    }
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// The exposition text of `samples` as of `now` (seconds).
+pub fn exposition(samples: &[Sample], now: u64) -> String {
+    samples
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {} {}\n",
+                s.series,
+                s.value,
+                now.saturating_sub(s.age) * 1000
+            )
+        })
+        .collect()
+}
+
+/// Whether a line of the stand-in (`/<address var> <webhook body>`) is `rule` firing.
+/// A rule that errs or reads nothing notifies too, which only an unreachable-store drill wants.
+pub fn fired(line: &str, rule: &Rule, drill: &Drill) -> bool {
+    let Some(body) = line
+        .strip_prefix('/')
+        .and_then(|l| l.strip_prefix(rule.route.as_str()))
+        .and_then(|l| l.strip_prefix(' '))
+    else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let view = format!("/grafana/{}/view", rule.uid);
+    body["alerts"].as_array().into_iter().flatten().any(|a| {
+        let name = a["labels"]["alertname"].as_str().unwrap_or("");
+        a["status"] == "firing"
+            && a["generatorURL"]
+                .as_str()
+                .is_some_and(|u| u.contains(&view))
+            && (*drill == Drill::StoreUnreachable
+                || !matches!(name, "DatasourceError" | "DatasourceNoData"))
+    })
+}
+
+/// What a notification that was not the drilled rule's firing was: its route and alert names.
+fn heading(line: &str) -> Option<String> {
+    let (route, body) = line.strip_prefix('/')?.split_once(' ')?;
+    let body = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let names: BTreeSet<&str> = body["alerts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["labels"]["alertname"].as_str())
+        .collect();
+    Some(format!("{route} {names:?}"))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Fired(u64),
+    /// The tree's fault.
+    Red(String),
+    CouldNotRun(String),
+}
+
+/// The exit status and the report: every drilled rule, then the one `fence:` line.
+pub fn report(results: &[(String, Outcome)]) -> (i32, String) {
+    let mut out = String::new();
+    let mut summary = Vec::new();
+    for (uid, outcome) in results {
+        summary.push(match outcome {
+            Outcome::Fired(s) => format!("{uid} {s}s"),
+            Outcome::Red(why) => {
+                out.push_str(&format!("alert-drill: red: {uid}: {why}\n"));
+                format!("{uid} red")
+            }
+            Outcome::CouldNotRun(why) => {
+                out.push_str(&format!("alert-drill: could not run: {uid}: {why}\n"));
+                format!("{uid} not run")
+            }
+        });
+    }
+    out.push_str(&format!(
+        "fence: alert-drill checked {} rules: {}\n",
+        results.len(),
+        summary.join(", ")
+    ));
+    let rc = if results.iter().any(|(_, o)| matches!(o, Outcome::Red(_))) {
+        1
+    } else if results
+        .iter()
+        .any(|(_, o)| matches!(o, Outcome::CouldNotRun(_)))
+    {
+        75
+    } else {
+        0
+    };
+    (rc, out)
+}
+
+struct Args {
+    tree: PathBuf,
+    work: PathBuf,
+    base: Option<String>,
+    head: String,
+    name: String,
+    vm_image: String,
+    grafana_image: String,
+    plugins: Option<PathBuf>,
+    token: PathBuf,
+    remove: Vec<String>,
+    limit: Duration,
+    client: Vec<String>,
+}
+
+fn parse_args(args: &[String]) -> Result<Args, String> {
+    let at = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or("no `-- <client>`")?;
+    let (flags, client) = (&args[..at], args[at + 1..].to_vec());
+    let mut given = BTreeMap::new();
+    let mut force = false;
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--force" {
+            force = true;
+            continue;
+        }
+        let value = it.next().ok_or(format!("{flag} takes a value"))?;
+        given.insert(flag.as_str(), value.clone());
+    }
+    let mut take = |k: &str| given.remove(k).filter(|v| !v.is_empty());
+    let need = |v: Option<String>, k: &str| v.ok_or(format!("no {k}"));
+    let parsed = Args {
+        tree: need(take("--tree"), "--tree")?.into(),
+        work: need(take("--work"), "--work")?.into(),
+        base: take("--base").filter(|_| !force),
+        head: take("--head").unwrap_or_else(|| "HEAD".into()),
+        name: need(take("--name"), "--name")?,
+        vm_image: need(take("--vm-image"), "--vm-image")?,
+        grafana_image: need(take("--grafana-image"), "--grafana-image")?,
+        plugins: take("--plugins").map(PathBuf::from),
+        token: need(take("--token"), "--token")?.into(),
+        remove: need(take("--remove"), "--remove")?
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+        limit: Duration::from_secs(
+            need(take("--limit"), "--limit")?
+                .parse()
+                .map_err(|e| format!("--limit: {e}"))?,
+        ),
+        client,
+    };
+    if let Some(k) = given.keys().next() {
+        return Err(format!("unknown argument: {k}"));
+    }
+    if parsed.client.is_empty() {
+        return Err("no client after --".into());
+    }
+    if !force && parsed.base.is_none() {
+        return Err("no --base and no --force".into());
+    }
+    Ok(parsed)
+}
+
+struct Client<'a> {
+    argv: &'a [String],
+}
+
+impl Client<'_> {
+    fn command(&self, secs: u64, args: &[&str]) -> spira_config::bounded::Bounded {
+        let mut c = bounded_for(&self.argv[0], &secs.to_string());
+        c.args(&self.argv[1..]).args(args);
+        c
+    }
+
+    /// Stdout on success; the last line of stderr otherwise.
+    fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
+        let mut c = self.command(secs, args);
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        if let Some(mut pipe) = child.stdin.take() {
+            // A client that exits without reading says why through its status.
+            let _ = pipe.write_all(stdin.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        Err(format!(
+            "{}: {}",
+            out.status,
+            said.trim().lines().last().unwrap_or("")
+        ))
+    }
+}
+
+/// Removes the drill's containers on every way out; Grafana first, as it lives in the store's
+/// network namespace.
+struct Containers<'a> {
+    client: &'a Client<'a>,
+    remove: &'a [String],
+    names: Vec<String>,
+}
+
+impl Drop for Containers<'_> {
+    fn drop(&mut self) {
+        for name in self.names.iter().rev() {
+            let mut args: Vec<&str> = self.remove.iter().map(String::as_str).collect();
+            args.push(name);
+            if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
+                if self.client.call(5, &["inspect", name], "").is_ok() {
+                    eprintln!("alert-drill: could not remove {name}: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// The end of the Grafana log's warnings and errors about rules and notifications.
+fn complaints(client: &Client, grafana: &str, uid: &str) -> String {
+    let mut logs = client.command(10, &["logs", grafana]);
+    let Ok(out) = logs.output() else {
+        return String::new();
+    };
+    let text = [out.stdout, out.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    let mut lines: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.contains(uid)
+                || (l.contains("logger=ngalert")
+                    && (l.contains("level=error") || l.contains("level=warn")))
+        })
+        .collect();
+    lines.drain(..lines.len().saturating_sub(15));
+    lines.join("\n")
+}
+
+struct Receiving {
+    child: BoundedChild,
+    lines: Receiver<String>,
+}
+
+const PROBE: &str = "/probe";
+
+/// Posts to the stand-in until it says it heard, so that a silent rule is never a deaf receiver.
+fn listening(client: &Client, store: &str, lines: &Receiver<String>) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{RECEIVER_PORT}{PROBE}");
+    let mut last = String::new();
+    for _ in 0..PROBES {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            break;
+        }
+        let post = [
+            "exec",
+            store,
+            "wget",
+            "-q",
+            "-O",
+            "-",
+            "-T",
+            "2",
+            "--post-data=probe",
+            &url,
+        ];
+        if let Err(e) = client.call(10, &post, "") {
+            last = e;
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match lines.recv_timeout(left) {
+                Ok(line) if line.starts_with(PROBE) => return Ok(()),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    Err(format!("the stand-in receiver does not answer {last}"))
+}
+
+impl Drop for Receiving {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+struct Stage {
+    provisioning: PathBuf,
+    hosts: PathBuf,
+    addresses: BTreeSet<String>,
+}
+
+fn write_samples(client: &Client, store: &str, samples: &[Sample]) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    // The store may still be opening its port.
+    let script = format!(
+        "cat > /tmp/samples; i=0; until wget -q -O /dev/null --post-file=/tmp/samples {STORE}; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done" // not a path: inside the container
+    );
+    client
+        .call(
+            60,
+            &["exec", "-i", store, "sh", "-c", &script],
+            &exposition(samples, now()),
+        )
+        .map(drop)
+        .map_err(|e| format!("could not write the drill's samples: {e}"))
+}
+
+fn drill_rule(
+    args: &Args,
+    stage: &Stage,
+    index: usize,
+    rule: &Rule,
+    drill: &Drill,
+) -> Result<Outcome, String> {
+    let client = Client { argv: &args.client };
+    let store = format!("{}-v{index}", args.name);
+    let grafana = format!("{}-g{index}", args.name);
+    let mut held = Containers {
+        client: &client,
+        remove: &args.remove,
+        names: Vec::new(),
+    };
+    let started = Instant::now();
+
+    // An unreachable store is one that listens elsewhere: the namespace still needs its holder.
+    let listen = match drill {
+        Drill::StoreUnreachable => "-httpListenAddr=:8429",
+        Drill::Samples(_) => "-httpListenAddr=:8428",
+    };
+    held.names.push(store.clone());
+    client
+        .call(
+            60,
+            &[
+                "run",
+                "-d",
+                "--name",
+                &store,
+                "--network",
+                "none",
+                "--pull",
+                "never",
+                &args.vm_image,
+                listen,
+                "-search.latencyOffset=0s",
+            ],
+            "",
+        )
+        .map_err(|e| format!("could not start {}: {e}", args.vm_image))?;
+    client
+        .call(
+            30,
+            &[
+                "exec",
+                "-i",
+                &store,
+                "sh",
+                "-c",
+                "cat > /tmp/receive; chmod +x /tmp/receive",
+            ],
+            RECEIVE,
+        )
+        .map_err(|e| format!("could not place the stand-in receiver: {e}"))?;
+    let samples: &[Sample] = match drill {
+        Drill::Samples(s) => s,
+        Drill::StoreUnreachable => &[],
+    };
+    write_samples(&client, &store, samples)?;
+
+    let port = RECEIVER_PORT.to_string();
+    let mut nc = client.command(
+        args.limit.as_secs() + 120,
+        &[
+            "exec",
+            &store,
+            "nc",
+            "-lk",
+            "-p",
+            &port,
+            "-e",
+            "/tmp/receive",
+        ],
+    );
+    nc.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = nc.spawn().map_err(|e| e.to_string())?;
+    let pipe = child
+        .stderr
+        .take()
+        .ok_or("the stand-in receiver has no pipe")?;
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(pipe).split(b'\n') {
+            let Ok(line) = line else { break };
+            if send
+                .send(String::from_utf8_lossy(&line).into_owned())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let receiving = Receiving { child, lines };
+    listening(&client, &store, &receiving.lines)?;
+
+    let mut run: Vec<String> = [
+        "run",
+        "-d",
+        "--name",
+        &grafana,
+        "--network",
+        &format!("container:{store}"),
+        "--pull",
+        "never",
+        "--user",
+        "0:0",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let mut env = vec![
+        format!("GF_UNIFIED_ALERTING_MIN_INTERVAL={EVALUATION_SECS}s"),
+        "GF_ANALYTICS_REPORTING_ENABLED=false".into(),
+        "GF_ANALYTICS_CHECK_FOR_UPDATES=false".into(),
+        "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false".into(),
+        "GF_DATABASE_WAL=true".into(),
+    ];
+    env.extend(
+        stage
+            .addresses
+            .iter()
+            .map(|v| format!("{v}=http://127.0.0.1:{RECEIVER_PORT}/{v}")),
+    );
+    for e in env {
+        run.extend(["-e".into(), e]);
+    }
+    let dashboards = args.tree.join("spira/metrics/grafana/dashboards");
+    let mut mounts = vec![
+        (args.token.as_path(), "/run/alarm-token"), // not a path: inside the container
+        (stage.hosts.as_path(), "/etc/hosts"),      // not a path: inside the container
+        (stage.provisioning.as_path(), "/etc/grafana/provisioning"), // not a path: inside the container
+        (dashboards.as_path(), "/var/lib/grafana-dashboards"), // not a path: inside the container
+    ];
+    if let Some(p) = &args.plugins {
+        mounts.push((p.as_path(), "/var/lib/grafana/plugins")); // not a path: inside the container
+    }
+    for (from, to) in mounts {
+        run.extend(["-v".into(), format!("{}:{to}:ro", from.display())]);
+    }
+    run.push(args.grafana_image.clone());
+    held.names.push(grafana.clone());
+    client
+        .call(60, &run.iter().map(String::as_str).collect::<Vec<_>>(), "")
+        .map_err(|e| format!("could not start {}: {e}", args.grafana_image))?;
+
+    let mut written = Instant::now();
+    let mut heard = BTreeMap::new();
+    loop {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            return Ok(Outcome::CouldNotRun("interrupted".into()));
+        }
+        let Some(left) = args.limit.checked_sub(started.elapsed()) else {
+            break;
+        };
+        match receiving
+            .lines
+            .recv_timeout(left.min(Duration::from_millis(200)))
+        {
+            Ok(line) if fired(&line, rule, drill) => {
+                return Ok(Outcome::Fired(started.elapsed().as_secs()))
+            }
+            Ok(line) => {
+                if let Some(h) = heading(&line) {
+                    *heard.entry(h).or_insert(0u32) += 1;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("the stand-in receiver ended".into()),
+        }
+        if written.elapsed() >= REWRITE {
+            write_samples(&client, &store, samples)?;
+            written = Instant::now();
+        }
+    }
+
+    let running = client
+        .call(5, &["inspect", "-f", "{{.State.Running}}", &grafana], "")
+        .is_ok_and(|s| s.trim() == "true");
+    if !running {
+        return Err(format!(
+            "Grafana was not running after {}s",
+            args.limit.as_secs()
+        ));
+    }
+    listening(&client, &store, &receiving.lines)?;
+    eprintln!(
+        "alert-drill: {}: the stand-in heard: {heard:?}; Grafana's last complaints:\n{}",
+        rule.uid,
+        complaints(&client, &grafana, &rule.uid)
+    );
+    Ok(Outcome::Red(format!(
+        "did not fire within {}s: no notification reached ${}",
+        args.limit.as_secs(),
+        rule.route
+    )))
+}
+
+fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, String> {
+    let range = format!("{base}...{head}");
+    let out = bounded_for("git", "60")
+        .arg("-C")
+        .arg(tree)
+        .args(["diff", "--name-only", &range])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "git diff {range}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+
+/// The tree's alerting files, and a copy of its provisioning with the hastened intervals.
+fn stage(args: &Args) -> Result<(Provisioning, Stage), String> {
+    let provisioning = args.tree.join("spira/metrics/grafana/provisioning");
+    let staged = args.work.join("provisioning");
+    let mut alerting = Vec::new();
+    for dir in ["alerting", "dashboards", "datasources"] {
+        let from = provisioning.join(dir);
+        std::fs::create_dir_all(staged.join(dir)).map_err(|e| e.to_string())?;
+        let Ok(entries) = std::fs::read_dir(&from) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let mut content = std::fs::read_to_string(entry.path())
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if dir == "alerting" {
+                alerting.push((name.clone(), content.clone()));
+                content = hasten(&content).map_err(|e| format!("{name}: {e}"))?;
+            }
+            std::fs::write(staged.join(dir).join(&name), content).map_err(|e| e.to_string())?;
+        }
+    }
+    alerting.sort();
+    let read = read_provisioning(&alerting)?;
+    let hosts = args.work.join("hosts");
+    std::fs::write(
+        &hosts,
+        "127.0.0.1 localhost victoria-metrics victoria-logs\n::1 localhost\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let stage = Stage {
+        provisioning: staged,
+        hosts,
+        addresses: read.addresses.clone(),
+    };
+    Ok((read, stage))
+}
+
+fn run(args: &Args) -> Result<i32, String> {
+    let (read, stage) = stage(args)?;
+    let selected: Vec<&Rule> = match &args.base {
+        Some(base) => select(&read.rules, &changed_paths(&args.tree, base, &args.head)?),
+        None => read.rules.iter().collect(),
+    };
+    let mut results: Vec<(String, Outcome)> = Vec::new();
+    let mut drills = Vec::new();
+    for (index, rule) in selected.iter().enumerate() {
+        let path = format!("{DRILLS}/{}.toml", rule.uid);
+        let drill = std::fs::read_to_string(args.tree.join(&path))
+            .map_err(|_| format!("the rule has no drill ({path})"))
+            .and_then(|c| read_drill(&c).map_err(|e| format!("{path}: {e}")));
+        match drill {
+            Ok(d) => drills.push((index, *rule, d)),
+            Err(why) => results.push((rule.uid.clone(), Outcome::Red(why))),
+        }
+    }
+    for batch in drills.chunks(AT_ONCE) {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::scope(|s| {
+            let running: Vec<_> = batch
+                .iter()
+                .map(|(index, rule, drill)| {
+                    let stage = &stage;
+                    let handle = s.spawn(move || drill_rule(args, stage, *index, rule, drill));
+                    (rule.uid.clone(), handle)
+                })
+                .collect();
+            for (uid, handle) in running {
+                let outcome = match handle.join() {
+                    Ok(Ok(o)) => o,
+                    Ok(Err(why)) => Outcome::CouldNotRun(why),
+                    Err(_) => Outcome::CouldNotRun("the drill panicked".into()),
+                };
+                results.push((uid, outcome));
+            }
+        });
+    }
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        return Ok(130);
+    }
+    results.sort_by(|a, b| a.0.cmp(&b.0));
+    let (rc, out) = report(&results);
+    print!("{out}");
+    Ok(rc)
+}
+
+pub fn main(argv: &[String]) -> i32 {
+    let args = match parse_args(argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("gate alert-drill: {e}");
+            return 2;
+        }
+    };
+    let handler = interrupt as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+    match run(&args) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("alert-drill: red: {e}");
+            1
+        }
+    }
+}

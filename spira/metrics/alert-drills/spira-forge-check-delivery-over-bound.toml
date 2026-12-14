@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_runtime_forge_delivery_to_act_seconds{task="queue.step",kind="check"}', value = 30, age = 60 },
+]
