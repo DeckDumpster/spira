@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod executor;
 pub mod host;
+pub mod job;
 pub mod load;
 pub mod machine;
 pub mod policy_run;
@@ -27,6 +28,7 @@ pub mod spool;
 pub mod telemetry;
 pub mod template;
 pub mod vm_fault;
+pub mod worker;
 
 #[cfg(test)]
 pub mod testutil;

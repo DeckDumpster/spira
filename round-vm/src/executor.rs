@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use spira_config::bounded::Counted as _;
 
+use crate::job::{AttrSpec, BatchSpec};
 use crate::procs::{command, command_within, FileLock};
 use crate::run::{BatchJob, Host, PullError, Remote};
 use crate::spool::{write_atomic, AttrJob};
@@ -369,33 +370,11 @@ impl Executor {
 }
 
 pub(crate) fn job_json(job: &BatchJob) -> String {
-    serde_json::json!({
-        "commit": job.round_sha,
-        "suites": job.suites,
-        "maxpar": job.maxpar,
-        "toolchain": job.toolchain,
-        "components": job.components,
-        "cache_home": job.cache_home,
-        "testenv_registry": job.testenv_registry,
-        "setup_alarm_secs": job.setup_alarm_secs,
-        "cap_secs": job.cap_secs,
-        "testenv_limits": job.testenv_limits,
-        "pids_limit": job.pids_limit,
-        "testenv_network": job.testenv_network.name(),
-        "tailscale": job.tailscale,
-        "post_guard_secs": job.post_guard_secs,
-        "lint": job.lint,
-        "image_tag": job.image_tag,
-        "ci_entry": job.ci_entry,
-        "ci_image": job.ci_image,
-        "ci_workdir": job.ci_workdir,
-        "fences": job.fences,
-        "deny_list": job.deny_list,
-        "only": job.only,
-        "round_batch": job.round_batch,
-        "members": job.members,
-    })
-    .to_string()
+    crate::job::to_json(&BatchSpec::of(job))
+}
+
+fn attr_json(job: &AttrJob) -> String {
+    crate::job::to_json(&AttrSpec::of(job))
 }
 
 pub struct ExecutorRemote(pub Executor);
@@ -491,14 +470,7 @@ impl Remote for ExecutorRemote {
 
     fn run_attr(&self, _addr: &str, job: &AttrJob) -> Result<i32, String> {
         let ex = &self.0;
-        let body = serde_json::json!({
-            "job": job.job,
-            "name": job.mirror_ref,
-            "suites": job.suites,
-            "build": job.build.word(),
-            "toolchain": job.toolchain,
-        })
-        .to_string();
+        let body = attr_json(job);
         match ex.call(
             "attr",
             &["--name", &job.mirror_ref],
@@ -825,5 +797,138 @@ mod tests {
         assert_eq!(read_driver("release=1\ncontract=\n"), None);
         let d = read_driver(&driver_report()).unwrap();
         assert_eq!(d.contract, build_contract());
+    }
+
+    fn batch_job() -> BatchJob {
+        BatchJob {
+            host_addr: "192.0.2.7".into(),
+            mirror_port: 9430,
+            suites: Some("a,b".into()),
+            maxpar: 3,
+            toolchain: Some("1.2.3".into()),
+            components: vec!["clippy".into(), "rustfmt".into()],
+            cache_home: Some("ctl/cargo".into()),
+            testenv_registry: Some("registry.example/spira".into()),
+            resume_url: None,
+            setup_alarm_secs: 45,
+            cap_secs: 900,
+            testenv_limits: "testenv_suite_cap = 600\n".into(),
+            pids_limit: 77,
+            testenv_network: spira_config::testenv_network::Network::Offline,
+            post_guard_secs: 60,
+            ctr_fit_secs: 12,
+            lint: true,
+            image_tag: Some("abc123".into()),
+            ssh_log: PathBuf::from("ssh.log"),
+            round_ref: "refs/rounds/1-abc".into(),
+            round_sha: "abc".into(),
+            ci_entry: Some("deploy/ci.sh all".into()),
+            ci_image: Some("img:1".into()),
+            ci_workdir: Some("/work".into()),
+            fences: "f\ttrue\n".into(),
+            deny_list: "disabled\ttest:t0aaaaa\tsp-1\t-\n".into(),
+            only: "unit-tests".into(),
+            round_batch: "b7".into(),
+            members: vec!["m1".into(), "m2".into()],
+            container: spira_config::container_backend::Backend::Podman,
+            cancel: Default::default(),
+        }
+    }
+
+    #[test_id(thkrvgn)]
+    #[test]
+    fn the_job_json_decodes_to_every_field_the_controller_sent_and_its_contract() {
+        let job = batch_job();
+        let got: BatchSpec = crate::job::decode(&job_json(&job)).unwrap();
+        assert_eq!(
+            got,
+            BatchSpec {
+                commit: "abc".into(),
+                suites: Some("a,b".into()),
+                maxpar: 3,
+                toolchain: Some("1.2.3".into()),
+                components: vec!["clippy".into(), "rustfmt".into()],
+                cache_home: Some("ctl/cargo".into()),
+                testenv_registry: Some("registry.example/spira".into()),
+                setup_alarm_secs: 45,
+                cap_secs: 900,
+                testenv_limits: "testenv_suite_cap = 600\n".into(),
+                pids_limit: 77,
+                testenv_network: "offline".into(),
+                post_guard_secs: 60,
+                lint: true,
+                image_tag: Some("abc123".into()),
+                ci_entry: Some("deploy/ci.sh all".into()),
+                ci_image: Some("img:1".into()),
+                ci_workdir: Some("/work".into()),
+                fences: "f\ttrue\n".into(),
+                deny_list: "disabled\ttest:t0aaaaa\tsp-1\t-\n".into(),
+                only: "unit-tests".into(),
+                round_batch: "b7".into(),
+                members: vec!["m1".into(), "m2".into()],
+                contract: build_contract(),
+            }
+        );
+    }
+
+    #[test_id(tf8my6r)]
+    #[test]
+    fn the_attr_body_decodes_to_every_field_the_controller_sent_and_its_contract() {
+        let job = AttrJob {
+            host_addr: "192.0.2.7".into(),
+            mirror_port: 9430,
+            job: "j1".into(),
+            mirror_ref: "attr-j1".into(),
+            suites: "a".into(),
+            build: crate::spool::Build::Unit,
+            toolchain: None,
+        };
+        let got: AttrSpec = crate::job::decode(&attr_json(&job)).unwrap();
+        assert_eq!(
+            got,
+            AttrSpec {
+                job: "j1".into(),
+                name: "attr-j1".into(),
+                suites: "a".into(),
+                build: "unit".into(),
+                toolchain: None,
+                contract: build_contract(),
+            }
+        );
+    }
+
+    #[test_id(trqpwav)]
+    #[test]
+    fn a_job_of_another_contract_or_none_is_refused_naming_both_and_the_release() {
+        let sent = job_json(&batch_job());
+        for (body, theirs) in [
+            (sent.replace(&build_contract(), "0ld"), "contract 0ld"),
+            (
+                sent.replace("\"contract\"", "\"was\""),
+                "no driver contract",
+            ),
+        ] {
+            let said = crate::job::decode::<BatchSpec>(&body).unwrap_err();
+            for part in [
+                theirs,
+                &build_contract(),
+                env!("CARGO_PKG_VERSION"),
+                "install",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+    }
+
+    #[test_id(ts5psbg)]
+    #[test]
+    fn a_job_of_this_contract_that_lacks_or_adds_a_key_is_refused_naming_it() {
+        let sent = job_json(&batch_job());
+        let missing = sent.replace("\"ci_image\":\"img:1\",", "");
+        let said = crate::job::decode::<BatchSpec>(&missing).unwrap_err();
+        assert!(said.contains("ci_image"), "{said}");
+        let extra = sent.replacen('{', "{\"novel\":1,", 1);
+        let said = crate::job::decode::<BatchSpec>(&extra).unwrap_err();
+        assert!(said.contains("novel"), "{said}");
     }
 }
