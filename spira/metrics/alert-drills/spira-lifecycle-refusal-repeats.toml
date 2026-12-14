@@ -1,0 +1,6 @@
+# One branch of the query: the same refusal three times within the hour.
+samples = [
+    { series = 'spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="GatePass",refusal="TipMismatch",from_state="SUBMITTED",key="drill"}', value = 1, age = 180 },
+    { series = 'spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="GatePass",refusal="TipMismatch",from_state="SUBMITTED",key="drill"}', value = 2, age = 120 },
+    { series = 'spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="GatePass",refusal="TipMismatch",from_state="SUBMITTED",key="drill"}', value = 3, age = 60 },
+]

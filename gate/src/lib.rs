@@ -8,6 +8,7 @@ extern crate spira_test_id;
 /// The transcript line naming the landing-ref commit the gate merged the branch onto.
 pub const BASE_LINE: &str = "gate: BASE=";
 
+pub mod alert_drill;
 pub mod buildtiming;
 pub mod cert;
 pub mod cgroup;
@@ -60,6 +61,7 @@ pub const USAGE: &str = "usage:
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> (--base <rev> | --all)             refuse an uncounted program start
   gate testenv-image --tree <dir> --base <rev>                      get the testenv image of a tree that changes its inputs
+  gate alert-drill --tree <dir> (--base <rev> | --force) ... -- <client>   fire each changed alert rule from its drill
   gate grafana-log [--follow <copy>] < log                         read a started Grafana's log: 0 provisioned, 1 refused, 3 unfinished
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit

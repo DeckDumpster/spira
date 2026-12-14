@@ -274,6 +274,7 @@ mod admission_wait {
             testenv_network: get("SPIRA_TESTENV_NETWORK")
                 .map(|v| spira_config::testenv_network::Network::parse(&v).unwrap())
                 .unwrap_or(spira_config::testenv_network::Network::Default),
+            testenv_security: spira_config::testenv_security::FixtureSecurity::Builtin,
             sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
             sandbox_target_keep: num!("SPIRA_TESTENV_SANDBOX_TARGET_KEEP").unwrap_or(24),
             results_retention: spira_config::results_retention::Retention {

@@ -20,6 +20,7 @@ const ACKED: &str = "acked";
 /// of the round, which the recorded pass has already joined.
 const FROM_RECORD: &str = "only";
 const NETWORK: &str = "testenv-network";
+const SECURITY: &str = "testenv-fixture-security";
 const EXECUTOR: &str = "executor";
 
 /// A snapshot's rows without its `#` header lines: the header carries the query time, which is not an input.
@@ -85,6 +86,7 @@ impl Inputs {
             ("check-policy".to_string(), context.policy.clone()),
             ("driver".to_string(), context.driver.clone()),
             (NETWORK.to_string(), context.network.clone()),
+            (SECURITY.to_string(), context.fixture_security.clone()),
             (EXECUTOR.to_string(), context.executor.clone()),
         ]);
         if let Some(rc) = selection.round_checks {
@@ -112,8 +114,8 @@ impl Inputs {
             .filter(|n| *n != FROM_RECORD)
             .find(|n| {
                 // A profile nobody could read is evidence of no profile, not even the same one.
-                let unread =
-                    *n == NETWORK && other.get(n).is_some_and(|v| v.starts_with("unreadable"));
+                let unread = [NETWORK, SECURITY].contains(n)
+                    && other.get(n).is_some_and(|v| v.starts_with("unreadable"));
                 unread || self.get(n) != other.get(n)
             })
             .map(|n| {
@@ -299,6 +301,7 @@ mod tests {
             driver: "release=1;contract=c".into(),
             policy: "none".into(),
             network: "default".into(),
+            fixture_security: "[\"builtin\"]".into(),
             executor: "exec/one".into(),
         }
     }

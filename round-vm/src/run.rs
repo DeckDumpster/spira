@@ -3,6 +3,7 @@
 
 use spira_config::bounded::Counted as _;
 use spira_config::testenv_network::Network;
+use spira_config::testenv_security::FixtureSecurity;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
@@ -246,6 +247,7 @@ pub struct BatchJob {
     pub pids_limit: u64,
     /// The controller's fixture network profile; the pass's testenv never takes it from the tree.
     pub testenv_network: Network,
+    pub testenv_security: FixtureSecurity,
     /// The controller's `spira.tailscale`; the pass never takes it from the tree.
     pub tailscale: bool,
     /// Seconds the VM waits for the unit-test job once the cap clock has stopped.
@@ -542,14 +544,37 @@ host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" ent
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#,
-    crate::entry_cid_file!(),
-    r#"
+rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list
 "#,
     round_copy_fn!(),
     container_client_fn!(),
     r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
+# An entry record an earlier pass left is retried on its own daemon, and stays if that fails.
+entry_reap() (
+"#,
+    crate::policy_run::records_client!(),
+    r#"set -a
+for cid_file in "$HOME"/"#,
+    crate::entry_record!(),
+    r#"*.cid; do
+    [ -e "$cid_file" ] || continue
+    rec="${cid_file%.cid}"
+    if [ -s "$cid_file" ] && [ ! -e "$rec" ]; then
+        printf 'round-vm: the CI entry: container %s could not be removed: %s records no daemon; remove the container by hand, then delete %s\n' "$(cat "$cid_file")" "$rec" "$cid_file" >&2
+    else
+        ctr_reap "$rec" "" 'the CI entry' || true
+    fi
+done
+# A podman daemon deletes the id's file with the container, which leaves the daemon file alone.
+for rec in "$HOME"/"#,
+    crate::entry_record!(),
+    r#"*; do
+    case "$rec" in *.cid) continue ;; esac
+    [ -e "$rec.cid" ] || rm -f "$rec"
+done
+)
+entry_reap
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
 ctr_init || exit 2
@@ -610,9 +635,11 @@ t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
 if [ "$image" != "$on_host" ]; then
-timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$HOME/"#,
-    crate::entry_cid_file!(),
-    r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+rec=$(mktemp "$HOME/"#,
+    crate::entry_record!(),
+    r#"-XXXXXX")
+printf 'SPIRA_CONTAINER_BACKEND=%q\nSPIRA_DOCKER_HOST=%q\n' "$ctr_backend" "$ctr_endpoint" > "$rec"
+timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 else
     ( cd ~/round-work && timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 fi
@@ -620,9 +647,7 @@ spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
     # A killed client leaves its container running, which on the host outlives the round.
-    ctr_remove_cid "$HOME/"#,
-    crate::entry_cid_file!(),
-    r#"" >/dev/null 2>&1 || true
+    ctr_remove_cid "${rec:+$rec.cid}" >/dev/null 2>&1 || true
     echo "round-vm: OVER-CAP: guard=ci-entry-cap phase=entry elapsed=${spent}s cap=${9}s — the CI entry ran past the cap" >&2
     echo "over-cap guard=ci-entry-cap phase=entry elapsed=${spent}s cap=${9}s — the CI entry ran past the cap" > "$res/round-fault-kind"
     exit 124
@@ -749,7 +774,8 @@ macro_rules! round_script {
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}"
+probe_fixture=""
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
@@ -784,10 +810,16 @@ phase_failed() {
     [ -n "$fault_phase" ] || { fault_phase="$1"; fault_rc="$2"; }
     echo "round-vm: PHASE-FAILED phase=$1 rc=$2" >&2
 }
+drop_probe_fixture() {
+    [ -n "${probe_fixture:-}" ] || return 0
+    testenv container down --name "$probe_fixture" --volumes --no-grace --force-foreign >&2 || echo "round-vm: the sandbox probe's fixture $probe_fixture was not removed" >&2
+    probe_fixture=""
+}
 round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
     trap - EXIT
     phase_stamp end
+    drop_probe_fixture
     # A copier lives until its input closes, so one already gone died before the script ended.
     [ -z "$script_out_copy" ] || kill -0 "$script_out_copy" 2>/dev/null || dead_copiers=stdout
     [ -z "$script_err_copy" ] || kill -0 "$script_err_copy" 2>/dev/null || dead_copiers="${dead_copiers:+$dead_copiers,}stderr"
@@ -806,6 +838,7 @@ trap round_exit EXIT
 phase preflight
 [ -n "$testenv_limits" ] || { echo "round-vm: the host sent no testenv limits; a round never takes them from the tree's test fixture" >&2; exit 2; }
 case "$testenv_network" in default|offline) ;; *) echo "round-vm: the host sent no testenv network profile ('$testenv_network'); a round never takes it from the tree" >&2; exit 2 ;; esac
+case "$testenv_fixture_security" in '["'*'"]') ;; *) echo "round-vm: the host sent no testenv fixture security profile ('$testenv_fixture_security'); a round never takes it from the tree" >&2; exit 2 ;; esac
 case "$tailscale" in true|false) ;; *) echo "round-vm: the host sent no tailscale setting ('$tailscale'); a round never takes it from the tree" >&2; exit 2 ;; esac
 t_start=$(date +%s)
 export PATH="${cache_home:-$HOME/.cargo}/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1364,6 +1397,7 @@ preflight_cache_root = "$HOME/round-preflight"
 home_repo = "spira"
 batch_maxpar = $maxpar
 testenv_network = "$testenv_network"
+testenv_fixture_security = $testenv_fixture_security
 container_backend = "$ctr_backend"
 docker_host = "$ctr_endpoint"
 tailscale = $tailscale
@@ -1381,7 +1415,7 @@ SPIRA_TOML="$(target/release/release config-stage "$HOME/round-work")" || { echo
 # A layer can name a file in round-work, which an attribution rerun checks out over; the legs read a copy.
 frozen="$HOME/round-config.d"; rm -rf "$frozen"; mkdir -p "$frozen"
 # The controller owns how this round runs: a delta that changes one of these lands, but not here.
-for owned in "container_backend=$ctr_backend" "docker_host=$ctr_endpoint" "testenv_network=$testenv_network" "tailscale=$tailscale"; do
+for owned in "container_backend=$ctr_backend" "docker_host=$ctr_endpoint" "testenv_network=$testenv_network" "testenv_fixture_security=$testenv_fixture_security" "tailscale=$tailscale"; do
     key="${owned%%=*}" want="${owned#*=}"
     staged="$(SPIRA_HOME="$HOME/round-work/spira" SPIRA_TOML="$SPIRA_TOML" target/release/spira-config get "spira.$key")" || staged="(unreadable)"
     [ "$staged" = "$want" ] || echo "round-vm: ROUND-OWNED: the head's config delta makes $key '$staged'; this round runs on '$want'" >&2
@@ -1391,6 +1425,7 @@ cat > "$HOME/round-owned.toml" <<ROUNDOWNED
 container_backend = "$ctr_backend"
 docker_host = "$ctr_endpoint"
 testenv_network = "$testenv_network"
+testenv_fixture_security = $testenv_fixture_security
 tailscale = $tailscale
 ROUNDOWNED
 SPIRA_TOML="$SPIRA_TOML:$HOME/round-owned.toml"
@@ -1419,7 +1454,7 @@ if [ "$got" != "$SPIRA_RELEASE/bin/spira-config" ]; then
 fi
 check_round_owned() {
     local owned key want frozen_value
-    for owned in "container_backend=$ctr_backend" "docker_host=$ctr_endpoint" "testenv_network=$testenv_network" "tailscale=$tailscale"; do
+    for owned in "container_backend=$ctr_backend" "docker_host=$ctr_endpoint" "testenv_network=$testenv_network" "testenv_fixture_security=$testenv_fixture_security" "tailscale=$tailscale"; do
         key="${owned%%=*}" want="${owned#*=}"
         frozen_value="$(spira-config get "spira.$key")" || { echo "round-vm: ROUND-CONFIG: cannot read $key from the round's frozen config; the controller sent '$want'" >&2; exit 2; }
         [ "$frozen_value" = "$want" ] || { echo "round-vm: ROUND-CONFIG: $key is '$frozen_value' in the round's frozen config and '$want' from the controller" >&2; exit 2; }
@@ -1457,17 +1492,30 @@ elif image_id="$(ctr_image_id "localhost/spira-testenv:$tag")"; then
 else
     image_absent_red "round-vm: IMAGE-ABSENT: localhost/spira-testenv:$tag is not on this VM — refusing to cold-build it (law-unexpected-image-builds-are-killed-then-fixed); refresh the template with round-vm template"
 fi
-# sp-7dmcls: the test sandbox (tools/test-sandbox/runner) runs bwrap inside this image under
-# rootful podman, as testenv starts it (unmasked /proc, AppArmor-unconfined). Proved here,
-# before any suite, in bwrap's own words: a refusal now names its cause instead of a red suite.
-if [ "$ctr_backend" = podman ]; then probe_opts=(--security-opt 'unmask=/proc/*' --security-opt apparmor=unconfined); else probe_opts=(); fi
-if [ "$testenv_network" = offline ]; then probe_opts+=(--network none); fi
-if bwrap_probe="$(ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>&1)"; then
+# The test sandbox (tools/test-sandbox/runner) runs bwrap inside a fixture. Proved here, before
+# any suite, in a fixture `testenv container up` starts from the round's own config, so the
+# network and security profile are the ones every suite's fixture gets.
+probe_red() { echo "round-vm: $1: $2" >&2; exit 3; }
+probe_fixture="spira-probe-$$-$t_start"
+probe_up="$(testenv container up --no-build --name "$probe_fixture" --checkout "$HOME/round-work" 2>&1)" ||
+    probe_red BWRAP-PROBE-START-FAILED "the fixture did not start from localhost/spira-testenv:$tag: $probe_up"
+# `up` does not wait for the whole user session, so ask until it is there or the wait is spent.
+probe_session_up() {
+    local ask
+    for ask in $(seq 30); do
+        probe_session="$(testenv container probe --name "$probe_fixture" 2>&1)" && return 0
+        sleep 1
+    done
+    return 1
+}
+probe_session_up ||
+    probe_red BWRAP-PROBE-SESSION-FAILED "spirauser's user session did not come up in the fixture: $probe_up $probe_session $(testenv container exec --name "$probe_fixture" --user spirauser systemctl --user is-system-running 2>&1 || true)"
+if bwrap_probe="$(testenv container exec --name "$probe_fixture" --user spirauser bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>&1)"; then
     echo "round-vm: BWRAP-PROBE: ok — bwrap made its namespaces and /proc inside localhost/spira-testenv:$tag as spirauser" >&2
 else
-    echo "round-vm: BWRAP-PROBE-FAILED: bwrap cannot sandbox a test inside localhost/spira-testenv:$tag: $bwrap_probe" >&2
-    exit 3
+    probe_red BWRAP-PROBE-FAILED "bwrap cannot sandbox a test inside localhost/spira-testenv:$tag: $bwrap_probe"
 fi
+drop_probe_fixture
 setup_secs=$(( $(date +%s) - t_start - unit_build_secs ))
 if [ -n "$registry" ]; then export SPIRA_TESTENV_REGISTRY="$registry"; fi
 disk_report build
@@ -2012,6 +2060,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.ctr_fit_secs.to_string());
     args.push(job.testenv_network.name().to_string());
     args.push(job.tailscale.to_string());
+    args.push(serde_json::Value::from(job.testenv_security.words()).to_string());
     args
 }
 
@@ -5065,6 +5114,7 @@ fn on_vm_run(
         testenv_limits: cfg.testenv_limits.clone(),
         pids_limit: cfg.pids_limit,
         testenv_network: cfg.testenv_network,
+        testenv_security: cfg.testenv_security.clone(),
         tailscale: cfg.tailscale,
         post_guard_secs: cfg.post_guard_secs,
         ctr_fit_secs: cfg.ctr_fit_secs,
@@ -6353,7 +6403,7 @@ mod tests {
             "beside the bubblewrap install"
         );
         let probe = script
-            .find(r#"ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
+            .find(r#"testenv container exec --name "$probe_fixture" --user spirauser bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
             .expect("the round probes bwrap inside its image");
         assert!(
             probe > script.find("phase image").unwrap(),
@@ -6368,9 +6418,9 @@ mod tests {
         let after = &script[probe..probe + 600];
         assert!(line.contains("2>&1"), "bwrap's stderr is captured: {line}");
         assert!(
-            after.contains("BWRAP-PROBE-FAILED")
+            after.contains("probe_red BWRAP-PROBE-FAILED")
                 && after.contains("$bwrap_probe")
-                && after.contains("exit 3"),
+                && script.contains(PROBE_RED),
             "a refused probe fails the round naming bwrap's words: {after}"
         );
     }
@@ -6382,15 +6432,15 @@ mod tests {
         assert!(!script.contains("sysctl -w"), "no host-wide write");
         assert!(!script.contains("apparmor_restrict_unprivileged_userns"));
         let probe = script
-            .find(r#"ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
+            .find(r#"testenv container exec --name "$probe_fixture" --user spirauser bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
             .expect("the round probes bwrap inside its image");
         assert!(probe > script.find("phase image").unwrap());
         assert!(probe < script.find("phase unit-tests").unwrap());
         let after = &script[probe..probe + 600];
         assert!(
-            after.contains("BWRAP-PROBE-FAILED")
+            after.contains("probe_red BWRAP-PROBE-FAILED")
                 && after.contains("$bwrap_probe")
-                && after.contains("exit 3"),
+                && script.contains(PROBE_RED),
             "{after}"
         );
         assert_eq!(LocalRemote::script(&sample_job()), FOREIGN_SCRIPT);
@@ -9348,6 +9398,7 @@ mod tests {
             only: String::new(),
             pids_limit: 32768,
             testenv_network: Network::Default,
+            testenv_security: FixtureSecurity::Builtin,
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
@@ -9393,6 +9444,8 @@ mod tests {
         );
     }
 
+    const BUILTIN_LIST: &str = r#"["builtin"]"#;
+    const PROBE_RED: &str = r#"probe_red() { echo "round-vm: $1: $2" >&2; exit 3; }"#;
     const PASS_DOCKER: &str = "unix:///run/user/1000/docker.sock";
 
     // These run bash because the config writer and the pre-suite check exist only as shell text.
@@ -9427,7 +9480,7 @@ mod tests {
         );
         testkit::write_exe(
             bin.join("spira-config"),
-            "#!/bin/sh\nkey=${2#spira.}\nfor f in $(printf %s \"$SPIRA_TOML\" | tr : ' '); do v=$(sed -n \"s/^$key = //p\" \"$f\"); [ -z \"$v\" ] || out=$v; done\nprintf '%s\\n' \"$out\" | tr -d '\"'\n",
+            "#!/bin/sh\nkey=${2#spira.}\nfor f in $(printf %s \"$SPIRA_TOML\" | tr : ' '); do v=$(sed -n \"s/^$key = //p\" \"$f\"); [ -z \"$v\" ] || out=$v; done\nprintf '%s\\n' \"$out\" | sed 's/^\"\\(.*\\)\"$/\\1/'\n",
         );
         let args: Vec<String> = remote_args(job).iter().map(|a| shell_quote(a)).collect();
         let script = format!(
@@ -9449,14 +9502,15 @@ mod tests {
         (d, spec, err)
     }
 
-    /// `container_backend`, `docker_host`, `testenv_network` and `tailscale` as the layers resolve them.
-    fn round_owned_values(spec: &str) -> [String; 4] {
+    /// The keys the controller owns, as the layers resolve them.
+    fn round_owned_values(spec: &str) -> [String; 5] {
         let doc = spira_config::load(Path::new(spec)).unwrap();
         [
             "container_backend",
             "docker_host",
             "testenv_network",
             "tailscale",
+            "testenv_fixture_security",
         ]
         .map(|k| spira_config::get_path(&doc, &format!("spira.{k}")).unwrap())
     }
@@ -9497,7 +9551,7 @@ mod tests {
         let (_d, spec, err) = frozen_round_config(&docker_offline_job(), None);
         assert_eq!(
             round_owned_values(&spec),
-            ["docker", PASS_DOCKER, "offline", "false"]
+            ["docker", PASS_DOCKER, "offline", "false", BUILTIN_LIST]
         );
         assert!(!err.contains("ROUND-OWNED"), "{err}");
     }
@@ -9516,7 +9570,7 @@ mod tests {
         let (_d, spec, _) = frozen_round_config(&job, None);
         assert_eq!(
             round_owned_values(&spec),
-            ["podman", "", "offline", "false"]
+            ["podman", "", "offline", "false", BUILTIN_LIST]
         );
     }
 
@@ -9528,7 +9582,7 @@ mod tests {
         let (_d, spec, err) = frozen_round_config(&docker_offline_job(), Some(delta));
         assert_eq!(
             round_owned_values(&spec),
-            ["docker", PASS_DOCKER, "offline", "false"]
+            ["docker", PASS_DOCKER, "offline", "false", BUILTIN_LIST]
         );
         for line in [
             "round-vm: ROUND-OWNED: the head's config delta makes container_backend 'podman'; this round runs on 'docker'",
@@ -9548,7 +9602,7 @@ mod tests {
     /// The pre-suite check over a frozen config reading `frozen` for `container_backend`.
     fn round_owned_check(frozen: &str, endpoint: &str) -> std::process::Output {
         let script = format!(
-            "set -Eeuo pipefail\nctr_backend=docker ctr_endpoint={} testenv_network=offline tailscale=false\nspira-config() {{ [ \"$1\" = get ] || {{ case \"$ctr_endpoint\" in unix://*) return 0 ;; *) return 1 ;; esac; }}; case \"$2\" in spira.container_backend) echo {frozen} ;; spira.docker_host) echo \"$ctr_endpoint\" ;; spira.testenv_network) echo offline ;; spira.tailscale) echo false ;; esac; }}\n{}check_round_owned\necho went-on\n",
+            "set -Eeuo pipefail\nctr_backend=docker ctr_endpoint={} testenv_network=offline tailscale=false testenv_fixture_security='[\"builtin\"]'\nspira-config() {{ [ \"$1\" = get ] || {{ case \"$ctr_endpoint\" in unix://*) return 0 ;; *) return 1 ;; esac; }}; case \"$2\" in spira.container_backend) echo {frozen} ;; spira.docker_host) echo \"$ctr_endpoint\" ;; spira.testenv_network) echo offline ;; spira.tailscale) echo false ;; spira.testenv_fixture_security) echo '[\"builtin\"]' ;; esac; }}\n{}check_round_owned\necho went-on\n",
             shell_quote(endpoint),
             script_fn("check_round_owned"),
         );
@@ -9619,58 +9673,233 @@ mod tests {
         }
     }
 
-    /// The argv the round's probe lines hand the container client under `profile`: only the
-    /// shell that runs those lines can say, and it starts nothing but itself.
-    fn probe_argv(backend: &str, profile: &str) -> Vec<String> {
-        let start = REMOTE_SCRIPT
-            .find("if [ \"$ctr_backend\" = podman ]; then probe_opts=")
-            .expect("the probe's options");
-        let end = start
-            + REMOTE_SCRIPT[start..]
-                .find("\n    echo \"round-vm: BWRAP-PROBE: ok")
-                .unwrap();
+    /// The round's own probe lines run under bash over a stand-in `testenv` whose `fail` step
+    /// refuses; returns the exit, stderr and every call made. Only the shell can run shell text.
+    fn run_probe(fail: &str) -> (Option<i32>, String, Vec<String>) {
+        let from = REMOTE_SCRIPT.find(PROBE_RED).expect("the probe");
+        let to = from
+            + REMOTE_SCRIPT[from..]
+                .find("\nsetup_secs=")
+                .expect("its end");
         let script = format!(
-            "set -Eeuo pipefail\nctr_backend={backend} testenv_network={profile} image_id=img\nctr() {{ printf '%s\\n' \"$@\"; }}\n{}\n    printf '%s' \"$bwrap_probe\"\nfi\n",
-            &REMOTE_SCRIPT[start..end]
+            r#"set -Eeuo pipefail
+tag=t t_start=1 probe_fixture=""
+testenv() {{
+    echo "$*" >> "$HOME/calls"
+    case "$2:$*" in
+        up:*) [ {fail} != up ] || {{ echo "engine: invalid CapAdd" >&2; return 1; }} ;;
+        probe:*) [ {fail} != session ] || return 1
+            [ {fail} != late-session ] || [ "$(grep -c '^container probe ' "$HOME/calls")" -ge 3 ] || return 1 ;;
+        exec:*bwrap*) [ {fail} != bwrap ] || {{ echo "bwrap: No permissions to create new namespace" >&2; return 1; }} ;;
+        exec:*) echo "session: offline" ;;
+    esac
+}}
+ctr() {{ echo "ctr $*" >> "$HOME/calls"; }}
+sleep() {{ :; }}
+{}trap drop_probe_fixture EXIT
+{}
+"#,
+            script_fn("drop_probe_fixture"),
+            &REMOTE_SCRIPT[from..to]
         );
+        let home = TempDir::new();
         let out = std::process::Command::new("bash")
             .args(["-c", &script])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout)
+        let calls = fs::read_to_string(home.path().join("calls"))
             .unwrap()
+            .replace(&home.path().display().to_string(), "HOME")
             .lines()
             .map(str::to_string)
-            .collect()
+            .collect();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), err, calls)
+    }
+
+    const PROBE_UP: &str =
+        "container up --no-build --name spira-probe-PID-1 --checkout HOME/round-work";
+
+    fn without_pid(call: &str) -> String {
+        match call.split_once("spira-probe-") {
+            Some((head, tail)) => {
+                let tail = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{head}spira-probe-PID{tail}")
+            }
+            None => call.to_string(),
+        }
+    }
+
+    #[test_id(tnhl8kl)]
+    #[test]
+    fn a_probe_whose_fixture_session_or_bwrap_fails_exits_3_in_that_parts_own_words() {
+        for (fail, line, words) in [
+            ("up", "BWRAP-PROBE-START-FAILED", "engine: invalid CapAdd"),
+            ("session", "BWRAP-PROBE-SESSION-FAILED", "session: offline"),
+            (
+                "bwrap",
+                "BWRAP-PROBE-FAILED",
+                "bwrap: No permissions to create new namespace",
+            ),
+        ] {
+            let (rc, err, calls) = run_probe(fail);
+            assert_eq!(rc, Some(3), "{fail}: {err}");
+            assert!(
+                err.contains(&format!("round-vm: {line}:")) && err.contains(words),
+                "{fail}: {err}"
+            );
+            assert!(
+                calls.iter().any(|c| c.starts_with("container down ")),
+                "{fail}: the fixture is removed: {calls:?}"
+            );
+        }
+        let (rc, err, calls) = run_probe("nothing");
+        assert_eq!(rc, Some(0), "{err}");
+        assert!(err.contains("BWRAP-PROBE: ok"), "{err}");
+        let calls: Vec<String> = calls.iter().map(|c| without_pid(c)).collect();
+        assert_eq!(
+            calls,
+            [
+                PROBE_UP,
+                "container probe --name spira-probe-PID-1",
+                "container exec --name spira-probe-PID-1 --user spirauser bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true",
+                "container down --name spira-probe-PID-1 --volumes --no-grace --force-foreign",
+            ]
+        );
+    }
+
+    #[test_id(t97dwu8)]
+    #[test]
+    fn a_session_that_comes_up_after_the_fixture_started_is_waited_for() {
+        let (rc, err, calls) = run_probe("late-session");
+        assert_eq!(rc, Some(0), "{err}");
+        assert!(err.contains("BWRAP-PROBE: ok"), "{err}");
+        let asks = calls.iter().filter(|c| c.starts_with("container probe "));
+        assert_eq!(asks.count(), 3, "{calls:?}");
+    }
+
+    /// The controller's argument and the frozen config's `get` must spell one list alike.
+    #[test_id(twvdd66)]
+    #[test]
+    fn a_site_list_is_sent_as_the_frozen_configs_get_prints_it() {
+        let words = ["--security-opt", "seccomp=/etc/spira/fixture \"a\".json"]
+            .map(String::from)
+            .to_vec();
+        let job = BatchJob {
+            testenv_security: FixtureSecurity::Site(words.clone()),
+            ..harness_job()
+        };
+        let doc: spira_config::SpiraToml = toml::from_str(&format!(
+            "[spira]\ntestenv_fixture_security = {}\n",
+            toml::Value::from(words)
+        ))
+        .unwrap();
+        assert_eq!(
+            spira_config::get_path(&doc, "spira.testenv_fixture_security"),
+            remote_args(&job).pop()
+        );
+    }
+
+    /// `up` takes the network and security arguments from the config it runs under, so the probe's
+    /// fixture and a suite's are alike when the probe passes none of its own and that config
+    /// declares the controller's.
+    #[test_id(terb079)]
+    #[test]
+    fn the_probes_fixture_is_testenvs_own_up_under_the_controllers_backend_security_and_network() {
+        let site = FixtureSecurity::Site(
+            [
+                "--security-opt",
+                "seccomp=/etc/spira/fixture seccomp.json",
+                "--cap-add",
+                "SYS_ADMIN",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        for container in [
+            Backend::Podman,
+            Backend::Docker {
+                endpoint: PASS_DOCKER.into(),
+            },
+        ] {
+            for security in [FixtureSecurity::Builtin, site.clone()] {
+                for network in [Network::Default, Network::Offline] {
+                    let job = BatchJob {
+                        container: container.clone(),
+                        testenv_security: security.clone(),
+                        testenv_network: network,
+                        ..harness_job()
+                    };
+                    let (_d, spec, err) = frozen_round_config(&job, None);
+                    assert!(!err.contains("ROUND-OWNED"), "{err}");
+                    let [backend, _, profile, _, declared] = round_owned_values(&spec);
+                    assert_eq!(backend, container.name());
+                    assert_eq!(profile, network.name());
+                    let declared: Vec<String> = serde_json::from_str(&declared).unwrap();
+                    assert_eq!(FixtureSecurity::parse(&declared), Ok(security.clone()));
+                }
+            }
+        }
+        let (_, _, calls) = run_probe("nothing");
+        assert_eq!(without_pid(&calls[0]), PROBE_UP);
+        assert!(!calls.iter().any(|c| c.starts_with("ctr ")), "{calls:?}");
+    }
+
+    #[test_id(thq6lcy)]
+    #[test]
+    fn a_script_given_no_fixture_security_profile_exits_2_naming_it() {
+        let line = REMOTE_SCRIPT
+            .lines()
+            .find(|l| l.starts_with("case \"$testenv_fixture_security\" in"))
+            .expect("the check");
+        for (value, code) in [(BUILTIN_LIST, 0), ("", 2), ("builtin", 2), ("[]", 2)] {
+            let out = std::process::Command::new("bash")
+                .args(["-c", &format!("testenv_fixture_security='{value}'\n{line}")])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{value:?}: {out:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr).contains("testenv fixture security profile"),
+                code == 2
+            );
+        }
     }
 
     #[test_id(tn0repu)]
     #[test]
     fn an_offline_rounds_bwrap_probe_runs_with_the_fixtures_network_and_no_other_change() {
-        for backend in ["podman", "docker"] {
-            let usual = probe_argv(backend, "default");
-            assert!(!usual.iter().any(|a| a == "--network"), "{usual:?}");
-            let mut offline = probe_argv(backend, "offline");
-            let at = offline
-                .iter()
-                .position(|a| a == "--network")
-                .unwrap_or_else(|| panic!("no --network: {offline:?}"));
-            let network: Vec<String> = offline.drain(at..at + 2).collect();
-            assert_eq!(network[1], spira_config::testenv_network::OFFLINE_NETWORK);
+        for container in [
+            Backend::Podman,
+            Backend::Docker {
+                endpoint: PASS_DOCKER.into(),
+            },
+        ] {
+            let owned = |testenv_network| {
+                let job = BatchJob {
+                    container: container.clone(),
+                    testenv_network,
+                    ..harness_job()
+                };
+                round_owned_values(&frozen_round_config(&job, None).1)
+            };
+            let usual = owned(Network::Default);
+            let mut offline = owned(Network::Offline);
+            assert_eq!(offline[2], Network::Offline.name());
+            offline[2].clone_from(&usual[2]);
             assert_eq!(offline, usual);
         }
+        let (_, _, calls) = run_probe("nothing");
+        assert!(!calls.iter().any(|c| c.contains("--network")), "{calls:?}");
     }
 
     #[test_id(t4zo14p)]
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true'", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -9827,6 +10056,7 @@ mod tests {
                 ("ctr_fit_secs", job.ctr_fit_secs.to_string()),
                 ("testenv_network", "default".into()),
                 ("tailscale", "true".into()),
+                ("testenv_fixture_security", BUILTIN_LIST.into()),
             ],
         );
     }
@@ -9905,7 +10135,7 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#""${ctr_argv[@]}" run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains("\"${ctr_argv[@]}\" run --cidfile \"$rec.cid\" --rm -v \"$HOME/round-work:$workdir:Z\" -w \"$workdir\" --pids-limit \"$pids_limit\" \"${cache[@]}\" \"${deny[@]}\" \"$image\" bash -c ': > .runtime/spira/batch-results/ci.started; printf \"round-vm: container pids.max %s\\n\" \"$(cat /sys/fs/cgroup/pids.max 2>&1)\"; exec bash -c \"$1\"' round-vm \"$entry\" 2>&1"));
         let marker = format!(
             "bash -c ': > {}{CI_STARTED_FILE}; ",
             REMOTE_RESULTS.trim_start_matches("round-work/")
@@ -10009,14 +10239,14 @@ mod tests {
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true'",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job).ends_with(
-            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true'"
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
         ));
     }
 
@@ -10048,7 +10278,7 @@ mod tests {
             ..sample_job()
         };
         assert!(remote_command(&job).ends_with(
-            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true'"
+            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
         ));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
@@ -10276,7 +10506,7 @@ mod tests {
             .args([
                 "-c",
                 &format!(
-                    "set -euo pipefail\nctr_backend=podman ctr_endpoint= testenv_network=default tailscale=true\ncd \"$HOME/round-work\"\n{}\nprintf %s \"$SPIRA_TOML\"",
+                    "set -euo pipefail\nctr_backend=podman ctr_endpoint= testenv_network=default tailscale=true testenv_fixture_security='[\"builtin\"]'\ncd \"$HOME/round-work\"\n{}\nprintf %s \"$SPIRA_TOML\"",
                     &REMOTE_SCRIPT[from..to]
                 ),
             ])
@@ -10418,6 +10648,7 @@ mod tests {
             .replace("$maxpar", "16")
             .replace("$testenv_limits", "testenv_suite_cap = 600")
             .replace("$testenv_network", "offline")
+            .replace("$testenv_fixture_security", BUILTIN_LIST)
             .replace("$ctr_backend", "podman")
             .replace("$ctr_endpoint", "")
             .replace("$tailscale", "false")
@@ -10522,6 +10753,7 @@ mod tests {
             only: String::new(),
             pids_limit: 1,
             testenv_network: Network::Default,
+            testenv_security: FixtureSecurity::Builtin,
             tailscale: true,
             round_batch: String::new(),
             members: Vec::new(),
@@ -10529,7 +10761,7 @@ mod tests {
             cancel: Default::default(),
         };
         assert!(remote_command(&job).ends_with(
-            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true'"
+            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]'"
         ));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
@@ -11335,6 +11567,7 @@ mod tests {
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 12345,
             testenv_network: Network::Default,
+            testenv_security: FixtureSecurity::Builtin,
             tailscale: true,
             post_guard_secs: 77,
             vm_budget_secs: 300,
@@ -12031,6 +12264,99 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             let found: Vec<&str> = script.lines().filter(|l| tee_words(l) > 0).collect();
             assert!(found.is_empty(), "{name}: {found:?}");
         }
+    }
+
+    #[test_id(tazhion)]
+    #[test]
+    fn a_foreign_pass_retries_the_entry_container_an_earlier_one_left_before_discarding_its_record()
+    {
+        let (from_start, _) = FOREIGN_SCRIPT.split_once("\nctr_init || exit 2\n").unwrap();
+        for (refuses, kept) in [(true, 1), (false, 0)] {
+            let home = TempDir::new();
+            let bin = TempDir::new();
+            testkit::write_exe(
+                bin.path().join("docker"),
+                &format!(
+                    "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
+                ),
+            );
+            let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+            let fixed = "export PATH=\"";
+            let at = from_start.find(fixed).unwrap();
+            let end = at + from_start[at..].find('\n').unwrap();
+            let script = format!(
+                "set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 100 25 26 podman '' 29 30\n{}export PATH=\"{path}\"{}\n",
+                &from_start[..at],
+                &from_start[end..]
+            );
+            fs::write(home.path().join("round-entry.cid"), "earlier").unwrap();
+            fs::write(
+                home.path().join("round-entry"),
+                "SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST=unix:///earlier.sock\n",
+            )
+            .unwrap();
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, &path, &script);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+            let calls = fs::read_to_string(home.path().join("calls")).unwrap_or_default();
+            assert!(
+                calls.contains("-H unix:///earlier.sock rm --force --volumes earlier"),
+                "{calls} / {err}"
+            );
+            let held: Vec<String> = fs::read_dir(home.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("round-entry") && n.ends_with(".cid"))
+                .collect();
+            assert_eq!(held.len(), kept, "{held:?} / {err}");
+            assert_eq!(home.path().join("round-entry").exists(), refuses);
+            if refuses {
+                assert!(err.contains("earlier could not be removed"), "{err}");
+                let record = home.path().join(held[0].trim_end_matches(".cid"));
+                assert!(fs::read_to_string(record).unwrap().contains("earlier.sock"));
+                let left = crate::host::reap_entry_containers(home.path(), &|b| {
+                    crate::host::Client::scripted(
+                        b,
+                        std::sync::Arc::new(|_| Ok(crate::host::reply(1, "", "down"))),
+                    )
+                });
+                assert!(
+                    left[0].contains("earlier"),
+                    "a kept record is still reaped: {left:?}"
+                );
+            }
+        }
+    }
+
+    #[test_id(tojnj25)]
+    #[test]
+    fn a_foreign_entry_cut_at_the_cap_removes_the_container_it_recorded() {
+        let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
+        let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
+        let entry = &FOREIGN_SCRIPT[FOREIGN_SCRIPT.find("\nphase entry\n").unwrap()..];
+        let home = TempDir::new();
+        let bin = TempDir::new();
+        testkit::write_exe(
+            bin.path().join("docker"),
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --cidfile ] && printf cut-id > \"$2\"; shift; done\n",
+        );
+        let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+        // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
+        let script = format!(
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
+            &FOREIGN_SCRIPT[from..to],
+        );
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, &path, &script);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(124), "{err}");
+        let calls = fs::read_to_string(home.path().join("calls")).unwrap();
+        assert!(
+            calls.contains("-H unix:///d.sock rm --force --volumes cut-id"),
+            "{calls} / {err}"
+        );
     }
 
     #[test_id(t7hlvaj)]
@@ -13019,7 +13345,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true'"),
+            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"),
             "{cmd}"
         );
         assert!(!cmd.contains("docker"), "{cmd}");
@@ -13036,7 +13362,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         job.container = pass_container(Some(&plan), crate::host::HOST_HANDLE);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(&format!(" 'docker' '{DOCKER}' '' '120' 'default' 'true'")),
+            cmd.ends_with(&format!(
+                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]'"
+            )),
             "{cmd}"
         );
         assert_eq!(
@@ -13516,7 +13844,9 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let jobs = remote.jobs.lock().unwrap();
         assert!(
             jobs.iter().any(|j| j.starts_with("bash -c ")
-                && j.ends_with(" '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true'")),
+                && j.ends_with(
+                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
+                )),
             "{jobs:?}"
         );
     }

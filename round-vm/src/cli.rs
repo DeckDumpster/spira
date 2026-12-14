@@ -240,10 +240,10 @@ fn fixture_check_verb(args: &[String]) -> i32 {
     }
 }
 
-/// `round-vm reap-checks`: removes the check containers recorded under `$HOME`; a round
-/// executor's `stop` runs it once it has ended the pass's processes.
+/// `round-vm reap-checks`: removes the check and foreign entry containers recorded under `$HOME`;
+/// a round executor's `stop` runs it once it has ended the pass's processes.
 fn reap_checks_verb() -> i32 {
-    match crate::procs::command("bash")
+    let checks = match crate::procs::command("bash")
         .arg("-c")
         .arg(crate::policy_run::reap_script())
         .counted()
@@ -254,6 +254,19 @@ fn reap_checks_verb() -> i32 {
             eprintln!("round-vm reap-checks: bash: {e}");
             2
         }
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return checks;
+    };
+    let left =
+        crate::host::reap_entry_containers(std::path::Path::new(&home), &crate::host::Client::of);
+    for line in &left {
+        eprintln!("{line}");
+    }
+    if checks == 0 && !left.is_empty() {
+        1
+    } else {
+        checks
     }
 }
 

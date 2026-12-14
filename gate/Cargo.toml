@@ -22,6 +22,7 @@ integration = ["incident/integration", "runtime/integration", "spira-pub/integra
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
 sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"
 source-reads = { path = "../source-reads" }

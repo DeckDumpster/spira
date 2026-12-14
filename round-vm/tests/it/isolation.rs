@@ -200,6 +200,7 @@ fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
         testenv_limits: String::new(),
         pids_limit: 100,
         testenv_network: spira_config::testenv_network::Network::Default,
+        testenv_security: spira_config::testenv_security::FixtureSecurity::Builtin,
         tailscale: true,
         post_guard_secs: 0,
         ctr_fit_secs: 5,
