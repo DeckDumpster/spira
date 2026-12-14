@@ -47,6 +47,8 @@ struct FakeBd {
     refuse_create: RefCell<Option<String>>,
     /// The store cannot answer a `by_ref` of this reference.
     fail_by_ref: RefCell<Option<String>>,
+    /// Another filer's `(ref, id)`: it lands after the first `by_ref` of that reference.
+    filed_meanwhile: RefCell<Option<(String, String)>>,
     /// Simulates a labelling defect in `bd` itself: when set, `create()` stores these
     /// labels instead of the ones it was asked to write.
     force_labels: RefCell<Option<Vec<String>>>,
@@ -79,6 +81,13 @@ impl Bd for FakeBd {
             .filter(|b| b["external_ref"] == external_ref)
             .cloned()
             .collect();
+        let meanwhile = self
+            .filed_meanwhile
+            .borrow_mut()
+            .take_if(|(r, _)| r == external_ref);
+        if let Some((r, id)) = meanwhile {
+            self.seed(&r, &id, &[]);
+        }
         Ok(known_refs(&serde_json::Value::Array(rows)).unwrap())
     }
 
@@ -2659,10 +2668,12 @@ fn backfill_refuses_an_unregistered_name_and_a_silent_store() {
 fn backfill_takes_its_repository_only_by_name_of_flag() {
     let parse =
         |words: &[&str]| backfill_args(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
-    assert!(parse(&["pokedex"]).unwrap_err().contains("--repo"));
-    assert!(parse(&[]).unwrap_err().contains("--repo"));
-    assert!(parse(&["--repo"]).is_err());
-    assert!(parse(&["--repo", "pokedex", "--force"]).is_err());
+    let (code, why) = parse(&["pokedex"]).unwrap_err();
+    assert_eq!(code, 2);
+    assert!(why.contains("--repo"), "{why}");
+    assert!(parse(&[]).unwrap_err().1.contains("--repo"));
+    assert_eq!(parse(&["--repo"]).unwrap_err().0, 2);
+    assert_eq!(parse(&["--repo", "pokedex", "--force"]).unwrap_err().0, 2);
     assert_eq!(
         parse(&["--repo", "pokedex", "--dry-run"]),
         Ok(BackfillArgs::Run {
@@ -2671,4 +2682,51 @@ fn backfill_takes_its_repository_only_by_name_of_flag() {
         })
     );
     assert_eq!(parse(&["-h"]), Ok(BackfillArgs::Help));
+}
+
+#[test_id(ty6cgl5)]
+#[test]
+fn backfill_does_not_file_an_issue_another_filer_took_meanwhile() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    *bd.filed_meanwhile.borrow_mut() =
+        Some(("github:acme/widgets#11".to_string(), "sp-other".to_string()));
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(
+        issue_lines(&report),
+        ["tracked #11 sp-other", "filed #12 sp-fake1"]
+    );
+    assert_eq!(creates(&bd), ["create github:acme/widgets#12"]);
+}
+
+#[test_id(tb0ot06)]
+#[test]
+fn backfill_judges_every_issue_and_exits_1_when_a_filing_is_refused() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    *bd.refuse_create.borrow_mut() = Some("no room".to_string());
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(report.code, 1);
+    assert_eq!(creates(&bd).len(), 2);
+    assert!(report.err[0].contains("#11: no room"), "{:?}", report.err);
+}
+
+#[test_id(tl9rrln)]
+#[test]
+fn backfill_looks_up_under_the_configured_spelling_of_the_slug() {
+    let (mut cfg, http, bd, repo) = backfill_world(None);
+    cfg.repo = "Acme/Widgets".to_string();
+    http.set(
+        &url_for(&cfg, "Acme/Widgets"),
+        200,
+        &format!("[{}]", issue_json(11, "OWNER")),
+    );
+    bd.seed("github:Acme/Widgets#11", "sp-x", &[]);
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(issue_lines(&report), ["tracked #11 sp-x"]);
+    assert!(creates(&bd).is_empty());
 }

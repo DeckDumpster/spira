@@ -115,9 +115,9 @@ fn backfill_cmd(args: &[String]) -> ExitCode {
             return ExitCode::from(0);
         }
         Ok(logic::BackfillArgs::Run { repo, dry_run }) => (repo, dry_run),
-        Err(why) => {
+        Err((code, why)) => {
             eprintln!("gh-intake: {why}");
-            return ExitCode::from(2);
+            return ExitCode::from(code);
         }
     };
     let home = match spira_config::resolve::locate_home_for_process() {

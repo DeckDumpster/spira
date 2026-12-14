@@ -632,8 +632,9 @@ gh-intake backfill --repo <name> [--dry-run]
           fetch was refused, or GitHub's rate limit was hit
   exit 2  no --repo, a bare word, or an unknown argument";
 
-/// The words after `backfill`; `Err` is a usage refusal (exit 2).
-pub fn backfill_args(args: &[String]) -> Result<BackfillArgs, String> {
+/// The words after `backfill`; `Err` is the exit code and the refusal.
+pub fn backfill_args(args: &[String]) -> Result<BackfillArgs, (u8, String)> {
+    let usage = |why: String| Err((2, why));
     let mut repo = None;
     let mut dry_run = false;
     let mut words = args.iter();
@@ -643,17 +644,17 @@ pub fn backfill_args(args: &[String]) -> Result<BackfillArgs, String> {
             "--dry-run" => dry_run = true,
             "--repo" => match words.next() {
                 Some(v) if !v.is_empty() && !v.starts_with('-') => repo = Some(v.clone()),
-                _ => return Err("--repo needs a repository name".to_string()),
+                _ => return usage("--repo needs a repository name".to_string()),
             },
             w if !w.starts_with('-') => {
-                return Err(format!("unexpected word {w} — did you mean --repo {w}?"))
+                return usage(format!("unexpected word {w} — did you mean --repo {w}?"))
             }
-            w => return Err(format!("unknown argument: {w}")),
+            w => return usage(format!("unknown argument: {w}")),
         }
     }
     match repo {
         Some(repo) => Ok(BackfillArgs::Run { repo, dry_run }),
-        None => Err("backfill needs --repo <name>".to_string()),
+        None => usage("backfill needs --repo <name>".to_string()),
     }
 }
 
@@ -696,6 +697,12 @@ pub fn backfill(http: &dyn Http, bd: &dyn Bd, repo: &dyn Repo, cfg: &Config, nam
         return r.die(format!(
             "repo:{name} is not a registered repository with a checkout that has a GitHub remote"
         ));
+    };
+    // The pass and intake.gh spell the configured slug their way; refs must match theirs.
+    let slug = if cfg.repo.eq_ignore_ascii_case(&slug) {
+        cfg.repo.clone()
+    } else {
+        slug
     };
     let cfg = Config {
         repo: slug,
