@@ -14,8 +14,6 @@ pub const QUEUE_READ: &str = "source-disk.queue.read";
 pub const REPO_BRANCHES: &str = "source-disk.repo.branches";
 /// The message that asks for the slow-query log's new lines and the spent retry budgets.
 pub const SLOW_QUERY_READ: &str = "source-disk.slow-query.read";
-/// The message that asks for the dolt log's client-drop warnings.
-pub const DOLT_LOG_READ: &str = "source-disk.dolt-log.read";
 /// The message that asks which alarms the intake holds.
 pub const ALARMS_HELD: &str = "source-disk.alarms.held";
 
@@ -362,25 +360,6 @@ pub struct SlowSeen {
     pub log: Option<Tail>,
     /// The retry budgets spent in the window, or why the metrics store could not be read.
     pub spent: Result<Vec<Spent>, String>,
-    pub noted: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Drop {
-    pub at: i64,
-    /// `YYYY-MM-DDTHH:MM` of the warning's own stamp.
-    pub minute: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DoltSeen {
-    /// Whether there is a dolt log.
-    pub present: bool,
-    pub drops: Vec<Drop>,
-    /// The spans a release activation was restarting units, or why they are unknown.
-    pub spans: Result<Vec<(u64, Option<u64>)>, String>,
-    pub window_mins: usize,
-    pub per_min: usize,
     pub noted: Vec<String>,
 }
 

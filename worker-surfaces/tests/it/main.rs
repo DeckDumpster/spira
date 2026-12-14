@@ -702,22 +702,6 @@ fn an_archive_that_cannot_read_a_note_fails_so_that_it_is_asked_again() {
     assert!(!path.exists());
 }
 
-#[test_id(tu3wxxv)]
-#[test]
-fn the_refusals_filing_is_answered_by_the_running_program_and_fails_naming_it_when_it_is_not() {
-    let name = deciders::watch_refusals::FILE;
-    let answered = ask(&effects_over(&world(), true), name, "not a request").unwrap_err();
-    assert!(
-        answered.contains(name) && !answered.contains("not running"),
-        "{answered}"
-    );
-    let down = ask(&effects_over(&world(), false), name, "not a request").unwrap_err();
-    assert!(
-        down.contains(WORKER) && down.contains("not running"),
-        "{down}"
-    );
-}
-
 #[test_id(tjis87w)]
 #[test]
 fn the_config_value_the_running_program_fills_in_is_recorded_as_a_programs_write() {

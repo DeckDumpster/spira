@@ -217,7 +217,7 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
     })
 }
 
-/// Files an amendment ask through the mail the Concierge's and the floor's asks go by.
+/// Files an amendment ask through the mail the Concierge's asks go by.
 fn amendment_delivery() -> Said {
     Box::new(|input| {
         use incident::alarms_pass::{MailPrimary, Message, Primary};

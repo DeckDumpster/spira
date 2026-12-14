@@ -13,12 +13,7 @@
 //! [`dependency`], shared with `watch.transitions`; a waiting bead with no live blocker
 //! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
-//! A second condition, per repo, is held (and stops nothing) when `SPIRA_THROUGHPUT_ABANDON_COUNT`
-//! rounds were abandoned inside `SPIRA_THROUGHPUT_ABANDON_WINDOW` seconds with no landing.
-//!
-//! Two more per-repo conditions page and stop nothing. A repo whose rounds pass CI far more often
-//! than they land (landed under `SPIRA_THROUGHPUT_RATIO_MIN_PCT` per cent of passing runs, once
-//! there are `SPIRA_THROUGHPUT_RATIO_MIN_RUNS` of them) is held, and so is a round that passed and
+//! One per-repo condition pages and stops nothing: a round that passed and
 //! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds. Round record files naming a round
 //! the store has ended, or never held, are removed each tick (`CLEAR`); a file naming a round the
 //! store holds open, or cannot answer for, is refused clearing and held by name. A bare
@@ -41,7 +36,7 @@
 //! (`SPIRA_ACTIVATION_STORE_BOUND`) says nothing; if the store is still unreadable on a later pass past that bound, BLIND is held at once, naming the activation and the bound. A git
 //! failure is never put down to the restart. A git ref read is retried once in the same pass; store reads are not.
 //!
-//! A filed stall episode, an undated waiting bead, an abandon-count breach, a ratio breach and an
+//! A filed stall episode, an undated waiting bead and an
 //! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
 //! `watch/throughput/all`, each in the words it was first held with. Conditions past the stored
 //! row's bound are counted (`and N more`), not named. A dependency wait is a report on
@@ -87,10 +82,6 @@ pub const NO_IDS: &str = "none";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, CLOSE, PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_THROUGHPUT_STALL_SECS",
-    "SPIRA_THROUGHPUT_ABANDON_COUNT",
-    "SPIRA_THROUGHPUT_ABANDON_WINDOW",
-    "SPIRA_THROUGHPUT_RATIO_MIN_PCT",
-    "SPIRA_THROUGHPUT_RATIO_MIN_RUNS",
     "SPIRA_THROUGHPUT_PASSED_GRACE",
     "SPIRA_ACTIVATION_STORE_BOUND",
     "SPIRA_ID_PREFIX",
@@ -108,10 +99,6 @@ pub const BATCHERS: [&str; 2] = ["batcher.local", "batcher.forge"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub stall_s: u64,
-    pub abandon_count: u64,
-    pub abandon_window_s: u64,
-    pub ratio_min_pct: u64,
-    pub ratio_min_runs: u64,
     pub passed_grace_s: u64,
     pub activation_bound_s: u64,
 }
@@ -167,17 +154,13 @@ fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u64) -
     change.map(Effect::Publish)
 }
 
-/// One repo's rounds: over the day, and over the abandon window.
+/// One repo's rounds over the day.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoRounds {
     pub repo: String,
     pub cut: u64,
     pub abandoned: u64,
     pub landed: u64,
-    pub abandoned_recent: u64,
-    pub landed_recent: u64,
-    /// Test passes that ended green over the day, whether or not their round landed.
-    pub green_runs: u64,
 }
 
 /// A round that passed CI and has not reached a landed state, and how long it has sat there.
@@ -267,11 +250,9 @@ pub struct Snapshot {
     /// A store maintenance whose hold is on.
     #[serde(default)]
     pub maintenance: Option<Maintenance>,
-    /// Epoch seconds of the oldest round of the day, and of the oldest abandoned or landed one inside the abandon window: when either leaves its window a count moves.
+    /// Epoch seconds of the oldest round of the day: when it leaves the window a count moves.
     #[serde(default)]
     pub oldest_round: Option<u64>,
-    #[serde(default)]
-    pub oldest_recent_round: Option<u64>,
     /// The refusal the failing read returned; empty when the snapshot is readable.
     #[serde(default)]
     pub why: String,
@@ -363,7 +344,7 @@ impl Default for Carry {
     }
 }
 
-/// The first moment after `now_ms` at which something this snapshot is waiting on lapses: a landing's stall, the blind bound, a passed round's grace, the halt grace, a round leaving the abandon or day window, an activation window.
+/// The first moment after `now_ms` at which something this snapshot is waiting on lapses: a landing's stall, the blind bound, a passed round's grace, the halt grace, a round leaving the day window, an activation window.
 pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
     let now = now_ms / 1000;
     let mut at: Vec<u64> = vec![];
@@ -408,10 +389,6 @@ pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<
         snap.unlanded
             .iter()
             .map(|u| now.saturating_sub(u.age_s) + cfg.passed_grace_s),
-    );
-    at.extend(
-        snap.oldest_recent_round
-            .map(|t| t + cfg.abandon_window_s + 1),
     );
     at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
     at.into_iter()
@@ -540,17 +517,6 @@ fn unlanded_line(u: &Unlanded) -> String {
 fn undated_line(l: &RepoLanding) -> String {
     let bead = l.undated.as_deref().unwrap_or_default();
     format!("P2 {}: data defect — waiting bead {bead} has a null `since` in its lifecycle row (spira-lc list --state SUBMITTED,CERTIFIED,IN_DELIVERY), so its wait is unknown and no stall is judged for it", l.repo)
-}
-
-fn starved_line(r: &RepoRounds, cfg: &Config) -> String {
-    format!(
-        "P0 {}: {} abandoned rounds and 0 landings in {}s — rounds are being cut and thrown away",
-        r.repo, r.abandoned_recent, cfg.abandon_window_s
-    )
-}
-
-fn diluted_line(r: &RepoRounds, cfg: &Config) -> String {
-    format!("P0 {}: {} landed against {} passing test runs in 24h, under {}% — rounds pass and do not land", r.repo, r.landed, r.green_runs, cfg.ratio_min_pct)
 }
 
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
@@ -687,18 +653,6 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         ));
     }
 
-    let starving: Vec<&RepoRounds> = snap
-        .repos
-        .iter()
-        .filter(|r| r.abandoned_recent >= cfg.abandon_count && r.landed_recent == 0)
-        .collect();
-    let diluted: Vec<&RepoRounds> = snap
-        .repos
-        .iter()
-        .filter(|r| {
-            r.green_runs >= cfg.ratio_min_runs && r.landed * 100 < r.green_runs * cfg.ratio_min_pct
-        })
-        .collect();
     // The grace after a halt holds back a new page, never one already standing.
     let stuck: Vec<&Unlanded> = snap
         .unlanded
@@ -743,16 +697,6 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
                 line: undated_line(l),
             }),
     );
-    standing.extend(starving.iter().map(|r| Standing {
-        id: format!("starved/{}", r.repo),
-        subject: r.repo.clone(),
-        line: starved_line(r, cfg),
-    }));
-    standing.extend(diluted.iter().map(|r| Standing {
-        id: format!("diluted/{}", r.repo),
-        subject: r.repo.clone(),
-        line: diluted_line(r, cfg),
-    }));
     standing.extend(stuck.iter().map(|u| Standing {
         id: unlanded_id(&u.batch),
         subject: u.repo.clone(),
@@ -908,17 +852,10 @@ fn complete(
         dated.insert(bead);
     }
     let at_of = |b: &serde_json::Value| b["last_at"].as_i64().map(|t| t.max(0) as u64);
-    let in_window = |b: &&serde_json::Value| {
-        matches!(
-            b["state"].as_str(),
-            Some("ABANDONED" | "LANDED" | "SETTLED")
-        ) && at_of(b).is_some_and(|t| now.saturating_sub(t) <= cfg.abandon_window_s)
-    };
     Completion::Whole(Box::new(Snapshot {
-        repos: rows::round_counts(&batches, now, cfg.abandon_window_s),
+        repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(at_of).min(),
-        oldest_recent_round: batches.iter().filter(in_window).filter_map(at_of).min(),
         landings,
         states,
         blocked,
@@ -1025,10 +962,6 @@ impl Decider for Decide {
         };
         Ok(Config {
             stall_s: number("SPIRA_THROUGHPUT_STALL_SECS")?,
-            abandon_count: number("SPIRA_THROUGHPUT_ABANDON_COUNT")?,
-            abandon_window_s: number("SPIRA_THROUGHPUT_ABANDON_WINDOW")?,
-            ratio_min_pct: number("SPIRA_THROUGHPUT_RATIO_MIN_PCT")?,
-            ratio_min_runs: number("SPIRA_THROUGHPUT_RATIO_MIN_RUNS")?,
             passed_grace_s: number("SPIRA_THROUGHPUT_PASSED_GRACE")?,
             activation_bound_s: number("SPIRA_ACTIVATION_STORE_BOUND")?,
         })

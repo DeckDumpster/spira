@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use decider::{Ask, Decider, Facts};
-use deciders::incident_alarms::{Decide, ATTEMPT, CADENCE_KEY, FLOOR_ASK, NAME, OBSERVE, PAGE, PUBLISH, SECTIONS};
+use deciders::incident_alarms::{Decide, ATTEMPT, CADENCE_KEY, NAME, OBSERVE, PAGE, PUBLISH, SECTIONS};
 use runtime::event::*;
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
@@ -64,6 +64,17 @@ impl runtime::facts::FactSource for Sections {
     }
 }
 
+fn wedged() -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "spira/v1",
+        "kind": "Probe",
+        "metadata": {"name": "p", "owner": "x", "observedAt": "2026-01-01T00:00:00Z", "target_latency": "5m", "max_age": "15m"},
+        "status": {"conditions": [{
+            "type": "Wedged", "status": "True", "reason": "r", "lastTransitionTime": "2026-01-01T00:00:00Z",
+        }]},
+    })
+}
+
 fn below_floor() -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "spira/v1",
@@ -76,7 +87,7 @@ fn below_floor() -> serde_json::Value {
 }
 
 /// The row over a store whose Alarms section is what its publish wrote: the observe answers an
-/// empty attempt record, a page or ask is answered as sent, a publish is a store call.
+/// empty attempt record, a page is answered as sent, a publish is a store call.
 fn rig_over(reg: Registration, besides: Vec<serde_json::Value>) -> TaskRig {
     let store = Arc::new(Mutex::new(None));
     let held = store.clone();
@@ -87,10 +98,6 @@ fn rig_over(reg: Registration, besides: Vec<serde_json::Value>) -> TaskRig {
             serde_json::to_string(&incident_pure::alarms_pass::AttemptReading::default()).map_err(|e| e.to_string())
         })
         .double(PAGE, |_| Ok("paged".into()))
-        .double(FLOOR_ASK, |input| {
-            let send: incident_pure::alarms_pass::Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
-            Ok(format!("{}\tfiled-ask", send.binding.unwrap_or_default()))
-        })
         .double(PUBLISH, move |input| {
             let argv = decider::store_argv(input).ok_or("no argv")?;
             let mut body: serde_json::Value = serde_json::from_str(&argv[7]).map_err(|e| e.to_string())?;
@@ -138,8 +145,8 @@ fn the_directory_alone_declares_the_stream_the_wakes_the_pools_and_what_runs_thr
     assert_eq!(declared.stream.as_deref(), Some("task.incident.alarms"));
     assert_eq!(declared.wakes, ["telemetry/sections/"]);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
-    assert_eq!(declared.signal, [PAGE, FLOOR_ASK]);
-    assert_eq!(declared.effects, [OBSERVE, PAGE, FLOOR_ASK, ATTEMPT, "store.call"]);
+    assert_eq!(declared.signal, [PAGE]);
+    assert_eq!(declared.effects, [OBSERVE, PAGE, ATTEMPT, "store.call"]);
     assert_eq!(declared.pools.get(PAGE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(OBSERVE), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(ATTEMPT), None, "the attempt record runs in the host pool");
@@ -205,26 +212,22 @@ fn under_observe_the_changed_status_is_shadowed_and_the_standing_republish_is_dr
     assert_eq!(journaled_effects(&rig), [EFFECT_SHADOWED]);
 }
 
-#[test_id(tpvrhcx)]
+#[test_id(teu937f)]
 #[test]
-fn under_a_halt_the_publish_is_held_and_the_floors_ask_still_runs() {
-    let mut rig = rig_over(row(), vec![below_floor()]);
+fn under_a_halt_the_publish_is_held_and_the_page_still_runs() {
+    let mut rig = rig_over(row(), vec![wedged()]);
     rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test")).unwrap();
     first_pass_and_the_standing_one(&mut rig);
     assert_eq!(requested(&rig, OBSERVE).len(), 2, "both passes ran");
     assert!(requested(&rig, PUBLISH).is_empty(), "the publish is held while the plane is halted");
-    assert_eq!(requested(&rig, FLOOR_ASK).len(), 1, "the floor's ask runs through the halt");
+    assert_eq!(requested(&rig, PAGE).len(), 1, "the page runs through the halt");
     assert!(journaled_effects(&rig).contains(&EFFECT_HELD.to_string()));
 }
 
-#[test_id(te6hgj9)]
+#[test_id(tj9h39x)]
 #[test]
-fn a_floor_asked_by_the_earlier_release_is_not_asked_again_and_a_fresh_journal_asks_it_once() {
+fn a_journal_holding_the_earlier_releases_floor_rows_resumes_and_asks_nothing_of_them() {
     let (stream, tick) = boot();
-    let mut fresh = rig_over(row(), vec![below_floor()]);
-    fresh.tick(stream, tick.clone()).expect("the pass runs");
-    assert_eq!(requested(&fresh, FLOOR_ASK).len(), 1);
-
     let mut resumed = rig_over(row(), vec![below_floor()]);
     resumed
         .journal
@@ -242,5 +245,9 @@ fn a_floor_asked_by_the_earlier_release_is_not_asked_again_and_a_fresh_journal_a
     resumed.reopen(row()).expect("the runtime restarts");
     resumed.tick(stream, tick).expect("the pass runs");
     assert_eq!(requested(&resumed, OBSERVE).len(), 1, "the pass ran");
-    assert!(requested(&resumed, FLOOR_ASK).is_empty(), "the ask stands, it is not filed twice");
+    assert_eq!(requested(&resumed, PUBLISH).len(), 1);
+    assert_eq!(
+        resumed.requested().iter().filter(|r| r.name != OBSERVE && r.name != PUBLISH).count(),
+        0
+    );
 }
