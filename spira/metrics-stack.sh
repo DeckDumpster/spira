@@ -193,6 +193,7 @@ grafana)
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
+        -e GF_DATABASE_WAL=true \
         -e "SPIRA_ALARM_URL=http://$alarms_at/grafana" \
         -v "$cred:/run/credential:ro" -v "$data/grafana-alarm.credential:/run/alarm-token:ro" -v "$data/grafana:/var/lib/grafana" \
         -v "$HERE/metrics/grafana/provisioning:/etc/grafana/provisioning:ro" \

@@ -5,28 +5,46 @@
 extern crate spira_test_id;
 
 use incident::alarm::REMINDER_S;
-use incident::alarm::{clear, note, raise, Raised};
+use incident::alarm::{clear, note, raise, Raised, Retain};
 use incident::intake::{now_epoch, Env};
 use incident::ports::Mailer;
 use incident::real::RealClock;
 use incident::recovery::ended;
-use runtime::ports::VirtualClock;
+use runtime::ports::{os_seed, SeededRng, VirtualClock, WallClock};
 use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
 use serde_json::Value;
-use spira_pub::report::{Bus, Reporter};
+use spira_pub::report::retain_within;
+use spira_pub::{topics, Ended};
+use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 use testkit::broker::Broker;
 use testkit::held_lane::HeldLane;
 
 const REFERENCE: &str = "incident:dolt/drop";
 const TOPIC: &str = "alarm/incident:dolt-drop";
 
-fn on(broker: &Broker) -> Reporter {
-    Reporter {
-        bus: Bus::At(broker.socket().to_path_buf()),
-        name: "incident".into(),
+/// `incident`'s write with deadlines load cannot reach; a stopped broker is still refused at
+/// once.
+struct Patient(PathBuf);
+
+impl Retain for Patient {
+    fn retain(&self, topic: &str, value: Option<&Value>) -> Result<(), String> {
+        // clock-safe: only ends a hung broker; every outcome is the broker's answer.
+        let patience = Duration::from_secs(3600);
+        let rng = Box::new(SeededRng::new(os_seed()?));
+        let mut options = spira_pub::Options::new(&self.0, Arc::new(WallClock), rng);
+        options.connect_deadline = patience;
+        let publisher =
+            spira_pub::Publisher::with("incident", options).map_err(|e| e.to_string())?;
+        publisher.ended_values(Ended::Clears, &[topics::ALARMS]);
+        retain_within(&publisher, topic, value, patience).map_err(|e| e.to_string())
     }
+}
+
+fn on(broker: &Broker) -> Patient {
+    Patient(broker.socket().to_path_buf())
 }
 
 fn alarms(broker: &Broker) -> Vec<(String, Value)> {
@@ -136,7 +154,6 @@ fn a_clear_the_broker_never_took_keeps_the_entry_for_another_try() {
 fn the_command_line_clears_the_alarm_a_detector_names() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-cli"));
     let state = d.join("incident-alarms.tsv");
-    note(&on(&broker), &state, REFERENCE, "DOLT DROP").unwrap();
     let env = spira_config::process::fixture_metrics_env(
         &d,
         "",
@@ -154,9 +171,17 @@ fn the_command_line_clears_the_alarm_a_detector_names() {
             .envs(env.clone())
             .env("SPIRA_RELEASE", d.join("release"))
             .env("HOME", d.path())
+            .env("SPIRA_INCIDENT_REF", REFERENCE)
             .output()
             .unwrap()
     };
+    let raised = run(&["alarm", "DOLT DROP", "-"]);
+    assert_eq!(
+        String::from_utf8_lossy(&raised.stdout),
+        "noted\n",
+        "{}",
+        String::from_utf8_lossy(&raised.stderr)
+    );
 
     let usage = run(&["alarm", "--clear"]);
     assert_eq!(usage.status.code(), Some(2));
@@ -335,6 +360,7 @@ fn the_command_line_says_noted_then_deduped_and_fails_when_the_broker_takes_noth
         &[
             ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
             ("SPIRA_RUN", d.path().to_str().unwrap()),
+            ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
         ],
     );
     std::fs::create_dir_all(d.join("release/bin")).unwrap();

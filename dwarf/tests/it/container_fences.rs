@@ -592,6 +592,7 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
         "GF_USERS_ALLOW_SIGN_UP=false",
         "GF_AUTH_ANONYMOUS_ENABLED=false",
+        "GF_DATABASE_WAL=true",
         "SPIRA_ALARM_URL=http://192.0.2.1:9433/grafana",
     ]
     .map(|e| format!("-e {e}"))
@@ -600,6 +601,48 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         recorded("grafana"),
         format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana-alarm.credential:/run/alarm-token:ro -v WORK/data/grafana:/var/lib/grafana -v TREE/spira/metrics/grafana/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
     );
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t1hrolk)]
+#[test]
+fn the_launcher_and_the_load_fence_start_grafana_with_a_write_ahead_logged_store() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+        );
+        let (rc, out) = rig.metrics(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        let args = rig.run_args("grafana");
+        assert!(args.iter().any(|a| a == "GF_DATABASE_WAL=true"), "{args:?}");
+
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), PROVISIONED);
+        let (rc, out) = rig.grafana(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        let runs = rig.run_files(".args");
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        let run = std::fs::read_to_string(&runs[0]).unwrap();
+        assert!(run.contains("-e\0GF_DATABASE_WAL=true\0"), "{run:?}");
+    }
+}
+
+#[test_id(tn8edvz)]
+#[test]
+fn the_dashboard_provider_does_not_rescan_files_that_are_fixed_for_the_containers_life() {
+    let provider =
+        std::fs::read_to_string(spira().join("metrics/grafana/provisioning/dashboards/spira.yaml"))
+            .unwrap();
+    let interval: u64 = provider
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("updateIntervalSeconds:"))
+        .expect("the provider sets updateIntervalSeconds")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(interval >= 3600, "{interval}");
 }
 
 // covers: UC-safety-fences-36

@@ -4,5 +4,7 @@ providers:
     folder: Spira
     type: file
     allowUiUpdates: false
+    # The files are mounted read-only from one release; a rescan only reads the store.
+    updateIntervalSeconds: 86400
     options:
       path: /var/lib/grafana-dashboards
