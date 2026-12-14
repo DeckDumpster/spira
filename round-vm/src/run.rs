@@ -668,6 +668,10 @@ daemon_tests() {
     test_daemon_unlock
     return "$rc"
 }
+# A daemon never got (75) is no verdict, so it replaces no red.
+daemon_rc() {
+    if [ "$2" -eq 75 ] && [ "$1" -ne 0 ]; then echo "$1"; else echo "$2"; fi
+}
 "#
         )
     };
@@ -1163,7 +1167,12 @@ last_binary() {
 test_phase_bound() {
     local pid="$1" secs="$2" log="$3" hung="$4" label="$5" guard="$6" end running
     end=$(( $(date +%s) + secs ))
-    while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
+    while kill -0 "$pid" 2>/dev/null; do
+        # A wait for another client of the test daemon has its own deadline and is not this phase's time.
+        [ -z "${test_daemon_waiting:-}" ] || [ ! -e "$test_daemon_waiting" ] || end=$(( $(date +%s) + secs ))
+        [ "$(date +%s)" -lt "$end" ] || break
+        sleep 2
+    done
     kill -0 "$pid" 2>/dev/null || return 0
     running="$(last_binary "$log")"
     log_line "$hung" "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed"
@@ -1530,7 +1539,7 @@ if [ -n "$only" ]; then
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
-        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || { drc=$?; [ "$drc" -eq 75 ] && [ "$rc" -ne 0 ] || rc=$drc; }
+        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$(daemon_rc "$rc" $?)
         [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; kill "$sampler_pid" 2>/dev/null; exit 3; }
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
@@ -1602,13 +1611,15 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
+test_daemon_waiting="$HOME/round-daemon-waiting"
+rm -f "$test_daemon_waiting"
 test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
 integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" || rc=$?
-    daemon_scope=--workspace daemon_tests || { local drc=$?; [ "$drc" -eq 75 ] && [ "$rc" -ne 0 ] || rc=$drc; }
+    daemon_scope=--workspace daemon_tests || rc=$(daemon_rc "$rc" $?)
     return "$rc"
 }
 : > ~/round-integration-tests.log
@@ -1692,7 +1703,7 @@ fi
 if kill -0 "$integ_pid" 2>/dev/null; then echo "round-vm: INTEGRATION-TESTS: waiting (suites done, integration tests still running)" >&2; fi
 test_phase_bound "$integ_pid" "$post_guard" ~/round-integration-tests.log "$integ_hung" INTEGRATION-TESTS integration-post
 wait "$integ_pid"; integ_rc=$?
-if [ "$integ_rc" -eq 75 ]; then
+if [ "$integ_rc" -eq 75 ] && [ "$rc" -eq 0 ]; then
     phase_failed integration-tests 75
     tail -n 5 ~/round-integration-tests.log >&2
     kill "$sampler_pid" 2>/dev/null
@@ -1706,6 +1717,8 @@ write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
 if [ "$integ_rc" -eq 0 ]; then
     echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log | paste -sd+) tests)" >&2
+elif [ "$integ_rc" -eq 75 ]; then
+    echo "round-vm: INTEGRATION-TESTS: the daemon tests did not run, the daemon stayed held; the suites' red stands" >&2
 else
     phase_failed integration-tests "$integ_rc"
     echo "round-vm: INTEGRATION-TESTS: FAIL (integration run rc=$integ_rc):" >&2

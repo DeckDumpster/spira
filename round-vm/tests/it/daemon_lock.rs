@@ -192,3 +192,143 @@ fn the_tests_daemon_tests_starts_are_covered_by_its_lock() {
         "{said}"
     );
 }
+
+#[test_id(taf4pff)]
+#[test]
+fn a_rounds_daemon_probe_waits_for_the_holder_before_it_calls_the_daemon() {
+    let daemon = Daemon::new();
+    std::fs::create_dir_all(daemon.dir.join("round-vm")).unwrap();
+    std::fs::write(
+        daemon.dir.join("round-vm/Cargo.toml"),
+        "docker-rootless = []\n",
+    )
+    .unwrap();
+    testkit::write_exe(
+        daemon.dir.path().join("docker"),
+        "#!/bin/bash\necho called >> \"$HOME/calls\"\necho '[name=rootless]'\n",
+    );
+    let held = File::open(daemon.socket_dir()).unwrap();
+    held.lock().unwrap();
+    let fns = functions(&LOCK) + &script_fn("test_docker_ready");
+    let endpoint = format!(
+        "unix://{}/spira-test-docker.sock",
+        daemon.socket_dir().display()
+    );
+
+    let mut probe = daemon
+        .round("first", &format!("{fns}\ntest_docker_ready"))
+        .env("ROUND_TEST_DOCKER_HOST", endpoint)
+        .env("ROUND_TEST_DOCKER_BIN", daemon.dir.path())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(probe.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    let early = daemon.dir.join("calls").exists();
+    held.unlock().unwrap();
+    said.read_to_string(&mut line).unwrap();
+
+    assert!(probe.wait().unwrap().success(), "{line}");
+    assert!(line.contains("waiting for") && !early, "{line}");
+    assert!(daemon.dir.join("calls").exists(), "{line}");
+}
+
+/// The bound over the integration job, on a clock that jumps 1000s at every sleep.
+#[test_id(t1kpjca)]
+#[test]
+fn the_wait_for_the_daemon_is_not_counted_against_the_integration_phase_bound() {
+    let daemon = Daemon::new();
+    let release = fifo(daemon.dir.join("release"));
+    fifo(daemon.dir.join("said"));
+    let held = File::open(daemon.socket_dir()).unwrap();
+    held.lock().unwrap();
+    let fns = functions(&LOCK) + &script_fn("daemon_tests") + &script_fn("test_phase_bound");
+    let mut round = daemon
+        .round(
+            "second",
+            &format!(
+                r#"test_env() {{ :; }}
+last_binary() {{ :; }}
+log_line() {{ echo "$2" >> "$1"; }}
+now=0 sleeps=0
+date() {{ echo "$now"; }}
+sleep() {{
+    sleeps=$(( sleeps + 1 )); now=$(( now + 1000 ))
+    [ "$sleeps" -lt 2 ] || {{ echo release >&2; read -r _ < "$HOME/release"; wait "$job"; }}
+}}
+test_daemon_waiting=$HOME/waiting
+{fns}
+daemon_tests 2> "$HOME/said" &
+job=$!
+exec 3< "$HOME/said"
+read -r line <&3
+test_phase_bound "$job" 10 "$HOME/log" "$HOME/hung" INTEGRATION-TESTS integration-post
+wait "$job""#
+            ),
+        )
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(round.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("release") && said.read_line(&mut line).unwrap() > 0 {}
+    held.unlock().unwrap();
+    if line.contains("release") {
+        std::fs::write(release, "go\n").unwrap();
+    }
+    said.read_to_string(&mut line).unwrap();
+
+    assert!(round.wait().unwrap().success(), "{line}");
+    assert!(
+        line.contains("release"),
+        "the bound ran out during the wait: {line}"
+    );
+    let hung = std::fs::read_to_string(daemon.dir.join("hung")).unwrap_or_default();
+    assert_eq!(hung, "", "a job waiting on the daemon was killed: {line}");
+}
+
+/// The piece of the round script from `from` through `to`.
+fn script_part(from: &str, to: &str) -> &'static str {
+    let a = REMOTE_SCRIPT.find(from).unwrap();
+    let b = a + REMOTE_SCRIPT[a..].find(to).unwrap() + to.len();
+    &REMOTE_SCRIPT[a..b]
+}
+
+fn bash(script: &str) -> (Option<i32>, String) {
+    let dir = TempDir::new("daemon-rc");
+    let out = Command::new("bash")
+        .args(["-c", &format!("set -uo pipefail\n{script}")])
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
+}
+
+#[test_id(t0v730o)]
+#[test]
+fn a_daemon_never_got_is_no_verdict_and_replaces_no_red() {
+    let rule = script_fn("daemon_rc");
+    let integ_cargo = script_part("\ninteg_cargo() {", "\n}\n");
+    for (tests, daemons, expected) in [(0, 75, 75), (100, 75, 100), (0, 100, 100), (100, 0, 100)] {
+        let (rc, said) = bash(&format!(
+            "{rule}\ntest_env() {{ return {tests}; }}\ndaemon_tests() {{ return {daemons}; }}\n{integ_cargo}\ninteg_cargo"
+        ));
+        assert_eq!(rc, Some(expected), "{tests} {daemons}: {said}");
+    }
+    let wait = "wait \"$integ_pid\"; integ_rc=$?";
+    let after = script_part(wait, "\nphase post\n").replace(wait, "");
+    for (suites, expected) in [(0, "exit=3"), (1, "exit=0 rc=1")] {
+        let (rc, said) = bash(&format!(
+            "integ_rc=75 rc={suites} integ_t0=0 integ_total=0 sampler_pid=0\ninteg_end=none integ_load=none integ_hung=none integ_stream_pid= rdir=none\nphase() {{ :; }}\nphase_failed() {{ :; }}\nkill() {{ :; }}\nwrite_integration_timings() {{ :; }}\nunit_registry_skips() {{ :; }}\ntest_phase_red() {{ echo judged-red; }}\ntrap 'echo exit=$? rc=$rc' EXIT\n{after}\ntrap - EXIT\necho exit=0 rc=$rc"
+        ));
+        assert!(
+            said.contains(expected) && !said.contains("judged-red"),
+            "{suites}: {rc:?} {said}"
+        );
+    }
+}
