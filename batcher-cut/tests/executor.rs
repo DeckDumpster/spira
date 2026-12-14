@@ -21,18 +21,30 @@ while [ $# -gt 0 ]; do
 done
 echo "$verb $a_name $a_commit" >> "$EX/calls"
 [ -e "$EX/down-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
+# A pass that builds a release leaves its tested tree, its binaries and their manifest.
+stage_release() {
+  tree=$(git -C "$EX/../tree" rev-parse "$1^{tree}")
+  echo "tree=$tree" > "$2/batch.meta"
+  b="$EX/work/round-bins"; rm -rf "$b"; mkdir -p "$b"
+  printf 'built\n' > "$b/alpha"; chmod +x "$b/alpha"
+  printf '{"schema":1,"tree":"%s","executables":[{"name":"alpha","sha256":"%s"}]}\n' \
+    "$tree" "$(sha256sum < "$b/alpha" | cut -c1-64)" > "$b/round-bins.json"
+}
 case $verb in
+prepare) mkdir -p "$EX/checkouts"; echo "$a_commit" > "$EX/checkouts/$a_name" ;;
 driver) cat "$EX/driver" ;;
 image) echo present ;;
 run)
   cat > "$EX/job.json"
   d="$EX/work/round-work/.runtime/spira/batch-results"
   mkdir -p "$d"; echo ok > "$d/a.result"
+  [ -n "$(jq -r '(.ci_entry // "") + (.only // "")' < "$EX/job.json")" ] || stage_release "$(jq -r .commit < "$EX/job.json")" "$d"
   echo "runner said this" > "$EX/work/round-runner.out" ;;
 attr)
-  cat > /dev/null
+  cat > "$EX/attr-$a_name.json"
   d="$EX/work/attr-results/${a_name#attr-}"
-  mkdir -p "$d"; echo ok > "$d/a.result" ;;
+  mkdir -p "$d"; echo ok > "$d/a.result"
+  [ "$(jq -r .build < "$EX/attr-$a_name.json")" != round ] || stage_release "$(cat "$EX/checkouts/$a_name")" "$d" ;;
 fetch)
   src="$EX/work/$a_path"
   [ -e "$src" ] || exit 66
