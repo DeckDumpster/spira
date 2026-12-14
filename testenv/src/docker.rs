@@ -25,6 +25,10 @@ const CHECK_RECORD: &str = "container-backend.check.json";
 const HELPER_MOUNT: &str = "/d";
 pub(crate) const INFO: [&str; 3] = ["info", "--format", "{{json .}}"];
 const EXIT_FORMAT: &str = "{{.State.Status}} {{.State.ExitCode}}";
+const CPU_PROBE_CPUS: &str = "0.5";
+/// What the container's `cpu.max` reads when [`CPU_PROBE_CPUS`] is applied.
+const CPU_PROBE_QUOTA: &str = "50000 100000";
+const CPU_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 // A `wait` on a container not yet started returns at once, so the start is waited for first. How
 // it ended is written down before the removal: the parent may only read after it.
 const WATCHDOG: &str = r#"timeout "$1" sh -c '
@@ -248,7 +252,8 @@ impl Docker {
         })
     }
 
-    fn fit(&self) -> Result<String, String> {
+    /// The daemon's identity, and whether `info` vouches for its CPU quota.
+    fn fit(&self) -> Result<(String, bool), String> {
         let answer = self.info()?;
         let info: serde_json::Value = serde_json::from_str(answer.trim()).map_err(|e| {
             self.unfit(
@@ -265,15 +270,53 @@ impl Docker {
                 "Run a rootless daemon: a rootful one gives the tier a host root",
             ));
         }
-        for (field, what) in [("CpuCfsQuota", "CPU"), ("PidsLimit", "pids")] {
-            if info[field].as_bool() != Some(true) {
-                return Err(self.unfit(
-                    &format!("the daemon cannot enforce the {what} limit"),
-                    "Rootless limits need cgroup v2 with systemd and the cpu and pids controllers delegated to the daemon's user",
-                ));
-            }
+        if info["PidsLimit"].as_bool() != Some(true) {
+            return Err(self.cannot_limit("pids", ""));
         }
-        self.identity(&answer)
+        let quota = info["CpuCfsQuota"].as_bool() == Some(true);
+        Ok((self.identity(&answer)?, quota))
+    }
+
+    fn cannot_limit(&self, what: &str, found: &str) -> String {
+        self.unfit(
+            &format!("the daemon cannot enforce the {what} limit"),
+            &format!("{found}Rootless limits need cgroup v2 with systemd and the cpu and pids controllers delegated to the daemon's user"),
+        )
+    }
+
+    /// podman's Docker API answers `CpuCfsQuota: false` on cgroup v2 whatever it enforces, so a
+    /// daemon that does not vouch for itself is asked what a `--cpus` container really got.
+    fn applies_cpus(&self, image_id: &str) -> Result<(), String> {
+        let label = format!("{OWNER_LABEL}=cpu-limit-probe");
+        let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
+        let answer = self.cli.query(
+            &args(&[
+                "run",
+                "--rm",
+                "--label",
+                &label,
+                "--network",
+                "none",
+                "--cpus",
+                CPU_PROBE_CPUS,
+                "--entrypoint",
+                "cat",
+                image_id,
+                &cpu_max,
+            ]),
+            Some(Instant::now() + CPU_PROBE_TIMEOUT),
+        );
+        if answer.ok() && answer.output.trim() == CPU_PROBE_QUOTA {
+            return Ok(());
+        }
+        Err(self.cannot_limit(
+            "CPU",
+            &format!(
+                "A --cpus {CPU_PROBE_CPUS} probe container answered rc={} ({}), not {CPU_PROBE_QUOTA}. ",
+                answer.rc,
+                last_line(&answer.output)
+            ),
+        ))
     }
 
     /// The ID `image` has on the daemon; an absent one is pulled first when `pull` allows it.
@@ -326,10 +369,16 @@ impl Docker {
     }
 
     fn checked(&self, images: &[String], results: &Path, pull: bool) -> Result<(), String> {
-        let daemon_id = self.fit()?;
+        let (daemon_id, quota_reported) = self.fit()?;
         let mut ids = BTreeMap::new();
         for image in images {
             ids.insert(image.clone(), self.image_id(image, pull)?);
+        }
+        if !quota_reported {
+            let Some(id) = ids.values().next() else {
+                return Err(self.cannot_limit("CPU", "No image to probe it with. "));
+            };
+            self.applies_cpus(id)?;
         }
         let record = self.record(&daemon_id, json!({ "stage": "check", "images": ids }));
         fs::write(results.join(CHECK_RECORD), format!("{record}\n")).map_err(|e| {
@@ -742,6 +791,8 @@ pub mod scripted {
         pub on_start: Option<StartHook>,
         /// What the daemon answers the offline profile's access probe with; None = granted.
         pub probe_refusal: Option<String>,
+        /// What `cpu.max` reads in a container run with `--cpus`; None = the daemon rejects it.
+        pub cpu_max: Option<String>,
     }
 
     pub type StartHook = Arc<dyn Fn(&[String]) -> i32 + Send + Sync>;
@@ -789,6 +840,7 @@ pub mod scripted {
                     exec_output: String::new(),
                     on_start: None,
                     probe_refusal: None,
+                    cpu_max: None,
                 }),
             })
         }
@@ -939,6 +991,10 @@ pub mod scripted {
                 ["run", "--entrypoint", "sh", "--rm", ..] => match &d.probe_refusal {
                     Some(why) => fail(why),
                     None => ok(""),
+                },
+                ["run", "--rm", ..] if w.contains(&"--cpus") => match &d.cpu_max {
+                    Some(read) => ok(read),
+                    None => fail("NanoCPUs can not be set"),
                 },
                 ["run", "--rm", ..] => {
                     let mount = flag(a, "-v").unwrap_or("");
@@ -1209,6 +1265,53 @@ mod tests {
                 "{cause}: nothing recorded"
             );
         }
+    }
+
+    /// podman's Docker API looks for the cgroup v1 quota file, so on v2 it answers false while
+    /// applying `--cpus`.
+    #[test_id(twe36hf)]
+    #[test]
+    fn a_daemon_that_reports_no_cpu_quota_but_applies_cpus_passes_the_check() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.info["CpuCfsQuota"] = json!(false);
+            d.cpu_max = Some("50000 100000\n".into());
+        });
+        let root = testkit::TempDir::new("docker-cpu-unreported");
+        checked(&s, root.path()).unwrap();
+        assert!(root.join(CHECK_RECORD).exists());
+        let probe = s.calls().into_iter().find(|c| c[0] == "run").unwrap();
+        let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
+        assert_eq!(
+            probe[probe.len() - 6..],
+            [
+                "--cpus",
+                "0.5",
+                "--entrypoint",
+                "cat",
+                "sha256:aaaa",
+                &cpu_max
+            ]
+        );
+    }
+
+    #[test_id(tzmri3k)]
+    #[test]
+    fn a_daemon_that_starts_the_container_but_ignores_cpus_is_refused() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.info["CpuCfsQuota"] = json!(false);
+            d.cpu_max = Some("max 100000\n".into());
+        });
+        let root = testkit::TempDir::new("docker-cpu-ignored");
+        let e = checked(&s, root.path()).unwrap_err();
+        assert!(
+            e.contains("the daemon cannot enforce the CPU limit. ")
+                && e.contains(scripted::ENDPOINT),
+            "{e}"
+        );
+        assert!(e.contains("answered rc=0 (max 100000)"), "{e}");
+        assert!(!root.join(CHECK_RECORD).exists());
     }
 
     fn request(name: &str, results: &Path) -> RunRequest {
