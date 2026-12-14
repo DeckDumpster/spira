@@ -797,6 +797,7 @@ pub struct Tokens {
     pub park: String,
     pub fixture: String,
     pub deadline: String,
+    pub chain: String,
 }
 
 /// The substitution, in dwarf.sh's order: the single-line tokens everywhere, then each
@@ -815,6 +816,8 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
         )
         .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE);
     for (k, v) in [
+        // Ahead of the bead, whose body may quote the placeholder.
+        ("CHAIN", &t.chain),
         ("BEAD", &t.bead),
         ("PARK", &t.park),
         ("FIXTURE", &t.fixture),
@@ -830,6 +833,49 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
         }
     }
     p
+}
+
+/// The earlier requests of a redraft request's chain and how to read each, origin first; empty
+/// for a request that is not a redraft. `row` is the request as the content door answered it,
+/// `listed` the Skuld requests.
+pub fn chain_brief(
+    row: &serde_json::Value,
+    id: &str,
+    listed: impl FnOnce() -> Result<String, String>,
+) -> String {
+    let unlisted = |why: String| {
+        let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("This request's earlier requests cannot be listed: {why}\n\n")
+    };
+    if row["id"].as_str().is_none() {
+        return unlisted(format!("{id}'s body could not be read"));
+    }
+    let Some(origin) = source_check::redraft_of(row["description"].as_str().unwrap_or("")) else {
+        return String::new();
+    };
+    let chain = listed().and_then(|l| source_check::listed_chain(&l, id));
+    let earlier = match chain {
+        Ok(Some((members, round))) if members.first().is_some_and(|m| m == origin) => {
+            members[..round - 1].to_vec()
+        }
+        Ok(_) => {
+            return unlisted(format!(
+                "{id} and {origin} are not among the listed requests"
+            ))
+        }
+        Err(why) => return unlisted(why),
+    };
+    let commands: String = earlier
+        .iter()
+        .map(|m| format!("    work read {m}\n    work source-verdict show {m}\n"))
+        .collect();
+    format!(
+        "This request is a redraft. A redraft fixes the gaps that the earlier drafts and source \
+         verdicts of its chain recorded, so read them before you write. Here is every earlier \
+         request, origin first: `work read` prints it with its notes (its drafts), and \
+         `work source-verdict show` prints each verdict recorded on it, with its ledger.\n\n\
+         {commands}\n"
+    )
 }
 
 /// `system_prompt_split`: (system.md, task.md). Everything before the first
@@ -1738,6 +1784,27 @@ mod tests {
         }
     }
 
+    #[test_id(t8eewxr)]
+    #[test]
+    fn skuld_may_read_a_chains_drafts_and_verdicts_and_judge_none() {
+        use crate::persona_tools_tests::allows;
+        let rune = shipped("skuld");
+        let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
+        let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
+        let admits = |c: &str| allows(&tools, c) && !allows(&denied, c);
+        for read in ["work read sp-nqr0u2", "work source-verdict show sp-4rombl"] {
+            assert!(admits(read), "a chain read is refused: {read}");
+        }
+        for barred in [
+            "work source-verdict show",
+            "work source-verdict match",
+            "work source-verdict gaps 2",
+            "git log -1 --oneline local/main",
+        ] {
+            assert!(!admits(barred), "a barred command is admitted: {barred}");
+        }
+    }
+
     // covers: UC-safety-fences-30
     #[test_id(t8fjh6l)]
     #[test]
@@ -1985,6 +2052,7 @@ mod tests {
     #[test]
     fn a_prompt_rendered_from_every_brief_leaves_no_placeholder_for_the_model() {
         let t = Tokens {
+            chain: String::new(),
             single: vec![("BEAD_ID", "sp-a".into()), ("BRANCH", "spira/sp-a".into())],
             bead: "the bead".into(),
             park: park_brief("local/main", "spira/sp-a", "spira", "main"),
@@ -2339,6 +2407,7 @@ mod tests {
     #[test]
     fn substitution_is_literal_and_ordered() {
         let t = Tokens {
+            chain: String::new(),
             single: vec![("BEAD_ID", "sp-a".into()), ("DB", "d&b|x\\y".into())],
             bead: "body with {{PARK}} & more".into(),
             park: "PARK!".into(),

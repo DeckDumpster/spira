@@ -2375,6 +2375,32 @@ impl<'a> Run<'a> {
         self.s.claimed_raw.clone()
     }
 
+    fn chain_brief(&mut self, bead: &str) -> String {
+        let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
+        let row = if shown.is_array() { &shown[0] } else { &shown };
+        brief::chain_brief(row, bead, || {
+            let label = self.conf.s("SPIRA_SKULD_LABEL");
+            if label.is_empty() {
+                return Err("SPIRA_SKULD_LABEL is not set".to_string());
+            }
+            let out = self.d.bd.bd(&s(&[
+                "list",
+                "--label",
+                &label,
+                "--all",
+                "--limit",
+                "0",
+                "--descriptions",
+                "--json",
+            ])); // BDQ_READ_CONSIDERED="through the content door, as every read here"
+            if out.success() {
+                Ok(out.stdout)
+            } else {
+                Err(format!("{} {}", out.stderr, out.stdout))
+            }
+        })
+    }
+
     pub(crate) fn write_static_prompt(
         &mut self,
         work: &Path,
@@ -2570,6 +2596,12 @@ impl<'a> Run<'a> {
             }
         }
 
+        let chain = if runes.contains("{{CHAIN}}") {
+            self.chain_brief(&bead)
+        } else {
+            String::new()
+        };
+
         let scope = self.conf.s("SPIRA_SCOPE_LABEL");
         let home = self.home().display().to_string();
         let home_repo = self.conf.repos.home_repo().to_string();
@@ -2620,6 +2652,7 @@ impl<'a> Run<'a> {
             park: blocks[0].clone(),
             fixture: blocks[1].clone(),
             deadline: blocks[2].clone(),
+            chain,
         };
         let prompt = brief::render_prompt(&runes, &tokens, banner.as_deref());
         let statutes = self.statutes().map_err(Abort::Die)?;

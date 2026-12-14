@@ -6120,7 +6120,98 @@ pub(crate) mod verdict_run {
             },
         };
         assert!(render(&mut r).is_ok(), "the prompt is written");
-        std::fs::read_to_string(dir.path().join("sp-x.task.md")).unwrap()
+        std::fs::read_to_string(dir.path().join(format!("{}.task.md", r.s.bead))).unwrap()
+    }
+
+    /// The content door's answer to a listing of the Skuld requests: a chain of three, newest first.
+    struct Requests(Result<&'static str, &'static str>);
+    impl Bd for Requests {
+        fn bd(&self, a: &[String]) -> Out {
+            if a.first().map(String::as_str) != Some("list") {
+                return Out::ok("[]");
+            }
+            match self.0 {
+                Ok(rows) => Out::ok(rows),
+                Err(why) => Out {
+                    code: 1,
+                    stdout: String::new(),
+                    stderr: format!("{why}\n"),
+                },
+            }
+        }
+    }
+
+    const CHAIN: &str = r#"[
+        {"id":"sp-third","description":"Redraft of: sp-first","created_at":"3"},
+        {"id":"sp-second","description":"Redraft of: sp-first","created_at":"2"},
+        {"id":"sp-other","description":"another","created_at":"2"},
+        {"id":"sp-first","description":"the request","created_at":"1"}
+    ]"#;
+
+    fn skuld_task(bd: &'static Requests, id: &str, description: &str) -> String {
+        let vars = [("RUNE_PERMISSIONS".to_string(), "enforced".to_string())];
+        let rune = Rune::from_vars("skuld", &vars.into_iter().collect());
+        rendered_task(&BlockedLc("sp-dep"), "spira", rune, |r| {
+            std::fs::write(
+                r.home().join("runes/skuld.md"),
+                include_str!("../../spira/runes/skuld.md"),
+            )
+            .unwrap();
+            r.d.bd = bd;
+            r.s.bead = id.into();
+            r.s.claimed_raw = serde_json::json!({"id": id, "description": description}).to_string();
+            r.write_prompt(Path::new("w"), 0, "", "", "", &[])
+        })
+    }
+
+    #[test_id(tf6a4oy)]
+    #[test]
+    fn a_redraft_brief_names_each_earlier_request_and_how_to_read_it() {
+        static BD: Requests = Requests(Ok(CHAIN));
+        let task = skuld_task(&BD, "sp-third", "Redraft of: sp-first");
+        let commands: Vec<&str> = task
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.starts_with("work read sp-") || l.starts_with("work source-verdict show sp-")
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "work read sp-first",
+                "work source-verdict show sp-first",
+                "work read sp-second",
+                "work source-verdict show sp-second",
+            ],
+            "{task}"
+        );
+        assert!(task.contains("fixes the gaps"), "{task}");
+    }
+
+    #[test_id(td6w1wf)]
+    #[test]
+    fn a_first_draft_brief_has_no_chain_text() {
+        static BD: Requests = Requests(Ok(CHAIN));
+        let task = skuld_task(&BD, "sp-first", "the request");
+        for unsaid in ["work read sp-", "is a redraft", "{{CHAIN}}"] {
+            assert!(!task.contains(unsaid), "{unsaid}: {task}");
+        }
+    }
+
+    #[test_id(t6qspgl)]
+    #[test]
+    fn a_chain_that_cannot_be_listed_is_said_so_with_the_error() {
+        static DOWN: Requests = Requests(Err("store unreachable"));
+        static NOT_LISTED: Requests = Requests(Ok("[]"));
+        for (bd, why) in [(&DOWN, "store unreachable"), (&NOT_LISTED, "not among")] {
+            let task = skuld_task(bd, "sp-third", "Redraft of: sp-first");
+            let line = task
+                .lines()
+                .find(|l| l.contains("cannot be listed"))
+                .unwrap_or_else(|| panic!("no line says so: {task}"));
+            assert!(line.contains(why), "{why}: {line}");
+        }
     }
 
     #[test_id(tuf48dd)]
