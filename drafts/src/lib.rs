@@ -7,7 +7,9 @@ extern crate spira_test_id;
 
 use sha2::{Digest, Sha256};
 
+pub mod issue;
 pub mod notes;
+pub mod review;
 pub mod source_check;
 
 pub use notes::{Flaw, Session, Unreadable};
@@ -521,6 +523,8 @@ pub enum Call {
     Fits,
     FitsWith,
     Return,
+    /// An issue-sourced item departs from the brief: recorded and noted, nothing held.
+    Departs,
 }
 
 impl Call {
@@ -529,11 +533,12 @@ impl Call {
             Call::Fits => "fits",
             Call::FitsWith => "fits-with",
             Call::Return => "return",
+            Call::Departs => "departs",
         }
     }
 
     pub fn parse(s: &str) -> Option<Call> {
-        [Call::Fits, Call::FitsWith, Call::Return]
+        [Call::Fits, Call::FitsWith, Call::Return, Call::Departs]
             .into_iter()
             .find(|c| c.as_str() == s)
     }

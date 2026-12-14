@@ -103,9 +103,30 @@ pub fn judgeable_texts(
     session: &Session,
     metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(Judged, String)> {
+    texts_judged(session, metadata, false)
+}
+
+/// [`judgeable_texts`] of an issue-sourced request: its drafts file before the pass reads them, so
+/// a filed one is judged too.
+pub fn issue_texts(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(Judged, String)> {
+    texts_judged(session, metadata, true)
+}
+
+fn texts_judged(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    filed_too: bool,
+) -> Vec<(Judged, String)> {
     let unfiled: Vec<String> = draft_dispositions(session, metadata)
         .into_iter()
-        .filter(|(_, d)| *d == Disposition::Unfiled)
+        .filter(|(_, d)| match d {
+            Disposition::Unfiled => true,
+            Disposition::Filed(_) => filed_too,
+            Disposition::Declined(_) => false,
+        })
         .map(|(t, _)| t)
         .collect();
     listing(session)
@@ -395,6 +416,40 @@ pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
             .map(|f| format!("finding: {f}")),
     );
     rows
+}
+
+/// What the verdicts on `metadata` say, as a note on a filed item; `None` with no verdict.
+pub fn verdict_note(
+    request: &str,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let records = records(metadata);
+    if records.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for r in records {
+        out.push_str(&format!("Source check of {request}: {}\n", r.call.text()));
+        for row in failing_rows(&r.ledger) {
+            out.push_str(&format!("- {row}\n"));
+        }
+    }
+    out.push_str(&format!("Whole ledger: {}", ledger_command(request)));
+    Some(out)
+}
+
+/// Which verdicts stand on the request: changes when one is recorded; empty with none.
+pub fn verdict_mark(metadata: &serde_json::Map<String, serde_json::Value>) -> String {
+    let each: String = metadata
+        .iter()
+        .filter(|(k, _)| k.starts_with(VERDICT_PREFIX))
+        .map(|(k, v)| format!("{k}={v}\n"))
+        .collect();
+    if each.is_empty() {
+        each
+    } else {
+        crate::digest(&each)
+    }
 }
 
 /// The body of a pass bead: the request it reads and the drafts it is called for.

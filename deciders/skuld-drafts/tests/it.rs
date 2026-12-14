@@ -1082,17 +1082,28 @@ fn a_claimed_redraft_is_not_answered_as_covering_the_drafts_it_does_not_name() {
     filer.assert_declined_drafts_are_named(&request, &["One", "Two", "Three"]);
 }
 
-#[test_id(tvwst2u)]
+#[test_id(t9llllf)]
 #[test]
-fn an_issue_backed_requests_redraft_carries_its_issue() {
+fn an_issue_backed_requests_gapped_draft_is_filed_and_noted_and_never_redrafted() {
     let filer = Filer::new("skuld-drafts-redraft-issue");
     let (request, carried) = filer.gapped(&[ONE], false);
     filer.ok(&["content", "update", &request, "--external-ref", "github:o/r#7"]);
     let mut f = filing_world(&filer, carried);
     f.w.woken();
-    let filed = filer.redrafts_of(&request);
-    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
-    assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+    let item = filer.filed_as(&request, "One");
+    assert_eq!(
+        filer.redrafts_of(&request),
+        Vec::<String>::new(),
+        "{:?}",
+        f.w.published()
+    );
+    let filed = filer.issue(&item);
+    assert_eq!(filed["external_ref"], "github:o/r#7");
+    let notes = filed["notes"].as_str().unwrap_or("");
+    assert!(
+        notes.contains(&format!("Source check of {request}: gaps 2")),
+        "{notes}"
+    );
 }
 
 #[test_id(txfjtb1)]

@@ -4,7 +4,7 @@
 
 use ::bead::steward::{self, Called, Pass, Said, Sources, Target, Verdict};
 use ::bead::{draft_key, DraftMark};
-use spira_config::fact_kind::{FactKind, STEWARD_DRAFT_RETURN};
+use spira_config::fact_kind::{FactKind, STEWARD_DEPARTURE, STEWARD_DRAFT_RETURN};
 
 mod change;
 
@@ -123,6 +123,55 @@ fn unfiled(session: &::bead::Session, row: &Row) -> Vec<String> {
         .collect()
 }
 
+/// Whether `request`'s source is a GitHub issue the intake trusted ([`drafts::issue`]).
+pub(crate) fn issue_sourced(request: &str, world: &dyn World) -> Result<bool, String> {
+    let github = |id: &str| world.github_ref(id).map(Option::unwrap_or_default);
+    drafts::issue::sourced_by(
+        &world.row(request)?.description,
+        &github(request)?,
+        |origin| Ok((world.row(origin)?.description, github(origin)?)),
+    )
+}
+
+/// [`issue_sourced`] of the request a pass reads, or of the one its item was drafted from.
+fn reads_an_issue(target: &Target, row: &Row, world: &dyn World) -> Result<bool, String> {
+    let request = match target {
+        Target::Request(id) => Some(id.as_str()),
+        Target::Item(_) => row
+            .metadata
+            .get(drafts::DRAFTED_BY_KEY)
+            .and_then(|v| v.as_str()),
+        Target::Upkeep(_) => None,
+    };
+    request.map_or(Ok(false), |r| issue_sourced(r, world))
+}
+
+/// The pass that reads an issue-sourced draft asks nobody: the departure note is the record.
+pub fn ask_refusal(verb: &str, bound: &str, world: &dyn World) -> Option<(i32, String)> {
+    let found = (|| {
+        let Some(pass) = Pass::parse(&world.row(bound)?.description) else {
+            return Ok(None);
+        };
+        let (Target::Request(id) | Target::Item(id)) = &pass.target else {
+            return Ok(None);
+        };
+        // The change pass at submit reads an issue item as any other.
+        if change_of(&pass, world).map_err(|(_, why)| why)?.is_some() {
+            return Ok(None);
+        }
+        let row = world.row(id)?;
+        Ok::<_, String>(reads_an_issue(&pass.target, &row, world)?.then(|| (id.clone(), row.title)))
+    })();
+    match found {
+        Ok(None) => None,
+        Ok(Some((id, title))) => Some((
+            REFUSED,
+            format!("refused: work {verb}: {bound} reads {id}, from a GitHub issue the operator filed, which takes precedence over the brief, so this pass asks nobody. The departure note is the record: `work verdict \"{title}\" departs --quote \"<the draft's words>\"` with brief: \"<line>\" on stdin"),
+        )),
+        Err(e) => Some((CANNOT_TELL, format!("cannot tell: work {verb}: {e}"))),
+    }
+}
+
 /// Files the pass for `request` when its repository has a brief and it holds a draft to file.
 /// `Ok` carries the pass filed, if one was.
 pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, (i32, String)> {
@@ -136,6 +185,9 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
     let session = row.session(request)?;
     let waiting = steward::unjudged(&session, &row.metadata);
     if waiting.is_empty() {
+        return Ok(None);
+    }
+    if issue_sourced(request, world).map_err(left)? {
         return Ok(None);
     }
     let drafts = Called::drafts_of(&session, &waiting);
@@ -288,12 +340,22 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
                 filed.trim()
             )
         }
-        Target::Item(id) => format!(
-            "# An express item, read after it lands ({id}): {}\n\nVerdict title: {}\n\n{}\n",
-            row.title,
-            row.title,
-            row.description.trim()
-        ),
+        Target::Item(id) => {
+            let heading = if cannot(
+                "reading the request's source",
+                reads_an_issue(&pass.target, &row, world),
+            )? {
+                "An item from a GitHub issue the operator filed, which takes precedence over the brief: your verdict (fits, fits-with or departs) is a note and holds nothing"
+            } else {
+                "An express item, read after it lands"
+            };
+            format!(
+                "# {heading} ({id}): {}\n\nVerdict title: {}\n\n{}\n",
+                row.title,
+                row.title,
+                row.description.trim()
+            )
+        }
     };
     if let Target::Request(id) = &pass.target {
         let session = row.session(id)?;
@@ -316,7 +378,7 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
 }
 
 fn parse(args: &[String], stdin: Option<&str>) -> Result<(String, Said), (i32, String)> {
-    const USAGE: &str = "work verdict show | work verdict \"<draft title>\" fits|fits-with|return [--quote <text>] [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because <why>] [-]";
+    const USAGE: &str = "work verdict show | work verdict \"<draft title>\" fits|fits-with|return|departs [--quote <text>] [--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because <why>] [-]";
     let (Some(title), Some(call)) = (args.first(), args.get(1)) else {
         return Err(refused(format!("usage: {USAGE}")));
     };
@@ -414,6 +476,19 @@ pub fn verdict(
     };
     let row = cannot(&format!("reading {target}"), world.row(target))?;
     let (origin, filed) = as_filed(target, &row, world)?;
+    let issue = cannot(
+        "reading the request's source",
+        reads_an_issue(&pass.target, &row, world),
+    )?;
+    match (steward::Call::parse(&said.call), issue) {
+        (Some(steward::Call::Return), true) => return Err(refused(format!(
+            "{target} is from a GitHub issue the operator filed, which takes precedence over the brief, so nothing returns it; record the departure with `work verdict \"{title}\" departs --quote \"<the draft's words>\"` and brief: \"<line>\" on stdin, or give fits or fits-with"
+        ))),
+        (Some(steward::Call::Departs), false) => return Err(refused(
+            "departs is for a draft or item from a GitHub issue the operator filed; give fits, fits-with or return",
+        )),
+        _ => {}
+    }
     let (draft, request_body) = match &pass.target {
         Target::Request(_) => {
             let session = row.session(target)?;
@@ -490,14 +565,15 @@ pub fn verdict(
         cannot(&format!("{redraft} was filed (do not return it again) but the draft was not declined on {request}"), world.set_metadata(request, &draft_key(DraftMark::Declined, &title), &format!("returned by the steward; redraft requested in {redraft}")))?;
         answer.push_str(&format!("; {redraft} asks Skuld to redraft it"));
     }
-    if verdict.call == steward::Call::Return {
+    let fact = match verdict.call {
+        steward::Call::Return => Some(STEWARD_DRAFT_RETURN),
+        steward::Call::Departs => Some(STEWARD_DEPARTURE),
+        steward::Call::Fits | steward::Call::FitsWith => None,
+    };
+    if let Some(kind) = fact {
         cannot(
-            "recording the return; the verdict was not recorded",
-            world.record(
-                target,
-                STEWARD_DRAFT_RETURN,
-                &format!("{} {title}", verdict.draft),
-            ),
+            "recording the fact; the verdict was not recorded",
+            world.record(target, kind, &format!("{} {title}", verdict.draft)),
         )?;
     }
     cannot(
@@ -508,9 +584,17 @@ pub fn verdict(
             &verdict.encode(),
         ),
     )?;
-    if matches!(pass.target, Target::Item(_)) {
+    let departs = verdict.call == steward::Call::Departs;
+    if matches!(pass.target, Target::Item(_)) || departs {
+        let quoted = said
+            .quote
+            .as_deref()
+            .filter(|_| departs)
+            .map_or(String::new(), |q| {
+                format!("The draft says: \"{}\"\n\n", q.trim())
+            });
         let text = format!(
-            "Steward verdict: {}\n\n{}",
+            "Steward verdict: {}\n\n{quoted}{}",
             verdict.call.as_str(),
             verdict.text
         );
@@ -1284,9 +1368,9 @@ file it as is
             .starts_with("Redraft of: sp-req\n"));
     }
 
-    #[test_id(tn052wp)]
+    #[test_id(trj6hy2)]
     #[test]
-    fn a_return_of_a_request_with_an_issue_states_no_other_issue() {
+    fn a_return_of_a_request_with_an_issue_is_refused_and_files_no_redraft() {
         for holder in ["sp-req", "sp-orig"] {
             let (mut w, pass) = dispatched();
             if holder == "sp-orig" {
@@ -1296,17 +1380,110 @@ file it as is
                     .insert("sp-orig".into(), row("Orig", "the request as filed", ""));
             }
             w.refs.insert(holder.into(), "github:o/r#7".into());
-            say(
+            let (code, why) = say(
                 &mut w,
                 &pass,
                 &["A", "return", "--quote", "the A thing", "-"],
                 Some("brief: \"use the helper\""),
             )
-            .unwrap();
-            assert_eq!(
-                w.issues[1], r#"Redraft { request: "sp-req", resolves: true }"#,
+            .unwrap_err();
+            assert_eq!(code, REFUSED, "{holder}: {why}");
+            assert!(
+                why.contains("work verdict \"A\" departs"),
+                "{holder}: {why}"
+            );
+            assert_eq!(w.filed.len(), 1, "{holder}: only the pass itself");
+            assert!(
+                w.facts.is_empty() && marks(&w.rows["sp-req"]) == 1,
                 "{holder}"
             );
+        }
+    }
+
+    /// An item drafted from `sp-req`, and the pass that reads it.
+    fn reading_an_item(request_ref: &str) -> Fake {
+        let mut w = requested(true);
+        if !request_ref.is_empty() {
+            w.refs.insert("sp-req".into(), request_ref.into());
+        }
+        let mut item = row("Hotfix", "## Build\nfix the thing", "");
+        item.metadata
+            .insert(drafts::DRAFTED_BY_KEY.into(), "sp-req".into());
+        w.rows.insert("sp-x".into(), item);
+        let pass = Pass {
+            target: Target::Item("sp-x".into()),
+            repo: "deck".into(),
+            ready: 40,
+            change: None,
+        };
+        w.rows.insert("sp-pass".into(), row("p", &pass.body(), ""));
+        w
+    }
+
+    const DEPARTS: [&str; 5] = ["Hotfix", "departs", "--quote", "fix the thing", "-"];
+    const CITED: &str = "against brief: \"use the helper\"";
+
+    #[test_id(tndv1h5)]
+    #[test]
+    fn a_departure_from_an_issue_is_recorded_noted_on_the_item_and_files_nothing() {
+        let mut w = reading_an_item("github:o/r#7");
+        let shown = say(&mut w, "sp-pass", &["show"], None).unwrap();
+        assert!(shown.contains("takes precedence over the brief"), "{shown}");
+        say(&mut w, "sp-pass", &DEPARTS, Some(CITED)).unwrap();
+        let note = &w.rows["sp-x"].notes;
+        assert!(
+            note.contains("Steward verdict: departs")
+                && note.contains("fix the thing")
+                && note.contains("use the helper"),
+            "{note}"
+        );
+        assert_eq!(w.facts.len(), 1);
+        assert_eq!(w.facts[0].0, "steward-departure");
+        assert!(w.filed.is_empty() && w.sent_back.is_empty());
+        assert_eq!(unjudged("sp-pass", &w), None);
+    }
+
+    #[test_id(tk5bsfk)]
+    #[test]
+    fn a_return_of_an_item_from_an_issue_is_refused_naming_departs() {
+        let mut w = reading_an_item("github:o/r#7");
+        let (code, why) = say(
+            &mut w,
+            "sp-pass",
+            &["Hotfix", "return", "--quote", "fix the thing", "-"],
+            Some(CITED),
+        )
+        .unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(why.contains("departs"), "{why}");
+        assert!(w.facts.is_empty() && w.rows["sp-x"].notes.is_empty());
+    }
+
+    #[test_id(t56n8b0)]
+    #[test]
+    fn departs_is_refused_where_the_request_is_not_an_issue() {
+        for request_ref in ["", "github-untrusted:o/r#7"] {
+            let mut w = reading_an_item(request_ref);
+            let (code, why) = say(&mut w, "sp-pass", &DEPARTS, Some(CITED)).unwrap_err();
+            assert_eq!(code, REFUSED, "{why}");
+            assert!(why.contains("fits-with or return"), "{why}");
+        }
+    }
+
+    #[test_id(twwisbz)]
+    #[test]
+    fn a_change_pass_over_an_item_from_an_issue_can_still_ask() {
+        let mut w = submitted(&["web/cards.rs"]);
+        w.refs.insert("sp-req".into(), "github:o/r#7".into());
+        w.rows
+            .insert("sp-req".into(), row("Plan the work", "x", ""));
+        w.rows
+            .get_mut("sp-x")
+            .unwrap()
+            .metadata
+            .insert(drafts::DRAFTED_BY_KEY.into(), "sp-req".into());
+        for verb in ["ask", "blocked"] {
+            assert_eq!(ask_refusal(verb, "sp-pass", &w), None);
         }
     }
 
