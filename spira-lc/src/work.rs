@@ -3450,6 +3450,9 @@ fn not_a_question(text: &str) -> Option<String> {
 
 const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" --read \"<what was read and why it does not answer>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
 
+/// The rule runes/source-check.md states under "A question you cannot settle".
+const SOURCE_CHECK_NOT_THE_OPERATOR: &str = "the operator is not a source-check pass's recipient. When your recommended default keeps what the system does today, do not ask: take the default and record it as a `default` row. Any other question you cannot decide goes to the Concierge: use --to concierge, with no --class";
+
 /// Whose mailbox a dwarf's question goes to: a decision is the operator's, running the loop is the Concierge's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AskTo {
@@ -3464,6 +3467,17 @@ impl AskTo {
             Some("concierge") => Ok(Self::Concierge),
             Some(other) => Err(format!("--to {other:?} (want operator or concierge)")),
         }
+    }
+
+    /// Refused, not re-routed: the caller named (or defaulted to) a mailbox it may not use.
+    fn refused_to(self, verb: &str, actor: &str) -> Result<Self, (i32, String)> {
+        if actor == ::bead::source_check::RUNE && self == Self::Operator {
+            return Err((
+                REFUSED,
+                format!("refused: work {verb}: {SOURCE_CHECK_NOT_THE_OPERATOR}"),
+            ));
+        }
+        Ok(self)
     }
 
     fn mailbox(self) -> &'static str {
@@ -3502,6 +3516,10 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     let to = match AskTo::parse(to.as_deref()) {
         Ok(to) => to,
         Err(e) => return (CANNOT_TELL, format!("work blocked: {e}; {BLOCKED_USAGE}")),
+    };
+    let to = match to.refused_to("blocked", &actor) {
+        Ok(to) => to,
+        Err(refusal) => return refusal,
     };
     let from = format!("{actor} <{actor}@spira>");
     let sent = match to {
@@ -5468,8 +5486,10 @@ pub fn plan(
                 }
                 (None, _) => question_body(subject, default),
             };
-            let to = AskTo::parse(get(&f, "--to"))
-                .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?;
+            let unnamed = (actor == ::bead::source_check::RUNE).then_some("concierge");
+            let to = AskTo::parse(get(&f, "--to").or(unnamed))
+                .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?
+                .refused_to(verb, actor)?;
             if to == AskTo::Concierge && get(&f, "--class").is_some() {
                 return Err(usage(
                     verb,
@@ -12174,6 +12194,80 @@ mod tests {
             elsewhere.contains("elsewhere") && elsewhere.contains("usage: work ask --subject"),
             "{elsewhere}"
         );
+    }
+
+    #[test_id(todolot)]
+    #[test]
+    fn a_source_check_ask_goes_to_the_concierge_and_never_the_operator() {
+        let ask = |actor: &str, extra: &[&str]| {
+            let base = [
+                "--subject",
+                "May I?",
+                "--kind",
+                "question",
+                "--default",
+                "d",
+            ];
+            plan(
+                "sp",
+                "ask",
+                "sp-me1",
+                &call(&[&base[..], extra].concat(), actor),
+            )
+        };
+        for (actor, mailbox) in [("source-check", "concierge"), ("builder", "operator")] {
+            let p = ask(actor, &[]).unwrap();
+            let Step::Ask { args, .. } = &p[0] else {
+                panic!("{p:?}")
+            };
+            assert_eq!(args[..2], v(&["send", mailbox])[..], "{actor}: {args:?}");
+        }
+        let (code, why) = ask("source-check", &["--to", "operator"]).unwrap_err();
+        assert_eq!(code, REFUSED, "{why}");
+        assert!(why.contains("--to concierge"), "{why}");
+        ask("builder", &["--to", "operator"]).unwrap();
+    }
+
+    #[test_id(tj1t4ed)]
+    #[test]
+    fn a_source_check_blocked_call_to_the_operator_is_refused_and_sends_nothing() {
+        let dir = testkit::TempDir::new("blocked-source-check");
+        let sent = dir.path().join("sent");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(
+            &mail,
+            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()),
+        );
+        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let blocked = |actor: &str, extra: &[&str]| {
+            let args: Vec<String> = ["Has the run passed?", "--default", "wait"]
+                .iter()
+                .chain(extra)
+                .chain(&["--actor", actor])
+                .map(|a| a.to_string())
+                .collect();
+            super::cmd_blocked("sp-x", &args)
+        };
+        let classed = ["--class", "design", "--class-basis", "b", "--read", "r"];
+        let named = [&["--to", "operator"][..], &classed].concat();
+        for extra in [&classed[..], &named] {
+            let (code, out) = blocked("source-check", extra);
+            assert_eq!(code, REFUSED, "{extra:?}: {out}");
+            assert!(out.contains("--to concierge"), "{extra:?}: {out}");
+            assert!(!sent.exists(), "{extra:?}");
+        }
+        for (actor, extra, mailbox) in [
+            ("source-check", &["--to", "concierge"][..], "concierge"),
+            ("builder", &classed[..], "operator"),
+        ] {
+            let (_, out) = blocked(actor, extra);
+            let argv = std::fs::read_to_string(&sent).unwrap();
+            assert!(
+                argv.starts_with(&format!("send {mailbox}")),
+                "{argv}\n{out}"
+            );
+            std::fs::remove_file(&sent).unwrap();
+        }
     }
 
     #[test_id(tbrg284)]

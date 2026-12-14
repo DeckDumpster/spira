@@ -67,6 +67,13 @@ pub fn printed(ledger: &Value) -> Vec<String> {
             vec!["acceptance".into(), mark.into(), text(&a["step"])],
         ));
     }
+    for d in each("defaults") {
+        out.push(line(
+            "defaults",
+            d,
+            vec!["default".into(), quoted(&d["question"]), text(&d["taken"])],
+        ));
+    }
     for f in each("findings") {
         out.push(line("findings", f, vec!["finding".into(), text(f)]));
     }
@@ -124,6 +131,7 @@ pub struct Ledger {
     premises: Vec<(String, Premise, Option<String>)>,
     observations: Vec<(String, String)>,
     acceptance: Vec<(String, bool)>,
+    defaults: Vec<(String, String)>,
     findings: Vec<String>,
 }
 
@@ -246,6 +254,16 @@ impl Ledger {
                     };
                     ledger.acceptance.push(((*step).to_string(), passes));
                 }
+                "default" => {
+                    let [question, taken] = fields.as_slice() else {
+                        return Err(bad("a default names its question and the default taken"));
+                    };
+                    let (question, taken) = (unquoted(question), unquoted(taken));
+                    if question.is_empty() || taken.is_empty() {
+                        return Err(bad("an empty question or default"));
+                    }
+                    ledger.defaults.push((question, taken));
+                }
                 "finding" => ledger.findings.push(rest.trim().to_string()),
                 other => return Err(bad(&format!("an unknown row kind {other:?}"))),
             }
@@ -285,6 +303,7 @@ impl Ledger {
             "premises": self.premises.iter().map(|(c, p, path)| json!({"claim": c, "mark": match p { Premise::True => "true", Premise::False => "false", Premise::CouldNotCheck => "could-not-check" }, "path": path})).collect::<Vec<_>>(),
             "observations": self.observations.iter().map(|(q, w)| json!({"quote": q, "why": w})).collect::<Vec<_>>(),
             "acceptance": self.acceptance.iter().map(|(s, ok)| json!({"step": s, "passes": ok})).collect::<Vec<_>>(),
+            "defaults": self.defaults.iter().map(|(q, t)| json!({"question": q, "taken": t})).collect::<Vec<_>>(),
             "findings": self.findings,
         })
     }

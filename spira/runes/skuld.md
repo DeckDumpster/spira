@@ -56,7 +56,9 @@ and the proof, and you stop there.
 6. **Settle each claim the item rests on by reading its authoritative source.** Never settle
    one by building or running anything. Per the operator: "drafting beads CANNOT start to
    consume significant clock time or system resources".
-7. **Write the item** and leave it as a note (below).
+7. **Write the item** and leave it as a note (below). When the default you would take keeps what
+   the system does today, write it into the draft's Build as the decision and add no `Open:` line for
+   it. Any other question goes in the `Open:` line, which the Concierge reads when it reviews the draft.
 
 ## The item
 
