@@ -193,9 +193,16 @@ fn remove_stale(lock: &Path, now: i64) -> Result<(u64, u64), String> {
     }
 }
 
+/// What `ensure` has done so far. An Err drops the acts, so it repeats `removed` in its text.
+#[derive(Default)]
+struct Done {
+    acts: Vec<Act>,
+    removed: Vec<String>,
+}
+
 /// `git worktree add`, run once more only after removing a dead writer's lock that git named.
-/// Err is git's stderr as an error suffix, with what became of the lock.
-fn add_worktree(e: &Ensure, args: &[&str], acts: &mut Vec<Act>) -> Result<(), String> {
+/// Err is git's stderr as an error suffix, with why the lock is still there.
+fn add_worktree(e: &Ensure, args: &[&str], done: &mut Done) -> Result<(), String> {
     let o = e.git.git(e.repo, args);
     if o.success() {
         return Ok(());
@@ -209,31 +216,43 @@ fn add_worktree(e: &Ensure, args: &[&str], acts: &mut Vec<Act>) -> Result<(), St
         "removed the stale git lock {}, {age}s old (SPIRA_GIT_LOCK_STALE_SECS is {bound}s)",
         lock.display()
     );
-    acts.push(Act::Log(format!(
+    done.acts.push(Act::Log(format!(
         "{}: {}: {removed} — adding the worktree again",
         e.rune, e.bead_id
     )));
-    acts.push(Act::Note(format!(
+    done.acts.push(Act::Note(format!(
         "Cleared by dwarf: {removed}, so that the worktree could be added."
     )));
+    done.removed.push(removed);
     let again = e.git.git(e.repo, args);
     if again.success() {
         return Ok(());
     }
-    // The acts are lost with an Err, so the death says what was removed.
-    Err(format!(
-        "{}; this was after it {removed}",
-        err_suffix(&again.stderr)
-    ))
+    Err(err_suffix(&again.stderr))
 }
 
 /// The worktree for this bead, cut or re-attached. `branch` may be corrected. `prune` is
 /// spira_prune_worktrees (lib.sh), run before any `worktree add`. Err is dwarf.sh's `die`.
 pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<Act>, String> {
-    let mut acts = Vec::new();
+    let mut done = Done::default();
+    match attach(e, branch, prune, &mut done) {
+        Ok(()) => Ok(done.acts),
+        Err(why) => Err(done
+            .removed
+            .iter()
+            .fold(why, |why, removed| format!("{why}; dwarf had {removed}"))),
+    }
+}
+
+fn attach(
+    e: &Ensure,
+    branch: &mut String,
+    prune: &dyn Fn(),
+    done: &mut Done,
+) -> Result<(), String> {
     let work = e.work.display().to_string();
     if e.work.join(".git").is_dir() || e.work.join(".git").is_file() {
-        return Ok(acts);
+        return Ok(());
     }
     if let Some(p) = e.work.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -254,13 +273,13 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
         add_worktree(
             e,
             &["worktree", "add", "-q", "-b", branch, &work, e.base_fq],
-            &mut acts,
+            done,
         )
         .map_err(|why| format!("could not create a worktree at {work} from {}{why}", e.base))?;
-        return Ok(acts);
+        return Ok(());
     }
-    let Err(wt_err) = add_worktree(e, &["worktree", "add", "-q", &work, branch], &mut acts) else {
-        return Ok(acts);
+    let Err(wt_err) = add_worktree(e, &["worktree", "add", "-q", &work, branch], done) else {
+        return Ok(());
     };
     let held = holder(e.git, e.repo, branch);
     let root = format!("{}/", e.root.display().to_string().trim_end_matches('/'));
@@ -276,29 +295,29 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     };
     if !held_id.is_empty() && held_id != e.bead_id {
         // A mislabeled branch: (bd create --parent copies it to every child), not a resume.
-        acts.push(Act::Log(format!(
+        done.acts.push(Act::Log(format!(
             "{}: {}: recorded branch {branch} is checked out at {held}, which belongs to {held_id}, not {} — a mislabeled branch:, not a resume; taking a fresh branch instead of dying",
             e.rune, e.bead_id, e.bead_id
         )));
-        acts.push(Act::Note(format!(
+        done.acts.push(Act::Note(format!(
             "Corrected by dwarf: this bead's recorded branch: label named {branch}, which belongs to {held_id}, not {}. Reset to spira/{} and started fresh.",
             e.bead_id, e.bead_id
         )));
         *branch = format!("spira/{}", e.bead_id);
-        acts.push(Act::SetBranch(branch.clone()));
+        done.acts.push(Act::SetBranch(branch.clone()));
         if has(branch) {
-            add_worktree(e, &["worktree", "add", "-q", &work, branch], &mut acts).map_err(
+            add_worktree(e, &["worktree", "add", "-q", &work, branch], done).map_err(
                 |why| format!("could not attach a worktree at {work} to this bead's own branch {branch} after correcting a mislabeled branch{why}"),
             )?;
         } else {
             add_worktree(
                 e,
                 &["worktree", "add", "-q", "-b", branch, &work, e.base_fq],
-                &mut acts,
+                done,
             )
             .map_err(|why| format!("could not create a worktree at {work} from {} after correcting a mislabeled branch{why}", e.base))?;
         }
-        return Ok(acts);
+        return Ok(());
     }
     // This bead's own branch under a previous path: move it aside, never delete.
     let aside = move_aside(e.git, Path::new(&held), "prior", e.now).map_err(|why| {
@@ -306,20 +325,20 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
     })?;
     // The move relocates the directory, it does not free the branch: detach its HEAD.
     let _ = e.git.git(&aside, &["checkout", "-q", "--detach"]);
-    acts.push(Act::Log(format!(
+    done.acts.push(Act::Log(format!(
         "{}: {} — {branch} was checked out at {held} (a previous path); moved aside to {}, cutting {work} fresh",
         e.rune,
         e.bead_id,
         aside.display()
     )));
-    acts.push(Act::Note(format!(
+    done.acts.push(Act::Note(format!(
         "Moved aside by dwarf: a stale worktree at {held} held this bead's own branch {branch} under a previous path. Preserved at {} — nothing deleted — and a fresh worktree cut at {work}.",
         aside.display()
     )));
-    add_worktree(e, &["worktree", "add", "-q", &work, branch], &mut acts).map_err(|why| {
+    add_worktree(e, &["worktree", "add", "-q", &work, branch], done).map_err(|why| {
         format!("could not attach a worktree at {work} to existing branch {branch} after moving aside {held}{why}")
     })?;
-    Ok(acts)
+    Ok(())
 }
 
 /// The worktree path holding `refs/heads/<branch>`, per `git worktree list --porcelain`.
@@ -727,14 +746,9 @@ mod tests {
         );
     }
 
-    /// A real lock file `age` seconds older than `ensure_args`' clock, a git whose first
-    /// `worktree add` fails on it in git's own words, and a config with `bound`.
-    fn locked(
-        tag: &str,
-        age: u64,
-        bound: &str,
-        branch_exists: bool,
-    ) -> (testkit::TempDir, PathBuf, Scripted, testkit::EnvGuard) {
+    /// A real lock file `age` seconds older than `ensure_args`' clock, and git's own words
+    /// for refusing on it.
+    fn a_lock(tag: &str, age: u64) -> (testkit::TempDir, PathBuf, String) {
         let t = testkit::TempDir::new(tag);
         let lock = t.join("repo/.git/refs/heads/spira/sp-a.lock");
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
@@ -746,36 +760,88 @@ mod tests {
             "error: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': Unable to create '{}': File exists.\n",
             lock.display()
         );
+        (t, lock, refusal)
+    }
+
+    fn configured_with(t: &testkit::TempDir, bound: &str) -> testkit::EnvGuard {
+        let home = spira_config::process::fixture_home();
+        let toml =
+            spira_config::process::fixture_toml(t.path(), &[("SPIRA_GIT_LOCK_STALE_SECS", bound)]);
+        testkit::env(&[
+            (spira_config::process::TOML_ENV, toml.to_str()),
+            ("SPIRA_HOME", home.to_str()),
+        ])
+    }
+
+    /// The first `worktree add` is refused on the lock.
+    fn locked(
+        tag: &str,
+        age: u64,
+        bound: &str,
+        branch_exists: bool,
+    ) -> (testkit::TempDir, PathBuf, Scripted, testkit::EnvGuard) {
+        let (t, lock, refusal) = a_lock(tag, age);
         let git = Scripted::new(move |_, a, n| match (a[0], a.get(1).copied()) {
             ("show-ref", _) if !branch_exists => Out::fail(1, ""),
             ("worktree", Some("add")) if n == 0 => Out::fail(128, refusal.clone()),
             _ => Out::ok(""),
         });
-        let home = spira_config::process::fixture_home();
-        let toml =
-            spira_config::process::fixture_toml(t.path(), &[("SPIRA_GIT_LOCK_STALE_SECS", bound)]);
-        let env = testkit::env(&[
-            (spira_config::process::TOML_ENV, toml.to_str()),
-            ("SPIRA_HOME", home.to_str()),
-        ]);
+        let env = configured_with(&t, bound);
         (t, lock, git, env)
     }
 
-    fn ensure_sp_a(t: &testkit::TempDir, git: &Scripted) -> Result<Vec<Act>, String> {
-        let (repo, work, root) = (
-            t.join("repo"),
-            t.join("run/worktree/sp-a"),
-            t.join("run/worktree"),
-        );
+    fn ensure_for(t: &testkit::TempDir, git: &Scripted, bead: &str) -> Result<Vec<Act>, String> {
+        let (repo, root) = (t.join("repo"), t.join("run/worktree"));
+        let work = root.join(bead);
         let mut branch = "spira/sp-a".to_string();
         spira_config::process::with_fresh(|| {
             ensure(
-                &ensure_args(git, &repo, &work, &root, "sp-a"),
+                &ensure_args(git, &repo, &work, &root, bead),
                 &mut branch,
                 &|| {},
             )
         })
         .unwrap()
+    }
+
+    fn ensure_sp_a(t: &testkit::TempDir, git: &Scripted) -> Result<Vec<Act>, String> {
+        ensure_for(t, git, "sp-a")
+    }
+
+    /// `spira/sp-a` is checked out at `held`, so the first add is refused; the second, on the
+    /// path `ensure` takes from there, is refused on the lock. Later adds succeed.
+    fn assert_lock_cleared_after_the_holder(
+        tag: &str,
+        held: &str,
+        bead: &str,
+        own_branch_exists: bool,
+    ) {
+        let (t, lock, refusal) = a_lock(tag, 900);
+        let held = t.join(held);
+        std::fs::create_dir_all(&held).unwrap();
+        let porcelain = format!(
+            "worktree {}\nbranch refs/heads/spira/sp-a\n",
+            held.display()
+        );
+        let git = Scripted::new(move |_, a, n| match (a[0], a.get(1).copied()) {
+            ("show-ref", _) if a.last() != Some(&"refs/heads/spira/sp-a") && !own_branch_exists => {
+                Out::fail(1, "")
+            }
+            ("worktree", Some("add")) if n == 0 => Out::fail(128, "already checked out"),
+            ("worktree", Some("add")) if n == 1 => Out::fail(128, refusal.clone()),
+            ("worktree", Some("list")) => Out::ok(porcelain.clone()),
+            _ => Out::ok(""),
+        });
+        let _env = configured_with(&t, "300");
+        let acts = ensure_for(&t, &git, bead).unwrap();
+        assert!(!lock.exists());
+        let add = git.called(&["worktree", "add"]);
+        assert_eq!(add.len(), 3);
+        assert_eq!(add[1], add[2], "the same add runs again");
+        let path = lock.display().to_string();
+        assert!(acts
+            .iter()
+            .any(|a| matches!(a, Act::Note(n) if n.contains(&path))));
     }
 
     fn assert_cleared_and_added_again(acts: Result<Vec<Act>, String>, lock: &Path, git: &Scripted) {
@@ -832,6 +898,102 @@ mod tests {
         let (t, lock, git, _env) = locked("dwarf-lock-off", 900, "0", true);
         let why = ensure_sp_a(&t, &git).unwrap_err();
         assert!(why.contains("recovery is off"), "{why}");
+        assert!(lock.exists());
+        assert_eq!(git.called(&["worktree", "add"]).len(), 1);
+    }
+
+    #[test_id(thgl2tk)]
+    #[test]
+    fn a_lock_met_attaching_this_beads_own_branch_after_a_mislabeled_one_is_cleared() {
+        assert_lock_cleared_after_the_holder("dwarf-lock-own", "run/worktree/sp-a", "sp-b", true);
+    }
+
+    #[test_id(t5x6e4h)]
+    #[test]
+    fn a_lock_met_cutting_a_fresh_branch_after_a_mislabeled_one_is_cleared() {
+        assert_lock_cleared_after_the_holder(
+            "dwarf-lock-recut",
+            "run/worktree/sp-a",
+            "sp-b",
+            false,
+        );
+    }
+
+    #[test_id(tfir1kq)]
+    #[test]
+    fn a_lock_met_reattaching_after_a_previous_tree_was_moved_aside_is_cleared() {
+        assert_lock_cleared_after_the_holder("dwarf-lock-moved", "elsewhere/sp-a", "sp-a", true);
+    }
+
+    #[test_id(tl23sge)]
+    #[test]
+    fn a_retry_that_fails_too_dies_saying_what_was_removed_and_is_not_tried_again() {
+        let (t, lock, refusal) = a_lock("dwarf-lock-retry", 900);
+        let git = Scripted::new(move |_, a, n| match (a[0], a.get(1).copied()) {
+            ("worktree", Some("add")) if n == 0 => Out::fail(128, refusal.clone()),
+            ("worktree", Some("add")) => Out::fail(128, "fatal: disk full"),
+            _ => Out::ok(""),
+        });
+        let _env = configured_with(&t, "300");
+        let why = ensure_sp_a(&t, &git).unwrap_err();
+        let removed = format!("removed the stale git lock {}", lock.display());
+        assert!(
+            why.contains("fatal: disk full") && why.contains(&removed),
+            "{why}"
+        );
+        assert_eq!(git.called(&["worktree", "add"]).len(), 2);
+    }
+
+    #[test_id(tjo50g5)]
+    #[test]
+    fn a_death_later_on_the_holder_path_still_says_what_was_removed() {
+        let (t, lock, refusal) = a_lock("dwarf-lock-later", 900);
+        let held = t.join("run/worktree/sp-a");
+        std::fs::create_dir_all(&held).unwrap();
+        let porcelain = format!(
+            "worktree {}\nbranch refs/heads/spira/sp-a\n",
+            held.display()
+        );
+        let git = Scripted::new(move |_, a, n| match (a[0], a.get(1).copied()) {
+            ("worktree", Some("add")) if n == 0 => Out::fail(128, refusal.clone()),
+            ("worktree", Some("add")) => Out::fail(128, "already checked out"),
+            ("worktree", Some("list")) => Out::ok(porcelain.clone()),
+            _ => Out::ok(""),
+        });
+        let _env = configured_with(&t, "300");
+        let why = ensure_for(&t, &git, "sp-b").unwrap_err();
+        assert!(why.contains(&lock.display().to_string()), "{why}");
+    }
+
+    #[test_id(ti9nvsk)]
+    #[test]
+    fn a_bound_that_cannot_be_read_leaves_the_lock_and_the_death_says_so() {
+        let (t, lock, refusal) = a_lock("dwarf-lock-unresolved", 900);
+        let git = Scripted::new(move |_, a, _| match (a[0], a.get(1).copied()) {
+            ("worktree", Some("add")) => Out::fail(128, refusal.clone()),
+            _ => Out::ok(""),
+        });
+        let home = spira_config::process::fixture_home();
+        let _env = testkit::env(&[
+            (
+                spira_config::process::TOML_ENV,
+                t.join("absent.toml").to_str(),
+            ),
+            ("SPIRA_HOME", home.to_str()),
+        ]);
+        let (repo, root) = (t.join("repo"), t.join("run/worktree"));
+        let work = root.join("sp-a");
+        let mut branch = "spira/sp-a".to_string();
+        let why = ensure(
+            &ensure_args(&git, &repo, &work, &root, "sp-a"),
+            &mut branch,
+            &|| {},
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("left in place") && why.contains("absent.toml"),
+            "{why}"
+        );
         assert!(lock.exists());
         assert_eq!(git.called(&["worktree", "add"]).len(), 1);
     }
