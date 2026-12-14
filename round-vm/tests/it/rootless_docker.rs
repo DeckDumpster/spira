@@ -997,9 +997,14 @@ mod pass_fixture {
     }
 
     /// `testenv` as the ordinary round script runs it, under `home`, held inside its setup exec
-    /// with the fixture up: the client on its `PATH` never answers that exec. The group, and
-    /// the fixture's name.
-    fn pass(daemon: &Daemon, shared: &Path, run: &str, home: &Path) -> (Group, String) {
+    /// with the fixture up: the client on its `PATH` never answers that exec. The group, the
+    /// fixture's name, and the image it was started from.
+    fn pass<'a>(
+        daemon: &'a Daemon,
+        shared: &Path,
+        run: &str,
+        home: &Path,
+    ) -> (Group, String, Tag<'a>) {
         let tree = home.join("round-work");
         checkout(&tree, run);
         std::fs::create_dir_all(tree.join("spira")).unwrap();
@@ -1057,7 +1062,8 @@ mod pass_fixture {
             .unwrap();
         assert!(tagged.status.success(), "{tagged:?}");
         let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
-        import(daemon, shared, &format!("localhost/spira-testenv:{tag}"));
+        let image = Tag(daemon, format!("localhost/spira-testenv:{tag}"));
+        import(daemon, shared, &image.1);
 
         let mut path = shim.into_os_string();
         path.push(":");
@@ -1114,7 +1120,7 @@ mod pass_fixture {
             let _ = tx.send(Err(std::fs::read_to_string(log).unwrap_or_default()));
         });
         match said.recv_timeout(std::time::Duration::from_secs(50)) {
-            Ok(Ok(name)) => (group, name),
+            Ok(Ok(name)) => (group, name, image),
             other => {
                 group.kill();
                 panic!(
@@ -1149,7 +1155,7 @@ mod pass_fixture {
         );
         let home: PathBuf = shared.0.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let (mut group, name) = pass(&daemon, &shared.0, &run, &home);
+        let (mut group, name, _image) = pass(&daemon, &shared.0, &run, &home);
         let fixture = Removed(
             &daemon,
             done(&daemon, &["inspect", "--format", "{{.Id}}", &name]),
