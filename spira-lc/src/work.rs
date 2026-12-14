@@ -2397,9 +2397,13 @@ impl Review {
     /// Judges every follow-up's note, and sorts them into those that take it now and those held
     /// for the source check.
     fn sort_reviews(&self, rostered: bool, w: &dyn Applying) -> Result<Sorted, (i32, String)> {
-        let verdicts = judge_reviews(&self.request, &self.dependents, &self.notes, |id| {
-            w.item(id)
-        })?;
+        let verdicts = judge_reviews(
+            &self.request,
+            &self.dependents,
+            &self.notes,
+            |id| w.item(id),
+            |dep, a| self.folded_already(w, dep, a),
+        )?;
         let (mut now, mut later) = (Vec::new(), Vec::new());
         for (dep, verdict) in verdicts {
             let express = !rostered
@@ -2437,6 +2441,17 @@ impl Review {
             }
         }
         Ok(owed)
+    }
+
+    /// Whether the evidence of `dep` is already on the item it was folded into.
+    fn folded_already(
+        &self,
+        w: &dyn Applying,
+        dep: &str,
+        a: &::bead::Amend,
+    ) -> Result<bool, String> {
+        let note = folded_note(&self.request, dep, self.filed.as_ref(), &a.evidence);
+        w.noted(&a.survivor, &note)
     }
 
     fn title_of(&self, dep: &str) -> String {
@@ -2557,39 +2572,41 @@ impl Review {
                 .filter(|(_, t)| pending.contains(&t.as_str()))
                 .cloned()
                 .collect();
-            let verdicts = judge_reviews(&self.request, &own, &self.notes, |id| w.item(id))?;
+            let verdicts = judge_reviews(
+                &self.request,
+                &own,
+                &self.notes,
+                |id| w.item(id),
+                |dep, a| self.folded_already(w, dep, a),
+            )?;
             refuse_or(self.apply(verdicts, w))?;
         }
         let mut released = Vec::new();
         for (title, id) in &held {
             let survivor = amend_of(title).map(|a| &a.survivor).filter(|s| *s != id);
-            let cleared = [Some(id), survivor]
-                .into_iter()
-                .flatten()
-                .try_for_each(|item| {
-                    if w.release(item)? {
-                        released.push(item.clone());
-                    }
-                    Ok(())
-                })
-                .and_then(|()| w.record(&self.request, &self.held_value(title, "")))
+            let unreleased = |item: &str, e: String| {
+                (
+                    CANNOT_TELL,
+                    format!(
+                        "cannot tell: {} was applied but {item} was not released (apply again): {e}",
+                        self.request
+                    ),
+                )
+            };
+            for item in [Some(id), survivor].into_iter().flatten() {
+                if w.release(item).map_err(|e| unreleased(item, e))? {
+                    released.push(item.clone());
+                }
+            }
+            w.record(&self.request, &self.held_value(title, ""))
                 .and_then(|()| {
                     self.origin
                         .iter()
                         .flat_map(|(origin, marks)| marks.iter().map(move |m| (origin, m)))
                         .filter(|(_, (_, marked))| marked == id)
                         .try_for_each(|(origin, (key, _))| w.record(origin, &format!("{key}=")))
-                });
-            if let Err(e) = cleared {
-                let e: String = e;
-                return Err((
-                    CANNOT_TELL,
-                    format!(
-                        "cannot tell: {} was applied but {id} was not released (apply again): {e}",
-                        self.request
-                    ),
-                ));
-            }
+                })
+                .map_err(|e| unreleased(id, e))?;
         }
         Ok(released)
     }
@@ -3280,7 +3297,7 @@ fn apply_reviews(
     supersede: impl FnMut(&str, &str) -> Result<(), String>,
     record: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
-    match judge_reviews(request, dependents, notes, item) {
+    match judge_reviews(request, dependents, notes, item, |_, _| Ok(false)) {
         Ok(verdicts) => apply_verdicts(request, filed, verdicts, replace, note, supersede, record),
         Err(refusal) => Some(refusal),
     }
@@ -3292,6 +3309,7 @@ fn judge_reviews(
     dependents: &[(String, String)],
     notes: &::bead::Session,
     item: impl Fn(&str) -> Result<Item, String>,
+    noted: impl Fn(&str, &::bead::Amend) -> Result<bool, String>,
 ) -> Result<Vec<(String, Verdict)>, (i32, String)> {
     let amends = ::bead::amend_notes(notes);
     let amend_of = |title: &str| amends.iter().find(|a| a.title == title.trim());
@@ -3323,9 +3341,19 @@ fn judge_reviews(
                 Ok(i) => i,
                 Err(e) => return Err((CANNOT_TELL, format!("cannot tell: reading {dep}: {e}"))),
             };
-            // A repeat of a fold the row already records: the survivor may have moved on since.
+            // A repeat of a fold the row or the survivor already records: the survivor may have
+            // moved on since.
             let folded = followup.superseded_by.as_deref() == Some(a.survivor.as_str());
-            let survivor = if folded {
+            let ended = followup.state.is_some_and(|s| s.is_terminal());
+            let moved = ended
+                && !folded
+                && noted(dep, a).map_err(|e| {
+                    (
+                        CANNOT_TELL,
+                        format!("cannot tell: reading {}: {e}", a.survivor),
+                    )
+                })?;
+            let survivor = if folded || moved {
                 item(&a.survivor).map_err(|e| {
                     (
                         CANNOT_TELL,
@@ -3340,7 +3368,7 @@ fn judge_reviews(
                     &format!("draft {dep} instead or "),
                 )
             };
-            let retire = folded || !followup.state.is_some_and(|s| s.is_terminal());
+            let retire = folded || !ended;
             let ordered: Vec<&str> = followup
                 .waits_on
                 .iter()
@@ -3423,13 +3451,7 @@ fn apply_verdicts(
                 survivor_title,
                 retire,
             } => {
-                let from = filed.map_or(String::new(), |(filer, bound)| {
-                    format!(" filed by {filer} from {bound}")
-                });
-                if let Err(e) = note(
-                    &survivor,
-                    &format!("Amended by Skuld: {request}, from {dep}{from}\n\n{evidence}"),
-                ) {
+                if let Err(e) = note(&survivor, &folded_note(request, &dep, filed, &evidence)) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the evidence could not be noted on {survivor}, and {dep} was not retired (run work done again): {e}")));
                 }
                 // A follow-up that ended some other way has nothing to retire, and was not folded.
@@ -3458,6 +3480,18 @@ fn apply_verdicts(
         }
     }
     None
+}
+
+fn folded_note(
+    request: &str,
+    dep: &str,
+    filed: Option<&(String, String)>,
+    evidence: &str,
+) -> String {
+    let from = filed.map_or(String::new(), |(filer, bound)| {
+        format!(" filed by {filer} from {bound}")
+    });
+    format!("Amended by Skuld: {request}, from {dep}{from}\n\n{evidence}")
 }
 
 /// The refusal a request's replacements earn. `work done` applies none of them and notes none on
@@ -7159,6 +7193,7 @@ mod tests {
         superseded: std::cell::RefCell<Vec<String>>,
         record_fails: std::cell::Cell<bool>,
         claimed: std::cell::RefCell<std::collections::BTreeSet<String>>,
+        dropped: std::collections::BTreeSet<String>,
         express: bool,
         /// The bead `sp-f1` was filed from, `sp-b`: its state, Ready unless given, and what it
         /// waits on.
@@ -7175,6 +7210,7 @@ mod tests {
                 state: Some(match self.filer_state {
                     Some(s) if filer => s,
                     _ if self.claimed.borrow().contains(id) => bead::BeadState::Working,
+                    _ if self.dropped.contains(id) => bead::BeadState::Dropped,
                     _ => bead::BeadState::Ready,
                 }),
                 superseded_by: None,
@@ -7694,6 +7730,29 @@ mod tests {
         assert_eq!(review().on_allowed(&world), Ok(vec![]));
         assert_eq!(world.noted.borrow().len(), 1);
         assert!(::bead::held(&of(AMEND), &world.metadata.borrow()).is_empty());
+    }
+
+    #[test_id(tq9u5ro)]
+    #[test]
+    fn a_fold_from_an_ended_follow_up_is_finished_though_its_survivor_was_since_claimed() {
+        let world = Held {
+            dropped: ["sp-f1".to_string()].into(),
+            ..Held::default()
+        };
+        world.held.borrow_mut().insert("sp-x".into());
+        let notes = "### Amend sp-x: Fix it\n\nnew evidence\n";
+        let review = || reviewing("sp-r1", notes, &world, &FOLLOWUP);
+        assert_eq!(review().on_done(true, &world), None);
+        matching(&world, notes, ::bead::source_check::Call::Match);
+        world.record_fails.set(true);
+        assert_eq!(
+            review().on_allowed(&world).unwrap_err().0,
+            super::CANNOT_TELL
+        );
+        world.claimed.borrow_mut().insert("sp-x".into());
+        assert_eq!(review().on_allowed(&world), Ok(vec![]));
+        assert_eq!(world.noted.borrow().len(), 2, "the item and the filer");
+        assert!(::bead::held(&of(notes), &world.metadata.borrow()).is_empty());
     }
 
     const UNDEPENDING: &str = "### Draft: Fix it\n\nthe new body\n\nDepends: none\n";
