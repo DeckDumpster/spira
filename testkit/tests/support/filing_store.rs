@@ -218,6 +218,10 @@ impl FilingStore {
             &["commit", "-q", "-m", "brief"],
             &["update-ref", "refs/remotes/local/main", "HEAD"],
         ] {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "test scaffolding: no scheduler task starts it"
+            )]
             let done = Command::new("git")
                 .arg("-C")
                 .arg(&repo)
