@@ -615,6 +615,16 @@ fn owe(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Result<(), S
     writeln!(f, "{}\t{pass}\t{}", program.display(), u8::from(stop)).map_err(|e| e.to_string())
 }
 
+/// The executors a release is still owed to.
+pub fn owed_programs(state_dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+    std::fs::read_to_string(owed_file(state_dir))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('\t').next())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Makes the releases an unreachable executor was owed, now that it answers; what is still
 /// owed stays listed.
 pub fn settle_owed(state_dir: &Path, program: &Path) {

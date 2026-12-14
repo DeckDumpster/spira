@@ -19,6 +19,8 @@ const ACKED: &str = "acked";
 /// An input a recovered pass takes from the record: the rerun step is derived from earlier passes
 /// of the round, which the recorded pass has already joined.
 const FROM_RECORD: &str = "only";
+const NETWORK: &str = "testenv-network";
+const EXECUTOR: &str = "executor";
 
 /// A snapshot's rows without its `#` header lines: the header carries the query time, which is not an input.
 fn effective_rows(snapshot: &str) -> String {
@@ -82,6 +84,8 @@ impl Inputs {
             ),
             ("check-policy".to_string(), context.policy.clone()),
             ("driver".to_string(), context.driver.clone()),
+            (NETWORK.to_string(), context.network.clone()),
+            (EXECUTOR.to_string(), context.executor.clone()),
         ]);
         if let Some(rc) = selection.round_checks {
             v.extend(
@@ -106,7 +110,12 @@ impl Inputs {
         let names = self.0.iter().chain(&other.0).map(|(n, _)| n.as_str());
         names
             .filter(|n| *n != FROM_RECORD)
-            .find(|n| self.get(n) != other.get(n))
+            .find(|n| {
+                // A profile nobody could read is evidence of no profile, not even the same one.
+                let unread =
+                    *n == NETWORK && other.get(n).is_some_and(|v| v.starts_with("unreadable"));
+                unread || self.get(n) != other.get(n)
+            })
             .map(|n| {
                 format!(
                     "{n} ({} then, {} now)",
@@ -133,6 +142,8 @@ pub(super) struct Ended {
     pub held: bool,
     /// What differs between its inputs and the round's now; none when the round moved on past it.
     pub differs: Option<String>,
+    /// The executor it was sent to; none on a record that did not name one.
+    pub executor: Option<String>,
 }
 
 fn recorded_inputs(kv: &Kv) -> Inputs {
@@ -146,6 +157,22 @@ fn recorded_inputs(kv: &Kv) -> Inputs {
 
 pub(super) fn recorded_pass(kv: &Kv) -> Option<&str> {
     kv.get(PASS).filter(|p| !p.is_empty())
+}
+
+/// The executor the recorded pass was sent to.
+pub(super) fn recorded_executor(kv: &Kv) -> Option<&str> {
+    kv.get(&format!("{INPUT}{EXECUTOR}"))
+}
+
+/// The recorded pass of a round whose repository no longer registers an executor.
+pub(super) fn unregistered(kv: &Kv) -> Option<Ended> {
+    let executor = recorded_executor(kv)?;
+    Some(Ended {
+        id: recorded_pass(kv)?.to_string(),
+        held: kv.get(STATE) == Some(SENT),
+        differs: Some(format!("{EXECUTOR} ({executor} then, none now)")),
+        executor: Some(executor.to_string()),
+    })
 }
 
 /// `open` is a pass of the round that has no verdict yet and no process driving it.
@@ -182,22 +209,35 @@ pub(super) fn plan(kv: &Kv, batch: &str, open: bool, now: &Inputs) -> Plan {
             id: id.to_string(),
             held,
             differs,
+            executor: then.get(EXECUTOR).map(String::from),
         }),
     }
+}
+
+fn keep_as_prior(kv: &mut Kv) {
+    let Some(old) = recorded_pass(kv).map(String::from) else {
+        return;
+    };
+    let then = recorded_inputs(kv);
+    kv.lines.retain(|(k, _)| !k.starts_with(PRIOR));
+    for (n, v) in &then.0 {
+        kv.push(&format!("{PRIOR}{old}.{n}"), v);
+    }
+}
+
+/// Takes the recorded pass off the record, so what the round earns next is not judged by it.
+pub(super) fn retire(kv: &mut Kv) {
+    keep_as_prior(kv);
+    kv.lines.retain(|(k, _)| !k.starts_with(INPUT));
+    kv.remove(PASS);
+    kv.remove(STATE);
 }
 
 /// Puts the pass and its inputs on the record. The pass it supersedes stays, with the inputs it
 /// was started with, as the one prior pass; an older prior is dropped.
 pub(super) fn record(kv: &mut Kv, id: &str, inputs: &Inputs, supersedes: bool) {
-    let old = recorded_pass(kv).map(String::from);
-    let then = recorded_inputs(kv);
     if supersedes {
-        if let Some(old) = old {
-            kv.lines.retain(|(k, _)| !k.starts_with(PRIOR));
-            for (n, v) in &then.0 {
-                kv.push(&format!("{PRIOR}{old}.{n}"), v);
-            }
-        }
+        keep_as_prior(kv);
     }
     kv.lines.retain(|(k, _)| !k.starts_with(INPUT));
     let seq: u64 = kv.get(SEQ).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -240,10 +280,11 @@ pub(super) fn stale_evidence(kv: &Kv, now: &Inputs) -> Option<String> {
     ))
 }
 
-pub(super) fn refusal(ended: &Ended, new: &str) -> Option<String> {
+/// `next` is what happens instead, as the end of the sentence.
+pub(super) fn refusal(ended: &Ended, next: &str) -> Option<String> {
     ended.differs.as_ref().map(|d| {
         format!(
-            "pass {} ran with other inputs: {d}; its evidence is refused for this state of the round, and pass {new} is started",
+            "pass {} ran with other inputs: {d}; its evidence is refused for this state of the round, and {next}",
             ended.id
         )
     })
@@ -257,6 +298,8 @@ mod tests {
         ExecutorContext {
             driver: "release=1;contract=c".into(),
             policy: "none".into(),
+            network: "default".into(),
+            executor: "/exec/one".into(),
         }
     }
 

@@ -4957,6 +4957,8 @@ fn native_round_pass(
 #[derive(Default)]
 struct Sent {
     pass: Option<String>,
+    /// The executor `pass` was sent to.
+    executor: Option<String>,
     unavailable: bool,
 }
 
@@ -4990,18 +4992,25 @@ fn certify_pass(
         &mut sent,
     );
     if let Some(pass) = sent.pass.as_deref().filter(|_| !sent.unavailable) {
-        acknowledge_pass(w, label, c, batch, pass);
+        acknowledge_pass(w, label, c, batch, pass, sent.executor.as_deref());
     }
     rc
 }
 
 /// Releases what the executor kept of `pass` once the round holds a verdict of it. A pass still
 /// open is left, so the next certify collects it again.
-fn acknowledge_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) {
+fn acknowledge_pass(
+    w: &World,
+    label: &str,
+    c: &Ctx,
+    batch: &str,
+    pass: &str,
+    executor: Option<&str>,
+) {
     if phase_of(w, batch) == "certifying" {
         return;
     }
-    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, pass, true) {
+    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, pass, executor, true) {
         w.err(format!(
             "queue {label}: pass {pass} of {batch} is judged but the executor was not told: {e}; it is released when the round next ends a pass"
         ));
@@ -5014,6 +5023,26 @@ fn acknowledge_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) {
     if round_exec::recorded_pass(&kv) == Some(pass) {
         round_exec::acknowledged(&mut kv);
         let _ = save(w, label, c, &kv);
+    }
+}
+
+/// Says why `ended` no longer counts and stops it on the executor that holds it.
+fn supersede(w: &World, label: &str, c: &Ctx, ended: &round_exec::Ended, next: &str) {
+    if let Some(why) = round_exec::refusal(ended, next) {
+        w.out(format!("queue {label}: {why}"));
+    }
+    if !ended.held {
+        return;
+    }
+    let executor = ended.executor.as_deref();
+    if let Err(e) = w
+        .scripts
+        .end_executor_pass(&c.r.name, &ended.id, executor, false)
+    {
+        w.err(format!(
+            "queue {label}: pass {} could not be ended on the executor: {e}",
+            ended.id
+        ));
     }
 }
 
@@ -5085,7 +5114,7 @@ fn certify_pass_run(
     let policy: PolicyRead = super::land::round_policy(w, &c.r.name);
     let native = !matches!(policy, Ok(None));
 
-    let (head, wt, run_id, pass, rerun, base, reuse, exec) = {
+    let (head, wt, run_id, pass, rerun, base, reuse, exec, unregistered) = {
         let _g = match lock(w, label, c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -5186,10 +5215,20 @@ fn certify_pass_run(
             }),
             _ => None,
         };
-        let context = (attest.is_none() && !reuse && (!native || round_checks.is_some()))
+        let judged_here = attest.is_none() && !reuse && (!native || round_checks.is_some());
+        let context = judged_here
             .then(|| w.scripts.executor_context(&c.r.name))
             .flatten();
+        let unregistered = (judged_here && context.is_none())
+            .then(|| round_exec::unregistered(&kv))
+            .flatten();
         if phase_of(w, batch) == "green" && !stale_green {
+            if let Some(d) = unregistered.as_ref().and_then(|e| e.differs.as_ref()) {
+                w.err(format!(
+                    "queue {label}: the recorded pass ran with other inputs: {d}; its evidence is refused for this state of the round — refused"
+                ));
+                return FAIL;
+            }
             if let (Some(context), Some(_)) = (&context, round_exec::recorded_pass(&kv)) {
                 let ci = gate::own::declares_own_testenv(&wt)
                     .then(|| gate::own::ci_entry(&wt))
@@ -5307,6 +5346,7 @@ fn certify_pass_run(
                 w.out(format!(
                     "queue {label}: pass {id} of {batch} is on the round executor with these inputs; it is attached to or collected, not started again"
                 ));
+                sent.executor = context.as_ref().map(|c| c.executor.clone());
                 exec = Some((id, None, Some(deny)));
             }
         } else {
@@ -5330,7 +5370,11 @@ fn certify_pass_run(
                     round_checks.as_ref(),
                 );
                 round_exec::record(&mut kv, &id, &inputs, ends.is_some());
+                sent.executor = Some(context.executor.clone());
                 exec = Some((id, ends, Some(deny)));
+            }
+            if unregistered.is_some() {
+                round_exec::retire(&mut kv);
             }
             let ride = Ride::with(w, &kv);
             let started = start_pass_with(w, batch, &head, stale_green, &ride);
@@ -5347,22 +5391,25 @@ fn certify_pass_run(
         mark_running(c, batch);
         let pass = w.lc.batch_pass(batch).map(|(n, _)| n);
         let base = kv.get("base").unwrap_or("").to_string();
-        (head, wt, run_id, pass, rerun, base, reuse, exec)
+        (
+            head,
+            wt,
+            run_id,
+            pass,
+            rerun,
+            base,
+            reuse,
+            exec,
+            unregistered,
+        )
     };
+    if let Some(ended) = unregistered {
+        supersede(w, label, c, &ended, "the round is run without it");
+    }
     let (exec_pass, exec_deny) = match exec {
         Some((id, ends, deny)) => {
             if let Some(ended) = ends {
-                if let Some(why) = round_exec::refusal(&ended, &id) {
-                    w.out(format!("queue {label}: {why}"));
-                }
-                if ended.held {
-                    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, &ended.id, false) {
-                        w.err(format!(
-                            "queue {label}: pass {} could not be ended on the executor: {e}",
-                            ended.id
-                        ));
-                    }
-                }
+                supersede(w, label, c, &ended, &format!("pass {id} is started"));
             }
             sent.pass = Some(id.clone());
             (Some(id), deny)
@@ -7464,7 +7511,11 @@ fn end_kept_pass(w: &World, label: &str, c: &Ctx, kv: &Kv) -> bool {
     let Some(pass) = round_exec::recorded_pass(kv).filter(|_| round_exec::kept(kv)) else {
         return true;
     };
-    match w.scripts.end_executor_pass(&c.r.name, pass, false) {
+    let executor = round_exec::recorded_executor(kv);
+    match w
+        .scripts
+        .end_executor_pass(&c.r.name, pass, executor, false)
+    {
         Ok(()) => true,
         Err(e) => {
             w.err(format!(

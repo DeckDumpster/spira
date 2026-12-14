@@ -868,6 +868,8 @@ struct FScripts {
     executor_down: Cell<bool>,
     /// The executor's pass ends the executor was asked to make, as `<pass> <stop|ack>`.
     ended_passes: RefCell<Vec<String>>,
+    /// The executor each of `ended_passes` was addressed to.
+    ended_on: RefCell<Vec<Option<String>>>,
     /// `round-vm recipe-sha` of the release and of the round tree; None is unreadable.
     recipe_release: RefCell<Option<String>>,
     recipe_tree: RefCell<Option<String>>,
@@ -1033,10 +1035,19 @@ impl Scripts for FScripts {
     fn executor_context(&self, _: &str) -> Option<ExecutorContext> {
         self.executor.borrow().clone()
     }
-    fn end_executor_pass(&self, _: &str, pass: &str, ack: bool) -> Result<(), String> {
+    fn end_executor_pass(
+        &self,
+        _: &str,
+        pass: &str,
+        executor: Option<&str>,
+        ack: bool,
+    ) -> Result<(), String> {
         if let Some(f) = self.during_ack.borrow().as_ref().filter(|_| ack) {
             f();
         }
+        self.ended_on
+            .borrow_mut()
+            .push(executor.map(str::to_string));
         self.ended_passes
             .borrow_mut()
             .push(format!("{pass} {}", if ack { "ack" } else { "stop" }));
