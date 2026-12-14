@@ -13996,6 +13996,46 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         );
     }
 
+    #[test_id(tn30gpz)]
+    #[test]
+    fn a_green_pass_without_its_binaries_is_recorded_incomplete_and_keeps_its_vm() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.files.remove(REMOTE_BINS);
+        let record = FakeRecorder::default();
+        assert_eq!(go_recording(&fx, &remote, &record, &round_args(&fx)), 2);
+        let calls = record.calls.lock().unwrap();
+        assert!(calls.contains(&"incomplete r-1".to_string()), "{calls:?}");
+        let reasons = record.reasons.lock().unwrap();
+        assert!(reasons[0].contains(REMOTE_BINS), "{reasons:?}");
+        assert_eq!(fx.fp.live_vms().len(), 1, "the VM is kept for its results");
+    }
+
+    #[test_id(tt1sc82)]
+    #[test]
+    fn a_complete_set_that_cannot_be_installed_is_incomplete_and_changes_nothing() {
+        let fx = fixture();
+        let release = fx.d.path().join("tree/target/release");
+        // A directory where a binary belongs: the copy into the staged release fails.
+        fs::create_dir_all(release.join("batcher")).unwrap();
+        exe_with(&release.join("stale"), "stale bytes");
+        let record = FakeRecorder::default();
+        let remote = FakeRemote::green();
+        assert_eq!(go_recording(&fx, &remote, &record, &round_args(&fx)), 2);
+        assert!(release.join("batcher").is_dir());
+        assert_eq!(
+            fs::read_to_string(release.join("stale")).unwrap(),
+            "stale bytes"
+        );
+        let left: Vec<_> = fs::read_dir(release.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["release"], "no staging directory is left");
+        let calls = record.calls.lock().unwrap();
+        assert!(calls.contains(&"incomplete r-1".to_string()), "{calls:?}");
+    }
+
     #[test_id(t8rc4bv)]
     #[test]
     fn the_probe_looks_where_the_round_script_writes_its_log() {
