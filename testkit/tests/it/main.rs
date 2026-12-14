@@ -1,6 +1,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod clock_relay;
+
 use testkit::{broker, TempDir};
 
 #[test_id(t7862n3)]

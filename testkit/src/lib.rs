@@ -6,6 +6,8 @@ extern crate spira_test_id;
 pub mod acl;
 pub mod broker;
 pub mod cargo_fixture;
+#[path = "../tests/support/clock_relay.rs"]
+pub mod clock_relay;
 pub mod config_fixture;
 #[path = "../tests/support/filing_store.rs"]
 pub mod filing_store;

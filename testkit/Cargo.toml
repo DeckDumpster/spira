@@ -18,6 +18,7 @@ integration = ["system-paths/integration", "spira-test-id/integration", "workspa
 system-paths = { path = "../system-paths" }
 workspace-members = { path = "../workspace-members" }
 libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
 toml = "0.8"
