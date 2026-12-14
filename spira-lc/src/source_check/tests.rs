@@ -381,6 +381,30 @@ fn an_observation_row_is_left_out_of_the_gaps_count() {
     assert_eq!(recorded(&fake)[0].call, Call::Gaps(1));
 }
 
+#[test_id(t5palyj)]
+#[test]
+fn a_default_row_is_printed_without_fail_and_a_match_is_recorded_over_it() {
+    let mut fake = designed();
+    let delivered = "requirement: \"a\" | delivered | \"first draft line\"";
+    for bad in [
+        "default: \"\" | keep the page",
+        "default: \"should the alarm keep paging?\" | ",
+        "default: \"should the alarm keep paging?\" | \"\"",
+        "default: \"should the alarm keep paging?\"",
+    ] {
+        let (code, why) = say(&mut fake, &["match"], &ledger(&[delivered, bad])).unwrap_err();
+        assert_eq!(code, REFUSED, "{bad}: {why}");
+    }
+    assert!(recorded(&fake).is_empty());
+    let taken = "default: \"should the alarm keep paging?\" | keep the page";
+    say(&mut fake, &["match"], &ledger(&[delivered, taken])).unwrap();
+    assert_eq!(recorded(&fake)[0].call, Call::Match);
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-req");
+    assert_eq!(code, 0, "{out}");
+    let row = "     default | \"should the alarm keep paging?\" | keep the page";
+    assert!(out.lines().any(|l| l == row), "{row}\n{out}");
+}
+
 #[test_id(t2wfyib)]
 #[test]
 fn an_observation_of_a_line_no_judged_draft_holds_or_without_a_reason_is_refused() {
@@ -425,6 +449,8 @@ fn every_ledger_row_form_the_prompt_lists_is_one_the_verdict_accepts() {
         ("<the thing drafted>", "x"),
         ("holds|differs", "holds"),
         ("<the claim>", "c"),
+        ("<the question>", "q"),
+        ("<the default taken>", "d"),
         ("<path at the landing ref>", "spira-lc/src/work.rs"),
         ("<why it is stale and harmless>", "w"),
         ("<step>", "s"),

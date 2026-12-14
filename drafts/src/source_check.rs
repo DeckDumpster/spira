@@ -22,6 +22,7 @@ pub const LEDGER_FORMS: &[&str] = &[
     "premise: \"<the claim>\" | could-not-check",
     "observation: \"<the draft line>\" | <why it is stale and harmless>",
     "acceptance: <step> | passes|fails",
+    "default: \"<the question>\" | <the default taken>",
     "finding: <text>",
 ];
 

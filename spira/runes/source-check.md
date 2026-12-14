@@ -75,13 +75,16 @@ only when the count is zero.
 A verdict covers every draft and amendment `show` lists, and is recorded once; a second over the
 same digests is refused.
 
-## A question for the operator
+## A question you cannot settle
 
-Only a decision that is theirs, with the default you would take:
+- When your recommended default keeps what the system does today, do not ask. Take the default and
+  record it as a `default` row, which is not counted.
+- Any other question you cannot decide goes to the Concierge:
 
-    work ask --subject "<question>" --kind question --default "<what you would do>" --class design --body-file -
+      work ask --subject "<question>" --kind question --default "<what you would do>" --to concierge --body-file -
 
-It does not hold your verdict: record the verdict first.
+  with no `--class`. The body fills `## Question`, with the question in full, and `## Default`.
+- Record the verdict first: an ask does not hold it.
 
 ## Exiting
 
