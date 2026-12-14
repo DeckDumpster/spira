@@ -32,8 +32,6 @@ const REMOVE_SECS: u64 = 90;
 const GRAFANA_OUTLIVES_SECS: u64 = 150;
 const STORE_OUTLIVES_SECS: u64 = 300;
 const SELF_ENDING: [&str; 3] = ["--rm", "--entrypoint", "timeout"];
-const STORE_PROGRAM: &str = "/victoria-metrics-prod"; // not a path: inside the store's image
-const GRAFANA_PROGRAM: &str = "/run.sh"; // not a path: inside Grafana's image
 const REWRITE: Duration = Duration::from_secs(30);
 const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
 /// busybox `nc -e` puts the connection on stdin and stdout; stderr stays the caller's and is shared
@@ -462,6 +460,16 @@ impl Drop for Containers<'_> {
     }
 }
 
+/// What the image runs, so that `timeout` can run it.
+fn entrypoint(client: &Client, image: &str) -> Result<String, String> {
+    let format = "{{index .Config.Entrypoint 0}}";
+    let said = client.call(30, &["image", "inspect", "--format", format, image], "")?;
+    match said.trim() {
+        "" => Err(format!("{image} has no entrypoint")),
+        program => Ok(program.to_string()),
+    }
+}
+
 /// The end of the Grafana log's warnings and errors about rules and notifications.
 fn complaints(client: &Client, grafana: &str, uid: &str) -> String {
     let mut logs = client.command(10, &["logs", grafana]);
@@ -586,6 +594,7 @@ fn drill_rule(
     };
     held.names.push(store.clone());
     let lifetime = (limit.as_secs() + STORE_OUTLIVES_SECS).to_string();
+    let program = entrypoint(&client, &args.vm_image)?;
     let mut run = vec![
         "run",
         "-d",
@@ -600,7 +609,7 @@ fn drill_rule(
     run.extend([
         &args.vm_image,
         &lifetime,
-        STORE_PROGRAM,
+        &program,
         listen,
         "-search.latencyOffset=0s",
     ]);
@@ -711,7 +720,7 @@ fn drill_rule(
     run.extend([
         args.grafana_image.clone(),
         (limit.as_secs() + GRAFANA_OUTLIVES_SECS).to_string(),
-        GRAFANA_PROGRAM.into(),
+        entrypoint(&client, &args.grafana_image)?,
     ]);
     held.names.push(grafana.clone());
     client

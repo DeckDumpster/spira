@@ -189,7 +189,8 @@ logs)
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
-image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac ;;
+image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
+    case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
 *) ;;
 esac
@@ -1638,6 +1639,9 @@ fn a_changed_rule_file_drills_its_rules_on_unpublished_containers_and_they_fire(
             panic!("no image in {run}")
         };
         let (store, grafana) = (lifetime(&runs[0]), lifetime(&runs[1]));
+        for run in &runs {
+            assert!(run.contains(" entrypoint-of-"), "{run}");
+        }
         assert!(60 < grafana && grafana < store, "{grafana} {store}");
     }
 }
