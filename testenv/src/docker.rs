@@ -1080,8 +1080,11 @@ mod tests {
         let c = cli.watchdog_command("tier-1", Duration::from_secs(95), Path::new("e"), vec![]);
         assert_eq!(c.get_program(), "sh");
         let a = argv(&c);
-        assert!(a[1].starts_with(r#"timeout "$1" "#), "{a:?}");
-        assert!(a[1].contains(r#"wait "$2""#), "{a:?}");
+        assert!(a[1].starts_with(r#"timeout "$1" sh -c '"#), "{a:?}");
+        assert!(
+            a[1].contains(r#"docker -H "$1" wait "$2"' sh "$2" "$3" >/dev/null"#),
+            "the wait is inside the bound: {a:?}"
+        );
         assert!(a[1].contains(r#"rm -f "$3""#), "{a:?}");
         assert_eq!(
             a[3..],
@@ -1435,6 +1438,36 @@ mod tests {
             rc
         });
         assert_eq!(got, [0, 3]);
+    }
+
+    #[test_id(t45x35p)]
+    #[test]
+    fn an_earlier_runs_exit_record_never_stands_in_for_a_lost_daemon() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.tiers.insert("gate".into(), Tier::LosesTheDaemon);
+        });
+        let root = testkit::TempDir::new("docker-stale-exit");
+        let d = docker(&s);
+        d.check_backend(&["i".to_string()], root.path()).unwrap();
+        fs::write(root.join("gate.container-backend.exit"), "exited 0\n").unwrap();
+        let got = d.run_once(&request("t-gate", root.path())).rc;
+        assert_eq!(got, crate::foreign::RC_PODMAN);
+    }
+
+    #[test_id(tzh4jan)]
+    #[test]
+    fn a_container_still_there_reports_its_exit_code_with_no_record() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.tiers.insert("gate".into(), Tier::Exit(3));
+        });
+        let root = testkit::TempDir::new("docker-standing-exit");
+        let d = docker(&s);
+        d.check_backend(&["i".to_string()], root.path()).unwrap();
+        let mut req = request("t-gate", root.path());
+        req.ends_itself = false;
+        assert_eq!(d.run_once(&req).rc, 3);
     }
 
     #[test_id(t8eolrf)]
