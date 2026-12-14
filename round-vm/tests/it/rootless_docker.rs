@@ -939,7 +939,9 @@ mod check_containers {
 mod fixture_network {
     use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
     use super::{need, Daemon};
+    use round_vm::run::{remote_command, BatchJob, REMOTE_SCRIPT};
     use spira_config::container_backend::Backend;
+    use spira_config::testenv_network::Network;
     use std::path::Path;
     use std::process::Command;
 
@@ -1024,6 +1026,167 @@ mod fixture_network {
             self.testenv(&["down", "--name", &self.name, "--volumes", "--no-grace"]);
             docker(self.daemon, &["rm", "--force", &self.name]);
         }
+    }
+
+    /// An ordinary host pass's round config, frozen by the script's own lines over a base
+    /// fixture declaring Podman, for a job naming this daemon and the offline profile.
+    fn frozen_host_pass_config(daemon: &Daemon, home: &Path) -> String {
+        let repo_spira = testkit::manifest_dir().join("../spira");
+        let base = std::fs::read_to_string(repo_spira.join("testlib/complete.toml")).unwrap();
+        assert!(
+            base.contains("\ncontainer_backend = \"podman\"\n"),
+            "positive control"
+        );
+        std::fs::write(home.join("round-base-complete.toml"), base).unwrap();
+        let bin = home.join("round-work/target/release");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&repo_spira, home.join("round-work/spira")).unwrap();
+        std::os::unix::fs::symlink(testkit::bin_exe("spira-config"), bin.join("spira-config"))
+            .unwrap();
+        testkit::write_exe(
+            bin.join("release"),
+            "#!/bin/sh\nprintf '%s' \"$SPIRA_TOML\"\n",
+        );
+        let job = BatchJob {
+            host_addr: "mirror".into(),
+            mirror_port: 1,
+            suites: None,
+            maxpar: 1,
+            toolchain: None,
+            components: vec![],
+            cache_home: None,
+            testenv_registry: None,
+            resume_url: None,
+            setup_alarm_secs: 0,
+            cap_secs: 600,
+            testenv_limits: "testenv_pids_limit = \"256\"".into(),
+            pids_limit: 256,
+            testenv_network: Network::Offline,
+            tailscale: false,
+            post_guard_secs: 0,
+            ctr_fit_secs: 5,
+            lint: false,
+            image_tag: None,
+            ssh_log: home.join("ssh.log"),
+            round_ref: "refs/rounds/1".into(),
+            round_sha: "abc".into(),
+            ci_entry: None,
+            ci_image: None,
+            ci_workdir: None,
+            fences: String::new(),
+            deny_list: String::new(),
+            only: String::new(),
+            round_batch: String::new(),
+            members: Vec::new(),
+            container: Backend::parse("docker", &daemon.endpoint).unwrap(),
+            cancel: Default::default(),
+        };
+        let command = remote_command(&job);
+        let (_, args) = command.split_once(" launcher ").unwrap();
+        let header_from = REMOTE_SCRIPT.find("host_addr=\"$1\"").unwrap();
+        let header_to = header_from + REMOTE_SCRIPT[header_from..].find("\nrm -rf").unwrap();
+        let from = REMOTE_SCRIPT
+            .find("cat > \"$HOME/round-config.toml\"")
+            .unwrap();
+        let to = REMOTE_SCRIPT
+            .find("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" target/release/spira-config validate")
+            .unwrap();
+        let script = format!(
+            "set -Eeuo pipefail\nset -- {args}\n{}\nCARGO_HOME=cargo\ncd \"$HOME/round-work\"\nexport SPIRA_TOML=\"$HOME/round-base-complete.toml:$HOME/round-config.toml\"\n{}\nprintf %s \"$SPIRA_TOML\"",
+            &REMOTE_SCRIPT[header_from..header_to],
+            &REMOTE_SCRIPT[from..to]
+        );
+        let out = Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test_id(tnyzhe4)]
+    #[test]
+    fn a_host_passs_fixture_is_on_the_selected_daemon_and_offline_over_a_podman_fixture() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tree = shared.0.join("tree");
+        checkout(&tree, &run);
+        let home = shared.0.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let spec = frozen_host_pass_config(&daemon, &home);
+
+        let reader = |key: &str| {
+            let out = Command::new(testkit::bin_exe("spira-config"))
+                .args(["get", key])
+                .env_clear()
+                .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+                .env("SPIRA_TOML", &spec)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{key}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(reader("spira.docker_host"), daemon.endpoint);
+        assert_eq!(reader("spira.container_backend"), "docker");
+
+        // Podman stands as a recorder ahead of the real one: a pass that chose it shows here.
+        let shim = shared.0.join("shim");
+        std::fs::create_dir_all(&shim).unwrap();
+        let asked = shared.0.join("podman-calls");
+        testkit::write_exe(
+            shim.join("podman"),
+            &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", asked.display()),
+        );
+        let mut path = shim.clone().into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let testenv = |args: &[&str]| {
+            Command::new(testkit::bin_exe("testenv"))
+                .arg("container")
+                .args(args)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", &path)
+                .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+                .env("SPIRA_TOML", &spec)
+                .output()
+                .unwrap()
+        };
+        let tagged = testenv(&["tag", "--tree", tree.to_str().unwrap()]);
+        assert!(tagged.status.success(), "{tagged:?}");
+        let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        import(&daemon, &shared.0, &image.1);
+
+        let fixture = Fixture {
+            daemon: &daemon,
+            config: spec.clone().into(),
+            dir: home.clone(),
+            name: run.clone(),
+        };
+        let up = testenv(&[
+            "up",
+            "--no-build",
+            "--name",
+            &fixture.name,
+            "--checkout",
+            tree.to_str().unwrap(),
+        ]);
+        assert!(up.status.success(), "{up:?}");
+        let listed = done(&daemon, &["ps", "--format", "{{.Names}}"]);
+        assert!(listed.lines().any(|n| n == fixture.name), "{listed}");
+        assert!(!asked.exists(), "{:?}", std::fs::read_to_string(&asked));
+        assert_eq!(
+            fixture.inside(&["ls", &format!("{}/class/net", system_paths::SYS)]),
+            "lo"
+        );
+        let _ = Command::new(shim.join("podman")).arg("control").status();
+        assert!(asked.exists(), "positive control: the recorder records");
     }
 
     /// The interfaces and the default routes a fixture brought up under `profile` sees.
