@@ -224,15 +224,24 @@ impl Mailer for Recorded {
 fn an_event_the_intake_holds_pages_once_at_the_threshold_and_never_when_exempt() {
     let lane = HeldLane::serving("held-fenrir");
     let config = lane.store.dir().join("config.toml");
-    let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
-    let run = lane.store.dir().join("run");
+    let mail = lane.store.dir().join("run").join("mail");
+    let own = [
+        ("mail", mail.clone()),
+        ("mail_index", mail.join("index")),
+        (
+            "mail_kinds",
+            testkit::manifest_dir().join("../spira/mail/kinds"),
+        ),
+    ];
     let text: String = std::fs::read_to_string(&config)
         .unwrap()
         .lines()
-        .map(|l| match l.starts_with("mail_kinds ") {
-            true => format!("mail_kinds = \"{}\"\n", kinds.display()),
-            false => l.replace("/fixture/userhome/spira/run", &run.display().to_string()) + "\n",
-        })
+        .map(
+            |l| match own.iter().find(|(k, _)| l.starts_with(&format!("{k} "))) {
+                Some((k, v)) => format!("{k} = \"{}\"\n", v.display()),
+                None => format!("{l}\n"),
+            },
+        )
         .collect();
     std::fs::write(&config, text).unwrap();
     let raise = |title: &str, exempt: &str| {
