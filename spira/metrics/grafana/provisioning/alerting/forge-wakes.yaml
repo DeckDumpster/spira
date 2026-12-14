@@ -30,13 +30,9 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-forge-calls-without-a-cause
+          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.task }} made {{ printf "%.0f" $values.A.Value }} GitHub calls in an hour in which no delivery woke it and no other cause armed a run (harness cost dashboard)'
-        notification_settings:
-          receiver: spira-page
-          group_by: [task]
-          group_wait: 30s
-          repeat_interval: 1h
       - uid: spira-forge-issue-delivery-over-bound
         title: An issue delivery took over 10 s to reach intake.gh's act
         condition: C
@@ -62,12 +58,9 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-forge-issue-delivery-over-bound
+          spira_escalate_after: 1h
         annotations:
           summary: 'an issue delivery took {{ printf "%.1f" $values.A.Value }}s to reach intake.gh''s act (harness cost dashboard)'
-        notification_settings:
-          receiver: spira-page
-          group_wait: 30s
-          repeat_interval: 1h
       - uid: spira-forge-check-delivery-over-bound
         title: A check delivery took over 10 s to reach queue.step's act
         condition: C
@@ -93,9 +86,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-forge-check-delivery-over-bound
+          spira_escalate_after: 1h
         annotations:
           summary: 'a check delivery took {{ printf "%.1f" $values.A.Value }}s to reach queue.step''s act (harness cost dashboard)'
-        notification_settings:
-          receiver: spira-page
-          group_wait: 30s
-          repeat_interval: 1h
