@@ -24,7 +24,6 @@ pub struct Cfg {
     pub broker_socket: PathBuf,
     pub gate_window_s: i64,
     pub gate_silence_window_s: i64,
-    pub gate_deadline_s: i64,
     pub gate_log: Option<PathBuf>,
     pub noverdict_window_s: i64,
     pub noverdict_max: i64,

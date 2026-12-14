@@ -133,13 +133,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_throughput::CLOSE, |_, input, _| {
         crate::throughput::close(input)
     }),
-    (deciders::watch_refusals::FILE, |_, input, _| {
-        crate::refusals::file(input)
-    }),
     (incident_alarms::PAGE, |env, input, _| {
-        mail::alarm(env, input)
-    }),
-    (incident_alarms::FLOOR_ASK, |env, input, _| {
         mail::alarm(env, input)
     }),
     (mail_reconcile::OBSERVE, |env, input, _| {

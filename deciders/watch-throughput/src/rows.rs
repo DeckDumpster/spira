@@ -92,9 +92,8 @@ pub fn idle(
         .collect()
 }
 
-/// Per repo: rounds cut over the batch rows' day, how each ended, and how many ended inside
-/// `recent_s` (by the batch's last applied event, not by when it was cut).
-pub fn round_counts(batches: &[Value], now: u64, recent_s: u64) -> Vec<RepoRounds> {
+/// Per repo: rounds cut over the batch rows' day and how each ended.
+pub fn round_counts(batches: &[Value]) -> Vec<RepoRounds> {
     let mut by: BTreeMap<String, RepoRounds> = BTreeMap::new();
     for b in batches {
         let Some(repo) = b["repo"].as_str() else {
@@ -104,22 +103,10 @@ pub fn round_counts(batches: &[Value], now: u64, recent_s: u64) -> Vec<RepoRound
             repo: repo.to_string(),
             ..Default::default()
         });
-        let recent = b["last_at"]
-            .as_i64()
-            .is_some_and(|t| now.saturating_sub(t.max(0) as u64) <= recent_s);
         r.cut += 1;
-        r.green_runs += b["passes"].as_array().map_or(0, |p| {
-            p.iter().filter(|p| p["verdict"] == "green").count() as u64
-        });
         match b["state"].as_str() {
-            Some("ABANDONED") => {
-                r.abandoned += 1;
-                r.abandoned_recent += u64::from(recent);
-            }
-            Some("LANDED" | "SETTLED") => {
-                r.landed += 1;
-                r.landed_recent += u64::from(recent);
-            }
+            Some("ABANDONED") => r.abandoned += 1,
+            Some("LANDED" | "SETTLED") => r.landed += 1,
             _ => {}
         }
     }

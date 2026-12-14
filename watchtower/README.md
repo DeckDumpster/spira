@@ -22,7 +22,6 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `deploy-fault` | A recorded activation fault | Reads the checkout of the repository the marker's directory names from the repo map, never from `$SPIRA_REPO`. Clears a fault the release in force already contains. When it cannot tell (no row, git or `release status` cannot answer), retries nothing and raises it with the reason. Otherwise retries the build or activation at most once per interval, never repeating a failed one until the release binary or the configuration changes; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
-| `dolt-drop` | A burst of dropped store client connections in the last `SPIRA_DOLT_DROP_WINDOW_MINS` minutes, outside every activation the release record shows | Raises it once; clears it when it leaves the window. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
 | `drift` | Installed files that differ from the active release | Raises it. |
 | `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
@@ -56,13 +55,12 @@ The standing conditions are `release-currency`, `failing-units`, `oom-restarts`,
 Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `incident`
 (the seam to the incident library: `Finding`, `alarm`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
-`gate_wait`, `lapsed`, `branch_guard`, `io_writers`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
+`gate_wait`, `lapsed`, `branch_guard`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 
 Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
-`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_DOLT_DROP_PER_MIN` and `SPIRA_DOLT_DROP_WINDOW_MINS` (`dolt-drop`);
-`SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
+`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
 `SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT` and `SPIRA_MEM_WARN_MB`.
@@ -87,7 +85,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
 | `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
-| `<run>/conditions/<name>.state` for `disk-fill`, `io-writers`, `rowless`, `content-drift`, `oom-restarts` | Previous readings of those probes. |
+| `<run>/conditions/<name>.state` for `rowless`, `content-drift`, `oom-restarts` | Previous readings of those probes. |
 | `<run>/conditions/{pending,filed,unread}/<probe>/<key>` | Per standing condition: since when it stands, the reference raised for it, and the last store error logged. |
 | The `Host` section in the store | Disk room, memory, pressure and gate slot count, with their conditions. |
 
@@ -98,7 +96,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 `source-tower`'s `gather::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
 reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
 `escalate` finds in it (a drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix,
-batches stranded or open too long, closed beads stranded, a silent or slow gate, a rune reporting idle while work is ready,
+batches stranded or open too long, closed beads stranded, a silent gate, a rune reporting idle while work is ready,
 and failed units). A nominal sweep raises nothing. A sweep that is
 not halted clears the alarms whose condition `escalate::ended` positively reads as ended.
 
@@ -124,7 +122,7 @@ apart, because throttling a queue that has stopped draining delays the repair in
 The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
 
 The `conditions` detector is shaped differently because its nine probes describe states, not events. Each
-probe returns `Standing`, `Holding` or `Unknown`. Once a condition has stood for its sustain period,
+probe returns `Standing` or `Unknown`. Once a condition has stood for its sustain period,
 `conditions::reconcile`
 asks the store whether an open bead holds its reference and raises the alarm only when none does, at most
 a configured number per pass. When a raised condition is no longer in the reading it clears the alarm and
@@ -138,26 +136,12 @@ What each probe reads:
 | `release-currency` | A unit in `SPIRA_RELEASE_CURRENCY_UNITS` renders a release other than the active one, or renders the active one while its main process runs from another, for the stale period. A process whose executable is byte-identical to the active release's is current. | `SPIRA_RELEASE_STALE_SECS` |
 | `failing-units` | A harness unit has failed a number of consecutive invocations. Its reference, `incident:failed-unit-<unit>`, is the one the sweep uses, so the two raise one alarm. | `SPIRA_FAILED_UNIT_RUNS` |
 | `oom-restarts` | A restarting unit in `SPIRA_OOM_UNITS` was stopped by the out-of-memory killer within the hold period. | `SPIRA_OOM_HOLD_SECS` |
-| `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory; or the `full avg60` pressure reading for io or memory has been at the line for the sustain period. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT`, `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
-| `disk-room` | A watched filesystem is under the free floor, or its free space fell without recovery across the fill window by at least what is left. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT`, `SPIRA_DISK_FILL_HOURS` |
+| `pressure` | The temp filesystem has less free than the floor, or is a tmpfs holding more than a share of memory. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT` |
+| `disk-room` | A watched filesystem is under the free floor. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT` |
 | `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
 | `rowless-beads` | Open beads have no lifecycle row. Between full sweeps only beads created since the last check, and those already flagged, are looked up. | `SPIRA_ROWLESS_SUSTAIN_SECS`, `SPIRA_ROWLESS_FULL_SWEEP_SECS`, `SPIRA_ROWLESS_CAP` |
 | `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. Only beads with a lifecycle event since the last pass, and those still drifted, are read. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
-
-`disk-room` reports a fill only when the samples cover the whole fill window and free space did not
-recover anywhere in it (a rise past 1% of the filesystem is an eviction), and the window's loss is at least
-what is left. A pool that fills and is evicted in cycles never reports one; the free floor still does.
-
-Io pressure does not stand while build work explains it (`io_writers`). Between two passes the probe
-compares the bytes written by build writers with the bytes the host wrote. Build writers are the gate
-worker, round, image-build, landing and build-cache server units, round and gate scopes, and any unit
-hosting `cargo`, `rustc` or `rust-lld`. The stall is explained when those wrote at least 1 MiB and more
-than half of the host's total. A stuck build writes nothing and another writer carrying the host leaves
-them the minority, so neither is excused; no earlier sample within the sustain period, or unreadable
-counters, explain nothing either. An explained pass raises nothing and restarts the sustain period, and a
-condition already raised stays (`Holding`) until pressure falls or the stall goes unexplained. Memory
-pressure is never explained.
 
 `host/pressure` is a separate reading (`pressure_topic`): the cpu `some avg300` and io `full avg300`
 pressure values against `SPIRA_PRESSURE_CPU_AVG300` and `SPIRA_PRESSURE_IO_AVG300`. A value is published

@@ -63,7 +63,6 @@ Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 | Control-store keys under `incidents/` | One intake row per reference: state `pending`, `filing`, `refused` or `unread`, the payload, the event count with first and last times, a claim with expiry, and the retry time. |
 | `<run>/incident-alarms.tsv` | One row per standing alarm: reference, when last announced, since when, its text, the recurrence count, when last raised, whether the operator was asked, and what ends it. |
 | `<run>/alarms-pages.tsv` | Pages sent, per section and condition, kept seven days. |
-| `<run>/alarms-floor.tsv` | The standing floor ask. |
 | Alarm-attempt rows in the time series | Every attempt to reach someone, with its outcome; a failed one keeps the message. |
 | The `Alarms` section in the store | Published by `alarms-pass`: delivery health. |
 | Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `delivers:action` or `delivers:note:<ledger>`. |
@@ -143,8 +142,7 @@ landing is closed, and is snoozed out of the claim offer first so a refused clos
 
 ### The alarms pass
 
-`alarms_pass::run` is the owner of the `Alarms` section. From one section snapshot it: pages conditions marked page-on-raise, once per raise; keeps one
-standing ask open while the goodput rate is under its floor; and publishes the section.
+`alarms_pass::run` is the owner of the `Alarms` section. From one section snapshot it: pages conditions marked page-on-raise, once per raise; and publishes the section.
 
 `deliver` tries the primary path, the mail library in-process, and on failure the fallback, which writes
 the message directly into the mailbox directory. Every attempt is recorded. `--no-fallback` and the probe

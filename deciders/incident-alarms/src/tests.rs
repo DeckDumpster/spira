@@ -153,9 +153,10 @@ fn published(r: &Request) -> Publish {
     }
 }
 
-fn asking() -> Carry {
+/// A carry that is not the default, so "changes nothing" can tell.
+fn held() -> Carry {
     Carry {
-        floors: BTreeMap::from([("BelowFloor".to_string(), Floor::Asking)]),
+        status: "held".into(),
         ..Carry::default()
     }
 }
@@ -170,10 +171,10 @@ fn alarms_section(publish: &Publish, rev: &str) -> serde_json::Value {
 #[test_id(t1pzhdd)]
 #[test]
 fn a_wake_asks_the_observe_for_the_attempt_reading_under_its_deadline() {
-    let d = turn_at(&asking(), &Event::Woke, Ok(&Facts::default()), NOW);
+    let d = turn_at(&held(), &Event::Woke, Ok(&Facts::default()), NOW);
     assert_eq!(asked(&d), ["probe incident.alarms.observe"]);
     assert_eq!(request_of(&d.effects[0]).deadline_ms, OBSERVE_DEADLINE_MS);
-    assert_eq!((d.carry, d.next_wake_ms), (asking(), None));
+    assert_eq!((d.carry, d.next_wake_ms), (held(), None));
 }
 
 #[test_id(tcu4jz6)]
@@ -232,8 +233,8 @@ fn a_raised_page_condition_is_paged_once_and_then_stays_quiet() {
     );
     let send = sent(pages[0]);
     assert_eq!(
-        (send.reference.as_str(), send.kind.as_str(), send.binding),
-        ("page:Probe/p:Wedged", ap::PAGE, None)
+        (send.reference.as_str(), send.kind.as_str()),
+        ("page:Probe/p:Wedged", ap::PAGE)
     );
     assert_eq!(send.message.mailbox, "concierge");
     assert_eq!(first.carry.pages.len(), 1);
@@ -254,100 +255,32 @@ fn a_condition_not_declared_page_on_raise_pages_nothing_and_the_section_is_still
     assert!(d.carry.pages.is_empty());
 }
 
-#[test_id(tm2bujv)]
+#[test_id(tub10bf)]
 #[test]
-fn a_lifecycle_below_its_floor_asks_once_and_the_ask_stands() {
-    let first = observed(&Carry::default(), vec![below_floor()]);
-    let asks = named(&first, FLOOR_ASK);
-    assert_eq!(asks.len(), 1, "{:?}", asked(&first));
+fn a_lifecycle_below_its_goodput_floor_sends_the_operator_no_question() {
+    let d = observed(&Carry::default(), vec![below_floor()]);
+    assert_eq!(asked(&d), ["request store.call"], "only the section is published");
+    let both = observed(&Carry::default(), vec![below_floor(), wedged()]);
     assert_eq!(
-        (asks[0].key.as_str(), asks[0].deadline_ms),
-        ("incident.alarms:floor:BelowFloor", STORE_DEADLINE_MS)
+        asked(&both),
+        ["request incident.alarms.page", "request store.call"],
+        "control: a page-on-raise condition in the same snapshot is still paged"
     );
-    let send = sent(asks[0]);
-    assert_eq!(
-        (send.reference.as_str(), send.kind.as_str()),
-        ("floor:BelowFloor", ap::FLOOR)
-    );
-    assert_eq!(send.binding.as_deref(), Some("BelowFloor"));
-    assert_eq!(send.message.class.as_deref(), Some("policy"));
-    assert_eq!(first.carry.floors["BelowFloor"], Floor::Asking);
-    let again = observed(&first.carry, vec![below_floor()]);
-    assert!(named(&again, FLOOR_ASK).is_empty());
-    assert_eq!(again.carry.floors, first.carry.floors);
-}
-
-#[test_id(t3sq2b5)]
-#[test]
-fn a_floor_that_holds_forgets_its_standing_ask() {
-    let mut c = asking();
-    c.floor_asks.insert("BelowFloor".into(), "ask-1".into());
-    let d = observed(&c, vec![]);
-    assert!(d.carry.floors.is_empty() && d.carry.floor_asks.is_empty());
-}
-
-#[test_id(tetj8ia)]
-#[test]
-fn an_answered_floor_ask_is_recorded_against_the_ask_it_was_filed_as() {
-    let d = answered(
-        &asking(),
-        &answer(
-            FLOOR_ASK,
-            "",
-            Outcome::Succeeded("BelowFloor\task-7".into()),
-        ),
-    );
-    assert_eq!(d.carry.floors["BelowFloor"], Floor::Asked);
-    assert_eq!(d.carry.floor_asks["BelowFloor"], "ask-7");
-    assert_eq!((d.effects, d.next_wake_ms), (vec![], None));
-}
-
-#[test_id(tytzb5g)]
-#[test]
-fn a_failed_or_timed_out_floor_ask_marks_the_one_in_flight_asked_with_no_ask() {
-    for outcome in [
-        Outcome::Failed("refused".into()),
-        Outcome::TimedOut {
-            lost_at_restart: false,
-        },
-    ] {
-        let d = answered(&asking(), &answer(FLOOR_ASK, "", outcome));
-        assert_eq!(d.carry.floors["BelowFloor"], Floor::Asked);
-        assert!(d.carry.floor_asks.is_empty());
-    }
-}
-
-#[test_id(tjm73wm)]
-#[test]
-fn a_floor_answer_moves_only_the_floor_in_flight() {
-    let ok = answer(FLOOR_ASK, "", Outcome::Succeeded("BelowFloor\ta".into()));
-    let asked_once = answered(&asking(), &ok).carry;
-    assert_eq!(asked_once.floors["BelowFloor"], Floor::Asked);
-    let second = answered(&asked_once, &ok);
-    assert_eq!(second.carry, asked_once, "a floor is asked once");
-    let never = answered(&Carry::default(), &ok);
-    assert_eq!(never.carry, Carry::default(), "no floor ask is in flight");
 }
 
 #[test_id(tv64ldd)]
 #[test]
-fn a_lost_floor_ask_is_asked_again_and_a_lost_page_is_not() {
-    let first = observed(&Carry::default(), vec![below_floor(), wedged()]);
-    let lost = |r: &Request| {
-        answer(
-            &r.name,
-            &r.input,
-            Outcome::TimedOut {
-                lost_at_restart: true,
-            },
-        )
-    };
-    let floor = named(&first, FLOOR_ASK)[0];
-    let again = answered(&first.carry, &lost(floor));
-    assert_eq!(again.effects, vec![Effect::Request(floor.clone())]);
-    assert_eq!(again.carry, first.carry);
+fn a_lost_page_is_not_asked_again() {
+    let first = observed(&Carry::default(), vec![wedged()]);
     let page = named(&first, PAGE)[0];
-    assert!(answered(&first.carry, &lost(page)).effects.is_empty());
+    let lost = answer(
+        &page.name,
+        &page.input,
+        Outcome::TimedOut {
+            lost_at_restart: true,
+        },
+    );
+    assert!(answered(&first.carry, &lost).effects.is_empty());
 }
 
 #[test_id(tl3d01q)]
@@ -381,7 +314,7 @@ fn an_attempt_that_reached_no_one_is_published_as_an_undelivered_alarm() {
 #[test_id(t4d4z7u)]
 #[test]
 fn a_failed_publish_is_asked_again_a_minute_on_and_any_other_answer_or_event_changes_nothing() {
-    let c = asking();
+    let c = held();
     for outcome in [
         Outcome::Failed("rev moved".into()),
         Outcome::TimedOut {
@@ -434,7 +367,7 @@ fn a_failed_observe_is_looked_at_again_a_minute_on_and_an_unreadable_snapshot_ar
         (reading.clone(), Ok(&garbled)),
         (reading, Ok(&Facts::default())),
     ] {
-        let d = turn_at(&asking(), &event, facts, NOW);
+        let d = turn_at(&held(), &event, facts, NOW);
         let observe_failed = matches!(
             &event,
             Event::Answered { outcome, .. } if outcome.failed()
@@ -444,7 +377,7 @@ fn a_failed_observe_is_looked_at_again_a_minute_on_and_an_unreadable_snapshot_ar
             (d.effects, d.carry, d.next_wake_ms),
             (
                 vec![],
-                Carry { failures, ..asking() },
+                Carry { failures, ..held() },
                 decider::retry_at_ms(failures, NOW)
             ),
             "{event:?}"

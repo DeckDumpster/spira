@@ -334,26 +334,6 @@ fn manager(roots: &Roots) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Every pid in `dir` and the cgroups below it.
-fn pids(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = read(&dir.join("cgroup.procs"))
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut subs: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        subs.sort();
-        for s in subs {
-            out.extend(pids(&s));
-        }
-    }
-    out
-}
-
 /// What a cumulative counter gained since `before`. One that went down was reset under a reused
 /// cgroup path, so all it holds is new.
 pub fn increase(now: u64, before: u64) -> u64 {
@@ -362,26 +342,6 @@ pub fn increase(now: u64, before: u64) -> u64 {
     } else {
         now - before
     }
-}
-
-/// The `comm` of every process in the cgroup at `cgroup` (a path under the cgroup2 mount, as
-/// [`UnitCounters::cgroup`] names it) and in the cgroups below it.
-pub fn comms(roots: &Roots, cgroup: &str) -> Vec<String> {
-    pids(&roots.cgroup.join(cgroup))
-        .iter()
-        .map(|pid| {
-            read(&roots.proc_dir.join(pid).join("comm"))
-                .trim()
-                .to_string()
-        })
-        .collect()
-}
-
-/// The bytes the whole host has written to every device, from the root cgroup's `io.stat`;
-/// `None` when it names none.
-pub fn host_write_bytes(roots: &Roots) -> Option<u64> {
-    let lines = io_stat(&read(&roots.cgroup.join("io.stat")));
-    (!lines.is_empty()).then(|| lines.iter().map(|(_, _, w)| w).sum())
 }
 
 /// The cgroup's own counters, its disks named through `named`.
@@ -494,20 +454,6 @@ fn cid_names(dir: &Path) -> BTreeMap<String, String> {
                 .to_string();
             let id = read(&e.path()).trim().to_string();
             (!name.is_empty() && !id.is_empty()).then_some((id, name))
-        })
-        .collect()
-}
-
-/// The scope names (podman's or docker's) of the containers whose `.cid` file name starts `prefix`.
-pub fn container_scopes(roots: &Roots, prefix: &str) -> BTreeSet<String> {
-    cid_names(&roots.tmp)
-        .into_iter()
-        .filter(|(_, name)| name.starts_with(prefix))
-        .flat_map(|(id, _)| {
-            [
-                format!("{LIBPOD_PREFIX}{id}.scope"),
-                format!("docker-{id}.scope"),
-            ]
         })
         .collect()
 }

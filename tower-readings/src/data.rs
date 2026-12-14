@@ -73,12 +73,6 @@ pub struct Silence {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Slow {
-    pub p90: i64,
-    pub rows: usize,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskMem {
     pub disk_breach: bool,
     pub disk_disp: String,
@@ -112,7 +106,6 @@ pub struct Limits {
     pub closed_stranded_warn_h: i64,
     pub drain_warn_mins: i64,
     pub gate_silence_window_s: i64,
-    pub gate_deadline_s: i64,
     pub idle_while_ready_n: usize,
     pub failed_units_warn_mins: i64,
     /// The checkout whose unadopted branches the alarm names.
@@ -133,12 +126,9 @@ pub struct SweepData {
     pub gate_win_label: String,
     /// `gate.log` was read and the queue listed: only then does an empty `gate_silence` say the gate is heard from.
     pub gate_read: bool,
-    /// `gate.log` held enough rows to judge: only then does an empty `gate_slow` say it is not slow.
-    pub gate_slow_judged: bool,
     /// The dwarf ledger was read: only then does a rune missing from `idle_while_ready` say it is not idle.
     pub idle_read: bool,
     pub gate_silence: Option<Silence>,
-    pub gate_slow: Option<Slow>,
     pub gate_build_p90: Option<i64>,
     pub nv_worst: i64,
     pub nv_worst_key: Option<String>,

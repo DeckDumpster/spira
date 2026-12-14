@@ -13,8 +13,6 @@ pub struct Readings {
     pub closed_warn_h: i64,
     pub gate_queued: Vec<i64>,
     pub gate_silence_window_s: i64,
-    /// When rows leaving the gate window next flip the slow verdict (`gate_wait::slow_flips_at`).
-    pub gate_slow_flips_at: Option<i64>,
     pub noverdict_mtimes: Vec<i64>,
     pub noverdict_window_s: i64,
 }
@@ -68,10 +66,6 @@ pub fn named(r: &Readings) -> Vec<Due> {
             leaves(r.now, &r.gate_queued, r.gate_silence_window_s),
         ),
         (
-            "gate slow verdict",
-            r.gate_slow_flips_at.filter(|at| *at > r.now),
-        ),
-        (
             "no-verdict streak window",
             leaves(r.now, &r.noverdict_mtimes, r.noverdict_window_s),
         ),
@@ -107,7 +101,6 @@ mod tests {
             closed_warn_h: 6,
             gate_queued: vec![],
             gate_silence_window_s: 100,
-            gate_slow_flips_at: None,
             noverdict_mtimes: vec![],
             noverdict_window_s: 200,
         }
@@ -170,20 +163,5 @@ mod tests {
             ..idle(1000)
         };
         assert_eq!(at(&named(&r), "gate queue silence window"), Some(1001));
-    }
-
-    #[test_id(tgtpclf)]
-    #[test]
-    fn a_slow_verdict_flip_in_the_past_is_not_due() {
-        let r = Readings {
-            gate_slow_flips_at: Some(999),
-            ..idle(1000)
-        };
-        assert!(named(&r).is_empty());
-        let r = Readings {
-            gate_slow_flips_at: Some(1500),
-            ..idle(1000)
-        };
-        assert_eq!(at(&named(&r), "gate slow verdict"), Some(1500));
     }
 }

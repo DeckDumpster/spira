@@ -31,7 +31,6 @@ pub const BATCHED_TOO_LONG: &str = "incident:queue-batched-too-long";
 pub const CLOSED_STRANDED: &str = "incident:hel-closed-stranded";
 pub const DEDUP: &str = "incident:dedup-meter-nonzero";
 pub const GATE_SILENT: &str = "incident:gate-silent";
-pub const GATE_SLOW: &str = "incident:gate-slow";
 pub const HOTFIX_PREFIX: &str = "incident:hotfix-";
 pub const IDLE_PREFIX: &str = "incident:idle-while-ready:";
 
@@ -74,10 +73,6 @@ pub fn dedup_ended(d: &SweepData, reference: &str) -> bool {
 
 pub fn gate_silent_ended(d: &SweepData, reference: &str) -> bool {
     reference == GATE_SILENT && d.gate_read && d.gate_silence.is_none()
-}
-
-pub fn gate_slow_ended(d: &SweepData, reference: &str) -> bool {
-    reference == GATE_SLOW && d.gate_slow_judged && d.gate_slow.is_none()
 }
 
 pub fn hotfix_ended(d: &SweepData, reference: &str) -> bool {
@@ -412,25 +407,6 @@ pub fn gate_silent(d: &SweepData, who: &Who) -> Vec<Finding> {
     .cause("gate-silent")]
 }
 
-pub fn gate_slow(d: &SweepData, who: &Who) -> Vec<Finding> {
-    let Some(s) = &d.gate_slow else {
-        return vec![];
-    };
-    let body = format!(
-        "The gate's p90 test_clock (gate.log, the seconds charged to SPIRA_GATE_DEADLINE) over the last 24h is {}s across {} gates; the deadline is {}s. Build time is not counted.\n\nSee the phases= field of the slowest gate.log rows for the test phase that overruns; per-phase caps are in gate/DESIGN.md.\n",
-        s.p90, s.rows, d.limits.gate_deadline_s
-    );
-    vec![Finding::new(
-        who.db,
-        who.repo,
-        "GATE SLOW: p90 gate test clock at the deadline",
-        &body,
-    )
-    .priority(1)
-    .reference(GATE_SLOW)
-    .cause("gate-slow")]
-}
-
 pub fn idle_while_ready(d: &SweepData, who: &Who) -> Vec<Finding> {
     d.idle_while_ready
         .iter()
@@ -464,7 +440,6 @@ pub fn thresholds(d: &SweepData, who: &Who) -> Vec<Finding> {
         closed_stranded,
         dedup_meter,
         gate_silent,
-        gate_slow,
         idle_while_ready,
     ]
     .iter()

@@ -226,10 +226,9 @@ fn cmd_alarms_pass(env: &Env, args: &[String]) -> ExitCode {
     match result {
         Ok(r) => {
             println!(
-                "incident: alarms-pass: {} sent, {} undelivered, floor {}, published={}",
+                "incident: alarms-pass: {} sent, {} undelivered, published={}",
                 r.sent.len(),
                 r.undelivered_open,
-                r.floor.as_deref().unwrap_or("-"),
                 r.published
             );
             ExitCode::SUCCESS

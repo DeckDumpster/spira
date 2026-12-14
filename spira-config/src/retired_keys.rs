@@ -327,4 +327,9 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_incident_settle_secs", bead: "sp-nxb1c1" },
     RetiredKey { key: "ops_sweep_keep_days", bead: "sp-damzh3" },
     RetiredKey { key: "runtime_persona_ops_secs", bead: "sp-damzh3" },
+    RetiredKey { key: "disk_fill_hours", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_abandon_count", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_abandon_window", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_ratio_min_pct", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_ratio_min_runs", bead: "sp-werll7" },
 ];
