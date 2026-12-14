@@ -1,5 +1,5 @@
-//! A Skuld request filed from a GitHub issue, served: `work done` holds nothing of it and calls
-//! no steward before filing, and the pass over its item cannot ask the operator.
+//! `work done` on a Skuld request, served: no steward is called before filing, and a request
+//! filed from a GitHub issue has nothing held.
 
 use std::process::{Command, Output};
 
@@ -115,64 +115,29 @@ fn work_done_on_an_issue_sourced_request_holds_nothing_and_dispatches_no_steward
     assert!(shown.contains("new evidence"), "{shown}");
 }
 
-#[test_id(tdwy2d9)]
+#[test_id(t3wxouz)]
 #[test]
-fn a_pass_over_an_item_from_an_issue_is_refused_an_ask_and_told_to_note_the_departure() {
-    let store = demo("issue-sourced-ask");
-    let request = create(
+fn work_done_on_an_ordinary_request_in_a_briefed_repository_files_no_steward_pass() {
+    let store = demo("ordinary-done");
+    let request = create(&store, "Plan the work", &["-l", "repo:demo,skuld"]);
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    let notes = "### Draft: One\n\n## Build\nthe thing\nDepends: none\n";
+    store.ok(&["work", &request, "note", notes, "--writer", "session"]);
+    let done = work(
         &store,
-        "Plan the work",
-        &["-l", "repo:demo,skuld", "--external-ref", "github:o/r#7"],
+        &request,
+        &["done", "--delivers", "the drafts", "--actor", "skuld"],
     );
-    let item = create(
-        &store,
-        "One",
-        &[
-            "-l",
-            "plan,repo:demo",
-            "--metadata-field",
-            &format!("drafted_by={request}"),
-        ],
+    assert!(done.status.success(), "{}", said(&done));
+    let rows = listed(&store);
+    assert!(
+        !rows.iter().any(|r| r["title"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Steward pass"))),
+        "{rows:?}"
     );
-    let pass = store.ok(&[
-        "content",
-        "create",
-        "Steward pass",
-        "--silent",
-        "-l",
-        "steward,repo:demo",
-        "-d",
-        &format!("Item: {item}\nRepo: demo\nReady: 1\n"),
-    ]);
-    let pass = pass.lines().last().expect("an id").trim().to_string();
-    store.ok(&["create-bead", &pass, "--repo", "demo", "--ready"]);
-    for call in [
-        &[
-            "ask",
-            "--subject",
-            "May the brief change?",
-            "--kind",
-            "question",
-            "--default",
-            "no",
-            "--actor",
-            "steward",
-        ][..],
-        &[
-            "blocked",
-            "May the brief change?",
-            "--default",
-            "no",
-            "--to",
-            "concierge",
-            "--actor",
-            "steward",
-        ],
-    ] {
-        let out = work(&store, &pass, call);
-        assert_eq!(out.status.code(), Some(3), "{}", said(&out));
-        assert!(said(&out).contains("departs"), "{}", said(&out));
-    }
+    let row = store.ok(&["list", "--bare", "--ids", &request]);
+    assert!(row.contains("DONE"), "{row}");
 }
 
 #[test_id(teia8un)]

@@ -26,7 +26,6 @@ const DECLARATION: &str = include_str!("../task.toml");
 const STATE: &str = "skuld-drafts.state";
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
-    ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
     ("SPIRA_SOURCE_CHECK_DEADLINE_SECS", "900"),
 ];
 
@@ -681,6 +680,39 @@ fn blocks(issue: &serde_json::Value) -> Vec<String> {
         .filter(|d| d["type"] == "blocks")
         .filter_map(|d| d["depends_on_id"].as_str().map(str::to_string))
         .collect()
+}
+
+#[test_id(tjw132d)]
+#[test]
+fn a_done_request_in_a_briefed_repository_is_filed_although_a_steward_pass_was_recorded_on_it() {
+    let filer = Filer::new("skuld-drafts-no-steward-hold");
+    let repo = filer.dir().join("repo");
+    std::fs::create_dir_all(repo.join(".spira")).unwrap();
+    std::fs::write(repo.join(".spira/product.md"), "## Conventions\n- use the helper\n").unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "brief"],
+        &["update-ref", "refs/remotes/local/main", "HEAD"],
+    ] {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(done.success(), "git {args:?}");
+    }
+    let id = filer.create("Plan the work", "repo:demo,skuld", "1");
+    filer.ok(&["content", "update", &id, "--set-metadata", "steward_pass=sp-pass@1@drafts"]);
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Match, serde_json::json!({}));
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.issue(&filer.filed_as(&id, "One"))["metadata"]["drafted_by"], id.as_str());
+    let said = f.said();
+    assert!(said.len() == 1 && !said[0].contains("steward"), "{said:?}");
+    assert_eq!(f.line(&id), None);
 }
 
 #[test_id(tpkr5sa)]

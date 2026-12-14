@@ -150,32 +150,45 @@ fn stored(store: &FilingStore, id: &str) -> Vec<String> {
     out
 }
 
-/// The pass of kind `prefix` filed for `request`.
-fn pass_titled(store: &FilingStore, prefix: &str, request: &str) -> String {
-    let rows = json(
-        store,
-        &["content", "list", "--all", "--limit", "0", "--json"],
-    );
-    rows.as_array()
-        .expect("a list")
-        .iter()
-        .filter(|r| r["title"].as_str().is_some_and(|t| t.starts_with(prefix)))
-        .filter_map(|r| r["id"].as_str())
-        .find(|id| stored(store, id).iter().any(|s| s.contains(request)))
-        .unwrap_or_else(|| panic!("no {prefix} for {request} in {rows}"))
-        .to_string()
+/// A commit on the product repository, and its id.
+fn commit(store: &FilingStore, file: &str, text: &str) -> String {
+    let repo = store.dir().join("repo");
+    std::fs::write(repo.join(file), text).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", file]);
+    git(&["rev-parse", "HEAD"])
 }
 
-fn done(store: &FilingStore, request: &str) {
-    store.ok(&[
-        "work",
-        request,
-        "done",
-        "--delivers",
-        "the drafts",
-        "--actor",
-        "skuld",
+/// An item built at one commit past the base, and the steward pass over its tip.
+fn built_item(store: &FilingStore) -> (String, String) {
+    let base = commit(store, "a.txt", "a\n");
+    let tip = commit(store, "b.txt", "## Build\n");
+    let item = create(store, "Two", "plan,repo:demo");
+    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let out = store.ok(&[
+        "content",
+        "create",
+        "Steward pass",
+        "--silent",
+        "-l",
+        "steward,repo:demo",
+        "-d",
+        &format!("Item: {item}\nRepo: demo\nReady: 1\nTip: {tip}\nBase: {base}\n"),
     ]);
+    let pass = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &pass, "--repo", "demo", "--ready"]);
+    (item, pass)
 }
 
 /// `want` has no final newline: the store's note append and its verdict judge both drop one.
@@ -210,22 +223,15 @@ fn every_prescribed_form_stores_a_long_body_as_sent() {
     let second = body("### Draft: Two\n\n## Build\nthe thing\n");
     let note = prescribed("skuld", "work note ", &scratch);
     save(&store, &scratch, "skuld", &plan, &note, &second);
-    done(&store, &plan);
-    let pass = pass_titled(&store, "Steward pass:", &plan);
 
+    let (item, pass) = built_item(&store);
     let cite = format!("brief: \"{CONVENTION}\"");
-    let fits = body(&format!("- Follow it. {cite}\n"));
-    let command = prescribed("steward", "work verdict \"<title>\" fits-with", &scratch)
-        .replace("<title>", "One");
-    save(&store, &scratch, "steward", &pass, &command, &fits);
-    assert_holds(&store, &plan, fits.trim_end(), "a fits-with verdict");
-
     let back = body(&format!("It misses the convention. {cite}\n"));
     let command = prescribed("steward", "work verdict \"<title>\" return", &scratch)
         .replace("<title>", "Two")
-        .replace("<the draft's words>", "## Build");
+        .replace("<the diff's words>", "## Build");
     save(&store, &scratch, "steward", &pass, &command, &back);
-    assert_holds(&store, &plan, back.trim_end(), "a return verdict");
+    assert_holds(&store, &item, back.trim_end(), "a return verdict");
 
     let out = store.ok(&[
         "content",

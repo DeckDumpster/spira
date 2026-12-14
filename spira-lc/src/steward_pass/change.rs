@@ -116,7 +116,7 @@ pub(super) fn verdict(
             row.title
         )));
     }
-    if said.call == Call::FitsWith.as_str() || said.call == Call::Departs.as_str() {
+    if !matches!(Call::parse(&said.call), Some(Call::Fits | Call::Return)) {
         return Err(refused("a built change is fits or return"));
     }
     let standing = cannot(&format!("reading {item}'s row"), world.standing(item))?;

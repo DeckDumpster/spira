@@ -1,69 +1,15 @@
-//! The steward's verdict on a draft: what is recorded, what its citations must resolve to, and
-//! what the filing path then admits. A verdict is request metadata keyed by the draft's title,
-//! never a note, so no way of splitting the request's notes can move it.
+//! The steward's verdict on a change: what is recorded and what its citations must resolve to.
+//! A steward verdict holds no filing.
 
 use std::path::Path;
 
-pub use drafts::{digest, recorded, unjudged, Call, Called, Overrule, Verdict, PASS_KEY};
+pub use drafts::{digest, recorded, Call, Overrule, Verdict};
 
 pub const RUNE: &str = "steward";
 /// The task that files the pass on a submitted tip.
 pub const DISPATCHER: &str = "steward-change";
 /// `steward overrule`, which files the item its brief ruling lands on.
 pub const OVERRULER: &str = "steward-overrule";
-const FITS_HEADING: &str = "## Fits with";
-
-pub fn with_section(body: &str, section: &str) -> String {
-    format!(
-        "{}\n\n{FITS_HEADING}\n\n{}\n",
-        body.trim_end(),
-        section.trim()
-    )
-}
-
-/// `body` without the `## Fits with` section `verdict` records, when it carries it already.
-pub fn without_section(body: &str, verdict: Option<&Verdict>) -> String {
-    let body = body.replace("\r\n", "\n");
-    let Some(v) = verdict.filter(|v| v.call == Call::FitsWith) else {
-        return body;
-    };
-    let tail = format!("\n\n{FITS_HEADING}\n\n{}", v.text.trim());
-    match body.trim_end().strip_suffix(&tail) {
-        Some(head) => head.to_string(),
-        None => body,
-    }
-}
-
-/// What a filing of `body` (without its section) under `title` is admitted as: the section to
-/// append, if any; else the refusal.
-pub fn admit(
-    title: &str,
-    body: &str,
-    request: &str,
-    metadata: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Option<String>, String> {
-    if Overrule::recorded(metadata, title).is_some_and(|o| o.draft == digest(body)) {
-        return Ok(None);
-    }
-    let exit = format!("it files once the steward gives it fits or fits-with (the pass dispatched for {request}), or, for a return, on the operator's overrule (`steward overrule {request} \"<why>\"`)");
-    let Some(v) = recorded(metadata, title) else {
-        return Err(format!(
-            "\"{title}\" has no steward verdict, and its repository has a product brief; {exit}"
-        ));
-    };
-    if v.draft != digest(body) {
-        return Err(format!(
-            "the steward's verdict on \"{title}\" judged other text than this; {exit}"
-        ));
-    }
-    match v.call {
-        Call::Fits | Call::Departs => Ok(None),
-        Call::FitsWith => Ok(Some(v.text)),
-        Call::Return => Err(format!(
-            "the steward returned \"{title}\" to Skuld; file the redraft; {exit}"
-        )),
-    }
-}
 
 /// The store request that files a pass, its body on stdin.
 pub fn filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
@@ -168,22 +114,6 @@ fn unbulleted(line: &str) -> &str {
     line.strip_prefix("- ").unwrap_or(line).trim()
 }
 
-/// The `- ` items of `text`, each with its continuation lines.
-fn items(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.lines() {
-        match out.last_mut() {
-            _ if line.starts_with("- ") => out.push(line.to_string()),
-            Some(item) if line.starts_with(' ') => {
-                item.push('\n');
-                item.push_str(line);
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 /// What a citation is resolved against: the brief, the tree at the landing ref, and the names
 /// `steward machinery` returns.
 pub trait Sources {
@@ -262,7 +192,7 @@ fn quoted<'a>(said: &'a Said, draft: &str) -> Result<&'a str, String> {
 pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict, String> {
     let Some(call) = Call::parse(&said.call) else {
         return Err(format!(
-            "{:?} is not a verdict: fits, fits-with, return or departs",
+            "{:?} is not a verdict: fits, return or departs",
             said.call
         ));
     };
@@ -272,24 +202,8 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
         resolve(cite, from)?;
     }
     match call {
-        Call::Fits if !text.is_empty() => {
-            return Err("fits takes no text; a section to add is fits-with".into())
-        }
+        Call::Fits if !text.is_empty() => return Err("fits takes no text".into()),
         Call::Fits => {}
-        Call::FitsWith => {
-            let items = items(text);
-            if items.is_empty() {
-                return Err("fits-with needs its section on stdin, one `- ` item for each convention or shared path".into());
-            }
-            if let Some(bare) = items
-                .iter()
-                .find(|i| !citations(i).iter().any(|c| matches!(c, Cite::Brief(_))))
-            {
-                return Err(format!(
-                    "each item cites a brief line, as brief: \"<line>\"; this one does not: {bare}"
-                ));
-            }
-        }
         Call::Departs => {
             if !cites.iter().any(|c| matches!(c, Cite::Brief(_))) {
                 return Err(
@@ -304,7 +218,7 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
             }
             let quote = quoted(said, judged.draft)?;
             if judged.request_body.contains(quote) {
-                return Err("the quoted words are the request's own, and a draft is not returned for following its request; answer fits-with and raise a brief amendment ask".into());
+                return Err("the quoted words are the request's own, and a draft is not returned for following its request; give fits and raise a brief amendment ask".into());
             }
         }
     }
@@ -349,8 +263,8 @@ pub fn without_redraft_line(body: &str) -> String {
         .to_string()
 }
 
-/// What a steward pass reads: a Skuld request before its drafts are filed, or an express item
-/// after it landed.
+/// What a steward pass reads: a submitted or landed item, or the brief's upkeep. A `Request`
+/// is a pass filed before drafts stopped taking a verdict, which owes none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Request(String),
@@ -384,7 +298,7 @@ impl Pass {
         let change = self.change.as_ref().map_or(String::new(), |c| {
             format!("Tip: {}\nBase: {}\n", c.tip, c.base)
         });
-        format!("{field}: {id}\nRepo: {}\nReady: {}\n{change}\nRead it with `work verdict show`, record one verdict for each draft with `work verdict`, then `work done`.\n", self.repo, self.ready)
+        format!("{field}: {id}\nRepo: {}\nReady: {}\n{change}\nRead it with `work verdict show`, record its verdict with `work verdict`, then `work done`.\n", self.repo, self.ready)
     }
 
     pub fn parse(description: &str) -> Option<Pass> {
@@ -430,7 +344,6 @@ pub fn upkeep_body(repo: &str, head: &str, ready: i64, judge: &[String]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{draft_key, DraftMark};
 
     const BRIEF: &str = "## Conventions\n- tables use the shared helper\n- ids are \"opaque\"\n";
 
@@ -522,26 +435,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            refused.contains("answer fits-with and raise a brief amendment ask"),
+            refused.contains("give fits and raise a brief amendment ask"),
             "{refused}"
         );
-    }
-
-    #[test_id(t7l7exc)]
-    #[test]
-    fn each_item_of_a_fits_with_section_cites_a_brief_line() {
-        let cited = "- use the helper. brief: \"tables use the shared helper\"";
-        assert_eq!(
-            judged(&said("fits-with", cited), false).unwrap().text,
-            cited
-        );
-        assert!(judged(
-            &said("fits-with", &format!("{cited}\n- and path: `src/table.rs`")),
-            false
-        )
-        .unwrap_err()
-        .contains("each item cites a brief line"));
-        assert!(judged(&said("fits-with", "prose"), false).is_err());
     }
 
     #[test_id(te0skzz)]
@@ -562,34 +458,6 @@ mod tests {
             .contains("--unused-because"));
         assert!(judged(&adds("bead_state", Some("it holds no history")), true).is_ok());
         assert!(judged(&adds("nothing", None), true).is_ok());
-    }
-
-    #[test_id(tylc7vu)]
-    #[test]
-    fn a_verdict_admits_only_the_text_it_judged() {
-        let title = "T";
-        let mut metadata = serde_json::Map::new();
-        assert!(admit(title, DRAFT, "sp-req", &metadata)
-            .unwrap_err()
-            .contains("no steward verdict"));
-        let v = Verdict {
-            call: Call::FitsWith,
-            draft: digest(DRAFT),
-            text: "- x".into(),
-        };
-        metadata.insert(draft_key(DraftMark::Verdict, title), v.encode().into());
-        let open = format!("{DRAFT}\n\nOpen: q; default: d");
-        assert_eq!(
-            admit(title, &open, "sp-req", &metadata),
-            Ok(Some("- x".into()))
-        );
-        assert!(admit(title, "## Build\nother", "sp-req", &metadata)
-            .unwrap_err()
-            .contains("other text"));
-        assert_eq!(
-            without_section(&with_section(DRAFT, "- x"), Some(&v)),
-            DRAFT
-        );
     }
 
     #[test_id(tz0y4ae)]

@@ -62,10 +62,8 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
 5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
    the text under `### Draft: <title>` in that request's notes exactly; with no `--body-file` the body is
    taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
-   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. For a
-   repository whose landing ref holds `.spira/product.md`, that draft's title and text also need a steward
-   verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict
-   and files a steward pass that reads the item once it lands. A steward session (`SPIRA_RUNE=steward`)
+   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
+   verdict is asked of a draft, and no steward pass is filed for the item. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 

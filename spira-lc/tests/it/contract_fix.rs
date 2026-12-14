@@ -61,22 +61,20 @@ fn titles(store: &FilingStore, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// `follow_up`: draft One is already an express item waiting on the request, so `work done` files
-/// the source-check pass over it; otherwise it owes a steward pass.
-fn done_files_its_pass_as_a_contract_fix(follow_up: bool, pass: &str) {
+/// Draft One is already an express item waiting on the request, so `work done` files the
+/// source-check pass over it.
+fn done_files_its_pass_as_a_contract_fix(pass: &str) {
     for fix in [true, false] {
-        let tag = format!("contract-fix-done-{follow_up}-{fix}");
+        let tag = format!("contract-fix-done-{fix}");
         let store = demo(&tag);
         let extra = if fix { ",repo-contract-fix" } else { "" };
         let request = create(&store, "Plan the work", &format!("repo:demo,skuld{extra}"));
         store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
         store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
-        if follow_up {
-            let item = create(&store, "One", "plan,repo:demo");
-            store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
-            store.ok(&["express", &item]);
-            store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
-        }
+        let item = create(&store, "One", "plan,repo:demo");
+        store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+        store.ok(&["express", &item]);
+        store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
         let done = store
             .command(&testkit::bin_exe("spira-lc"))
             .args([
@@ -109,14 +107,8 @@ fn done_files_its_pass_as_a_contract_fix(follow_up: bool, pass: &str) {
     }
 }
 
-#[test_id(t1skzdo)]
-#[test]
-fn the_steward_pass_of_a_contract_fix_request_is_admitted_and_no_other_is() {
-    done_files_its_pass_as_a_contract_fix(false, "Steward pass:");
-}
-
 #[test_id(tmsffvz)]
 #[test]
 fn the_source_check_pass_over_a_contract_fix_follow_up_is_admitted_and_no_other_is() {
-    done_files_its_pass_as_a_contract_fix(true, "Source-check pass:");
+    done_files_its_pass_as_a_contract_fix("Source-check pass:");
 }

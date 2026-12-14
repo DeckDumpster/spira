@@ -61,20 +61,10 @@ files for the purpose. It counts `spira_steward_overrules` by product. Exit 3: r
 not the steward's, a brief that would fail the check). Exit 2: could not tell; if the overrule was already
 recorded, running it again finishes it without recording or counting twice.
 
-## The draft pass
+## Drafts
 
-When a Skuld request for a repository with a brief finishes with drafts, `work done` files a pass for the
-`steward` persona. The pass records one verdict per draft with `work verdict` (`work help verdict`), kept as
-metadata on the request and bound to the draft's text. `bead file --drafted-by` admits only a fits or
-fits-with; a return declines the draft and files a Skuld request to draft it again. An `--express` filing
-skips the pass and is read once it lands, the verdict going on the item.
-
-A request whose source is a GitHub issue the intake trusted has no draft pass: `work done` holds nothing and
-`bead file --drafted-by` asks for no verdict. Where the repository has a brief, each item filed from it gets its
-own pass, read at once (an express one once it lands). Its verdicts are notes on the item and hold nothing:
-`fits`, `fits-with`, or `departs`, which quotes the draft's words and the brief line, is recorded as a
-`steward-departure` fact and is noted on the item. `return`, `work ask` and `work blocked` are refused there:
-the operator's issue takes precedence, and the departure note is the record.
+No Skuld draft takes a steward verdict: `work done` files no pass for a request and `bead file
+--drafted-by` asks for none. The steward reads each item once it is submitted.
 
 ## The change pass
 
@@ -89,8 +79,8 @@ filed once it has landed. Neither path rebases a selected tip while it still mer
 
 ## Overruled returns
 
-Every return is a fact: `steward-verdict` on a submitted tip, `steward-draft-return` on the request or item
-whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The
+Every return is a fact, `steward-verdict` on a submitted tip, beginning with the tip; a `steward-overrule`
+fact beginning with the same word overrules it. The
 "Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
 
 ## Keeping the brief current
