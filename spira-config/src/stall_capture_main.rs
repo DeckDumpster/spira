@@ -3,7 +3,7 @@
 //! process alone. Before the test is killed, the one child pid is read and printed.
 //!
 //! The deadline is `secs * periods` of the test's own time: its wall time less what its threads
-//! spent ready to run, waiting for a CPU. nextest counts wall time and labels every test it
+//! spent ready to run, waiting for a CPU, or blocked waiting on block IO. nextest counts wall time and labels every test it
 //! terminates `TIMEOUT`, so its timer is only a backstop past this one: a test past its own
 //! deadline is captured and killed here, then this process stays until nextest ends it.
 //!
@@ -29,6 +29,22 @@ const REAP_GRACE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(100);
 const MAX_THREADS: usize = 64;
 const MAX_BACKTRACE_LINES: usize = 80;
+/// The wait channels of a thread blocked on block IO; any other uninterruptible sleep is its own.
+const BLOCK_IO_WCHANS: [&str; 13] = [
+    "__folio_lock",
+    "__iomap_dio_rw",
+    "__lock_buffer",
+    "__wait_on_buffer",
+    "balance_dirty_pages",
+    "blk_io_schedule",
+    "blk_mq_get_tag",
+    "folio_wait_bit",
+    "folio_wait_bit_common",
+    "folio_wait_writeback",
+    "jbd2_log_wait_commit",
+    "rq_qos_wait",
+    "submit_bio_wait",
+];
 const BACKTRACE_PROGRAM: &str = "eu-stack";
 // prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY): Yama otherwise refuses eu-stack a non-descendant tracee
 const PR_SET_PTRACER: libc::c_int = 0x5961_6d61;
@@ -184,40 +200,138 @@ struct CpuWait {
 }
 
 impl CpuWait {
-    fn poll(&mut self, root: u32) -> Duration {
-        self.poll_in(system_paths::PROC, root)
-    }
-
     fn poll_in(&mut self, proc: &str, root: u32) -> Duration {
-        let mut pids = vec![root];
-        while let Some(pid) = pids.pop() {
-            let dir = format!("{proc}/{pid}/task");
-            let Ok(tasks) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for tid in tasks
-                .flatten()
-                .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            {
-                let read = |f: &str| std::fs::read_to_string(format!("{dir}/{tid}/{f}"));
-                match read("schedstat") {
-                    Ok(t) => {
-                        if let Some(ns) = t.split_whitespace().nth(1).and_then(|w| w.parse().ok()) {
-                            let seen = self.last_ns.entry(tid).or_default();
-                            *seen = (*seen).max(ns);
-                        }
+        each_thread(proc, root, |thread| {
+            let Ok((tid, dir)) = thread else { return };
+            match std::fs::read_to_string(format!("{dir}/schedstat")) {
+                Ok(t) => {
+                    if let Some(ns) = t.split_whitespace().nth(1).and_then(|w| w.parse().ok()) {
+                        let seen = self.last_ns.entry(tid).or_default();
+                        *seen = (*seen).max(ns);
                     }
-                    Err(e) => self.unreadable = Some(why(&e)),
                 }
-                if let Ok(kids) = read("children") {
-                    pids.extend(
-                        kids.split_whitespace()
-                            .filter_map(|w| w.parse::<u32>().ok()),
-                    );
-                }
+                Err(e) => self.unreadable = Some(why(&e)),
             }
-        }
+        });
         Duration::from_nanos(self.last_ns.values().sum())
+    }
+}
+
+/// The time the threads of a process tree spent blocked waiting on block IO. A thread that has
+/// exited keeps the last value read of it.
+///
+/// `stat`'s `delayacct_blkio_ticks` reads 0 unless kernel delay accounting is on, which it is not
+/// by default, so each poll also samples: a thread found in uninterruptible sleep on a block-IO
+/// wait channel is charged the time since the poll before. The larger of the two is its wait.
+#[derive(Default)]
+struct IoWait {
+    threads: HashMap<u32, ThreadIo>,
+    polled_at: Duration,
+    unreadable: Option<String>,
+}
+
+#[derive(Default)]
+struct ThreadIo {
+    sampled: Duration,
+    accounted: Duration,
+}
+
+impl IoWait {
+    /// `wall` is the test's age at this poll.
+    fn poll_in(&mut self, proc: &str, root: u32, wall: Duration) -> Duration {
+        let interval = wall.saturating_sub(self.polled_at);
+        self.polled_at = wall;
+        each_thread(proc, root, |thread| {
+            let read = thread.and_then(|(tid, dir)| Ok((tid, sample_io(&dir)?)));
+            match read {
+                Ok((tid, (blocked, accounted))) => {
+                    let seen = self.threads.entry(tid).or_default();
+                    seen.accounted = seen.accounted.max(accounted);
+                    if blocked {
+                        seen.sampled += interval;
+                    }
+                }
+                Err(e) => self.unreadable = Some(why(&e)),
+            }
+        });
+        self.threads
+            .values()
+            .map(|t| t.sampled.max(t.accounted))
+            .sum()
+    }
+}
+
+/// Whether the thread is blocked on block IO now, and the block-IO wait the kernel accounted to it.
+fn sample_io(task: &str) -> std::io::Result<(bool, Duration)> {
+    let read = |f: &str| std::fs::read_to_string(format!("{task}/{f}"));
+    let stat = read("stat")?;
+    // fields from 3 (state) on follow the command name, which may itself hold spaces and ')'
+    let mut fields = stat
+        .rsplit_once(')')
+        .map_or("", |(_, rest)| rest)
+        .split_whitespace();
+    let state = fields.next();
+    let ticks: u64 = fields.nth(38).and_then(|f| f.parse().ok()).unwrap_or(0);
+    let blocked = state == Some("D") && {
+        let wchan = read("wchan")?;
+        // a compiler-split function is named `<function>.<suffix>`
+        BLOCK_IO_WCHANS.contains(&wchan.trim_end().split('.').next().unwrap_or_default())
+    };
+    Ok((
+        blocked,
+        Duration::from_secs(ticks) / ticks_per_second() as u32,
+    ))
+}
+
+fn ticks_per_second() -> libc::c_long {
+    // SAFETY: sysconf only reads a system constant.
+    unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1)
+}
+
+/// Visits every thread of `root`'s process tree as `(tid, task directory)`. Only a `root` that
+/// cannot be listed is an error: any other process has simply exited.
+fn each_thread(proc: &str, root: u32, mut visit: impl FnMut(std::io::Result<(u32, String)>)) {
+    let mut pids = vec![root];
+    while let Some(pid) = pids.pop() {
+        let dir = format!("{proc}/{pid}/task");
+        let tasks = match std::fs::read_dir(&dir) {
+            Ok(t) => t,
+            Err(e) => {
+                if pid == root {
+                    visit(Err(e));
+                }
+                continue;
+            }
+        };
+        for tid in tasks
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        {
+            let task = format!("{dir}/{tid}");
+            if let Ok(kids) = std::fs::read_to_string(format!("{task}/children")) {
+                pids.extend(
+                    kids.split_whitespace()
+                        .filter_map(|w| w.parse::<u32>().ok()),
+                );
+            }
+            visit(Ok((tid, task)));
+        }
+    }
+}
+
+/// Everything subtracted from a test's wall time.
+#[derive(Default)]
+struct Waits {
+    cpu: CpuWait,
+    io: IoWait,
+}
+
+impl Waits {
+    /// Polls the tree and says whether the test is past `deadline` on its own time at `wall`.
+    fn past_deadline(&mut self, proc: &str, root: u32, wall: Duration, deadline: Duration) -> bool {
+        let cpu = self.cpu.poll_in(proc, root);
+        let io = self.io.poll_in(proc, root, wall);
+        past_own_deadline(wall, cpu + io, deadline)
     }
 }
 
@@ -227,7 +341,7 @@ fn past_own_deadline(wall: Duration, waited: Duration, deadline: Duration) -> bo
 
 struct Watch {
     started: Instant,
-    wait: Mutex<CpuWait>,
+    wait: Mutex<Waits>,
     ended_at_deadline: AtomicBool,
     capturing: Mutex<()>,
 }
@@ -236,16 +350,19 @@ fn wait_for_capture(watch: &Watch) {
     drop(watch.capturing.lock().unwrap_or_else(|e| e.into_inner()));
 }
 
-fn say_cpu_wait(out: &mut impl Write, pid: u32, watch: &Watch) {
-    let mut wait = watch.wait.lock().unwrap_or_else(|e| e.into_inner());
-    let waited = wait.poll(pid);
-    let wall = watch.started.elapsed();
-    match (&wait.unreadable, wait.last_ns.is_empty()) {
-        (Some(e), true) => say(out, &format!("cpu-wait: unreadable: {e}")),
-        _ => say(
+fn say_wait(
+    out: &mut impl Write,
+    label: &str,
+    on: &str,
+    read: Result<Duration, &str>,
+    wall: Duration,
+) {
+    match read {
+        Err(e) => say(out, &format!("{label}: unreadable: {e}")),
+        Ok(waited) => say(
             out,
             &format!(
-                "cpu-wait: {:.2}s of its {:.2}s wall time was spent waiting for a CPU",
+                "{label}: {:.2}s of its {:.2}s wall time was spent waiting {on}",
                 waited.as_secs_f64(),
                 wall.as_secs_f64()
             ),
@@ -253,12 +370,33 @@ fn say_cpu_wait(out: &mut impl Write, pid: u32, watch: &Watch) {
     }
 }
 
+fn say_waits(out: &mut impl Write, proc: &str, pid: u32, wall: Duration, waits: &mut Waits) {
+    let cpu = waits.cpu.poll_in(proc, pid);
+    let io = waits.io.poll_in(proc, pid, wall);
+    let cpu = match &waits.cpu.unreadable {
+        Some(e) if waits.cpu.last_ns.is_empty() => Err(e.as_str()),
+        _ => Ok(cpu),
+    };
+    say_wait(out, "cpu-wait", "for a CPU", cpu, wall);
+    let io = match &waits.io.unreadable {
+        Some(e) if waits.io.threads.is_empty() => Err(e.as_str()),
+        _ => Ok(io),
+    };
+    say_wait(out, "io-wait", "on block IO", io, wall);
+}
+
 fn capture(out: &mut impl Write, pid: u32, path: Option<std::ffi::OsString>, watch: &Watch) {
     say(
         out,
         &format!("test process {pid} is being ended at its slow timeout; what it was blocked on:"),
     );
-    say_cpu_wait(out, pid, watch);
+    say_waits(
+        out,
+        system_paths::PROC,
+        pid,
+        watch.started.elapsed(),
+        &mut watch.wait.lock().unwrap_or_else(|e| e.into_inner()),
+    );
     say_threads(out, pid);
     say_file(
         out,
@@ -373,32 +511,36 @@ fn main() -> ExitCode {
         }
     });
     let monitored = Arc::clone(&watch);
-    if own_deadline.is_some() {
-        std::thread::spawn(move || loop {
-            std::thread::sleep(POLL);
-            let wall = monitored.started.elapsed();
-            let waited = monitored
-                .wait
+    // IO wait is sampled, so the tree is polled even with no deadline to judge: a capture at
+    // nextest's signal would otherwise charge the whole run to one sample.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(POLL);
+        let past = monitored
+            .wait
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .past_deadline(
+                system_paths::PROC,
+                pid,
+                monitored.started.elapsed(),
+                own_deadline.unwrap_or(Duration::MAX),
+            );
+        if past {
+            let _capturing = monitored
+                .capturing
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .poll(pid);
-            if own_deadline.is_some_and(|d| past_own_deadline(wall, waited, d)) {
-                let _capturing = monitored
-                    .capturing
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                monitored.ended_at_deadline.store(true, Ordering::SeqCst);
-                capture(
-                    &mut std::io::stderr().lock(),
-                    pid,
-                    std::env::var_os("PATH"),
-                    &monitored,
-                );
-                kill_group();
-                return;
-            }
-        });
-    }
+                .unwrap_or_else(|e| e.into_inner());
+            monitored.ended_at_deadline.store(true, Ordering::SeqCst);
+            capture(
+                &mut std::io::stderr().lock(),
+                pid,
+                std::env::var_os("PATH"),
+                &monitored,
+            );
+            kill_group();
+            return;
+        }
+    });
     let status = match child.wait() {
         Ok(s) => s,
         Err(e) => {
@@ -480,6 +622,112 @@ mod tests {
         wait.poll_in(root, 10);
         std::fs::remove_dir_all(proc.path().join("10")).unwrap();
         assert_eq!(wait.poll_in(root, 10), Duration::from_secs(4));
+    }
+
+    /// A thread as a host with delay accounting off presents it: field 42 of `stat` reads 0.
+    fn task(proc: &testkit::TempDir, pid: u32, tid: u32, state: &str, wchan: &str) {
+        task_accounted(proc, pid, tid, state, wchan, 0);
+    }
+
+    fn task_accounted(
+        proc: &testkit::TempDir,
+        pid: u32,
+        tid: u32,
+        state: &str,
+        wchan: &str,
+        blkio_ticks: u64,
+    ) {
+        let dir = proc.path().join(format!("{pid}/task/{tid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before_ticks = vec!["0"; 38].join(" ");
+        std::fs::write(
+            dir.join("stat"),
+            format!("{tid} (a ) name) {state} {before_ticks} {blkio_ticks} 0\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("wchan"), wchan).unwrap();
+        std::fs::write(dir.join("schedstat"), "999 0 3\n").unwrap();
+    }
+
+    #[test_id(t8odgno)]
+    #[test]
+    fn time_blocked_on_block_io_is_not_the_tests_own_time() {
+        let s = Duration::from_secs;
+        let past_at = |wall| {
+            let proc = testkit::TempDir::new("io-wait-deadline");
+            let root = proc.path().to_str().unwrap();
+            let mut waits = Waits::default();
+            task(&proc, 10, 10, "S", "pipe_read");
+            waits.past_deadline(root, 10, s(8), s(10));
+            task(&proc, 10, 10, "D", "folio_wait_bit_common");
+            waits.past_deadline(root, 10, s(12), s(10));
+            task(&proc, 10, 10, "R", "0");
+            waits.past_deadline(root, 10, wall, s(10))
+        };
+        assert!(!past_at(s(12)));
+        assert!(past_at(s(15)));
+    }
+
+    #[test_id(tt059u9)]
+    #[test]
+    fn io_wait_is_summed_over_the_process_tree_and_kept_for_a_thread_that_exited() {
+        let s = Duration::from_secs;
+        let proc = testkit::TempDir::new("io-wait-tree");
+        let root = proc.path().to_str().unwrap();
+        task(&proc, 10, 10, "D", "folio_wait_bit_common");
+        std::fs::write(proc.path().join("10/task/10/children"), "11").unwrap();
+        task(&proc, 10, 12, "D", "blk_io_schedule");
+        task(&proc, 11, 11, "D", "__wait_on_buffer");
+        let mut io = IoWait::default();
+        assert_eq!(io.poll_in(root, 10, s(2)), s(6));
+        std::fs::remove_dir_all(proc.path().join("10/task/12")).unwrap();
+        std::fs::remove_dir_all(proc.path().join("11")).unwrap();
+        task(&proc, 10, 10, "S", "pipe_read");
+        assert_eq!(io.poll_in(root, 10, s(5)), s(6));
+    }
+
+    #[test_id(tq3ivbv)]
+    #[test]
+    fn io_wait_the_kernel_accounted_is_read_where_it_exceeds_what_was_sampled() {
+        let s = Duration::from_secs;
+        let proc = testkit::TempDir::new("io-wait-accounted");
+        let ticks = 4 * ticks_per_second() as u64;
+        task_accounted(&proc, 10, 10, "D", "folio_wait_bit_common", ticks);
+        let waited = IoWait::default().poll_in(proc.path().to_str().unwrap(), 10, s(1));
+        assert_eq!(waited, s(4));
+    }
+
+    #[test_id(tw56lbp)]
+    #[test]
+    fn a_stuck_test_is_past_its_deadline_whatever_else_it_sleeps_on() {
+        let s = Duration::from_secs;
+        let proc = testkit::TempDir::new("io-wait-stuck");
+        let root = proc.path().to_str().unwrap();
+        task(&proc, 10, 10, "D", "rwsem_down_write_slowpath");
+        task(&proc, 10, 11, "S", "futex_wait_queue");
+        let mut waits = Waits::default();
+        assert!(!waits.past_deadline(root, 10, s(9), s(10)));
+        assert!(waits.past_deadline(root, 10, s(10), s(10)));
+    }
+
+    #[test_id(t707xxm)]
+    #[test]
+    fn a_capture_says_how_much_io_wait_it_subtracted_or_why_it_cannot() {
+        let s = Duration::from_secs;
+        let said = |proc: &testkit::TempDir| {
+            let root = proc.path().to_str().unwrap();
+            let mut out = Vec::new();
+            say_waits(&mut out, root, 10, s(12), &mut Waits::default());
+            String::from_utf8(out).unwrap()
+        };
+        let blocked = testkit::TempDir::new("io-wait-said");
+        task(&blocked, 10, 10, "D", "folio_wait_bit_common");
+        task(&blocked, 10, 11, "D", "folio_wait_bit_common");
+        let line = "stall-capture: io-wait: 24.00s of its 12.00s wall time was spent waiting on block IO\n";
+        assert!(said(&blocked).contains(line), "{}", said(&blocked));
+        let gone = testkit::TempDir::new("io-wait-unreadable");
+        let line = "stall-capture: io-wait: unreadable: No such file or directory\n";
+        assert!(said(&gone).contains(line), "{}", said(&gone));
     }
 
     #[test_id(tppsdh9)]
