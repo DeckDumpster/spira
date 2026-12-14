@@ -1831,8 +1831,16 @@ fn up_asked_to_records_its_fixture_in_a_pass_and_down_drops_it_on_the_daemons_wo
     let pass = testkit::TempDir::new("container-up-on-record");
     let f = Fake::new();
     booting(&f);
+    let home = pass.path().display().to_string();
+    let env = |k: &str| match k {
+        "ROUND_PASS_HOME" => Some(home.clone()),
+        "ROUND_PASS_RECORD_UP" => Some("1".to_string()),
+        _ => None,
+    };
+    let (pass_home, record_up) = pass_env(&Source { env: &env });
+    assert!(record_up);
     let mut c = conf("h");
-    c.pass_home = Some(pass.path().to_path_buf());
+    c.pass_home = pass_home;
     let up = |c: &Conf| {
         let d = Driver { host: &f, conf: c };
         d.cmd_up(&args(&["--name", "n1", "--checkout", "wt"]))
@@ -1863,8 +1871,19 @@ fn up_asked_to_records_its_fixture_in_a_pass_and_down_drops_it_on_the_daemons_wo
     assert_eq!(down(), 0);
     assert!(record.exists(), "still listed");
     f.when(&["ps"], 0, "");
+    let elsewhere = records::create(
+        pass.path(),
+        "n1",
+        1,
+        &Backend::parse("docker", "unix:///elsewhere.sock").unwrap(),
+    )
+    .unwrap();
     assert_eq!(down(), 0);
     assert!(!record.exists());
+    assert!(
+        elsewhere.exists(),
+        "another daemon's record is not ours to drop"
+    );
     assert!(f.called(&["ps", "-a", "-q", "--filter", "id=abc"]));
 }
 

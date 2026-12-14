@@ -194,6 +194,15 @@ fn valid_cpus(raw: &str) -> Option<String> {
     v.parse::<f64>().is_ok_and(|n| n > 0.0).then_some(v)
 }
 
+/// The home of the pass this runs inside, and whether `up` records under it.
+fn pass_env(src: &Source) -> (Option<PathBuf>, bool) {
+    use spira_config::pass_fixtures as records;
+    (
+        src.get(records::PASS_HOME_ENV).map(PathBuf::from),
+        src.get(records::RECORD_UP_ENV).is_some(),
+    )
+}
+
 impl Conf {
     pub fn load(src: &Source, harness: Option<PathBuf>) -> Result<Conf, String> {
         let num = |env: &str| -> Option<i64> { src.get(env).and_then(|v| v.trim().parse().ok()) };
@@ -213,13 +222,8 @@ impl Conf {
             scratch_root: crate::worktree::scratch_root(&cfg(crate::worktree::SCRATCH_ROOT_KEY)?)?,
             harness,
             keep_log: None,
-            pass_home: src
-                .get(spira_config::pass_fixtures::PASS_HOME_ENV)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
-            record_up: src
-                .get(spira_config::pass_fixtures::RECORD_UP_ENV)
-                .is_some_and(|v| !v.is_empty()),
+            pass_home: pass_env(src).0,
+            record_up: pass_env(src).1,
         })
     }
 
@@ -1585,7 +1589,9 @@ impl Driver<'_> {
             return;
         };
         for record in records::all(pass).unwrap_or_default() {
-            if records::container(&record) != name {
+            // Another daemon's answer says nothing about this record; the reaper asks its own.
+            let ours = records::daemon(&record).is_ok_and(|d| d == *self.host.backend());
+            if records::container(&record) != name || !ours {
                 continue;
             }
             let filter = match records::id(&record) {

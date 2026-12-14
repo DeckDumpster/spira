@@ -1331,6 +1331,8 @@ pub mod fake {
         pub containers: std::sync::Arc<Mutex<Vec<String>>>,
         /// While set, the daemon answers for no ID: nothing is confirmed gone.
         pub daemon_silent: Mutex<bool>,
+        /// While set, `inspect` gives no ID.
+        pub no_ids: Mutex<bool>,
         pub inspect_extra: Mutex<std::collections::HashMap<String, String>>,
         /// `testenv container` subcommand → how long it takes (for the setup-cutoff tests).
         pub testenv_delay: Mutex<std::collections::HashMap<String, Duration>>,
@@ -1610,7 +1612,7 @@ pub mod fake {
                 && !renamed.iter().any(|(f, t)| f == name && self.exists(t))
         }
         fn inspect(&self, name: &str, format: &str) -> Option<String> {
-            if format == "{{.Id}}" && self.exists(name) {
+            if format == "{{.Id}}" && self.exists(name) && !*self.no_ids.lock().unwrap() {
                 return Some(format!("id-{name}"));
             }
             if format == "{{.State.Running}}" {

@@ -858,6 +858,39 @@ mod admission_wait {
         assert_eq!(left[0].1, None, "{lines:#?}");
     }
 
+    #[test_id(tcdp7o5)]
+    #[test]
+    fn no_suite_runs_on_a_fixture_the_pass_could_not_record() {
+        let pass = testkit::TempDir::new("testenv-pass-unrecordable");
+        let file = pass.path().join("a-file");
+        fs::write(&file, "").unwrap();
+        for (home, no_ids) in [(file.as_path(), false), (pass.path(), true)] {
+            let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let setup = |rt: &FakeRuntime, _: &Path| {
+                *rt.no_ids.lock().unwrap() = no_ids;
+                let ran = ran.clone();
+                rt.on_suite("test-a.sh", move |_| {
+                    ran.store(true, Ordering::SeqCst);
+                    Default::default()
+                });
+            };
+            let home = home.display().to_string();
+            let (last, _, _, lines) = run_flags_rt(
+                "none",
+                "test-a.sh",
+                None,
+                None,
+                &["--suites", "test-a.sh"],
+                "",
+                &[("ROUND_PASS_HOME", home.as_str())],
+                &setup,
+                &|| {},
+            );
+            assert!(!ran.load(Ordering::SeqCst), "{lines:#?}");
+            assert!(!last.starts_with("VERDICT GREEN"), "{lines:#?}");
+        }
+    }
+
     #[test_id(t8sz1kl)]
     #[test]
     fn a_pass_records_the_warm_spare_it_claims_and_drops_the_record_once_it_is_gone() {
