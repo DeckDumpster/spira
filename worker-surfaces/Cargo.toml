@@ -31,7 +31,7 @@ path = "tests/held_lane.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration"]
+integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration", "runtime-watchers/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
@@ -61,6 +61,7 @@ serde = { version = "1", features = ["derive"] }
 spira-pub = { path = "../spira-pub" }
 
 [dev-dependencies]
+runtime-watchers = { path = "../runtime-watchers" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

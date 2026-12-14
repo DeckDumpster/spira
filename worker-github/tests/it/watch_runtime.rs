@@ -33,7 +33,7 @@ fn with_the_github_program_not_running_each_watch_runtime_request_fails_naming_i
             "{name}: {why}"
         );
     }
-    let other = ask(&e, runtime::heartbeat::PING, "");
+    let other = ask(&e, runtime_watchers::checks::wake_audit::READS, "");
     assert!(
         other.as_ref().err().is_none_or(|why| !why.contains(WORKER)),
         "{other:?}"

@@ -22,7 +22,7 @@ mod watch_runtime;
 const WORKER: &str = "worker-github";
 const HOME_REPO: &str = "fixture-home";
 const TASK: &str = "deploy.verdict";
-const OTHER_TASK: &str = runtime::heartbeat::CHECK;
+const OTHER_TASK: &str = runtime_watchers::checks::wake_audit::NAME;
 
 fn settings() -> Settings {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
@@ -33,7 +33,6 @@ fn settings() -> Settings {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
             k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
                 .as_str()
                 .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
@@ -306,7 +305,7 @@ fn the_service_judges_a_red_acceptance_run_through_the_running_program_and_fails
         "{said:#?}"
     );
     assert!(
-        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        !asked(&said, runtime_watchers::checks::wake_audit::READS).is_empty(),
         "the other task's row still ran: {said:#?}"
     );
 }

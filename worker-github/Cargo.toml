@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "spira-runtime/integration", "runtime-host/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "spira-runtime/integration", "runtime-host/integration", "runtime-watchers/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -44,6 +44,7 @@ toml = "0.8"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
+runtime-watchers = { path = "../runtime-watchers" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

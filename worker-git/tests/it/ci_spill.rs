@@ -107,7 +107,7 @@ fn ci_spill_finds_a_provision_step_with_no_spill_through_the_running_program_and
     assert!(
         said[failed_at..]
             .iter()
-            .any(|(n, _, _)| n == runtime::heartbeat::PING),
+            .any(|(n, _, _)| n == runtime_watchers::checks::wake_audit::READS),
         "the other task's row still ran after the failure: {said:#?}"
     );
 }

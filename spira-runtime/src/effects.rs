@@ -8,10 +8,9 @@ use runtime::EffectSpec;
 
 use crate::tasks::COMPOSITION;
 
-/// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, a decider's read of the outside goes to the source program its declaration names, and the operator's mail is delivered in-process.
+/// Runs the effects the service's workflows ask for. HTTP goes to the forge; the watchers read files and the lifecycle socket, a decider's read of the outside goes to the source program its declaration names, and the operator's mail is delivered in-process.
 #[derive(Default)]
 pub struct Effects {
-    pub heartbeat_url: String,
     /// How every publisher this runs reaches the broker.
     pub dial: runtime_host::dial::Dial,
     pub world: task_kernel::world::World,

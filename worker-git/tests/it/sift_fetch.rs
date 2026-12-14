@@ -153,7 +153,7 @@ fn sift_fetches_a_base_behind_its_remote_through_the_running_program_and_fails_n
     assert!(
         said[failed_at..]
             .iter()
-            .any(|(n, _, _)| n == runtime::heartbeat::PING),
+            .any(|(n, _, _)| n == runtime_watchers::checks::wake_audit::READS),
         "the other task's row still ran after the failure: {said:#?}"
     );
 }

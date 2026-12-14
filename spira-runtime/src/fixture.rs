@@ -40,15 +40,13 @@ static OPEN_DOOR_BEFORE_MAIN: extern "C" fn() = {
     open
 };
 
-pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
+pub fn lookup() -> impl Fn(&str) -> Result<String, String> {
     fixture_config_door();
     move |k| {
         if k == runtime_host::modes::KEY {
             return Ok(fixture_modes());
         }
         Ok(match k {
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => "http://127.0.0.1:9/ping",
-            "SPIRA_RUNTIME_HEARTBEAT_SECS" => secs,
             "SPIRA_RUNTIME_STALL_LIMIT" => "3",
             "SPIRA_RUNTIME_SWEEP_SECS" => "7",
             "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS" => "600",

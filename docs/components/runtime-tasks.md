@@ -146,7 +146,7 @@ These rules apply to every entry below. Each entry's **On failure** only adds wh
 Each task has a directory, `deciders/<task name>/`, holding its declaration (`task.toml`, and `row.toml`
 for what a release in force cannot read), its code, its tests and its description (`README.md`). Adding a
 task is adding the directory and removing it is deleting it; nothing else names it. The engine checks
-(`heartbeat`, `topic-feed` and the engine half of `wake-audit`) are no task: they are in `runtime-watchers`
+(`topic-feed` and the engine half of `wake-audit`) are no task: they are in `runtime-watchers`
 and the engine runs them for itself.
 
 List the declarations with `git ls-files '*/task.toml'`.

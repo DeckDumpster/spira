@@ -65,7 +65,7 @@ mod tests {
     use crate::Settings;
 
     fn with_overrides(value: &'static str) -> Result<Settings, String> {
-        let base = lookup("7");
+        let base = lookup();
         Settings::from_lookup(&|k| {
             if k == runtime_host::modes::KEY {
                 Ok(value.to_string())

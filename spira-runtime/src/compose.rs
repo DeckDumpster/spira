@@ -92,7 +92,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     )));
     let operator_mail = edges.mail.for_operator();
     let effects = Arc::new(Effects {
-        heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
         refs: refs(edges.dial.clone()),
         pr_topics: runtime_host::pr_topics::PrPublishers::dialing(edges.dial),
@@ -331,7 +330,7 @@ mod tests {
     }
 
     fn start(store: Store, waits: Arc<AtomicU64>) -> Result<Engine, String> {
-        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let settings = Settings::from_lookup(&crate::fixture::lookup()).expect("settings");
         let clock = store.clock.clone();
         let startup = Arc::new(Startup::new(
             START_BOUND,
@@ -358,7 +357,7 @@ mod tests {
     #[test_id(tcdh0ld)]
     #[test]
     fn the_composition_holds_the_code_and_records_what_the_kernel_counts() {
-        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let settings = Settings::from_lookup(&crate::fixture::lookup()).expect("settings");
         let clock = Arc::new(VirtualClock::new(0));
         let home = spira_config::resolve::locate_home_for_process().expect("home");
         let edges = Edges {
@@ -387,7 +386,7 @@ mod tests {
     #[test_id(t0b0fc5)]
     #[test]
     fn the_forge_source_is_given_the_registered_names_and_a_way_to_publish() {
-        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let settings = Settings::from_lookup(&crate::fixture::lookup()).expect("settings");
         let clock = Arc::new(VirtualClock::new(0));
         let home = spira_config::resolve::locate_home_for_process().expect("home");
         let edges = Edges {

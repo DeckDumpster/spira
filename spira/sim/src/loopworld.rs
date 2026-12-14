@@ -2864,7 +2864,7 @@ mod declared_causes_tests {
         let fixtures = vec![woken_by("fixture-a", Wake::default())];
         let probe = run_with_fixtures(7, script(), fixtures, |d, _| d).expect("the run");
         assert!(
-            !probe.turns.contains_key("heartbeat"),
+            !probe.turns.contains_key("inbox-health"),
             "{:?}",
             probe.turns.keys()
         );
@@ -2875,7 +2875,7 @@ mod declared_causes_tests {
         );
         let bare = run(7, script()).expect("the run");
         assert!(
-            bare.turns.contains_key("heartbeat"),
+            bare.turns.contains_key("inbox-health"),
             "{:?}",
             bare.turns.keys()
         );
