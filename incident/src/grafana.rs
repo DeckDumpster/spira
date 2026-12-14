@@ -111,15 +111,22 @@ fn fire(held: &mut Held, uid: &str, alert: &Alert, now: i64) {
         sets: BTreeMap::new(),
     });
     if !rule.sets.contains_key(&alert.fingerprint) {
-        let summary = alert
-            .annotations
-            .get("summary")
-            .filter(|s| !s.is_empty())
-            .map_or(title, String::as_str);
         rule.sets
-            .insert(alert.fingerprint.clone(), summary.to_string());
+            .insert(alert.fingerprint.clone(), summary(alert, title));
         rule.at = now;
     }
+}
+
+/// The alert's summary. An evaluation error renders the rule's template over no reading.
+fn summary(alert: &Alert, title: &str) -> String {
+    let annotation = |name: &str| alert.annotations.get(name).filter(|s| !s.is_empty());
+    if alert.labels.get("alertname").map(String::as_str) == Some("DatasourceError") {
+        let why = annotation("Error").map_or("no reason given", String::as_str);
+        return format!("the rule could not be evaluated: {why}");
+    }
+    annotation("summary")
+        .map_or(title, String::as_str)
+        .to_string()
 }
 
 /// An RFC 3339 instant, with any fraction and offset, as epoch seconds.
@@ -403,6 +410,27 @@ mod tests {
         assert_eq!(
             (first["since"].as_i64(), first["summary"].as_str()),
             (Some(60), Some("90s"))
+        );
+    }
+
+    #[test_id(t7n678i)]
+    #[test]
+    fn a_rule_that_could_not_be_evaluated_says_so_and_not_its_empty_template() {
+        let errored = serde_json::from_value(json!({"alerts": [{
+            "status": "firing",
+            "labels": {RULE_LABEL: "r", "alertname": "DatasourceError", "rulename": "T"},
+            "annotations": {"summary": "took %!f(<nil>)s", "Error": "data source not found"},
+            "startsAt": "1970-01-01T00:01:00Z",
+            "fingerprint": "f",
+        }]}))
+        .unwrap();
+        let mut held = Held::new();
+        apply(&mut held, &errored, 100);
+        let value = value(&held["r"]);
+        assert_eq!(value["title"], "T");
+        assert_eq!(
+            value["summary"],
+            "the rule could not be evaluated: data source not found"
         );
     }
 
