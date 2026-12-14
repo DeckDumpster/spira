@@ -1,10 +1,11 @@
 //! The ports against the real store, repository registry and queue.
 
+use crate::departure;
 use crate::git::GitRepo;
 use crate::overrule;
 use crate::rule::{self, AskRecord, ItemRecord, Ports, Prepared};
 use spira_config::change_pass::{self, Facts};
-use spira_config::fact_kind::FactKind;
+use spira_config::fact_kind::{FactKind, STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY};
 use spira_config::repos::{self, Registry};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -286,6 +287,72 @@ impl overrule::Ports for Real {
 
     fn count(&self, product: &str) {
         spira_otel::metrics::process::count("spira_steward_overrules", 1, &[("product", product)]);
+    }
+}
+
+impl departure::Ports for Real {
+    fn bead(&self, id: &str) -> Result<departure::Content, String> {
+        let out = store(&["content", "show", id, "--json"], None)?;
+        let (row, priority) = shown(id)?;
+        let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("{id}: {e}"))?;
+        let v = v.get(0).unwrap_or(&v);
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        Ok(departure::Content {
+            title: text("title"),
+            description: text("description"),
+            external_ref: text("external_ref"),
+            metadata: row.metadata,
+            priority,
+        })
+    }
+
+    fn departure_facts(&self, item: &str) -> Result<Facts, String> {
+        let kinds = [STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY]
+            .map(FactKind::as_str)
+            .join(",");
+        change_pass::facts_from_list(&store(
+            &["fact", "list", "--ids", item, "--kinds", &kinds],
+            None,
+        )?)
+    }
+
+    fn landing_brief(&self) -> Result<Option<String>, String> {
+        overrule::Ports::landing_brief(self)
+    }
+
+    fn record(&self, item: &str, kind: FactKind, cause: &str) -> Result<(), String> {
+        overrule::Ports::fact(self, item, kind, bead::steward::OVERRULER, cause)
+    }
+
+    fn file_entry_item(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        priority: u8,
+    ) -> Result<String, String> {
+        overrule::Ports::file_ruling_item(self, repo, title, body, priority)
+    }
+
+    fn withdraw(&self, item: &str) -> Result<(), String> {
+        self.git.withdraw(item)
+    }
+
+    fn hold(&self, item: &str, why: &str) -> Result<(), String> {
+        let argv = [
+            "hold",
+            item,
+            "manual",
+            "--reason",
+            why,
+            "--purpose",
+            "sequence",
+        ];
+        store(&argv, None).map(drop)
+    }
+
+    fn release(&self, item: &str) -> Result<(), String> {
+        store(&["unhold", item, "manual"], None).map(drop)
     }
 }
 

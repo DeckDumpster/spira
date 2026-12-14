@@ -1,0 +1,6 @@
+name = "steward-departure"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "facts/"]
+reads = ["locks/lifecycle/", "readiness/"]
+effects = ["steward-departure.observe", "steward-departure.act"]
+keys = []

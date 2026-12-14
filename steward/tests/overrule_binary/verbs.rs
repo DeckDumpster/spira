@@ -1,6 +1,6 @@
 use spira_test_id::test_id;
 const DISPATCHED: &str = "\
-    brief-check look machinery overrule rule";
+    brief-check depart look machinery overrule rule";
 
 #[test_id(ts90bfu)]
 #[test]

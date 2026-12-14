@@ -71,3 +71,15 @@ fn a_topic_publisher_the_landing_added_is_one_amendment_while_a_listed_one_is_no
     assert!(unlisted(&listed, &found).is_empty());
     assert!(added(new.path(), new.path()).unwrap().is_empty());
 }
+
+#[test_id(tzseqxn)]
+#[test]
+fn a_departure_the_landed_item_introduced_is_not_proposed_for_striking() {
+    let brief = BRIEF.replace(
+        "## Known departures\nnone\n",
+        "## Known departures\n- introduced by sp-abc123 for github:o/r#7: departs from \"cards are served by `old/cards.rs`\"\n",
+    );
+    let landed = ["sp-abc123".to_string()];
+    let found = spira_config::upkeep::fixed_departures(&brief, &landed, &|_| false, &|_, _| false);
+    assert!(found.is_empty(), "{found:?}");
+}

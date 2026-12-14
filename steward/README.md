@@ -1,6 +1,6 @@
 # steward
 
-A product's brief, `.spira/product.md`, and the only way it changes.
+A product's brief, `.spira/product.md`, and the only ways it changes.
 
 `steward brief-check <checkout>` exits 0 for a brief with the six sections **Purpose**, **Surfaces**,
 **Conventions**, **How to run it**, **Rulings** and **Known departures**, each entry well formed, and every
@@ -35,6 +35,16 @@ builds one commit off the landing ref whose message quotes the ask id and the an
 saying so and naming the session that recorded it), on `spira/<item-id>`, and hands that branch to
 `queue submit`, so the repository's own landing path lands it. Exit 2 means it could not tell; if the queue
 failed, the branch keeps the ruling and `queue submit spira/<item-id> <repo>` submits it again.
+
+`steward depart <item>` enters a departure the steward recorded on `<item>` under **Known departures**, without an ask:
+its authority is the trusted GitHub issue (`github:`) of the request `<item>` was drafted from, or of that
+request's redraft origin. The entry names the item, the issue and the brief line, and reads `introduced by
+<item>`, so upkeep does not propose striking it when `<item>` lands. It is committed and submitted as `rule`
+does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
+its commit reached the queue. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
+try releases it; a carrier sent back is committed again from the new landing ref, a submitted one is left as it
+is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, no trusted issue, a brief that would fail the
+check). Exit 2: could not tell. The `steward-departure` task runs it; nothing holds `<item>` for it.
 
 `work submit` refuses any branch that changes `.spira/product.md`; `rule` is its exit.
 

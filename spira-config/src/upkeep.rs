@@ -119,6 +119,17 @@ fn needle_of(entry: &str) -> Option<(String, String)> {
     Some((spans.next()?.to_string(), spans.next()?.to_string()))
 }
 
+/// The Known departures entry for `item`'s departure from the brief line `line`, on the
+/// authority of `issue`.
+pub fn departure_entry(item: &str, issue: &str, line: &str) -> String {
+    format!("introduced by {item} for {issue}: departs from \"{line}\" (accepted, because the operator's issue takes precedence)")
+}
+
+/// Whether `entry` says `item` introduced the departure, so `item` landing does not fix it.
+pub fn introduces(entry: &str, item: &str) -> bool {
+    entry.contains(&format!("introduced by {item} for "))
+}
+
 /// The departures whose fixing item is among `landed` and which are gone from the tree: every path
 /// one points at is absent, or the `still: \`needle\` in \`path\`` it carries no longer holds.
 pub fn fixed_departures(
@@ -129,7 +140,11 @@ pub fn fixed_departures(
 ) -> Vec<Amendment> {
     brief::departures(text)
         .into_iter()
-        .filter(|d| d.items.iter().any(|i| landed.contains(i)))
+        .filter(|d| {
+            d.items
+                .iter()
+                .any(|i| landed.contains(i) && !introduces(&d.entry, i))
+        })
         .filter(|d| match needle_of(&d.entry) {
             Some((needle, path)) => !exists(&path) || !contains(&path, &needle),
             None => !d.paths.is_empty() && d.paths.iter().all(|p| !exists(p)),

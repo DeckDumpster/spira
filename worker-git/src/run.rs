@@ -2,6 +2,7 @@
 //! in-runner refusals it made there.
 
 use crate::steward_change;
+use crate::steward_departure;
 use crate::steward_upkeep;
 use deciders::{
     batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput,
@@ -280,6 +281,10 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (steward_change::OBSERVE, steward_observe),
     (steward_change::ACT, steward_act),
+    (steward_departure::OBSERVE, |env, _| {
+        steward_departure::observe(env)
+    }),
+    (steward_departure::ACT, steward_departure::act),
     (steward_upkeep::OBSERVE, upkeep_observe),
     (steward_upkeep::ACT, upkeep_act),
     (watch_throughput::OBSERVE, |env, input| {
@@ -1343,6 +1348,9 @@ pub(crate) mod tests {
                 steward_change::OBSERVE => {
                     serde_json::from_str::<steward_change::Snapshot>(&a).map(drop)
                 }
+                steward_departure::OBSERVE => {
+                    serde_json::from_str::<steward_departure::Snapshot>(&a).map(drop)
+                }
                 steward_upkeep::OBSERVE => {
                     serde_json::from_str::<steward_upkeep::Snapshot>(&a).map(drop)
                 }
@@ -1359,6 +1367,7 @@ pub(crate) mod tests {
             skew_decides::OBSERVE,
             deciders::watch_ci_spill::OBSERVE,
             steward_change::OBSERVE,
+            steward_departure::OBSERVE,
             steward_upkeep::OBSERVE,
             watch_throughput::OBSERVE,
             watch_transitions::OBSERVE,

@@ -11,7 +11,7 @@ name = "steward"
 path = "src/main.rs"
 
 [features]
-integration = ["bead/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration", "decider/integration", "deciders/integration"]
+integration = ["bead/integration", "drafts/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration", "decider/integration", "deciders/integration"]
 
 [package.metadata.spira]
 test-bins = ["bead", "spira-config", "spira-lc", "testenv"]
@@ -19,6 +19,7 @@ test-bins = ["bead", "spira-config", "spira-lc", "testenv"]
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 bead = { path = "../bead" }
+drafts = { path = "../drafts" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
@@ -33,6 +34,7 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 decider = { path = "../decider" }
 deciders = { path = "../deciders" }
+drafts = { path = "../drafts" }
 
 [[test]]
 name = "overrule_binary"

@@ -41,6 +41,7 @@ kinds! {
     REVIEW_SEEN = "review-seen",
     STEWARD_DRAFT_RETURN = "steward-draft-return",
     STEWARD_DEPARTURE = "steward-departure",
+    STEWARD_DEPARTURE_ENTRY = "steward-departure-entry",
     STEWARD_VERDICT = "steward-verdict",
     STEWARD_PASS = "steward-pass",
     STEWARD_WANTED = "steward-wanted",

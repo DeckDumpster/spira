@@ -4,6 +4,8 @@ use crate::rule::Prepared;
 use crate::{BRANCH_PREFIX, BRIEF_PATH};
 use std::path::PathBuf;
 
+const AUTHOR_EMAIL: &str = "steward@localhost";
+
 pub struct GitRepo {
     pub dir: PathBuf,
     pub land_ref: String,
@@ -65,6 +67,28 @@ impl GitRepo {
         n.parse().map_err(|e| format!("git rev-list: {n:?}: {e}"))
     }
 
+    /// Deletes `item`'s branch when each commit it has off the landing ref is the steward's own
+    /// change to the brief alone and no worktree holds it; any other branch is left as it is.
+    pub fn withdraw(&self, item: &str) -> Result<(), String> {
+        let branch = format!("{BRANCH_PREFIX}{item}");
+        let Some(tip) = self.tip(&branch)? else {
+            return Ok(());
+        };
+        let range = format!("{}..{tip}", self.land_ref);
+        let authors = self.git(&["log", "--format=%ae", &range], &[])?;
+        let changed = self.git(
+            &["log", "--format=", "--name-only", "--no-renames", &range],
+            &[],
+        )?;
+        let ours = authors.lines().all(|a| a == AUTHOR_EMAIL)
+            && changed.lines().all(|p| p.is_empty() || p == BRIEF_PATH);
+        if !ours || authors.is_empty() || self.checked_out(item)?.is_some() {
+            return Ok(());
+        }
+        let name = format!("refs/heads/{branch}");
+        self.git(&["update-ref", "-d", &name, &tip], &[]).map(drop)
+    }
+
     pub fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
         let branch = format!("{BRANCH_PREFIX}{item}");
         let gitdir = self.git(&["rev-parse", "--absolute-git-dir"], &[])?;
@@ -93,9 +117,9 @@ impl GitRepo {
         let env = [
             ("GIT_INDEX_FILE", index.as_str()),
             ("GIT_AUTHOR_NAME", "steward"),
-            ("GIT_AUTHOR_EMAIL", "steward@localhost"),
+            ("GIT_AUTHOR_EMAIL", AUTHOR_EMAIL),
             ("GIT_COMMITTER_NAME", "steward"),
-            ("GIT_COMMITTER_EMAIL", "steward@localhost"),
+            ("GIT_COMMITTER_EMAIL", AUTHOR_EMAIL),
         ];
         let built = (|| {
             self.git(&["read-tree", &base], &env)?;
