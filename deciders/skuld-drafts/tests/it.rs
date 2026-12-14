@@ -1067,6 +1067,20 @@ fn a_redraft_bead_sh_refuses_keeps_the_request_held_naming_the_refusal() {
     assert_eq!(f.filings(), 1, "the request is unchanged");
 }
 
+#[test_id(tcnl7m0)]
+#[test]
+fn a_contract_fix_requests_redraft_is_filed_as_one() {
+    let filer = Filer::enforcing_contract("skuld-drafts-redraft-fix");
+    let id = filer.create_with("Plan the work", "repo:demo,repo-contract-fix,skuld", "1", BRIEF);
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let filed = filer.redrafts_of(&id);
+    assert_eq!(filed.len(), 1, "{filed:?} {:?}", f.w.published());
+    let labels = filer.issue(&filed[0])["labels"].to_string();
+    assert!(labels.contains("repo-contract-fix"), "{labels}");
+}
+
 /// What `content show` prints for a request labelled `extra` too, its draft not yet judged.
 fn unjudged_request(extra: &[&str]) -> (String, String) {
     let mut book = drafts::notes::Notebook {

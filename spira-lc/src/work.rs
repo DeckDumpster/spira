@@ -2895,6 +2895,7 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
         let issue = crate::bd::Issue::Redraft { request, resolves };
         argv.extend(issue.flags().iter().map(|f| f.to_string()));
         argv.extend(express.then(|| s("--express")));
+        argv.extend(contract_fix(request)?.then(|| s("--contract-fix")));
         argv.extend([s("--body-file"), s("-")]);
         Ok(Some((argv, body)))
     };
