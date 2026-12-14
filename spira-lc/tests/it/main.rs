@@ -5,6 +5,7 @@
 extern crate spira_test_id;
 
 mod cli;
+mod contract_fix;
 mod door;
 mod events;
 mod hold;
