@@ -126,7 +126,13 @@ fn a_selected_tip_that_landed_before_any_pass_is_measured_from_where_the_items_c
         let base = commit(&repo, ".spira/product.md", BRIEF, "base");
         git(&repo, &["checkout", "-q", "-b", "work"]).unwrap();
         commit(&repo, "web/cards.rs", "one\n", &format!("{id}: one"));
-        let tip = commit(&repo, "other.rs", "two\n", &format!("{id}: two"));
+        commit(&repo, "other.rs", "two\n", &format!("{id}: two"));
+        let tip = commit(
+            &repo,
+            "third.rs",
+            "3\n",
+            &format!("{id}-sibling: not {id}x"),
+        );
         git(&repo, &["checkout", "-q", "main"]).unwrap();
         if merged {
             commit(&repo, "unrelated", "x\n", "someone else's");
@@ -164,4 +170,65 @@ fn a_selected_tip_that_landed_before_any_pass_is_measured_from_where_the_items_c
         assert_eq!(item["base"], base, "merged={merged}: {snap}");
         assert_eq!(item["landed"], true, "{snap}");
     }
+}
+
+#[test_id(tisq3hg)]
+#[test]
+fn a_later_tip_that_landed_after_a_pass_on_an_earlier_one_is_still_owed_its_own() {
+    let store = FilingStore::serving_enforcing_contract("steward-change-later-tip", &[]);
+    let repo = store.dir().join("repo");
+    git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    let out = store.ok(&[
+        "content",
+        "create",
+        "A change",
+        "--silent",
+        "-l",
+        "repo:demo",
+        "-d",
+        "x",
+    ]);
+    let id = out.lines().last().expect("an id").trim().to_string();
+    let base = commit(&repo, ".spira/product.md", BRIEF, "base");
+    let first = commit(&repo, "web/cards.rs", "one\n", &format!("{id}: one"));
+    let later = commit(&repo, "web/cards.rs", "two\n", &format!("{id}: two"));
+    store.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+    store.ok(&[
+        "fact",
+        "add",
+        &id,
+        "--kind",
+        "steward-pass",
+        "--actor",
+        "steward",
+        "--cause",
+        &format!("{first} sp-pass 1 {base}"),
+    ]);
+
+    let lc = LcClient::socket(store.socket());
+    let at = repo.clone();
+    let repo_of = move |_: &str| Ok(Some((at.clone(), "main".to_string())));
+    let looking = Looking {
+        lc: &lc,
+        run: Path::new("."),
+        repo_of: &repo_of,
+        git: &git,
+        allowed_secs: 600,
+        now_secs: 1,
+    };
+    let asked = Asked {
+        landed: vec![Row {
+            bead_id: id.clone(),
+            state: "LANDED".into(),
+            tip: Some(later.clone()),
+            since: Some(1),
+            express: false,
+        }],
+        ..Asked::default()
+    };
+    let snap: serde_json::Value =
+        serde_json::from_str(&observe(&asked, &looking).expect("observed")).expect("json");
+    let item = &snap["items"][0];
+    assert_eq!(item["tip"], later, "{snap}");
+    assert_eq!(item["pass"], serde_json::Value::Null, "{snap}");
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use bead::steward::{Change, Pass, Target};
 use spira_config::change_pass::{self, Facts};
+use spira_config::cite::message_names_bead;
 use spira_config::fact_kind::{
     STEWARD_LANDED, STEWARD_PASS, STEWARD_SKIPPED, STEWARD_VERDICT, STEWARD_WANTED,
 };
@@ -109,11 +110,18 @@ impl Looking<'_> {
         };
         let mut base = git(&["merge-base", &land_ref, tip])?.trim().to_string();
         if base == tip {
-            let log = git(&["log", "--first-parent", OWN_LOG, "-z", OWN_DEPTH, tip])?; // BDQ_READ_CONSIDERED="git log, no bead store"
-            let Some(before) = before_own(&log, id) else {
-                return Ok(None);
+            let range = format!("{tip}..{land_ref}");
+            let merges = git(&["log", "--merges", "--ancestry-path", "--format=%P", &range])?; // BDQ_READ_CONSIDERED="git log, no bead store"
+            base = match merged_onto(&merges, tip) {
+                Some(onto) => git(&["merge-base", onto, tip])?.trim().to_string(),
+                None => {
+                    let log = git(&["log", "--first-parent", OWN_LOG, "-z", OWN_DEPTH, tip])?; // BDQ_READ_CONSIDERED="git log, no bead store"
+                    let Some(before) = before_own(&log, id) else {
+                        return Ok(None);
+                    };
+                    before
+                }
             };
-            base = before;
         }
         let range = format!("{base}..{tip}");
         let changed: Vec<String> = git(&["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
@@ -193,27 +201,33 @@ impl Looking<'_> {
             STEWARD_WANTED,
         ]
         .map(|k| k.as_str());
-        let marked = facts
+        let marked_tips: Vec<&str> = facts
             .iter()
             .rev()
             .filter(|(k, _)| marks.contains(&k.as_str()))
             .filter_map(|(_, cause)| cause.split_whitespace().next())
-            .find(|tip| row.tip.as_deref() == Some(*tip) || on_base(tip));
-        let (tip, base) = match marked {
-            Some(tip) => (tip, marked_base(&facts, tip)),
-            None => {
-                let Some(tip) = row.tip.as_deref().filter(|t| !t.is_empty()) else {
-                    return Ok(());
-                };
-                let selected = match content.repo.as_deref() {
-                    Some(repo) => self.selects(id, repo, tip)?,
-                    None => None,
-                };
-                let Some(base) = selected else {
-                    return Ok(());
-                };
-                (tip, base)
-            }
+            .collect();
+        // The row's tip is what landed when the landing ref holds it; an earlier mark is what
+        // landed only when it does not.
+        let row_tip = row.tip.as_deref().filter(|t| !t.is_empty());
+        let current = row_tip.filter(|t| marked_tips.contains(t) || on_base(t));
+        let Some(tip) = current
+            .or_else(|| marked_tips.iter().copied().find(|t| on_base(t)))
+            .or(row_tip)
+        else {
+            return Ok(());
+        };
+        let base = if marked_tips.contains(&tip) {
+            marked_base(&facts, tip)
+        } else {
+            let selected = match content.repo.as_deref() {
+                Some(repo) => self.selects(id, repo, tip)?,
+                None => None,
+            };
+            let Some(base) = selected else {
+                return Ok(());
+            };
+            base
         };
         let mut item = self.item(id, tip, &facts, content);
         item.base = base;
@@ -223,17 +237,27 @@ impl Looking<'_> {
     }
 }
 
-/// `git log --first-parent`'s format for [`before_own`]: a commit and its whole message.
-const OWN_LOG: &str = "--format=%H%n%B";
+/// The parent the merge that brought `tip` in was made on, from `git log --merges --format=%P`.
+fn merged_onto<'a>(merges: &'a str, tip: &str) -> Option<&'a str> {
+    merges.lines().find_map(|parents| {
+        let mut parents = parents.split_whitespace();
+        let onto = parents.next()?;
+        parents.any(|p| p == tip).then_some(onto)
+    })
+}
+
+/// `git log --first-parent`'s format for [`before_own`]: a commit's parents and whole message.
+const OWN_LOG: &str = "--format=%P%n%B";
 /// The most commits of one item's branch read to find where it began.
 const OWN_DEPTH: &str = "--max-count=500";
 
-/// The newest commit of a `-z` [`OWN_LOG`] whose message does not name `id`: what the item's own
-/// commits, each of which names it, were built on.
+/// What the oldest commit of a `-z` [`OWN_LOG`] naming `id` was built on. A later commit of the
+/// branch may name only a sibling.
 fn before_own(log: &str, id: &str) -> Option<String> {
-    log.split('\0').find_map(|entry| {
-        let (sha, message) = entry.trim_start().split_once('\n')?;
-        (!message.contains(id)).then(|| sha.to_string())
+    log.split('\0').rev().find_map(|entry| {
+        let (parents, message) = entry.trim_start_matches('\n').split_once('\n')?;
+        message_names_bead(message, id)
+            .then(|| parents.split_whitespace().next().map(str::to_string))?
     })
 }
 

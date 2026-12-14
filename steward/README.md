@@ -42,7 +42,8 @@ striking it when `<item>` lands. Where the request `<item>` was drafted from, or
 is a trusted GitHub issue (`github:`), the entry and the commit name the issue as their authority; otherwise
 they say it is accepted because the steward advises and never blocks. It is committed and submitted as `rule`
 does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
-its commit reached the queue. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
+its commit reached the queue. A departure recorded
+after that, on a line no entry of the item yet names, gets an entry of its own. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
 try releases it; a carrier sent back is committed again from the new landing ref, a submitted one is left as it
 is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, a brief that would fail the
 check). Exit 2: could not tell. The `steward-departure` task runs it; nothing holds `<item>` for it.

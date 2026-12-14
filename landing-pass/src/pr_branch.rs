@@ -470,8 +470,9 @@ mod tests {
         changed: RefCell<HashMap<String, Vec<String>>>,
     }
     impl Git for FGit {
-        fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
-            Ok(None)
+        fn read_at(&self, _: &Path, _: &str, path: &str) -> Result<Option<String>, String> {
+            Ok((path == spira_config::BRIEF_PATH)
+                .then(|| "## Surfaces\n- Cards: served by `web/cards.rs`\n".to_string()))
         }
         fn changed_paths(&self, _: &Path, _: &str, to: &str) -> Option<Vec<String>> {
             self.changed.borrow().get(to).cloned()

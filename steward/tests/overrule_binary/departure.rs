@@ -55,6 +55,25 @@ impl World {
         ]);
     }
 
+    fn landed(&self, id: &str) {
+        let row = self.shown(id);
+        let version = row["version"].to_string();
+        self.lc(&[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            row["state"].as_str().expect("a state"),
+            "--version",
+            version.trim_matches('"'),
+            "--actor",
+            "t",
+            "--kind",
+            r#"{"ContentOnBase":{"proof":"ancestry:test"}}"#,
+        ]);
+        assert_eq!(self.shown(id)["state"], "LANDED");
+    }
+
     fn depart(&self, item: &str) -> (Option<i32>, String) {
         self.run(|| {
             let mut c = self.command(&self.dir().join("bin/steward"));
@@ -150,6 +169,46 @@ fn a_departure_on_an_issue_sourced_item_is_entered_once_as_a_commit_of_the_brief
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("already entered"), "{said}");
     assert_eq!(w.entries(), 1, "{}", w.brief());
+}
+
+#[test_id(tio0rg2)]
+#[test]
+fn a_second_departure_from_another_line_gets_its_own_entry_after_the_first_carrier_landed() {
+    let Some(w) = World::served() else { return };
+    let item = w.departed("");
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    let first = w.carrier(&item);
+    w.landed(&first);
+
+    let verdict = bead::steward::Verdict {
+        call: bead::steward::Call::Departs,
+        draft: bead::steward::digest("again"),
+        text: "It also skips the shared path.\nbrief: \"- s: the second line\"".into(),
+    };
+    let pair = format!(
+        "{}={}",
+        bead::draft_key(bead::DraftMark::Verdict, "Draw cards"),
+        verdict.encode()
+    );
+    w.lc(&["content", "update", &item, "--set-metadata", &pair]);
+    w.lc(&[
+        "fact",
+        "add",
+        &item,
+        "--kind",
+        "steward-departure",
+        "--actor",
+        "steward",
+        "--cause",
+        "d2 Draw cards",
+    ]);
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+
+    assert_eq!(w.entries(), 2, "{}", w.brief());
+    assert!(w.brief().contains("departs from \"s: the second line\""));
+    assert_ne!(w.carrier(&item), first);
 }
 
 #[test_id(t22chxg)]

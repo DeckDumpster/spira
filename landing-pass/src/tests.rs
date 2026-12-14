@@ -210,8 +210,9 @@ impl Git for FakeGit {
     fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
         self.fork.borrow().clone()
     }
-    fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn read_at(&self, _: &Path, _: &str, path: &str) -> Result<Option<String>, String> {
+        Ok((path == spira_config::BRIEF_PATH)
+            .then(|| "## Surfaces\n- Cards: served by `web/cards.rs`\n".to_string()))
     }
     fn changed_paths(&self, _: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         self.rec(format!("changed_paths {to}"));
