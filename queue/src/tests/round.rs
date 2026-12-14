@@ -11870,6 +11870,122 @@ fn a_pass_that_faulted_in_its_setup_twice_is_no_verdict_and_ejects_no_member() {
     assert!(kv_of(&t, "round")["members"].contains("sp-a"));
 }
 
+const DAEMON_DOWN: &str = "need docker-rootless: docker at unix:///srv/test-docker.sock: Cannot connect to the Docker daemon";
+
+/// What the round VM's script leaves for a test-daemon refusal in `phase`.
+fn daemon_refusal_files(phase: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "round-fault.out".into(),
+            format!("ROUND-FAULT: FAULT phase={phase} rc=3: round-vm: FAULT: {DAEMON_DOWN}\n"),
+        ),
+        ("workspace-build.out".into(), "built\n".into()),
+        ("round-phase".into(), format!("phase={phase} rc=3\n")),
+        (
+            round_codes::TEST_DAEMON_UNREADY_FILE.into(),
+            format!("{DAEMON_DOWN}\n"),
+        ),
+    ]
+}
+
+/// Certifies `batch` twice on a pass that answered a daemon refusal; nobody may be charged.
+fn assert_a_daemon_refusal_twice_charges_nobody(t: &T, batch: &str) {
+    t.lib.calls.borrow_mut().clear();
+    let ledger = t.s().run.join("rounds").join("pass-ledger-spira");
+    let ledger_before = fs::read_to_string(&ledger).unwrap_or_default();
+    for _ in 0..2 {
+        assert_eq!(
+            t.run(&["round", "certify", batch]),
+            round_codes::FAULT,
+            "{}",
+            t.err()
+        );
+        assert!(t.out().contains("fault=infra-fault"), "{}", t.out());
+        assert!(t.out().contains(DAEMON_DOWN), "{}", t.out());
+    }
+    let calls = t.lib.calls.borrow();
+    assert!(!t.lib.has("bead_reopen"), "{calls:?}");
+    assert!(
+        !calls.iter().any(|c| c.starts_with("create_bug")),
+        "a mender was started: {calls:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&ledger).unwrap_or_default(),
+        ledger_before,
+        "the refusal was ledgered"
+    );
+    assert!(
+        !spira_config::red_tip_record::batch_red_at(&t.s().queue_dir, "spira", "sp-a", "ta"),
+        "a known-red tip was left"
+    );
+    assert!(kv_of(t, "round")["members"].contains("sp-a"));
+}
+
+#[test_id(t02wrue)]
+#[test]
+fn a_pass_whose_test_daemon_was_not_ready_twice_is_no_verdict_and_ejects_no_member() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 3,
+        out: String::new(),
+        err: String::new(),
+    };
+    *t.scripts.round_vm_files.borrow_mut() = daemon_refusal_files("unit-tests");
+    assert_a_daemon_refusal_twice_charges_nobody(&t, &batch);
+}
+
+#[test_id(t3wk9o2)]
+#[test]
+fn an_integration_only_pass_whose_test_daemon_was_not_ready_twice_ejects_no_member() {
+    let (t, batch) = integration_flip_world(ID_ROW);
+    *t.scripts.round_vm.borrow_mut() = RunOut {
+        rc: 3,
+        out: String::new(),
+        err: String::new(),
+    };
+    let files = daemon_refusal_files("only-integration-tests");
+    *t.scripts.only_files.borrow_mut() = files.clone();
+    *t.scripts.round_vm_files.borrow_mut() = files;
+    assert_a_daemon_refusal_twice_charges_nobody(&t, &batch);
+    assert_eq!(only_calls(&t).len(), 1, "{:?}", t.scripts.calls.borrow());
+}
+
+#[test_id(tt0cgoi)]
+#[test]
+fn a_red_from_a_ready_test_daemon_is_still_the_members() {
+    let t = round_world();
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    let red = INTEG_RED.replace("mod::t0abcde", "rootless_docker::t0abcde");
+    vm_answers(
+        &t,
+        1,
+        &[("test-y.sh", "ok")],
+        &[
+            ("integration.json", &red),
+            ("integration-tests.out", "boom\n"),
+        ],
+    );
+    assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
+    assert!(t.out().contains("red=unit-tests"), "{}", t.out());
+    assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
+    assert!(!marker(&t, &batch, "results")
+        .join(round_codes::TEST_DAEMON_UNREADY_FILE)
+        .exists());
+}
+
 #[test_id(t5mkdg8)]
 #[test]
 fn a_member_in_two_consecutive_faulted_passes_is_ejected_with_the_fault_text() {

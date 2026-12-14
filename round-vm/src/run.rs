@@ -639,19 +639,27 @@ macro_rules! test_docker_fn {
     () => {
         concat!(
             spira_config::test_daemon_lock_fns!(),
-            "test_docker_ready() {\n    daemon_host= daemon_bin=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
+            "test_daemon_unready() {\n    local res=\"$HOME/round-work/.runtime/spira/batch-results\"\n    mkdir -p \"$res\" && printf '%s\\n' \"$1\" > \"$res/",
+            round_codes::test_daemon_unready_file!(),
+            "\"\n}\n",
+            "test_docker_ready() {\n    daemon_host= daemon_bin=\n    rm -f \"$HOME/round-daemon-refusal\"\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
             system_paths::round_docker_host!(),
             r#"}"
     daemon_bin="${ROUND_TEST_DOCKER_BIN:-}"
     local out client="${daemon_bin:+$daemon_bin/}docker"
     test_daemon_lock "$daemon_host" "a round's daemon probe ${round_batch:-}" "#,
             spira_config::test_daemon_wait_secs!(),
-            r#" || return 3
+            r#" || { test_daemon_unready "$test_daemon_refusal"; return 3; }
     out="$(timeout 5 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
     test_daemon_unlock
     case "$out" in
         *name=rootless*) ;;
-        *) echo "round-vm: FAULT: need docker-rootless: docker at $daemon_host: ${out##*$'\n'}" >&2; return 3 ;;
+        *)
+            out="${out##*$'\n'}"
+            out="need docker-rootless: docker at $daemon_host: ${out:-no answer within 5s}"
+            test_daemon_unready "$out"
+            echo "round-vm: FAULT: $out" >&2
+            return 3 ;;
     esac
 }
 daemon_tests() {
@@ -659,7 +667,7 @@ daemon_tests() {
     local rc=0
     test_daemon_lock "$daemon_host" "a round's daemon tests ${round_batch:-}" "#,
             spira_config::test_daemon_wait_secs!(),
-            r#" || return
+            r#" || { rc=$?; echo "$test_daemon_refusal" > "$HOME/round-daemon-refusal"; return "$rc"; }
     SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
@@ -670,6 +678,10 @@ daemon_tests() {
     "${daemon_bin:+$daemon_bin/}docker" -H "$daemon_host" system prune --force --volumes >&2 || true
     test_daemon_unlock
     return "$rc"
+}
+# Called where a daemon never got ends the pass unjudged.
+test_daemon_record_held() {
+    [ ! -s "$HOME/round-daemon-refusal" ] || test_daemon_unready "$(cat "$HOME/round-daemon-refusal")"
 }
 # A daemon never got (75) is no verdict, so it replaces no red.
 daemon_rc() {
@@ -1553,7 +1565,7 @@ if [ -n "$only" ]; then
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
         daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$(daemon_rc "$rc" $?)
-        [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; kill "$sampler_pid" 2>/dev/null; exit 3; }
+        [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; test_daemon_record_held; kill "$sampler_pid" 2>/dev/null; exit 3; }
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1718,6 +1730,7 @@ test_phase_bound "$integ_pid" "$post_guard" ~/round-integration-tests.log "$inte
 wait "$integ_pid"; integ_rc=$?
 if [ "$integ_rc" -eq 75 ] && [ "$rc" -eq 0 ]; then
     phase_failed integration-tests 75
+    test_daemon_record_held
     tail -n 5 ~/round-integration-tests.log >&2
     kill "$sampler_pid" 2>/dev/null
     exit 3
@@ -6388,6 +6401,7 @@ mod tests {
                         "test_daemon_holder",
                         "test_daemon_lock",
                         "test_daemon_unlock",
+                        "test_daemon_unready",
                         "test_docker_ready",
                         "daemon_tests",
                     ]

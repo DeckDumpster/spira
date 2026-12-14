@@ -209,7 +209,8 @@ fn a_rounds_daemon_probe_waits_for_the_holder_before_it_calls_the_daemon() {
     );
     let held = File::open(daemon.socket_dir()).unwrap();
     held.lock().unwrap();
-    let fns = functions(&LOCK) + &script_fn("test_docker_ready");
+    let fns =
+        functions(&LOCK) + &script_fn("test_daemon_unready") + &script_fn("test_docker_ready");
     let endpoint = format!(
         "unix://{}/spira-test-docker.sock",
         daemon.socket_dir().display()
@@ -324,7 +325,7 @@ fn a_daemon_never_got_is_no_verdict_and_replaces_no_red() {
     let after = script_part(wait, "\nphase post\n").replace(wait, "");
     for (suites, expected) in [(0, "exit=3"), (1, "exit=0 rc=1")] {
         let (rc, said) = bash(&format!(
-            "integ_rc=75 rc={suites} integ_t0=0 integ_total=0 sampler_pid=0\ninteg_end=none integ_load=none integ_hung=none integ_stream_pid= rdir=none\nphase() {{ :; }}\nphase_failed() {{ :; }}\nkill() {{ :; }}\nwrite_integration_timings() {{ :; }}\nunit_registry_skips() {{ :; }}\ntest_phase_red() {{ echo judged-red; }}\ntrap 'echo exit=$? rc=$rc' EXIT\n{after}\ntrap - EXIT\necho exit=0 rc=$rc"
+            "integ_rc=75 rc={suites} integ_t0=0 integ_total=0 sampler_pid=0\ninteg_end=none integ_load=none integ_hung=none integ_stream_pid= rdir=none\nphase() {{ :; }}\nphase_failed() {{ :; }}\nkill() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_daemon_record_held() {{ :; }}\nunit_registry_skips() {{ :; }}\ntest_phase_red() {{ echo judged-red; }}\ntrap 'echo exit=$? rc=$rc' EXIT\n{after}\ntrap - EXIT\necho exit=0 rc=$rc"
         ));
         assert!(
             said.contains(expected) && !said.contains("judged-red"),

@@ -4032,6 +4032,30 @@ fn unavailable_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) ->
 
 const INFRA_KEY: &str = "infra-fault";
 
+/// The probe's line from a pass refused because its test daemon was not ready.
+fn test_daemon_unready(results: &Path) -> Option<String> {
+    let text = fs::read_to_string(results.join(round_codes::TEST_DAEMON_UNREADY_FILE)).ok()?;
+    Some(one_line(text.trim()))
+}
+
+/// A daemon no bead's change can restore is the infrastructure's fault, never a member's.
+fn test_daemon_pass(w: &World, label: &str, c: &Ctx, batch: &str, line: &str, err: &str) -> i32 {
+    let why = format!("the test daemon was not ready: {line}");
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
+    );
+    w.err(format!(
+        "queue {label}: {why}; the round is not judged and no member is implicated\n{}",
+        tail(err, 20)
+    ));
+    w.out(&why);
+    infra_pass(w, label, c, batch, &why)
+}
+
 /// A pass that never reached a suite or a CI entry (no VM, boot, checkout or image) holds no
 /// verdict, so it touches no member and no pass ledger: the next certify places the pass again.
 /// The second on one head is paged under the infrastructure cause.
@@ -5583,6 +5607,8 @@ fn certify_pass_run(
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "a holder that recorded nothing".into())
         });
+        // Read before a rerun's scratch results are folded away, so no earlier record is seen.
+        let daemon_unready = test_daemon_unready(ran_in);
         if let Some((step, _)) = &rerun {
             round_rerun::replace_step_results(&results, &only_dir, step);
             let _ = fs::remove_dir_all(&only_dir);
@@ -5643,6 +5669,9 @@ fn certify_pass_run(
         }
         if let Some(line) = setup_fault(&results, !found.is_empty()) {
             return setup_fault_pass(w, label, batch, &line, &out.err);
+        }
+        if let Some(line) = daemon_unready.filter(|_| !matches!(out.rc, 0 | 1)) {
+            return test_daemon_pass(w, label, c, batch, &line, &out.err);
         }
         // UNIT FIRST (sp-cddf76): each test phase's red is a record, not an exit code. A unit red
         // ends the pass before any suite, so a pass with no suite results is judged red on it,
