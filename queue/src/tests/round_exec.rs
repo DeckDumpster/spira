@@ -690,3 +690,19 @@ fn a_green_round_whose_executor_was_unregistered_is_refused_on_re_certify() {
         t.err()
     );
 }
+
+#[test_id(t5mqw3p)]
+#[test]
+fn an_unreadable_executor_registration_refuses_the_certify_and_keeps_the_pass() {
+    let (t, batch) = controller_lost_after_the_pass();
+    let before = kv_of(&t, "round");
+    *t.scripts.executor_unreadable.borrow_mut() = Some("not an executable file".into());
+    assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.out());
+    assert!(t.err().contains("not an executable file"), "{}", t.err());
+    assert!(t.scripts.ended_passes.borrow().is_empty());
+    assert_eq!(kv_of(&t, "round"), before);
+    *t.scripts.executor_unreadable.borrow_mut() = None;
+    let started = events_of(&t, &batch).len();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_same_pass_recovered(&t, &batch, started);
+}

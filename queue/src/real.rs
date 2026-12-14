@@ -2005,8 +2005,10 @@ impl Scripts for RealScripts {
             pass,
         )
     }
-    fn executor_context(&self, repo: &str) -> Option<ExecutorContext> {
-        let executor = spira_config::round_executor::read(repo).ok().flatten()?;
+    fn executor_context(&self, repo: &str) -> Result<Option<ExecutorContext>, String> {
+        let Some(executor) = spira_config::round_executor::read(repo)? else {
+            return Ok(None);
+        };
         let executor = executor.to_string_lossy().into_owned();
         let network = match spira_config::testenv_network::Network::declared() {
             Ok(n) => n.name().to_string(),
@@ -2025,12 +2027,12 @@ impl Scripts for RealScripts {
             Ok(None) => "none".into(),
             Err(e) => format!("unreadable: {e}"),
         };
-        Some(ExecutorContext {
+        Ok(Some(ExecutorContext {
             driver,
             policy,
             network,
             executor,
-        })
+        }))
     }
     fn end_executor_pass(
         &self,

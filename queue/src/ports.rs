@@ -551,8 +551,9 @@ pub trait Scripts {
     ) -> RunOut;
     /// What a pass of `repo` sent to its named round executor is tied to besides the tree: the
     /// round driver's release and build contract, and the controller-owned check policy in force.
-    /// None when `repo` names no executor, whose passes keep the places' own handling.
-    fn executor_context(&self, repo: &str) -> Option<ExecutorContext>;
+    /// None when `repo` names no executor, whose passes keep the places' own handling; an error
+    /// when the registration cannot be read, which says nothing about what was registered.
+    fn executor_context(&self, repo: &str) -> Result<Option<ExecutorContext>, String>;
     /// `round-vm end-pass --repo <repo> --pass <pass> [--executor <path>] [--ack]`: the executor
     /// the pass was sent to (the registered one when none was recorded) stops the pass
     /// (unless `ack`) and releases what it kept for it; an executor that is unreachable is

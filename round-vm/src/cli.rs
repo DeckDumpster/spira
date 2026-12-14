@@ -803,11 +803,16 @@ fn end_pass_verb(args: &[String]) -> i32 {
             return 2;
         }
     };
-    // A replaced executor is registered nowhere, so no later run would ask it again.
+    crate::executor::settle_owed(&cfg.state_dir, &program);
+    let ended = crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack);
+    // A replaced executor is registered nowhere, so no later run would ask it again. Last, so
+    // one that hangs cannot keep this pass from being ended.
     for owing in crate::executor::owed_programs(&cfg.state_dir) {
-        crate::executor::settle_owed(&cfg.state_dir, &owing);
+        if owing != program {
+            crate::executor::settle_owed(&cfg.state_dir, &owing);
+        }
     }
-    match crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack) {
+    match ended {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("round-vm end-pass: {e}");

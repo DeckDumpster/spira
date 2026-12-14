@@ -5216,9 +5216,17 @@ fn certify_pass_run(
             _ => None,
         };
         let judged_here = attest.is_none() && !reuse && (!native || round_checks.is_some());
-        let context = judged_here
-            .then(|| w.scripts.executor_context(&c.r.name))
-            .flatten();
+        let context = match judged_here.then(|| w.scripts.executor_context(&c.r.name)) {
+            None => None,
+            Some(Ok(context)) => context,
+            Some(Err(e)) => {
+                w.err(format!(
+                    "queue {label}: cannot tell which round executor {} names: {e} — refused, nothing changed",
+                    c.r.name
+                ));
+                return FAIL;
+            }
+        };
         let unregistered = (judged_here && context.is_none())
             .then(|| round_exec::unregistered(&kv))
             .flatten();

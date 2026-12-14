@@ -864,6 +864,8 @@ struct FScripts {
     round_vm_queue: RefCell<Vec<RunOut>>,
     /// What the repository's round executor is tied to; None names no executor.
     executor: RefCell<Option<ExecutorContext>>,
+    /// The executor registration cannot be read.
+    executor_unreadable: RefCell<Option<String>>,
     /// The executor was unreachable for every pass `round_vm` and `repo_round_vm` are asked for.
     executor_down: Cell<bool>,
     /// The executor's pass ends the executor was asked to make, as `<pass> <stop|ack>`.
@@ -1032,8 +1034,11 @@ impl Scripts for FScripts {
     fn pass_alive(&self, _: u32) -> bool {
         self.pass_alive.get()
     }
-    fn executor_context(&self, _: &str) -> Option<ExecutorContext> {
-        self.executor.borrow().clone()
+    fn executor_context(&self, _: &str) -> Result<Option<ExecutorContext>, String> {
+        match self.executor_unreadable.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(self.executor.borrow().clone()),
+        }
     }
     fn end_executor_pass(
         &self,

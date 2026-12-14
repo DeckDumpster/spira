@@ -118,3 +118,68 @@ fn a_land_mode_transition_records_the_rows_mode_and_base_as_the_operators_write(
         assert_eq!(by, Some(Writer::Operator), "{path}");
     }
 }
+
+#[test_id(t4y0ql8)]
+#[test]
+fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config() {
+    use queue::ports::Scripts;
+    let harness = queue::conf::harness_home().expect("run under `work test`");
+    let dir = testkit::TempDir::new("queue-executor-context");
+    let bins = dir.mkdir("release/bin");
+    let asked = dir.join("asked");
+    testkit::write_exe(
+        bins.join("round-vm"),
+        &format!(
+            "#!/bin/sh\ncase $1 in driver) echo release=1 ;; *) echo \"$@\" >> {asked:?} ;; esac\n"
+        ),
+    );
+    let adapter = dir.join("adapter");
+    testkit::write_exe(&adapter, "#!/bin/sh\n");
+    let map = dir.join("repos.map");
+    std::fs::write(&map, "r|/r|push|main||\n").unwrap();
+    let toml = testkit::config_fixture::fixture(
+        &harness,
+        dir.path(),
+        &[
+            ("SPIRA_TESTENV_NETWORK", "offline"),
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+        ],
+    );
+    spira_config::set_paths_in_file(
+        &toml,
+        &[(
+            "repo.r",
+            &format!(r#"{{"path":"/r","mode":"push","round_executor":{adapter:?}}}"#),
+        )],
+        spira_config::writers::Writer::Program,
+    )
+    .unwrap();
+    let release = dir.join("release");
+    let _env = testkit::env(&[
+        ("SPIRA_TOML", toml.to_str()),
+        ("SPIRA_HOME", harness.to_str()),
+        ("SPIRA_RELEASE", release.to_str()),
+        ("SPIRA_TESTENV_NETWORK", None),
+        ("SPIRA_REPO_MAP", map.to_str()),
+    ]);
+    let scripts = queue::real::RealScripts { home: harness };
+
+    let context = spira_config::process::with_fresh(|| scripts.executor_context("r"))
+        .unwrap()
+        .unwrap()
+        .expect("r names an executor");
+    assert_eq!(context.network, "offline");
+    assert_eq!(context.executor, adapter.display().to_string());
+
+    scripts
+        .end_executor_pass("r", "round-9.p1", Some("/exec/one"), false)
+        .unwrap();
+    scripts
+        .end_executor_pass("r", "round-9.p2", None, true)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap(),
+        "end-pass --repo r --pass round-9.p1 --executor /exec/one\n\
+         end-pass --repo r --pass round-9.p2 --ack\n"
+    );
+}
