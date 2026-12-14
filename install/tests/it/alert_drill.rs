@@ -83,6 +83,7 @@ fn start() -> Option<(Vm, String)> {
     // clock-safe: cap on a poll for GET /health to answer OK
     while Instant::now() < end {
         if TcpStream::connect(&addr).is_ok() && get(&addr, "/health").contains("OK") {
+            // not a path: the store's health URL
             return Some((vm, addr));
         }
         // clock-safe: cap on a poll for GET /health to answer OK
@@ -289,7 +290,7 @@ impl Set<'_> {
 
     /// The label sets the rule fires on, each with the runbook its annotation renders to.
     fn fired(&self, uid: &str) -> BTreeSet<(Labels, String)> {
-        let get = get(&self.drill.addr, "/internal/force_flush");
+        let get = get(&self.drill.addr, "/internal/force_flush"); // not a path: the store's flush URL
         assert!(get.contains(" 200 "), "{get}");
         let rule = &self.drill.rules[uid];
         let over = |at| -> BTreeSet<Labels> {
