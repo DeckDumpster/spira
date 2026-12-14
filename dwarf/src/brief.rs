@@ -1362,6 +1362,27 @@ mod tests {
         ] {
             assert!(tools.contains(&needed), "{needed}: {tools:?}");
         }
+        for said in ["`git diff --stat <base> <tip>`", "`git diff <base> <tip>`"] {
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+        // The space matters: `git diff*` would also admit `git difftool`, which runs programs.
+        assert!(tools.contains(&"Bash(git diff *)"), "{tools:?}");
+        let denied: Vec<&str> = rune
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_DENIED_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default()
+            .split(',')
+            .collect();
+        assert!(!denied.contains(&"Bash(git diff*)"), "{denied:?}");
+        for kept in [
+            "Bash(git*--out*)",
+            "Bash(git* -O*)",
+            "Bash(git*--op*)",
+            "Bash(git log*)",
+            "Bash(git blame*)",
+        ] {
+            assert!(denied.contains(&kept), "{kept}: {denied:?}");
+        }
         let barred = [
             "Bash",
             "Edit",
@@ -1778,9 +1799,24 @@ mod tests {
                 );
             }
             assert!(
-                allows(&denied, "git log") && allows(&denied, "git diff"),
+                allows(&denied, "git log"),
                 "{name}: the agent runs a read-only git verb unasked unless a deny names it"
             );
+            if name == "steward" {
+                for read in ["git diff a1 b2", "git diff --stat a1 b2"] {
+                    assert!(admits(read), "{name}: {read}");
+                }
+                for barred in [
+                    "git diff --output=f a1 b2",
+                    "git diff a1 b2 --output f",
+                    "git diff -Of a1 b2",
+                    "git difftool a1 b2",
+                ] {
+                    assert!(!admits(barred), "{name}: {barred}");
+                }
+            } else {
+                assert!(allows(&denied, "git diff"), "{name}");
+            }
         }
     }
 
