@@ -1,0 +1,61 @@
+# The last three branches are every verb and caller no earlier branch selects.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: store-requests
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-lc-requests-over-limit
+        title: Store requests keep going over the answer limit
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb=~"reconciler-row|publish-readiness"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb=~"reconciler-row|publish-readiness"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb=~"reconciler-row|publish-readiness"}[15m])) >= 0.5)), "runbook", "sop-slow-query-pre-work-stall-writes", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="content",caller="spira-runtime"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="content",caller="spira-runtime"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="content",caller="spira-runtime"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-content-create-io-copy", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="content",caller="dwarf"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="content",caller="dwarf"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="content",caller="dwarf"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-content-note", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb=~"journal|dwell"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb=~"journal|dwell"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb=~"journal|dwell"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-journal-after-activation", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="mend-watch"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="mend-watch"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="mend-watch"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-mend-watch", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="plan"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="plan"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="plan"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-plan-lane", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="publish-section"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="publish-section"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="publish-section"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-publish-section", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="ship-status"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="ship-status"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="ship-status"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-cut-ship-status", "", "")
+                or label_replace((sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="work",caller="work"}[15m]))
+                  and (sum by (verb, caller) (sum_over_time(spira_lc_requests_over{verb="work",caller="work"}[15m])) / sum by (verb, caller) (sum_over_time(spira_lc_requests{verb="work",caller="work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-request-work-broker", "", "")
+                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m]))
+                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb!~"reconciler-row|publish-readiness|content|journal|dwell|mend-watch|plan|publish-section|ship-status|work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
+                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="content",caller!~"spira-runtime|dwarf"}[15m]))
+                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="content",caller!~"spira-runtime|dwarf"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="content",caller!~"spira-runtime|dwarf"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
+                or label_replace((sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="work",caller!="work"}[15m]))
+                  and (sum by (verb, caller, task) (sum_over_time(spira_lc_requests_over{verb="work",caller!="work"}[15m])) / sum by (verb, caller, task) (sum_over_time(spira_lc_requests{verb="work",caller!="work"}[15m])) >= 0.5)), "runbook", "sop-slow-query-lc-request-verbs", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [4] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lc-requests-over-limit
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.caller }} {{ $labels.verb }} requests{{ if $labels.task }} of task {{ $labels.task }}{{ end }} keep going over the answer limit, {{ printf "%.0f" $values.A.Value }} of them in 15 minutes'
+          runbook: '{{ $labels.runbook }}'

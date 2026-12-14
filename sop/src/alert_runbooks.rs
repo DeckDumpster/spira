@@ -1,6 +1,6 @@
 //! Every provisioned alert rule's `runbook` annotation names a runbook the shelf holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::logic::{self, Report};
 use crate::ports::Bd;
@@ -14,7 +14,30 @@ pub const UNJUDGED: i32 = 75;
 
 pub struct Rule {
     pub uid: String,
-    pub runbook: Option<String>,
+    /// Every SOP slug a firing label set of the rule can name; empty when it names none.
+    pub runbooks: BTreeSet<String>,
+}
+
+/// The annotation of a rule whose label sets name different SOPs: each branch of its query
+/// sets the `runbook` label, so the slugs are read from there.
+pub const BY_LABEL: &str = "{{ $labels.runbook }}";
+
+fn runbooks(rule: &serde_yaml::Value) -> BTreeSet<String> {
+    let annotation = rule["annotations"]["runbook"].as_str().unwrap_or("").trim();
+    if annotation != BY_LABEL {
+        return Some(annotation.to_string())
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect();
+    }
+    let set = regex::Regex::new(r#""runbook",\s*"([^"]*)""#).expect("a fixed pattern");
+    rule["data"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["model"]["expr"].as_str())
+        .flat_map(|expr| set.captures_iter(expr).map(|c| c[1].to_string()))
+        .collect()
 }
 
 /// The rules of the provisioning files `(name, text)`.
@@ -31,10 +54,7 @@ pub fn rules(files: &[(String, String)]) -> Result<Vec<Rule>, String> {
         {
             out.push(Rule {
                 uid: rule["uid"].as_str().unwrap_or("(no uid)").to_string(),
-                runbook: rule["annotations"]["runbook"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string),
+                runbooks: runbooks(rule),
             });
         }
     }
@@ -109,13 +129,15 @@ pub fn judge(bd: &dyn Bd, files: &[(String, String)]) -> Report {
     };
     let faults: Vec<String> = rules
         .iter()
-        .filter_map(|r| match &r.runbook {
-            None => Some(format!("rule {}: no runbook annotation", r.uid)),
-            Some(slug) if logic::show(&shelf, slug).code != 0 => Some(format!(
-                "rule {}: runbook {slug} is not on the shelf",
-                r.uid
-            )),
-            Some(_) => None,
+        .flat_map(|r| {
+            if r.runbooks.is_empty() {
+                return vec![format!("rule {}: no runbook annotation", r.uid)];
+            }
+            r.runbooks
+                .iter()
+                .filter(|slug| logic::show(&shelf, slug).code != 0)
+                .map(|slug| format!("rule {}: runbook {slug} is not on the shelf", r.uid))
+                .collect()
         })
         .collect();
     if !faults.is_empty() {
@@ -282,6 +304,36 @@ mod tests {
             [
                 "rule spira-planted: runbook alarm-planted-not-on-the-shelf is not on the shelf",
                 "rule spira-other: runbook alarm-gone is not on the shelf",
+            ]
+        );
+    }
+
+    #[test_id(tn8m57t)]
+    #[test]
+    fn a_runbook_set_by_label_is_judged_for_every_branch_of_the_query() {
+        let file = (
+            "r.yaml".to_string(),
+            r#"groups:
+  - rules:
+      - uid: spira-by-label
+        data:
+          - model:
+              expr: |-
+                label_replace(up, "runbook", "alarm-held", "", "")
+                or label_replace(up, "runbook", "alarm-gone", "", "")
+        annotations: { runbook: '{{ $labels.runbook }}' }
+      - uid: spira-unset
+        data: [{ model: { expr: up } }]
+        annotations: { runbook: '{{ $labels.runbook }}' }
+"#
+            .to_string(),
+        );
+        let bd = RealBd::over(LcClient::over(Arc::new(shelf()), true)).pausing(|_| {});
+        assert_eq!(
+            judge(&bd, &[file]).err,
+            [
+                "rule spira-by-label: runbook alarm-gone is not on the shelf",
+                "rule spira-unset: no runbook annotation",
             ]
         );
     }

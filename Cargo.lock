@@ -1208,6 +1208,7 @@ dependencies = [
  "runtime",
  "serde_json",
  "serde_yaml",
+ "sop",
  "source-reads",
  "spira-config",
  "spira-lint",
@@ -1218,6 +1219,7 @@ dependencies = [
  "system-paths",
  "testkit",
  "toml",
+ "tsd",
  "watchdog",
  "workspace-members",
 ]

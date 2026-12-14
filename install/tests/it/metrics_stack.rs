@@ -811,6 +811,24 @@ const ESCALATE_AFTER: &str = "spira_escalate_after";
 const ALERT_PATH_RULE: &str = "spira-alert-path-alive";
 const CONCIERGE_RULE: &str = "spira-concierge-reading";
 
+/// The runbook rules, each with the labels its bus route groups by beside folder and title.
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 11] = [
+    ("spira-release-activate-failed", &["error_class"]),
+    ("spira-release-verify-failed", &["error_class"]),
+    ("spira-bead-store-error-burst", &[]),
+    ("spira-bead-store-all-failing", &[]),
+    ("spira-builder-sessions-timing-out", &["bead"]),
+    ("spira-builder-sessions-not-submitting", &["bead"]),
+    ("spira-prod-unit-timed-out", &["unit"]),
+    ("spira-landing-pass-slow", &[]),
+    (
+        "spira-lifecycle-refusal-repeats",
+        &["event", "refusal", "actor", "from_state", "key"],
+    ),
+    ("spira-lc-requests-over-limit", &["verb", "caller", "task"]),
+    ("spira-config-resolve-failed", &["component", "operation"]),
+];
+
 fn alerting_dir() -> std::path::PathBuf {
     testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting")
 }
@@ -907,7 +925,7 @@ fn deliveries(rule: &serde_yaml::Value) -> Vec<Route> {
     sent
 }
 
-fn provisioned_rules() -> std::collections::BTreeMap<String, serde_yaml::Value> {
+pub(crate) fn provisioned_rules() -> std::collections::BTreeMap<String, serde_yaml::Value> {
     let mut rules = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(alerting_dir()).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
@@ -955,10 +973,16 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
             } else if [". ", "? ", "! ", "\n"].iter().any(|b| summary.contains(b)) {
                 wrong.push("summary is more than one sentence".to_string());
             }
-            let runbook = said(&rule["annotations"]["runbook"]);
-            if runbook.is_empty() {
+            let named = sop::alert_runbooks::rules(&[(file.clone(), body.clone())])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .into_iter()
+                .find(|r| r.uid == uid)
+                .map(|r| r.runbooks)
+                .unwrap_or_default();
+            if named.is_empty() {
                 wrong.push("lacks runbook".to_string());
-            } else {
+            }
+            for runbook in named {
                 runbooks.entry(runbook).or_default().push(uid.clone());
             }
             let ping = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
@@ -1107,16 +1131,16 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
             pinging.push((uid, receivers));
         }
     }
-    assert_eq!(
-        bus_uids,
-        [
-            "spira-forge-calls-without-a-cause",
-            "spira-forge-delivery-over-bound",
-            "spira-gate-unit-test-recompiled",
-            "spira-restart-downtime-over-bound",
-            "spira-restart-downtime-without-bound",
-        ]
-    );
+    let mut expected = vec![
+        "spira-forge-calls-without-a-cause",
+        "spira-forge-delivery-over-bound",
+        "spira-gate-unit-test-recompiled",
+        "spira-restart-downtime-over-bound",
+        "spira-restart-downtime-without-bound",
+    ];
+    expected.extend(RUNBOOK_RULES.iter().map(|(uid, _)| *uid));
+    expected.sort_unstable();
+    assert_eq!(bus_uids, expected);
     assert_eq!(
         pinging,
         [
@@ -1191,7 +1215,8 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
             assert_eq!(sent[1].group_by, sent[0].group_by, "{uid}");
         }
     }
-    for (uid, group_by, repeat) in bus {
+    let runbook_rules = RUNBOOK_RULES.map(|(uid, more)| (uid, by(more), "8760h"));
+    for (uid, group_by, repeat) in bus.into_iter().chain(runbook_rules) {
         assert_eq!(
             deliveries(&rules[uid])[0],
             route(BUS_CONTACT, &group_by, "30s", repeat),
@@ -1213,6 +1238,30 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
         text(&receivers[0]["settings"]["url"]),
         format!("$__env{{{ESCALATION_KEY}}}")
     );
+}
+
+#[test_id(tgilo4e)]
+#[test]
+fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
+    let rules = provisioned_rules();
+    let root = list(&provisioned("policies.yaml")["policies"])[0].clone();
+    let paged: Vec<String> = list(&root["routes"])
+        .iter()
+        .filter(|r| text(&r["receiver"]) == BUS_CONTACT)
+        .flat_map(|r| list(&r["object_matchers"]))
+        .map(|m| list(&m).iter().map(text).collect::<Vec<_>>())
+        .filter(|m| m[..2] == ["spira_rule", "="])
+        .map(|m| m[2].clone())
+        .collect();
+    for (uid, _) in RUNBOOK_RULES {
+        let rule = rules.get(uid).unwrap_or_else(|| panic!("no rule {uid}"));
+        assert!(!text(&rule["annotations"]["summary"]).is_empty(), "{uid}");
+        assert!(!text(&rule["annotations"]["runbook"]).is_empty(), "{uid}");
+        assert!(!text(&rule["for"]).is_empty(), "{uid}");
+        assert_eq!(text(&rule["noDataState"]), "OK", "{uid}");
+        assert_eq!(text(&rule["labels"][ESCALATE_AFTER]), "1h", "{uid}");
+        assert!(paged.iter().any(|p| p == uid), "{uid}: {paged:?}");
+    }
 }
 
 #[test_id(tfo43a9)]
@@ -1280,14 +1329,20 @@ const PLANTED_SERIES: &str = "spira_planted_series_nothing_emits";
 
 /// Where the series the rules read are emitted. The gate selects this crate for a change to a
 /// path its sources are seen to read, so each emitter is named here as a literal.
-fn emitter_reads() -> [std::path::PathBuf; 6] {
+fn emitter_reads() -> [std::path::PathBuf; 12] {
     [
         testkit::manifest_dir().join("../forge/src"),
         testkit::manifest_dir().join("../gate/src"),
         testkit::manifest_dir().join("../release/src"),
         testkit::manifest_dir().join("../runtime-host/src"),
+        testkit::manifest_dir().join("../sccache-dav/src"),
         testkit::manifest_dir().join("../spira-sub/src"),
         testkit::manifest_dir().join("../worker-github/src"),
+        testkit::manifest_dir().join("../spira-config/src"),
+        testkit::manifest_dir().join("../spira-lc/src"),
+        testkit::manifest_dir().join("../spira-otel/src"),
+        testkit::manifest_dir().join("../tsd/src"),
+        testkit::manifest_dir().join("../unit-run/src"),
     ]
 }
 

@@ -1,0 +1,65 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: bead-store
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-bead-store-error-burst
+        title: Bead-store calls are failing in a burst
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum(sum_over_time(spira_bead_store_calls{outcome="error"}[5m])) and on () sum(sum_over_time(spira_bead_store_calls{outcome="ok"}[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [9] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-bead-store-error-burst
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} bead-store calls failed in 5 minutes while others still succeeded'
+          runbook: sop-dolt-client-drop-bursts
+      - uid: spira-bead-store-all-failing
+        title: Every bead-store call is failing
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum(sum_over_time(spira_bead_store_calls{outcome="error"}[5m])) unless on () sum(sum_over_time(spira_bead_store_calls{outcome="ok"}[5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-bead-store-all-failing
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'every bead-store call is failing, {{ printf "%.0f" $values.A.Value }} in the last 5 minutes and none succeeding; triage tells the cause apart, the other being sop-dolt-start-post-stuck-after-lock'
+          runbook: sop-dolt-groupby-leak-blocks-shutdown

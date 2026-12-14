@@ -1,0 +1,47 @@
+# One branch of the query per shelf row; a refusal no branch selects raises nothing.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: lifecycle-refusals
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-lifecycle-refusal-repeats
+        title: The same lifecycle transition keeps being refused
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(sum by (event, refusal, actor) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="ContentOnBase",refusal="AwaitingReply",actor="hel"}[1h])), "runbook", "sop-refused-contentonbase-awaiting-reply", "", "")
+                or label_replace(sum by (event, refusal, actor, from_state) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="ContentOnBase",refusal="Terminal",actor="landing-pass",from_state="LANDED"}[1h])), "runbook", "sop-refused-contentonbase-from-landed", "", "")
+                or label_replace(sum by (event, refusal, from_state) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Delivered",refusal="Terminal",actor=~"queue|queue[.]sh|reconcile",from_state="LANDED"}[1h])), "runbook", "sop-refused-delivered-from-landed", "", "")
+                or label_replace(sum by (event, refusal, from_state, key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="GatePass",refusal="TipMismatch",from_state="SUBMITTED"}[1h])), "runbook", "sop-refused-gatepass-tipmismatch", "", "")
+                or label_replace(sum by (event, refusal, from_state, key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="StackOn",refusal="StackStale",from_state="WORKING"}[1h])), "runbook", "sop-refused-stackon-stackstale", "", "")
+                or label_replace(sum by (event, refusal, actor, key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Supersede",refusal="AwaitingReply",actor="supersede-duty"}[1h])), "runbook", "sop-supersede-duty-awaiting-reply", "", "")
+                or label_replace(sum by (event, refusal, actor, from_state) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Supersede",refusal="Terminal",actor="supersede-duty",from_state="SUPERSEDED"}[1h])), "runbook", "sop-supersede-duty-terminal-refusal", "", "")
+                or label_replace(sum by (event, refusal, key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Hold",refusal="Terminal",actor=~"dwarf.*"}[1h])), "runbook", "sop-refused-hold-dropped-by-dwarf", "", "")
+                or label_replace(sum by (event, refusal, from_state) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Release",refusal="IllegalTransition",from_state="REWORK"}[1h])), "runbook", "sop-refused-release-from-rework", "", "")
+                or label_replace(sum by (event, refusal, actor) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",applied="false",event="Unhold",refusal="Terminal",actor="reconciler"}[1h])), "runbook", "sop-reconciler-unhold-terminal", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [2] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-lifecycle-refusal-repeats
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.event }}{{ if $labels.from_state }} from {{ $labels.from_state }}{{ end }}{{ if $labels.actor }} by {{ $labels.actor }}{{ end }} was refused {{ printf "%.0f" $values.A.Value }} times with {{ $labels.refusal }} in an hour{{ if $labels.key }} on {{ $labels.key }}{{ end }}'
+          runbook: '{{ $labels.runbook }}'

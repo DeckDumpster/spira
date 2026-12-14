@@ -1,0 +1,68 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: builder-sessions
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-builder-sessions-timing-out
+        title: One item's builder sessions keep timing out
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 86400, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status="timeout"}[24h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-builder-sessions-timing-out
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} builder sessions time out in 24 hours'
+          runbook: sop-oversized-task-wall-stall
+      - uid: spira-builder-sessions-not-submitting
+        title: One item had three sessions and no submit
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 86400, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc"}[24h]))
+                  unless on (bead) sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status=~"submitted|closed"}[24h])))
+                unless on (bead) (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status="timeout"}[24h])) > 1)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [2] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-builder-sessions-not-submitting
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} builder sessions in 24 hours and no submit; triage tells the cause apart, the others being sop-policy-blocked-revert and sop-recur-bead-defer-until-checkpoint'
+          runbook: sop-escalation-staleness-wall-burn

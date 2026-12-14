@@ -1,0 +1,65 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: release-runs
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-release-activate-failed
+        title: A release activate failed
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (error_class) (sum_over_time(spira_component_invocations{component="release",operation="activate",outcome="error"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-release-activate-failed
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'a release activate failed{{ if $labels.error_class }} ({{ $labels.error_class }}){{ end }}; triage tells the cause apart, the others being sop-release-binary-missing-land-deploy and sop-release-host-values-missing-key'
+          runbook: sop-cockpit-prod-activate-invalidargument
+      - uid: spira-release-verify-failed
+        title: A release verify failed
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (error_class) (sum_over_time(spira_component_invocations{component="release",operation="verify",outcome="error"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-release-verify-failed
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'a release verify failed{{ if $labels.error_class }} ({{ $labels.error_class }}){{ end }}; triage tells the cause apart, the others being sop-deploy-fault-overlay-name-collision and sop-deploy-fault-releases-dir-not-git-checkout'
+          runbook: sop-deploy-fault-duplicate-watcher-row

@@ -1,0 +1,36 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: unit-runs
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-prod-unit-timed-out
+        title: A production unit run timed out
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (unit) (sum_over_time(spira_unit_runs{unit=~"spira-.*-prod([.].*)?",result="timeout"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-prod-unit-timed-out
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'a run of {{ $labels.unit }} timed out'
+          runbook: sop-fenced-unit-timeout-host-contention
