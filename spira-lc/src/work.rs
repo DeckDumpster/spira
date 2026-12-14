@@ -7614,6 +7614,114 @@ mod tests {
         }
     }
 
+    #[test_id(tb5v381)]
+    #[test]
+    fn the_wait_is_named_beside_what_the_drafts_own_depends_line_names_and_added_where_it_has_none()
+    {
+        for (draft, line) in [
+            (
+                "### Draft: Fix it\n\nbody\n\nDepends: sp-a\n",
+                "body\n\nDepends: sp-a, sp-b",
+            ),
+            ("### Draft: Fix it\n\nbody\n", "body\n\nDepends: sp-b"),
+        ] {
+            let world = child_of(bead::BeadState::Working, true);
+            for _ in 0..2 {
+                let mut review = followup_review(&world, "file-followup");
+                review.notes = of(draft);
+                assert_eq!(review.on_done(true, &world), None);
+            }
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"].trim_end(),
+                format!("Drafted by Skuld: sp-r1\n\n{line}")
+            );
+        }
+    }
+
+    /// The source-check pass `sp-pass` over the review `sp-r1`, applying a match into `world`.
+    struct PassOverReview<'a> {
+        world: &'a Held,
+    }
+
+    impl crate::source_check::World for PassOverReview<'_> {
+        fn row(&self, id: &str) -> Result<crate::source_check::Row, String> {
+            let store = FollowupReview {
+                verb: "file-followup",
+                metadata: self.world.metadata.borrow().clone(),
+            };
+            let mut row = crate::source_check::Row {
+                title: "Fix it".into(),
+                description: String::new(),
+                notes: String::new(),
+                external_ref: String::new(),
+                metadata: Default::default(),
+            };
+            if id == "sp-r1" {
+                row.description = super::Reading::description(&store, id)?;
+                row.notes = super::Reading::notes(&store, id)?;
+                row.metadata = super::Reading::metadata(&store, id)?;
+            } else if id == "sp-pass" {
+                row.description = ::bead::source_check::Pass {
+                    request: "sp-r1".into(),
+                    repo: "spira".into(),
+                    ready: 0,
+                    drafts: "ff".into(),
+                }
+                .body();
+            }
+            Ok(row)
+        }
+        fn design(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn landing_ref(&self, _: &str) -> Result<String, String> {
+            Ok("local/main".into())
+        }
+        fn path_exists(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn set_metadata(&mut self, _: &str, key: &str, value: &str) -> Result<(), String> {
+            self.world
+                .metadata
+                .borrow_mut()
+                .insert(key.into(), value.into());
+            Ok(())
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+        fn count(&mut self, _: &crate::source_check::Counted) {}
+        fn waiting(&self, _: &str) -> Result<(Option<bead::BeadState>, Vec<String>), String> {
+            Ok((self.world.filer_state, Vec::new()))
+        }
+        fn apply_held(&mut self, _: &str) -> Result<Vec<String>, (i32, String)> {
+            followup_review(self.world, "file-followup").on_allowed(self.world)
+        }
+    }
+
+    #[test_id(tqu53ji)]
+    #[test]
+    fn a_match_quoting_the_added_depends_line_applies_the_held_draft() {
+        let world = child_of(bead::BeadState::Rework, false);
+        assert_eq!(
+            followup_review(&world, "file-followup").on_done(true, &world),
+            None
+        );
+        let said = crate::source_check::verdict(
+            "sp-pass",
+            &["match".to_string()],
+            Some("requirement: \"as filed\" | delivered | \"Depends: sp-b\""),
+            &mut PassOverReview { world: &world },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(said.contains("applied: released sp-f1"), "{said}");
+        assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"]);
+        assert_eq!(
+            world.bodies.borrow()["sp-f1"].trim_end(),
+            WAITING.trim_end()
+        );
+    }
+
     #[test_id(ty5n4xr)]
     #[test]
     fn an_express_follow_ups_body_is_replaced_at_done_with_one_pass_waiting_on_it_only_where_rostered(

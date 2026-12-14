@@ -159,4 +159,60 @@ fn done_on_a_review_makes_a_child_follow_up_wait_on_its_unlanded_parent_in_the_s
         .collect();
     assert_eq!(onto_parent.len(), 1, "{edges}");
     assert!(onto_parent[0].contains("\"blocks\""), "{edges}");
+    // The claim view holds the follow-up back on its parent, not only the content store.
+    let claimable = json(&store, &["claimable"]);
+    let blocks = claimable["beads"]
+        .as_array()
+        .expect("beads")
+        .iter()
+        .find(|b| b["bead_id"] == item.as_str())
+        .map(|b| b["row"]["claim"]["blocks"].clone())
+        .expect("the follow-up");
+    assert!(
+        blocks
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == parent.as_str())),
+        "{blocks}"
+    );
+}
+
+#[test_id(tvxwzkp)]
+#[test]
+fn a_detached_grandchild_is_still_refused_a_blocks_edge_onto_its_grandparent() {
+    let store = FilingStore::serving("follow-up-grandchild", CONFIG);
+    let top = create(&store, "The work", "plan,repo:demo");
+    let child_of = |parent: &str| {
+        let out = store.ok(&[
+            "content",
+            "create",
+            "One",
+            "--silent",
+            "-l",
+            "plan,repo:demo",
+            "-d",
+            "x",
+            "--parent",
+            parent,
+        ]);
+        out.lines().last().expect("an id").trim().to_string()
+    };
+    let child = child_of(&top);
+    let grandchild = child_of(&child);
+    store.ok(&["content", "dep", "remove", &grandchild, &child]);
+    let out = store
+        .command(&testkit::bin_exe("spira-lc"))
+        .args([
+            "content",
+            "dep",
+            "add",
+            &grandchild,
+            &top,
+            "--type",
+            "blocks",
+        ])
+        .output()
+        .expect("spira-lc runs");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("not its direct parent"), "{said}");
 }

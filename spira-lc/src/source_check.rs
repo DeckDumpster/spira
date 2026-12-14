@@ -211,8 +211,11 @@ fn name_filer(
     let session =
         ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
     let amends = ::bead::amend_notes(&session);
+    // The draft the follow-up takes is the one under its title; a sibling draft gets no line.
+    let title = cannot(&format!("reading {followup}"), world.row(&followup))?.title;
     for (judged, text) in items {
-        if ::bead::replaced_by(&session, &judged.title).is_none()
+        if judged.title == title.trim()
+            && ::bead::replaced_by(&session, &judged.title).is_none()
             && !amends.iter().any(|a| a.title == judged.title)
         {
             *text = ::bead::with_depends(text, &bound);

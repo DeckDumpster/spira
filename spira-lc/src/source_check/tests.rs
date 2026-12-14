@@ -188,7 +188,7 @@ fn a_review_of_a_follow_up_prints_the_item_as_its_filer_filed_it() {
         "The follow-up as filed.",
         (None, None),
     );
-    let fake = Fake::pass(&body);
+    let fake = Fake::pass(&body).with("sp-fu", row("T", "", ""));
     let out = shown(&fake);
     assert!(out.contains("Source: the item sp-bound (filed by builder), as its filer filed it\n\nThe follow-up as filed."), "{out}");
 }
@@ -206,7 +206,8 @@ fn show_prints_a_follow_ups_draft_with_the_wait_it_will_be_applied_with_under_th
         "filed",
         (None, None),
     );
-    let note = "### Draft: A\n\nfirst draft line\n\nDepends: none\n";
+    let note = "### Draft: A\n\nfirst draft line\n\nDepends: none\n\n\
+                ### Draft: B\n\nthe remainder\n\nDepends: draft 1\n";
     let digest = sc::judgeable(
         &drafts::notes::Notebook::session(&[note]).read(),
         &serde_json::Map::new(),
@@ -219,9 +220,11 @@ fn show_prints_a_follow_ups_draft_with_the_wait_it_will_be_applied_with_under_th
     ] {
         let mut fake = Fake::pass(&body);
         session_notes(fake.rows.get_mut("sp-req").unwrap(), note.into());
+        fake.rows.insert("sp-fu".into(), row("A", "", ""));
         fake.states.insert("sp-bound".into(), state);
         let out = shown(&fake);
         assert!(out.contains(line), "{state:?}: {out}");
+        assert!(out.contains("the remainder\n\nDepends: draft 1\n"), "{out}");
         assert!(
             out.contains(&format!("# To judge: A (digest {digest})")),
             "{out}"
