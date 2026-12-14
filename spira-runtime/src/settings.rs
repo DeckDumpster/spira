@@ -106,8 +106,6 @@ impl Settings {
         "SPIRA_ASK_LABEL",
         "SPIRA_WIKI",
         "SPIRA_SCOPE_LABEL",
-        "SPIRA_FLOW_VELOCITY_FLOOR",
-        "SPIRA_FLOW_DWELL_LIMIT_SECS",
         "SPIRA_ROUND_VM_STATE_DIR",
     ];
 
@@ -174,19 +172,6 @@ impl Settings {
                 unresolved.join(", ")
             ));
         }
-        fn optional<T: std::str::FromStr>(
-            get: &dyn Fn(&str) -> Result<String, String>,
-            key: &str,
-        ) -> Result<Option<T>, String> {
-            let raw = get(key)?;
-            match raw.trim() {
-                "" => Ok(None),
-                v => v
-                    .parse::<T>()
-                    .map(Some)
-                    .map_err(|_| format!("{key} is not a valid value: {raw:?}")),
-            }
-        }
         let host = HostSettings::read(
             &get,
             COMPOSITION.declared,
@@ -217,8 +202,6 @@ impl Settings {
             cr_open_hour: get("SPIRA_CR_OPEN_HOUR")?,
             metrics_endpoint: host.metrics_endpoint.clone(),
             scope_label: get("SPIRA_SCOPE_LABEL")?,
-            velocity_floor: optional::<f64>(&get, "SPIRA_FLOW_VELOCITY_FLOOR")?,
-            dwell_limit: optional::<u64>(&get, "SPIRA_FLOW_DWELL_LIMIT_SECS")?,
             export_bin: "tsd-lifecycle-export".into(),
             host_slot_dir: Some(get("SPIRA_ROUND_VM_STATE_DIR")?)
                 .filter(|d| !d.trim().is_empty())

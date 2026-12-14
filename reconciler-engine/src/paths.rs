@@ -18,11 +18,3 @@ pub fn main_health_deny_list(run: &Path) -> PathBuf {
 pub fn main_health_cache(run: &Path) -> PathBuf {
     run.join("main-health-verdicts.json")
 }
-
-pub fn flow_state(run: &Path) -> PathBuf {
-    run.join("reconciler-flow-state.json")
-}
-
-pub fn flow_alerted(run: &Path) -> PathBuf {
-    run.join("reconciler-flow-alerted.json")
-}

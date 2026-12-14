@@ -14,8 +14,8 @@ scheduler task calls with readings it gathered; the tasks are described in
 
 A finding passes through up to four stages.
 
-**1. Observe.** A detector reads the world and reduces each thing it checks to a status. The structural and
-flow detectors use the vocabulary of [reconciler-engine](../../reconciler-engine/README.md): satisfied, gap,
+**1. Observe.** A detector reads the world and reduces each thing it checks to a status. The structural
+detectors use the vocabulary of [reconciler-engine](../../reconciler-engine/README.md): satisfied, gap,
 unobservable or deliberate. A reading that could not be taken is never treated as healthy; every detector
 in the group follows that rule, whether it calls the result unobservable, unknown or `?`.
 
@@ -38,7 +38,7 @@ remedied.
 | Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | the `watch.refusals` task, `reconciler` rows, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
 | Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
-| Mail | One message per gap streak or episode | `flow.watch` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
+| Mail | One message per gap streak or episode | `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
 
 An alarm raised through `incident` becomes a bead only when its reference already has a closed bead, so
 that a recurrence gets an open owner.
@@ -58,7 +58,7 @@ disk on a fixed cadence regardless of any finding.
 |---|---|---|
 | `reconciler-engine` | The row engine, hysteresis and alert rules, as a library | [README](../../reconciler-engine/README.md) |
 | `reconciler` | One row per host duty, each taking one step or filing its gap as an incident; the hold sweep and reminders | [README](../../reconciler/README.md) |
-| `reconciler-flow` | Flow invariants: backlog, velocity, dwell, rework, round health | [README](../../reconciler-flow/README.md) |
+| `reconciler-flow` | The backlog count and its series; judges nothing | [README](../../reconciler-flow/README.md) |
 | `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
@@ -87,8 +87,8 @@ detector acts and what every other observer does. Four words mark an observer th
 |---|---|---|
 | A declared unit is down or disabled | `reconciler` `units`: enable or restart; a gap its step does not close becomes an incident. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. `watchtower` conditions `failing-units`, `oom-restarts`: alarms | `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
 | Disk below its floor | `reconciler` `disk`: reap and prune. `watchtower` condition `disk-room`: alarm. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
-| Ready work with too few dwarves | `reconciler` `fleet`: asks the call pass to run. `strand` `starved`: operator mail after its grace. `flow.watch` `flow:idle-capacity`: Concierge mail. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
-| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. `flow.watch` `flow:velocity:queue`: counts each repo's lifecycle landings, Concierge mail | none |
+| Ready work with too few dwarves | `reconciler` `fleet`: asks the call pass to run. `strand` `starved`: operator mail after its grace. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
+| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. | none |
 | Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace. `watchtower` `lock-holders`: alarm naming each held lock from its locker's record | none |
 | CI job queued with no runner | decider `queue-stranded-runs`: re-runs the workflow; a job's queued delivery arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, which a started or completed delivery disarms, and it reads the forge at no other time | none |
 | Base ref red | decider `main-health`: runs the lint and lifecycle fences on the landing ref and files an incident for a red one. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |

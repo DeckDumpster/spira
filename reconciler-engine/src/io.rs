@@ -11,7 +11,7 @@ use serde_json::Value;
 use tsd::store::Pusher;
 
 use crate::core::Verdict;
-pub use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap, StatusRecord};
+pub use reconciler_pure::record::{status_record, StateMap, StatusRecord};
 
 /// Loads the persisted hysteresis state. A missing or unparsable file is an empty map —
 /// the first pass after a fresh install or a corrupt file starts every invariant's streak
@@ -24,21 +24,6 @@ pub fn load_state(path: &Path) -> StateMap {
 }
 
 pub fn save_state(path: &Path, state: &StateMap) -> std::io::Result<()> {
-    let json = serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string());
-    fs::write(path, json)
-}
-
-/// A missing or unparsable file is "nothing alerted yet" — the same fail-safe reading
-/// [`load_state`] gives HysteresisState: it can only cost one redundant alert, never
-/// suppress one that was owed.
-pub fn load_alerted(path: &Path) -> AlertedSinceMap {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_alerted(path: &Path, state: &AlertedSinceMap) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string());
     fs::write(path, json)
 }
@@ -115,27 +100,6 @@ mod tests {
             (Some("gap"), Some("k"), verdict.since)
         );
         assert_eq!(rows[0]["ts"], "2026-09-25T00:00:00Z");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test_id(tv3idn6)]
-    #[test]
-    fn alerted_since_round_trips_through_a_file() {
-        let dir = testkit::TempDir::new("reconciler-engine-io-alerted-test");
-        let alerted_path = dir.join("alerted.json");
-
-        let mut alerted = load_alerted(&alerted_path);
-        assert!(
-            alerted.is_empty(),
-            "missing file loads as empty, not an error"
-        );
-
-        alerted.insert("flow:backlog".to_string(), 100);
-        save_alerted(&alerted_path, &alerted).unwrap();
-
-        let reloaded = load_alerted(&alerted_path);
-        assert_eq!(reloaded.get("flow:backlog"), Some(&100));
 
         fs::remove_dir_all(&dir).ok();
     }

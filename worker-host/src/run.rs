@@ -187,9 +187,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::flow_watch::OBSERVE, |env, input| {
         crate::flow_watch::Flow(&env.flow_world()?).flow_snapshot(input)
     }),
-    (deciders::flow_watch::STATUS, |env, input| {
-        crate::flow_watch::Flow(&env.flow_world()?).flow_status(input)
-    }),
     (intake_filings::OBSERVE, |env, input| {
         crate::filings::observe(&*env.filings, input)
     }),

@@ -80,10 +80,7 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             "SPIRA_WIKI" | "SPIRA_MAIL" | "SPIRA_ASK_LABEL" | "SPIRA_QUEUE_DIR"
             | "SPIRA_REPO_MAP" => "q",
             "SPIRA_HOME_REPO" => "spira",
-            "SPIRA_FLOW_GRACE_SECS" | "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS" => "5",
-            "SPIRA_FLOW_WINDOW_HOURS"
-            | "SPIRA_FLOW_BASELINE_HOURS"
-            | "SPIRA_FLOW_REWORK_WINDOW_HOURS" => "0.5",
+            "SPIRA_FLOW_BASELINE_HOURS" => "0.5",
             "SPIRA_SCOPE_LABEL" => "q",
             "SPIRA_RUNTIME_SOCKET" => "d/control.sock",
             "SPIRA_UNITS" => "scripted",
@@ -177,7 +174,6 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
         "COCKPIT_DASHBOARDS" => "health queue",
         "SPIRA_DISK_PATHS" => "/",
         "SPIRA_RECONCILER_CANCEL_WAIT_SECS" => "125",
-        "SPIRA_FLOW_VELOCITY_FLOOR" | "SPIRA_FLOW_DWELL_LIMIT_SECS" => "",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS" | "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES" => "3",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS" => "77",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK" => "0",

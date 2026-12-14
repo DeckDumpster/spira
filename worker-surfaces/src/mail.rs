@@ -72,27 +72,6 @@ pub fn deploy_note(env: &Env, input: &str) -> Result<String, String> {
     .inspect_err(|_| eprintln!("deploy.verdict: operator mail failed for: {}", note.subject))
 }
 
-/// `flow.watch.mail`: the note `input` holds, to the Concierge.
-pub fn flow_note(env: &Env, input: &str) -> Result<String, String> {
-    let note: deciders::flow_watch::Mail =
-        serde_json::from_str(input).map_err(|e| e.to_string())?;
-    send(
-        env.mails.concierge.as_ref(),
-        Letter {
-            mailbox: "concierge",
-            from: reconciler_engine::mail::FROM,
-            subject: &note.subject,
-            kind: "note",
-            default: "",
-            class: "",
-            bead: "",
-            digest: false,
-            body: format!("## Note\n{}\n", note.body),
-        },
-    )
-    .inspect_err(|_| eprintln!("flow.watch: concierge alert failed for: {}", note.subject))
-}
-
 /// `reconciler.mail`: one message of the reconciler's, under the operator's environment.
 pub fn reconciler(env: &Env, input: &str) -> Result<String, String> {
     let m: reconciler::Mail = serde_json::from_str(input).map_err(|e| e.to_string())?;

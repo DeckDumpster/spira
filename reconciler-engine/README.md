@@ -3,7 +3,7 @@
 `reconciler-engine` is the shared logic of every reconciling pass in the harness: the invariant engine, where one raw
 reading per invariant goes in and a verdict with hysteresis comes out, so a gap must outlast a grace period before
 anything acts on it. Each duty runs as its own decider on the scheduler and takes its hysteresis from here. The crate
-observes nothing itself. Callers (`reconciler`, `reconciler-flow`, `incident`, `watchtower`, `sentinel` and the
+observes nothing itself. Callers (`reconciler`, `incident`, `watchtower`, `sentinel` and the
 scheduler) read the world and hand the result in.
 
 ## Interface
@@ -13,10 +13,10 @@ Library modules:
 | Module | Entry points | Purpose |
 |---|---|---|
 | `core` | `RawStatus`, `HysteresisState`, `Verdict`, `step`, `record_remedy`, `last_remedy` | Hysteresis for one invariant. |
-| `alert` | `should_alert`, `compose_alert`, `classify_escalation` | When a verdict wakes the Concierge, and what an operator escalation may be about. |
+| `alert` | `classify_escalation` | What an operator escalation may be about. |
 | `effect` | `kind_of`, `is_shadowed`, `PendingEffect`, `measure`, `append_event` | Remedy telemetry and effect measurement. |
-| `io` | `load_state`, `save_state`, `append_status`, `load_alerted`, `save_alerted` | State files and the status time series. |
-| `paths` | `main_health_tree`, `flow_state`, ... | File names under the run directory. |
+| `io` | `load_state`, `save_state`, `append_status` | State files and the status time series. |
+| `paths` | `main_health_tree`, `main_health_log`, ... | File names under the run directory. |
 | `mail` | `send`, `Message`, `FROM` | Mail to the Concierge through the mail library, in-process. |
 | `clock` | `Clock` | The wall clock, injected. |
 
@@ -30,7 +30,6 @@ The crate defines these formats; the callers decide when to write them.
 
 | File or key | Format |
 |---|---|
-| `<run>/reconciler-flow-state.json`, `<run>/reconciler-flow-alerted.json` | The same two maps for flow invariants. |
 | time series `reconciler-status`, `reconciler-remedy` | One row per verdict, and one per remedy event (`remedy`, `shadow`, `effect`, `no-effect`). |
 
 ## How it works
@@ -50,8 +49,7 @@ attempt is cleared, so the caller escalates instead of silently repeating. `effe
 remedy by its metric: a drop counts as an effect at once, and no drop is called `NoEffect` only after
 `max_passes` passes.
 
-`alert::should_alert` identifies a streak by its `since`. A gap alerts once when it first crosses grace, not
-on later passes, and a new streak alerts again. `classify_escalation` accepts exactly three classes for an
+`classify_escalation` accepts exactly three classes for an
 operator escalation, `permissions`, `policy` and `destructive`; anything else returns `None` and the caller
 routes the matter to the Concierge.
 
