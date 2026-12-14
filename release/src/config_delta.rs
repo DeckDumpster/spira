@@ -710,6 +710,7 @@ pub fn complete(
     if let Some(active) = active {
         roster_new_personas(original, rel, active, &mut d);
     }
+    unroster_retired_personas(original, rel, &mut d);
     if !unset.is_empty() {
         return Err(format!(
             "this release makes config keys REQUIRED that this box does not set, and its config delta does not set them; set each in the config (or ship the value in config-delta.toml) and retry; nothing changed:\n  {}",
@@ -781,6 +782,54 @@ fn roster_new_personas(original: &[Table], rel: &Path, active: &Path, d: &mut De
         &mut d.added
     };
     into.insert(ROSTER.into(), grown);
+}
+
+/// Personas no release ships any more. A box keeps one on its explicit roster until it is taken
+/// off, and a rostered name with no model table is refused, so it goes with its table.
+const RETIRED_PERSONAS: &[&str] = &["ops"];
+
+fn unroster_retired_personas(original: &[Table], rel: &Path, d: &mut Delta) {
+    const ROSTER: &str = "spira.runes";
+    let shipped = called_personas(rel);
+    if shipped.is_empty() {
+        return;
+    }
+    let live = original.iter().rev().find_map(|t| get(t, ROSTER));
+    let Some(roster) = d
+        .replaced
+        .get(ROSTER)
+        .or(live)
+        .or_else(|| d.added.get(ROSTER))
+    else {
+        return;
+    };
+    let names: Vec<String> = match roster {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(String::from)
+            .collect(),
+        Value::String(s) => s.split_whitespace().map(String::from).collect(),
+        _ => return,
+    };
+    let kept: Vec<String> = names
+        .iter()
+        .filter(|n| !RETIRED_PERSONAS.contains(&n.as_str()) || shipped.contains(*n))
+        .cloned()
+        .collect();
+    if kept == names {
+        return;
+    }
+    let pruned = match roster {
+        Value::String(_) => Value::String(kept.join(" ")),
+        _ => Value::Array(kept.into_iter().map(Value::String).collect()),
+    };
+    let into = if live.is_some() {
+        &mut d.replaced
+    } else {
+        &mut d.added
+    };
+    into.insert(ROSTER.into(), pruned);
 }
 
 /// The roster the layers and `delta` leave, as names.

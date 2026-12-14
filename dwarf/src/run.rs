@@ -32,9 +32,6 @@ use crate::worktree;
 pub enum Mode {
     Claim,
     DryRun,
-    Sweep {
-        prompt: Option<String>,
-    },
     /// `dwarf direct`: claim this one named bead, past the ready set, the caps and the world's state.
     Directed(crate::direct::Direct),
 }
@@ -90,7 +87,7 @@ pub struct State {
     /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
     pub claude_config_dir: Option<PathBuf>,
     /// Whether this machine's sign-in and agent are checked for the run: a persona with a `local`
-    /// launch, or a sweep.
+    /// launch.
     pub controller_checked: bool,
     /// Whether a failed controller check passes over the `local` candidates and lets the run go on.
     pub tolerates_local_refusal: bool,
@@ -755,7 +752,7 @@ impl<'a> Run<'a> {
     }
 
     /// `capacity_paused`, in-process now (wave 4.26 — family K's home is this crate; dwarf
-    /// is the probe's one owner). Shared by `decline()` and `sweep()`.
+    /// is the probe's one owner).
     pub(crate) fn capacity_check(&self) -> crate::capacity::Verdict {
         let acct = crate::capacity::Account {
             rune: self.f(),
@@ -772,8 +769,7 @@ impl<'a> Run<'a> {
 
     fn take_name(&mut self) {
         // In-process (wave 4.23, sp-0ffox): this crate is dwarf_name_take's own owning
-        // crate — the ONLY caller besides this one is sweep.rs's own copy of the same
-        // call, so there is no cross-crate reason left to round-trip through lib.sh.
+        // crate, so there is no cross-crate reason left to round-trip through lib.sh.
         let name = crate::naming::dwarf_name_take(self.run_dir(), self.f());
         let actor = format!("dwarf-{name}");
         let holder = spira_config::session::own_holder(&actor);
@@ -796,9 +792,8 @@ impl<'a> Run<'a> {
         self.s.launch_policy = conf::persona_launch_policy(self.f(), &spec)?;
         self.s.persona_executor = executor::resolve(self.f(), &spec)?;
         let (any_local, any_registered) = self.launch_kinds();
-        let sweep = matches!(self.mode, Mode::Sweep { .. });
-        self.s.controller_checked = sweep || any_local;
-        self.s.tolerates_local_refusal = any_registered && !sweep;
+        self.s.controller_checked = any_local;
+        self.s.tolerates_local_refusal = any_registered;
         if !self.s.controller_checked {
             return Ok(());
         }
@@ -917,9 +912,6 @@ impl<'a> Run<'a> {
         }
         self.ledger.trim();
         self.ledger.born(self.now(), self.f(), self.pid);
-        if let Mode::Sweep { prompt } = self.mode.clone() {
-            return self.sweep(prompt);
-        }
         let declined = if matches!(self.mode, Mode::Directed(_)) {
             self.capacity_decline()
         } else {

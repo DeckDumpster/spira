@@ -29,6 +29,11 @@ pub trait World {
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn now(&self) -> i64;
     fn count(&mut self, counted: &Counted);
+    /// `id`'s lifecycle state and the items it waits on.
+    fn waiting(
+        &self,
+        id: &str,
+    ) -> Result<(Option<lifecycle::bead::BeadState>, Vec<String>), String>;
     /// Applies the reviews and amendments of `request` a recorded match allows, and says which
     /// follow-ups it released.
     fn apply_held(&mut self, _request: &str) -> Result<Vec<String>, (i32, String)> {
@@ -73,8 +78,8 @@ fn design_path_ok(path: &str) -> bool {
         && !path.split('/').any(|part| part == ".." || part.is_empty())
 }
 
-/// The source `id` names: its own, or the origin's when it is a redraft.
-pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32, String)> {
+/// The description and external ref of `id`, or of its origin when it is a redraft.
+fn origin_of(id: &str, row: &Row, world: &dyn World) -> Result<(String, String), (i32, String)> {
     let mut at = (
         id.to_string(),
         row.description.clone(),
@@ -87,7 +92,12 @@ pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32,
         let first = cannot(&format!("reading {origin}"), world.row(&origin))?;
         at = (origin, first.description, first.external_ref);
     }
-    let (_, description, external_ref) = at;
+    Ok((at.1, at.2))
+}
+
+/// The source `id` names: its own, or the origin's when it is a redraft.
+pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32, String)> {
+    let (description, external_ref) = origin_of(id, row, world)?;
     if let Some((filer, bound)) = ::bead::review_filed_from(&description) {
         let text = description
             .split_once(FILER_TEXT_HEADING)
@@ -182,6 +192,38 @@ fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
     Ok(all)
 }
 
+/// Writes onto each draft of a follow-up's review the `Depends:` it will be applied with, so
+/// what is judged is what lands. The digests stay the notes'.
+fn name_filer(
+    items: &mut [(Judged, String)],
+    id: &str,
+    row: &Row,
+    world: &dyn World,
+) -> Result<(), (i32, String)> {
+    let (description, _) = origin_of(id, row, world)?;
+    let Some((followup, bound)) = ::bead::followup_filed_from(&description) else {
+        return Ok(());
+    };
+    let (state, waits_on) = cannot(&format!("reading {bound}"), world.waiting(&bound))?;
+    if !crate::work::waits_for_filer(&followup, state, &waits_on) {
+        return Ok(());
+    }
+    let session =
+        ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
+    let amends = ::bead::amend_notes(&session);
+    // The draft the follow-up takes is the one under its title; a sibling draft gets no line.
+    let title = cannot(&format!("reading {followup}"), world.row(&followup))?.title;
+    for (judged, text) in items {
+        if judged.title == title.trim()
+            && ::bead::replaced_by(&session, &judged.title).is_none()
+            && !amends.iter().any(|a| a.title == judged.title)
+        {
+            *text = ::bead::with_depends(text, &bound);
+        }
+    }
+    Ok(())
+}
+
 /// A pass ends only once every draft and amendment it reads has a verdict over it.
 pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
     let found = (|| {
@@ -226,7 +268,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let owed = owed(&pass.request, &row)?;
+    let mut owed = owed(&pass.request, &row)?;
     if owed.is_empty() {
         return Ok(Shown::Moot(format!(
             "no draft or amendment of {} is owed a verdict: the pass is moot; exit with `{}`\n",
@@ -236,6 +278,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
     }
     let landing = cannot("reading the landing ref", world.landing_ref(&pass.repo))?;
     let source = source_of(&pass.request, &row, world)?;
+    name_filer(&mut owed, &pass.request, &row, world)?;
     let mut out = format!(
         "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
         pass.request,
@@ -408,7 +451,7 @@ pub fn verdict(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let items = owed(&pass.request, &row)?;
+    let mut items = owed(&pass.request, &row)?;
     if items.is_empty() {
         return Err(refused(format!(
             "{} owes no verdict: it holds no draft or amendment without one, so a second verdict over the same digests is refused too; the pass is moot, exit with `{}`",
@@ -424,6 +467,7 @@ pub fn verdict(
             sc::LEDGER_FORMS.join("; ")
         )));
     }
+    name_filer(&mut items, &pass.request, &row, world)?;
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
         .map_err(refused)?;
@@ -501,6 +545,13 @@ pub fn verdict(
 pub struct Live;
 
 impl World for Live {
+    fn waiting(
+        &self,
+        id: &str,
+    ) -> Result<(Option<lifecycle::bead::BeadState>, Vec<String>), String> {
+        crate::work::waiting(id)
+    }
+
     fn row(&self, id: &str) -> Result<Row, String> {
         Ok(Row {
             title: crate::bd::title(id)?.ok_or_else(|| format!("no such bead {id}"))?,

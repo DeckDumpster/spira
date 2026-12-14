@@ -5,6 +5,7 @@
 mod reclaim;
 pub use reclaim::{Watch, STAGE_LOCK, STAGE_MARK};
 
+use crate::docker;
 use crate::prune::Landing;
 use crate::settings::Source;
 use spira_config::bounded::Counted as _;
@@ -880,16 +881,25 @@ impl Driver<'_> {
             .join(format!("{name}.container-backend.json"))
     }
 
-    /// The daemon's ID and the ID `img` has on it, recorded as the check stage; the container
+    fn docker_daemon(&self) -> Option<String> {
+        let Backend::Docker { endpoint } = self.host.backend() else {
+            return None;
+        };
+        let (rc, info) = self.host.engine(&sv(&docker::INFO), Io::Quiet);
+        (rc == 0)
+            .then(|| docker::daemon_identity(endpoint, &info))
+            .flatten()
+    }
+
+    /// The daemon and the ID `img` has on it, recorded as the check stage; the container
     /// is then started from that ID, never from the name that could move.
     fn resolve_docker_image(&self, name: &str, img: &str) -> Result<DockerImage, String> {
-        let (rc, daemon) = self
-            .host
-            .engine(&sv(&["info", "--format", "{{.ID}}"]), Io::Quiet);
-        let daemon = daemon.trim().to_string();
-        if rc != 0 || daemon.is_empty() {
-            return Err("the docker daemon does not report its ID; refusing to start".into());
-        }
+        let Some(daemon) = self.docker_daemon() else {
+            return Err(
+                "the docker daemon does not report its Name and DockerRootDir; refusing to start"
+                    .into(),
+            );
+        };
         let (rc, id) = self.host.engine(
             &sv(&["image", "inspect", "--format", "{{.Id}}", img]),
             Io::Quiet,
@@ -907,13 +917,12 @@ impl Driver<'_> {
 
     /// The start stage: the daemon is the one the check found and the container holds the image ID the check resolved.
     fn record_started(&self, name: &str, found: &DockerImage) -> Result<(), String> {
-        let (_, daemon) = self
-            .host
-            .engine(&sv(&["info", "--format", "{{.ID}}"]), Io::Quiet);
-        if daemon.trim() != found.daemon {
+        let daemon = self
+            .docker_daemon()
+            .unwrap_or_else(|| "one that reports no identity".into());
+        if daemon != found.daemon {
             return Err(format!(
-                "the docker daemon is {}, not {} the check found",
-                daemon.trim(),
+                "the docker daemon is {daemon}, not {} the check found",
                 found.daemon
             ));
         }

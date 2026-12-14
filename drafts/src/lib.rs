@@ -316,6 +316,22 @@ pub fn depends_line(body: &str) -> Option<Vec<String>> {
     )
 }
 
+/// `body` with its `Depends:` line naming `id` too; unchanged when it already does.
+pub fn with_depends(body: &str, id: &str) -> String {
+    let Some(mut named) = depends_line(body) else {
+        return format!("{}\n\nDepends: {id}", body.trim_end());
+    };
+    if named.iter().any(|n| n == id) {
+        return body.to_string();
+    }
+    named.push(id.to_string());
+    let mut lines: Vec<String> = body.split('\n').map(str::to_string).collect();
+    if let Some(line) = lines.iter_mut().find(|l| l.starts_with("Depends:")) {
+        *line = format!("Depends: {}", named.join(", "));
+    }
+    lines.join("\n")
+}
+
 /// The title of each `### Draft:` block of the notes, in order: `draft K` is the K-th, from 1.
 pub fn draft_blocks(session: &Session) -> Vec<String> {
     session

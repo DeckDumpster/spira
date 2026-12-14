@@ -144,8 +144,8 @@ if local:
     body.append("## Other memories")
     body.append("")
     body.append(
-        "Not statutes — standard operating procedures (`sop-`), which only the Ops "
-        "persona is given, and operational facts kept beside them. Listed so this page "
+        "Not statutes — standard operating procedures (`sop-`), which a persona reads "
+        "only when its rune asks, and operational facts kept beside them. Listed so this page "
         "is a complete backup of the store."
     )
     body.append("")

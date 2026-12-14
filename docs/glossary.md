@@ -570,8 +570,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Suspension**: a recorded, deliberate switching-off of a unit or condition, which repair tasks respect.
   [spira-ctrl](../spira-ctrl/README.md)
 - **Sweep**: (1) the scheduler's periodic pass that ticks tasks whose reads moved without a wake-up; (2) a
-  persona session with no bead, such as the ops sweep; (3) watchtower's one-screen reading for the ops
-  persona. [runtime](components/runtime.md), [watchtower](../watchtower/README.md)
+  persona session with no bead; (3) watchtower's one-screen reading of the host. [runtime](components/runtime.md), [watchtower](../watchtower/README.md)
 - **Takeover**: a reservation of a bead for one named owner. [lifecycle](../lifecycle/README.md)
 - **Tally**: (1) the count, by program name, of child programs started while one effect ran; (2) folds of
   the audit log (`stays`, `edges`, `refusals`, `landed`) that answer read models.

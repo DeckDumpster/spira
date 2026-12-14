@@ -69,12 +69,18 @@ impl Process {
         process
     }
 
+    fn listening(&self) -> &Path {
+        self.socket
+            .as_deref()
+            .expect("a CONNECT needs a `listener 0 <socket>` line in the config")
+    }
+
     /// SIGTERM and a clean exit, which is when a persisting broker writes its database. The
     /// config must have a Unix-socket listener.
     pub fn stop_clean(mut self) {
         // Readiness is reported before the main loop sets its run flag, which overwrites a
         // SIGTERM that landed first; an answered CONNECT comes from inside the loop.
-        self.answers();
+        answered(self.listening());
         let exit = pidfd(self.child.id()).expect("mosquitto is not reaped yet");
         // SAFETY: a plain signal(2) to a child this value has not reaped, so the pid is its own.
         assert_eq!(
@@ -89,25 +95,25 @@ impl Process {
         let status = self.child.wait();
         assert!(status.success(), "mosquitto did not exit cleanly: {status}");
     }
+}
 
-    /// Returns once the broker has answered a CONNECT.
-    fn answers(&self) {
-        use rumqttc::{Client, Event, MqttOptions, Packet, Transport};
-        let socket = self
-            .socket
-            .as_deref()
-            .and_then(Path::to_str)
-            .expect("stop_clean needs a `listener 0 <socket>` line in the config");
-        let mut options = MqttOptions::new(client_id(), socket, 0);
-        options.set_transport(Transport::Unix);
-        options.set_keep_alive(Duration::ZERO);
-        let (_client, mut connection) = Client::new(options, 1);
-        loop {
-            match connection.recv_timeout(FAILSAFE) {
-                Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => return,
-                Ok(Ok(_)) => {}
-                other => panic!("the broker never answered a CONNECT: {other:?}"),
-            }
+/// Returns once the broker on `socket` has answered a CONNECT, however slow up to the failsafe.
+pub fn answered(socket: &Path) {
+    use rumqttc::{Client, Event, MqttOptions, Packet, Transport};
+    let socket = socket.to_str().expect("a UTF-8 socket path");
+    let mut options = MqttOptions::new(client_id(), socket, 0);
+    options.set_transport(Transport::Unix);
+    options.set_keep_alive(Duration::ZERO);
+    let (_client, mut connection) = Client::new(options, 1);
+    // The client gives a connect up after 5 s of its own unless told otherwise.
+    let mut network = connection.eventloop.network_options();
+    network.set_connection_timeout(FAILSAFE.as_secs());
+    connection.eventloop.set_network_options(network);
+    loop {
+        match connection.recv_timeout(FAILSAFE) {
+            Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => return,
+            Ok(Ok(_)) => {}
+            other => panic!("the broker never answered a CONNECT: {other:?}"),
         }
     }
 }
@@ -386,7 +392,7 @@ pub struct Broker {
 }
 
 impl Broker {
-    /// A running broker: its listener accepts by the time this returns.
+    /// A running broker: it has answered a CONNECT by the time this returns.
     pub fn up() -> Broker {
         let dir = TempDir::new("mq");
         let socket = dir.join("s");
@@ -420,7 +426,10 @@ impl Broker {
 
     fn start(&mut self) {
         assert!(self.child.is_none(), "the broker is already running");
-        self.child = Some(Process::start(&self.dir, &self.dir.join("mosquitto.conf")));
+        let process = Process::start(&self.dir, &self.dir.join("mosquitto.conf"));
+        // Ready precedes the main loop; a loaded host's gap must not count against a client's deadline.
+        answered(process.listening());
+        self.child = Some(process);
     }
 
     /// Kills the broker: a killed broker writes nothing, so every retained value is gone with it.

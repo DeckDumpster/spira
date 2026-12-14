@@ -71,7 +71,12 @@ fn run_main() -> ExitCode {
     };
 
     let adapter = bootstrap::declared(release::deploy::KEY).unwrap_or_default();
-    let r = match ensure::run_under(&ctx, retire, &adapter) {
+    let r = match ensure::run_under(
+        &ctx,
+        retire,
+        &adapter,
+        &install::retired_persona::rune_dirs(),
+    ) {
         Ok(ensure::Under::Ran(r)) => r,
         Ok(ensure::Under::Aside(line)) => {
             println!("{line}");
@@ -82,6 +87,9 @@ fn run_main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    for p in &r.removed {
+        println!("unit-ensure: removed    {}", p.display());
+    }
     for e in &r.errors {
         eprintln!("unit-ensure: {e}");
     }

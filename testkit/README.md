@@ -101,7 +101,9 @@ another crate's binary, and a stale one fails a test later with a misleading cau
 
 **Broker.** `Broker::up` renders the shipped `systemd/mosquitto.conf` template with its socket placeholder
 pointing into a `TempDir`, starts `mosquitto` under a `ChildGuard` with `NOTIFY_SOCKET` set, and returns when
-the broker sends `READY=1`. `stop` kills it (a killed broker persists nothing), `restart` starts a new process on the same
+the broker has sent `READY=1` and then answered a CONNECT: ready comes before the main loop, and that gap on a
+loaded host must not be spent from a client's deadline. `answered(socket)` is that wait. `restart` and
+`restart_clean` wait the same way. `stop` kills it (a killed broker persists nothing), `restart` starts a new process on the same
 socket, and `restart_clean` stops it with SIGTERM first, as systemd does, so what it persists comes back. `retained(filter)` subscribes, then publishes and subscribes to a marker topic; because the broker
 serves one connection in order, everything retained under the filter arrives before the marker. A broker
 whose queue for the client is full drops the marker like any other message, so `retained` asks for the marker
@@ -141,6 +143,7 @@ it.
 | `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so its age cannot be judged" | Fix the name. |
 | `manifest_dir` | `CARGO_MANIFEST_DIR` unset | "... is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest" | Run under cargo. |
 | `broker::Process::start` | `mosquitto` missing or exits early | Spawn panic, or "mosquitto exited before it reported ready: STATUS" | Install `mosquitto`; read its stderr in the test output. A test that needs a broker never skips. |
+| `broker::Broker::up`, `restart`, `restart_clean`, `answered` | No CONNECT answer within 30 s | "the broker never answered a CONNECT" | Read its stderr in the test output. |
 | `broker::Process::stop_clean` | No CONNECT answer, `mosquitto` ignores SIGTERM for 30 s, or exits with a failure | "the broker never answered a CONNECT", "mosquitto ignored SIGTERM for ...", "mosquitto did not exit cleanly: STATUS" | Read its stderr in the test output. |
 | `broker::*` | No acknowledgement or message within 30 s | "the broker never acknowledged the subscription", "no message arrived", "the end marker never arrived" | Investigate the broker. |
 | `otlp::Sink::expect` | Needles not seen in time | "the sink never received [...]; got ..." | The code under test did not push. |

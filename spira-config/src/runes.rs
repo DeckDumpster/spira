@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn partitions_stamp_moves_with_the_roster_a_deletion_and_a_rewrite() {
         let ws = testkit::TempDir::new("spira-config-runes-stamp");
-        write_rune(&ws, "ops", "RUNE_LABELS=ops\n");
+        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
         let first = partitions_stamp(&ws, None);
         assert_eq!(first, partitions_stamp(&ws, None));
         write_rune(&ws, "builder", "RUNE_LABELS=spira\n");
@@ -778,11 +778,11 @@ mod tests {
     #[test]
     fn rune_names_sorts_and_strips_extension() {
         let ws = testkit::TempDir::new("spira-config-runes-names");
-        write_rune(&ws, "ops", "RUNE_LABELS=ops\n");
+        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         assert_eq!(
             rune_names(&ws),
-            vec!["builder".to_string(), "ops".to_string()]
+            vec!["builder".to_string(), "warden".to_string()]
         );
     }
 
@@ -899,8 +899,8 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-roster-elastic");
         write_rune(&ws, "batcher", "RUNE_ELASTIC=1\n");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "ops", "RUNE_LABELS=ops\n");
-        assert_eq!(spira_runes(&ws, None), "builder ops batcher");
+        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
+        assert_eq!(spira_runes(&ws, None), "builder warden batcher");
     }
 
     #[test_id(tj8mxe3)]
@@ -931,14 +931,18 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-partitions");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         write_rune(&ws, "czar", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "ops", "RUNE_LABELS=ops\nRUNE_EXCLUDE_LABELS=no-ops\n");
+        write_rune(
+            &ws,
+            "warden",
+            "RUNE_LABELS=warden\nRUNE_EXCLUDE_LABELS=no-warden\n",
+        );
         write_rune(&ws, "human", "RUNE_CALL=manual\n");
         let got = rune_partitions(&ws, None);
         assert_eq!(
             got,
             vec![
                 ("spira,plan".to_string(), "".to_string()),
-                ("ops".to_string(), "no-ops".to_string()),
+                ("warden".to_string(), "no-warden".to_string()),
             ]
         );
     }
@@ -949,7 +953,7 @@ mod tests {
         let ws = testkit::TempDir::new("spira-config-runes-for-labels");
         write_rune(&ws, "builder", "RUNE_LABELS=spira,plan\n");
         write_rune(&ws, "shadow", "RUNE_LABELS=spira,plan\n");
-        write_rune(&ws, "ops", "RUNE_LABELS=ops\n");
+        write_rune(&ws, "warden", "RUNE_LABELS=warden\n");
         assert_eq!(
             runes_for_labels(&ws, "spira,plan"),
             vec!["builder".to_string(), "shadow".to_string()]
@@ -996,7 +1000,7 @@ mod tests {
             "claude-opus-5"
         );
         assert_eq!(
-            persona_model_from_doc(Some(&doc), "ops", "claude-opus-5"),
+            persona_model_from_doc(Some(&doc), "warden", "claude-opus-5"),
             "claude-opus-5"
         );
     }
@@ -1084,7 +1088,7 @@ mod tests {
     fn bare_references_skips_guarded_names_but_keeps_required_ones() {
         // SPIRA_SCOPE_LABEL appears TWICE — once as the `:+` condition, once bare INSIDE
         // its own body — and must be exempt both times; SPIRA_INCIDENT_LABEL is bare and
-        // required. This is ops.rune's own real shape.
+        // required. This is warden.rune's own real shape.
         let refs =
             bare_references(r#"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL"#);
         assert_eq!(refs, vec!["SPIRA_INCIDENT_LABEL".to_string()]);
@@ -1117,7 +1121,7 @@ mod tests {
     #[test]
     fn rune_predicate_refuses_rather_than_widen_on_an_unresolved_bare_reference() {
         let dir = testkit::TempDir::new("rune-predicate-refuse");
-        write_rune(&dir, "ops", "RUNE_LABELS=\"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL\"\nRUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL\"\n");
+        write_rune(&dir, "warden", "RUNE_LABELS=\"${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_INCIDENT_LABEL\"\nRUNE_EXCLUDE_LABELS=\"spira-poison,$SPIRA_ASK_LABEL\"\n");
         // No spira.toml under this fixture, and no real conf.d registry beside it either
         // — `rune_label_overlay` resolves to an EMPTY map (its own documented
         // "resolution failure" fallback), so every bare reference reads as unresolved.
@@ -1126,9 +1130,9 @@ mod tests {
             ("SPIRA_INCIDENT_LABEL", None),
             ("SPIRA_ASK_LABEL", None),
         ]);
-        let err = rune_predicate(&dir, "ops").unwrap_err();
+        let err = rune_predicate(&dir, "warden").unwrap_err();
         drop(env);
-        assert_eq!(err.rune, "ops");
+        assert_eq!(err.rune, "warden");
         assert_eq!(err.var, "RUNE_LABELS");
         assert_eq!(err.reference, "SPIRA_INCIDENT_LABEL");
         assert!(err.to_string().contains("SPIRA_INCIDENT_LABEL"));
@@ -1419,7 +1423,6 @@ mod tests {
                 "groomer",
                 "mender",
                 "mimir",
-                "ops",
                 "pilgrim",
                 "root-cause",
                 "skuld",

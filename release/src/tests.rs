@@ -3140,6 +3140,30 @@ fn completion_adds_a_newly_shipped_persona_to_an_explicit_roster_and_no_other() 
     assert_eq!(roster("[spira]\nid_prefix = \"sp\"\n"), None);
 }
 
+#[test_id(tsblfcw)]
+#[test]
+fn completion_takes_a_retired_persona_off_an_explicit_roster() {
+    let tmp = TempDir::new("complete-unroster");
+    let new = tree_declaring(&tmp.path().join("new"), &[]);
+    std::fs::create_dir_all(new.join("spira/runes")).unwrap();
+    file(&new.join("spira/runes/builder.rune"), "");
+    let roster = |cfg: &str| {
+        let cfg: toml::Table = cfg.parse().unwrap();
+        config_delta::complete(&[cfg], &new, None, None)
+            .unwrap()
+            .and_then(|d| d.replaced.get("spira.runes").cloned())
+    };
+    assert_eq!(
+        roster("[spira]\nrunes = [\"builder\", \"ops\"]\n"),
+        Some(toml::Value::Array(vec!["builder".into()]))
+    );
+    assert_eq!(
+        roster("[spira]\nrunes = \"ops builder\"\n"),
+        Some(toml::Value::String("builder".into()))
+    );
+    assert_eq!(roster("[spira]\nrunes = [\"builder\"]\n"), None);
+}
+
 #[test_id(tcbo04k)]
 #[test]
 fn a_release_shipping_source_check_over_one_that_does_not_rosters_it_and_gives_it_a_model() {

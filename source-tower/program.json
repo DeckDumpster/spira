@@ -12,7 +12,6 @@
     "alarm",
     "clear",
     "drain-check",
-    "prompt",
     "log"
   ],
   "default_answers": {
@@ -24,7 +23,6 @@
     "sweep.gate": "{}",
     "sweep.idle": "{}",
     "sweep.report": "{}",
-    "prompt": "{}",
     "log": "{}"
   }
 }

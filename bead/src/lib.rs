@@ -28,9 +28,10 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
     declined_reason, draft_body, draft_dispositions, draft_key, held, notes, proposed_body,
-    replace_heading, replaced_by, replacements, Disposition, Draft, DraftMark, Kind, Replacement,
-    Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX, DECLINE_WITHDRAWN_NOTE_PREFIX,
-    HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
+    replace_heading, replaced_by, replacements, with_depends, Disposition, Draft, DraftMark, Kind,
+    Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
+    DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
+    HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
     depends_line, depends_raw, drafts_run_on, headed, heading, heading_lines,
@@ -835,6 +836,17 @@ pub fn review_filed_from(description: &str) -> Option<(String, String)> {
         })?;
     let (filer, bound) = line.rsplit_once(of)?.1.split_once(" filed from ")?;
     Some((filer.to_string(), bound.to_string()))
+}
+
+/// The (follow-up, bound bead) a follow-up's review names; `None` for a split piece's and any
+/// other request.
+pub fn followup_filed_from(description: &str) -> Option<(String, String)> {
+    description.lines().find_map(|l| {
+        let line = l.strip_prefix("Review ")?.strip_suffix(FOLLOWUP_WORDS.1)?;
+        let (followup, _) = line.split_once(" (\"")?;
+        let (_, bound) = line.rsplit_once(" filed from ")?;
+        Some((followup.to_string(), bound.to_string()))
+    })
 }
 
 pub const INTENT_HEADING: &str = "## Intent";

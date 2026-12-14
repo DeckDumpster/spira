@@ -2387,7 +2387,7 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(w.join("log"));
                 r.rune.builds = builds;
                 if !declared.is_empty() {
-                    r.rune.name = "ops".into();
+                    r.rune.name = "czar".into();
                 }
                 r.rune.env = declared.iter().map(|k| k.to_string()).collect();
                 if builds {
@@ -2421,20 +2421,20 @@ pub(crate) mod verdict_run {
 
     #[test_id(tq5h8cz)]
     #[test]
-    fn an_ops_launch_without_the_run_root_is_refused_before_the_model_starts_and_charges_no_attempt(
+    fn a_czar_launch_without_the_run_root_is_refused_before_the_model_starts_and_charges_no_attempt(
     ) {
         let err = session_launch(false, &["SPIRA_RUN"], None).unwrap_err();
         assert!(
-            err.contains("Harness") && err.contains("SPIRA_RUN") && err.contains("ops"),
+            err.contains("Harness") && err.contains("SPIRA_RUN") && err.contains("czar"),
             "{err}"
         );
     }
 
     #[test_id(tr9d3ka)]
     #[test]
-    fn an_ops_launch_carries_the_run_root_it_declares_and_a_builder_launch_does_not() {
-        let ops = session_launch(false, &["SPIRA_RUN"], Some("run/spira")).unwrap();
-        assert_eq!(ops.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
+    fn a_czar_launch_carries_the_run_root_it_declares_and_a_builder_launch_does_not() {
+        let czar = session_launch(false, &["SPIRA_RUN"], Some("run/spira")).unwrap();
+        assert_eq!(czar.get("SPIRA_RUN").map(String::as_str), Some("run/spira"));
         let builder = session_launch(false, &[], Some("run/spira")).unwrap();
         assert!(
             !builder.contains_key("SPIRA_RUN") && !builder.contains_key("SPIRA_PROD"),
@@ -2491,7 +2491,7 @@ pub(crate) mod verdict_run {
             .map(|d| format!("claude_config_dir = \"{}\"\n", d.display()))
             .unwrap_or_default();
         format!(
-            "[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.ops]\nmodel = \"claude-x\"\n"
+            "[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.czar]\nmodel = \"claude-x\"\n"
         )
     }
 
@@ -2612,7 +2612,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(twlsmsg)]
     #[test]
-    fn a_builder_session_signs_in_from_its_runes_configured_directory_and_ops_does_not() {
+    fn a_builder_session_signs_in_from_its_runes_configured_directory_and_czar_does_not() {
         let root = testkit::TempDir::new("dwarf-signin");
         let dir = signed_in_dir(root.path());
         let over = builder_names(Some(&dir));
@@ -2621,8 +2621,8 @@ pub(crate) mod verdict_run {
             builder.get("CLAUDE_CONFIG_DIR"),
             Some(&dir.display().to_string())
         );
-        let ops = session_env_signed(root.path(), "ops", &over, None);
-        assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
+        let czar = session_env_signed(root.path(), "czar", &over, None);
+        assert!(!czar.contains_key("CLAUDE_CONFIG_DIR"), "{czar:?}");
     }
 
     struct Launched(Mutex<Vec<(String, Vec<String>)>>);
@@ -2646,7 +2646,7 @@ pub(crate) mod verdict_run {
         testkit::write_exe(&program, "#!/bin/sh\n");
         let program = program.display().to_string();
         let over = format!(
-            "[persona.builder]\nmodel = \"{model}\"\nagent = \"{program}\"\n[persona.ops]\nmodel = \"ops-model\"\n"
+            "[persona.builder]\nmodel = \"{model}\"\nagent = \"{program}\"\n[persona.czar]\nmodel = \"czar-model\"\n"
         );
         (program, over)
     }
@@ -2704,7 +2704,7 @@ pub(crate) mod verdict_run {
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].0, program);
         assert_eq!(model_of(&seen[0].1), "own-model");
-        let (res, seen) = launch_of(root.path(), "ops", &over);
+        let (res, seen) = launch_of(root.path(), "czar", &over);
         res.unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_ne!(seen[0].0, program);
@@ -2715,7 +2715,7 @@ pub(crate) mod verdict_run {
             "{:?}",
             seen[0].0
         );
-        assert_eq!(model_of(&seen[0].1), "ops-model");
+        assert_eq!(model_of(&seen[0].1), "czar-model");
     }
 
     #[test_id(tdpyfju)]
@@ -2727,45 +2727,6 @@ pub(crate) mod verdict_run {
         let e = res.unwrap_err();
         assert!(e.contains("absent/own-agent"), "{e}");
         assert!(seen.is_empty(), "{seen:?}");
-    }
-
-    #[test_id(t9pdpz9)]
-    #[test]
-    fn a_sweep_runs_its_personas_own_agent() {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = testkit::TempDir::new("dwarf-sweep-own-agent");
-        let (program, over) = agent_named(root.path(), "own-agent", "own-model");
-        let launched = Launched(Default::default());
-        let mut vars = crate::tests::complete_vars();
-        vars.insert("SPIRA_REPO".into(), "shared".into());
-        vars.insert(
-            "SPIRA_RUN".into(),
-            root.path().join("run").display().to_string(),
-        );
-        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
-        let cwd = std::env::current_dir().unwrap();
-        let res = with_run_launching(
-            vars,
-            &NoBd,
-            Dirty(vec![]),
-            &Lc,
-            &|| 0,
-            &Live(0),
-            &Mute::default(),
-            &launched,
-            "",
-            |r| {
-                r.rune = Rune::from_vars("builder", &Default::default());
-                r.resolve_sign_in()?;
-                Ok::<i32, String>(r.sweep(None))
-            },
-        );
-        std::env::set_current_dir(cwd).unwrap();
-        res.unwrap();
-        let seen = launched.0.lock().unwrap();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!(seen[0].0, program);
-        assert_eq!(model_of(&seen[0].1), "own-model");
     }
 
     #[test_id(t4juzvk)]
@@ -3038,7 +2999,7 @@ pub(crate) mod verdict_run {
                 (h.to_string(), format!("[executor.far]{t}"))
             });
         format!(
-            "{a_tail}[launch_profile.A]\n{a_head}agent = \"{}\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nagent = \"{}\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"persona-model\"\nlaunch_policy = {policy}\n{extra}\n[persona.ops]\nmodel = \"ops-model\"\n",
+            "{a_tail}[launch_profile.A]\n{a_head}agent = \"{}\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nagent = \"{}\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"persona-model\"\nlaunch_policy = {policy}\n{extra}\n[persona.czar]\nmodel = \"czar-model\"\n",
             at("agent-a"),
             at("agent-b"),
         )
@@ -3338,7 +3299,7 @@ pub(crate) mod verdict_run {
     /// A persona with no launch policy whose sessions run on the registered executor `far`, with `keys` as its own.
     fn far_persona_over(root: &Path, keys: &str) -> String {
         format!(
-            "[executor.far]\ncommand = [\"{}/far\"]\n[persona.builder]\nmodel = \"persona-model\"\nexecutor = \"far\"\n{keys}\n[persona.ops]\nmodel = \"ops-model\"\n",
+            "[executor.far]\ncommand = [\"{}/far\"]\n[persona.builder]\nmodel = \"persona-model\"\nexecutor = \"far\"\n{keys}\n[persona.czar]\nmodel = \"czar-model\"\n",
             root.join("adapters").display()
         )
     }
@@ -5749,13 +5710,8 @@ pub(crate) mod verdict_run {
         }
     }
 
-    /// `decline()` or `sweep()` for `persona` with `live` of its dwarves running; the log lines it wrote.
-    fn at_live(
-        persona: &str,
-        rune_vars: &[(&str, &str)],
-        live: i64,
-        sweep: bool,
-    ) -> (Option<i32>, Vec<String>) {
+    /// `decline()` for `persona` with `live` of its dwarves running; the log lines it wrote.
+    fn at_live(persona: &str, rune_vars: &[(&str, &str)], live: i64) -> (Option<i32>, Vec<String>) {
         let d = testkit::TempDir::new("dwarf-single-flight");
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
@@ -5776,11 +5732,7 @@ pub(crate) mod verdict_run {
             "",
             |r| {
                 r.rune = Rune::from_vars(persona, &rv);
-                if sweep {
-                    Some(r.sweep(None))
-                } else {
-                    r.decline()
-                }
+                r.decline()
             },
         );
         let lines = sink.0.lock().unwrap().clone();
@@ -5790,7 +5742,7 @@ pub(crate) mod verdict_run {
     #[test_id(tnzkoi3)]
     #[test]
     fn a_persona_without_single_flight_does_not_decline_for_capacity() {
-        let (rc, lines) = at_live("mender", &[], 9, false);
+        let (rc, lines) = at_live("mender", &[], 9);
         assert!(
             !lines.iter().any(|l| l.contains("at capacity")),
             "{lines:?} {rc:?}"
@@ -5800,143 +5752,16 @@ pub(crate) mod verdict_run {
     #[test_id(te12u6o)]
     #[test]
     fn a_single_flight_persona_with_one_live_declines_at_capacity() {
-        let (rc, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 1, false);
+        let (rc, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 1);
         assert_eq!(rc, Some(0));
         assert!(
             lines.iter().any(|l| l.contains("at capacity (1/1)")),
             "{lines:?}"
         );
-        let (_, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 0, false);
+        let (_, lines) = at_live("warden", &[("RUNE_SINGLE_FLIGHT", "1")], 0);
         assert!(
             !lines.iter().any(|l| l.contains("at capacity")),
             "{lines:?}"
-        );
-    }
-
-    /// Reads every start record under the run directory while the session runs.
-    struct Records(PathBuf, Mutex<Vec<unit_model::fleet::StartRecord>>);
-    impl Launcher for Records {
-        fn run(&self, _: &SessionSpec, _: &Stop) -> i32 {
-            for e in std::fs::read_dir(&self.0).unwrap().flatten() {
-                if e.path().extension().is_some_and(|x| x == "start") {
-                    let body = std::fs::read_to_string(e.path()).unwrap();
-                    self.1
-                        .lock()
-                        .unwrap()
-                        .push(serde_json::from_str(&body).unwrap());
-                }
-            }
-            0
-        }
-    }
-
-    #[test_id(tpdn51r)]
-    #[test]
-    fn a_sweep_records_its_start_with_no_bead_while_it_runs_and_takes_the_record_with_it() {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = testkit::TempDir::new("dwarf-sweep-start-record");
-        let dir = signed_in_dir(root.path());
-        let run = root.path().join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        let launched = Records(run.clone(), Default::default());
-        let mut vars = super::super::complete_vars();
-        vars.insert("SPIRA_REPO".into(), "shared".into());
-        vars.insert("SPIRA_RUN".into(), run.display().to_string());
-        vars.insert(
-            "SPIRA_TOML".into(),
-            spec_over(root.path(), &builder_names(Some(&dir))),
-        );
-        let cwd = std::env::current_dir().unwrap();
-        let res = with_run_launching(
-            vars,
-            &NoBd,
-            Dirty(vec![]),
-            &Lc,
-            &|| 0,
-            &Live(0),
-            &Mute::default(),
-            &launched,
-            "",
-            |r| {
-                r.rune = Rune::from_vars("builder", &Default::default());
-                r.own_unit = "spira-ops.service".into();
-                r.resolve_sign_in()?;
-                Ok::<i32, String>(r.sweep(None))
-            },
-        );
-        std::env::set_current_dir(cwd).unwrap();
-        res.unwrap();
-        assert_eq!(
-            *launched.1.lock().unwrap(),
-            [unit_model::fleet::StartRecord {
-                rune: "builder".into(),
-                unit: "spira-ops.service".into(),
-                bead: None,
-                direction: None,
-            }]
-        );
-        let left = std::fs::read_dir(&run)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "start"))
-            .count();
-        assert_eq!(left, 0);
-    }
-
-    #[test_id(tizj5hw)]
-    #[test]
-    fn a_second_sweep_of_one_persona_declines_while_one_is_live() {
-        let (rc, lines) = at_live("ops", &[], 1, true);
-        assert_eq!(rc, Some(0));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("at capacity (1/1), not sweeping")),
-            "{lines:?}"
-        );
-    }
-
-    #[test_id(t6h9lbr)]
-    #[test]
-    fn a_sweep_of_a_rune_with_a_named_config_dir_launches_on_it() {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = testkit::TempDir::new("dwarf-sweep-signin");
-        let dir = signed_in_dir(root.path());
-        let cap = Capture(Default::default());
-        let mut vars = super::super::complete_vars();
-        vars.insert("SPIRA_REPO".into(), "shared".into());
-        vars.insert(
-            "SPIRA_RUN".into(),
-            root.path().join("run").display().to_string(),
-        );
-        vars.insert(
-            "SPIRA_TOML".into(),
-            spec_over(root.path(), &builder_names(Some(&dir))),
-        );
-        let cwd = std::env::current_dir().unwrap();
-        let res = with_run_launching(
-            vars,
-            &NoBd,
-            Dirty(vec![]),
-            &Lc,
-            &|| 0,
-            &Live(0),
-            &Mute::default(),
-            &cap,
-            "",
-            |r| {
-                r.rune = Rune::from_vars("builder", &Default::default());
-                r.resolve_sign_in()?;
-                Ok::<i32, String>(r.sweep(None))
-            },
-        );
-        std::env::set_current_dir(cwd).unwrap();
-        res.unwrap();
-        let envs = cap.0.lock().unwrap();
-        assert_eq!(envs.len(), 1, "{envs:?}");
-        assert_eq!(
-            envs[0].get("CLAUDE_CONFIG_DIR"),
-            Some(&dir.display().to_string())
         );
     }
 

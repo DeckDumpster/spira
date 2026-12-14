@@ -48,7 +48,7 @@ RUNE_LABELS=""
 RUNE_EXCLUDE_LABELS=""
 
 # THE STATUTE BOOK, IN FULL, AT START. This is the line the whole file exists for. `law-`
-# only: SOPs are how to fix a production event and Ops is the persona that executes one, so
+# only: SOPs are how to fix a production event, so
 # a growing shelf of runbooks does not get charged to a session that will never run a
 # runbook — the same split builder.rune makes, for the same reason.
 RUNE_MEMORY_PREFIXES="law-"
@@ -79,7 +79,7 @@ RUNE_STATUTE_CORE="law-escalate-decisions-not-problems,law-escalations-carry-the
 # OPUS, AND THE REMIT IS WHY. "Its remit is unbounded" (per the operator, 2026-08-30): this
 # is the session that works a design out, reads across seven repositories, decides what to
 # escalate and what to decompose, and answers a question typed with one thumb. That is the
-# judgement end of the work, not the procedure end — the opposite of the Ops trade, where a
+# judgement end of the work, not the procedure end — the opposite of running a procedure, where a
 # cheap model matching a runbook off a shelf is exactly right.
 #
 # IT IS ALSO THE EXPENSIVE CHOICE, AND KNOWINGLY. The account's five-hour window is Spira's

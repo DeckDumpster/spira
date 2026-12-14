@@ -2,7 +2,7 @@
 
 `reconciler` holds the deterministic duties of the host: for each gap between what the host should look
 like and what it does look like, a decider on the scheduler (`deciders/<name>/`) takes one bounded
-step, or hands the gap to Ops after grace. The library supplies what those deciders and the programs
+step, or files the gap as an incident after grace. The library supplies what those deciders and the programs
 under them read and run; there is no program and no `reconciler` task.
 One standing duty sits beside them: the hold sweep, its own scheduler task (`hold-sweep`). Hysteresis comes from
 `reconciler-engine`; desired values come from `desired-state`.

@@ -125,14 +125,6 @@ impl Env {
         }
     }
 
-    pub fn place(&self) -> crate::persona_ops::Place<'_> {
-        crate::persona_ops::Place {
-            run_dir: &self.run_dir,
-            lc_socket: &self.lc_socket,
-            units: self.units.as_deref(),
-        }
-    }
-
     pub fn triggers(&self) -> crate::triggers::Place<'_> {
         crate::triggers::Place {
             run_dir: &self.run_dir,

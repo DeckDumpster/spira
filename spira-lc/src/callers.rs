@@ -1804,6 +1804,23 @@ pub fn drop_cmd(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer
 /// while an open bead still depends on it, takes it out of every unfinished batch, then closes it
 /// through [`close`] as DROPPED with the reason. Terminal and rowless beads are refused.
 pub fn drop_bead(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
+    drop_work(args, true, m, bd)
+}
+
+/// [`drop_bead`] that releases whatever waits on `id`: for a lane whose items nothing will
+/// finish, so a dependent left behind would wait for ever.
+pub fn drop_releasing_dependents(
+    id: &str,
+    reason: &str,
+    actor: &str,
+    m: &mut dyn Machine,
+    bd: &mut dyn Bd,
+) -> Answer {
+    let args = [id, "--reason", reason, "--actor", actor].map(String::from);
+    drop_work(&args, false, m, bd)
+}
+
+fn drop_work(args: &[String], guard: bool, m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
     const USE: &str = "drop-bead <bead-id> --reason <text> [--actor <name>]";
     let (mut id, mut reason, mut actor) = (None, None, "drop".to_string());
     let mut i = 0;
@@ -1847,7 +1864,7 @@ pub fn drop_bead(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answe
         }
     }
     match bd.blocking_dependents(&id) {
-        Ok(d) if !d.is_empty() => {
+        Ok(d) if guard && !d.is_empty() => {
             return refused(format!(
                 "{} would be released without a decision: {}",
                 if d.len() == 1 {

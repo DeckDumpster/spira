@@ -533,7 +533,7 @@ mod tests {
     fn a_harness_verdict_files_the_defect_for_ops_and_sends_no_mail() {
         let rig = Rig::answered(Kind::Harness, "");
         acted_without_mail(&rig);
-        assert_eq!(files_for(&rig, "ops"), 1);
+        assert_eq!(files_for(&rig, "warden"), 1);
     }
 
     #[test_id(tw5bk3a)]

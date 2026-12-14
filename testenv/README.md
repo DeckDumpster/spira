@@ -378,8 +378,9 @@ endpoint answers, the daemon is rootless and enforces the CPU and pids limits (i
 and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. Any failure ends
 `VERDICT FAULT rc=2 reason=container-backend` naming the backend, the endpoint, the cause and the fix, and
 Podman is never tried instead. `container-backend.check.json` and `<tier>.container-backend.json` in the results
-record the backend, endpoint, daemon ID and image ID at the check and at each tier's container; a difference is
-a `container-backend` fault. A Docker tier gets the mounts, environment, CPU share and pids limit a Podman tier
+record the backend, endpoint, daemon identity and image ID at the check and at each tier's container; a difference is
+a `container-backend` fault. The daemon's identity is the `Name`, `DockerRootDir` and endpoint of `docker info`, never
+its `ID`, which podman's Docker API changes on every call; a daemon that reports no identity is refused. A Docker tier gets the mounts, environment, CPU share and pids limit a Podman tier
 gets and nothing added; the warm cache is an overlay volume on the daemon, so the tier reads it and writes its
 own layer. Docker has no `run --timeout`, so a watchdog process outside `testenv` removes the container once
 it ends or reaches its bound, first writing how it ended to `<tier>.container-backend.exit`, which `testenv`

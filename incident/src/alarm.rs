@@ -214,12 +214,12 @@ pub fn hold(
 
 /// [`hold`] for a condition with no declared end; `Ok(false)` is one not due.
 pub fn note(
-    reporter: &Reporter,
+    out: &dyn Retain,
     state_path: &Path,
     reference: &str,
     title: &str,
 ) -> Result<bool, String> {
-    hold(reporter, state_path, reference, title, None, now_epoch()).map(|t| t.due)
+    hold(out, state_path, reference, title, None, now_epoch()).map(|t| t.due)
 }
 
 /// What the Fenrir page of a held alarm is made of.
@@ -334,7 +334,7 @@ pub enum Raised {
 /// threshold, and records the attempt when one was due. It files nothing.
 pub fn raise(
     env: &intake::Env,
-    reporter: &Reporter,
+    out: &dyn Retain,
     mailer: &dyn Mailer,
     clock: &dyn Clock,
     title: &str,
@@ -347,7 +347,7 @@ pub fn raise(
     let provenance = env.provenance();
     let now = clock.now();
     let held = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
-        let tally = hold(reporter, &state_path, &reference, title, None, now)?;
+        let tally = hold(out, &state_path, &reference, title, None, now)?;
         let paging = Paging {
             fenrir_at: env.fenrir_at,
             exempt: env.fenrir_exempt,
