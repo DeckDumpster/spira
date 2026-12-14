@@ -7,7 +7,8 @@ extern crate spira_test_id;
 use incident::alarm::REMINDER_S;
 use incident::alarm::{clear, note, raise, Raised};
 use incident::intake::{now_epoch, Env};
-use incident::real::{RealClock, RealMailer};
+use incident::ports::Mailer;
+use incident::real::RealClock;
 use incident::recovery::ended;
 use runtime::ports::VirtualClock;
 use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
@@ -207,15 +208,93 @@ fn intake_in(dir: &std::path::Path) -> Env {
     }
 }
 
+/// The operator questions asked, as subject and body.
+#[derive(Default)]
+struct Recorded(std::cell::RefCell<Vec<(String, String)>>);
+
+impl Mailer for Recorded {
+    fn send_operator_question(&self, subject: &str, _: &str, body: &str) -> bool {
+        self.0.borrow_mut().push((subject.into(), body.into()));
+        true
+    }
+}
+
+#[test_id(tj3t85y)]
+#[test]
+fn an_event_the_intake_holds_pages_once_at_the_threshold_and_never_when_exempt() {
+    let lane = HeldLane::serving("held-fenrir");
+    let config = lane.store.dir().join("config.toml");
+    let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
+    let run = lane.store.dir().join("run");
+    let text: String = std::fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("mail_kinds ") {
+            true => format!("mail_kinds = \"{}\"\n", kinds.display()),
+            false => l.replace("/fixture/userhome/spira/run", &run.display().to_string()) + "\n",
+        })
+        .collect();
+    std::fs::write(&config, text).unwrap();
+    let raise = |title: &str, exempt: &str| {
+        for _ in 0..5 {
+            let out = lane
+                .command(&testkit::bin_exe("incident"))
+                .args(["file", title, "-"])
+                .env("SPIRA_FENRIR_AT", "2")
+                .env("SPIRA_FENRIR_EXEMPT", exempt)
+                .env("SPIRA_INCIDENT_UNIT", "spira-x.service")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+    };
+
+    raise("the queue wedged", "");
+    raise("a quiet thing", "1");
+
+    let pages = operator_mail(lane.store.dir().path());
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert!(
+        pages[0].contains("the queue wedged")
+            && pages[0].contains("recurred 2 times")
+            && pages[0].contains("Filed by spira-x.service on "),
+        "{}",
+        pages[0]
+    );
+}
+
+/// Every message in the operator's mailbox under `dir`.
+fn operator_mail(dir: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.ends_with("operator/new") || path.ends_with("operator/cur") {
+            out.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()),
+            );
+        } else if path.is_dir() {
+            out.extend(operator_mail(&path));
+        }
+    }
+    out
+}
+
 #[test_id(t03p3cn)]
 #[test]
 fn a_condition_raised_ten_times_is_noted_once() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-raise"));
     let (env, writer) = (intake_in(d.path()), on(&broker));
 
+    let mailer = Recorded::default();
+
     let raised: Vec<_> = (0..10)
-        .map(|_| raise(&env, &writer, &RealMailer, &RealClock, "DOLT DROP", b"body"))
+        .map(|_| raise(&env, &writer, &mailer, &RealClock, "DOLT DROP", b"body"))
         .collect();
+
+    assert_eq!(mailer.0.borrow().len(), 1, "{:?}", mailer.0.borrow());
 
     assert_eq!(raised[0], Ok(Raised::Noted));
     assert!(

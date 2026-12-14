@@ -379,8 +379,8 @@ pub fn alarm(site: &Site, input: &str) -> Result<String, String> {
             priority,
             reference,
             cause,
-            if_due,
             escalates,
+            ..
         } => {
             let cfg = spira_config::process::cfg;
             let mut found =
@@ -389,15 +389,7 @@ pub fn alarm(site: &Site, input: &str) -> Result<String, String> {
                     .reference(&reference)
                     .cause(cause);
             found.fenrir_exempt = !escalates;
-            let raised = if if_due {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i64);
-                incident::alarm_if_due(site.run_dir, now, &found) != incident::AlarmOutcome::Failed
-            } else {
-                incident::alarm(&found)
-            };
-            if raised {
+            if incident::alarm(&found) {
                 Ok(reference)
             } else {
                 Err(format!("{ALARM}: {reference} was not filed"))
