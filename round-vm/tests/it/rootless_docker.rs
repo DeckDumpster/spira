@@ -214,20 +214,24 @@ mod check_containers {
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
+    /// A name no other run of the body has, in this process or another: it names what a run
+    /// puts on the daemon and on disk. The pid alone repeats across the sandbox's pid
+    /// namespaces.
+    fn run_name() -> String {
+        let scratch = testkit::TempDir::new("round-vm-cut");
+        let name = scratch.path().file_name().unwrap();
+        name.to_str().unwrap().to_string()
+    }
+
     /// A directory the daemon, outside the test sandbox, can mount: the sandbox's `/tmp` is its
     /// own, the build directory is not.
     struct Shared(PathBuf);
 
     impl Shared {
-        fn new() -> Shared {
+        fn new(run: &str) -> Shared {
             let target = std::env::current_exe().unwrap();
-            let dir = target
-                .ancestors()
-                .nth(3)
-                .unwrap()
-                .join(format!("round-vm-cut-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = target.ancestors().nth(3).unwrap().join(run);
+            std::fs::create_dir(&dir).unwrap();
             Shared(dir)
         }
     }
@@ -249,8 +253,17 @@ mod check_containers {
             .unwrap_or_default()
     }
 
-    /// An image of the host's static busybox, loaded into the daemon, under its digest.
-    fn image(daemon: &Daemon, dir: &Path) -> String {
+    /// A run's own image name, removed from the daemon with the run.
+    struct Tag<'a>(&'a Daemon, String);
+
+    impl Drop for Tag<'_> {
+        fn drop(&mut self) {
+            docker(self.0, &["rmi", &self.1]);
+        }
+    }
+
+    /// An image of the host's static busybox, loaded into the daemon as `name`, under its digest.
+    fn image(daemon: &Daemon, dir: &Path, name: &str) -> String {
         let busybox = on_path("busybox");
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -268,7 +281,6 @@ mod check_containers {
             .status()
             .unwrap();
         assert!(packed.success());
-        let name = "localhost/round-vm-cut-check";
         done(daemon, &["import", tar.to_str().unwrap(), name]);
         let digests = done(
             daemon,
@@ -345,9 +357,12 @@ mod check_containers {
         }
     }
 
-    fn policy(image: &str, timeout: &str) -> RoundRun {
+    fn policy(run_name: &str, image: &str, timeout: &str) -> RoundRun {
         let pinned = format!("img@sha256:{}", "1".repeat(64));
-        let check = serde_json::to_string("trap '' TERM; while :; do sleep 1; done").unwrap();
+        let check = serde_json::to_string(&format!(
+            ": {run_name}; trap '' TERM; while :; do sleep 1; done"
+        ))
+        .unwrap();
         let mut run = CheckPolicy::parse(
             "r",
             &format!(
@@ -508,13 +523,29 @@ mod check_containers {
     #[test]
     fn a_cut_or_cancelled_check_leaves_no_container_on_the_daemon_and_keeps_any_other() {
         let _env = testkit::env_read();
+        cut_and_cancel(&need());
+    }
+
+    #[test_id(t538y1p)]
+    #[test]
+    fn two_runs_of_the_cut_and_cancel_body_on_one_daemon_do_not_touch_each_other() {
+        let _env = testkit::env_read();
         let daemon = need();
-        let shared = Shared::new();
-        let image = image(&daemon, &shared.0);
+        std::thread::scope(|s| {
+            s.spawn(|| cut_and_cancel(&daemon));
+            s.spawn(|| cut_and_cancel(&daemon));
+        });
+    }
+
+    fn cut_and_cancel(daemon: &Daemon) {
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tag = Tag(daemon, format!("localhost/{run}"));
+        let image = image(daemon, &shared.0, &tag.1);
         let unrelated = Unrelated(
-            &daemon,
+            daemon,
             done(
-                &daemon,
+                daemon,
                 &[
                     "run",
                     "--detach",
@@ -527,8 +558,8 @@ mod check_containers {
             ),
         );
 
-        let cut = Home::new(&daemon, &shared.0, "cut");
-        let mut pass = cut.pass(&policy(&image, "timeout = 1\n"));
+        let cut = Home::new(daemon, &shared.0, "cut");
+        let mut pass = cut.pass(&policy(&run, &image, "timeout = 1\n"));
         let id = pass.started(&cut);
         assert_eq!(cut.expire(), "-k 5 1");
         pass.entry.wait();
@@ -540,31 +571,28 @@ mod check_containers {
             cut.result("check.slow.out"),
             cut.result("isolation.refused")
         );
-        assert!(
-            !held(&daemon, &id),
-            "the cut check's container {id} is left"
-        );
+        assert!(!held(daemon, &id), "the cut check's container {id} is left");
         assert_eq!(cut.result("check.slow.unremoved"), "");
-        assert!(running(&daemon, &unrelated.1));
+        assert!(running(daemon, &unrelated.1));
 
-        let cancelled = Home::new(&daemon, &shared.0, "cancelled");
-        let mut pass = cancelled.pass(&policy(&image, ""));
+        let cancelled = Home::new(daemon, &shared.0, "cancelled");
+        let mut pass = cancelled.pass(&policy(&run, &image, ""));
         let id = pass.started(&cancelled);
         // What an executor's `stop` does: end the pass's processes, then remove what they left.
         pass.entry.kill();
-        assert!(running(&daemon, &id), "the container outlives its client");
+        assert!(running(daemon, &id), "the container outlives its client");
         let reaped = cancelled
             .command(testkit::bin_exe("round-vm").as_os_str())
             .arg("reap-checks")
             .output()
             .unwrap();
-        let left = held(&daemon, &id);
+        let left = held(daemon, &id);
         if left {
-            docker(&daemon, &["rm", "--force", &id]);
+            docker(daemon, &["rm", "--force", &id]);
         }
         assert!(!left, "the cancelled check's container is left: {reaped:?}");
         // The daemon's own answer for an ID it no longer holds is what confirms a removal.
         assert!(reaped.status.success(), "{reaped:?}");
-        assert!(running(&daemon, &unrelated.1));
+        assert!(running(daemon, &unrelated.1));
     }
 }
