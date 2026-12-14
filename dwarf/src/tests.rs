@@ -1819,6 +1819,75 @@ pub(crate) mod verdict_run {
         assert_eq!(base, "claim-base");
     }
 
+    /// What the session port was launched with, and what its scratch held at that moment.
+    struct ScratchAtLaunch {
+        dir: PathBuf,
+        seen: Mutex<Vec<(Vec<String>, Option<usize>)>>,
+    }
+    impl Launcher for ScratchAtLaunch {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            let held = std::fs::read_dir(&self.dir).ok().map(|d| d.count());
+            self.seen.lock().unwrap().push((spec.args.clone(), held));
+            0
+        }
+    }
+
+    #[test_id(tdocdsy)]
+    #[test]
+    fn an_enforced_session_is_launched_on_an_empty_scratch_it_may_write_and_teardown_removes_it() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let work = testkit::TempDir::new("dwarf-scratch");
+        let w = work.path().to_path_buf();
+        let dir = Run::session_scratch(&w.join("run"), "sp-x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("draft-1.md"), "an earlier session's").unwrap();
+        let port = ScratchAtLaunch {
+            dir: dir.clone(),
+            seen: Default::default(),
+        };
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &port,
+            "",
+            |r| {
+                r.s.logf = Some(w.join("log"));
+                r.s.bead = "sp-x".into();
+                r.s.model_override = Some("m".into());
+                r.rune.enforced = true;
+                r.rune.tools = "Edit(/{{SCRATCH}}/**)".into();
+                let bin = w.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.conf.run = w.join("run");
+                let ran = r.session(&w).map_err(|a| format!("{a:?}"));
+                r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r.teardown(0);
+                ran
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let seen = port.seen.lock().unwrap();
+        let (args, held) = &seen[0];
+        assert_eq!(*held, Some(0), "the scratch at launch");
+        let rule = format!("Edit(/{}/**)", dir.display());
+        assert!(args.contains(&rule), "{rule}: {args:?}");
+        assert!(!dir.exists(), "teardown left {}", dir.display());
+    }
+
     #[test_id(tav6yvb)]
     #[test]
     fn the_env_the_session_port_receives_carries_the_worktree_tmpdir() {
@@ -6052,6 +6121,25 @@ pub(crate) mod verdict_run {
         };
         assert!(render(&mut r).is_ok(), "the prompt is written");
         std::fs::read_to_string(dir.path().join("sp-x.task.md")).unwrap()
+    }
+
+    #[test_id(tuf48dd)]
+    #[test]
+    fn a_rendered_prompt_names_the_scratch_the_session_may_write() {
+        let vars = [("RUNE_PERMISSIONS".to_string(), "enforced".to_string())];
+        let rune = Rune::from_vars("skuld", &vars.into_iter().collect());
+        let mut dir = PathBuf::new();
+        let task = rendered_task(&BlockedLc("sp-dep"), "spira", rune, |r| {
+            dir = Run::session_scratch(r.run_dir(), "sp-x");
+            std::fs::write(
+                r.home().join("runes/skuld.md"),
+                "<!-- task -->\nwrite under {{SCRATCH}} only",
+            )
+            .unwrap();
+            r.write_prompt(Path::new("w"), 0, "", "", "", &[])
+        });
+        let said = format!("write under {} only", dir.display());
+        assert!(task.contains(&said), "{said}: {task}");
     }
 
     #[test_id(t9iw13z)]

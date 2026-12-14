@@ -25,20 +25,8 @@ fn tools_of(persona: &str) -> Vec<String> {
     section.tools
 }
 
-fn glob(pat: &str, s: &str) -> bool {
-    match pat.split_once('*') {
-        None => pat == s,
-        Some((head, rest)) => s.strip_prefix(head).is_some_and(|tail| {
-            (0..=tail.len()).any(|i| tail.is_char_boundary(i) && glob(rest, &tail[i..]))
-        }),
-    }
-}
-
 pub(crate) fn allows(tools: &[String], cmd: &str) -> bool {
-    tools
-        .iter()
-        .filter_map(|t| t.strip_prefix("Bash(")?.strip_suffix(')'))
-        .any(|p| glob(p, cmd))
+    testkit::bash_allows(tools, cmd)
 }
 
 fn check(persona: &str, allowed: &[&str], refused: &[&str]) {

@@ -40,7 +40,7 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 | `RUNE_LEASE_MINUTES`, `RUNE_HEARTBEAT_SECONDS` | Claim lease length and renewal period. | 10, 30 |
 | `RUNE_TIMEOUT_SECONDS` | Wall-clock cap on the session; exit code 124 when reached. | none |
 | `RUNE_MEMORY_PREFIXES`, `RUNE_STATUTE_CORE` | Which statutes are rendered into the system prompt. | `law-`, `SPIRA_STATUTE_CORE` |
-| `RUNE_TOOLS` | The agent's allowed tools. | `Bash,Read,Edit,Write,Glob,Grep` |
+| `RUNE_TOOLS` | The agent's allowed tools. `{{SCRATCH}}` is the session's scratch directory, in this list and in the rune's prompt; a file write is admitted by an `Edit(..)` rule only. | `Bash,Read,Edit,Write,Glob,Grep` |
 | `RUNE_PROJECT_INSTRUCTIONS` | `none` limits the agent's settings sources to the user's. | repository instructions load |
 | `RUNE_SYSTEM_PROMPT` | `replace` or `append` the agent's own system prompt. | `append` |
 | `RUNE_STATIC_PROMPT` | Use the fixed-substitution brief (three tokens, named facts). | off |
@@ -91,6 +91,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/dwarf/<bead>.lease` | The heartbeat's current lease deadline as an epoch; removed at teardown. |
 | `<run>/<bead>.log` | The session trace: the agent's stream-JSON output, each attempt headed by a mark line. |
 | `<run>/<bead>.system.md`, `<run>/<bead>.task.md` | The rendered brief: system prompt and first message. |
+| `<run>/scratch/<bead>/` | An enforced session's scratch, outside every worktree: the files `work` reads a body from. Emptied at session start, removed at its end. |
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
 | `<run>/dwarf/<bead>.stop` | A stop request: one line of reason. |
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |

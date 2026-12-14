@@ -34,7 +34,7 @@ fn shipped_through_the_seam(name: &str) -> (Rune, Vec<String>) {
     let out = seam.call("_dwarf_snapshot", &vars);
     let snap = parse_snapshot(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", out.stderr));
     let rune = Rune::from_vars(name, &snap.vars);
-    let argv = rune.permission_args();
+    let argv = rune.permission_args(std::path::Path::new(SCRATCH));
     (rune, argv)
 }
 
@@ -85,4 +85,120 @@ fn an_enforced_rune_can_say_why_it_cannot_deliver() {
 fn a_bead_session_has_the_binaries_its_rune_declares() {
     let (rune, _) = shipped_through_the_seam("root-cause");
     assert_eq!(rune.bins, ["spira-lc", "queue", "batcher", "release"]);
+}
+
+const SCRATCH: &str = "srv/run/scratch/sp-a";
+/// The longest Bash command an enforced session was seen to run.
+const ANALYSABLE: usize = 9_910;
+const BODY_LEN: usize = 20_000;
+const PRESCRIBED: [(&str, &str); 4] = [
+    ("skuld", "work note "),
+    ("root-cause", "work note "),
+    ("steward", "work verdict "),
+    ("source-check", "work source-verdict gaps "),
+];
+
+/// One call a rune's prompt prescribes for a body: the Bash command, and the file it reads.
+#[derive(Debug)]
+struct Call {
+    command: String,
+    body_file: String,
+}
+
+/// Every body-taking call `name`'s prompt prescribes with `verb`, as it would be run for a
+/// `BODY_LEN` body.
+fn prescribed(name: &str, verb: &str) -> Vec<Call> {
+    let path = testkit::manifest_dir().join(format!("../spira/runes/{name}.md"));
+    let prompt = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("{{SCRATCH}}", SCRATCH);
+    let mut calls = Vec::new();
+    for line in prompt.lines() {
+        let indented = line.starts_with("    ").then(|| line.trim_start());
+        let Some(command) = indented.filter(|l| l.starts_with(verb)) else {
+            continue;
+        };
+        if let Some((_, tag)) = command.split_once("<<'") {
+            let tag = tag.trim_end_matches('\'');
+            calls.push(Call {
+                command: format!("{command}\n{}\n{tag}", "x".repeat(BODY_LEN)),
+                body_file: String::new(),
+            });
+            continue;
+        }
+        let file = command
+            .split_once("--body-file ")
+            .or_else(|| command.split_once(" - < "))
+            .map(|(_, f)| f.split_whitespace().next().unwrap().to_string());
+        if let Some(body_file) = file {
+            calls.push(Call {
+                command: command.to_string(),
+                body_file,
+            });
+        }
+    }
+    assert!(
+        !calls.is_empty(),
+        "{name}: the prompt prescribes no `{verb}` call with a body"
+    );
+    calls
+}
+
+#[test_id(t745ws7)]
+#[test]
+fn a_prescribed_body_travels_outside_the_bash_command() {
+    let mut carried = Vec::new();
+    for (name, verb) in PRESCRIBED {
+        for call in prescribed(name, verb) {
+            if call.command.len() >= ANALYSABLE {
+                carried.push(format!("{name}: {verb}{} characters", call.command.len()));
+            }
+        }
+    }
+    assert!(
+        carried.is_empty(),
+        "the command carries the body: {carried:#?}"
+    );
+}
+
+fn admits_bash(rules: &str, command: &str) -> bool {
+    testkit::bash_allows(&rules.split(',').collect::<Vec<_>>(), command)
+}
+
+/// The agent matches a file write against `Edit(..)` rules only: `//` is absolute, `./` the
+/// worktree.
+fn edit_admits(rules: &str, file: &str) -> bool {
+    rules
+        .split(',')
+        .filter_map(|r| r.strip_prefix("Edit(")?.strip_suffix("/**)"))
+        .any(|dir| {
+            let under = |root: &str| file.strip_prefix(root).is_some_and(|f| f.starts_with('/'));
+            match dir {
+                "." => file.starts_with("./") && !file.contains(".."),
+                _ => dir.strip_prefix('/').is_some_and(under),
+            }
+        })
+}
+
+#[test_id(ts55vsn)]
+#[test]
+fn a_rune_as_shipped_admits_every_call_its_prompt_prescribes_for_a_body() {
+    let mut refused = Vec::new();
+    for (name, verb) in PRESCRIBED {
+        let (_, argv) = shipped_through_the_seam(name);
+        let at = argv.iter().position(|a| a == "--allowedTools").unwrap();
+        let rules = &argv[at + 1];
+        assert!(!admits_bash(rules, "work file t"), "{name}: {rules}");
+        assert!(!edit_admits(rules, "srv/elsewhere/x"), "{name}: {rules}");
+        for call in prescribed(name, verb) {
+            if !admits_bash(rules, &call.command) {
+                refused.push(format!("{name}: the command of {verb}"));
+            }
+            if !edit_admits(rules, &call.body_file) {
+                refused.push(format!("{name}: writing {:?} for {verb}", call.body_file));
+            }
+        }
+    }
+    refused.dedup();
+    assert!(refused.is_empty(), "no rule admits: {refused:#?}");
 }

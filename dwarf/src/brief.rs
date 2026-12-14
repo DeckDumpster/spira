@@ -1216,6 +1216,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1288,7 +1289,11 @@ mod tests {
     #[test]
     fn the_steward_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
         let t = Tokens {
-            single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into())],
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("SCRATCH", "s".into()),
+            ],
             ..Default::default()
         };
         let p = render_prompt(include_str!("../../spira/runes/steward.md"), &t, None);
@@ -1359,6 +1364,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1366,7 +1372,7 @@ mod tests {
         let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
         for said in [
             "\n    observation: \"<the draft line>\" | <why it is stale and harmless>\n",
-            "\n    finding: <text>\n    LEDGER\n",
+            "\n    finding: <text>\n",
             "about another item's state or branch is a dated observation",
             "as an `observation` row, which is not counted, when it would not change what the builder builds",
             "as a `false` premise when it would mislead the builder about what to build",
@@ -1411,6 +1417,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1652,7 +1659,7 @@ mod tests {
     #[test]
     fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
         for name in ["skuld", "source-check", "steward"] {
-            let argv = shipped(name).permission_args();
+            let argv = shipped(name).permission_args(std::path::Path::new("run/scratch/sp-a"));
             assert!(
                 argv.windows(2)
                     .any(|w| w == ["--permission-mode", "dontAsk"]),
@@ -1676,6 +1683,9 @@ mod tests {
             let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
             let admits = |c: &str| allows(&tools, c) && !allows(&denied, c);
             for tool in &tools {
+                if tool == "Edit(/{{SCRATCH}}/**)" {
+                    continue;
+                }
                 assert!(
                     !["Bash", "Edit", "Write"].contains(&tool.split('(').next().unwrap())
                         || tool.starts_with("Bash("),

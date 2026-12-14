@@ -134,14 +134,20 @@ carrying its `Depends:` line. A draft never tells the builder to file anything.
 
 ## Leaving the draft
 
-Each item is one note on your bead, headed with its title:
+Each item is one note on your bead, headed with its title. Write the note with the Write tool to
+a new file under `{{SCRATCH}}`, the one place you can write:
 
-    work note - <<'DRAFT'
     ### Draft: <title>
 
     ## Outcome
     ...
-    DRAFT
+
+then record it, naming that file:
+
+    work note --body-file {{SCRATCH}}/draft-1.md
+
+Every note on your bead is left this way, never as text inside the command, each from its own new
+file (`draft-2.md`, `amend-1.md`, …).
 
 Several items are several notes. If something an item rests on cannot be settled from the
 code and the law, end that note with one line `Open: <the question>; default: <what you
@@ -160,11 +166,9 @@ When a waiting item already has the outcome asked for, leave one note naming it:
 blank line, then the new evidence to add to it (the exact error lines, references and counts that
 item does not hold yet).
 
-    work note - <<'AMEND'
     ### Amend <survivor-id>: <title>
 
     <the evidence to add>
-    AMEND
 
 `<title>` is the reviewed item's title verbatim when you review one (a follow-up or a split piece;
 what is said of a follow-up here holds for both), else the request's own title. The
@@ -186,12 +190,10 @@ When a waiting item has the outcome asked for but its body as it stands is wrong
 of evidence, send the whole new body. The heading names the item, and its title is the item's own,
 verbatim (`work open-items` prints it), not the request's.
 
-    work note - <<'REPLACE'
     ### Replace <id>: <the item's title>
 
     ## Outcome
     ...
-    REPLACE
 
 The body is a whole item as under `## The item`, `## Build` included, with its `Depends:` line
 and, if needed, its `Open:` line: nothing of the old body is kept. Applying it files no edge, so
