@@ -524,7 +524,7 @@ for cid_file in "$HOME"/"#,
     [ -e "$cid_file" ] || continue
     rec="${cid_file%.cid}"
     if [ -s "$cid_file" ] && [ ! -e "$rec" ]; then
-        printf 'round-vm: the CI entry: container %s could not be removed: %s records no daemon\n' "$(cat "$cid_file")" "$rec" >&2
+        printf 'round-vm: the CI entry: container %s could not be removed: %s records no daemon; remove the container by hand, then delete %s\n' "$(cat "$cid_file")" "$rec" "$cid_file" >&2
     elif ctr_reap "$rec" "" 'the CI entry'; then
         continue
     fi

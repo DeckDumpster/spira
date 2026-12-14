@@ -857,8 +857,13 @@ impl EntryRecord {
 
     /// The daemon that started the container, never the one declared now.
     fn backend(&self) -> Result<Backend, String> {
-        let text = fs::read_to_string(&self.daemon_file)
-            .map_err(|e| format!("{} records no daemon: {e}", self.daemon_file.display()))?;
+        let text = fs::read_to_string(&self.daemon_file).map_err(|e| {
+            format!(
+                "{} records no daemon ({e}); remove the container by hand, then delete {}",
+                self.daemon_file.display(),
+                self.cid_file.display()
+            )
+        })?;
         // Written by bash's `%q`.
         let value = |key: &str| {
             text.lines()
@@ -1420,6 +1425,37 @@ mod tests {
         let left = reap_entry_containers(home.path(), &|_| panic!("no daemon is recorded"));
         assert!(left[0].contains("abc123"), "{left:?}");
         assert!(cid.exists());
+    }
+
+    #[test_id(t6u4qx5)]
+    #[test]
+    fn a_removal_that_outlasts_the_callers_deadline_keeps_the_record_and_names_the_id() {
+        let home = dir("entry-late");
+        let remote = LocalRemote {
+            home: home.path().to_path_buf(),
+        };
+        let cid = home.path().join(ENTRY_CID_FILE);
+        fs::write(&cid, "abc123").unwrap();
+        fs::write(
+            home.path().join(entry_record!()),
+            "SPIRA_CONTAINER_BACKEND=podman\nSPIRA_DOCKER_HOST=''\n",
+        )
+        .unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        SCRIPTED_ENTRY_DAEMON.set(Some(std::sync::Arc::new(move |_: &[String]| {
+            let _ = held.lock().unwrap().recv();
+            Ok(reply(1, "", "cannot say"))
+        })));
+        let left = remote.halt(None, true, Some(Duration::ZERO));
+        SCRIPTED_ENTRY_DAEMON.set(None);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(
+            left[0].contains("abc123") && left[0].contains("not confirmed"),
+            "{left:?}"
+        );
+        assert!(cid.exists(), "an unconfirmed removal keeps the record");
+        drop(release);
     }
 
     #[test_id(th4dmfh)]
