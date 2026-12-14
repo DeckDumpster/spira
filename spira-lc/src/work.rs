@@ -7347,7 +7347,7 @@ mod tests {
         };
         let owed = || {
             let review = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP);
-            let sorted = review.sort_reviews(true, &world).ok().expect("judged");
+            let sorted = review.sort_reviews(true, &world).expect("judged");
             review.passes_owed(&sorted.now, &world).unwrap().len()
         };
         assert_eq!(owed(), 1);
