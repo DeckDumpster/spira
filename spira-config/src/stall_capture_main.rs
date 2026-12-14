@@ -14,7 +14,7 @@
 //! exit is the child's.
 
 use spira_config::bounded::{bounded_for, EXIT_DEADLINE};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
@@ -225,9 +225,11 @@ impl CpuWait {
 /// wait channel is charged the time since the poll before. The larger of the two is its wait.
 #[derive(Default)]
 struct IoWait {
-    threads: HashMap<u32, ThreadIo>,
+    threads: BTreeMap<u32, ThreadIo>,
     polled_at: Duration,
     unreadable: Option<String>,
+    /// Why a thread in uninterruptible sleep could not be told blocked on block IO or not.
+    unjudged: Option<String>,
 }
 
 #[derive(Default)]
@@ -244,11 +246,13 @@ impl IoWait {
         each_thread(proc, root, |thread| {
             let read = thread.and_then(|(tid, dir)| Ok((tid, sample_io(&dir)?)));
             match read {
-                Ok((tid, (blocked, accounted))) => {
+                Ok((tid, sample)) => {
                     let seen = self.threads.entry(tid).or_default();
-                    seen.accounted = seen.accounted.max(accounted);
-                    if blocked {
-                        seen.sampled += interval;
+                    seen.accounted = seen.accounted.max(sample.accounted);
+                    match sample.blocked {
+                        Ok(true) => seen.sampled += interval,
+                        Ok(false) => {}
+                        Err(e) => self.unjudged = Some(format!("wchan: {}", why(&e))),
                     }
                 }
                 Err(e) => self.unreadable = Some(why(&e)),
@@ -261,8 +265,14 @@ impl IoWait {
     }
 }
 
-/// Whether the thread is blocked on block IO now, and the block-IO wait the kernel accounted to it.
-fn sample_io(task: &str) -> std::io::Result<(bool, Duration)> {
+struct Sample {
+    /// Whether the thread is blocked on block IO now.
+    blocked: std::io::Result<bool>,
+    /// The block-IO wait the kernel has accounted to it.
+    accounted: Duration,
+}
+
+fn sample_io(task: &str) -> std::io::Result<Sample> {
     let read = |f: &str| std::fs::read_to_string(format!("{task}/{f}"));
     let stat = read("stat")?;
     // fields from 3 (state) on follow the command name, which may itself hold spaces and ')'
@@ -272,15 +282,17 @@ fn sample_io(task: &str) -> std::io::Result<(bool, Duration)> {
         .split_whitespace();
     let state = fields.next();
     let ticks: u64 = fields.nth(38).and_then(|f| f.parse().ok()).unwrap_or(0);
-    let blocked = state == Some("D") && {
-        let wchan = read("wchan")?;
+    let blocked = if state == Some("D") {
         // a compiler-split function is named `<function>.<suffix>`
-        BLOCK_IO_WCHANS.contains(&wchan.trim_end().split('.').next().unwrap_or_default())
+        read("wchan")
+            .map(|w| BLOCK_IO_WCHANS.contains(&w.trim_end().split('.').next().unwrap_or_default()))
+    } else {
+        Ok(false)
     };
-    Ok((
+    Ok(Sample {
         blocked,
-        Duration::from_secs(ticks) / ticks_per_second() as u32,
-    ))
+        accounted: Duration::from_secs(ticks) / ticks_per_second() as u32,
+    })
 }
 
 fn ticks_per_second() -> libc::c_long {
@@ -383,6 +395,9 @@ fn say_waits(out: &mut impl Write, proc: &str, pid: u32, wall: Duration, waits: 
         _ => Ok(io),
     };
     say_wait(out, "io-wait", "on block IO", io, wall);
+    if let Some(e) = &waits.io.unjudged {
+        say(out, &format!("io-wait: unreadable: {e}"));
+    }
 }
 
 fn capture(out: &mut impl Write, pid: u32, path: Option<std::ffi::OsString>, watch: &Watch) {
@@ -676,7 +691,7 @@ mod tests {
         let root = proc.path().to_str().unwrap();
         task(&proc, 10, 10, "D", "folio_wait_bit_common");
         std::fs::write(proc.path().join("10/task/10/children"), "11").unwrap();
-        task(&proc, 10, 12, "D", "blk_io_schedule");
+        task(&proc, 10, 12, "D", "folio_wait_bit_common.isra.0");
         task(&proc, 11, 11, "D", "__wait_on_buffer");
         let mut io = IoWait::default();
         assert_eq!(io.poll_in(root, 10, s(2)), s(6));
@@ -695,6 +710,23 @@ mod tests {
         task_accounted(&proc, 10, 10, "D", "folio_wait_bit_common", ticks);
         let waited = IoWait::default().poll_in(proc.path().to_str().unwrap(), 10, s(1));
         assert_eq!(waited, s(4));
+    }
+
+    #[test_id(tz9o3y9)]
+    #[test]
+    fn a_wait_channel_that_cannot_be_read_is_said_and_keeps_the_accounted_wait() {
+        let proc = testkit::TempDir::new("io-wait-no-wchan");
+        let ticks = 4 * ticks_per_second() as u64;
+        task_accounted(&proc, 10, 10, "D", "", ticks);
+        std::fs::remove_file(proc.path().join("10/task/10/wchan")).unwrap();
+        let mut out = Vec::new();
+        let root = proc.path().to_str().unwrap();
+        let s = Duration::from_secs;
+        say_waits(&mut out, root, 10, s(12), &mut Waits::default());
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("io-wait: 4.00s of its 12.00s"), "{out}");
+        let line = "stall-capture: io-wait: unreadable: wchan: No such file or directory\n";
+        assert!(out.contains(line), "{out}");
     }
 
     #[test_id(tw56lbp)]
