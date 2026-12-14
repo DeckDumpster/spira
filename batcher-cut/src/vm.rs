@@ -1291,9 +1291,10 @@ impl<'a> VmRunner<'a> {
         Ok(())
     }
 
-    /// Did the corpus run end without a verdict the round can be judged on?
+    /// Did the corpus run end without a verdict, or a pass or rerun never reach the executor?
     pub fn harness_fault(&self) -> bool {
-        self.harness_fault
+        // round-vm writes the marker as it exits, so ask after `close`.
+        self.harness_fault || self.results.join("runner.unavailable").is_file()
     }
 
     /// Tells round-vm the round is done with the VM and waits for it to release it.

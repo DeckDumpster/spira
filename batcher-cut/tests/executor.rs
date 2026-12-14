@@ -336,6 +336,7 @@ fn a_rerun_the_executor_cannot_reach_answers_no_verdict() {
     assert_eq!(probe, None, "{}\n{}", f.calls(), stderr_of(&r));
     assert_eq!(r.probe_faults().len(), 1);
     r.close();
+    assert!(r.harness_fault());
     assert!(r.results.join("runner.unavailable").is_file());
     assert!(!f.dir.path().join("state/pool.json").exists());
 }
