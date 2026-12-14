@@ -23,7 +23,7 @@ pub const TIER_RECORD: &str = "container-backend";
 const CHECK_RECORD: &str = "container-backend.check.json";
 // not a path: the mount point inside the throwaway container that removes a run directory
 const HELPER_MOUNT: &str = "/d";
-const DAEMON_ID: &str = "{{.ID}}";
+pub(crate) const INFO: [&str; 3] = ["info", "--format", "{{json .}}"];
 const EXIT_FORMAT: &str = "{{.State.Status}} {{.State.ExitCode}}";
 // A `wait` on a container not yet started returns at once, so the start is waited for first. How
 // it ended is written down before the removal: the parent may only read after it.
@@ -153,6 +153,18 @@ impl DockerCli for ProcDocker {
     }
 }
 
+/// What tells one daemon from another in a `docker info` answer, or None when it does not say.
+/// Not `ID`: podman's Docker API makes a new one on every call.
+pub fn daemon_identity(endpoint: &str, info: &str) -> Option<String> {
+    let info: serde_json::Value = serde_json::from_str(info.trim()).ok()?;
+    let field = |k: &str| info[k].as_str().filter(|v| !v.is_empty());
+    Some(format!(
+        "name={} root={} endpoint={endpoint}",
+        field("Name")?,
+        field("DockerRootDir")?
+    ))
+}
+
 #[derive(Default)]
 struct State {
     daemon_id: String,
@@ -208,11 +220,11 @@ impl Docker {
         self.ask(a).ok()
     }
 
-    /// The daemon's ID, or the line saying why it did not answer.
-    fn daemon_id(&self) -> Result<String, String> {
-        let o = self.ask(&["info", "--format", DAEMON_ID]);
+    /// `docker info`, or the line saying why the daemon did not answer.
+    fn info(&self) -> Result<String, String> {
+        let o = self.ask(&INFO);
         match o.rc {
-            0 => Ok(o.output.trim().to_string()),
+            0 => Ok(o.output),
             127 => Err(self.unfit(
                 &format!("the docker client is not runnable ({})", o.output.trim()),
                 "Put the pinned environment's docker client on PATH",
@@ -227,16 +239,18 @@ impl Docker {
         }
     }
 
-    fn fit(&self) -> Result<String, String> {
-        let o = self.ask(&["info", "--format", "{{json .}}"]);
-        if o.rc != 0 {
-            self.daemon_id()?;
-            return Err(self.unfit(
-                &format!("`docker info` failed ({})", last_line(&o.output)),
+    fn identity(&self, info: &str) -> Result<String, String> {
+        daemon_identity(self.cli.endpoint(), info).ok_or_else(|| {
+            self.unfit(
+                "the daemon reports no Name and DockerRootDir",
                 "Check the daemon",
-            ));
-        }
-        let info: serde_json::Value = serde_json::from_str(o.output.trim()).map_err(|e| {
+            )
+        })
+    }
+
+    fn fit(&self) -> Result<String, String> {
+        let answer = self.info()?;
+        let info: serde_json::Value = serde_json::from_str(answer.trim()).map_err(|e| {
             self.unfit(
                 &format!("`docker info` did not answer JSON ({e})"),
                 "Check the daemon's version",
@@ -259,11 +273,7 @@ impl Docker {
                 ));
             }
         }
-        info["ID"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| self.unfit("the daemon reports no ID", "Check the daemon"))
+        self.identity(&answer)
     }
 
     /// The ID `image` has on the daemon; an absent one is pulled first when `pull` allows it.
@@ -373,7 +383,7 @@ impl Docker {
                 "Run the tier through a run, which checks the backend first",
             ));
         };
-        let daemon = self.daemon_id()?;
+        let daemon = self.identity(&self.info()?)?;
         if daemon != checked_daemon {
             return Err(self.unfit(
                 &format!("the daemon is {daemon}, not {checked_daemon} the check found"),
@@ -713,7 +723,8 @@ pub mod scripted {
     pub struct Daemon {
         pub calls: Vec<Vec<String>>,
         pub info: serde_json::Value,
-        pub daemon_id: String,
+        /// Answer a new `ID` on every `info`, as podman's Docker API does.
+        pub fresh_ids: bool,
         pub images: BTreeMap<String, String>,
         pub pullable: BTreeMap<String, String>,
         pub containers: Vec<Ctr>,
@@ -725,7 +736,6 @@ pub mod scripted {
         pub down: Option<i32>,
         pub starts: Vec<(String, Option<Duration>)>,
         pub create_reports_image: Option<String>,
-        pub daemon_id_after_check: Option<String>,
         pub exec_rc: i32,
         pub exec_output: String,
         /// What a started tier does, given its `create` arguments; its answer is the exit code.
@@ -742,10 +752,15 @@ pub mod scripted {
     }
 
     pub const ENDPOINT: &str = "unix:///run/user/1000/docker.sock";
+    pub fn identity() -> String {
+        format!("name=host root=store endpoint={ENDPOINT}")
+    }
 
     pub fn fit_info(id: &str) -> serde_json::Value {
         json!({
             "ID": id,
+            "Name": "host",
+            "DockerRootDir": "store",
             "SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"],
             "CpuCfsQuota": true,
             "PidsLimit": true,
@@ -759,7 +774,7 @@ pub mod scripted {
                 daemon: Mutex::new(Daemon {
                     calls: vec![],
                     info: fit_info("daemon-1"),
-                    daemon_id: "daemon-1".into(),
+                    fresh_ids: false,
                     images: [("i".to_string(), "sha256:aaaa".to_string())].into(),
                     pullable: BTreeMap::new(),
                     containers: vec![],
@@ -770,7 +785,6 @@ pub mod scripted {
                     down: None,
                     starts: vec![],
                     create_reports_image: None,
-                    daemon_id_after_check: None,
                     exec_rc: 0,
                     exec_output: String::new(),
                     on_start: None,
@@ -832,10 +846,14 @@ pub mod scripted {
             }
             let w: Vec<&str> = a.iter().map(String::as_str).collect();
             match w.as_slice() {
-                ["info", "--format", "{{json .}}"] => ok(&d.info.to_string()),
-                ["info", "--format", "{{.ID}}"] => {
-                    let id = d.daemon_id_after_check.clone();
-                    ok(&id.unwrap_or_else(|| d.daemon_id.clone()))
+                ["info", "--format", format] => {
+                    if d.fresh_ids {
+                        d.info["ID"] = json!(format!("daemon-{}", d.calls.len()));
+                    }
+                    match *format {
+                        "{{.ID}}" => ok(d.info["ID"].as_str().unwrap_or_default()),
+                        _ => ok(&d.info.to_string()),
+                    }
                 }
                 ["image", "inspect", "--format", _, image] => match d.images.get(*image) {
                     Some(id) => ok(id),
@@ -1092,6 +1110,32 @@ mod tests {
         );
     }
 
+    #[test_id(td3ybz0)]
+    #[test]
+    fn a_daemon_that_answers_a_new_id_on_every_info_call_starts_its_tier() {
+        let s = Scripted::new();
+        s.with(|d| d.fresh_ids = true);
+        let root = testkit::TempDir::new("docker-fresh-id");
+        let d = docker(&s);
+        d.check_backend(&["i".to_string()], root.path()).unwrap();
+        let out = d.run_once(&request("t-gate", root.path()));
+        assert_eq!(out.rc, 0, "{}", out.output);
+        assert_eq!(s.daemon.lock().unwrap().starts.len(), 1);
+    }
+
+    #[test_id(tfhg8f7)]
+    #[test]
+    fn a_daemon_that_does_not_say_which_it_is_is_refused_at_the_check() {
+        for missing in ["Name", "DockerRootDir"] {
+            let s = Scripted::new();
+            s.with(|d| d.info[missing] = json!(""));
+            let root = testkit::TempDir::new("docker-anonymous");
+            let e = checked(&s, root.path()).unwrap_err();
+            assert!(e.contains("reports no Name and DockerRootDir"), "{e}");
+            assert!(!root.join(CHECK_RECORD).exists(), "{missing}");
+        }
+    }
+
     #[test_id(tcd8nyq)]
     #[test]
     fn a_fit_daemon_is_recorded_with_its_id_and_each_images_id() {
@@ -1102,7 +1146,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(root.join(CHECK_RECORD)).unwrap()).unwrap();
         assert_eq!(rec["backend"], "docker");
         assert_eq!(rec["endpoint"], scripted::ENDPOINT);
-        assert_eq!(rec["daemon_id"], "daemon-1");
+        assert_eq!(rec["daemon_id"], scripted::identity());
         assert_eq!(rec["images"]["i"], "sha256:aaaa");
     }
 
@@ -1328,12 +1372,15 @@ mod tests {
     #[test]
     fn a_tier_that_finds_another_image_or_daemon_than_the_check_did_never_starts() {
         type Break = fn(&mut scripted::Daemon);
-        let cases: [(&str, Break); 2] = [
+        let cases: [(&str, Break); 3] = [
             ("image", |d: &mut scripted::Daemon| {
                 d.create_reports_image = Some("sha256:cccc".into())
             }),
             ("daemon", |d: &mut scripted::Daemon| {
-                d.daemon_id_after_check = Some("daemon-2".into())
+                d.info["DockerRootDir"] = json!("other-store")
+            }),
+            ("daemon", |d: &mut scripted::Daemon| {
+                d.info["Name"] = json!("other-host")
             }),
         ];
         for (what, brk) in cases {
@@ -1384,7 +1431,7 @@ mod tests {
             (
                 Some("docker"),
                 Some(scripted::ENDPOINT),
-                Some("daemon-1"),
+                Some(scripted::identity().as_str()),
                 Some("sha256:aaaa")
             )
         );
