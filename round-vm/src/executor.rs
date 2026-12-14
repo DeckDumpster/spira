@@ -815,6 +815,10 @@ mod tests {
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 77,
             testenv_network: spira_config::testenv_network::Network::Offline,
+            testenv_security: spira_config::testenv_security::FixtureSecurity::Site(vec![
+                "--cap-add".into(),
+                "AUDIT_CONTROL".into(),
+            ]),
             tailscale: false,
             post_guard_secs: 60,
             ctr_fit_secs: 12,
@@ -856,6 +860,7 @@ mod tests {
                 testenv_limits: "testenv_suite_cap = 600\n".into(),
                 pids_limit: 77,
                 testenv_network: "offline".into(),
+                testenv_fixture_security: vec!["--cap-add".into(), "AUDIT_CONTROL".into()],
                 tailscale: false,
                 post_guard_secs: 60,
                 lint: true,

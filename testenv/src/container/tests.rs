@@ -305,6 +305,7 @@ fn conf(root: &str) -> Conf {
         cpus: None,
         pids_limit: 32768,
         network: Network::Default,
+        security: FixtureSecurity::Builtin,
         queue_timeout: 900,
         queue_poll: 5,
         heartbeat: 60,
@@ -1278,8 +1279,6 @@ fn up_boots_with_the_label_limit_and_volumes_and_records_its_caller() {
             "--cidfile",
             "tmp/n1.cid",
             "--systemd=true",
-            "--cap-add",
-            "AUDIT_CONTROL",
             "--pids-limit",
             "32768",
             "--network",
@@ -1288,6 +1287,8 @@ fn up_boots_with_the_label_limit_and_volumes_and_records_its_caller() {
             "spira.testenv=1",
             "--volume",
             "wt:/workspace:z",
+            "--cap-add",
+            "AUDIT_CONTROL",
             "--security-opt",
             "unmask=/proc/*",
             "--security-opt",
@@ -2637,14 +2638,14 @@ fn flag_values(run: &[String], flag: &str) -> Vec<String> {
         .collect()
 }
 
-#[test_id(t41v9et)]
+#[test_id(twk8qdr)]
 #[test]
-fn up_on_docker_asks_for_the_capability_and_confinement_changes_the_limits_and_an_isolated_network_only(
+fn up_on_docker_under_builtin_asks_for_no_capability_only_confinement_limits_and_an_isolated_network(
 ) {
     let f = docker_fake();
     assert_eq!(docker_up(&f, &[]), 0);
     let run = &f.calls_with("run")[0];
-    assert_eq!(flag_values(run, "--cap-add"), ["AUDIT_CONTROL"]);
+    assert!(flag_values(run, "--cap-add").is_empty(), "{run:?}");
     assert_eq!(
         flag_values(run, "--security-opt"),
         ["systempaths=unconfined", "apparmor=unconfined"]
@@ -2672,6 +2673,46 @@ fn up_on_docker_asks_for_the_capability_and_confinement_changes_the_limits_and_a
         IMAGE_ID,
         "the container runs the ID the lookup resolved"
     );
+}
+
+const SITE: [&str; 4] = [
+    "--security-opt",
+    "seccomp=/etc/spira/fixture seccomp.json",
+    "--cap-add",
+    "SYS_ADMIN",
+];
+
+#[test_id(t3m6qs2)]
+#[test]
+fn up_under_a_site_value_passes_its_words_as_written_in_place_of_the_builtin_options() {
+    for docker in [true, false] {
+        for network in [Network::Default, Network::Offline] {
+            let f = if docker {
+                docker_fake()
+            } else {
+                let f = Fake::new();
+                booting(&f);
+                f
+            };
+            let c = Conf {
+                security: FixtureSecurity::Site(args(&SITE)),
+                network,
+                ..conf("h")
+            };
+            let rc =
+                Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"]));
+            assert_eq!(rc, 0, "{}", f.errs());
+            let run = &f.calls_with("run")[0];
+            assert!(run.windows(4).any(|w| w == args(&SITE)), "{run:?}");
+            assert_eq!(flag_values(run, "--cap-add"), ["SYS_ADMIN"]);
+            assert_eq!(
+                flag_values(run, "--security-opt"),
+                ["seccomp=/etc/spira/fixture seccomp.json"]
+            );
+            let offline = flag_values(run, "--network") == ["none"];
+            assert_eq!(offline, network == Network::Offline, "{run:?}");
+        }
+    }
 }
 
 #[test_id(tkm25yu)]

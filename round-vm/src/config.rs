@@ -6,6 +6,7 @@
 //! still read straight from the environment, with their existing defaults, on every call.
 
 use spira_config::testenv_network::Network;
+use spira_config::testenv_security::FixtureSecurity;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -76,6 +77,8 @@ pub struct Config {
     pub pids_limit: u64,
     /// The fixture network profile every pass's testenv and bubblewrap probe run under.
     pub testenv_network: Network,
+    /// The fixture security arguments every pass's testenv, its sandbox probe included, runs under.
+    pub testenv_security: FixtureSecurity,
     /// `spira.tailscale` on the controller, which every pass's frozen config declares.
     pub tailscale: bool,
     /// How long the VM waits for the unit-test job after the cap clock stops before killing it.
@@ -129,6 +132,7 @@ pub(crate) struct Fields {
     pub testenv_limits: String,
     pub pids_limit: u64,
     pub testenv_network: Network,
+    pub testenv_security: FixtureSecurity,
     pub tailscale: bool,
     pub post_guard_secs: u64,
     pub vm_budget_secs: u64,
@@ -313,6 +317,7 @@ impl Config {
             testenv_limits: testenv_limits()?,
             pids_limit: must_cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,
             testenv_network: Network::declared().map_err(|e| format!("round-vm: {e}"))?,
+            testenv_security: FixtureSecurity::declared().map_err(|e| format!("round-vm: {e}"))?,
             tailscale: spira_config::funnel::tailscale_on(&must_cfg("SPIRA_TAILSCALE")?)
                 .map_err(|e| format!("round-vm: {e}"))?,
             post_guard_secs: num_env("SPIRA_ROUND_VM_POST_GUARD_SECS", 600)?,
@@ -362,6 +367,7 @@ impl Config {
             testenv_limits: f.testenv_limits,
             pids_limit: f.pids_limit,
             testenv_network: f.testenv_network,
+            testenv_security: f.testenv_security,
             tailscale: f.tailscale,
             post_guard_secs: f.post_guard_secs,
             vm_budget_secs: f.vm_budget_secs,
@@ -524,6 +530,7 @@ mod tests {
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 4096,
             testenv_network: Network::Default,
+            testenv_security: FixtureSecurity::Builtin,
             tailscale: true,
             post_guard_secs: 600,
             vm_budget_secs: 300,

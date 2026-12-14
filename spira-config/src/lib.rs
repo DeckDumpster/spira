@@ -138,6 +138,7 @@ pub mod suite_header;
 pub mod target;
 pub mod test_review_ledger;
 pub mod testenv_network;
+pub mod testenv_security;
 pub mod ticked;
 pub mod unit;
 pub mod unit_tier;
@@ -1446,6 +1447,22 @@ fn require_known_network_profile(root: &toml::Value) -> Result<(), String> {
     declared.map_or(Ok(()), |v| testenv_network::Network::parse(v).map(drop))
 }
 
+/// The registry types the key as a list, so what its elements may name is checked here, at `set`.
+fn require_usable_fixture_security(root: &toml::Value) -> Result<(), String> {
+    let declared = root
+        .get("spira")
+        .and_then(|s| s.get(registry::field_of(testenv_security::SECURITY_KEY)))
+        .and_then(|v| v.as_array());
+    let Some(declared) = declared else {
+        return Ok(());
+    };
+    let words: Vec<String> = declared
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    testenv_security::FixtureSecurity::parse(&words).map(drop)
+}
+
 fn validate_value(
     mut root: toml::Value,
     reg: &registry::Registry,
@@ -1456,6 +1473,7 @@ fn validate_value(
     require_executors_resolve(&root)?;
     launch::require_policies_resolve(&root)?;
     require_known_network_profile(&root)?;
+    require_usable_fixture_security(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).

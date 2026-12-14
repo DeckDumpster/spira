@@ -203,18 +203,21 @@ fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_namin
 
 /// The host script's preflight, run under bash with a scripted client on a minimal path.
 fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path) -> (i32, String) {
-    preflight_under("default", home, cache_home, limits, tag, bin)
+    preflight_under("default", BUILTIN, home, cache_home, limits, tag, bin)
 }
+
+const BUILTIN: &str = "[\"builtin\"]";
 
 fn preflight_under(
     network: &str,
+    security: &str,
     home: &Path,
     cache_home: &str,
     limits: &str,
     tag: &str,
     bin: &Path,
 ) -> (i32, String) {
-    let mut args: Vec<&str> = vec![
+    let args: Vec<&str> = vec![
         "-s",
         "--",
         "127.0.0.1",
@@ -249,8 +252,8 @@ fn preflight_under(
         "5",
         network,
         "true",
+        security,
     ];
-    args.truncate(34);
     let mut c = Command::new("bash")
         .args(&args)
         .env_clear()
@@ -432,7 +435,17 @@ fn preflight_refuses_a_missing_or_unknown_network_profile_before_any_checkout() 
         "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
     );
     let at = cache.path().to_str().unwrap();
-    let under = |network| preflight_under(network, home.path(), at, "limits", "", cache.path());
+    let under = |network| {
+        preflight_under(
+            network,
+            BUILTIN,
+            home.path(),
+            at,
+            "limits",
+            "",
+            cache.path(),
+        )
+    };
     let (_, err) = under("offline");
     assert!(err.contains("PHASE checkout"), "positive control: {err}");
     for bad in ["", "bridge"] {
@@ -441,4 +454,33 @@ fn preflight_refuses_a_missing_or_unknown_network_profile_before_any_checkout() 
         assert!(err.contains("testenv network profile"), "{bad:?}: {err}");
         assert!(!err.contains("PHASE checkout"), "{bad:?}: {err}");
     }
+}
+
+#[test_id(tcybosx)]
+#[test]
+fn preflight_refuses_a_missing_fixture_security_value_before_any_checkout() {
+    let home = testkit::TempDir::new("ci-pf-home-sec");
+    let cache = cargo_dir("ci-pf-cache-sec");
+    testkit::write_exe(
+        cache.path().join("bin/podman"),
+        "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
+    );
+    let at = cache.path().to_str().unwrap();
+    let under = |security| {
+        preflight_under(
+            "default",
+            security,
+            home.path(),
+            at,
+            "limits",
+            "",
+            cache.path(),
+        )
+    };
+    let (_, err) = under(r#"["--privileged"]"#);
+    assert!(err.contains("PHASE checkout"), "positive control: {err}");
+    let (rc, err) = under("");
+    assert_eq!(rc, 2, "{err}");
+    assert!(err.contains("testenv fixture security profile"), "{err}");
+    assert!(!err.contains("PHASE checkout"), "{err}");
 }

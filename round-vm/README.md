@@ -222,7 +222,8 @@ and is the same in every call of one run. The adapter answers by exit status:
 the results, `round-bins/` for the binaries, `round-work/.runtime/spira/tsd/` for the time series, and the
 files `round-runner.out`, `round-batch.out`, `round-batch.err` and `round-setup.log`, the same layout a
 pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `toolchain`, `components`,
-`cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`, `tailscale`,
+`cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`,
+`testenv_fixture_security` (a list of engine argument words), `tailscale`,
 `post_guard_secs`, `lint`,
 `image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`
 and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
@@ -415,7 +416,18 @@ Without `--base` neither runs.
 The script refuses with `IMAGE-ABSENT`, exit 3, when the machine's container store lacks the image the
 tree needs: a round never builds its image. It prints `SETUP-SLOW` when the time from its start to the
 suites exceeds `SPIRA_ROUND_VM_SETUP_ALARM_SECS`, which means something was built or fetched that the
-template should hold. When the suites run past the cap it writes `over-cap guard=suites-cap ...` to
+template should hold.
+
+The `image` phase then proves the sandbox. It starts a real fixture of the round's image with
+`testenv container up` under the round's frozen config, so it has the controller's
+`SPIRA_TESTENV_FIXTURE_SECURITY` and `SPIRA_TESTENV_NETWORK` exactly as every suite's fixture does, waits for
+its init and `spirauser`'s user session (asking for up to 30 seconds), runs `bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc
+true` in it as `spirauser`, and removes it. Each failure exits 3 before any suite, carrying the engine's or
+`bwrap`'s own words: `BWRAP-PROBE-START-FAILED` (the fixture did not start, a rejected profile included),
+`BWRAP-PROBE-SESSION-FAILED` (the user session did not come up) and `BWRAP-PROBE-FAILED` (`bwrap` was
+refused). A site qualifies its own security value by this probe passing.
+
+When the suites run past the cap it writes `over-cap guard=suites-cap ...` to
 `round-fault-kind` and exits 124; `testenv`'s own suite cap is reported the same way, with the suites it
 never reached.
 

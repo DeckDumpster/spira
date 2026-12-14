@@ -598,6 +598,8 @@ pub struct ExecutorContext {
     pub policy: String,
     /// The declared `spira.testenv_network`, or why it cannot be read.
     pub network: String,
+    /// The declared `spira.testenv_fixture_security`, or why it cannot be read.
+    pub fixture_security: String,
     /// The registered `repo.<name>.round_executor` path.
     pub executor: String,
 }

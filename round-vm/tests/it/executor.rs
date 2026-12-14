@@ -1460,6 +1460,26 @@ fn the_job_an_executor_is_handed_names_the_controllers_network_profile_on_run_an
     }
 }
 
+#[test_id(tzsgpfv)]
+#[test]
+fn the_job_an_executor_is_handed_carries_the_controllers_site_fixture_security_list() {
+    let f = ready("exec-security");
+    let config = f.dir.path().join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let builtin = "testenv_fixture_security = [\"builtin\"]";
+    assert!(text.contains(builtin), "{text}");
+    let site = "testenv_fixture_security = [\"--security-opt\", \"seccomp=/etc/a b.json\"]";
+    std::fs::write(&config, text.replace(builtin, site)).unwrap();
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let body = std::fs::read_to_string(f.executor().join("job.json")).unwrap();
+    let job: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        job["testenv_fixture_security"],
+        serde_json::json!(["--security-opt", "seccomp=/etc/a b.json"])
+    );
+}
+
 fn end_pass(f: &Fixture, repo: &str, pass: &str) {
     let out = f.round_vm(&["end-pass", "--repo", repo, "--pass", pass, "--ack"]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));

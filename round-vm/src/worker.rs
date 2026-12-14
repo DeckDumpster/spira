@@ -168,6 +168,9 @@ fn batch_job(spec: BatchSpec, site: Site) -> Result<BatchJob, String> {
         testenv_limits: spec.testenv_limits,
         pids_limit: spec.pids_limit,
         testenv_network: spira_config::testenv_network::Network::parse(&spec.testenv_network)?,
+        testenv_security: spira_config::testenv_security::FixtureSecurity::parse(
+            &spec.testenv_fixture_security,
+        )?,
         tailscale: spec.tailscale,
         post_guard_secs: spec.post_guard_secs,
         ctr_fit_secs: site.ctr_fit_secs,
@@ -375,6 +378,7 @@ mod tests {
             testenv_limits: String::new(),
             pids_limit: 3,
             testenv_network: "offline".into(),
+            testenv_fixture_security: vec!["--userns=host".into()],
             tailscale: false,
             post_guard_secs: 4,
             lint: false,
@@ -409,5 +413,6 @@ mod tests {
         assert_eq!(job.components, ["clippy"]);
         assert_eq!(job.members, ["m"]);
         assert!(!job.tailscale);
+        assert_eq!(job.testenv_security.words(), ["--userns=host"]);
     }
 }
