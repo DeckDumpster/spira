@@ -1,0 +1,249 @@
+//! What `steward-departure`'s observe and act do: which recorded departures still owe the brief an
+//! entry, read from the store and git, and `steward depart` for one of them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use spira_config::change_pass;
+use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY};
+use spira_config::{brief, upkeep};
+use spira_store::lc_state;
+use steward::departure::HANDED;
+
+pub use deciders::steward_departure::{Action, Owed, Snapshot, ACT, NAME, OBSERVE};
+
+use crate::env::Env;
+
+/// Under the decider's deadline for an act.
+const ACT_BOUND: Duration = Duration::from_secs(240);
+
+fn json(env: &Env, argv: &[&str]) -> Result<serde_json::Value, String> {
+    let text = env.lc.answer(argv).map_err(|e| e.to_string())?;
+    let at = text
+        .find(['[', '{'])
+        .ok_or_else(|| format!("{argv:?}: no JSON"))?;
+    serde_json::from_str(&text[at..]).map_err(|e| format!("{argv:?}: {e}"))
+}
+
+/// Each departed item's carrier, if an attempt reached the queue.
+fn departed(env: &Env) -> Result<BTreeMap<String, Option<String>>, String> {
+    let kinds = format!(
+        "{},{}",
+        STEWARD_DEPARTURE.as_str(),
+        STEWARD_DEPARTURE_ENTRY.as_str()
+    );
+    let listed = json(env, &["fact", "list", "--kinds", &kinds])?;
+    let rows = listed.as_array().ok_or("fact list: not a list")?;
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut handed: BTreeMap<String, String> = BTreeMap::new();
+    for row in rows {
+        let text = |k: &str| row[k].as_str().unwrap_or_default();
+        let id = text("bead_id").to_string();
+        if text("event_type") == STEWARD_DEPARTURE.as_str() {
+            out.insert(id, None);
+        } else if let Some(carrier) = text("new_value")
+            .strip_prefix(HANDED)
+            .and_then(|c| c.strip_prefix(' '))
+        {
+            handed.insert(id, carrier.to_string());
+        }
+    }
+    for (id, carrier) in handed {
+        if let Some(entry) = out.get_mut(&id) {
+            *entry = Some(carrier);
+        }
+    }
+    Ok(out)
+}
+
+/// What `id` still owes, if anything.
+fn owes(env: &Env, id: &str, carrier: Option<&str>) -> Result<Option<Owed>, String> {
+    let mut state = "-".to_string();
+    let mut sent_back = None;
+    if let Some(carrier) = carrier {
+        let rows = json(env, &["list", "--ids", carrier])?;
+        let Some(row) = rows.as_array().and_then(|r| r.first()) else {
+            return Ok(None);
+        };
+        state = lc_state::row_of(row)?.state;
+        if !lc_state::is_claimable(&state) {
+            return Ok(None);
+        }
+        sent_back = Some(format!("{carrier}, which carried it, is {state} again"));
+    }
+    let content = json(env, &["content", "show", id, "--json"])?;
+    let content = content
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or(&content);
+    let Some(repo) = content["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|l| l.as_str()?.strip_prefix("repo:"))
+    else {
+        return Ok(None);
+    };
+    let Some((checkout, land_ref)) = (env.checkout_of)(repo)? else {
+        return Ok(None);
+    };
+    let bound = spira_config::bounded::CALL_TIMEOUT_SECS
+        .parse()
+        .map(Duration::from_secs)
+        .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
+    let git = |args: &[&str]| env.git(&checkout, args, bound);
+    let Some(text) = change_pass::read_brief(&land_ref, git)? else {
+        return Ok(None);
+    };
+    if brief::departures(&text)
+        .iter()
+        .any(|d| upkeep::introduces(&d.entry, id))
+    {
+        return Ok(None);
+    }
+    let head = git(&["rev-parse", &land_ref])?.trim().to_string();
+    Ok(Some(Owed {
+        id: id.to_string(),
+        inputs: format!("{head} {state}"),
+        sent_back,
+    }))
+}
+
+pub fn observe(env: &Env) -> Result<String, String> {
+    let mut snap = Snapshot::default();
+    for (id, carrier) in departed(env)? {
+        match owes(env, &id, carrier.as_deref()) {
+            Ok(Some(owed)) => snap.owed.push(owed),
+            Ok(None) => {}
+            Err(_) => snap.unreadable.push(id),
+        }
+    }
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// `steward depart <item>`; a refusal or a failure is this request's failure, in its own words.
+pub fn act(env: &Env, input: &str) -> Result<String, String> {
+    act_with(env, &spira_config::release_env::tool("steward")?, input)
+}
+
+fn act_with(env: &Env, steward: &str, input: &str) -> Result<String, String> {
+    let action: Action =
+        serde_json::from_str(input).map_err(|e| format!("steward-departure input: {e}"))?;
+    let ran = env.proc.run(&runtime::ports::ProcSpec {
+        prog: steward.to_string(),
+        args: vec!["depart".into(), action.id],
+        stdin: vec![],
+        deadline: ACT_BOUND,
+    })?;
+    if ran.code == Some(0) {
+        return Ok("done".into());
+    }
+    let said = String::from_utf8_lossy(&ran.stderr).trim().to_string();
+    Err(format!("steward depart exited {:?}: {said}", ran.code))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use runtime::ports::{Proc, ProcOutput, ProcSpec};
+
+    use super::*;
+
+    struct Store;
+
+    impl spira_store::lc_call::Transport for Store {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            let fact = |id: &str, kind: &str, value: &str| serde_json::json!({"bead_id": id, "event_type": kind, "new_value": value});
+            let out = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["fact", "list", ..] => serde_json::json!([
+                    fact("sp-new", "steward-departure", "d t"),
+                    fact("sp-sent", "steward-departure", "d t"),
+                    fact("sp-sent", "steward-departure-entry", "handed sp-carry1"),
+                    fact("sp-back", "steward-departure", "d t"),
+                    fact("sp-back", "steward-departure-entry", "handed sp-carry2"),
+                    fact("sp-done", "steward-departure", "d t"),
+                ])
+                .to_string(),
+                ["list", "--ids", "sp-carry1"] => {
+                    r#"[{"bead_id":"sp-carry1","state":"SUBMITTED"}]"#.into()
+                }
+                ["list", "--ids", "sp-carry2"] => {
+                    r#"[{"bead_id":"sp-carry2","state":"REWORK"}]"#.into()
+                }
+                ["content", "show", ..] => r#"[{"labels":["repo:app"]}]"#.into(),
+                _ => return Err(format!("no such store read: {argv:?}")),
+            };
+            Ok(spira_store::lc_call::Reply {
+                out,
+                ..Default::default()
+            })
+        }
+    }
+
+    /// The checkout of `app`, whose brief already names `sp-done`'s departure.
+    struct Git;
+
+    impl Proc for Git {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            let asked = spec.args.join(" ");
+            let out = if asked.contains("ls-tree") {
+                ".spira/product.md\n".to_string()
+            } else if asked.contains("show local/main:") {
+                format!(
+                    "## Known departures\n- {}\n",
+                    upkeep::departure_entry("sp-done", "github:o/r#1", "a line")
+                )
+            } else if asked.contains("rev-parse") {
+                "head1\n".to_string()
+            } else if spec.prog.ends_with("steward") {
+                return Ok(ProcOutput {
+                    code: Some(3),
+                    stdout: vec![],
+                    stderr: b"refused: Exit: mend it".to_vec(),
+                });
+            } else {
+                return Err(format!("no such read: {asked}"));
+            };
+            Ok(ProcOutput {
+                code: Some(0),
+                stdout: out.into_bytes(),
+                stderr: vec![],
+            })
+        }
+    }
+
+    fn env(run: &std::path::Path) -> Env {
+        let mut env = crate::run::tests::env(run, &Default::default());
+        env.proc = Arc::new(Git);
+        env.lc = spira_store::lc_call::LcClient::over(Arc::new(Store), true);
+        env
+    }
+
+    #[test_id(t5p6g76)]
+    #[test]
+    fn a_departure_is_owed_until_the_brief_names_it_or_its_carrier_is_on_its_way() {
+        let root = testkit::TempDir::new("git-departure-observe");
+        let snap: Snapshot = serde_json::from_str(&observe(&env(root.path())).unwrap()).unwrap();
+        let ids: Vec<&str> = snap.owed.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["sp-back", "sp-new"], "{snap:?}");
+        assert!(snap.owed[0]
+            .sent_back
+            .as_deref()
+            .is_some_and(|w| w.contains("sp-carry2")));
+        assert_eq!(snap.owed[1].inputs, "head1 -");
+    }
+
+    #[test_id(trnagfg)]
+    #[test]
+    fn a_refused_depart_fails_the_act_in_its_own_words() {
+        let root = testkit::TempDir::new("git-departure-act");
+        let why = act_with(&env(root.path()), "bin/steward", r#"{"id":"sp-new"}"#).unwrap_err();
+        assert!(why.contains("Exit: mend it"), "{why}");
+    }
+}

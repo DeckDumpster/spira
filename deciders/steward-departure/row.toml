@@ -1,0 +1,3 @@
+[pools]
+"steward-departure.observe" = "store"
+"steward-departure.act" = "store"

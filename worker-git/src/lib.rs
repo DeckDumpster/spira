@@ -22,6 +22,7 @@ pub mod roundvm_section;
 pub mod run;
 pub mod sift;
 pub mod steward_change;
+pub mod steward_departure;
 pub mod steward_upkeep;
 pub mod transitions;
 pub mod unpublished;
