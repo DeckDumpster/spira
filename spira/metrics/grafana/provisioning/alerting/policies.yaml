@@ -59,6 +59,83 @@ policies:
         group_wait: 30s
         group_interval: 5m
         repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-release-activate-failed]]
+        continue: true
+        group_by: [grafana_folder, alertname, error_class]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-release-verify-failed]]
+        continue: true
+        group_by: [grafana_folder, alertname, error_class]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-bead-store-error-burst]]
+        continue: true
+        group_by: [grafana_folder, alertname]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-bead-store-all-failing]]
+        continue: true
+        group_by: [grafana_folder, alertname]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-builder-sessions-timing-out]]
+        continue: true
+        group_by: [grafana_folder, alertname, bead]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-builder-sessions-not-submitting]]
+        continue: true
+        group_by: [grafana_folder, alertname, bead]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-prod-unit-timed-out]]
+        continue: true
+        group_by: [grafana_folder, alertname, unit]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-landing-pass-slow]]
+        continue: true
+        group_by: [grafana_folder, alertname]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-lifecycle-refusal-repeats]]
+        continue: true
+        group_by: [grafana_folder, alertname, event, refusal, actor, from_state, key]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-lc-requests-over-limit]]
+        continue: true
+        group_by: [grafana_folder, alertname, verb, caller, task]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-config-resolve-failed]]
+        continue: true
+        group_by: [grafana_folder, alertname, component, operation]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
       # One group per label set, so each waits its own time and is posted once.
       - receiver: spira-escalation
         object_matchers: [[spira_escalate_after, "=", 1h]]

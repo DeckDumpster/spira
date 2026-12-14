@@ -1,0 +1,36 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: landing-pass
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-landing-pass-slow
+        title: Landing passes are slow
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(max_over_time(spira_component_duration_seconds{component="landing-pass",operation="land"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1800] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-landing-pass-slow
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'a landing pass is taking {{ printf "%.0f" $values.A.Value }}s, so landing waits on it'
+          runbook: sop-landing-pass-rebase-survivors-on2

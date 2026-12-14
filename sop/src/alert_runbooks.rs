@@ -1,6 +1,6 @@
 //! Every provisioned alert rule's `runbook` annotation names a runbook the shelf holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::logic::{self, Report};
 use crate::ports::Bd;
@@ -14,7 +14,58 @@ pub const UNJUDGED: i32 = 75;
 
 pub struct Rule {
     pub uid: String,
-    pub runbook: Option<String>,
+    /// Every SOP slug a firing label set of the rule can name; empty when it names none.
+    pub runbooks: BTreeSet<String>,
+    /// A `by label` rule has a query branch whose label sets would fire naming no SOP.
+    pub unlabelled_branch: bool,
+}
+
+/// The annotation of a rule whose label sets name different SOPs: each branch of its query
+/// sets the `runbook` label, so the slugs are read from there.
+pub const BY_LABEL: &str = "{{ $labels.runbook }}";
+
+/// The operands of a query's top-level `or`s.
+fn branches(expr: &str) -> Vec<&str> {
+    let token =
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|[({\[]|[)}\]]|\bor\b"#).expect("a fixed pattern");
+    let (mut out, mut depth, mut from) = (Vec::new(), 0i32, 0);
+    for t in token.find_iter(expr) {
+        match t.as_str() {
+            "(" | "{" | "[" => depth += 1,
+            ")" | "}" | "]" => depth -= 1,
+            "or" if depth == 0 => {
+                out.push(&expr[from..t.start()]);
+                from = t.end();
+            }
+            _ => {}
+        }
+    }
+    out.push(&expr[from..]);
+    out
+}
+
+/// The rule's slugs, and whether a branch of a `by label` query sets none.
+fn runbooks(rule: &serde_yaml::Value) -> (BTreeSet<String>, bool) {
+    let annotation = rule["annotations"]["runbook"].as_str().unwrap_or("").trim();
+    if annotation != BY_LABEL {
+        let one = Some(annotation.to_string()).filter(|s| !s.is_empty());
+        return (one.into_iter().collect(), false);
+    }
+    let set = regex::Regex::new(r#""runbook",\s*"([^"]+)""#).expect("a fixed pattern");
+    let (mut slugs, mut unlabelled) = (BTreeSet::new(), false);
+    let data = rule["data"].as_sequence().into_iter().flatten();
+    for branch in data
+        .filter_map(|d| d["model"]["expr"].as_str())
+        .flat_map(branches)
+    {
+        let mut named = set
+            .captures_iter(branch)
+            .map(|c| c[1].to_string())
+            .peekable();
+        unlabelled |= named.peek().is_none();
+        slugs.extend(named);
+    }
+    (slugs, unlabelled)
 }
 
 /// The rules of the provisioning files `(name, text)`.
@@ -29,12 +80,11 @@ pub fn rules(files: &[(String, String)]) -> Result<Vec<Rule>, String> {
             .flatten()
             .flat_map(|g| g["rules"].as_sequence().into_iter().flatten())
         {
+            let (runbooks, unlabelled_branch) = runbooks(rule);
             out.push(Rule {
                 uid: rule["uid"].as_str().unwrap_or("(no uid)").to_string(),
-                runbook: rule["annotations"]["runbook"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string),
+                runbooks,
+                unlabelled_branch,
             });
         }
     }
@@ -109,13 +159,21 @@ pub fn judge(bd: &dyn Bd, files: &[(String, String)]) -> Report {
     };
     let faults: Vec<String> = rules
         .iter()
-        .filter_map(|r| match &r.runbook {
-            None => Some(format!("rule {}: no runbook annotation", r.uid)),
-            Some(slug) if logic::show(&shelf, slug).code != 0 => Some(format!(
-                "rule {}: runbook {slug} is not on the shelf",
-                r.uid
-            )),
-            Some(_) => None,
+        .flat_map(|r| {
+            if r.unlabelled_branch {
+                return vec![format!(
+                    "rule {}: a branch of its query sets no runbook label",
+                    r.uid
+                )];
+            }
+            if r.runbooks.is_empty() {
+                return vec![format!("rule {}: no runbook annotation", r.uid)];
+            }
+            r.runbooks
+                .iter()
+                .filter(|slug| logic::show(&shelf, slug).code != 0)
+                .map(|slug| format!("rule {}: runbook {slug} is not on the shelf", r.uid))
+                .collect()
         })
         .collect();
     if !faults.is_empty() {
@@ -282,6 +340,44 @@ mod tests {
             [
                 "rule spira-planted: runbook alarm-planted-not-on-the-shelf is not on the shelf",
                 "rule spira-other: runbook alarm-gone is not on the shelf",
+            ]
+        );
+    }
+
+    #[test_id(tn8m57t)]
+    #[test]
+    fn a_runbook_set_by_label_is_judged_for_every_branch_of_the_query() {
+        let file = (
+            "r.yaml".to_string(),
+            r#"groups:
+  - rules:
+      - uid: spira-by-label
+        data:
+          - model:
+              expr: |-
+                label_replace(up, "runbook", "alarm-held", "", "")
+                or label_replace(up, "runbook", "alarm-gone", "", "")
+        annotations: { runbook: '{{ $labels.runbook }}' }
+      - uid: spira-unset
+        data: [{ model: { expr: up } }]
+        annotations: { runbook: '{{ $labels.runbook }}' }
+      - uid: spira-half-set
+        data:
+          - model:
+              expr: |-
+                label_replace(up{a="x or y"} or up, "runbook", "alarm-held", "", "")
+                or up
+        annotations: { runbook: '{{ $labels.runbook }}' }
+"#
+            .to_string(),
+        );
+        let bd = RealBd::over(LcClient::over(Arc::new(shelf()), true)).pausing(|_| {});
+        assert_eq!(
+            judge(&bd, &[file]).err,
+            [
+                "rule spira-by-label: runbook alarm-gone is not on the shelf",
+                "rule spira-unset: a branch of its query sets no runbook label",
+                "rule spira-half-set: a branch of its query sets no runbook label",
             ]
         );
     }

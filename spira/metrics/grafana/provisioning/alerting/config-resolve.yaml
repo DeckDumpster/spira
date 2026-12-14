@@ -1,0 +1,36 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: config-resolve
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-config-resolve-failed
+        title: A config resolve failed
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (component, operation) (sum_over_time(spira_config_resolve_failures[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-config-resolve-failed
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.component }} failed to {{ $labels.operation }} the config'
+          runbook: sop-toml-gate-basic-string-breaks-config
