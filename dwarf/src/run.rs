@@ -2575,6 +2575,12 @@ impl<'a> Run<'a> {
         let home_repo = self.conf.repos.home_repo().to_string();
         let mut single = vec![
             ("BEAD_ID", bead.clone()),
+            (
+                "SCRATCH",
+                Self::session_scratch(self.run_dir(), &bead)
+                    .display()
+                    .to_string(),
+            ),
             ("BRANCH", self.s.branch.clone()),
             ("REPO", wdisp.clone()),
             ("REPO_NAME", self.s.repo_name.clone()),
@@ -2746,7 +2752,10 @@ impl<'a> Run<'a> {
             &sys_file.display().to_string(),
         ]);
         a.extend(s(&["--model", &model]));
-        a.extend(self.rune.permission_args());
+        a.extend(
+            self.rune
+                .permission_args(&Self::session_scratch(self.run_dir(), &self.s.bead)),
+        );
         if self.rune.project_instructions == "none" {
             a.extend(s(&["--setting-sources", "user"]));
         }
@@ -2810,6 +2819,16 @@ impl<'a> Run<'a> {
         env.set("GIT_SSH_COMMAND", "echo 'dwarf: no SSH credentials — landing.sh and the batcher handle forge writes' >&2; exit 1");
         env.set("GIT_TERMINAL_PROMPT", "0");
         self.export_session_tmpdir(work);
+        if self.rune.enforced {
+            let dir = Self::session_scratch(self.run_dir(), &bead);
+            Self::make_session_scratch(&dir).map_err(|e| {
+                Abort::Harness(format!(
+                    "{}: {bead}: the session scratch {} cannot be made empty: {e}",
+                    self.f(),
+                    dir.display()
+                ))
+            })?;
+        }
         env.set("GIT_ASKPASS", system_paths::BIN_FALSE);
         // THE BUILD CACHE (sp-z61hj; spira-config/DESIGN-build-cache.md): the agent's cargo
         // compiles through the box's one sccache, so a worktree never builds its dependencies

@@ -70,8 +70,11 @@ fn list(m: &BTreeMap<String, String>, k: &str) -> Vec<String> {
 impl Rune {
     /// The agent's flags for what this rune's model may do. Unenforced, `tools` only says what
     /// runs unasked and nothing is refused.
-    pub fn permission_args(&self) -> Vec<String> {
-        let mut a = vec!["--allowedTools", self.tools.as_str()];
+    pub fn permission_args(&self, scratch: &Path) -> Vec<String> {
+        let tools = self
+            .tools
+            .replace("{{SCRATCH}}", &scratch.display().to_string());
+        let mut a = vec!["--allowedTools", tools.as_str()];
         if self.enforced {
             // Reads anywhere: a session reads logs outside its worktree. Writes stay with `tools`.
             a.extend(["--permission-mode", "dontAsk", "--add-dir", "/"]);

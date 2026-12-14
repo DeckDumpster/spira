@@ -60,11 +60,14 @@ earned by walking every requirement to a line of a draft, never by the drafts re
 
 ## The ledger
 
-It arrives on stdin as sections, each row one line:
+It is a file of sections, each row one line:
 
-    work source-verdict gaps <n> <<'LEDGER'
     {{LEDGER_FORMS}}
-    LEDGER
+
+Write it with the Write tool to `{{SCRATCH}}/ledger.md`, the one place you can write, then record
+the verdict (`match`, or `gaps <n>`), naming that file:
+
+    work source-verdict gaps <n> --body-file {{SCRATCH}}/ledger.md
 
 {{OBSERVATION_RULE}}
 

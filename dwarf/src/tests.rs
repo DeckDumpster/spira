@@ -1617,6 +1617,40 @@ pub(crate) mod verdict_run {
         assert!(sibling.is_file());
     }
 
+    #[test_id(tgynok0)]
+    #[test]
+    fn a_session_may_write_only_the_scratch_of_its_own_item_and_the_end_removes_it() {
+        let run = testkit::TempDir::new("dwarf-scratch");
+        let (tools, dir, left) =
+            with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
+                r.conf.run = run.path().to_path_buf();
+                r.rune = Rune::from_vars(
+                    "builder",
+                    &BTreeMap::from([
+                        ("RUNE_PERMISSIONS".to_string(), "enforced".to_string()),
+                        (
+                            "RUNE_TOOLS".to_string(),
+                            "Edit(/{{SCRATCH}}/**)".to_string(),
+                        ),
+                    ]),
+                );
+                r.s.model_override = Some("m".into());
+                r.s.bead = "sp-x".into();
+                let argv = r.claude_argv(Path::new("sys.md")).unwrap();
+                let at = argv.iter().position(|a| a == "--allowedTools").unwrap();
+                let dir = Run::session_scratch(r.run_dir(), "sp-x");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("draft-1.md"), "from an earlier session").unwrap();
+                Run::make_session_scratch(&dir).unwrap();
+                let left = std::fs::read_dir(&dir).unwrap().count();
+                r.remove_scratch();
+                (argv[at + 1].clone(), dir, left)
+            });
+        assert_eq!(tools, format!("Edit(/{}/**)", dir.display()));
+        assert_eq!(left, 0);
+        assert!(!dir.exists());
+    }
+
     #[test_id(ttqtqp2)]
     #[test]
     fn a_session_exports_its_worktree_tmpdir_to_what_it_starts() {

@@ -249,6 +249,21 @@ impl Run<'_> {
         ))
     }
 
+    /// Where an enforced session writes the bodies `work` reads by file: outside every worktree,
+    /// one per item so a resumed session finds the path it was told.
+    pub(crate) fn session_scratch(run: &Path, bead: &str) -> PathBuf {
+        run.join("scratch").join(bead)
+    }
+
+    /// An empty [`session_scratch`](Self::session_scratch): the agent will not overwrite a file
+    /// an earlier session left unless it reads it first.
+    pub(crate) fn make_session_scratch(dir: &Path) -> std::io::Result<()> {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => std::fs::create_dir_all(dir),
+        }
+    }
+
     pub fn make_session_tmpdir(work: &Path) -> Result<PathBuf, (PathBuf, std::io::Error)> {
         let dir = Self::session_tmpdir(work);
         let ignore = work.join(spira_config::RUNTIME_DIR).join(".gitignore");
@@ -272,6 +287,13 @@ impl Run<'_> {
                 self.s.bead,
                 tmp.display()
             )),
+        }
+    }
+
+    pub(crate) fn remove_scratch(&self) {
+        let dir = Self::session_scratch(self.run_dir(), &self.s.bead);
+        if !self.s.bead.is_empty() && dir.is_dir() {
+            remove_session_tmpdir(&dir);
         }
     }
 
@@ -582,6 +604,7 @@ impl Run<'_> {
         self.release_build_dir();
         self.fixture_drop();
         self.remove_tmpdir();
+        self.remove_scratch();
         let _ = std::fs::remove_file(self.run_dir().join("dwarf").join(format!("{id}.lease")));
         self.restore_world();
         self.judge_submit_blocked();

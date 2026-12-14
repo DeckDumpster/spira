@@ -18,7 +18,9 @@ the system already has of each kind, and `steward look` captures a screen the br
 
 ## The verdict
 
-One per draft, under its title:
+One per draft, under its title. Text that goes with a verdict is written first, with the Write
+tool, to a new file under `{{SCRATCH}}` (the one place you can write), and the verdict names the file.
+It is never put inside the command.
 
 - **fits** — it files as written.
 
@@ -27,16 +29,20 @@ One per draft, under its title:
 - **fits-with** — it files with a `## Fits with` section added: the conventions and shared code
   the build must use, one `- ` item each, every item quoting a whole line of the brief.
 
-      work verdict "<title>" fits-with - <<'FITS'
+      work verdict "<title>" fits-with --body-file {{SCRATCH}}/fits-1.md
+
+  where the file holds the items:
+
       - Use the shared table helper. brief: "<the line, whole>"
-      FITS
 
 - **return** — the draft misses something, and Skuld drafts it again with your words as its
   input. Quote the draft's own words you object to, and cite what it missed.
 
-      work verdict "<title>" return --quote "<the draft's words>" - <<'RETURN'
+      work verdict "<title>" return --quote "<the draft's words>" --body-file {{SCRATCH}}/return-1.md
+
+  where the file holds your words:
+
       It adds a second store of state. mechanism: `<name steward machinery prints>`
-      RETURN
 
 A citation is `brief: "<whole line>"` (one to a line), ``path: `<path at the landing ref>` `` or
 ``mechanism: `<name>` ``. One that resolves nowhere is refused. Do not return a draft for
