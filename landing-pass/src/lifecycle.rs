@@ -2,7 +2,6 @@
 //! be reached is a loud refusal of the step that needed it. Every call is in-process over
 //! [`LcClient`] (the lifecycle socket), never a `spira-lc` child.
 
-use spira_config::fact_kind::FactKind;
 use spira_store::lc_call::LcClient;
 
 /// A SUBMITTED or CERTIFIED row, as far as the pass needs it.
@@ -43,10 +42,6 @@ pub trait Lc {
     fn waiting(&self) -> Result<Vec<Waiting>, String>;
     /// `spira-lc list --state SUBMITTED,REWORK`: the ids, every repo's in one read.
     fn submitted_or_rework(&self) -> Result<Vec<String>, String>;
-    /// `spira-lc fact list`: the steward's facts of `id`, oldest first.
-    fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String>;
-    /// `spira-lc fact add`.
-    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> Result<(), String>;
     /// What the operator answered the ask titled `subject`: Some(true) retire, Some(false) keep, None while it is unanswered or no ask has that title.
     fn answer_to(&self, _subject: &str) -> Option<bool> {
         None
@@ -180,46 +175,6 @@ impl Lc for RealLc {
                 .map(|r| r.bead_id)
                 .collect(),
         )
-    }
-
-    fn steward_facts(&self, id: &str) -> Result<spira_config::change_pass::Facts, String> {
-        let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let kinds = spira_config::change_pass::KINDS
-            .map(FactKind::as_str)
-            .join(",");
-        let (rc, so, se) = run(&c, &["fact", "list", "--ids", id, "--kinds", &kinds]);
-        if rc != 0 {
-            return Err(format!(
-                "spira-lc fact list exited {rc}: {}",
-                se.lines().next().unwrap_or("")
-            ));
-        }
-        spira_config::change_pass::facts_from_list(&so)
-    }
-
-    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> Result<(), String> {
-        let c = client(self.client.as_ref(), self.bin.as_deref())?;
-        let (rc, _, se) = run(
-            &c,
-            &[
-                "fact",
-                "add",
-                id,
-                "--kind",
-                kind.as_str(),
-                "--actor",
-                "landing-pass",
-                "--cause",
-                cause,
-            ],
-        );
-        match rc {
-            0 => Ok(()),
-            _ => Err(format!(
-                "spira-lc fact add exited {rc}: {}",
-                se.lines().next().unwrap_or("")
-            )),
-        }
     }
 
     fn answer_to(&self, subject: &str) -> Option<bool> {

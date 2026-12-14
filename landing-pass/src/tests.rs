@@ -96,8 +96,6 @@ struct FakeGit {
     merged: RefCell<HashSet<String>>,
     /// tip → the paths `changed_paths` answers; a tip not listed is unanswerable.
     changed: RefCell<HashMap<String, Vec<String>>>,
-    /// tip → the product brief in its tree.
-    briefs: RefCell<HashMap<String, String>>,
     /// (from, to) → the paths between two commits, asked before `changed`.
     between: RefCell<HashMap<(String, String), Vec<String>>>,
     /// What `merge_base` answers; None is a merge base git could not give.
@@ -211,9 +209,6 @@ impl Git for FakeGit {
     }
     fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
         self.fork.borrow().clone()
-    }
-    fn brief_at(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
-        Ok(self.briefs.borrow().get(rev).cloned())
     }
     fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
         Ok(None)
@@ -732,7 +727,6 @@ struct FakeLc {
     unholds: RefCell<Vec<String>>,
     refuse_unhold: Cell<bool>,
     waiting: RefCell<Vec<(String, String)>>,
-    facts: RefCell<Vec<(String, String)>>,
     /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
     states: std::rc::Rc<RefCell<HashMap<String, String>>>,
     rejudge_reds: RefCell<Vec<String>>,
@@ -770,20 +764,6 @@ impl crate::lifecycle::Lc for FakeLc {
             .filter(|b| b.state == "SUBMITTED" || b.state == "REWORK")
             .map(|b| b.id.clone())
             .collect())
-    }
-    fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
-        Ok(self.facts.borrow().clone())
-    }
-    fn fact(
-        &self,
-        _: &str,
-        kind: spira_config::fact_kind::FactKind,
-        cause: &str,
-    ) -> Result<(), String> {
-        self.facts
-            .borrow_mut()
-            .push((kind.as_str().into(), cause.into()));
-        Ok(())
     }
     fn certify(&self, id: &str, tip: &str, outcome: &str, _: &str) -> Result<String, String> {
         self.certified
@@ -2436,9 +2416,6 @@ fn a_branch_gone_mid_pass_is_never_evidence_of_unlanded_work() {
         }
         fn read_at(&self, r: &Path, rev: &str, p: &str) -> Result<Option<String>, String> {
             self.0.read_at(r, rev, p)
-        }
-        fn brief_at(&self, r: &Path, rev: &str) -> Result<Option<String>, String> {
-            self.0.brief_at(r, rev)
         }
         fn changed_paths(&self, r: &Path, a: &str, b: &str) -> Option<Vec<String>> {
             self.0.changed_paths(r, a, b)
@@ -6458,17 +6435,11 @@ fn a_lint_that_keeps_failing_to_run_files_one_incident_and_waits_out_the_window(
     assert_eq!(h.tools.lint_calls.borrow().len(), 2, "{:?}", h.out.lines());
 }
 
-const STEWARD_BRIEF: &str = "## Surfaces\n- Cards: served by `web/cards.rs`\n";
-
-/// A done push bead whose tip changes a path the brief at that tip lists.
+/// A done push bead whose tip changes a file a product brief would list.
 fn selected_push() -> H {
     let h = H::new(LandMode::Push);
     h.git.tree.set(true);
     h.closed("sp-a", "t1");
-    h.git
-        .briefs
-        .borrow_mut()
-        .insert("t1".into(), STEWARD_BRIEF.into());
     h.git
         .changed
         .borrow_mut()
@@ -6476,67 +6447,19 @@ fn selected_push() -> H {
     h
 }
 
-#[test_id(t5vuf1r)]
+#[test_id(tqmpy88)]
 #[test]
-fn a_selected_push_tip_is_neither_rebased_nor_pushed_before_the_stewards_fits() {
+fn a_selected_push_tip_the_steward_never_read_is_rebased_and_pushed() {
     let h = selected_push();
-    h.run();
-    assert_eq!(h.lib.count("push origin"), 0, "{:?}", h.lib.calls.borrow());
-    assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
-    assert!(h.logged("has no steward fits at this tip"));
-}
-
-#[test_id(t52t724)]
-#[test]
-fn a_selected_push_tip_with_a_fits_at_it_lands_as_the_steward_read_it() {
-    let h = selected_push();
-    h.lc.facts
-        .borrow_mut()
-        .push(("steward-verdict".into(), "t1 fits".into()));
-    h.run();
-    assert_eq!(h.lib.count("push origin landing:main"), 1);
-    assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
-    assert!(
-        h.git.calls.borrow().iter().any(|c| c == "tree_merge t1"),
-        "the admitted sha is what merges, not whatever the branch holds by then"
-    );
-}
-
-#[test_id(t45wlfh)]
-#[test]
-fn a_selected_push_tip_of_an_operator_filed_issue_is_rebased_and_pushed() {
-    let h = selected_push();
-    h.beads
-        .rows
-        .borrow_mut()
-        .get_mut("sp-a")
-        .unwrap()
-        .external_ref = Some("github:o/r#7".into());
     h.run();
     assert_eq!(
-        h.lib.count("push origin landing:main"),
+        h.lib.count("rebase spira/sp-a"),
         1,
         "{:?}",
         h.lib.calls.borrow()
     );
-    assert!(
-        h.lc.facts
-            .borrow()
-            .iter()
-            .any(|(k, c)| k == "steward-skipped" && c.ends_with(" github:o/r#7")),
-        "{:?}",
-        h.lc.facts.borrow()
-    );
-}
-
-#[test_id(tlic5wc)]
-#[test]
-fn a_held_tip_survives_another_landing_without_being_rebased() {
-    let h = selected_push();
-    h.closed("sp-b", "t2");
-    h.run();
-    assert_eq!(h.lib.count("push origin landing:main"), 1, "sp-b lands");
-    assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
+    assert_eq!(h.lib.count("push origin landing:main"), 1);
+    assert!(!h.logged("has no steward fits at this tip"));
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

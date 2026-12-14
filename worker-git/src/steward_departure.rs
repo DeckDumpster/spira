@@ -202,7 +202,7 @@ mod tests {
             } else if asked.contains("show local/main:") {
                 format!(
                     "## Known departures\n- {}\n",
-                    upkeep::departure_entry("sp-done", "github:o/r#1", "a line")
+                    upkeep::departure_entry("sp-done", None, "a line")
                 )
             } else if asked.contains("rev-parse") {
                 "head1\n".to_string()

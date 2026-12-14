@@ -106,10 +106,6 @@ fn admit(
             }
             Some(r) => match r.tip.filter(|t| !t.is_empty()) {
                 Some(tip) if tip.starts_with(&m.tip) => {
-                    if let Err(why) = super::steward::admit(w, c, path, &m.id, &tip, None) {
-                        skips.push(why);
-                        continue;
-                    }
                     if r.state == "SUBMITTED" {
                         if let Some(refused) = own_gate.refusal(&m.id, &tip) {
                             skips.push(refused.why.clone());

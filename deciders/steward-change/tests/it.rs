@@ -59,7 +59,7 @@ fn git_read(input: &str) -> Result<String, String> {
             tip: row.tip.clone().unwrap_or_default(),
             repo: "spira".into(),
             landed: true,
-            express: true,
+            pass: Some("sp-pass".into()),
             ..sc::Item::default()
         })
         .collect();
@@ -239,7 +239,6 @@ impl Refusing {
                         tip: TIP.into(),
                         pass: Some("sp-pass".into()),
                         judged: true,
-                        due_ms,
                         ..sc::Item::default()
                     }],
                     ..sc::Snapshot::default()
@@ -386,10 +385,11 @@ fn a_tip_refused_past_the_grace_waits_for_its_steward_deadline() {
     row.assert_published_once_at(due);
 }
 
-/// One in-flight tip, then the same item landed, as the observe answers each.
-struct Issue;
+/// One in-flight tip, then the same item landed with its pass filed and no verdict ever given,
+/// the pass's bead dropped.
+struct Abandoned;
 
-impl FactSource for Issue {
+impl FactSource for Abandoned {
     fn fetch(&self, _: &str, asks: &[Ask]) -> Result<Facts, String> {
         let mut facts = Facts::default();
         for ask in asks {
@@ -407,47 +407,36 @@ impl FactSource for Issue {
     }
 }
 
-fn issue_item(landed: bool) -> String {
+fn abandoned_item(landed: bool) -> String {
     format!(
-        r#"{{"items":[{{"id":"sp-a","tip":"{TIP}","external_ref":"github:o/r#7","due_ms":0,"landed":{landed},"read_after":{landed}}}]}}"#
+        r#"{{"items":[{{"id":"sp-a","tip":"{TIP}","pass":"sp-pass","landed":{landed},"recorded":true}}]}}"#
     )
 }
 
-#[test_id(t4f8cku)]
+#[test_id(tomp0eh)]
 #[test]
-fn an_operator_filed_issues_item_is_never_said_to_stay_out_of_landing_and_is_read_once_landed() {
+fn a_pass_that_ends_with_no_verdict_holds_no_condition_on_its_item_before_or_after_it_lands() {
     let landed = Arc::new(AtomicBool::new(false));
     let now = landed.clone();
     let (declared, reg) = registration::<sc::Decide>(DECLARATION, CONFIG);
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(Issue))
+        .with_facts(Arc::new(Abandoned))
         .double(sc::OBSERVE, move |_| {
-            Ok(issue_item(now.load(Ordering::SeqCst)))
+            Ok(abandoned_item(now.load(Ordering::SeqCst)))
         })
         .double(sc::ACT, |_| Ok("done".into()))
         .double("watch.publish", |_| Ok(String::new()));
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     rig.tick(stream, tick.clone()).expect("the in-flight turn");
-    let said: Vec<String> = rig.requested().iter().map(|q| q.input.clone()).collect();
-    assert!(
-        !said.iter().any(|i| i.contains("stays out of landing")),
-        "{said:?}"
-    );
-    assert!(!rig.requested().iter().any(|q| q.name == sc::ACT));
-
     landed.store(true, Ordering::SeqCst);
     rig.advance(sc::CADENCE_MS).expect("the next turn");
     rig.tick(stream, tick).expect("the landed turn");
-    let passes: Vec<String> = rig
+    let acted: Vec<&str> = rig
         .requested()
         .iter()
-        .filter(|q| q.name == sc::ACT)
-        .map(|q| q.key.clone())
+        .filter(|q| q.name != sc::OBSERVE)
+        .map(|q| q.name.as_str())
         .collect();
-    assert!(
-        passes.contains(&format!("steward-change:pass:sp-a:{TIP}")),
-        "{:?}",
-        rig.requested()
-    );
+    assert_eq!(acted, [] as [&str; 0], "{:?}", rig.requested());
 }

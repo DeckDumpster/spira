@@ -119,15 +119,19 @@ fn needle_of(entry: &str) -> Option<(String, String)> {
     Some((spans.next()?.to_string(), spans.next()?.to_string()))
 }
 
-/// The Known departures entry for `item`'s departure from the brief line `line`, on the
-/// authority of `issue`.
-pub fn departure_entry(item: &str, issue: &str, line: &str) -> String {
-    format!("introduced by {item} for {issue}: departs from \"{line}\" (accepted, because the operator's issue takes precedence)")
+/// The Known departures entry for `item`'s departure from the brief line `line`, naming the
+/// operator's `issue` it was built for, if there is one.
+pub fn departure_entry(item: &str, issue: Option<&str>, line: &str) -> String {
+    match issue {
+        Some(issue) => format!("introduced by {item} for {issue}: departs from \"{line}\" (accepted, because the operator's issue takes precedence)"),
+        None => format!("introduced by {item}: departs from \"{line}\" (accepted, because the steward advises and never blocks)"),
+    }
 }
 
 /// Whether `entry` says `item` introduced the departure, so `item` landing does not fix it.
 pub fn introduces(entry: &str, item: &str) -> bool {
     entry.contains(&format!("introduced by {item} for "))
+        || entry.contains(&format!("introduced by {item}: "))
 }
 
 /// The departures whose fixing item is among `landed` and which are gone from the tree: every path

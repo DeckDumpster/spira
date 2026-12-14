@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod change_verdict;
 mod cli;
 mod contract_fix;
 mod door;

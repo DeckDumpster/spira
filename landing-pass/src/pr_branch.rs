@@ -11,10 +11,9 @@
 //! (deferred) · 6 already submitted, nothing to do · 7 merged, delivered ·
 //! 8 closed unmerged · 9 required check red at the current tip, reopened.
 
-use crate::model::{Rebase, RepoRow};
+use crate::model::RepoRow;
 use crate::ports::{Beads, Git, Lib, PrRed, Tools};
 use crate::records::Files;
-use spira_config::change_pass::Passed;
 use std::path::Path;
 
 pub struct Ctx<'a> {
@@ -109,36 +108,9 @@ pub fn run(
     }
 
     // ── rebase ──────────────────────────────────────────────────────────────────────────
-    // A tip the steward is asked about is left as it is, since a rebase would make an unread
-    // one; only a conflicting pull request is rebased.
-    let express = c
-        .beads
-        .show(&[id.to_string()])
-        .is_ok_and(|v| v.first().is_some_and(|b| b.express));
-    let admission = |tip: &str| {
-        let ask = crate::steward::Ask {
-            repo,
-            base: base_fq,
-            id,
-            tip,
-            express,
-            beads: c.beads,
-        };
-        crate::steward::admit(c.git, c.lc, &ask, c.log)
-    };
-    let asked = c.git.rev_parse(repo, br).unwrap_or_default();
-    let as_it_is = !matches!(admission(&asked), Ok(Passed::Unselected | Passed::Skipped))
-        && c.tools.forge_pr_mergeability(repo, br).as_deref() != Some("DIRTY");
-    let rb = if as_it_is {
-        Rebase {
-            ok: true,
-            ..Rebase::default()
-        }
-    } else {
-        crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
-            c.lib.rebase(br, base_fq, repo, name)
-        })
-    };
+    let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
+        c.lib.rebase(br, base_fq, repo, name)
+    });
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(
@@ -236,21 +208,9 @@ pub fn run(
         return 4;
     }
 
-    // An armed pull request merges itself, so a held tip is neither pushed nor armed.
-    let tip = c.git.rev_parse(repo, br).unwrap_or_default();
-    if let Err(why) = admission(&tip) {
-        (c.log)(&why);
-        crate::steward::follow(c.lc, id, &tip, c.log);
-        return 5;
-    }
-
     // ── open or refresh the pull request ───────────────────────────────────────────────
     if land_pr(c, repo, br, id, name, &remote, &base_branch) {
-        if refresh > 0 && as_it_is {
-            (c.log)(&format!(
-                "refreshed {br} in {name} — pushed as it is, not rebased: the steward reads this tip"
-            ));
-        } else if refresh > 0 {
+        if refresh > 0 {
             (c.log)(&format!(
                 "refreshed {br} onto {baseref} in {name} — rebased and force-pushed"
             ));
@@ -506,18 +466,15 @@ mod tests {
         /// (a, b): is_ancestor(a, b) is true.
         ancestors: RefCell<Vec<(String, String)>>,
         tips: RefCell<HashMap<String, String>>,
-        /// tip → the brief in its tree and the paths it changed.
-        briefed: RefCell<HashMap<String, (String, Vec<String>)>>,
+        /// tip → the paths it changed.
+        changed: RefCell<HashMap<String, Vec<String>>>,
     }
     impl Git for FGit {
         fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
             Ok(None)
         }
-        fn brief_at(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
-            Ok(self.briefed.borrow().get(rev).map(|(b, _)| b.clone()))
-        }
         fn changed_paths(&self, _: &Path, _: &str, to: &str) -> Option<Vec<String>> {
-            self.briefed.borrow().get(to).map(|(_, p)| p.clone())
+            self.changed.borrow().get(to).cloned()
         }
         fn spira_refs(&self, _: &Path) -> Vec<(String, String)> {
             Vec::new()
@@ -738,29 +695,14 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FFacts {
-        facts: RefCell<Vec<(String, String)>>,
+    struct FLc {
         /// The tip the row holds, and every move of it.
         row_tip: RefCell<Option<String>>,
         moved: RefCell<Vec<String>>,
     }
-    impl crate::lifecycle::Lc for FFacts {
+    impl crate::lifecycle::Lc for FLc {
         fn submitted_or_rework(&self) -> Result<Vec<String>, String> {
             Ok(Vec::new())
-        }
-        fn steward_facts(&self, _: &str) -> Result<spira_config::change_pass::Facts, String> {
-            Ok(self.facts.borrow().clone())
-        }
-        fn fact(
-            &self,
-            _: &str,
-            kind: spira_config::fact_kind::FactKind,
-            cause: &str,
-        ) -> Result<(), String> {
-            self.facts
-                .borrow_mut()
-                .push((kind.as_str().into(), cause.into()));
-            Ok(())
         }
         fn certify(&self, _: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
             unimplemented!()
@@ -798,7 +740,7 @@ mod tests {
     }
 
     struct Fixture {
-        lc: FFacts,
+        lc: FLc,
         lib: FLib,
         git: FGit,
         beads: FBeads,
@@ -1256,9 +1198,6 @@ mod tests {
             fn read_at(&self, r: &Path, rev: &str, p: &str) -> Result<Option<String>, String> {
                 self.0.read_at(r, rev, p)
             }
-            fn brief_at(&self, r: &Path, rev: &str) -> Result<Option<String>, String> {
-                self.0.brief_at(r, rev)
-            }
             fn changed_paths(&self, r: &Path, a: &str, b: &str) -> Option<Vec<String>> {
                 self.0.changed_paths(r, a, b)
             }
@@ -1384,40 +1323,23 @@ mod tests {
             .tips
             .borrow_mut()
             .insert("spira/sp-a".into(), "t1".into());
-        f.git.briefed.borrow_mut().insert(
-            "t1".into(),
-            (
-                "## Surfaces\n- Cards: served by `web/cards.rs`\n".into(),
-                vec!["web/cards.rs".into()],
-            ),
-        );
+        f.git
+            .changed
+            .borrow_mut()
+            .insert("t1".into(), vec!["web/cards.rs".into()]);
         f
     }
 
-    #[test_id(tlmlrlq)]
+    #[test_id(tvhh2sw)]
     #[test]
-    fn a_selected_pull_request_is_neither_pushed_nor_armed_before_the_stewards_fits() {
+    fn a_selected_pull_request_the_steward_never_read_is_rebased_pushed_and_armed() {
         let f = selected_pr();
-        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 5);
-        assert!(!f.lib.has("force_push"));
-        assert!(!f.lib.has("rebase"));
-        assert!(
-            !f.tools
-                .forge_calls
-                .borrow()
-                .iter()
-                .any(|c| c.starts_with("pr-create")),
-            "{:?}",
-            f.tools.forge_calls.borrow()
-        );
-    }
-
-    #[test_id(thfdw8s)]
-    #[test]
-    fn a_selected_pull_request_of_an_operator_filed_issue_is_pushed_and_armed() {
-        let f = selected_pr();
-        *f.beads.external_ref.borrow_mut() = Some("github:o/r#7".into());
+        *f.lib.rebase.borrow_mut() = Some(Rebase {
+            ok: true,
+            ..Rebase::default()
+        });
         assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        assert!(f.lib.has("rebase"));
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(
             f.tools
@@ -1428,59 +1350,5 @@ mod tests {
             "{:?}",
             f.tools.forge_calls.borrow()
         );
-        assert!(f
-            .lc
-            .facts
-            .borrow()
-            .iter()
-            .any(|(k, c)| k == "steward-skipped" && c.ends_with(" github:o/r#7")));
-    }
-
-    #[test_id(tjvqcol)]
-    #[test]
-    fn a_selected_pull_request_with_a_fits_is_pushed_at_the_tip_the_steward_read() {
-        let f = selected_pr();
-        f.lc.facts
-            .borrow_mut()
-            .push(("steward-verdict".into(), "t1 fits".into()));
-        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
-        assert!(f.lib.has("force_push origin spira/sp-a"));
-        assert!(!f.lib.has("rebase"));
-    }
-
-    #[test_id(tcq80iw)]
-    #[test]
-    fn a_judged_pull_request_behind_its_base_is_not_reported_as_rebased() {
-        let f = selected_pr();
-        *f.tools.pr_state.borrow_mut() = Some("open".into());
-        f.lc.facts
-            .borrow_mut()
-            .push(("steward-verdict".into(), "t1 fits".into()));
-        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
-        let logs = f.logs.borrow().join("\n");
-        assert!(logs.contains("pushed as it is, not rebased"), "{logs}");
-        assert!(!logs.contains("rebased and force-pushed"), "{logs}");
-    }
-
-    #[test_id(tzyeca5)]
-    #[test]
-    fn a_conflicting_selected_pull_request_moves_the_row_to_the_rebased_tip_for_its_own_pass() {
-        let f = selected_pr();
-        *f.tools.pr_state.borrow_mut() = Some("open".into());
-        *f.tools.pr_mergeability.borrow_mut() = Some("DIRTY".into());
-        f.git
-            .ancestors
-            .borrow_mut()
-            .push(("refs/remotes/origin/main".into(), "spira/sp-a".into()));
-        *f.lib.rebase.borrow_mut() = Some(Rebase {
-            ok: true,
-            ..Rebase::default()
-        });
-        *f.lc.row_tip.borrow_mut() = Some("t0".into());
-        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 5);
-        assert_eq!(*f.lc.moved.borrow(), ["sp-a t1"]);
-        *f.lc.row_tip.borrow_mut() = Some("t1".into());
-        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 5);
-        assert_eq!(f.lc.moved.borrow().len(), 1, "a row that holds it stays");
     }
 }

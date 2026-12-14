@@ -88,8 +88,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.unit-model]
 opt-level = 2
-[profile.dev.package.drafts]
-opt-level = 2
 [profile.dev.package.regex]
 opt-level = 2
 [profile.dev.package.regex-automata]

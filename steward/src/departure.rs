@@ -1,6 +1,7 @@
-//! `steward depart <item>`: a departure the steward noted on an item drafted from a trusted GitHub
-//! issue is entered under the brief's Known departures, on the issue's authority. It is committed
-//! and landed as a ruling is, on an item filed for it, and nothing waits on that landing.
+//! `steward depart <item>`: a departure the steward noted on an item is entered under the brief's
+//! Known departures, on the authority of the operator's issue the item was drafted from, else of
+//! the statute that the steward advises. It is committed and landed as a ruling is, on an item filed
+//! for it, and nothing waits on that landing.
 
 use std::fmt;
 
@@ -13,6 +14,8 @@ use spira_store::lc_state;
 use crate::rule::{self, Failure as RuleFailure};
 use crate::{brief, BRANCH_PREFIX, BRIEF_PATH};
 
+/// What authorises the entry of an item no operator issue filed.
+const ADVISES: &str = "law-the-steward-advises-and-never-blocks";
 /// The word of a `steward-departure-entry` cause: the item filed to carry the entry.
 pub const FILED: &str = "filed";
 /// The word of a `steward-departure-entry` cause: its commit reached the landing path.
@@ -61,8 +64,6 @@ pub enum Outcome {
 pub enum Refused {
     NoDeparture(String),
     NoBrief(String),
-    /// The item's request is no GitHub issue the intake trusted.
-    NoAuthority(String),
     NoLine(String),
     NoSection,
     BriefFails(Vec<String>),
@@ -73,7 +74,6 @@ impl fmt::Display for Refused {
         match self {
             Refused::NoDeparture(item) => write!(f, "refused: {item} carries no steward departure, so there is nothing to enter. Exit: name an item the steward recorded `departs` on"),
             Refused::NoBrief(repo) => write!(f, "refused: {repo} holds no product brief at its landing ref. Exit: there is nothing to enter the departure in"),
-            Refused::NoAuthority(item) => write!(f, "refused: {item} was not drafted from a GitHub issue the operator filed, so nothing but their answer changes the brief. Exit: ask them to amend it and run `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>`"),
             Refused::NoLine(item) => write!(f, "refused: the departure recorded on {item} cites no brief line. Exit: the steward records it again with brief: \"<line>\""),
             Refused::NoSection => write!(f, "refused: the brief has no Known departures section. Exit: restore the section by `steward rule`, then `steward depart` runs again"),
             Refused::BriefFails(faults) => write!(f, "refused: the brief with this departure fails `steward brief-check`:\n{}\nExit: mend each fault by `steward rule`, then `steward depart` runs again", faults.join("\n")),
@@ -195,9 +195,7 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
     }
 
     let departed = p.bead(item).map_err(tell)?;
-    let issue = issue_of(p, &departed)
-        .map_err(tell)?
-        .ok_or_else(|| Refused::NoAuthority(item.into()))?;
+    let issue = issue_of(p, &departed).map_err(tell)?;
     let verdict = recorded(&departed.metadata, &departed.title)
         .ok_or_else(|| Refused::NoLine(item.into()))?;
     let line = citations(&verdict.text)
@@ -208,7 +206,7 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
         })
         .ok_or_else(|| Refused::NoLine(item.into()))?;
 
-    let entry = upkeep::departure_entry(item, &issue, &line);
+    let entry = upkeep::departure_entry(item, issue.as_deref(), &line);
     let next = brief::with_entry(&text, "Known departures", &entry).ok_or(Refused::NoSection)?;
     let faults = brief::check(&next, &|path| {
         path == BRIEF_PATH || p.exists_at_landing_ref(path)
@@ -220,7 +218,8 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
     let carrier = match carrier {
         Some(carrier) => carrier,
         None => {
-            let body = format!("## Build\nNothing by hand: `steward depart {item}` commits the Known departures entry for {item} ({issue}) to {BRIEF_PATH} on this item's branch and submits it.\n");
+            let of = issue.as_ref().map_or(String::new(), |i| format!(" ({i})"));
+            let body = format!("## Build\nNothing by hand: `steward depart {item}` commits the Known departures entry for {item}{of} to {BRIEF_PATH} on this item's branch and submits it.\n");
             let title = format!("Known departure of {item}");
             let carrier = p
                 .file_entry_item(repo, &title, &body, departed.priority)
@@ -236,8 +235,11 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
     {
         p.release(&carrier).map_err(tell)?;
     }
+    let authority = issue.map_or(ADVISES.to_string(), |i| {
+        format!("{i}, the operator's own issue")
+    });
     let message = format!(
-        "steward: enter the departure of {item} under Known departures\n\nAuthority: {issue}, the operator's own issue\nDeparture:\n{}\n",
+        "steward: enter the departure of {item} under Known departures\n\nAuthority: {authority}\nDeparture:\n{}\n",
         verdict.text.trim()
     );
     p.withdraw(&carrier).map_err(tell)?;

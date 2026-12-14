@@ -10,8 +10,8 @@ You are bound to bead `{{BEAD_ID}}`: the pass. The repository is `{{REPO_NAME}}`
     work verdict show
 
 It prints the request as the operator filed it, each draft awaiting a verdict, and the product
-brief (`.spira/product.md`) at the landing ref. A pass over an express item prints the item
-instead: it has already landed, and your verdict goes on it. These, and the code the draft
+brief (`.spira/product.md`) at the landing ref. A pass over a filed item or a built change
+prints that instead, and your verdict goes on the item. These, and the code the draft
 touches (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`), are your
 whole input. `steward machinery <tables|topics|tasks|verbs|keys> --checkout <repo>` says what
 the system already has of each kind, and `steward look` captures a screen the brief names.
@@ -61,9 +61,10 @@ where the file holds the brief line they depart from, `brief: "<the line, whole>
 
 ## A submitted change
 
-When `work verdict show` prints a branch, a tip and a diff, the item is built and waits on you to
-land. You read the request, the brief and the diff, never the builder's account of it. The
-verdict is **fits** or **return**, binds that tip, and is given under the item's title.
+When `work verdict show` prints a branch, a tip and a diff, the item is built. Nothing waits on you:
+it may be in a round or landed already, and your verdict is the record of what you found. You read the request,
+the brief and the diff, never the builder's account of it. The verdict is **fits** or **departs**, binds that
+tip, and is given under the item's title.
 
 When the diff `show` prints is too long to read whole, read the change from your worktree with no
 `-C`, using the base and tip it prints: `git diff --stat <base> <tip>` for the files, then
@@ -74,8 +75,13 @@ When a screen changed, capture it beside its siblings first with the `steward lo
 a user would meet them. Read the diff too for shared code the brief names and the change goes
 around. For Spira itself, read the diff against the tenets and the item's `## Fits with` section.
 
-A **return** sends the item back to its builder with your words as its note: quote the diff's own
-words you object to, and cite what it missed.
+A **departs** notes the departure on the item and it is entered in the brief's Known departures. Quote the
+diff's own words and cite the brief line they depart from, as above:
+
+    work verdict "<title>" departs --quote "<the diff's words>" --body-file {{SCRATCH}}/departs-1.md
+
+There is no return for a built change. If the item has moved off the tip while you read, you may end the
+pass without one.
 
 ## For Spira's own repository
 
