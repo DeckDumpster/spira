@@ -116,12 +116,26 @@ impl<B: Backend> Store<B> {
 
     /// The answered asks still owed their follow-through duty, in id order.
     pub fn ask_duties_owed(&self) -> Result<Vec<String>> {
-        let (items, _) = self
-            .contract()
-            .list(&[keys::ASK_DUTY_OWED], &Selector::Everything)?;
+        self.owed_under(keys::ASK_DUTY_OWED)
+    }
+
+    /// The answered asks whose item does not yet hold the answer note, in id order.
+    pub fn ask_notes_owed(&self) -> Result<Vec<String>> {
+        self.owed_under(keys::ASK_NOTE_OWED)
+    }
+
+    /// Ask `id`'s item holds its note: nothing more is owed.
+    pub fn settle_ask_note(&self, id: &str, req: &Request) -> Result<()> {
+        self.contract()
+            .delete(&keys::ask_note_owed(id), None, req)?;
+        Ok(())
+    }
+
+    fn owed_under(&self, prefix: &str) -> Result<Vec<String>> {
+        let (items, _) = self.contract().list(&[prefix], &Selector::Everything)?;
         Ok(items
             .iter()
-            .filter_map(|i| keys::id_of(keys::ASK_DUTY_OWED, &i.key).map(str::to_string))
+            .filter_map(|i| keys::id_of(prefix, &i.key).map(str::to_string))
             .collect())
     }
 
@@ -211,6 +225,14 @@ impl<B: Backend> Store<B> {
             )?;
         }
         if let Some(w) = work {
+            if rec.row.state == AskState::Answered {
+                c.put(
+                    self,
+                    &keys::ask_note_owed(id),
+                    &serde_json::Value::Null,
+                    &[],
+                )?;
+            }
             let _ = self.bead_step(&mut c, &w, lift, actor, at)?;
         }
         Ok(Ok((c, rec)))

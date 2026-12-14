@@ -21,6 +21,7 @@ pub const CALLER_SIDE: &[&str] = &["deliver", "content-on-base"];
 /// The composed verbs other than the caller verbs.
 const OWN: &[&str] = &[
     crate::claim_sync::VERB,
+    crate::ask_note::VERB,
     "unclaim",
     "reconcile-closed",
     "close-ask",
@@ -354,10 +355,17 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                     ) {
                         ans.stderr.push_str(&format!("spira-lc close-ask: {id} is closed; its decision bead waits for reconcile-content: {}\n", e.trim()));
                     }
+                    if let Err(e) = crate::ask_note::note(id, m, content) {
+                        ans.stderr.push_str(&format!(
+                            "spira-lc close-ask: {id} is closed; its note is still owed: {}\n",
+                            e.trim()
+                        ));
+                    }
                 }
             }
             ans
         }
+        crate::ask_note::VERB => crate::ask_note::run(rest, m, content),
         "create-bead" => {
             let (code, out) = m.call(argv);
             let mut ans = if spira_store::lc_call::is_refusal(code) {

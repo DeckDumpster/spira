@@ -13,6 +13,9 @@ pub const ASKS: &str = "asks/";
 /// One empty row per answered ask whose follow-through duty is not yet open: written in the txn
 /// that answers it, deleted in the txn that opens the duty.
 pub const ASK_DUTY_OWED: &str = "ask-duty-owed/";
+/// One empty row per answered ask whose item does not yet hold the answer note: written in the
+/// txn that answers it, deleted once the note is on the content plane.
+pub const ASK_NOTE_OWED: &str = "ask-note-owed/";
 pub const MENDINGS: &str = "mendings/";
 /// Each duty, `duties/<id>`; the allocator behind the id is [`DUTY_SEQ`].
 pub const DUTIES: &str = "duties/";
@@ -132,6 +135,10 @@ pub fn delivery(id: &str) -> String {
 
 pub fn ask(id: &str) -> String {
     format!("{ASKS}{id}")
+}
+
+pub fn ask_note_owed(id: &str) -> String {
+    format!("{ASK_NOTE_OWED}{id}")
 }
 
 pub fn ask_duty_owed(id: &str) -> String {

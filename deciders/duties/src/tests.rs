@@ -34,6 +34,7 @@ struct World {
     working: bool,
     asks: Vec<(&'static str, &'static str)>,
     owed: Vec<&'static str>,
+    notes_owed: Vec<&'static str>,
 }
 
 fn world(open: Vec<Duty>) -> World {
@@ -45,6 +46,7 @@ fn world(open: Vec<Duty>) -> World {
         working: false,
         asks: vec![],
         owed: vec![],
+        notes_owed: vec![],
     }
 }
 
@@ -70,6 +72,7 @@ impl World {
                 (STATES.to_string(), rows(&self.items, "bead_id")),
                 (ASKS.to_string(), rows(&self.asks, "ask_id")),
                 (OWED.to_string(), json!(self.owed).to_string()),
+                (NOTES_OWED.to_string(), json!(self.notes_owed).to_string()),
             ]
             .into(),
             ..Facts::default()
@@ -596,6 +599,24 @@ fn a_duty_an_answered_ask_is_still_owed_is_asked_to_open_and_asked_again_while_o
     assert_eq!(calls, [["open-ask-duty", "sp-q"].map(String::from)]);
     assert_eq!(d.next_wake_ms, Some(NOW_MS + REDRIVE_MS));
     w.owed = vec![];
+    let settled = turn(&w, Event::Woke, &[], &d.carry, NOW_MS + REDRIVE_MS);
+    assert!(asked(&settled, STORE_CALL).is_empty());
+    assert_eq!(settled.next_wake_ms, None);
+}
+
+#[test_id(t65wd98)]
+#[test]
+fn an_answered_ask_whose_item_has_no_note_is_noted_and_noted_again_while_owed() {
+    let mut w = world(vec![]);
+    w.notes_owed = vec!["sp-q"];
+    let d = turn(&w, Event::Woke, &["store:asks/sp-q"], &Carry::default(), NOW_MS);
+    let calls: Vec<_> = asked(&d, STORE_CALL)
+        .iter()
+        .filter_map(|r| decider::store_argv(&r.input))
+        .collect();
+    assert_eq!(calls, [["note-ask-answer", "sp-q"].map(String::from)]);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + REDRIVE_MS));
+    w.notes_owed = vec![];
     let settled = turn(&w, Event::Woke, &[], &d.carry, NOW_MS + REDRIVE_MS);
     assert!(asked(&settled, STORE_CALL).is_empty());
     assert_eq!(settled.next_wake_ms, None);
