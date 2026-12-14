@@ -9173,7 +9173,8 @@ mod tests {
         );
     }
 
-    /// The argv the round's probe lines hand the container client under `profile`.
+    /// The argv the round's probe lines hand the container client under `profile`: only the
+    /// shell that runs those lines can say, and it starts nothing but itself.
     fn probe_argv(backend: &str, profile: &str) -> Vec<String> {
         let start = REMOTE_SCRIPT
             .find("if [ \"$ctr_backend\" = podman ]; then probe_opts=")

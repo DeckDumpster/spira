@@ -890,8 +890,8 @@ mod fixture_network {
             tree.to_str().unwrap(),
         ]);
         assert!(up.status.success(), "{profile}: {up:?}");
-        let interfaces = fixture.inside(&["ls", "/sys/class/net"]); // not a path: read inside the container
-        let routes = fixture.inside(&["cat", "/proc/net/route"]); // not a path: read inside the container
+        let interfaces = fixture.inside(&["ls", &format!("{}/class/net", system_paths::SYS)]);
+        let routes = fixture.inside(&["cat", &format!("{}/net/route", system_paths::PROC)]);
         let defaults = routes
             .lines()
             .skip(1)

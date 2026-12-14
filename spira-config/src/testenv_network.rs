@@ -28,15 +28,6 @@ impl Network {
         }
     }
 
-    /// What a warm spare booted under this profile is recorded as, so one booted under
-    /// another is never claimed.
-    pub fn spare_tag(self, image_tag: &str) -> String {
-        match self {
-            Network::Default => image_tag.to_string(),
-            Network::Offline => format!("{image_tag}+offline"),
-        }
-    }
-
     /// The profile the config file declares for this process.
     pub fn declared() -> Result<Network, String> {
         Network::parse(&crate::process::cfg(NETWORK_KEY)?)
