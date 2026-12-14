@@ -133,6 +133,35 @@ fn the_daemon_the_round_provides_is_rootless() {
     assert!(options.contains("name=rootless"), "{options} {info:?}");
 }
 
+/// What `info` says about the quota is not evidence: this reads what the container got.
+#[cfg(feature = "docker-rootless")]
+#[test_id(t0blprq)]
+#[test]
+fn a_container_started_with_cpus_gets_that_quota() {
+    use check_containers::{done, image, run_name, Shared, Tag};
+    let _env = testkit::env_read();
+    let daemon = need();
+    let run = run_name();
+    let shared = Shared::new(&run);
+    let tag = Tag(&daemon, format!("localhost/{run}"));
+    let image = image(&daemon, &shared.0, &tag.1);
+    let quota = done(
+        &daemon,
+        &[
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--cpus",
+            "2",
+            &image,
+            "cat",
+            "/sys/fs/cgroup/cpu.max",
+        ],
+    );
+    assert_eq!(quota, "200000 100000");
+}
+
 const ENDPOINT: &str = "unix:///nonexistent/rootless/docker.sock";
 
 fn answering(code: i32, stdout: &'static str) -> impl FnOnce(&Backend) -> Client {
@@ -551,7 +580,7 @@ mod check_containers {
     }
 
     /// An image of the host's static busybox, loaded into the daemon as `name`, under its digest.
-    fn image(daemon: &Daemon, dir: &Path, name: &str) -> String {
+    pub(super) fn image(daemon: &Daemon, dir: &Path, name: &str) -> String {
         let busybox = on_path("busybox");
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();

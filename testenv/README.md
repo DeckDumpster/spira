@@ -375,7 +375,9 @@ a tier; with `docker`, `SPIRA_DOCKER_HOST` is the rootless daemon's `unix://` en
 `DOCKER_CONTEXT` and the client's own configuration never choose it. An unknown backend, or `docker` without an
 endpoint, refuses naming the key. Before any tier starts the run checks the backend: the client runs, the
 endpoint answers, the daemon is rootless and enforces the CPU and pids limits (it needs cgroup v2 with systemd),
-and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. Any failure ends
+and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. When `docker info`
+does not answer `CpuCfsQuota: true` (podman's Docker API never does on cgroup v2), the check runs one tier image
+with `--cpus 0.5` and requires its `cpu.max` to read that quota. Any failure ends
 `VERDICT FAULT rc=2 reason=container-backend` naming the backend, the endpoint, the cause and the fix, and
 Podman is never tried instead. `container-backend.check.json` and `<tier>.container-backend.json` in the results
 record the backend, endpoint, daemon identity and image ID at the check and at each tier's container; a difference is
