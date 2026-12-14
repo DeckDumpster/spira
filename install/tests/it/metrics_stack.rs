@@ -694,6 +694,23 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     assert!(!calls.iter().any(|c| c.contains(DEAD_ADDRESS)), "{calls:?}");
 }
 
+#[test_id(tdcklke)]
+#[test]
+fn grafana_keeps_repeating_a_resolution_for_longer_than_a_silence_lasts() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+
+    let out = u.run(&["grafana"]);
+
+    let calls = u.log("client.log");
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("-e GF_UNIFIED_ALERTING_RESOLVED_ALERT_RETENTION=720h ")),
+        "{calls:?} {}",
+        stderr(&out)
+    );
+}
+
 #[test_id(ts65aw3)]
 #[test]
 fn grafanas_outside_monitor_contact_points_post_to_exactly_the_configured_addresses() {
