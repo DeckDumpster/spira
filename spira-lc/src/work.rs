@@ -5326,7 +5326,7 @@ fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
         && matches!(verb, "file" | "file-followup" | "split")
     {
         crate::bd::record_event("spira_steward_filing_refusals", "work");
-        return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or put the question to the operator with `work ask`")));
+        return Err((REFUSED, format!("refused: work {verb}: a steward session cannot file work; record a verdict with `work verdict`, or note it with `work note`")));
     }
     if call.actor.as_deref() == Some("mender") && matches!(verb, "ask" | "blocked") {
         return Err((REFUSED, format!("refused: work {verb}: a mender asks nobody (law-a-mender-never-asks-the-operator); record the outcome with `work mender outcome <spec> <kind>`, and put a question you cannot settle in its diagnosis with `unsure`. The machine reports a mend that changed a gate, a fence or a test's expectation")));

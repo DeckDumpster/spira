@@ -471,7 +471,7 @@ pub fn verdict(
     }
     let (Target::Request(target) | Target::Item(target)) = &pass.target else {
         return Err(refused(format!(
-            "{bound} is an upkeep pass: it owes no verdict; ask the operator with `work ask`, then `work done`"
+            "{bound} is an upkeep pass: it owes no verdict; note any brief amendment you propose with `work note`, then `work done`"
         )));
     };
     let row = cannot(&format!("reading {target}"), world.row(target))?;
@@ -1097,6 +1097,17 @@ mod tests {
             stdin,
             w,
         )
+    }
+
+    #[test_id(tq87p8j)]
+    #[test]
+    fn a_verdict_on_an_upkeep_pass_is_told_to_note_and_not_to_ask() {
+        let mut w = Fake::default();
+        let body = steward::upkeep_body("deck", "abc123", 1, &["a ruling".into()]);
+        w.rows.insert("sp-up".into(), row("Upkeep", &body, ""));
+        let (_, why) = say(&mut w, "sp-up", &["A", "fits"], None).unwrap_err();
+        assert!(why.contains("`work note`"), "{why}");
+        assert!(!why.contains("work ask"), "{why}");
     }
 
     #[test_id(t5xfz59)]
