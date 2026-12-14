@@ -95,8 +95,8 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 ### The sweep
 
-`source-tower`'s `gather::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
-reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
+`source-tower`'s `gather::collect` reads the fields of the one part a fact asks for, under a per-probe deadline, so one
+slow source cannot stall the reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
 `escalate` finds in it (a drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix,
 batches stranded or open too long, closed beads stranded, a silent or slow gate, a rune reporting idle while work is ready,
 and failed units). A nominal sweep raises nothing. A sweep that is
