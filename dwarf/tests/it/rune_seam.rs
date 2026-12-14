@@ -87,7 +87,7 @@ fn a_bead_session_has_the_binaries_its_rune_declares() {
     assert_eq!(rune.bins, ["spira-lc", "queue", "batcher", "release"]);
 }
 
-const SCRATCH: &str = "/srv/run/scratch/sp-a";
+const SCRATCH: &str = "srv/run/scratch/sp-a";
 /// The longest Bash command an enforced session was seen to run.
 const ANALYSABLE: usize = 9_910;
 const BODY_LEN: usize = 20_000;
@@ -201,7 +201,7 @@ fn a_rune_as_shipped_admits_every_call_its_prompt_prescribes_for_a_body() {
         let at = argv.iter().position(|a| a == "--allowedTools").unwrap();
         let rules = &argv[at + 1];
         assert!(!bash_admits(rules, "work file t"), "{name}: {rules}");
-        assert!(!edit_admits(rules, "/srv/elsewhere/x"), "{name}: {rules}");
+        assert!(!edit_admits(rules, "srv/elsewhere/x"), "{name}: {rules}");
         for call in prescribed(name, verb) {
             if !bash_admits(rules, &call.command) {
                 refused.push(format!("{name}: the command of {verb}"));

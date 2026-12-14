@@ -64,7 +64,7 @@ fn save(store: &FilingStore, scratch: &Path, rune: &str, bead: &str, command: &s
         .expect("a file");
     std::fs::write(scratch.join(file), body).unwrap();
     let out = store
-        .command(Path::new("/bin/sh"))
+        .command(Path::new("sh"))
         .args(["-c", command])
         .current_dir(scratch)
         .env("SPIRA_WORK_BEAD_ID", bead)
@@ -72,8 +72,9 @@ fn save(store: &FilingStore, scratch: &Path, rune: &str, bead: &str, command: &s
         .env(
             "PATH",
             format!(
-                "{}:/usr/bin:/bin",
-                testkit::bin_exe("work").parent().unwrap().display()
+                "{}:{}",
+                testkit::bin_exe("work").parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
             ),
         )
         .output()

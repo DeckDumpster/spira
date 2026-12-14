@@ -1216,7 +1216,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
-                ("SCRATCH", "/s".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1292,7 +1292,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
-                ("SCRATCH", "/s".into()),
+                ("SCRATCH", "s".into()),
             ],
             ..Default::default()
         };
@@ -1364,7 +1364,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
-                ("SCRATCH", "/s".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1417,7 +1417,7 @@ mod tests {
             single: vec![
                 ("REPO_NAME", "spira".into()),
                 ("BEAD_ID", "sp-a".into()),
-                ("SCRATCH", "/s".into()),
+                ("SCRATCH", "s".into()),
                 ("WIKI_DIR", "wiki".into()),
             ],
             ..Default::default()
@@ -1659,7 +1659,7 @@ mod tests {
     #[test]
     fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
         for name in ["skuld", "source-check", "steward"] {
-            let argv = shipped(name).permission_args(std::path::Path::new("/run/scratch/sp-a"));
+            let argv = shipped(name).permission_args(std::path::Path::new("run/scratch/sp-a"));
             assert!(
                 argv.windows(2)
                     .any(|w| w == ["--permission-mode", "dontAsk"]),
