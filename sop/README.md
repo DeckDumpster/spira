@@ -24,6 +24,7 @@ planning store through `spira-lc`'s content door and calls `spira-lint` and `coc
 | `log [--bead <id>] [--pass <id>] [--sop <slug>] [--check pass\|fail] [--since <epoch>]` | read the ledger, oldest first |
 | `retire <slug> --reason <why>` | remove a runbook, recording who, when and why |
 | `lint` | validate every runbook on the shelf |
+| `alert-runbooks --tree <dir> [--base <rev>]` | the gate fence: every provisioned alert rule's `runbook` annotation resolves as `show` would; exit 75 when the shelf cannot be read |
 
 Exit codes: 0 success; 1 refusal or failure; 2 when the content door is not configured, and from `log` when
 the ledger is missing or corrupt rather than empty.
@@ -116,5 +117,5 @@ and the metric probe) and `Clock`. Tests and the runtime task supply their own i
 
 `logic/tests.rs` drives every verb through fake `Bd`, `Proc` and `Clock` implementations. Each of
 `validate`, `match_sop`, `run_spec`, `shelf`, `ledger`, `synth` and `real` has unit tests beside it.
-`tests/commit_page.rs` (feature `integration`) runs `commit_page` in a temporary git repository. The real
+`tests/it/` (feature `integration`) runs `commit_page` and the `alert-runbooks` diff path in temporary git repositories. The real
 content door and the real metric probe are not exercised in this crate.

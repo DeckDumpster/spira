@@ -1,6 +1,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod alert_runbooks;
 pub mod ledger;
 pub mod logic;
 pub mod match_sop;

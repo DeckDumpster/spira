@@ -647,6 +647,23 @@ fn a_firing_grafana_rule_is_one_retained_value_until_it_resolves() {
     assert_eq!(grafana_topics(&broker), vec![]);
 }
 
+#[test_id(trcow0c)]
+#[test]
+fn a_firing_grafana_rule_carries_the_runbook_its_annotation_names() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-runbook"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    let mut firing = alert("firing", "a", 90);
+    firing["annotations"]["runbook"] = serde_json::json!("alarm-restart-over-bound");
+
+    assert_eq!(receiver.post(TOKEN, &[firing]), 200);
+
+    let held = grafana_topics(&broker);
+    let [(_, value)] = held.as_slice() else {
+        panic!("one firing rule: {held:?}")
+    };
+    assert_eq!(value["runbook"], "alarm-restart-over-bound", "{value}");
+}
+
 #[test_id(tzwbadz)]
 #[test]
 fn a_rule_firing_for_two_label_sets_is_cleared_when_both_have_resolved() {

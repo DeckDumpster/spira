@@ -1,7 +1,9 @@
 //! `sop <subcommand> ...` — see DESIGN.md. Ported from `spira/sop.sh` (deleted, sp-8fsql);
 //! same subcommands, same environment variables, called by bare name on the release PATH.
 
+use sop::alert_runbooks;
 use sop::logic::{self, AppliedArgs, Env};
+use sop::ports::Bd;
 use sop::real::{resolve_out_path, RealBd, RealClock, RealProc};
 use std::io::Read;
 use std::path::PathBuf;
@@ -23,6 +25,8 @@ const USAGE: &str = "sop — write, match and recall a Standard Operating Proced
   sop retire <slug> --reason <why>
                                 remove it, recording who, when and why
   sop lint                      validate every sop- key against the write validator
+  sop alert-runbooks --tree <dir> [--base <rev>]
+                                 every provisioned alert rule's runbook is on the shelf
 ";
 
 fn slurp(src: Option<&str>) -> std::io::Result<String> {
@@ -162,6 +166,17 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(args: &[String]) -> ExitCode {
+    // Both answer before the store is configured: the gate step probes `--help`, and a diff that
+    // touches no rule reads no shelf.
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        print!("{USAGE}");
+        return ExitCode::from(1);
+    }
+    if args.first().map(String::as_str) == Some(alert_runbooks::FENCE) {
+        return print_report(&alert_runbooks::main(&args[1..], &|| {
+            RealBd::configured().map(|b| Box::new(b) as Box<dyn Bd>)
+        }));
+    }
     let bd = match RealBd::configured() {
         Ok(b) => b,
         Err(e) => {

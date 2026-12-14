@@ -58,7 +58,7 @@ and `incident.probe`.
 Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 
 `alarm/grafana/<rule uid>`, retained and cleared when the rule resolves, value `{text, title, summary,
-state, since, at}`; `state` is `firing`, `since` is when the rule began firing. A rule firing for several
+state, since, at, runbook}`; `runbook` is the SOP slug the rule's annotation names (`sop show <runbook>`), `state` is `firing`, `since` is when the rule began firing. A rule firing for several
 label sets holds one value whose `summary` joins each set's, and is cleared when the last one resolves. A
 summary is frozen when its set is first seen, so a repeat changes nothing.
 

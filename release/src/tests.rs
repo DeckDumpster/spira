@@ -7389,11 +7389,7 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml");
     let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
     let rules: Vec<&str> = text.split("      - uid: ").skip(1).collect();
-    assert_eq!(
-        rules.len(),
-        3,
-        "calls without a cause, issue latency, check latency"
-    );
+    assert_eq!(rules.len(), 2, "calls without a cause, delivery latency");
     assert!(contact.contains("name: spira-page\n"), "{contact}");
     for rule in &rules {
         let uid = rule.lines().next().unwrap_or_default();
@@ -7403,13 +7399,57 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
             "{rule}"
         );
     }
-    for rule in &rules[1..] {
-        assert!(
-            rule.contains("evaluator: { type: gt, params: [10] }")
-                && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"),
-            "{rule}"
-        );
-    }
+    let latency = rules[1];
+    assert!(latency.starts_with("spira-forge-delivery-over-bound\n"));
+    let expr = latency
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("expr: "))
+        .expect("a query");
+    let by: Vec<&str> = expr
+        .strip_prefix("max by (")
+        .and_then(|r| {
+            r.split_once(") (max_over_time(spira_runtime_forge_delivery_to_act_seconds[15m]))")
+        })
+        .filter(|(_, rest)| rest.is_empty())
+        .map(|(by, _)| by.split(", ").collect())
+        .unwrap_or_else(|| panic!("every series, grouped: {expr}"));
+    let threshold: f64 = latency
+        .split("evaluator: { type: gt, params: [")
+        .nth(1)
+        .and_then(|r| r.split(']').next())
+        .expect("a gt threshold")
+        .parse()
+        .unwrap();
+    // The labels of each firing series: what `max by` keeps of a series over the threshold.
+    let fired = |series: &[(&str, &str, f64)]| -> Vec<Vec<(String, String)>> {
+        series
+            .iter()
+            .filter(|(_, _, seconds)| *seconds > threshold)
+            .map(|(task, kind, _)| {
+                by.iter()
+                    .map(|label| {
+                        let value = if *label == "task" { task } else { kind };
+                        (label.to_string(), value.to_string())
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let labels = |task: &str, kind: &str| {
+        vec![
+            ("task".to_string(), task.to_string()),
+            ("kind".to_string(), kind.to_string()),
+        ]
+    };
+    assert_eq!(
+        fired(&[("intake.gh", "issue", 10.5), ("queue.step", "check", 11.0)]),
+        [labels("intake.gh", "issue"), labels("queue.step", "check")]
+    );
+    assert!(fired(&[("intake.gh", "issue", 10.0), ("queue.step", "check", 9.0)]).is_empty());
+    assert!(
+        latency.contains("{{ $labels.task }}") && latency.contains("{{ $labels.kind }}"),
+        "{latency}"
+    );
     let board: serde_json::Value = serde_json::from_str(include_str!(
         "../../spira/metrics/grafana/dashboards/harness-cost.json"
     ))

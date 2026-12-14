@@ -16,8 +16,8 @@ path = "src/main.rs"
 test = false
 
 [[test]]
-name = "commit_page"
-path = "tests/commit_page.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
@@ -26,6 +26,7 @@ integration = ["spira-config/integration", "spira-otel/integration", "spira-stor
 spira-otel = { path = "../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
+serde_yaml = "0.9"
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 system-paths = { path = "../system-paths" }

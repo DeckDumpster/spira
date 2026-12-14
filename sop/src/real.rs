@@ -7,17 +7,25 @@ use std::process::{Command, Stdio};
 /// The store, reached only through the content door.
 pub struct RealBd {
     lc: LcClient,
+    pause: fn(std::time::Duration),
 }
 
 impl RealBd {
     pub fn configured() -> Result<Self, String> {
-        Ok(RealBd {
-            lc: LcClient::configured()?,
-        })
+        Ok(RealBd::over(LcClient::configured()?))
     }
 
     pub fn over(lc: LcClient) -> Self {
-        RealBd { lc }
+        RealBd {
+            lc,
+            pause: std::thread::sleep,
+        }
+    }
+
+    /// Waits between store retries with `pause`.
+    pub fn pausing(mut self, pause: fn(std::time::Duration)) -> Self {
+        self.pause = pause;
+        self
     }
 
     fn content(&self, argv: &[&str], body: Option<&str>) -> Option<Reply> {
@@ -80,7 +88,7 @@ impl Bd for RealBd {
                     return Some(s);
                 }
             }
-            std::thread::sleep(std::time::Duration::from_secs(1 << attempt));
+            (self.pause)(std::time::Duration::from_secs(1 << attempt));
         }
         None
     }

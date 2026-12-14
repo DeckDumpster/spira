@@ -55,6 +55,9 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     title: String,
+    /// The SOP the firing rule names.
+    #[serde(default)]
+    runbook: String,
     since: i64,
     /// When the firing label sets last changed.
     at: i64,
@@ -108,10 +111,14 @@ fn fire(held: &mut Held, uid: &str, alert: &Alert, now: i64) {
     let started = epoch(&alert.starts_at).unwrap_or(now);
     let rule = held.entry(uid.to_string()).or_insert_with(|| Rule {
         title: title.to_string(),
+        runbook: String::new(),
         since: started,
         at: now,
         sets: BTreeMap::new(),
     });
+    if let Some(runbook) = alert.annotations.get("runbook").filter(|r| !r.is_empty()) {
+        rule.runbook.clone_from(runbook);
+    }
     if !rule.sets.contains_key(&alert.fingerprint) {
         rule.sets
             .insert(alert.fingerprint.clone(), summary(alert, title));
@@ -165,14 +172,18 @@ pub fn value(rule: &Rule) -> Value {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join("; ");
-    json!({
+    let mut value = json!({
         "text": format!("{}: {summary}", rule.title),
         "title": rule.title,
         "summary": summary,
         "state": "firing",
         "since": rule.since,
         "at": rule.at,
-    })
+    });
+    if !rule.runbook.is_empty() {
+        value["runbook"] = json!(rule.runbook);
+    }
+    value
 }
 
 /// Reads that all end at one instant, however slowly the bytes come.
