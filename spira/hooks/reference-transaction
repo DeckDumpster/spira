@@ -2,7 +2,7 @@
 #
 # reference-transaction — refuse to delete a bead branch outside the chokepoint.
 #
-# THE SCAR. On 2026-09-18 at 02:05 an Ops dwarf, working in its own worktree, ran an
+# THE SCAR. On 2026-09-18 at 02:05 a dwarf, working in its own worktree, ran an
 # ad-hoc cleanup that listed every ref under refs/heads/spira/ and asked `bd show`
 # whether each one had a bead. It invoked bd with no -C naming the store, so every
 # lookup failed, every branch read as "unadopted", and it deleted every branch and

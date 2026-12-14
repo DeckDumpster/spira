@@ -379,7 +379,7 @@ pub trait World {
     }
     /// `spira-lc fact add <bead> --kind gate-start`: the gate holds its tree and begins running.
     fn lc_gate_start(&self, bead: &str);
-    /// Files the Ops incident naming `test` of `repo` as red on the base. Dedups on the test.
+    /// Files the incident naming `test` of `repo` as red on the base. Dedups on the test.
     fn file_base_red(
         &self,
         _repo: &str,

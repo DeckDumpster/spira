@@ -16,9 +16,9 @@ set -uo pipefail
 
 cat >/dev/null  # drain the dwarf prompt from stdin
 
-# A SWEEP SESSION HAS NO BEAD. Ops and the other sweep personas call the agent with no
+# A SWEEP SESSION HAS NO BEAD. Sweep personas call the agent with no
 # BEAD_ID; there is nothing to commit or close, so report a finished turn and succeed. Exiting
-# 1 here left spira-ops FAILED and every later deploy's pre-health check refused on it.
+# 1 here left the unit FAILED and every later deploy's pre-health check refused on it.
 if [ -z "${BEAD_ID:-}" ]; then
     printf '{"type":"result","subtype":"success","is_error":false,"duration_ms":100,"num_turns":1,"total_cost_usd":0}\n'
     exit 0

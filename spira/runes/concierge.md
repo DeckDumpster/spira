@@ -52,7 +52,7 @@ Reading anything is unrestricted — go straight to `work read`, `work list` and
 predicate, so they can never disagree. A `PreToolUse` fence refuses a hand-rolled
 bead create; the override is `BEAD_CONTRACT_CONSIDERED`.
 
-Three things are deliberately outside it: reading, Ops working an incident, and anything
+Three things are deliberately outside it: reading, working an incident, and anything
 addressed to the operator — which goes through mail, because that path carries the channel
 his answer comes back on.
 

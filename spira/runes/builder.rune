@@ -26,7 +26,7 @@ RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL,qa-proposed"
 
 # Statutes only. SOPs are runbooks for production incidents; a builder will never execute
 # one, and a shelf of them would push the law it does have to obey off the end of the
-# budget. Ops reads "law-,sop-".
+# budget.
 RUNE_MEMORY_PREFIXES="law-"
 
 # STATUTES THAT RENDER IN FULL EVERY SESSION. law-tests-run-only-through-testenv-batch

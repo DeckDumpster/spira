@@ -82,6 +82,15 @@ fn run_main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if retire {
+        let dirs = install::retired_persona::rune_dirs();
+        match install::retired_persona::remove(&systemctl, &dirs) {
+            Ok(removed) => removed
+                .iter()
+                .for_each(|p| println!("unit-ensure: removed    {}", p.display())),
+            Err(e) => eprintln!("unit-ensure: {e}"),
+        }
+    }
     for e in &r.errors {
         eprintln!("unit-ensure: {e}");
     }

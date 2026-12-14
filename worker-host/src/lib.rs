@@ -29,7 +29,6 @@ pub mod incident_file;
 pub mod incident_probe;
 pub mod off_box;
 pub mod overrides;
-pub mod persona_ops;
 pub mod run;
 pub mod sentinel_call;
 pub mod store_unit;

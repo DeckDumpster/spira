@@ -1,7 +1,7 @@
 //! Dwarf identity (lib.sh family E, wave 4.23 sp-0ffox: "plus dwarf names → dwarf").
 //!
 //! `dwarf_name_take`/`dwarf_named` had exactly one caller each outside their own definition:
-//! this crate's own seam calls (`run.rs::take_name`, `sweep.rs::sweep`) for the former, and
+//! this crate's own seam calls (`run.rs::take_name`) for the former, and
 //! `cockpit-collect` (across the crate boundary) for the latter — confirmed by a whole-tree
 //! grep (git grep incl. Rust literals and fixtures). `dwarf_name_take` is RETIRED from
 //! lib.sh outright and switched in-process here (no other caller ever reached it through

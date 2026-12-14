@@ -81,10 +81,9 @@ the next run overwrites it. Amend an SOP instead:"
     b.push(String::new());
     b.push(
         "Statutes are how to behave; SOPs are how to fix. They share one mechanism, split by \
-prefix — `law-` and `sop-` — so the [[spira]] Ops persona reads its runbooks exactly the way \
-every agent already reads [[common-law]]. Ops is called by an incident bead filed from a \
-failed systemd unit, matches the payload against the `MATCH:` lines below, and executes the \
-first one that fires."
+prefix — `law-` and `sop-` — so a [[spira]] persona reads its runbooks exactly the way \
+every agent already reads [[common-law]]. A session working an incident matches the payload \
+against the `MATCH:` lines below and executes the first one that fires."
             .into(),
     );
     b.push(String::new());

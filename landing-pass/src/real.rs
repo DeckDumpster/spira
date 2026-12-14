@@ -2952,72 +2952,9 @@ mod incident_tests {
         }
     }
 
-    fn ops_matches(labels: &str, home: &Path) -> bool {
-        use spira_config::runes::{bucket_match, rune_predicate, split_csv};
-        let p = rune_predicate(home, "ops").expect("ops predicate");
-        assert!(
-            !p.labels.is_empty(),
-            "the ops predicate resolved empty: {p:?}"
-        );
-        let have = split_csv(labels);
-        let have: Vec<&str> = have.iter().map(String::as_str).collect();
-        bucket_match(
-            &have,
-            &split_csv(&p.labels),
-            &split_csv(&p.exclude_labels),
-            &[],
-            "ops",
-        )
-    }
-
-    #[test_id(th3amfx)]
-    #[test]
-    fn the_base_red_incident_carries_the_labels_the_ops_predicate_matches() {
-        let home = spira_config::resolve::locate_home_for_process().unwrap();
-        let dir = testkit::TempDir::new("landing-pass-basered-labels");
-        let runes = home.join("runes");
-        let toml = spira_config::process::fixture_toml(
-            dir.path(),
-            &[("SPIRA_RUNES_DIR", runes.to_str().unwrap())],
-        );
-        let _g = testkit::env(&[
-            ("SPIRA_HOME", home.to_str()),
-            ("SPIRA_TOML", toml.to_str()),
-            ("SPIRA_INCIDENT_LABELS", None),
-            ("SPIRA_INCIDENT_LABEL", None),
-            ("SPIRA_SCOPE_LABEL", None),
-        ]);
-        let f = crate::pass::base_red_filing("spira", "basefail:spira:test-x.sh", "t", "b");
-        let mut env = incident::intake::Env::load().unwrap();
-        incident_tune(&f, &mut env);
-        assert!(
-            ops_matches(&env.labels, &home),
-            "ops cannot claim labels {:?}",
-            env.labels
-        );
-        assert_eq!(env.cause, "base-suite-red");
-        assert_eq!(
-            env.clear,
-            incident::clear::no_clear(),
-            "a red base has no detector of the landing pass to see it end"
-        );
-        let personas: Vec<(String, String)> = spira_config::runes::rune_names(&home)
-            .into_iter()
-            .map(|n| {
-                let l = spira_config::runes::rune_get(&home, &n, "RUNE_LABELS", "");
-                (n, l)
-            })
-            .collect();
-        let parts = bead::runes_partitions(&personas, "").join(" ");
-        let labels = format!("{} repo:spira", env.labels.replace(',', " "));
-        // literal-ok: the shipped no-loop label, as bead lint takes it
-        let (n, defects) = bead::lint_judge(&labels, true, "bug", &parts, "no-loop");
-        assert_eq!(n, 0, "{labels}: {defects:?}");
-    }
-
     #[test_id(tf4g7u6)]
     #[test]
-    fn the_unjudged_incident_carries_the_labels_the_ops_predicate_matches() {
+    fn the_unjudged_incident_names_its_cause_and_the_detector_that_clears_it() {
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let dir = testkit::TempDir::new("landing-pass-unjudged-labels");
         let runes = home.join("runes");
@@ -3034,11 +2971,6 @@ mod incident_tests {
         ]);
         let mut env = incident::intake::Env::load().unwrap();
         incident_tune(&filing(), &mut env);
-        assert!(
-            ops_matches(&env.labels, &home),
-            "ops cannot claim labels {:?}",
-            env.labels
-        );
         assert_eq!(env.cause, "gate-unjudged");
         assert_eq!(
             env.clear,

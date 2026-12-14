@@ -433,6 +433,28 @@ fn live_task_reads() -> TaskReadsSink {
     })
 }
 
+/// Ends the items the retired persona left, once, before the first request is taken.
+fn retire_ops_items() {
+    let Ok(run_dir) = crate::lifecycle_run_dir() else {
+        return;
+    };
+    let argv = [crate::retire_ops::VERB, "--actor", "spira-lc.serve"];
+    let answer = crate::retire_ops::once(&run_dir, || {
+        live_work()(Request {
+            argv: argv.map(String::from).to_vec(),
+            stdin: None,
+            caller: Default::default(),
+            task: None,
+            request_id: None,
+        })
+    });
+    let Some(answer) = answer else { return };
+    eprint!("{}{}", answer.stdout, answer.stderr);
+    crate::callers::settle_owed_with(&answer.owed, &mut |id, reason| {
+        crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason)
+    });
+}
+
 fn live_work() -> Work {
     Arc::new(|req| {
         let mut local = Local;
@@ -527,6 +549,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: {e}");
         return 2;
     }
+    retire_ops_items();
     let listener = match bind_socket(&socket_path) {
         Ok(l) => l,
         Err(e) => {

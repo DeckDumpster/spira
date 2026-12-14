@@ -7,8 +7,8 @@ kinds, repairs the one kind that has a mechanical fix, and escalates the kinds t
 period. The crate is also the home of the probes for whether a dwarf is alive, which several other crates
 use. The scheduler's `strand-check` decider (`deciders/strand-check`) decides what to fix and escalate over
 the classification `source-strand` publishes and runs its requests through this crate; the `strand`
-program gives the same classification to an operator or a persona, and the `work` tool exposes it to the
-Ops persona.
+program gives the same classification to an operator or a persona, and the `work` tool exposes it to
+personas.
 
 ## Interface
 

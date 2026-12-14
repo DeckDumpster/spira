@@ -1336,6 +1336,15 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
                 to.as_deref(),
             ));
         }
+        match install::retired_persona::remove(&systemctl, &install::retired_persona::rune_dirs()) {
+            Ok(removed) => removed
+                .iter()
+                .for_each(|p| info(&format!("removed the retired {}", p.display()))),
+            Err(e) => {
+                eprintln!("install: {e}");
+                return ExitCode::from(2);
+            }
+        }
         match install::kit_bump::remove_retired(Path::new(&host.run)) {
             Ok(removed) => removed
                 .iter()

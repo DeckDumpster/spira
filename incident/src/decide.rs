@@ -44,7 +44,7 @@ pub fn sanitize_cause(raw: &str) -> String {
 }
 
 /// `_reopen_cause`: a bead closed less than `interval_s` before the same fingerprint
-/// recurred was still live — Ops had not yet had the interval's worth of time to see
+/// recurred was still live — nobody had yet had the interval's worth of time to see
 /// whether the close held. Past the interval, the same event is an ordinary recurrence.
 pub fn reopen_cause(closed_epoch: i64, now_epoch: i64, interval_s: i64) -> &'static str {
     if now_epoch - closed_epoch < interval_s {

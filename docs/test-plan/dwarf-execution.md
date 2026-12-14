@@ -176,7 +176,7 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 | G14 | CHECK 4 performance: "no per-bead queries" (sp-f1m7f motive) is claimed but never asserted | test-check4-batch.sh. Add a T1 row: `check4` loop with `attempts_of` stubbed to fail if called. |
 | G15 | `unjudged-<cause>` requeue for killed, refused and unknown outcomes (note "Not judged", no charge) is asserted only by grep | dwarf.sh 916-921; test-attempts.sh::not-judged branch grep |
 | G16 | Test integrity: test-attempts.sh's exit-77 skip can fire after earlier failures and hide them, and wiki-concurrent can pass without the lock (no forced interleave) | mapper notes. Fix within the suites. |
-| G17 | **Resolved by retirement (sp-loycl):** the SOP closing rule and its dwarf runs in the retired ops-closing suite are gone. | the retired ops-closing suite; runes/ops.rune |
+| G17 | **Resolved by retirement (sp-loycl):** the SOP closing rule and its dwarf runs in the retired ops-closing suite are gone. | the retired ops-closing suite |
 
 ## 7. Cost
 

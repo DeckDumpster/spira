@@ -9,13 +9,10 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
-pub const LOOP_PULSE: [(&str, &str); 2] = [
-    (
-        "SP_SENTINEL_AGE",
-        spira_config::scheduler_link::SENTINEL_TASK,
-    ),
-    ("SP_OPS_AGE", "persona.ops"),
-];
+pub const LOOP_PULSE: [(&str, &str); 1] = [(
+    "SP_SENTINEL_AGE",
+    spira_config::scheduler_link::SENTINEL_TASK,
+)];
 
 /// `content` (a cockpit snapshot body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
 /// reply; a task the reply does not time, or no reply, is `?`.
@@ -76,7 +73,7 @@ fn field<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
 fn shape(key: &str) -> Option<Shape> {
     use Shape::*;
     Some(match key {
-        "SP_SENTINEL_AGE" | "SP_OPS_AGE" => Since,
+        "SP_SENTINEL_AGE" => Since,
         "SP_UNSENT_OLDEST_H" | "SP_CLOSED_STRANDED_OLDEST_H" => SinceIn(3600),
         "SP_AWAITING_AGE" => Short,
         "SP_BATCHED_STRANDED_AGES" => Pairs,
@@ -165,7 +162,7 @@ mod tests {
     #[test]
     fn a_value_that_is_not_a_time_and_a_key_that_holds_no_age_pass_through() {
         for (key, value) in [
-            ("SP_OPS_AGE", "?"),
+            ("SP_SENTINEL_AGE", "?"),
             ("SP_AWAITING_AGE", "-"),
             ("SP_AWAITING_N", "1"),
             ("SP_DWARF0_BEAD", "sp-a"),
@@ -177,12 +174,9 @@ mod tests {
     #[test_id(td2kb12)]
     #[test]
     fn the_loop_times_come_from_the_scheduler_and_replace_any_the_file_holds() {
-        let reply = r#"{"tasks":[{"name":"dead-holder-reclaim","last_fired_at":1799999995000},{"name":"persona.ops","last_fired_at":null}]}"#;
+        let reply = r#"{"tasks":[{"name":"dead-holder-reclaim","last_fired_at":1799999995000}]}"#;
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
-        assert_eq!(
-            out,
-            "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\n"
-        );
+        assert_eq!(out, "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\n");
         assert!(with_loop_pulse("", None).contains("SP_SENTINEL_AGE='?'"));
     }
 

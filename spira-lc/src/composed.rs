@@ -40,6 +40,7 @@ const OWN: &[&str] = &[
     "content",
     "close-epic",
     "create-bead",
+    crate::retire_ops::VERB,
 ];
 
 /// Sweeps over every row: batch jobs, bounded at the query deadline rather than a call's 3 s.
@@ -50,6 +51,7 @@ pub const SWEEPS: &[&str] = &[
     "backfill-repo",
     "backfill-claim-inputs",
     "drop-orphans",
+    crate::retire_ops::VERB,
 ];
 
 /// Every verb this module or the caller verbs answer.
@@ -96,6 +98,10 @@ pub trait Content {
     /// that sets none holds no incident bead.
     fn incident_label(&self) -> Result<String, String> {
         Ok(String::new())
+    }
+    /// Every label some shipped persona claims by, the scope label aside.
+    fn persona_labels(&self) -> Result<Vec<String>, String> {
+        Err("this content store names no persona labels".into())
     }
     /// How long one guard step may take before the request answers "cannot tell: <step>"; none
     /// bounds it by the request deadline alone.
@@ -241,6 +247,27 @@ impl Content for LiveContent {
     fn incident_label(&self) -> Result<String, String> {
         spira_config::process::cfg("SPIRA_INCIDENT_LABEL")
     }
+    fn persona_labels(&self) -> Result<Vec<String>, String> {
+        let home = spira_config::process::spira_home();
+        let shared = [
+            spira_config::process::cfg("SPIRA_SCOPE_LABEL")?,
+            self.incident_label()?,
+        ];
+        let runes = spira_config::runes::rune_names(&home);
+        if runes.is_empty() {
+            return Err("no persona is shipped, so no claim label can be read".into());
+        }
+        Ok(runes
+            .iter()
+            .flat_map(|r| {
+                spira_config::runes::rune_get(&home, r, "RUNE_LABELS", "")
+                    .split(',')
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|l| !l.is_empty() && !shared.contains(l))
+            .collect())
+    }
     /// This installation's map, resolved the way bdq resolves it for a bare process, from this
     /// process's own environment and configuration, and held.
     fn registry(&self) -> Registry {
@@ -382,6 +409,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
             callers::close(rest, m, bd, &mut read)
         }
         "drop-bead" => callers::drop_bead(rest, m, bd),
+        crate::retire_ops::VERB => crate::retire_ops::run(rest, m, bd, content),
         "drop-row" => callers::drop_row(rest, m, bd),
         "reopen" => callers::reopen_cmd(rest, m, bd),
         "unland" => callers::unland(rest, m, bd),

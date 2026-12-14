@@ -8,7 +8,7 @@
 # pointed the worktree at a directory containing that hook and nothing else -- silently
 # disarming every other hook in the repository for that worktree.
 #
-# THE SCAR. On 2026-09-18 an Ops dwarf deleted 24 peers' unlanded branches from inside its
+# THE SCAR. On 2026-09-18 a dwarf deleted 24 peers' unlanded branches from inside its
 # own worktree. A reference-transaction hook was written to refuse exactly that, armed at
 # the repo level, verified by a live probe, and reported as protecting the repository. It
 # was absent from every dwarf worktree -- the only place the deletion has ever happened --

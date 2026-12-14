@@ -208,13 +208,20 @@ mod tests {
     #[test_id(t7cod0s)]
     #[test]
     fn rune_exclude_adds_own_then_shared_then_every_other_rune() {
-        let roster = vec!["builder".to_string(), "ops".to_string(), "qa".to_string()];
+        let roster = vec![
+            "builder".to_string(),
+            "warden".to_string(),
+            "qa".to_string(),
+        ];
         assert_eq!(
             rune_exclude("builder", "qa-proposed", &roster, "spira-queue-waiting"),
-            "qa-proposed,spira-queue-waiting,rune:ops,rune:qa"
+            "qa-proposed,spira-queue-waiting,rune:warden,rune:qa"
         );
         // G16: never excludes its OWN rune: label, and composes with no own-exclusion.
-        assert_eq!(rune_exclude("ops", "", &roster, ""), "rune:builder,rune:qa");
+        assert_eq!(
+            rune_exclude("warden", "", &roster, ""),
+            "rune:builder,rune:qa"
+        );
     }
 
     #[test_id(tgq3o45)]
@@ -270,17 +277,17 @@ mod tests {
         let rows = vec![
             row("a", &["spira", "plan"]),
             row("b", &["spira", "plan", "spira-queue-waiting"]), // shared-excluded
-            row("c", &["spira", "ops-trigger"]),
-            row("d", &["spira", "plan", "rune:ops"]), // preference names ops only
+            row("c", &["spira", "warden-trigger"]),
+            row("d", &["spira", "plan", "rune:warden"]), // preference names warden only
         ];
         let parts = vec![
             part("builder", &["spira", "plan"], &[]),
-            part("ops", &["spira", "ops-trigger"], &[]),
+            part("warden", &["spira", "warden-trigger"], &[]),
         ];
         let counts = bucket(&rows, &parts, "spira-queue-waiting");
         assert_eq!(
             counts,
-            vec![("builder".to_string(), 1), ("ops".to_string(), 1)]
+            vec![("builder".to_string(), 1), ("warden".to_string(), 1)]
         );
     }
 
@@ -305,7 +312,7 @@ mod tests {
     #[test]
     fn bucket_counts_an_unlabeled_bead_in_exactly_one_bucket() {
         let rows = vec![row("a", &[])];
-        let parts = vec![part("builder", &[], &[]), part("ops", &[], &[])];
+        let parts = vec![part("builder", &[], &[]), part("warden", &[], &[])];
         let counts = bucket(&rows, &parts, "q");
         assert_eq!(counts.iter().map(|c| c.1).sum::<u64>(), 1);
     }
@@ -315,15 +322,15 @@ mod tests {
     fn bucket_lets_a_bead_count_for_every_named_preference() {
         // Two rune: preferences on one bead count for BOTH buckets — the discrepancy
         // against rune_exclude's OR-matched exclude-label this module's doc calls out.
-        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:ops"])];
+        let rows = vec![row("a", &["spira", "plan", "rune:builder", "rune:warden"])];
         let parts = vec![
             part("builder", &["spira", "plan"], &[]),
-            part("ops", &["spira", "plan"], &[]),
+            part("warden", &["spira", "plan"], &[]),
         ];
         let counts = bucket(&rows, &parts, "");
         assert_eq!(
             counts,
-            vec![("builder".to_string(), 1), ("ops".to_string(), 1)]
+            vec![("builder".to_string(), 1), ("warden".to_string(), 1)]
         );
     }
 

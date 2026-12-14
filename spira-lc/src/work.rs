@@ -4864,7 +4864,6 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "groomer",
             "czar",
             "mimir",
-            "ops",
             "batcher",
             "warden",
             "reconciler",
@@ -4873,14 +4872,13 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ),
     ("label-add", &["groomer", "batcher", "mimir"]),
     ("label-remove", &["groomer", "batcher"]),
-    ("dep-add", &["ops", "groomer", "batcher", "czar", "warden"]),
+    ("dep-add", &["groomer", "batcher", "czar", "warden"]),
     ("relate", &["groomer"]),
     ("reopen", &["groomer", "czar", "mimir"]),
     ("close-other", &["czar"]),
     (
         "file",
         &[
-            "ops",
             "spike",
             "mimir",
             "czar",
@@ -4909,17 +4907,17 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("groom triage-poison", &["groomer"]),
     ("groom deadlocked", &["groomer"]),
     ("groom unwanted", &["groomer"]),
-    ("incident list", &["ops", "czar"]),
-    ("incident file", &["ops", "czar"]),
-    ("incident collapse", &["ops", "czar"]),
-    ("sop match", &["ops"]),
-    ("sop show", &["ops"]),
-    ("sop list", &["ops"]),
-    ("sop log", &["ops"]),
-    ("sop applied", &["ops"]),
-    ("sop write", &["ops"]),
+    ("incident list", &["czar"]),
+    ("incident file", &["czar"]),
+    ("incident collapse", &["czar"]),
+    ("sop match", &[]),
+    ("sop show", &[]),
+    ("sop list", &[]),
+    ("sop log", &[]),
+    ("sop applied", &[]),
+    ("sop write", &[]),
     ("census", &["mimir"]),
-    ("pass-done", &["groomer", "mimir", "ops"]),
+    ("pass-done", &["groomer", "mimir"]),
     ("queue stats", &["czar"]),
     ("queue step", &["czar"]),
     ("queue eject", &["czar"]),
@@ -4928,7 +4926,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("strand report", &["czar", "groomer"]),
     ("strand detect-livelocked", &["groomer"]),
     ("fence", &["czar"]),
-    ("hel --dry-run", &["ops", "czar"]),
+    ("hel --dry-run", &["czar"]),
     ("mender start", &["mender"]),
     ("mender pack", &["mender"]),
     ("mender diff", &["mender"]),
@@ -11022,7 +11020,8 @@ mod tests {
                 BOUND_VERBS.contains(&verb) || LANE_VERBS.contains(&verb),
                 "{op}"
             );
-            assert!(!who.is_empty(), "{op}");
+            // The SOP verbs are kept, with no persona allowed them.
+            assert!(!who.is_empty() || verb == "sop", "{op}");
         }
     }
 
@@ -11291,13 +11290,13 @@ mod tests {
 
     #[test_id(t5zv3nl)]
     #[test]
-    fn hel_is_a_read_only_dry_run_for_ops_alone() {
+    fn hel_is_a_read_only_dry_run_for_the_czar_alone() {
         let ok = |xs: &[&str], who: &str| plan("sp", "hel", "-", &call(xs, who));
         assert_eq!(
-            ok(&["--dry-run"], "ops").unwrap(),
+            ok(&["--dry-run"], "czar").unwrap(),
             vec![tool("hel", &["--dry-run"])]
         );
-        assert!(ok(&["--dry-run", "--no-fetch"], "ops").is_ok());
+        assert!(ok(&["--dry-run", "--no-fetch"], "czar").is_ok());
         for bad in [
             &["--all"][..],
             &[][..],
@@ -11305,7 +11304,7 @@ mod tests {
             &["--dry-run", "--all"][..],
             &["reap-stale"][..],
         ] {
-            assert!(ok(bad, "ops").is_err(), "{bad:?}");
+            assert!(ok(bad, "czar").is_err(), "{bad:?}");
         }
         assert_eq!(
             gate("hel", &v(&["--dry-run", "--actor", "builder"]))
@@ -11313,7 +11312,7 @@ mod tests {
                 .0,
             REFUSED
         );
-        assert!(gate("hel", &v(&["--dry-run", "--actor", "ops"])).is_ok());
+        assert!(gate("hel", &v(&["--dry-run", "--actor", "czar"])).is_ok());
     }
 
     #[test_id(t1zww9t)]
@@ -12753,17 +12752,17 @@ mod tests {
             vec![tool("strand", &["detect-livelocked"])]
         );
         assert_eq!(
-            plan("sp", "sop", "-", &call(&["show", "x"], "ops")).unwrap(),
+            plan("sp", "sop", "-", &call(&["show", "x"], "czar")).unwrap(),
             vec![tool("sop", &["show", "x"])]
         );
     }
 
     #[test_id(tob6541)]
     #[test]
-    fn ops_may_collapse_a_duplicate_incident_and_a_builder_may_not() {
+    fn the_czar_may_collapse_a_duplicate_incident_and_a_builder_may_not() {
         assert!(permitted(
             &op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])),
-            Some("ops")
+            Some("czar")
         )
         .is_ok());
         assert!(permitted("incident collapse", Some("builder")).is_err());
@@ -12772,7 +12771,7 @@ mod tests {
                 "sp",
                 "incident",
                 "-",
-                &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")
+                &call(&["collapse", "sp-a1", "--of", "sp-b2"], "czar")
             )
             .unwrap(),
             vec![Step::Tool {

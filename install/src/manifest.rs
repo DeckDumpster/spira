@@ -401,7 +401,7 @@ mod tests {
     /// timer a `spira-runtime serve` task replaces, the two retired timers (watch-refresh,
     /// concierge-guard) and the SMTP listener the `submission` source now owns. Activation runs
     /// the scheduler and not both, so none of them is in the manifest or on disk.
-    const RETIRED_BY_THE_SCHEDULER: [&str; 62] = [
+    const RETIRED_BY_THE_SCHEDULER: [&str; 61] = [
         "alarms",
         "archive",
         "archivist",
@@ -434,7 +434,6 @@ mod tests {
         "moot-sweep",
         "nix-gc",
         "notify",
-        "ops",
         "perf-happy-path",
         "perf-watch",
         "publish",

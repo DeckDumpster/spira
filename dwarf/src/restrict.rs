@@ -116,7 +116,7 @@ pub fn link_rune_bins(
 /// source is), exactly work-env.sh's `"KEY=$VAR"` tokens (no `${VAR:+…}` guard).
 const UNCONDITIONAL: &[&str] = &["HOME", "SPIRA_LC_SOCKET"];
 
-/// The operator's Ops-incident bypass of the session fences; environment only.
+/// The operator's incident bypass of the session fences; environment only.
 pub const FENCE_OVERRIDE: &str = "SPIRA_DWARF_OVERRIDE";
 
 /// The allow-listed vars carried through only when set and non-empty, exactly
@@ -304,8 +304,8 @@ pub fn sign_in_pair(dir: &std::path::Path) -> (String, String) {
     (SIGN_IN_VAR.to_string(), dir.display().to_string())
 }
 
-/// [`restricted_env`] for a session with no bead (an ops sweep): `SPIRA_WORK_BEAD_ID` is absent,
-/// so `work`'s bound verbs refuse with `NotBound`.
+/// [`restricted_env`] without a bead: `SPIRA_WORK_BEAD_ID` is absent, so `work`'s bound verbs
+/// refuse with `NotBound`.
 pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for k in UNCONDITIONAL {

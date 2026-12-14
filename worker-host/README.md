@@ -3,7 +3,7 @@
 The host program: it starts, stops, restarts and reads systemd units, and runs the commands tasks
 run, for the scheduler. It runs the shared unit verbs (`unit.start`, `unit.stop`, `unit.restart`,
 `unit.facts`, `unit.start_installed`), `sentinel-call`'s dwarf starts and preemptions and its
-hold-file write, `persona.ops`'s session work, `broker.exec`'s work requests, `asks.verify`'s
+hold-file write, `broker.exec`'s work requests, `asks.verify`'s
 check commands, `overrides`'s apply pass and `watch.store_unit`'s unit read. It reads the host
 for the watchers: the cgroup counters `watch.dwarf_usage` and `watch.unit_usage` sample and push
 (the unit sampler's previous counters live here), the backup stamps of `watch.backup_age`, the

@@ -11,6 +11,7 @@ mod events;
 mod follow_up_pass;
 mod hold;
 mod lc_backup_drill;
+mod retire_ops;
 mod seed;
 mod serve;
 mod submit;

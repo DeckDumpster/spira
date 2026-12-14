@@ -224,7 +224,6 @@ mod tests {
             "groomer",
             "concierge",
             "czar",
-            "ops",
             "mender",
             "batcher",
             "warden",

@@ -194,9 +194,9 @@ impl SweepData {
     }
 }
 
-/// What the prompt request is handed: the report's text and the lapse marker it advances.
+/// What the log request is handed: the sweep's line and the lapse marker it advances.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Prompt {
+pub struct LogLine {
     pub text: String,
     pub lapsed_now: Option<String>,
 }

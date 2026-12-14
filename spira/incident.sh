@@ -26,7 +26,7 @@
 # instead, which is the accurate, current home for that documentation.
 #
 # covers: incident/src/*.rs spira/conf.sh spira/lib.sh
-#         systemd/spira-ops.service release/src/main.rs
+#         release/src/main.rs
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 bin="$(command -v incident)" || {

@@ -45,7 +45,7 @@ spira   | repo-contract/                | what a repository declares about the e
 spira   | skew/                         | is the activated release the latest published (Rust) — the hourly check that the installed release matches the most recent release tag; also the landing gate's fence against work landing in a copy nothing executes
 spira   | doctor/                       | preflight (Rust), read-only except one reserved probe event — every missing program, unreadable database, unmapped repository and unbuilt program, named in one pass
 spira   | census/                       | the Mimir census (Rust) — failure classes ranked by frequency from the events table, with open-remedy suppression
-spira   | spira/incident.sh             | turns a production event into a bead Ops can claim — systemd OnFailure or an arbitrary payload, through one control-store row per unfiled reference; deduplicates by external_ref
+spira   | spira/incident.sh             | turns a production event into a bead — systemd OnFailure or an arbitrary payload, through one control-store row per unfiled reference; deduplicates by external_ref
 spira   | spira/statutes/               | the SEED statute book, one file per statute. Statutes live in the beads KV store, which is per-installation, so a clone gets the mechanism and none of the law unless it ships as text
 spira   | spira/seed.sh                 | writes those statutes into a fresh database, and never over one already in force
 spira   | cockpit/                      | the ops pane (Rust) — how a human sees what the harness is doing and answers what it asks. Generic; it reads whatever database it is pointed at

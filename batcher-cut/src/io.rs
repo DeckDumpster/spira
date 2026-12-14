@@ -3681,7 +3681,7 @@ pub fn local_red_ref(repo: &str, suites: &[String], reason: &str) -> String {
     )
 }
 
-/// File an Ops incident for a local red the round could not resolve mechanically: a suite red
+/// File an incident for a local red the round could not resolve mechanically: a suite red
 /// against the base itself, or (defensively) a red attribute.sh could not attribute to
 /// anyone. Filed through incident.sh's own dedupe/spool contract, never `bd create` directly,
 /// so a flapping base red files one bead and bumps a recurrence rather than one per round.
@@ -3832,7 +3832,7 @@ fn local_red_cause(reason: &str) -> &'static str {
     }
 }
 
-/// File an Ops incident for a landing whose release was not activated. The members landed, so
+/// File an incident for a landing whose release was not activated. The members landed, so
 /// nothing is filed against them.
 pub fn file_deploy_fault_incident(env: &Env, repo: &Repo, head: &str) -> Result<String, String> {
     let title = format!(

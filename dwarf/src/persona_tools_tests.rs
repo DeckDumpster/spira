@@ -70,26 +70,6 @@ const MUTATIONS: &[&str] = &[
 ];
 
 // covers: UC-safety-fences-30 UC-dispatch-24
-#[test_id(tu1rplq)]
-#[test]
-fn ops_runs_diagnostics_and_nothing_that_mutates_and_has_no_bare_bash() {
-    check(
-        "ops",
-        &[
-            "systemctl status x.service",
-            "systemctl show x.service",
-            "cat /var/log/ops.log",
-            "grep -r 'error' /var/log/",
-            "ls -la /srv/run",
-            "git log --oneline -10",
-            "git -C /srv/h log --oneline -5",
-            "git status",
-        ],
-        MUTATIONS,
-    );
-}
-
-// covers: UC-safety-fences-30 UC-dispatch-24
 #[test_id(txbdix1)]
 #[test]
 fn czar_runs_its_fence_and_diagnostics_and_nothing_that_mutates_and_has_no_bare_bash() {

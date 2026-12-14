@@ -578,7 +578,7 @@ mod tests {
             Ok("claude-y".to_string()),
             "the layered spec, later layer wins"
         );
-        let e = persona_model("ops", &spec).unwrap_err();
-        assert!(e.contains("persona.ops.model is not declared"), "{e}");
+        let e = persona_model("czar", &spec).unwrap_err();
+        assert!(e.contains("persona.czar.model is not declared"), "{e}");
     }
 }
