@@ -26,8 +26,17 @@ impl ShellEnv {
 }
 
 /// Variables of nix's build sandbox, not of the repository's tools: HOME names a directory that
-/// does not exist, and the temp dirs are the sandbox's own.
-const SANDBOX_VARS: &[&str] = &["HOME", "TMP", "TMPDIR", "TEMP", "TEMPDIR", "NIX_BUILD_TOP"];
+/// does not exist, the temp dirs are the sandbox's own, and the cc-wrapper's purity check reads
+/// NIX_BUILD_TOP under `set -u`, so it cannot stay enforced without it.
+const SANDBOX_VARS: &[&str] = &[
+    "HOME",
+    "TMP",
+    "TMPDIR",
+    "TEMP",
+    "TEMPDIR",
+    "NIX_BUILD_TOP",
+    "NIX_ENFORCE_PURITY",
+];
 
 impl ShellEnv {
     /// What a row's process receives from the shell: every exported variable but the sandbox's.
@@ -209,6 +218,20 @@ mod tests {
                 && env.row_vars().any(|(k, _)| k == "out")
         );
         assert!(env.path_dirs()[0].ends_with("aaa-jq-1.7.1-bin/bin"));
+    }
+
+    #[test_id(t7iydp2)]
+    #[test]
+    fn row_vars_never_enforce_purity_without_a_build_top() {
+        let env = parse_dev_env(FIXTURE).unwrap();
+        assert_eq!(env.vars["NIX_ENFORCE_PURITY"], "1");
+        assert!(env.vars.contains_key("NIX_BUILD_TOP"));
+        let row: BTreeMap<&str, &str> = env
+            .row_vars()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(row.get("NIX_BUILD_TOP"), None);
+        assert_ne!(row.get("NIX_ENFORCE_PURITY"), Some(&"1"));
     }
 
     #[test_id(ttx6u5d)]
