@@ -382,29 +382,23 @@ fn ingest_repo(
             Some((_, e)) => {
                 !e.actor.is_empty() && actor_has_access(http, &cfg.api, &cfg.repo, &e.actor)
             }
-            None => {
-                let mut becomes_work = author_has_access(http, &cfg.api, &cfg.repo, issue);
-                if !becomes_work && has_accept_label(&issue.labels) {
-                    accept_actor = accept_actor_of(http, &cfg.api, &cfg.repo, issue.number);
-                    if !accept_actor.is_empty()
-                        && actor_has_access(http, &cfg.api, &cfg.repo, &accept_actor)
-                    {
-                        becomes_work = true;
-                    } else {
-                        if !accept_actor.is_empty()
-                            && membership_hidden(http, &cfg.api, &cfg.repo, &accept_actor)
-                        {
-                            r.log(format!(
-                                "WARNING: {ref_}: spira:accept applied by {accept_actor}, who cannot be verified anonymously (private org member, unverifiable) — not promoted",
-                                ref_ = ext_ref
-                            ));
-                            note_unverifiable(&mut r, mail, cfg, &mut unverifiable, &accept_actor);
-                        }
-                        accept_actor.clear();
-                    }
+            None => match admit(http, &cfg.api, &cfg.repo, issue) {
+                Admission::Work { accepter } => {
+                    accept_actor = accepter;
+                    true
                 }
-                becomes_work
-            }
+                Admission::Untrusted { accepter } => {
+                    if !accepter.is_empty()
+                        && membership_hidden(http, &cfg.api, &cfg.repo, &accepter)
+                    {
+                        r.log(format!(
+                            "WARNING: {ext_ref}: spira:accept applied by {accepter}, who cannot be verified anonymously (private org member, unverifiable) — not promoted"
+                        ));
+                        note_unverifiable(&mut r, mail, cfg, &mut unverifiable, &accepter);
+                    }
+                    false
+                }
+            },
         };
 
         if becomes_work {
@@ -440,21 +434,12 @@ fn ingest_repo(
                 Ok(rows) => rows.first().cloned(),
                 Err(e) => return r.die(format!("could not look up {uref}: {e}")),
             };
-            if let Some(u) = record {
-                let reason = refile.as_ref().map_or_else(
-                    || promoted_reason(&accept_actor),
-                    |(_, e)| reopened_reason(&e.actor),
-                );
-                let _ = bd.close(&u.id, &reason);
-            }
-            let labels = work_labels(&cfg.scope, &cfg.skuld_label, &cfg.bead_repo);
-            match bd.create(
-                &issue.title,
-                &ext_ref,
-                &labels,
-                &cfg.priority,
-                body_text.as_bytes(),
-            ) {
+            let reason = refile.as_ref().map_or_else(
+                || promoted_reason(&accept_actor),
+                |(_, e)| reopened_reason(&e.actor),
+            );
+            let promote = record.as_ref().map(|u| (u.id.as_str(), reason.as_str()));
+            match file_work(bd, cfg, &issue.title, &ext_ref, &body_text, promote) {
                 Ok(id) => {
                     created += 1;
                     seen.save_last_filed(&cfg.repo, &ext_ref, &id);
@@ -536,35 +521,264 @@ fn ingest_repo(
     }
 
     if !cfg.dry_run {
-        let mut left = Vec::new();
-        for (id, ext_ref) in &filed {
-            match bd.show_json(id) {
-                Some(v) if shown_labels(&v).iter().any(|l| l == &cfg.scope) => {}
-                Some(_) => left.push((id.clone(), ext_ref.clone())),
-                None => {
-                    return r.die(format!(
-                        "could not read back {id} ({ext_ref}) to check its {} label",
-                        cfg.scope
-                    ))
-                }
-            }
-        }
-        if !left.is_empty() {
-            r.err.push(format!(
-                "gh-intake: {} work bead(s) carry no {} label and no rune can claim them:",
-                left.len(),
-                cfg.scope
-            ));
-            for (id, ext_ref) in &left {
-                r.err.push(format!("{id} {ext_ref}"));
-            }
-            return r.die("ingest filed work that nothing will pick up");
+        r = check_labelled(r, bd, cfg, &filed);
+        if r.code != 0 {
+            return r;
         }
     }
 
     r.log(format!(
         "ok — {} ingested into {},{}; untrusted records carry {}",
         cfg.repo, cfg.scope, cfg.skuld_label, cfg.untrusted_label
+    ));
+    r
+}
+
+/// What the trust rules make of an issue as it stands. `accepter` is the login that applied
+/// `spira:accept`, empty when none counted or none was asked for.
+enum Admission {
+    Work { accepter: String },
+    Untrusted { accepter: String },
+}
+
+fn admit(http: &dyn Http, api: &str, slug: &str, issue: &GhIssue) -> Admission {
+    if author_has_access(http, api, slug, issue) {
+        return Admission::Work {
+            accepter: String::new(),
+        };
+    }
+    let accepter = if has_accept_label(&issue.labels) {
+        accept_actor_of(http, api, slug, issue.number)
+    } else {
+        String::new()
+    };
+    if !accepter.is_empty() && actor_has_access(http, api, slug, &accepter) {
+        Admission::Work { accepter }
+    } else {
+        Admission::Untrusted { accepter }
+    }
+}
+
+/// File one work bead, first closing the untrusted record it promotes (`(id, reason)`).
+fn file_work(
+    bd: &dyn Bd,
+    cfg: &Config,
+    title: &str,
+    ext_ref: &str,
+    body: &str,
+    promote: Option<(&str, &str)>,
+) -> Result<String, String> {
+    if let Some((record, reason)) = promote {
+        let _ = bd.close(record, reason);
+    }
+    bd.create(
+        title,
+        ext_ref,
+        &work_labels(&cfg.scope, &cfg.skuld_label, &cfg.bead_repo),
+        &cfg.priority,
+        body.as_bytes(),
+    )
+}
+
+/// Read each filed `(id, ref)` back: one without the scope label is work nothing will claim.
+fn check_labelled(mut r: Report, bd: &dyn Bd, cfg: &Config, filed: &[(String, String)]) -> Report {
+    let mut left = Vec::new();
+    for (id, ext_ref) in filed {
+        match bd.show_json(id) {
+            Some(v) if shown_labels(&v).iter().any(|l| l == &cfg.scope) => {}
+            Some(_) => left.push((id, ext_ref)),
+            None => {
+                return r.die(format!(
+                    "could not read back {id} ({ext_ref}) to check its {} label",
+                    cfg.scope
+                ))
+            }
+        }
+    }
+    if left.is_empty() {
+        return r;
+    }
+    r.err.push(format!(
+        "gh-intake: {} work bead(s) carry no {} label and no rune can claim them:",
+        left.len(),
+        cfg.scope
+    ));
+    for (id, ext_ref) in &left {
+        r.err.push(format!("{id} {ext_ref}"));
+    }
+    r.die("ingest filed work that nothing will pick up")
+}
+
+/// The arguments of `gh-intake backfill`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackfillArgs {
+    Help,
+    Run { repo: String, dry_run: bool },
+}
+
+pub const BACKFILL_USAGE: &str = "\
+gh-intake backfill --repo <name> [--dry-run]
+
+  File every open GitHub issue of a registered repository that no item carries yet, whatever
+  its existing-issues choice or recorded baseline. The trust rules are those of the ingest
+  pass; an untrusted issue is reported and nothing is written for it. Prints one line per open
+  issue (filed, tracked or untrusted) and a summary.
+
+  --repo <name>  the registered repository (required)
+  --dry-run      print `would file` lines and write nothing
+
+  exit 0  every issue was judged
+  exit 1  refused: no checkout with a GitHub remote, the store did not answer, a filing or the
+          fetch was refused, or GitHub's rate limit was hit
+  exit 2  no --repo, a bare word, or an unknown argument";
+
+/// The words after `backfill`; `Err` is a usage refusal (exit 2).
+pub fn backfill_args(args: &[String]) -> Result<BackfillArgs, String> {
+    let mut repo = None;
+    let mut dry_run = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-h" | "--help" => return Ok(BackfillArgs::Help),
+            "--dry-run" => dry_run = true,
+            "--repo" => match words.next() {
+                Some(v) if !v.is_empty() && !v.starts_with('-') => repo = Some(v.clone()),
+                _ => return Err("--repo needs a repository name".to_string()),
+            },
+            w if !w.starts_with('-') => {
+                return Err(format!("unexpected word {w} — did you mean --repo {w}?"))
+            }
+            w => return Err(format!("unknown argument: {w}")),
+        }
+    }
+    match repo {
+        Some(repo) => Ok(BackfillArgs::Run { repo, dry_run }),
+        None => Err("backfill needs --repo <name>".to_string()),
+    }
+}
+
+/// Remembers a rate-limit refusal: the trust probes fail closed, so without this a refused
+/// probe would report a trusted author as untrusted.
+struct RateWatch<'a> {
+    inner: &'a dyn Http,
+    refused: std::cell::Cell<bool>,
+}
+
+impl Http for RateWatch<'_> {
+    fn get(&self, url: &str, timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+        let answer = self.inner.get(url, timeout_secs)?;
+        if rate_limited(answer.0, &answer.1) {
+            self.refused.set(true);
+        }
+        Ok(answer)
+    }
+}
+
+fn backfill_rate_limited(r: Report, http: &dyn Http, api: &str) -> Report {
+    let reset = rate_limit_reset(http, api)
+        .map_or("unknown".to_string(), |t| format!("{t} (epoch seconds)"));
+    r.die(format!(
+        "GitHub's API rate limit was hit — resets at {reset}; run it again after that"
+    ))
+}
+
+/// File every open issue of registered repository `name` that no bead carries. It takes no
+/// [`Seen`] and no [`Stamp`], so no baseline or existing-issues choice can hold an issue back.
+pub fn backfill(http: &dyn Http, bd: &dyn Bd, repo: &dyn Repo, cfg: &Config, name: &str) -> Report {
+    let mut r = Report::ok(Vec::new());
+    let slug = repo
+        .all_names()
+        .iter()
+        .any(|n| n == name)
+        .then(|| repo.forge_slug(name))
+        .flatten();
+    let Some(slug) = slug else {
+        return r.die(format!(
+            "repo:{name} is not a registered repository with a checkout that has a GitHub remote"
+        ));
+    };
+    let cfg = Config {
+        repo: slug,
+        bead_repo: name.to_string(),
+        ..cfg.clone()
+    };
+    let http = RateWatch {
+        inner: http,
+        refused: Default::default(),
+    };
+    let issues = match fetch_open_issues(&http, &cfg.api, &cfg.repo) {
+        Ok(v) => v,
+        Err(Fetch::RateLimited) => return backfill_rate_limited(r, &http, &cfg.api),
+        Err(Fetch::Error(e)) => return r.die(e),
+    };
+
+    let (mut new, mut tracked, mut untrusted) = (0u32, 0u32, 0u32);
+    let mut filed: Vec<(String, String)> = Vec::new();
+    for issue in &issues {
+        let n = issue.number;
+        let ext_ref = format!("github:{}#{n}", cfg.repo);
+        match bd.by_ref(&ext_ref) {
+            Ok(rows) => {
+                if let Some(k) = rows.first() {
+                    r.out.push(format!("tracked #{n} {}", k.id));
+                    tracked += 1;
+                    continue;
+                }
+            }
+            Err(e) => return r.die(format!("could not look up {ext_ref}: {e}")),
+        }
+        let admission = admit(&http, &cfg.api, &cfg.repo, issue);
+        if http.refused.get() {
+            return backfill_rate_limited(r, &http, &cfg.api);
+        }
+        let Admission::Work { accepter } = admission else {
+            r.out.push(format!("untrusted #{n}"));
+            untrusted += 1;
+            continue;
+        };
+        if cfg.dry_run {
+            r.out.push(format!("would file #{n}"));
+            new += 1;
+            continue;
+        }
+        let uref = format!("github-untrusted:{}#{n}", cfg.repo);
+        let record = match bd.by_ref(&uref) {
+            Ok(rows) => rows.into_iter().next(),
+            Err(e) => return r.die(format!("could not look up {uref}: {e}")),
+        };
+        // Asked again just before creating: the intake decider may have filed it meanwhile.
+        match bd.by_ref(&ext_ref) {
+            Ok(rows) => {
+                if let Some(k) = rows.first() {
+                    r.out.push(format!("tracked #{n} {}", k.id));
+                    tracked += 1;
+                    continue;
+                }
+            }
+            Err(e) => return r.die(format!("could not look up {ext_ref}: {e}")),
+        }
+        let reason = promoted_reason(&accepter);
+        let promote = record.as_ref().map(|u| (u.id.as_str(), reason.as_str()));
+        let body = work_body(&ext_ref, &issue.login, &issue.body);
+        match file_work(bd, &cfg, &issue.title, &ext_ref, &body, promote) {
+            Ok(id) => {
+                r.out.push(format!("filed #{n} {id}"));
+                new += 1;
+                filed.push((id, ext_ref));
+            }
+            Err(why) => {
+                r.err
+                    .push(format!("gh-intake: could not file {ext_ref}: {why}"));
+                r.code = 1;
+            }
+        }
+    }
+
+    r = check_labelled(r, bd, &cfg, &filed);
+    let verb = if cfg.dry_run { "would file" } else { "filed" };
+    r.log(format!(
+        "{}: {verb} {new}, tracked {tracked}, untrusted {untrusted}",
+        cfg.repo
     ));
     r
 }

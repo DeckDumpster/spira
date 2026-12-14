@@ -16,6 +16,7 @@ fn usage() -> ExitCode {
     println!("gh-intake — ingest public GitHub issues as beads, with author triage.");
     println!();
     println!("  gh-intake [--dry-run]");
+    println!("  gh-intake backfill --repo <name> [--dry-run]   (see `gh-intake backfill -h`)");
     println!("  gh-intake closeout <bead-id> <sha> <repo-path>");
     ExitCode::from(0)
 }
@@ -107,6 +108,42 @@ fn ports(home: String) -> Result<(RealBd, RealGh, RealGit, RealRepo, RealMail), 
     ))
 }
 
+fn backfill_cmd(args: &[String]) -> ExitCode {
+    let (name, dry_run) = match logic::backfill_args(args) {
+        Ok(logic::BackfillArgs::Help) => {
+            println!("{}", logic::BACKFILL_USAGE);
+            return ExitCode::from(0);
+        }
+        Ok(logic::BackfillArgs::Run { repo, dry_run }) => (repo, dry_run),
+        Err(why) => {
+            eprintln!("gh-intake: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    let home = match spira_config::resolve::locate_home_for_process() {
+        Ok(h) => h.to_string_lossy().into_owned(),
+        Err(e) => {
+            eprintln!("gh-intake: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let cfg = match logic::config_from(&spira_config::process::cfg, dry_run) {
+        Ok(c) => c,
+        Err((code, why)) => {
+            eprintln!("gh-intake: {why}");
+            return ExitCode::from(code);
+        }
+    };
+    let report = logic::backfill(
+        &RealHttp::from_broker(),
+        &RealBd::default(),
+        &RealRepo::new(home),
+        &cfg,
+        &name,
+    );
+    emit(&report)
+}
+
 fn main() -> ExitCode {
     if let Err(e) = spira_config::release_env::ensure_release_path() {
         eprintln!("gh-intake: {e}");
@@ -114,6 +151,7 @@ fn main() -> ExitCode {
     }
     let op = match std::env::args().nth(1).as_deref() {
         Some("closeout") => "closeout",
+        Some("backfill") => "backfill",
         _ => "intake",
     };
     let run = spira_otel::metrics::Run::begin(
@@ -132,6 +170,10 @@ fn dispatch() -> ExitCode {
     let all_args: Vec<String> = std::env::args().skip(1).collect();
     if all_args.first().map(String::as_str) == Some("closeout") {
         return closeout_cmd(&all_args[1..]);
+    }
+
+    if all_args.first().map(String::as_str) == Some("backfill") {
+        return backfill_cmd(&all_args[1..]);
     }
 
     let mut dry_run = false;
@@ -191,6 +233,10 @@ fn dispatch() -> ExitCode {
         }
     };
     let report = logic::run(&http, &bd, &lc, &repo_port, &mail, &stamp, &seen, &cfg);
+    emit(&report)
+}
+
+fn emit(report: &logic::Report) -> ExitCode {
     for line in &report.out {
         println!("{line}");
     }

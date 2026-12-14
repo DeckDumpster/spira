@@ -99,6 +99,12 @@ just read. An issue entering the set is published as `OPEN` or `REOPENED`, and o
 its reason, closing commit and pull request, on the retained topic `issue/<bead repo>/<number>`. The effect is
 `intake.gh.publish`.
 
+**Backfill.** `gh-intake backfill --repo <name>` files a registered repository's open issues at once, without
+waiting for `intake.gh` to wake. It skips the `existing-issues` choice, any recorded baseline and the carried
+state, and writes none of them. It does not skip the trust rules or the store lookup: an untrusted author's
+issue is only reported, and an issue whose `github:` reference a bead holds is left alone, reopened or not.
+See [the verb](../../gh-intake/README.md#backfill).
+
 ## GitHub issues: from settled bead back to tracker
 
 The lifecycle store records a pending closeout when a bead with a `github:` reference reaches `LANDED`,

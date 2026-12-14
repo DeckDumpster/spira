@@ -2,7 +2,7 @@
 //! no real `bd`, no real `mail.sh`. Replaces the `GH_INTAKE_LIB=1` seam test-gh-intake.sh
 //! used to source the bash functions directly (dispatch.md row "GitHub triage/dedup").
 
-use crate::logic::{run, Config};
+use crate::logic::{backfill, backfill_args, run, BackfillArgs, Config, Report};
 use crate::ports::{Bd, ExistingIssues, Http, LcBead, Lifecycle, Mail, Repo, Seen, Stamp};
 use crate::store::{known_refs, KnownRef};
 use serde_json::json;
@@ -2439,4 +2439,236 @@ fn a_304_for_a_page_nothing_was_held_for_is_an_error_not_an_empty_list() {
     );
 
     assert!(matches!(got, Err(crate::logic::Fetch::Error(_))), "{got:?}");
+}
+
+/// A registered repository `widgets` with open issues #11 and #12 from a trusted author.
+fn backfill_world(existing: Option<ExistingIssues>) -> (Config, FakeHttp, FakeBd, FakeRepo) {
+    let cfg = Config {
+        repo: String::new(),
+        bead_repo: String::new(),
+        priority: "3".to_string(),
+        ..base_cfg()
+    };
+    let http = FakeHttp::default();
+    http.set(
+        &url_for(&cfg, "acme/widgets"),
+        200,
+        &format!("[{},{}]", issue_json(12, "OWNER"), issue_json(11, "MEMBER")),
+    );
+    let repo = FakeRepo {
+        root: Some("repos/widgets".to_string()),
+        registered: vec![("widgets", "acme/widgets")],
+        existing,
+    };
+    (cfg, http, FakeBd::default(), repo)
+}
+
+fn pass(cfg: &Config, http: &FakeHttp, bd: &FakeBd, repo: &FakeRepo, seen: &FakeSeen) -> Report {
+    run(
+        http,
+        bd,
+        &FakeLc::default(),
+        repo,
+        &FakeMail::default(),
+        &stamp(),
+        seen,
+        cfg,
+    )
+}
+
+fn assert_filed_as_work(bd: &FakeBd, n: u64) {
+    let beads = bd.beads.borrow();
+    let ext_ref = format!("github:acme/widgets#{n}");
+    let made = beads
+        .iter()
+        .find(|b| b["external_ref"] == ext_ref.as_str())
+        .expect("a work item is filed");
+    assert_eq!(made["labels"], json!(["spira", "scribe", "repo:widgets"]));
+    assert_eq!(made["priority"], "3");
+}
+
+fn issue_lines(report: &Report) -> Vec<&str> {
+    report
+        .out
+        .iter()
+        .filter(|l| !l.starts_with("gh-intake:"))
+        .map(String::as_str)
+        .collect()
+}
+
+#[test_id(txpaqnc)]
+#[test]
+fn backfill_files_the_open_issues_of_a_held_repo() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    let held = pass(&cfg, &http, &bd, &repo, &FakeSeen::default());
+    assert!(creates(&bd).is_empty());
+    assert!(held.out.iter().any(|l| l.contains("spira-config repo set")));
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(report.code, 0, "{:?}", report.err);
+    assert_eq!(
+        issue_lines(&report),
+        ["filed #11 sp-fake1", "filed #12 sp-fake2"]
+    );
+    assert_eq!(
+        report.out.last().unwrap(),
+        "gh-intake: acme/widgets: filed 2, tracked 0, untrusted 0"
+    );
+    assert_filed_as_work(&bd, 11);
+    assert_filed_as_work(&bd, 12);
+}
+
+#[test_id(twxgv1x)]
+#[test]
+fn backfill_files_baselined_issues_and_leaves_the_baseline_alone() {
+    let (cfg, http, bd, repo) = backfill_world(Some(ExistingIssues::FromNow));
+    let seen = FakeSeen::default();
+    seen.save("acme/widgets", &[11, 12]);
+    pass(&cfg, &http, &bd, &repo, &seen);
+    assert!(creates(&bd).is_empty());
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(
+        issue_lines(&report),
+        ["filed #11 sp-fake1", "filed #12 sp-fake2"]
+    );
+    assert_eq!(seen.load("acme/widgets"), Some(vec![11, 12]));
+    assert!(seen.last_filed("acme/widgets").is_none());
+}
+
+#[test_id(tuts04c)]
+#[test]
+fn backfill_reports_a_tracked_issue_and_a_second_run_files_nothing() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    bd.seed("github:acme/widgets#11", "sp-x", &[]);
+
+    let first = backfill(&http, &bd, &repo, &cfg, "widgets");
+    assert_eq!(
+        issue_lines(&first),
+        ["tracked #11 sp-x", "filed #12 sp-fake1"]
+    );
+    assert_eq!(creates(&bd), ["create github:acme/widgets#12"]);
+    let second = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(second.code, 0, "{:?}", second.err);
+    assert_eq!(
+        issue_lines(&second),
+        ["tracked #11 sp-x", "tracked #12 sp-fake1"]
+    );
+    assert_eq!(creates(&bd).len(), 1);
+    assert!(bd.notes.borrow().is_empty());
+}
+
+#[test_id(tbn8xj4)]
+#[test]
+fn backfill_only_reports_an_untrusted_author() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    http.set(
+        &url_for(&cfg, "acme/widgets"),
+        200,
+        &format!("[{}]", issue_json(7, "NONE")),
+    );
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(report.code, 0, "{:?}", report.err);
+    assert_eq!(issue_lines(&report), ["untrusted #7"]);
+    assert!(bd.beads.borrow().is_empty());
+    assert!(bd.closes.borrow().is_empty());
+}
+
+#[test_id(talpus3)]
+#[test]
+fn backfill_promotes_an_accepted_issue_and_closes_its_untrusted_record() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    http.set(
+        &url_for(&cfg, "acme/widgets"),
+        200,
+        r#"[{"number":5,"title":"t","body":"b","user":{"login":"stranger"},"labels":[{"name":"spira:accept"}],"author_association":"NONE"}]"#,
+    );
+    http.set(
+        &format!("{}/repos/acme/widgets/issues/5/events", cfg.api),
+        200,
+        r#"[{"event":"labeled","label":{"name":"spira:accept"},"actor":{"login":"boss"}}]"#,
+    );
+    http.set(&format!("{}/orgs/acme/members/boss", cfg.api), 204, "");
+    bd.seed("github-untrusted:acme/widgets#5", "sp-untr5", &[]);
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(issue_lines(&report), ["filed #5 sp-fake1"]);
+    assert_eq!(bd.closes.borrow()[0].0, "sp-untr5");
+    assert!(bd.closes.borrow()[0].1.starts_with("Promoted"));
+}
+
+#[test_id(t89ma9j)]
+#[test]
+fn backfill_dry_run_says_what_it_would_file_and_writes_nothing() {
+    let (mut cfg, http, bd, repo) = backfill_world(None);
+    cfg.dry_run = true;
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(issue_lines(&report), ["would file #11", "would file #12"]);
+    assert!(bd.calls.borrow().iter().all(|c| c.starts_with("by_ref ")));
+}
+
+#[test_id(tgswecn)]
+#[test]
+fn backfill_refuses_a_rate_limited_trust_probe_rather_than_calling_it_untrusted() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    http.set(
+        &url_for(&cfg, "acme/widgets"),
+        200,
+        &format!("[{}]", issue_json(7, "NONE")),
+    );
+    http.set(&format!("{}/orgs/acme/members/u", cfg.api), 429, "");
+    http.set(
+        &format!("{}/repos/acme/widgets/collaborators/u/permission", cfg.api),
+        429,
+        "",
+    );
+
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+
+    assert_eq!(report.code, 1);
+    assert!(issue_lines(&report).is_empty(), "{:?}", report.out);
+    assert!(report.err[0].starts_with("gh-intake:") && report.err[0].contains("rate limit"));
+}
+
+#[test_id(tbw6oxv)]
+#[test]
+fn backfill_refuses_an_unregistered_name_and_a_silent_store() {
+    let (cfg, http, bd, repo) = backfill_world(None);
+    let report = backfill(&http, &bd, &repo, &cfg, "gadgets");
+    assert_eq!(report.code, 1);
+    assert!(report.err[0].contains("gadgets"), "{:?}", report.err);
+    assert!(http.calls.borrow().is_empty());
+
+    *bd.fail_by_ref.borrow_mut() = Some("github:acme/widgets#11".to_string());
+    let report = backfill(&http, &bd, &repo, &cfg, "widgets");
+    assert_eq!(report.code, 1);
+    assert!(report.err[0].contains("github:acme/widgets#11"));
+    assert!(creates(&bd).is_empty());
+}
+
+#[test_id(try6ryi)]
+#[test]
+fn backfill_takes_its_repository_only_by_name_of_flag() {
+    let parse =
+        |words: &[&str]| backfill_args(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    assert!(parse(&["pokedex"]).unwrap_err().contains("--repo"));
+    assert!(parse(&[]).unwrap_err().contains("--repo"));
+    assert!(parse(&["--repo"]).is_err());
+    assert!(parse(&["--repo", "pokedex", "--force"]).is_err());
+    assert_eq!(
+        parse(&["--repo", "pokedex", "--dry-run"]),
+        Ok(BackfillArgs::Run {
+            repo: "pokedex".to_string(),
+            dry_run: true
+        })
+    );
+    assert_eq!(parse(&["-h"]), Ok(BackfillArgs::Help));
 }
