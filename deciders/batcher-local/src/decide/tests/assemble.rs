@@ -279,6 +279,28 @@ fn a_refused_pool_read_kind_leaves_only_this_leg_and_is_not_remembered() {
     assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }
 
+#[test_id(tnrvzfw)]
+#[test]
+fn a_member_refused_because_the_in_force_read_failed_is_asked_for_at_the_next_cut() {
+    let refused = reply(
+        &round_assembled(&["b1", "b2"]),
+        ROUND_OPEN,
+        refusing("b2", "in-force-unread"),
+    );
+    assert_eq!(leg_asked(&refused, ROUND_OPEN).members, members(&["b1"]));
+    let certifying = reply(&refused, ROUND_OPEN, ok(&named("B1")));
+    let landing = leg_ran(&certifying.carry, Exit::Code(0), "");
+    let landed = reply(&landing, LAND, Outcome::Succeeded("{}".into()));
+    assert_eq!(state_of(&landed.carry), State::Idle);
+
+    let cut = observed(&landed.carry, pooled(&["b2"]));
+    let assembled = reply(&cut, ASSEMBLE, ok(&assembled(&["b2"])));
+    assert_eq!(leg_asked(&assembled, ROUND_OPEN).members, members(&["b2"]));
+    let opened = reply(&assembled, ROUND_OPEN, ok(&named("B2")));
+    assert_eq!(rc(&opened.carry).batch.as_deref(), Some("B2"));
+    assert_eq!(rc(&opened.carry).members, members(&["b2"]));
+}
+
 #[test_id(tvc0md2)]
 #[test]
 fn an_assemble_or_a_round_open_shadowed_under_observe_ends_the_cut_and_is_not_asked_again() {
