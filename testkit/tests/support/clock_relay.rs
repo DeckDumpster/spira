@@ -18,8 +18,9 @@ use crate::Signal;
 /// How long one request may go on being answered by the clock before the test is told so.
 pub const CAP: Duration = Duration::from_secs(45);
 /// A client bounds each read it makes, not the whole answer: a space this often keeps it waiting.
-/// The head line is trimmed before it is parsed.
-const BEAT: Duration = Duration::from_millis(100);
+/// The head line is trimmed before it is parsed. A call dropped before the first space reaches
+/// the client as a drop, which it sends again by its own rules.
+const BEAT: Duration = Duration::from_secs(1);
 /// How often running a request again may give the same read-limit answer before it is the
 /// request's answer: a write's is recorded under its id and comes back unchanged.
 const SAME_ANSWERS: u32 = 20;
@@ -62,14 +63,7 @@ impl Request {
         let mut body = vec![0; head.get("len").and_then(Value::as_u64).unwrap_or(0) as usize];
         from.read_exact(&mut body).ok()?;
         // A write re-sent under one id is applied once, so every request carries one.
-        static SENT: AtomicUsize = AtomicUsize::new(0);
-        head.entry("request_id").or_insert_with(|| {
-            json!(format!(
-                "relay:{}:{}",
-                std::process::id(),
-                SENT.fetch_add(1, Ordering::Relaxed)
-            ))
-        });
+        head.entry("request_id").or_insert_with(|| json!(mint()));
         Some(Request { argv, head, body })
     }
 
@@ -89,8 +83,9 @@ impl Request {
 
     /// A read of the relay's own.
     fn own(argv: &[&str]) -> Request {
-        // An object head needs a length, a caller, a task or an id.
-        let head = [("argv", json!(argv)), ("request_id", json!("relay:own"))];
+        // An object head needs a length, a caller, a task or an id. The server records the answer
+        // of a `watch` under its id, so each needs its own.
+        let head = [("argv", json!(argv)), ("request_id", json!(mint()))];
         Request {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             head: head.map(|(k, v)| (k.to_string(), v)).into_iter().collect(),
@@ -105,6 +100,12 @@ impl Request {
     }
 }
 
+/// `spira-store`'s client has these, and cannot be depended on here: it sits above
+/// `spira-config`, which depends on this crate.
+const CANNOT_TELL: i64 = 2;
+const DEADLINE_ANSWER: &str = "cannot tell: deadline";
+
+#[derive(Default)]
 struct Reply {
     code: i64,
     out: String,
@@ -113,16 +114,27 @@ struct Reply {
 }
 
 impl Reply {
-    fn frame(&self) -> Vec<u8> {
-        let mut head = json!({"exit_code": self.code, "len": self.out.len()});
-        if !self.err.is_empty() {
-            head["err_len"] = json!(self.err.len());
-        }
-        if self.read_ended {
-            head["read_ended"] = json!(true);
-        }
-        format!("{head}\n{}{}", self.out, self.err).into_bytes()
+    fn text(&self) -> String {
+        format!("{}{}", self.out.trim(), self.err.trim())
     }
+}
+
+/// An id no other request of this process carries.
+fn mint() -> String {
+    static SENT: AtomicUsize = AtomicUsize::new(0);
+    let n = SENT.fetch_add(1, Ordering::Relaxed);
+    format!("relay:{}:{n}", std::process::id())
+}
+
+fn frame(reply: &Reply) -> Vec<u8> {
+    let mut head = json!({"exit_code": reply.code, "len": reply.out.len()});
+    if !reply.err.is_empty() {
+        head["err_len"] = json!(reply.err.len());
+    }
+    if reply.read_ended {
+        head["read_ended"] = json!(true);
+    }
+    format!("{head}\n{}{}", reply.out, reply.err).into_bytes()
 }
 
 /// Which clock the guard's refusal in `said` names, if it is one. Given before anything is written.
@@ -137,20 +149,30 @@ fn guard_cut(said: &str) -> Option<Clock> {
     }
 }
 
-/// Runs what `make` builds, again while it answers with a guard step's clock. For a program that
-/// times the guard itself, with no server for [`front`] to stand before.
+/// Runs what `make` builds. A `spira-lc content` run with no server for [`front`] to stand
+/// before times the guard itself; one refused by that clock has written nothing and is run again.
+/// Any other program may have written before the refusal, so it runs once.
 pub fn rerun(make: impl Fn() -> Command, cap: Duration) -> Output {
     let began = Instant::now();
     loop {
+        let mut command = make();
+        let one_write = Path::new(command.get_program())
+            .file_name()
+            .is_some_and(|n| n == "spira-lc")
+            && command.get_args().next().is_some_and(|a| a == "content");
         #[allow(
             clippy::disallowed_methods,
             reason = "test scaffolding: no scheduler task starts it"
         )]
-        let mut out = make().output().expect("the program runs");
+        let mut out = command.output().expect("the program runs");
         let said = [&out.stdout[..], &out.stderr[..]].concat();
         let said = String::from_utf8_lossy(&said);
         // The relay's own giving up quotes the refusal it gave up on.
-        if guard_cut(&said).is_none() || said.contains("served filing store: ") {
+        if !one_write
+            || out.status.success()
+            || guard_cut(&said).is_none()
+            || said.contains("served filing store: ")
+        {
             return out;
         }
         if began.elapsed() >= cap {
@@ -164,13 +186,12 @@ pub fn rerun(make: impl Fn() -> Command, cap: Duration) -> Output {
 /// Which clock gave `reply` to `argv`; `None` for an answer the code gave. The texts are the ones
 /// the server writes.
 fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
-    const CANNOT_TELL: i64 = 2;
     if reply.code != CANNOT_TELL {
         return None;
     }
-    let said = format!("{}{}", reply.out.trim(), reply.err.trim());
+    let said = reply.text();
     let content = argv.first().is_some_and(|v| v == "content");
-    if said == "cannot tell: deadline" {
+    if said == DEADLINE_ANSWER {
         Some(Clock::DeadlineCut)
     } else if said == r#"{"cannot_tell":"deadline"}"# {
         Some(Clock::DeadlineRefused)
@@ -204,59 +225,132 @@ fn send(upstream: &Path, request: &Request, within: Duration) -> std::io::Result
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     };
     Ok(Reply {
-        code: head["exit_code"].as_i64().unwrap_or(2),
+        code: head["exit_code"].as_i64().unwrap_or(CANNOT_TELL),
         out: text("len")?,
         err: text("err_len")?,
         read_ended: head["read_ended"].as_bool().unwrap_or(false),
     })
 }
 
-/// What a write the deadline cut still owes the store once it has replied: the server writes these
-/// after the reply.
+/// What a write the deadline cut still owes the store once it has replied: the server writes the
+/// row, the edge and the claim inputs after the reply when the deadline refuses them inline.
+/// Closes and reopens are written after the reply whether or not a clock cut anything.
 #[derive(Debug, PartialEq)]
 enum Owed {
     Row(String),
-    Edge { id: String, on: String },
+    Blocker {
+        id: String,
+        on: String,
+        held: bool,
+    },
+    Label {
+        id: String,
+        label: String,
+        held: bool,
+    },
+    Parent {
+        id: String,
+        parent: String,
+    },
+}
+
+/// Each value `flags` gives `long` or `short`, spaced or with `=`.
+fn values<'a>(flags: &[&'a str], long: &str, short: &str) -> Vec<&'a str> {
+    let spaced = flags
+        .windows(2)
+        .filter(|w| w[0] == long || w[0] == short)
+        .map(|w| w[1]);
+    let joined = flags
+        .iter()
+        .filter_map(|f| f.strip_prefix(long)?.strip_prefix('='));
+    spaced.chain(joined).collect()
 }
 
 impl Owed {
-    fn of(argv: &[String], out: &str) -> Option<Owed> {
+    fn of(argv: &[String], out: &str) -> Vec<Owed> {
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let blocker = |id: &str, on: &str, held| Owed::Blocker {
+            id: id.to_string(),
+            on: on.to_string(),
+            held,
+        };
+        let label = |id: &str, label: &str, held| Owed::Label {
+            id: id.to_string(),
+            label: label.to_string(),
+            held,
+        };
         match words.as_slice() {
             ["content", "create" | "create-form" | "q", flags @ ..] => {
-                let value = |long: &str, short: &str| {
-                    flags.iter().enumerate().find_map(|(i, f)| {
-                        if *f == long || *f == short {
-                            flags.get(i + 1).copied()
-                        } else {
-                            f.strip_prefix(long)?.strip_prefix('=')
-                        }
-                    })
-                };
-                let rowless = !is_work_type(value("--type", "-t"))
-                    || value("--status", "--status").is_some_and(|s| is_closed(Kind::Insight, s));
-                created(out).filter(|_| !rowless).map(Owed::Row)
+                let rowless = values(flags, "--type", "-t")
+                    .first()
+                    .is_some_and(|t| !is_work_type(Some(t)))
+                    || values(flags, "--status", "--status")
+                        .first()
+                        .is_some_and(|s| is_closed(Kind::Insight, s));
+                created(out)
+                    .filter(|_| !rowless)
+                    .map(Owed::Row)
+                    .into_iter()
+                    .collect()
             }
-            ["content", "dep", "add", id, on]
-            | ["content", "dep", "add", id, on, "--type", "blocks"] => Some(Owed::Edge {
-                id: id.to_string(),
-                on: on.to_string(),
-            }),
-            _ => None,
+            ["content", "dep", "add", id, on, flags @ ..] => {
+                let blocks = values(flags, "--type", "-t")
+                    .first()
+                    .is_none_or(|t| *t == "blocks");
+                vec![blocker(id, on, blocks)]
+            }
+            ["content", "dep", "remove", id, on] => vec![blocker(id, on, false)],
+            ["content", "label", "add", id, l] => vec![label(id, l, true)],
+            ["content", "label", "remove" | "rm", id, l] => vec![label(id, l, false)],
+            ["content", "update", id, flags @ ..] => {
+                let added = values(flags, "--add-label", "--add-label");
+                let removed = values(flags, "--remove-label", "--remove-label");
+                let parent = values(flags, "--parent", "--parent");
+                (added.iter().map(|l| label(id, l, true)))
+                    .chain(removed.iter().map(|l| label(id, l, false)))
+                    .chain(parent.iter().map(|p| Owed::Parent {
+                        id: id.to_string(),
+                        parent: p.to_string(),
+                    }))
+                    .collect()
+            }
+            _ => Vec::new(),
         }
     }
 
     fn id(&self) -> &str {
         match self {
-            Owed::Row(id) | Owed::Edge { id, .. } => id,
+            Owed::Row(id)
+            | Owed::Blocker { id, .. }
+            | Owed::Label { id, .. }
+            | Owed::Parent { id, .. } => id,
         }
     }
 
-    /// Whether `shown`, what `show` printed of the item, holds it.
-    fn is_in(&self, shown: &str) -> bool {
+    /// Whether `shown`, what `show` answered of the item, holds it. An item with no record is
+    /// owed nothing but its row.
+    fn is_in(&self, shown: &Reply) -> bool {
+        const NO_ROW: i64 = 1;
+        if shown.code == NO_ROW {
+            return !matches!(self, Owed::Row(_));
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&shown.out) else {
+            return false;
+        };
+        let claim = &record["bead"]["claim"];
+        if shown.code != 0 || claim.is_null() {
+            return false;
+        }
+        let listed = |key: &str, value: &str| {
+            claim[key]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|v| v == value))
+        };
         match self {
             Owed::Row(_) => true,
-            Owed::Edge { on, .. } => shown.contains(&format!("\"{on}\"")),
+            Owed::Blocker { on, held, .. } => listed("blocks", on) == *held,
+            Owed::Label { label, held, .. } => listed("labels", label) == *held,
+            Owed::Parent { parent, .. } => claim["parent"].as_str().unwrap_or("") == parent,
         }
     }
 }
@@ -287,7 +381,7 @@ fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
         let Ok(shown) = send(upstream, &Request::own(&["show", owed.id()]), left) else {
             return false;
         };
-        if shown.code == 0 && owed.is_in(&shown.out) {
+        if owed.is_in(&shown) {
             return true;
         }
         let wait = left.min(Duration::from_secs(30)).as_millis().to_string();
@@ -313,18 +407,18 @@ fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
 }
 
 /// The answer to `request` once the code gives one, with whatever a cut write owes the store.
-fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> Reply {
+/// `None` when the server gave no answer at all: the client is dropped, as the server dropped it.
+fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> Option<Reply> {
     let began = Instant::now();
     let verb = request.verb();
     let gave_up = |last: &str| {
-        Reply {
-        code: 2,
-        out: String::new(),
-        err: format!(
-            "served filing store: waited {cap:?} for `{verb}` to be answered by the code; the last: {last}\n"
-        ),
-        read_ended: false,
-    }
+        Some(Reply {
+            code: CANNOT_TELL,
+            err: format!(
+                "served filing store: waited {cap:?} for `{verb}` to be answered by the code; the last: {last}\n"
+            ),
+            ..Default::default()
+        })
     };
     let mut cut = false;
     let mut last = "no answer".to_string();
@@ -336,22 +430,22 @@ fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> 
         }
         let reply = match send(upstream, &request, left) {
             Ok(reply) => reply,
-            Err(e) => return gave_up(&format!("{e}, after {last}")),
+            Err(e) if began.elapsed() >= cap => return gave_up(&format!("{e}, after {last}")),
+            Err(_) => return None,
         };
-        let said = format!("{}{}", reply.out.trim(), reply.err.trim());
+        let said = reply.text();
         same = if said == last { same + 1 } else { 0 };
         let kind =
             clock(&request.argv, &reply).filter(|k| *k != Clock::ReadEnded || same < SAME_ANSWERS);
         let Some(kind) = kind else {
-            let owed = (cut && reply.code == 0)
-                .then(|| Owed::of(&request.argv, &reply.out))
-                .flatten();
-            if let Some(owed) = owed {
-                if !arrived(upstream, &owed, cap.saturating_sub(began.elapsed())) {
-                    return gave_up(&format!("the store never held {owed:?}"));
+            if cut && reply.code == 0 {
+                for owed in Owed::of(&request.argv, &reply.out) {
+                    if !arrived(upstream, &owed, cap.saturating_sub(began.elapsed())) {
+                        return gave_up(&format!("the store never held {owed:?}"));
+                    }
                 }
             }
-            return reply;
+            return Some(reply);
         };
         cut |= kind == Clock::DeadlineCut;
         last = said;
@@ -374,16 +468,18 @@ fn relay(client: UnixStream, upstream: PathBuf, cuts: Cuts, cap: Duration) {
         return;
     };
     let (done, answered) = mpsc::channel();
-    std::thread::spawn(move || done.send(answer(&upstream, request, &cuts, cap).frame()));
+    std::thread::spawn(move || {
+        done.send(answer(&upstream, request, &cuts, cap).map(|r| frame(&r)))
+    });
     loop {
         match answered.recv_timeout(BEAT) {
-            Ok(frame) => return drop((&client).write_all(&frame)),
+            Ok(Some(frame)) => return drop((&client).write_all(&frame)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if (&client).write_all(b" ").is_err() {
                     return;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }

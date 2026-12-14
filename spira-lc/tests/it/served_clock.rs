@@ -195,3 +195,47 @@ fn a_store_nothing_serves_runs_a_command_again_when_its_own_guard_step_overran()
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(titled(&store, "direct"), 1);
 }
+
+/// What `content <args>`, held past its deadline in the content store, printed.
+fn written_late(store: &FilingStore, args: &[&str]) -> String {
+    let verb = format!("content {}", args[1]);
+    let paused = store.pause_content();
+    let before = store.clock_cuts().len();
+    std::thread::scope(|s| {
+        let wrote = s.spawn(|| store.ok(args));
+        store.await_clock_cuts(before, &verb, Clock::DeadlineCut);
+        drop(paused);
+        wrote.join().expect("the write")
+    })
+}
+
+fn claim(store: &FilingStore, id: &str) -> serde_json::Value {
+    let out = store.ok(&["show", id]);
+    let record: serde_json::Value = serde_json::from_str(out.trim()).expect("a record");
+    record["bead"]["claim"].clone()
+}
+
+#[test_id(tiy33ti)]
+#[test]
+fn each_write_the_deadline_cut_is_on_the_record_when_it_is_answered() {
+    let store = FilingStore::serving("served-clock-owed", &KEYS);
+    let create = |title: &str| {
+        let id = filing(&store, title, "x");
+        assert!(id.status.success(), "{}", said(&id));
+        said(&id).lines().last().expect("an id").to_string()
+    };
+    let (a, b) = (create("waits"), create("blocker"));
+
+    written_late(&store, &["content", "label", "add", &a, "late"]);
+    let labels = claim(&store, &a)["labels"].clone();
+    assert!(
+        labels.as_array().unwrap().iter().any(|l| l == "late"),
+        "{labels}"
+    );
+
+    written_late(&store, &["content", "dep", "add", &a, &b]);
+    assert_eq!(claim(&store, &a)["blocks"], serde_json::json!([b]));
+
+    written_late(&store, &["content", "dep", "remove", &a, &b]);
+    assert_eq!(claim(&store, &a)["blocks"], serde_json::json!([]));
+}

@@ -37,22 +37,16 @@ struct World {
 }
 
 impl World {
-    /// `None` where there is no dolt.
+    /// Served as production is, so that `work file` receives its body and a verb that writes more
+    /// than once has each write judged by the code. `None` where there is no dolt.
     fn new() -> Option<World> {
-        World::over(|| FilingStore::unserved("steward-overrule", &[]))
-    }
-
-    /// Served as production is, so that `work file` receives its body.
-    fn served() -> Option<World> {
-        World::over(|| FilingStore::serving("steward-depart", &[]))
-    }
-
-    fn over(store: impl FnOnce() -> FilingStore) -> Option<World> {
         if testkit::filing_store::dolt().is_none() {
             eprintln!("SKIP: no dolt in TESTDB_DOLT, on PATH or in ~/spira-env/bin");
             return None;
         }
-        let w = World { store: store() };
+        let w = World {
+            store: FilingStore::serving("steward-overrule", &[]),
+        };
         let repo = w.repo();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(repo.join(".spira")).unwrap();

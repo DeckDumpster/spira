@@ -9,7 +9,7 @@ use std::time::Duration;
 use testkit::clock_relay::{self, Clock, Cuts};
 use testkit::{Signal, TempDir};
 
-/// Exit code, stdout, stderr, `read_ended`.
+/// Exit code, stdout, stderr, `read_ended`; a negative code drops the call unanswered.
 type Scripted = (i32, &'static str, &'static str, bool);
 
 /// The server's answers in order, the last repeating; `seen` holds each request's id and argv.
@@ -38,6 +38,9 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
             let argv: Vec<String> = head["argv"].as_array().unwrap().iter().map(word).collect();
             ids.push((word(&head["request_id"]), argv.join(" ")));
             let (code, out, err, ended) = answers[(ids.len() - 1).min(answers.len() - 1)];
+            if code < 0 {
+                continue;
+            }
             let _ = write!(
                 &stream,
                 "{{\"exit_code\":{code},\"len\":{},\"err_len\":{},\"read_ended\":{ended}}}\n{out}{err}",
@@ -190,29 +193,66 @@ fn an_answer_that_keeps_saying_a_read_ended_is_the_requests_answer() {
     assert!(s.seen().iter().all(|id| id == "call:1"), "{:?}", s.seen());
 }
 
+const UNHELD: Scripted = (
+    0,
+    r#"{"bead":{"claim":{"blocks":[],"labels":["a"],"parent":null}}}"#,
+    "",
+    false,
+);
+const HELD: Scripted = (
+    0,
+    r#"{"bead":{"claim":{"blocks":["sp-b"],"labels":["a","b"],"parent":"sp-p"}}}"#,
+    "",
+    false,
+);
+const SEEN: Scripted = (0, r#"{"events":[],"through":7}"#, "", false);
+
 #[test_id(tm4hanu)]
 #[test]
-fn a_dep_add_the_deadline_cut_is_answered_once_the_store_holds_the_edge() {
-    let s = server(
-        &[
-            CUT,
-            (0, "added", "", false),
-            (0, r#"{"bead":{"blocks":[]}}"#, "", false),
-            (0, r#"{"events":[],"through":7}"#, "", false),
-            (0, r#"{"bead":{"blocks":["sp-b"]}}"#, "", false),
-        ],
-        clock_relay::CAP,
-    );
-    assert_eq!(
-        s.sends(&["content", "dep", "add", "sp-a", "sp-b"]).1,
-        "added"
-    );
-    let argvs = s.argvs();
-    assert_eq!(argvs.len(), 5, "{argvs:?}");
-    assert!(
-        argvs[3].starts_with("watch lifecycle/sp-a --from-rev 0 "),
-        "{argvs:?}"
-    );
+fn a_cut_write_is_answered_once_the_store_holds_what_it_owes() {
+    let writes: [(&[&str], Scripted, Scripted); 5] = [
+        (&["content", "dep", "add", "sp-a", "sp-b"], UNHELD, HELD),
+        (&["content", "dep", "remove", "sp-a", "sp-b"], HELD, UNHELD),
+        (&["content", "label", "add", "sp-a", "b"], UNHELD, HELD),
+        (
+            &["content", "update", "sp-a", "--remove-label=b"],
+            HELD,
+            UNHELD,
+        ),
+        (
+            &["content", "update", "sp-a", "--parent", "sp-p"],
+            UNHELD,
+            HELD,
+        ),
+    ];
+    for (argv, before, after) in writes {
+        let answers = Box::leak(Box::new([CUT, (0, "ok", "", false), before, SEEN, after]));
+        let s = server(answers, clock_relay::CAP);
+        assert_eq!(s.sends(argv).1, "ok");
+        let argvs = s.argvs();
+        assert_eq!(argvs.len(), 5, "{argv:?}: {argvs:?}");
+        assert!(
+            argvs[3].starts_with("watch lifecycle/sp-a --from-rev 0 "),
+            "{argvs:?}"
+        );
+        let mut ids = s.seen().split_off(2);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "a recorded watch is replayed to its id");
+    }
+}
+
+#[test_id(twyu3uc)]
+#[test]
+fn a_call_the_server_drops_is_dropped_for_the_client_to_send_again() {
+    let s = server(&[(-1, "", "", false)], clock_relay::CAP);
+    let stream = UnixStream::connect(&s.front).expect("the relay");
+    (&stream)
+        .write_all(b"{\"argv\":[\"list\"],\"request_id\":\"call:1\"}\n")
+        .unwrap();
+    let mut got = Vec::new();
+    (&stream).read_to_end(&mut got).expect("the close");
+    assert_eq!(String::from_utf8_lossy(&got), "");
 }
 
 #[test_id(t0kzrp5)]
@@ -224,23 +264,47 @@ fn a_cut_create_of_a_type_that_has_no_row_waits_for_none() {
     assert_eq!(s.seen().len(), 2);
 }
 
+/// A program named `name` that fails with the guard's refusal once, then prints `sp-a`.
+fn refused_once(dir: &TempDir, name: &str, first_exit: i32) -> std::path::PathBuf {
+    let program = dir.join(name);
+    testkit::write_exe(
+        &program,
+        &format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then echo sp-a; else : > '{0}'; printf %s \"{1}\" >&2; exit {first_exit}; fi\n",
+            dir.join("ran").display(),
+            BUDGET.trim_end(),
+        ),
+    );
+    program
+}
+
+fn rerun(program: &std::path::Path, arg: &str) -> std::process::Output {
+    let make = || {
+        let mut c = std::process::Command::new(program);
+        c.arg(arg);
+        c
+    };
+    clock_relay::rerun(make, clock_relay::CAP)
+}
+
 #[test_id(t42xf96)]
 #[test]
-fn a_program_that_answers_with_its_own_guards_clock_is_run_again() {
+fn a_content_write_refused_by_its_own_guards_clock_is_run_again() {
     let dir = TempDir::new("clock-rerun");
-    let ran = dir.join("ran");
-    let script = format!(
-        "if [ -e '{0}' ]; then echo sp-a; else : > '{0}'; printf %s \"{1}\" >&2; exit 2; fi",
-        ran.display(),
-        BUDGET.trim_end(),
-    );
-    let out = clock_relay::rerun(
-        || {
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", &script]);
-            c
-        },
-        clock_relay::CAP,
-    );
+    let out = rerun(&refused_once(&dir, "spira-lc", 2), "content");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "sp-a\n");
+}
+
+#[test_id(tqkrjco)]
+#[test]
+fn a_program_that_may_have_written_already_is_not_run_again() {
+    for (name, arg, exit) in [
+        ("steward", "overrule", 2),
+        ("spira-lc", "work", 2),
+        ("spira-lc", "content", 0),
+    ] {
+        let dir = TempDir::new("clock-rerun-once");
+        let out = rerun(&refused_once(&dir, name, exit), arg);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{name} {arg}");
+    }
 }

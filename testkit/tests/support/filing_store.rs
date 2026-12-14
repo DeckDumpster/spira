@@ -177,8 +177,14 @@ impl FilingStore {
 
     /// Blocks until the server has given `verb` the `kind` answer.
     pub fn await_clock_cut(&self, verb: &str, kind: Clock) {
+        self.await_clock_cuts(0, verb, kind);
+    }
+
+    /// [`await_clock_cut`](Self::await_clock_cut), past the first `from` answers the clock gave.
+    pub fn await_clock_cuts(&self, from: usize, verb: &str, kind: Clock) {
         self.cuts.wait(clock_relay::CAP, |seen| {
             seen.iter()
+                .skip(from)
                 .any(|(v, k)| v == verb && *k == kind)
                 .then_some(())
                 .ok_or_else(|| format!("the server never gave `{verb}` {kind:?}; it gave {seen:?}"))
@@ -375,7 +381,7 @@ impl FilingStore {
 
     /// What `make`'s command answered once the code, not a clock, answered it. A served store's
     /// relay sees to that for what crosses the socket; with nothing serving, the guard is timed in
-    /// the command's own process and the command is run again.
+    /// the command's own process and a `spira-lc content` command it refused is run again.
     pub fn run(&self, make: impl Fn() -> Command) -> Output {
         clock_relay::rerun(make, clock_relay::CAP)
     }

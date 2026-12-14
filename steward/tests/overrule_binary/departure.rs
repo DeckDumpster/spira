@@ -117,7 +117,7 @@ impl World {
 #[test_id(thkfdci)]
 #[test]
 fn a_departure_on_an_issue_sourced_item_is_entered_once_as_a_commit_of_the_brief_alone() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     let item = w.departed("github:o/r#7");
     let before = w.shown(&item)["state"].clone();
 
@@ -155,7 +155,7 @@ fn a_departure_on_an_issue_sourced_item_is_entered_once_as_a_commit_of_the_brief
 #[test_id(to27tmy)]
 #[test]
 fn a_departure_whose_request_is_no_trusted_issue_leaves_the_brief_alone() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     for external_ref in ["", "github-untrusted:o/r#7"] {
         let item = w.departed(external_ref);
         let (code, said) = w.depart(&item);
@@ -169,7 +169,7 @@ fn a_departure_whose_request_is_no_trusted_issue_leaves_the_brief_alone() {
 #[test_id(tb4x4yb)]
 #[test]
 fn a_landing_that_fails_leaves_no_branch_no_ask_and_the_item_as_it_was_and_is_tried_again() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     let item = w.departed("github:o/r#7");
     let before = w.shown(&item)["state"].clone();
     let queue = w.dir().join("bin/queue");
@@ -223,7 +223,7 @@ fn a_landing_that_fails_leaves_no_branch_no_ask_and_the_item_as_it_was_and_is_tr
 #[test_id(trm1t8o)]
 #[test]
 fn a_carrier_already_submitted_keeps_its_branch() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     let item = w.departed("github:o/r#7");
     let carrier = w.create("carrier");
     let branch = format!("spira/{carrier}");
@@ -241,7 +241,7 @@ fn a_carrier_already_submitted_keeps_its_branch() {
 #[test_id(tr9zlq3)]
 #[test]
 fn a_dropped_carrier_is_replaced() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     let item = w.departed("github:o/r#7");
     let carrier = w.create("carrier");
     w.row(&carrier, &["--ready"]);
@@ -257,7 +257,7 @@ fn a_dropped_carrier_is_replaced() {
 #[test_id(tk47yeb)]
 #[test]
 fn a_carrier_that_came_back_is_committed_again_from_the_new_landing_ref() {
-    let Some(w) = World::served() else { return };
+    let Some(w) = World::new() else { return };
     let item = w.departed("github:o/r#7");
     let queue = w.dir().join("bin/queue");
     let working = std::fs::read_to_string(&queue).unwrap();
