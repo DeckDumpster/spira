@@ -121,9 +121,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::publish::ARCHIVE_NOTES, |env, input, _| {
         mail::archive_notes(env, input)
     }),
-    (deciders::flow_watch::MAIL, |env, input, _| {
-        mail::flow_note(env, input)
-    }),
     (deciders::incident_probe::SEND, |env, input, _| {
         crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
     }),
@@ -335,16 +332,10 @@ pub(crate) mod tests {
         let root = testkit::TempDir::new("surfaces-no-mail");
         let note = r#"{"subject":"s","body":"b"}"#;
         let env = env(root.path(), &Arc::default(), &[]);
-        for effect in [
-            deciders::deploy_verdict::OPERATOR_NOTE,
-            deciders::flow_watch::MAIL,
-        ] {
-            assert_eq!(
-                run(&env, effect, note),
-                Err("no mail environment configured".into()),
-                "{effect}"
-            );
-        }
+        assert_eq!(
+            run(&env, deciders::deploy_verdict::OPERATOR_NOTE, note),
+            Err("no mail environment configured".into())
+        );
     }
 
     /// A mail environment over a scratch maildir under `root`, with the note and alert kinds.

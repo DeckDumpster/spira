@@ -367,7 +367,7 @@ impl Executor {
     }
 }
 
-fn job_json(job: &BatchJob) -> String {
+pub(crate) fn job_json(job: &BatchJob) -> String {
     serde_json::json!({
         "commit": job.round_sha,
         "suites": job.suites,
@@ -380,6 +380,7 @@ fn job_json(job: &BatchJob) -> String {
         "cap_secs": job.cap_secs,
         "testenv_limits": job.testenv_limits,
         "pids_limit": job.pids_limit,
+        "testenv_network": job.testenv_network.name(),
         "post_guard_secs": job.post_guard_secs,
         "lint": job.lint,
         "image_tag": job.image_tag,

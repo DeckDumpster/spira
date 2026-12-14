@@ -203,6 +203,17 @@ fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_namin
 
 /// The host script's preflight, run under bash with a scripted client on a minimal path.
 fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path) -> (i32, String) {
+    preflight_under("default", home, cache_home, limits, tag, bin)
+}
+
+fn preflight_under(
+    network: &str,
+    home: &Path,
+    cache_home: &str,
+    limits: &str,
+    tag: &str,
+    bin: &Path,
+) -> (i32, String) {
     let mut args: Vec<&str> = vec![
         "-s",
         "--",
@@ -236,8 +247,9 @@ fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path)
         "",
         "",
         "5",
+        network,
     ];
-    args.truncate(32);
+    args.truncate(33);
     let mut c = Command::new("bash")
         .args(&args)
         .env_clear()
@@ -407,4 +419,25 @@ fn a_podman_that_refuses_is_quoted_in_its_own_words_and_not_called_cut() {
         "{out}"
     );
     assert!(!out.contains("cut at"), "{out}");
+}
+
+#[test_id(twvtpwe)]
+#[test]
+fn preflight_refuses_a_missing_or_unknown_network_profile_before_any_checkout() {
+    let home = testkit::TempDir::new("ci-pf-home-net");
+    let cache = cargo_dir("ci-pf-cache-net");
+    testkit::write_exe(
+        cache.path().join("bin/podman"),
+        "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
+    );
+    let at = cache.path().to_str().unwrap();
+    let under = |network| preflight_under(network, home.path(), at, "limits", "", cache.path());
+    let (_, err) = under("offline");
+    assert!(err.contains("PHASE checkout"), "positive control: {err}");
+    for bad in ["", "bridge"] {
+        let (rc, err) = under(bad);
+        assert_eq!(rc, 2, "{bad:?}: {err}");
+        assert!(err.contains("testenv network profile"), "{bad:?}: {err}");
+        assert!(!err.contains("PHASE checkout"), "{bad:?}: {err}");
+    }
 }

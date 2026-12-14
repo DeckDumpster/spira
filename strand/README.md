@@ -40,7 +40,7 @@ Library modules: `classify` and `unrostered` (pure), `check`, `probe`, `detector
 Registered config keys (`config`), read from `spira.toml` through `spira-config`: `SPIRA_RUN`,
 `SPIRA_INSTANCE`, `SPIRA_RUNES`, `SPIRA_SCOPE_LABEL`, `SPIRA_ID_PREFIX`, `SPIRA_MAX_DWARVES`,
 `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_QUEUE_THROTTLE_RELEASE_AT`, `SPIRA_WORK_CLOSE_TYPES`,
-`SPIRA_STRAND_GRACE` (seconds), and the label keys
+`SPIRA_STRAND_GRACE` (seconds), `SPIRA_HOME_REPO` (where a harness defect is filed), and the label keys
 `SPIRA_ASK_LABEL`, `SPIRA_GROOM_ASK_LABEL`, `SPIRA_CI_LABEL`, `SPIRA_INCIDENT_LABEL`,
 `SPIRA_NO_LOOP_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_SUBMITTED_LABEL`.
 

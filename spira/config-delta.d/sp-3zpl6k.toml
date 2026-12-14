@@ -1,0 +1,1 @@
+removed = ["spira.flow_grace_secs", "spira.flow_unobservable_grace_secs", "spira.flow_window_hours", "spira.flow_rework_window_hours", "spira.flow_velocity_floor", "spira.flow_dwell_limit_secs"]

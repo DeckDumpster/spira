@@ -128,7 +128,6 @@ At start it removes `<run>/task-ticked` if it exists.
 | each task's saved state, open effects, schedule rows, poison rows | the engine, as task `scheduler` |
 | the halt flag and the held effects (keys `halted`, `held`) | the engine |
 | the effect ledger (`journal done <id>`) | `Effects::once`, for reconciler remedies and mail |
-| `reconciler-status` rows | the flow pass |
 | events on `scheduler.config` (`config.repin.wanted`, `config.repinned`) | the control socket and `Repin` |
 
 **Topics.** It is the only publisher of the topics listed above, and holds in memory what it has published
@@ -258,7 +257,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
-| `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
+| `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: the `bead-stage` export and the `backlog` sample; judges nothing | none; the two series |
 
 A condition keeps its `since` while it holds and its text while the line is unchanged. A row's conditions
 are bounded to 16 KiB; lines are cut at 1 KiB and those past the bound are counted as "and N more". A

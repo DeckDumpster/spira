@@ -328,4 +328,10 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "ops_sweep_keep_days", bead: "sp-damzh3" },
     RetiredKey { key: "runtime_persona_ops_secs", bead: "sp-damzh3" },
     RetiredKey { key: "metrics_page_url", bead: "sp-jt62u9" },
+    RetiredKey { key: "flow_grace_secs", bead: "sp-3zpl6k" },
+    RetiredKey { key: "flow_unobservable_grace_secs", bead: "sp-3zpl6k" },
+    RetiredKey { key: "flow_window_hours", bead: "sp-3zpl6k" },
+    RetiredKey { key: "flow_rework_window_hours", bead: "sp-3zpl6k" },
+    RetiredKey { key: "flow_velocity_floor", bead: "sp-3zpl6k" },
+    RetiredKey { key: "flow_dwell_limit_secs", bead: "sp-3zpl6k" },
 ];
