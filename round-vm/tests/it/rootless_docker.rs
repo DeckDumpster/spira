@@ -583,6 +583,10 @@ mod check_containers {
 
     /// An image of the host's static busybox, loaded into the daemon as `name`, under its digest.
     pub(super) fn image(daemon: &Daemon, dir: &Path, name: &str) -> String {
+        load(daemon, &rootfs(dir), name)
+    }
+
+    fn rootfs(dir: &Path) -> PathBuf {
         let busybox = on_path("busybox");
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -600,7 +604,15 @@ mod check_containers {
             .status()
             .unwrap();
         assert!(packed.success());
+        tar
+    }
+
+    fn load(daemon: &Daemon, tar: &Path, name: &str) -> String {
         done(daemon, &["import", tar.to_str().unwrap(), name]);
+        under_digest(daemon, name)
+    }
+
+    fn under_digest(daemon: &Daemon, name: &str) -> String {
         let digests = done(
             daemon,
             &[
@@ -613,10 +625,30 @@ mod check_containers {
         );
         let digests: Vec<String> = serde_json::from_str(&digests).unwrap_or_default();
         // A daemon whose store keeps no manifest digest for an import names it by content ID.
+        // Loads of one content can share an image, which then lists every run's name.
+        let own = format!("{name}@");
         digests
             .into_iter()
-            .next()
+            .find(|d| d.starts_with(&own))
             .unwrap_or_else(|| done(daemon, &["image", "inspect", "--format", "{{.Id}}", name]))
+    }
+
+    #[test_id(tx8dll8)]
+    #[test]
+    fn an_image_two_runs_share_is_named_by_each_runs_own_name() {
+        let _env = testkit::env_read();
+        let daemon = &need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let first = Tag(daemon, format!("localhost/{run}-first"));
+        let second = Tag(daemon, format!("localhost/{run}-second"));
+        image(daemon, &shared.0, &first.1);
+        // What two loads of one tar at the same instant leave: one image under both names.
+        done(daemon, &["tag", &first.1, &second.1]);
+        let under = under_digest(daemon, &second.1);
+        assert!(under.starts_with(&format!("{}@", second.1)), "{under}");
+        drop(first);
+        done(daemon, &["image", "inspect", "--format", "{{.Id}}", &under]);
     }
 
     struct Unrelated<'a>(&'a Daemon, String);
