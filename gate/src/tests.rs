@@ -3792,16 +3792,17 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
     );
     assert_eq!(
         cmds[2],
-        crate::compose::unit_test_phase(
+        crate::compose::unit_commands(
             &["queue".into(), "spira-config".into()],
             crate::compose::Targets {
                 lib: true,
                 bin: true,
                 test: true
             },
-            &Default::default(),
-            crate::rebuilt::VERBOSE_TESTS
-        )
+            8,
+            &Default::default()
+        )[1]
+        .1
     );
     assert!(!cmds[2].contains("--test-threads"), "{}", cmds[2]);
     let cfg = f.unit_config.borrow().clone();
@@ -12044,15 +12045,21 @@ fn a_cold_unit_and_a_warm_one_within_the_threshold_write_no_explanation() {
 const VERBOSE_NOISE: &str = "       Fresh serde v1.0.0\n     Running `rustc --crate-name queue`\n";
 
 fn test_phase_run(compile: &str, fin: &str) -> Fake {
+    let (f, verdict) = test_phase_exiting(0, compile, fin);
+    assert_eq!(verdict, PASS, "{}", f.stderr());
+    f
+}
+
+fn test_phase_exiting(rc: i32, compile: &str, fin: &str) -> (Fake, i32) {
     let f = unit_fake(&["spira-config/src/lib.rs"]);
     warm(&f);
     f.phase_secs.set(300);
     let out = format!("{compile}{SPLIT_FIN} {fin}\n        PASS [   0.250s] (1/1) queue t::a\n     Summary [   1.000s] 1 test run: 1 passed, 0 skipped\ngate-substep unit secs=250\n");
     f.unit_runs
         .borrow_mut()
-        .insert((MERGE_SHA.into(), "test"), (0, out));
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    f
+        .insert((MERGE_SHA.into(), "test"), (rc, out));
+    let verdict = f.run();
+    (f, verdict)
 }
 
 #[test_id(t11jkuj)]
@@ -12086,6 +12093,14 @@ fn a_verbose_test_phase_reads_as_the_same_phase_printed_quiet() {
     for key in ["phases", "unit_run_secs", "unit_tests"] {
         assert!(token(&quiet, key).is_some(), "{key}: {}", meter(&quiet));
         assert_eq!(token(&verbose, key), token(&quiet, key), "{key}");
+    }
+    let (red, verdict) =
+        test_phase_exiting(100, &format!("{VERBOSE_NOISE}{DIRTY_BUILD}\n"), "3m 27s");
+    assert_ne!(verdict, PASS);
+    let said = red.stderr();
+    assert!(said.contains("Compiling queue"), "{said}");
+    for noise in ["Dirty ", "Fresh ", "Running `"] {
+        assert!(!said.contains(noise), "{noise}: {said}");
     }
 }
 

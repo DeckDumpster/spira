@@ -4735,12 +4735,13 @@ pub fn run_composed<W: World>(
             read_check,
             ..
         } => {
-            let test = compose::unit_test_phase_with(
+            let [_, test] = compose::unit_commands_with(
                 crates,
+                test_bins,
                 *targets,
                 *read_check,
+                jobs,
                 &limits.deny,
-                crate::rebuilt::VERBOSE_TESTS,
             );
             let tree_tools = tools.map_or(&[][..], |t| &t.pkgs);
             compose::unit_build_commands(
@@ -4751,7 +4752,7 @@ pub fn run_composed<W: World>(
             )
             .into_iter()
             .map(|c| ("build", c))
-            .chain([("test", test)])
+            .chain([test])
             .collect()
         }
         _ => Vec::new(),
