@@ -65,7 +65,7 @@ label `spira:accept`. Every check fails closed: an error is "no access".
 |---|---|---|
 | First read of a slug, `existing-issues = "from-now"` | None | Every open number joins `seen`: the backlog is never filed. |
 | First read of a slug, `existing-issues = "file"` | The rows below, in the same pass | As the rows below. |
-| First read of a slug, no choice recorded | None; a condition names `spira-config repo set <bead repo> existing-issues <file\|from-now>` | Nothing is carried for the slug until a choice exists. |
+| First read of a slug, no choice recorded | None; a condition names `spira-config repo set <bead repo> existing-issues <file\|from-now>` | Nothing is carried for the slug until a choice exists. Only a registration made before `repo add` recorded `file` by default reaches this. |
 | A bead already carries the reference | `intake.gh.note_seen` once | The number joins `seen`. |
 | Trusted | `intake.gh.file_work`; `intake.gh.close_promoted` if an untrusted record exists | The number waits in `filing`. |
 | Untrusted, no record yet | `intake.gh.file_untrusted`, and one `intake.gh.digest` per slug | The number waits in `filing` and `digested`. |

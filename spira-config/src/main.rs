@@ -710,7 +710,7 @@ fn cmd_repo_containment_check() -> ExitCode {
 }
 
 fn cmd_repo_add(args: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]] [--existing-issues file|from-now]  (--publish is required with --queue local)";
+    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]] [--existing-issues file|from-now]  (--existing-issues defaults to file; --publish is required with --queue local)";
     let Some(name) = args.first().filter(|a| !a.starts_with("--")) else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
