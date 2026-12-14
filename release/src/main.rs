@@ -222,7 +222,7 @@ fn resolve_config(
     std::env::set_var("SPIRA_TOML", &spec);
     let cfg = resolve().map(|cfg| {
         let mut staged_env = env.clone();
-        staged_env.insert("SPIRA_TOML".into(), spec.clone());
+        staged_env.insert(spira_config::process::TOML_ENV.into(), spec.clone());
         (cfg, Some(checkout_for(a, &staged_env)))
     });
     std::env::set_var(
