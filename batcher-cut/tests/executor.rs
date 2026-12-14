@@ -12,7 +12,7 @@ use batcher_cut::vm::VmRunner;
 #[macro_use]
 extern crate spira_test_id;
 
-/// Its "remote host" is the directory `EX`; `down` makes `run` answer unreachable.
+/// Its "remote host" is the directory `EX`; `down-run` and `down-attr` make that verb answer unreachable.
 const ADAPTER: &str = r#"#!/bin/sh
 EX=@EX@
 verb=$1; shift
@@ -20,12 +20,12 @@ while [ $# -gt 0 ]; do
   case $1 in --*) eval "a_$(echo "${1#--}" | tr - _)=\$2"; shift 2 ;; *) shift ;; esac
 done
 echo "$verb $a_name $a_commit" >> "$EX/calls"
+[ -e "$EX/down-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 case $verb in
 driver) cat "$EX/driver" ;;
 image) echo present ;;
 run)
   cat > "$EX/job.json"
-  [ -e "$EX/down" ] && { echo "no route to the executor" >&2; exit 69; }
   d="$EX/work/round-work/.runtime/spira/batch-results"
   mkdir -p "$d"; echo ok > "$d/a.result"
   echo "runner said this" > "$EX/work/round-runner.out" ;;
@@ -276,7 +276,7 @@ fn the_corpus_and_an_attribution_rerun_run_on_the_repositorys_executor() {
 fn an_unreachable_executor_ends_the_corpus_with_no_verdict_and_nothing_placed_here() {
     let f = Fixture::new("cut-exec-down", true);
     let _env = f.process_env();
-    std::fs::write(f.dir.path().join("executor/down"), "").unwrap();
+    std::fs::write(f.dir.path().join("executor/down-run"), "").unwrap();
     let mut r = f.runner();
     let ended = corpus(&mut r);
     assert!(ended.is_err(), "{ended:?}\n{}", f.calls());
@@ -290,6 +290,44 @@ fn an_unreachable_executor_ends_the_corpus_with_no_verdict_and_nothing_placed_he
     assert!(!state.join("host-round.lock").exists() && !state.join("pool.json").exists());
 }
 
+#[test_id(th9ejfo)]
+#[test]
+fn a_rerun_asked_with_no_corpus_running_is_served_on_the_executor() {
+    let f = Fixture::new("cut-exec-serving", true);
+    let _env = f.process_env();
+    let mut r = f.runner();
+    let probe = r.filter_green_in("spira-lint", &[], &f.members[..1]);
+    assert_eq!(probe, Some(true), "{}\n{}", f.calls(), stderr_of(&r));
+    r.close();
+    let attr = head_of(&f.repo.path, "spira/batcher-attr/spira-r1-b1");
+    let calls = f.calls();
+    for want in [
+        format!("prepare attr-b1 {attr}"),
+        "attr attr-b1 ".to_string(),
+    ] {
+        assert!(
+            calls.lines().any(|l| l == want),
+            "{want:?} not in:\n{calls}"
+        );
+    }
+    assert!(!calls.lines().any(|l| l == "run  "), "{calls}");
+}
+
+#[test_id(tahl0vc)]
+#[test]
+fn a_rerun_the_executor_cannot_reach_answers_no_verdict() {
+    let f = Fixture::new("cut-exec-attr-down", true);
+    let _env = f.process_env();
+    std::fs::write(f.dir.path().join("executor/down-attr"), "").unwrap();
+    let mut r = f.runner();
+    let probe = r.filter_green_in("spira-lint", &[], &f.members[..1]);
+    assert_eq!(probe, None, "{}\n{}", f.calls(), stderr_of(&r));
+    assert_eq!(r.probe_faults().len(), 1);
+    r.close();
+    assert!(r.results.join("runner.unavailable").is_file());
+    assert!(!f.dir.path().join("state/pool.json").exists());
+}
+
 #[test_id(tt0o26b)]
 #[test]
 fn a_repository_with_no_executor_never_asks_the_adapter() {
@@ -297,10 +335,12 @@ fn a_repository_with_no_executor_never_asks_the_adapter() {
     let _env = f.process_env();
     let mut r = f.runner();
     let ended = corpus(&mut r);
-    let placed = place(&r);
     let said = stderr_of(&r);
     r.close();
     assert_eq!(f.calls(), "", "{ended:?}\n{said}");
-    assert!(!placed.contains("executor"), "{placed}");
-    assert!(!said.contains("executor"), "{said}");
+    // This fixture has no VM key: the refusal is the leased-VM path's own.
+    assert!(
+        said.contains("SPIRA_ROUND_VM_HOST_KEY"),
+        "{ended:?}\n{said}"
+    );
 }
