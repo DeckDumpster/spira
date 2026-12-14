@@ -14,14 +14,19 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
 | Known departures | names an item id, or reads `accepted, because ...`; it may add `still: `text` in `path`` (the departure stands while that text is in that file), which upkeep reads as the departure's own check |
 
-`steward look <repo> <branch>[@<commit>] <screen>...` captures the named screens of `spira/<id>`'s tip,
-or of the commit named (a landed one, its branch gone), through
-`testenv shots`' capture path (its `[shots]` declaration, image and widths) into `<run>/shots/<id>/<tip>/`,
-with the screens captured listed in its `look` file.
-A screen is a Surfaces entry's label; the page captured is the entry's backticked URL path (a span starting
-with `/`). Exit 1: the product did not start or a capture is missing (its last output lines are printed and
-nothing is recorded); 2: could not tell; 3: refused (not an item branch, no brief, no `[shots]`, a screen the
-brief does not name, listing the named ones).
+`steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` captures the named screens of a commit through
+`testenv shots`' capture path (its `[shots]` declaration and image). `<ref>` is one of:
+
+| `<ref>` | Kept in |
+|---|---|
+| `spira/<id>`, or `spira/<id>@<commit>` (a landed tip, its branch gone) | `<run>/shots/<id>/<tip>/`, with the screens captured listed in its `look` file |
+| any other ref or commit of the checkout (`origin/main`, a sha) | `<run>/shots/commit.<repo>/<sha>/`, printed; it stands as no item's capture |
+
+A screen is a Surfaces entry's label; every backticked URL path (a span starting with `/`) its entry lists
+before `siblings:` is captured, each once (an entry with none there gives the ones after it). `--widths` names the pixel widths in place of the declared ones; the height is the
+capture script's. Exit 1: the product did not start or a capture is missing (its last output lines are
+printed and nothing is recorded); 2: could not tell; 3: refused (no brief, no `[shots]`, a malformed
+`--widths`, a screen the brief does not name, listing the named ones, or one with no URL path).
 
 `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits a new brief on the operator's recorded
 answer, read from the fields of the ask record: state `ANSWERED` with a quote, closed either by the operator
