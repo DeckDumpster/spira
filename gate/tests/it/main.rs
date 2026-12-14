@@ -1,6 +1,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod alert_drill;
+mod alert_receiver;
 mod gate_sweep;
 mod grafana_log;
 mod test_review;

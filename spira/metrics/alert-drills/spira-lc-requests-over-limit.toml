@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_lc_requests{verb="plan",caller="drill",task="drill"}', value = 8, age = 60 },
+    { series = 'spira_lc_requests_over{verb="plan",caller="drill",task="drill"}', value = 5, age = 60 },
+]

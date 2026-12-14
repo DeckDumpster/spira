@@ -1,0 +1,4 @@
+samples = [
+    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",status="timeout"}', value = 0, age = 3600 },
+    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",status="timeout"}', value = 0, age = 1800 },
+]

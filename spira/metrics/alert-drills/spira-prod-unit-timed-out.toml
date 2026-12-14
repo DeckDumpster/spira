@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_unit_runs{unit="spira-drill-prod",result="timeout"}', value = 1, age = 60 },
+]
