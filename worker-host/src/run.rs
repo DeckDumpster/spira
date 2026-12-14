@@ -170,12 +170,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::incident_alarms::ATTEMPT, |env, input| {
         crate::incident_alarms::attempt(&env.run_dir, input)
     }),
-    (deciders::incident_settle::OBSERVE, |env, input| {
-        crate::incident_settle::observe(env, input)
-    }),
-    (deciders::incident_settle::LOG, |env, input| {
-        crate::incident_settle::log(env, input)
-    }),
     (deciders::incident_probe::OBSERVE, |_env, _input| {
         crate::incident_probe::observe()
     }),

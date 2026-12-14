@@ -640,30 +640,18 @@ fn a_wake_asks_the_observe_with_the_time_and_what_is_published_and_arms_no_wake(
     );
 }
 
-#[test_id(tmativd)]
+#[test_id(tzrmjg6)]
 #[test]
-fn a_stalled_landing_is_filed_as_one_keyed_incident_held_once_its_filing_is_answered_and_closed_when_it_lands(
-) {
+fn a_stalled_landing_is_held_at_once_even_when_its_filing_fails_and_closed_when_it_lands() {
     let snap = readable(vec![waiting_landing("r", 100, 0)]);
     let first = turn(&Carry::default(), &snap, 1_000_000, &cfg());
     let [file] = &named(&first, FILE)[..] else {
         panic!("one filing: {:?}", first.acts);
     };
     assert_eq!(file.key, "watch.throughput:file:r:0");
-    assert!(
-        first.carry.conditions.is_empty(),
-        "held only once the filing is answered"
-    );
-    let answered_filing = call(
-        answered(FILE, file.input.clone(), Outcome::Succeeded("filed".into())),
-        &Facts::default(),
-        &first.carry,
-        1_001_000,
-        &cfg(),
-    );
-    assert_eq!(answered_filing.carry.stalled.get("r"), Some(&0));
-    assert_eq!(ids(&answered_filing.carry), ["stall/r"]);
-    assert_eq!(named(&answered_filing, PUBLISH).len(), 1);
+    assert_eq!(first.carry.stalled.get("r"), Some(&0));
+    assert_eq!(ids(&first.carry), ["stall/r"]);
+    assert_eq!(named(&first, PUBLISH).len(), 1);
     let refused = call(
         answered(FILE, file.input.clone(), Outcome::Failed("bd down".into())),
         &Facts::default(),
@@ -671,15 +659,15 @@ fn a_stalled_landing_is_filed_as_one_keyed_incident_held_once_its_filing_is_answ
         1_001_000,
         &cfg(),
     );
-    assert!(
-        refused.carry.stalled.is_empty(),
-        "a refused filing holds nothing"
-    );
+    assert_eq!(refused.carry, first.carry, "the stall stays held");
+    let again = turn(&refused.carry, &snap, 1_002_000, &cfg());
+    assert!(named(&again, FILE).is_empty(), "once per episode");
+    assert!(named(&again, PUBLISH).is_empty(), "{:?}", again.acts);
 
     let mut landed = waiting_landing("r", 100, 1_500);
     landed.oldest = None;
     let ended = turn(
-        &answered_filing.carry,
+        &first.carry,
         &readable(vec![landed]),
         2_000_000,
         &cfg(),

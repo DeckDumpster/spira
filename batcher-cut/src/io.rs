@@ -3868,14 +3868,17 @@ pub fn file_deploy_fault_incident(env: &Env, repo: &Repo, head: &str) -> Result<
     filed_id(&out)
 }
 
-/// The bead `incident file` answered with: its stdout is one JSON object, `{"id": <bead>|null}`.
+/// What `incident file` answered with: its stdout is one JSON object naming the bead in `id`, or
+/// the alarm the event is held on in `held`.
 fn filed_id(out: &str) -> Result<String, String> {
     let answer: serde_json::Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("incident.sh file: answer is not JSON ({e})"))?;
-    match answer.get("id").and_then(serde_json::Value::as_str) {
-        Some(id) if !id.is_empty() => Ok(id.to_string()),
-        _ => Err("incident.sh file: no id returned".to_string()),
-    }
+    ["id", "held"]
+        .iter()
+        .find_map(|k| answer.get(k).and_then(serde_json::Value::as_str))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "incident.sh file: nothing was filed or held".to_string())
 }
 
 /// Folds the round tree's `config-delta.d` fragments into `config-delta.toml` as one commit,

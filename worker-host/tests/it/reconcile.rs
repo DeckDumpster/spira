@@ -87,23 +87,12 @@ const ASK_JOB: &str = r#"{"id":"sp-ask1","work":"sp-work1","reason":"done"}"#;
 #[test]
 fn the_running_program_answers_each_request_the_incident_and_content_and_ask_rows_make() {
     let w = world(true);
-    let log = w.run.join("settle.log");
     let said = ask(&w, "incident.alarms.observe", "{}").expect("the alarms observe is answered");
     assert!(said.contains("\"attempts\""), "{said}");
     let attempt = r#"{"id":"m1","delivered":true,"at":5,"caller":"c","kind":"k","reference":"r"}"#;
     assert_eq!(
         ask(&w, "incident.alarms.attempt", attempt).unwrap(),
         "recorded"
-    );
-    assert_eq!(
-        ask(&w, "incident.settle.observe", r#"{"incidents":[]}"#).unwrap(),
-        r#"{"incidents":[]}"#
-    );
-    let line = serde_json::json!({"text": "settle: waiting sp-i: why", "log": log}).to_string();
-    assert_eq!(ask(&w, "incident.settle.log", &line).unwrap(), "logged");
-    assert_eq!(
-        std::fs::read_to_string(&log).unwrap(),
-        "settle: waiting sp-i: why\n"
     );
     let head = ask(&w, "content.close.observe", "head:7").expect("the head is answered");
     assert!(head.contains("\"through_seq\":7"), "{head}");
@@ -127,8 +116,6 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
     for (name, input) in [
         ("incident.alarms.observe", "{}"),
         ("incident.alarms.attempt", r#"{"delivered":true}"#),
-        ("incident.settle.observe", r#"{"incidents":[]}"#),
-        ("incident.settle.log", r#"{"text":"x"}"#),
         ("content.close.observe", "head:7"),
         ("content.close.close", r#"{"id":"sp-b"}"#),
         ("asks.verify.close", ASK_JOB),

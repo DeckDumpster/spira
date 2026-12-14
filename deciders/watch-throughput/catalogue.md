@@ -4,7 +4,7 @@
 
 **Reads:** Per repository: unheld beads waiting to land and since when, the last landing on the landing ref, round records, abandoned rounds, passing-versus-landed ratio, through `worker-git`
 
-**Writes or publishes:** One express P0 incident per stall episode; removes round record files for rounds the store has ended (in `worker-git`); conditions on `watch/throughput/<repo>` and `/all`; a dependency wait as an event on `/event`
+**Writes or publishes:** One express P0 incident raised per stall episode; removes round record files for rounds the store has ended (in `worker-git`); conditions on `watch/throughput/<repo>` and `/all`; a dependency wait as an event on `/event`
 
 **Library:** `decider` (the `watch-throughput` decider, which takes the batchers' carries as declared facts); the observe and the clear are `worker-git`'s, the filing and the close `worker-surfaces`'s
 

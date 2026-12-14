@@ -7,7 +7,6 @@
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
-//!   incident settle                   close incidents whose fixes landed and whose detector is quiet
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
 //!   incident alarms-pass [--no-fallback]  the alarms component's minute pass
 //!   incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]
@@ -29,24 +28,10 @@ use incident::real::{RealBd, RealClock, RealMailer};
 use incident::run;
 use spira_pub::report::Reporter;
 
-fn cmd_alarm(
-    env: &Env,
-    bd: Option<&dyn Bd>,
-    mailer: &dyn Mailer,
-    clock: &dyn Clock,
-    title: &str,
-) -> ExitCode {
+fn cmd_alarm(env: &Env, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
-    match incident::alarm::raise(
-        env,
-        &Reporter::new("incident"),
-        bd,
-        mailer,
-        clock,
-        title,
-        &body,
-    ) {
+    match incident::alarm::raise(env, &Reporter::new("incident"), mailer, clock, title, &body) {
         Ok(raised) => {
             println!(
                 "{}",
@@ -137,8 +122,25 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
     }
 }
 
-/// Close the repo's open local-red incidents a green landing has outlived.
-fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str, round: &str) -> ExitCode {
+/// A green landing ends the repo's held local reds raised before it, and closes its open local-red
+/// beads.
+fn cmd_supersede_red(env: &Env, bd: &RealBd, repo: &str, landing: &str, round: &str) -> ExitCode {
+    let landed_at = spira_config::vtime::now_epoch() as i64;
+    let cleared = match incident::alarm::clear_superseded_held(
+        env,
+        &Reporter::new("incident"),
+        &incident::supersede::red_ref_prefix(repo),
+        landed_at,
+    ) {
+        Ok(cleared) => cleared,
+        Err(e) => {
+            eprintln!("incident supersede-red: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for reference in &cleared {
+        ilog(&format!("supersede-red: cleared {reference}"));
+    }
     let Some(plan_label) = incident::intake::env("SPIRA_PLAN_LABEL") else {
         eprintln!("incident supersede-red: SPIRA_PLAN_LABEL is not set — the plan lane's reds cannot be listed");
         return ExitCode::FAILURE;
@@ -147,7 +149,6 @@ fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str, round: &str) -> Exi
         bd,
         labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label],
     };
-    let landed_at = spira_config::vtime::now_epoch() as i64;
     match incident::supersede::supersede(&s, repo, round, landing, landed_at) {
         Ok(outcomes) => {
             for o in &outcomes {
@@ -157,56 +158,15 @@ fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str, round: &str) -> Exi
                 .iter()
                 .filter(|o| matches!(o, incident::supersede::Outcome::Closed(_)))
                 .count();
-            println!("closed {closed} of {}", outcomes.len());
+            println!(
+                "cleared {} alarm(s), closed {closed} of {}",
+                cleared.len(),
+                outcomes.len()
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("incident supersede-red: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Close the incidents whose fixes have landed and whose detector is quiet; leave the rest.
-/// Exit 1 only when the candidates could not be read — a skipped incident is not a failure.
-fn cmd_settle(env: &Env, bd: &RealBd) -> ExitCode {
-    let home = match spira_home_dir() {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("incident: settle: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let settler = incident::settle_real::RealSettler {
-        bd,
-        db: env.db.clone().unwrap_or_default(),
-        incident_label: env_or("SPIRA_INCIDENT_LABEL", "incident"),
-        home_repo: env.home_repo.clone(),
-        registry: spira_config::repos::Registry::from_env(env_map, &home),
-        release_sha: raw_env("SPIRA_RELEASE")
-            .and_then(|r| incident::settle_real::release_sha_of(&r)),
-        units: incident::settle_real::host_units(),
-        fixes: Default::default(),
-    };
-    match incident::settle::settle(&settler) {
-        Ok(outcomes) => {
-            let waiting_path = env.spira_run_path("incident.settle-waiting");
-            let prev = std::fs::read_to_string(&waiting_path).unwrap_or_default();
-            let (fresh, state) = incident::settle::changed_waiting(&prev, &outcomes);
-            for o in fresh {
-                ilog(&format!("settle: {o:?}"));
-            }
-            let _ = std::fs::write(&waiting_path, state);
-            let closed = outcomes
-                .iter()
-                .filter(|o| matches!(o, incident::settle::Outcome::Closed { .. }))
-                .count();
-            println!("settled {closed} of {}", outcomes.len());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("incident settle: {e}");
             ExitCode::FAILURE
         }
     }
@@ -365,20 +325,7 @@ fn main() -> ExitCode {
             };
             return cmd_alarm_clear(&env_cfg, reference);
         }
-        let bd = match RealBd::from_env() {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("incident: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        return cmd_alarm(
-            &env_cfg,
-            Some(&bd as &dyn Bd),
-            &RealMailer,
-            &RealClock,
-            title,
-        );
+        return cmd_alarm(&env_cfg, &RealMailer, &RealClock, title);
     }
 
     let bd = match RealBd::from_env() {
@@ -427,13 +374,7 @@ fn main() -> ExitCode {
             if env_cfg.db.is_none() {
                 return require_db(&env_cfg);
             }
-            cmd_supersede_red(&bd, repo, landing, round)
-        }
-        Some("settle") => {
-            if env_cfg.db.is_none() {
-                return require_db(&env_cfg);
-            }
-            cmd_settle(&env_cfg, &bd)
+            cmd_supersede_red(&env_cfg, &bd, repo, landing, round)
         }
         Some("collapse") => {
             let (Some(dup), Some("--of"), Some(keep), None) = (
@@ -460,7 +401,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

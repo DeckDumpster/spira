@@ -3,7 +3,7 @@
 
 use ::incident::alarm::Raised;
 use ::incident::intake::Env;
-use ::incident::real::{RealBd, RealClock, RealMailer};
+use ::incident::real::{RealClock, RealMailer};
 use spira_pub::report::Reporter;
 
 /// A `$PATH` search for `name`, first match wins — the bash's `command -v <name>`, but done
@@ -51,7 +51,8 @@ fn alarm_if_due_with(
     f: &Finding,
     call: impl FnOnce(&Finding) -> AlarmOutcome,
 ) -> AlarmOutcome {
-    let state = std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default();
+    let state =
+        std::fs::read_to_string(run_dir.join(::incident::alarm::STATE_FILE)).unwrap_or_default();
     let reference = f
         .reference
         .clone()
@@ -62,10 +63,22 @@ fn alarm_if_due_with(
     call(f)
 }
 
+/// The held alarms that have ended with no detector to say so, and when the standing ones are
+/// next judged.
+pub fn ended(
+    run_dir: &std::path::Path,
+    now: i64,
+    units: &dyn runtime::units::Units,
+) -> ::incident::recovery::Ended {
+    let state =
+        std::fs::read_to_string(run_dir.join(::incident::alarm::STATE_FILE)).unwrap_or_default();
+    ::incident::recovery::ended(&state, now, units)
+}
+
 /// The references the intake holds an alarm for, read from its state file.
 pub fn noted(run_dir: &std::path::Path) -> Vec<String> {
     ::incident::alarm::references(
-        &std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default(),
+        &std::fs::read_to_string(run_dir.join(::incident::alarm::STATE_FILE)).unwrap_or_default(),
     )
 }
 
@@ -121,11 +134,9 @@ pub fn alarm_outcome(f: &Finding) -> AlarmOutcome {
         return AlarmOutcome::Failed;
     }
     let raised = intake_env(f).and_then(|env| {
-        let bd = RealBd::from_env()?;
         ::incident::alarm::raise(
             &env,
             &Reporter::new("incident"),
-            Some(&bd),
             &RealMailer,
             &RealClock,
             &f.title,

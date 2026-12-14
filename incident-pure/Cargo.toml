@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "incident-pure — what `incident` decides without reading or writing anything: whether an open incident closes, persists with Ops or waits, from what its fixes, their landings and its detector read; and what the alarms pass pages, asks and publishes from the store's sections. The `incident` commands and the incident.settle and incident.alarms deciders decide with it. It does no input or output."
+description = "incident-pure — what `incident` decides without reading or writing anything: what the alarms pass pages, asks and publishes from the store's sections. The `incident` commands and the incident.alarms decider decide with it. It does no input or output."
 
 [package.metadata.spira]
 decider-crate = true

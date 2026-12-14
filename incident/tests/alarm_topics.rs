@@ -4,15 +4,19 @@
 #[macro_use]
 extern crate spira_test_id;
 
+use incident::alarm::REMINDER_S;
 use incident::alarm::{clear, note, raise, Raised};
-use incident::intake::Env;
-use incident::real::{RealBd, RealClock, RealMailer};
+use incident::intake::{now_epoch, Env};
+use incident::real::{RealClock, RealMailer};
+use incident::recovery::ended;
+use runtime::ports::VirtualClock;
+use runtime::units::{Exit, ScriptedUnits, UnitFacts, UnitState};
 use serde_json::Value;
 use spira_pub::report::{Bus, Reporter};
-use spira_store::lc_call::{LcClient, Reply, Transport};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::process::{Output, Stdio};
+use std::sync::Arc;
 use testkit::broker::Broker;
+use testkit::held_lane::HeldLane;
 
 const REFERENCE: &str = "incident:dolt/drop";
 const TOPIC: &str = "alarm/incident:dolt-drop";
@@ -189,6 +193,8 @@ fn intake_in(dir: &std::path::Path) -> Env {
         home_repo: "spira".into(),
         known_repos: vec!["spira".into()],
         ask_label: "needs-operator".into(), // literal-ok: test fixture
+        incident_label: "incident".into(),
+        bus: spira_pub::report::Bus::Off,
         express: false,
         reference: Some(REFERENCE.into()),
         unit: "u.service".into(),
@@ -208,17 +214,7 @@ fn a_condition_raised_ten_times_is_noted_once() {
     let (env, writer) = (intake_in(d.path()), on(&broker));
 
     let raised: Vec<_> = (0..10)
-        .map(|_| {
-            raise(
-                &env,
-                &writer,
-                None,
-                &RealMailer,
-                &RealClock,
-                "DOLT DROP",
-                b"body",
-            )
-        })
+        .map(|_| raise(&env, &writer, &RealMailer, &RealClock, "DOLT DROP", b"body"))
         .collect();
 
     assert_eq!(raised[0], Ok(Raised::Noted));
@@ -233,57 +229,6 @@ fn a_condition_raised_ten_times_is_noted_once() {
             .collect::<Vec<_>>(),
         [TOPIC]
     );
-}
-
-/// A store that records each request and answers none of them.
-#[derive(Default)]
-struct Asked(Mutex<usize>);
-
-impl Transport for Asked {
-    fn exchange(
-        &self,
-        _argv: &[String],
-        _stdin: Option<&str>,
-        _deadline: Duration,
-    ) -> Result<Reply, String> {
-        *self.0.lock().unwrap() += 1;
-        Err("cannot tell".into())
-    }
-}
-
-#[test_id(tjfttes)]
-#[test]
-fn only_the_raise_that_notes_a_condition_asks_the_store_for_its_owner() {
-    let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-owner"));
-    let (mut env, writer) = (intake_in(d.path()), on(&broker));
-    env.db = Some("db".into());
-    let asked = Arc::new(Asked::default());
-    let bd = RealBd {
-        lc: Some(LcClient::over(asked.clone(), true)),
-    };
-    let once = || {
-        raise(
-            &env,
-            &writer,
-            Some(&bd),
-            &RealMailer,
-            &RealClock,
-            "DOLT DROP",
-            b"body",
-        )
-    };
-    let count = || *asked.0.lock().unwrap();
-
-    assert_eq!(once(), Ok(Raised::Noted));
-    let first = count();
-    assert!(
-        first > 0,
-        "a newly noted condition looks for the incident that owns it"
-    );
-    for _ in 0..9 {
-        assert_eq!(once(), Ok(Raised::Deduped));
-    }
-    assert_eq!(count(), first, "a held condition asks the store nothing");
 }
 
 #[test_id(tq31u1j)]
@@ -322,4 +267,149 @@ fn the_command_line_says_noted_then_deduped_and_fails_when_the_broker_takes_noth
     assert_eq!(run("DOLT DROP"), (Some(0), "deduped\n".into()));
     broker.stop();
     assert_eq!(run("SLOW STORE"), (Some(1), String::new()));
+}
+
+/// The alarm state file the lane's intake wrote.
+fn lane_state(lane: &HeldLane) -> String {
+    std::fs::read_to_string(lane.store.dir().join("run").join("incident-alarms.tsv")).unwrap()
+}
+
+/// A unit manager whose `spira-x.service` last ran to `exit` at `at_s`.
+fn units(exit: i32, at_s: i64) -> ScriptedUnits {
+    let units = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+    units.install(
+        "spira-x.service",
+        UnitFacts {
+            state: UnitState::Inactive,
+            exit: Some(Exit::Code(exit)),
+            since_ms: Some((at_s * 1000) as u64),
+            ..UnitFacts::absent()
+        },
+    );
+    units
+}
+
+/// `incident <args>` in the lane's environment, `body` on its stdin.
+fn incident(lane: &HeldLane, args: &[&str], body: &str) -> Output {
+    let mut child = lane
+        .command(&testkit::bin_exe("incident"))
+        .args(args)
+        .env("SPIRA_INCIDENT_UNIT", "u.service")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("incident runs");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+#[test_id(tolls23)]
+#[test]
+fn incident_file_on_the_home_repo_holds_an_alarm_and_creates_no_bead() {
+    let lane = HeldLane::serving("held-file");
+    let out = incident(&lane, &["file", "the queue wedged", "-"], "evidence");
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer["held"], "alarm/incident:the-queue-wedged",
+        "{answer}"
+    );
+    assert!(answer["id"].is_null(), "{answer}");
+    let held = lane.alarms();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].0, "alarm/incident:the-queue-wedged");
+    assert_eq!(lane.beads().trim(), "[]");
+
+    let state = lane_state(&lane);
+    let units = units(0, 0);
+    let now = now_epoch();
+    assert!(ended(&state, now, &units).references.is_empty());
+    assert_eq!(
+        ended(&state, now + REMINDER_S, &units).references,
+        ["incident:the-queue-wedged"],
+        "an event filed with no detector ends once quiet"
+    );
+}
+
+#[test_id(tos7j5a)]
+#[test]
+fn incident_systemd_holds_the_failed_unit_as_an_alarm_and_creates_no_bead() {
+    let lane = HeldLane::serving("held-systemd");
+    incident(&lane, &["systemd", "spira-x.service"], "");
+    let held = lane.alarms();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].0, "alarm/incident:spira-x.service");
+    assert_eq!(lane.beads().trim(), "[]");
+
+    let state = lane_state(&lane);
+    let later = now_epoch() + 60;
+    assert!(ended(&state, later, &units(1, later)).references.is_empty());
+    assert_eq!(
+        ended(&state, later, &units(0, later)).references,
+        ["incident:spira-x.service"]
+    );
+    incident(&lane, &["alarm", "--clear", "incident:spira-x.service"], "");
+    assert!(lane.alarms().is_empty(), "{:?}", lane.alarms());
+}
+
+#[test_id(tsmicl7)]
+#[test]
+fn incident_alarm_for_a_reference_whose_bead_is_closed_files_nothing() {
+    let lane = HeldLane::serving("held-alarm-owner");
+    let id = lane.store.ok(&[
+        "content",
+        "create",
+        "old incident",
+        "--type",
+        "bug",
+        "--priority",
+        "3",
+        "--labels",
+        "incident,repo:spira",
+        "--external-ref",
+        "incident:drift",
+        "--silent",
+    ]);
+    let id = id.trim();
+    lane.store
+        .ok(&["create-bead", id, "--repo", "spira", "--ready"]);
+    lane.store.ok(&[
+        "close",
+        id,
+        "--reason",
+        "already-fixed-by abc123",
+        "--actor",
+        "t",
+    ]);
+
+    let mut raise = lane.command(&testkit::bin_exe("incident"));
+    let out = raise
+        .args(["alarm", "drift", "-"])
+        .env("SPIRA_INCIDENT_REF", "incident:drift")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "noted\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let beads: Vec<Value> = serde_json::from_str(&lane.beads()).unwrap();
+    assert_eq!(beads.len(), 1, "no second incident: {beads:?}");
+    assert_eq!(lane.store.ok(&["incidents", "list"]).trim(), "[]");
 }
