@@ -1,7 +1,5 @@
 //! The shelf page commit, against a real git checkout.
 
-#[macro_use]
-extern crate spira_test_id;
 use testkit::{git, IndexTouch, TempDir};
 
 fn wiki(tag: &str) -> TempDir {

@@ -40,3 +40,4 @@ groups:
           spira_escalate_after: 1h
         annotations:
           summary: 'gate {{ $labels.repo }} recompiled inside its unit test phase for {{ printf "%.0f" $values.B.Value }}s'
+          runbook: alarm-gate-unit-test-recompiled

@@ -31,6 +31,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         annotations:
           summary: 'the metrics store answers and Grafana evaluates'
+          runbook: alarm-alert-path-quiet
         notification_settings:
           receiver: spira-alert-path-ping
           group_wait: 10s
@@ -60,6 +61,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         annotations:
           summary: 'the Concierge has an acking reader and nothing has waited 15 minutes'
+          runbook: alarm-concierge-not-reading
         notification_settings:
           receiver: spira-concierge-reading-ping
           group_wait: 10s

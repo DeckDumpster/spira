@@ -45,8 +45,15 @@ const GUARD_WORDS: &[&str] = &["$SPIRA_GUARD_BIN", "${SPIRA_GUARD_BIN}"];
 /// lifecycle-guard's fence line: `fence: lifecycle-guard checked <n> files`.
 pub const GUARD: &str = "lifecycle-guard";
 
-/// The gate's own subcommands that are fences.
-pub const OWN_FENCES: [&str; 2] = [crate::fixture::FENCE, crate::spawn_tally::FENCE];
+/// The SOP program's fence over the alert rules' runbooks: `"$SPIRA_SOP_BIN" alert-runbooks …`.
+pub const ALERT_RUNBOOKS: &str = "alert-runbooks";
+
+/// The fences that are a subcommand named for its fence.
+pub const OWN_FENCES: [&str; 3] = [
+    crate::fixture::FENCE,
+    crate::spawn_tally::FENCE,
+    ALERT_RUNBOOKS,
+];
 
 /// The fences `cmd` runs, in the order they appear, each once.
 pub fn expected(cmd: &str) -> Vec<String> {
@@ -289,6 +296,19 @@ mod tests {
             tree.iter().any(|f| f == "spawn-tally"),
             "gate.steps runs it: {tree:?}"
         );
+    }
+
+    #[test_id(tdj68h8)]
+    #[test]
+    fn the_shelf_check_is_a_fence_the_tree_runs() {
+        let text = std::fs::read_to_string(
+            spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join(crate::def::PATH),
+        )
+        .unwrap();
+        let tree = expected(&crate::def::parse(&text).unwrap().command());
+        assert!(tree.iter().any(|f| f == "alert-runbooks"), "{tree:?}");
     }
 
     #[test_id(te4cmkm)]

@@ -25,30 +25,16 @@ policies:
         group_interval: 5m
         repeat_interval: 8760h
       - receiver: spira-page
-        object_matchers: [[spira_rule, "=", spira-forge-issue-delivery-over-bound]]
+        object_matchers: [[spira_rule, "=", spira-forge-delivery-over-bound]]
         continue: true
-        group_by: [grafana_folder, alertname]
+        group_by: [grafana_folder, alertname, task, kind]
         group_wait: 30s
         group_interval: 5m
         repeat_interval: 1h
       - receiver: spira-page-cleared
-        object_matchers: [[spira_rule, "=", spira-forge-issue-delivery-over-bound]]
+        object_matchers: [[spira_rule, "=", spira-forge-delivery-over-bound]]
         continue: true
-        group_by: [grafana_folder, alertname]
-        group_wait: 30s
-        group_interval: 5m
-        repeat_interval: 8760h
-      - receiver: spira-page
-        object_matchers: [[spira_rule, "=", spira-forge-check-delivery-over-bound]]
-        continue: true
-        group_by: [grafana_folder, alertname]
-        group_wait: 30s
-        group_interval: 5m
-        repeat_interval: 1h
-      - receiver: spira-page-cleared
-        object_matchers: [[spira_rule, "=", spira-forge-check-delivery-over-bound]]
-        continue: true
-        group_by: [grafana_folder, alertname]
+        group_by: [grafana_folder, alertname, task, kind]
         group_wait: 30s
         group_interval: 5m
         repeat_interval: 8760h
