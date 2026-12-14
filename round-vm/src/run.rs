@@ -9844,7 +9844,7 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#""${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains("\"${ctr_argv[@]}\" run --cidfile \"$rec.cid\" --rm -v \"$HOME/round-work:$workdir:Z\" -w \"$workdir\" --pids-limit \"$pids_limit\" \"${cache[@]}\" \"${deny[@]}\" \"$image\" bash -c ': > .runtime/spira/batch-results/ci.started; printf \"round-vm: container pids.max %s\\n\" \"$(cat /sys/fs/cgroup/pids.max 2>&1)\"; exec bash -c \"$1\"' round-vm \"$entry\" 2>&1"));
         let marker = format!(
             "bash -c ': > {}{CI_STARTED_FILE}; ",
             REMOTE_RESULTS.trim_start_matches("round-work/")
