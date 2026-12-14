@@ -855,6 +855,11 @@ fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
     let alert_path = rule(ALERT_PATH_RULE);
     let concierge = rule(CONCIERGE_RULE);
 
+    // The group header precedes the first rule, which `rules()` drops.
+    let file = std::fs::read_to_string(alerting_dir().join("outside-monitor.yaml")).unwrap();
+    assert_eq!(file.matches("  - orgId:").count(), 1, "{file}");
+    assert_eq!(field(&file, "interval:"), "5m", "{file}");
+
     for (r, contact_name) in [
         (alert_path, ALERT_PATH_CONTACT),
         (concierge, CONCIERGE_CONTACT),
