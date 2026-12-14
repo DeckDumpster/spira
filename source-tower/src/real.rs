@@ -1,49 +1,19 @@
 //! The program's host: the readings of this machine and the requests run against its intake.
 
-use std::collections::BTreeMap;
-use std::io::Write;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use runtime::ports::{Proc, ProcSpec, SysProc};
-use tower_readings::{LogLine, SweepData};
-use watchtower::cpu_throttle::Sample;
+use tower_readings::SweepData;
 
 use crate::gather::{self, Part};
 use crate::Host;
 
-/// The CPU counters of the last report, which the next reading's interval is taken from.
-#[derive(Default)]
-pub struct Real {
-    cpu: Mutex<BTreeMap<String, Sample>>,
-}
-
-impl Real {
-    fn carried(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Sample>> {
-        self.cpu.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
+pub struct Real;
 
 impl Host for Real {
     fn reading(&self, part: Part, now_s: i64) -> Result<String, String> {
         let cfg = watchtower::process::sweep_cfg()?;
-        let prev = self.carried().clone();
-        let data: SweepData = gather::collect(now_s, &cfg, part, &prev);
-        if part == Part::Report {
-            *self.carried() = data
-                .cpu_throttle_samples
-                .iter()
-                .map(|(u, s)| {
-                    (
-                        u.clone(),
-                        Sample {
-                            periods: s.periods,
-                            throttled: s.throttled,
-                        },
-                    )
-                })
-                .collect();
-        }
+        let data: SweepData = gather::collect(now_s, &cfg, part, &Default::default());
         serde_json::to_string(&data).map_err(|e| e.to_string())
     }
 
@@ -70,24 +40,5 @@ impl Host for Real {
                 String::from_utf8_lossy(&o.stderr).trim()
             )),
         }
-    }
-
-    fn log(&self, input: &str) -> Result<String, String> {
-        let line: LogLine = serde_json::from_str(input).map_err(|e| format!("log: {e}"))?;
-        let path =
-            std::path::Path::new(&spira_config::process::cfg("SPIRA_RUN")?).join("watchtower.log");
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        writeln!(f, "{} spira: {}", watchtower::log::now_iso(), line.text)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Some(m) = &line.lapsed_now {
-            let marker = watchtower::process::sweep_cfg()?.lapsed_marker();
-            std::fs::write(&marker, format!("{m}\n"))
-                .map_err(|e| format!("{}: {e}", marker.display()))?;
-        }
-        Ok(path.display().to_string())
     }
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #
+# metrics-stack.sh alarms — run the receiver Grafana posts its alert notifications to.
 # metrics-stack.sh <vm|logs|collector|grafana> — start one container of the metrics stack on the
 # declared container backend for the Type=notify unit that runs it: the unit reads ready only once
 # the service prints its ready line. Its main process is then conmon (podman), or this launcher
@@ -31,7 +32,35 @@ docker_stop() {
     printf '%s\n' "$out" >&2
     return 2
 }
-usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana | stop <part> <grace-secs>\n' >&2; exit 2; }
+usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana|alarms | stop <part> <grace-secs>\n' >&2; exit 2; }
+# The ip:port a Grafana container posts to, from SPIRA_METRICS_ALARM_ADDR.
+alarm_target() {
+    local spec="${SPIRA_METRICS_ALARM_ADDR:-}" addr
+    [ -n "$spec" ] || { printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR is empty (auto:PORT, or ip:port) — alerts would reach nobody\n' >&2; return 2; }
+    addr="$spec"
+    # `auto` is resolved by the receiver's own code, so both sides name one address.
+    case "$spec" in auto:*)
+        addr="$(timeout 5 incident grafana-alarms address)" || { printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q did not resolve\n' "$spec" >&2; return 2; } ;;
+    esac
+    case "${addr%:*}" in
+        ''|0.0.0.0|::|'[::]'|'*'|127.*|localhost|::1|'[::1]')
+            printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q is empty, a wildcard or loopback — a container cannot reach it\n' "$spec" >&2; return 2 ;;
+    esac
+    case "$addr" in *:*) ;; *) addr="$addr:" ;; esac
+    case "${addr##*:}" in ''|*[!0-9]*) printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q has no numeric port\n' "$spec" >&2; return 2 ;; esac
+    printf '%s\n' "$addr"
+}
+# The token Grafana's posts carry. Linked into place, so of two starting units one wins whole.
+alarm_credential() {
+    local cred="$SPIRA_METRICS_DATA/grafana-alarm.credential" tmp
+    if [ ! -s "$cred" ]; then
+        tmp="$(umask 077; mktemp "$SPIRA_METRICS_DATA/.alarm-XXXXXX")" || return 2
+        head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$tmp" || return 2
+        ln "$tmp" "$cred" 2>/dev/null
+        rm -f "$tmp"
+    fi
+    [ -s "$cred" ] && chmod 600 "$cred" || return 2
+}
 verb=start
 [ "${1:-}" != stop ] || { verb=stop; shift; }
 part="${1:-}"
@@ -40,6 +69,7 @@ case "$part" in
     logs) name=victoria-logs own_grace=75 ;;
     collector) name=otel-collector own_grace=20 ;;
     grafana) name=grafana own_grace=20 ;;
+    alarms) [ "$verb" = start ] || usage ;;
     *) usage ;;
 esac
 shift
@@ -64,6 +94,11 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     exit 0
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
+if [ "$part" = alarms ]; then
+    alarm_target >/dev/null || exit 2
+    mkdir -p "$SPIRA_METRICS_DATA" && alarm_credential || exit 2
+    exec incident grafana-alarms  # batch-job: serves for the unit's life
+fi
 metrics_select_backend
 
 . "$HERE/metrics/stack.env"
@@ -152,14 +187,15 @@ grafana)
         ( umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=\n' > "$cred" ) || exit 2
     fi
     chmod 600 "$cred" || exit 2
-    [ -n "${SPIRA_METRICS_PAGE_URL:-}" ] || echo 'metrics-stack: SPIRA_METRICS_PAGE_URL is empty — metric alerts page nobody' >&2
+    alarms_at="$(alarm_target)" || exit 2
+    alarm_credential || exit 2
     start_container grafana "HTTP Server Listen" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
         -e GF_DATABASE_WAL=true \
-        -e "SPIRA_PAGE_URL=${SPIRA_METRICS_PAGE_URL:-http://127.0.0.1:9/unconfigured}" \
-        -v "$cred:/run/credential:ro" -v "$data/grafana:/var/lib/grafana" \
+        -e "SPIRA_ALARM_URL=http://$alarms_at/grafana" \
+        -v "$cred:/run/credential:ro" -v "$data/grafana-alarm.credential:/run/alarm-token:ro" -v "$data/grafana:/var/lib/grafana" \
         -v "$HERE/metrics/grafana/provisioning:/etc/grafana/provisioning:ro" \
         -v "$HERE/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro" \
         "$GRAFANA_IMAGE"

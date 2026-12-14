@@ -36,7 +36,6 @@ pub trait Host {
     fn alarm(&self, finding: &str) -> Result<String, String>;
     fn clear(&self, reference: &str) -> Result<String, String>;
     fn drain_check(&self, deadline_ms: u64) -> Result<String, String>;
-    fn log(&self, line: &str) -> Result<String, String>;
 }
 
 fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<String, String> {
@@ -54,7 +53,6 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         "alarm" => host.alarm(&request.input),
         "clear" => host.clear(&request.input),
         "drain-check" => host.drain_check(request.deadline_ms),
-        "log" => host.log(&request.input),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
 }
@@ -128,7 +126,10 @@ mod tests {
 
         fn clear(&self, reference: &str) -> Result<String, String> {
             self.0.lock().unwrap().push(format!("clear {reference}"));
-            Ok("cleared".into())
+            match reference {
+                "refused" => Err(format!("clear {reference}")),
+                _ => Ok("cleared".into()),
+            }
         }
 
         fn drain_check(&self, deadline_ms: u64) -> Result<String, String> {
@@ -138,17 +139,13 @@ mod tests {
                 .push(format!("drain-check {deadline_ms}"));
             Ok("drain checked".into())
         }
-
-        fn log(&self, line: &str) -> Result<String, String> {
-            Err(format!("log refused {line}"))
-        }
     }
 
-    fn ask(clock: &dyn Clock, host: &dyn Host, fact: &str, now_ms: u64) -> Response {
+    fn ask(clock: &dyn Clock, host: &dyn Host, fact: &str, input: &str, now_ms: u64) -> Response {
         let request = Request {
             id: 3,
             fact: fact.into(),
-            input: "in".into(),
+            input: input.into(),
             now_ms,
             deadline_ms: 5_000,
         };
@@ -175,12 +172,12 @@ mod tests {
         assert_eq!(declaration.program, NAME);
         let host = Says::default();
         for fact in &declaration.facts {
-            let got = ask(&At(1_000_000), &host, fact, 1_000_000);
+            let got = ask(&At(1_000_000), &host, fact, "in", 1_000_000);
             let err = got.err.unwrap_or_default();
             assert!(!err.contains("publishes no fact"), "{fact}: {err}");
         }
         let said = host.0.lock().unwrap().join("\n");
-        assert!(said.contains("Report at 1000"), "{said}");
+        assert!(said.contains("Idle at 1000"), "{said}");
         assert!(said.contains("alarm in") && said.contains("clear in"));
         assert!(said.contains("drain-check 5000"), "{said}");
     }
@@ -189,17 +186,17 @@ mod tests {
     #[test]
     fn a_fact_the_program_does_not_publish_is_refused_by_name_and_a_request_that_failed_says_why() {
         let host = Says::default();
-        let unknown = ask(&At(0), &host, "sweep.nothing", 0);
+        let unknown = ask(&At(0), &host, "sweep.nothing", "in", 0);
         assert!(unknown.err.unwrap().contains("sweep.nothing"));
-        let refused = ask(&At(0), &host, "log", 0);
-        assert_eq!(refused.err.as_deref(), Some("log refused in"));
+        let refused = ask(&At(0), &host, "clear", "refused", 0);
+        assert_eq!(refused.err.as_deref(), Some("clear refused"));
     }
 
     #[test_id(t9ssqq4)]
     #[test]
     fn a_message_asked_after_its_deadline_is_refused_without_taking_the_reading() {
         let host = Says::default();
-        let late = ask(&At(10_000), &host, tower_readings::fact::REPORT, 4_000);
+        let late = ask(&At(10_000), &host, tower_readings::fact::IDLE, "in", 4_000);
         assert!(late.err.unwrap().contains("past its 5000 ms deadline"));
         assert!(host.0.lock().unwrap().is_empty());
     }
@@ -208,16 +205,7 @@ mod tests {
     #[test]
     fn every_fact_a_decider_asks_for_names_a_part_the_program_takes() {
         use tower_readings::fact::*;
-        for fact in [
-            FAILED_UNITS,
-            DRAIN,
-            COUNTERS,
-            STRANDED,
-            RELEASE,
-            GATE,
-            IDLE,
-            REPORT,
-        ] {
+        for fact in [FAILED_UNITS, DRAIN, COUNTERS, STRANDED, RELEASE, GATE, IDLE] {
             assert!(Part::of_fact(fact).is_some(), "{fact}");
         }
         assert_eq!(Part::of_fact("alarm"), None);

@@ -166,7 +166,7 @@ pub struct SweepData {
     pub snap_age: Option<i64>,
     pub lapsed_count_disp: String,
     pub ask_label: String,
-    /// The file the throttle override is set in, which the report tells the reader.
+    /// The file the throttle override is set in.
     pub config_file: String,
     /// (rune, ready, last idle reason)
     pub idle_while_ready: Vec<(String, u32, String)>,
@@ -192,11 +192,4 @@ impl SweepData {
     pub fn draining(&self) -> bool {
         matches!(self.drain, Drain::Draining { .. })
     }
-}
-
-/// What the log request is handed: the sweep's line and the lapse marker it advances.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogLine {
-    pub text: String,
-    pub lapsed_now: Option<String>,
 }
