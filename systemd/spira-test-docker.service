@@ -12,7 +12,7 @@ Delegate=yes
 ExecStartPre=/bin/mkdir -p -m 0700 @TEST_DOCKER_DIR@
 ExecStartPre=/bin/rm -f @SPIRA_TEST_DOCKER_SOCKET@
 # Its own --root: a test never sees or removes a container or image of the operator's store.
-ExecStart=@SPIRA_PROD@/test-docker-daemon.sh --root @TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
+ExecStart=@SPIRA_PROD@/docker-test-daemon.sh --root @TEST_DOCKER_DIR@-store --runroot %t/spira-test-docker system service --time=0 unix://@SPIRA_TEST_DOCKER_SOCKET@
 KillMode=mixed
 TimeoutStopSec=90
 Restart=always

@@ -220,14 +220,14 @@ mod tests {
                 .filter(|l| l.starts_with("ExecStart="))
                 .collect::<Vec<_>>(),
             [
-                "ExecStart=rel/current/spira/test-docker-daemon.sh --root run/test-docker-store \
+                "ExecStart=rel/current/spira/docker-test-daemon.sh --root run/test-docker-store \
               --runroot %t/spira-test-docker system service --time=0 \
               unix://run/test-docker/spira-test-docker.sock"
             ],
             "{unit}"
         );
         // The launcher becomes the host's podman with those words, so systemd's main process is podman.
-        let launcher = include_str!("../../spira/test-docker-daemon.sh");
+        let launcher = include_str!("../../spira/docker-test-daemon.sh");
         assert_eq!(
             directives(launcher),
             [r#"exec /usr/bin/podman "$@""#],
