@@ -62,8 +62,7 @@ fn titles(store: &FilingStore, prefix: &str) -> Vec<String> {
 }
 
 /// `follow_up`: draft One is already an express item waiting on the request, so `work done` files
-/// the source-check pass over it. The unfiled draft Two owes a steward pass, which is what has
-/// `work done` run where it may start `bead.sh`.
+/// the source-check pass over it; otherwise it owes a steward pass.
 fn done_files_its_pass_as_a_contract_fix(follow_up: bool, pass: &str) {
     for fix in [true, false] {
         let tag = format!("contract-fix-done-{follow_up}-{fix}");
@@ -71,11 +70,7 @@ fn done_files_its_pass_as_a_contract_fix(follow_up: bool, pass: &str) {
         let extra = if fix { ",repo-contract-fix" } else { "" };
         let request = create(&store, "Plan the work", &format!("repo:demo,skuld{extra}"));
         store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
-        let drafts = match follow_up {
-            true => format!("{DRAFT}\n\n### Draft: Two\n\n## Build\nanother\nDepends: none"),
-            false => DRAFT.to_string(),
-        };
-        store.ok(&["work", &request, "note", &drafts, "--writer", "session"]);
+        store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
         if follow_up {
             let item = create(&store, "One", "plan,repo:demo");
             store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);

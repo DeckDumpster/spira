@@ -1874,9 +1874,9 @@ fn cmd_done(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     }
-    // A steward dispatch reads git and files through bead.sh, which lc-serve cannot start.
+    // A pass is filed through bead.sh, which lc-serve cannot start.
     if actor != "groomer" && crate::plan::serving() {
-        match owes_a_steward_dispatch(bead_id) {
+        match done_files_a_pass(bead_id) {
             Ok(false) => {}
             Ok(true) => {
                 let call = split_reserved(args);
@@ -1948,6 +1948,27 @@ fn cmd_source_verdict(
     match crate::source_check::verdict(bead_id, &call.args, call.stdin.as_deref(), world) {
         Ok(text) => (0, text),
         Err(refusal) => refusal,
+    }
+}
+
+/// Whether this Done starts `bead.sh`: every pass it files does.
+fn done_files_a_pass(bead_id: &str) -> Result<bool, String> {
+    Ok(owes_a_steward_dispatch(bead_id)? || owes_a_source_check_pass(bead_id)?)
+}
+
+/// A review that is refused files nothing, so its refusal is left to the Done that meets it.
+fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
+    if !skuld_labelled(bead_id).map_err(|(_, e)| e)? || !source_check_rostered()? {
+        return Ok(false);
+    }
+    let review = review_of(bead_id, &LiveHeld)?;
+    match review.sort_reviews(true, &LiveHeld) {
+        Ok(sorted) => review
+            .passes_owed(&sorted.now, &LiveHeld)
+            .map(|owed| !owed.is_empty())
+            .map_err(|(_, e)| e),
+        Err((REFUSED, _)) => Ok(false),
+        Err((_, e)) => Err(e),
     }
 }
 
@@ -2260,7 +2281,9 @@ trait Applying {
     fn hold(&self, dep: &str, request: &str) -> Result<(), String>;
     fn release(&self, dep: &str) -> Result<(), String>;
     fn express(&self, dep: &str) -> Result<bool, String>;
-    /// Files the source-check pass that reads `dep` once it lands, unless one already waits on it.
+    /// Whether a source-check pass of `request` already waits on `dep`.
+    fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String>;
+    /// Files the source-check pass that reads `dep` once it lands.
     fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String>;
 }
 
@@ -2293,31 +2316,10 @@ impl Review {
             }
             return None;
         }
-        let verdicts = match judge_reviews(&self.request, &self.dependents, &self.notes, item) {
-            Ok(v) => v,
+        let Sorted { now, later } = match self.sort_reviews(rostered, w) {
+            Ok(sorted) => sorted,
             Err(refusal) => return Some(refusal),
         };
-        let (mut now, mut later) = (Vec::new(), Vec::new());
-        for (dep, verdict) in verdicts {
-            let express = if rostered {
-                match w.express(&dep) {
-                    Ok(e) => e,
-                    Err(e) => {
-                        return Some((
-                            CANNOT_TELL,
-                            format!("cannot tell: whether {dep} is express: {e}"),
-                        ))
-                    }
-                }
-            } else {
-                true
-            };
-            if express {
-                now.push((dep, verdict))
-            } else {
-                later.push((dep, verdict))
-            }
-        }
         for (dep, _) in &later {
             let title = self.title_of(dep);
             let fault = w
@@ -2328,20 +2330,67 @@ impl Review {
             }
         }
         if rostered {
-            for (dep, verdict) in &now {
-                if let Verdict::Draft(_, title) = verdict {
-                    let judged = self.judged(title);
-                    if let Err(e) = w.pass_over(
-                        &self.request,
-                        dep,
-                        &::bead::source_check::fingerprint(&[judged]),
-                    ) {
-                        return Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; the source-check pass that reads {dep} once it lands was not filed (run work done again): {e}", self.request)));
-                    }
+            let unfiled = |dep: &str, e: String| {
+                Some((CANNOT_TELL, format!("cannot tell: {} was left WORKING; the source-check pass that reads {dep} once it lands was not filed (run work done again): {e}", self.request)))
+            };
+            let owed = match self.passes_owed(&now, w) {
+                Ok(owed) => owed,
+                Err((dep, e)) => return unfiled(dep, e),
+            };
+            for (dep, title) in owed {
+                let judged = self.judged(title);
+                let drafts = ::bead::source_check::fingerprint(&[judged]);
+                if let Err(e) = w.pass_over(&self.request, dep, &drafts) {
+                    return unfiled(dep, e);
                 }
             }
         }
         self.apply(now, w)
+    }
+
+    /// Judges every follow-up's note, and sorts them into those that take it now and those held
+    /// for the source check.
+    fn sort_reviews(&self, rostered: bool, w: &dyn Applying) -> Result<Sorted, (i32, String)> {
+        let verdicts = judge_reviews(&self.request, &self.dependents, &self.notes, |id| {
+            w.item(id)
+        })?;
+        let (mut now, mut later) = (Vec::new(), Vec::new());
+        for (dep, verdict) in verdicts {
+            let express = !rostered
+                || w.express(&dep).map_err(|e| {
+                    (
+                        CANNOT_TELL,
+                        format!("cannot tell: whether {dep} is express: {e}"),
+                    )
+                })?;
+            if express {
+                now.push((dep, verdict))
+            } else {
+                later.push((dep, verdict))
+            }
+        }
+        Ok(Sorted { now, later })
+    }
+
+    /// The source-check passes still to file, as (follow-up, draft title): one over each draft
+    /// applied now that none waits on. An error names the follow-up it met.
+    fn passes_owed<'a>(
+        &self,
+        now: &'a [(String, Verdict)],
+        w: &dyn Applying,
+    ) -> Result<Vec<(&'a str, &'a str)>, (&'a str, String)> {
+        let mut owed = Vec::new();
+        for (dep, verdict) in now {
+            if let Verdict::Draft(_, title) = verdict {
+                if !w
+                    .pass_waits(&self.request, dep)
+                    .map_err(|e| (dep.as_str(), e))?
+                {
+                    owed.push((dep.as_str(), title.as_str()));
+                }
+            }
+        }
+        Ok(owed)
     }
 
     fn title_of(&self, dep: &str) -> String {
@@ -2440,6 +2489,12 @@ impl Review {
     }
 }
 
+/// A request's judged follow-up notes: applied at Done, or held for the source check.
+struct Sorted {
+    now: Vec<(String, Verdict)>,
+    later: Vec<(String, Verdict)>,
+}
+
 /// How the reason of the hold a held review places begins, so that only that hold is lifted.
 struct LiveHeld;
 
@@ -2525,14 +2580,14 @@ impl Applying for LiveHeld {
             .map_err(|e| format!("{e:?}"))?
             .is_some_and(|r| r.express))
     }
-    fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String> {
-        let title = format!("{} ({dep})", ::bead::source_check::pass_title(request));
-        if crate::bd::blocked_dependents(dep)?
+    fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String> {
+        let title = pass_title_over(request, dep);
+        Ok(crate::bd::blocked_dependents(dep)?
             .iter()
-            .any(|d| d.title == title)
-        {
-            return Ok(());
-        }
+            .any(|d| d.title == title))
+    }
+    fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String> {
+        let title = pass_title_over(request, dep);
         let repo = crate::plane::repo(dep)
             .map_err(|e| format!("{e:?}"))?
             .ok_or_else(|| format!("{dep} names no repository"))?;
@@ -2558,6 +2613,10 @@ impl Applying for LiveHeld {
         )?;
         crate::bd::write(&["dep", "add", &id, dep, "--type", "blocks"]).map(|_| ())
     }
+}
+
+fn pass_title_over(request: &str, dep: &str) -> String {
+    format!("{} ({dep})", ::bead::source_check::pass_title(request))
 }
 
 /// Applies the reviews and amendments of `request` that the source check allows.
@@ -6981,6 +7040,9 @@ mod tests {
         fn express(&self, _: &str) -> Result<bool, String> {
             Ok(self.express)
         }
+        fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String> {
+            Ok(self.passes.borrow().contains(&(request.into(), dep.into())))
+        }
         fn pass_over(&self, request: &str, dep: &str, _: &str) -> Result<(), String> {
             self.passes.borrow_mut().push((request.into(), dep.into()));
             Ok(())
@@ -7648,6 +7710,9 @@ mod tests {
             self.made("release", dep)
         }
         fn express(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn pass_waits(&self, _: &str, _: &str) -> Result<bool, String> {
             Ok(false)
         }
         fn pass_over(&self, request: &str, _: &str, _: &str) -> Result<(), String> {
