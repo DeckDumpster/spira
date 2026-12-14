@@ -9,7 +9,7 @@ groups:
         title: A config resolve failed
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

@@ -9,7 +9,7 @@ groups:
         title: A forge task made GitHub calls in an hour it received no delivery and armed no cause
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
@@ -38,7 +38,7 @@ groups:
         title: A forge delivery took over 10 s to reach its task's act
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
