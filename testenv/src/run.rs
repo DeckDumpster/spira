@@ -2358,7 +2358,7 @@ fn run_recorded(
                 &deps.owner_dir,
                 i,
                 &wt.path,
-                &image_tag,
+                &s.testenv_network.spare_tag(&image_tag),
                 setup_cutoff.get(),
             )
         };
@@ -3299,7 +3299,7 @@ pub fn warm_refill(i: usize, deps: &Deps) -> i32 {
         &s.scratch_root,
         &deps.owner_dir,
         i,
-        &tag,
+        &s.testenv_network.spare_tag(&tag),
         left,
     ) {
         Ok(Some(n)) => {

@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=testenv
+DOC=THE NETWORK OF EACH FIXTURE CONTAINER testenv starts, and of the round's bubblewrap probe: `default` (the backend's isolated network) or `offline` (loopback only). Any other value is refused, naming this key.
+SCHEMA=REQUIRED: The fixture containers' network profile: `default` or `offline`. spira-config init writes it on a fresh install and activation's config delta declares it on an upgrade; a reader never defaults it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TESTENV_NETWORK:=default}"
+SPIRA_CONF_DEFAULT_EOF

@@ -436,6 +436,27 @@ mod tests {
         );
     }
 
+    #[test_id(td4aqxx)]
+    #[test]
+    fn a_spare_booted_under_another_network_profile_is_never_claimed() {
+        use spira_config::testenv_network::Network;
+        let (root, run, scratch, owner) = world("profile");
+        let _keep = root;
+        let slot = scratch.join(".testenv-warm-0");
+        let rt = FakeRuntime::new();
+        mounts(&rt, slot.clone());
+        let booted = Network::Default.spare_tag("t");
+        let timeout = Duration::from_secs(5);
+        boot(&rt, &run, &scratch, &owner, 0, &booted, timeout).unwrap();
+        let name = read_spare(&paths(&scratch, 0).2).unwrap().name;
+        let wanted = Network::Offline.spare_tag("t");
+        assert!(matches!(
+            claim(&rt, &scratch, &owner, 0, &slot, &wanted, None),
+            Claim::Cold(_)
+        ));
+        assert!(rt.purged.lock().unwrap().contains(&name));
+    }
+
     #[test_id(tkrmemp)]
     #[test]
     fn a_failed_boot_records_nothing_and_leaves_no_container() {

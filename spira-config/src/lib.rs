@@ -137,6 +137,7 @@ pub mod sub;
 pub mod suite_header;
 pub mod target;
 pub mod test_review_ledger;
+pub mod testenv_network;
 pub mod ticked;
 pub mod unit;
 pub mod unit_tier;
