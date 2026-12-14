@@ -23,7 +23,7 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | any other ref or commit of the checkout (`origin/main`, a sha) | `<run>/shots/commit.<repo>/<sha>/`, printed; it stands as no item's capture |
 
 A screen is a Surfaces entry's label; every backticked URL path (a span starting with `/`) its entry lists
-is captured, each once. `--widths` names the pixel widths in place of the declared ones; the height is the
+before `siblings:` is captured, each once (an entry with none there gives the ones after it). `--widths` names the pixel widths in place of the declared ones; the height is the
 capture script's. Exit 1: the product did not start or a capture is missing (its last output lines are
 printed and nothing is recorded); 2: could not tell; 3: refused (no brief, no `[shots]`, a malformed
 `--widths`, a screen the brief does not name, listing the named ones, or one with no URL path).
