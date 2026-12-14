@@ -3621,7 +3621,7 @@ fn a_unit_gate_builds_every_dependent_whatever_a_stale_crate_cap_says_in_both_mo
             assert_eq!(f.run(), PASS, "{}", f.stderr());
             assert!(
                 f.cmds.borrow()[1].ends_with(
-                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config"
+                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config --all-targets"
                 ),
                 "{mode:?} {cap:?}: {:?}",
                 f.cmds.borrow()
@@ -3787,7 +3787,7 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
     // spira-config brings its dependent queue
     assert_eq!(
         cmds[1],
-        "CARGO_BUILD_JOBS=8 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p queue -p spira-config"
+        "CARGO_BUILD_JOBS=8 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p queue -p spira-config --all-targets"
     );
     assert_eq!(
         cmds[2],
