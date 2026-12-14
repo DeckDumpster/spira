@@ -2,6 +2,7 @@
 //! returns a pass on another host. `round-vm` judges and records; the adapter owns placement
 //! and transport. The contract is in the README.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +11,9 @@ use std::time::Duration;
 
 use spira_config::bounded::Counted as _;
 
-use crate::procs::{command, command_within};
+use crate::procs::{command, command_within, FileLock};
 use crate::run::{BatchJob, Host, PullError, Remote};
-use crate::spool::AttrJob;
+use crate::spool::{write_atomic, AttrJob};
 
 /// An adapter verb that exits with this found the executor unreachable; any other failure is
 /// the verb's own.
@@ -606,7 +607,7 @@ fn owed_file(state_dir: &Path) -> PathBuf {
 
 fn owe(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Result<(), String> {
     use std::io::Write;
-    std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+    let _held = lock_owed(state_dir)?;
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -615,20 +616,65 @@ fn owe(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Result<(), S
     writeln!(f, "{}\t{pass}\t{}", program.display(), u8::from(stop)).map_err(|e| e.to_string())
 }
 
+/// Held only around reading and writing the file, never across an adapter call.
+fn lock_owed(state_dir: &Path) -> Result<FileLock, String> {
+    FileLock::exclusive(&state_dir.join("executor-owed.lock"))
+}
+
+fn read_owed(state_dir: &Path) -> Result<String, String> {
+    let _held = lock_owed(state_dir)?;
+    std::fs::read_to_string(owed_file(state_dir)).map_err(|e| e.to_string())
+}
+
+/// Removes the first `copies` lines equal to `line`; any appended since they were counted stay.
+fn strike(state_dir: &Path, line: &str, mut copies: usize) -> Result<(), String> {
+    let _held = lock_owed(state_dir)?;
+    let file = owed_file(state_dir);
+    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let rest: String = text
+        .lines()
+        .filter(|l| {
+            let struck = *l == line && copies > 0;
+            copies -= usize::from(struck);
+            !struck
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if rest.is_empty() {
+        return std::fs::remove_file(file).map_err(|e| e.to_string());
+    }
+    write_atomic(&file, &rest)
+}
+
+/// Non-blocking, so one settle at a time makes a given release and no other waits for it:
+/// two would each strike a copy, the second one a copy recorded after its call.
+fn claim(state_dir: &Path, line: &str) -> Result<Option<FileLock>, String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(line.as_bytes());
+    let at = digest[..4].iter().fold(0, |at, b| at << 8 | u32::from(*b));
+    FileLock::try_byte(&state_dir.join("executor-owed.claims"), at.into())
+}
+
 /// Makes the releases an unreachable executor was owed, now that it answers; what is still
 /// owed stays listed.
 pub fn settle_owed(state_dir: &Path, program: &Path) {
-    let Ok(text) = std::fs::read_to_string(owed_file(state_dir)) else {
+    let Ok(text) = read_owed(state_dir) else {
         return;
     };
-    let mut keep = Vec::new();
-    for line in text.lines() {
+    for line in text.lines().collect::<BTreeSet<_>>() {
         let mut f = line.split('\t');
         let (Some(p), Some(pass), Some(stop)) = (f.next(), f.next(), f.next()) else {
             continue;
         };
         if Path::new(p) != program {
-            keep.push(line.to_string());
+            continue;
+        }
+        let Ok(Some(_claimed)) = claim(state_dir, line) else {
+            continue;
+        };
+        // Counted again under the claim: another settle may have made it since the read above.
+        let copies = read_owed(state_dir).map_or(0, |t| t.lines().filter(|l| *l == line).count());
+        if copies == 0 {
             continue;
         }
         let ex = Executor::for_pass(program.to_path_buf(), pass);
@@ -637,17 +683,13 @@ pub fn settle_owed(state_dir: &Path, program: &Path) {
         } else {
             Ok(())
         };
-        let done = stopped.and_then(|()| ex.call("ack", &[], None, None).map(drop));
-        if done.is_err() {
-            keep.push(line.to_string());
+        if stopped
+            .and_then(|()| ex.call("ack", &[], None, None).map(drop))
+            .is_ok()
+        {
+            let _ = strike(state_dir, line, copies);
         }
     }
-    let rest = keep.iter().map(|l| format!("{l}\n")).collect::<String>();
-    let _ = if rest.is_empty() {
-        std::fs::remove_file(owed_file(state_dir))
-    } else {
-        std::fs::write(owed_file(state_dir), rest)
-    };
 }
 
 /// The controller's host side for a pass on an executor: the tree's identity, image tag and
