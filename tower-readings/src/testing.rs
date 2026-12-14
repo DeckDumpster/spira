@@ -28,7 +28,6 @@ pub fn readings(now_ms: u64) -> SweepData {
             closed_stranded_warn_h: 48,
             drain_warn_mins: 15,
             gate_silence_window_s: 3600,
-            gate_deadline_s: 3000,
             idle_while_ready_n: 5,
             failed_units_warn_mins: 15,
             spira_run: "run-under-test".into(),

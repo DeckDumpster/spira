@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn a_held_alarm_of_another_decider_is_not_cleared_by_this_one() {
         let mut d = readings(NOW_MS);
-        d.held = vec!["incident:gate-slow".into()];
+        d.held = vec!["incident:gate-silent".into()];
         assert!(clears(&wake_at(&d, &Carry::default(), NOW_MS)).is_empty());
     }
 

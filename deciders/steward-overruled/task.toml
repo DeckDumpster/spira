@@ -1,6 +1,0 @@
-name = "steward-overruled"
-mode = "act"
-wakes = ["facts/"]
-reads = ["planning/", "lifecycle/", "readiness/"]
-effects = ["watch.publish"]
-keys = []

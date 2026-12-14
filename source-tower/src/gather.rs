@@ -2,7 +2,7 @@
 //! reading keeps its own probe cap; a reading that could not be taken is left unread, never zero.
 
 use tower_readings::{
-    Count, DiskMem, Drain, GateWait, Halt, Lapsed, Limits, Silence, Slow, SweepData, ThrottleState,
+    Count, DiskMem, Drain, GateWait, Halt, Lapsed, Limits, Silence, SweepData, ThrottleState,
 };
 use watchtower::sweep::dues;
 use watchtower::sweep::Cfg;
@@ -141,9 +141,6 @@ fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
         .map_or_else(|| "?".to_string(), |(_, v)| v)
 }
 
-/// The gates in a day below which the p90 is not judged.
-const GATE_SLOW_MIN_ROWS: usize = 20;
-
 pub fn collect(
     now: i64,
     cfg: &Cfg,
@@ -160,7 +157,6 @@ pub fn collect(
             closed_stranded_warn_h: cfg.closed_stranded_warn_h,
             drain_warn_mins: cfg.drain_warn_mins,
             gate_silence_window_s: cfg.gate_silence_window_s,
-            gate_deadline_s: cfg.gate_deadline_s,
             idle_while_ready_n: cfg.idle_while_ready_n,
             failed_units_warn_mins: cfg.failed_units_warn_mins,
             spira_run: run.display().to_string(),
@@ -265,7 +261,7 @@ pub fn collect(
     }
 
     // GATE WAIT ------------------------------------------------------------------------
-    let (mut gate_queued, mut gate_slow_flips_at) = (vec![], None);
+    let mut gate_queued = vec![];
     if takes(&[Part::Gate]) {
         let gate_log_text = std::fs::read_to_string(cfg.gate_log()).unwrap_or_default();
         let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
@@ -274,18 +270,6 @@ pub fn collect(
             oldest_branch: gw.oldest_branch,
         };
         out.gate_win_label = gate_wait::window_label(cfg.gate_window_s);
-        out.gate_slow = gate_wait::slow(
-            &gate_log_text,
-            now,
-            86400,
-            cfg.gate_deadline_s,
-            GATE_SLOW_MIN_ROWS,
-        )
-        .map(|s| Slow {
-            p90: s.p90,
-            rows: s.rows,
-        });
-        out.gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
         out.gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
         let (read, silence, queued) = read_gate_queue(
             run,
@@ -301,13 +285,6 @@ pub fn collect(
             host_round_open: s.host_round_open,
         });
         gate_queued = queued;
-        gate_slow_flips_at = gate_wait::slow_flips_at(
-            &gate_log_text,
-            now,
-            86400,
-            cfg.gate_deadline_s,
-            GATE_SLOW_MIN_ROWS,
-        );
     }
 
     // YIELD ------------------------------------------------------------------------------
@@ -468,7 +445,6 @@ pub fn collect(
         closed_warn_h: cfg.closed_stranded_warn_h,
         gate_queued,
         gate_silence_window_s: cfg.gate_silence_window_s,
-        gate_slow_flips_at,
         noverdict_mtimes: if takes(&[]) && cfg.noverdict_window_s > 0 {
             noverdict_mtimes(&run.join("noverdict"))
         } else {

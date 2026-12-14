@@ -2,7 +2,7 @@
 
 **Trigger:** 60 s; early wake on `lifecycle/`, `batches/`
 
-**Reads:** Per repository: unheld beads waiting to land and since when, the last landing on the landing ref, round records, abandoned rounds, passing-versus-landed ratio, through `worker-git`
+**Reads:** Per repository: unheld beads waiting to land and since when, the last landing on the landing ref, round records, through `worker-git`
 
 **Writes or publishes:** One express P0 incident raised per stall episode; removes round record files for rounds the store has ended (in `worker-git`); conditions on `watch/throughput/<repo>` and `/all`; a dependency wait as an event on `/event`
 

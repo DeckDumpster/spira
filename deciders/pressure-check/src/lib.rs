@@ -1,9 +1,5 @@
-//! PRESSURE: a tmpfs holding more than its share of memory, a temp directory short of the room
-//! testenv slots need, and io or memory PSI stalled past its sustain window. An io stall that
-//! progressing build, gate and landing units wrote most of is accounted for, not raised. Each pass
-//! also has the pressure band and the host section published.
-
-use std::collections::BTreeMap;
+//! PRESSURE: a tmpfs holding more than its share of memory, or a temp directory short of the room
+//! testenv slots need. Each pass also has the pressure band and the host section published.
 
 use decider::{Ask, Decider, Decision, Event, Input, Values};
 use serde::{Deserialize, Serialize};
@@ -12,14 +8,10 @@ use crate::host_checks_wire::{request, turn, Carry, Cond, Probe, Reading, HOST_S
 use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "pressure-check";
-/// The message that reads the temp directory, memory, PSI and the write counters.
+/// The message that reads the temp directory and memory.
 pub const READ: &str = "source-disk.pressure.read";
 const HELD_MAX_PCT: &str = "SPIRA_TMPFS_HELD_MAX_PCT";
-const FULL_AVG60: &str = "SPIRA_PSI_FULL_AVG60";
-const SUSTAIN: &str = "SPIRA_PSI_SUSTAIN_SECS";
 const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
-/// Less than this since the last pass is a log trickle, not a build that is progressing.
-const MIN_PROGRESS_BYTES: u64 = 1 << 20;
 
 /// What the source is asked with: past this share of memory it names what the tmpfs holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,192 +30,63 @@ pub struct Tmp {
     pub classes: Option<String>,
 }
 
-/// One unit cgroup's cumulative written bytes, and whether its work is build, gate or landing.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnitWrites {
-    pub cgroup: String,
-    pub written: u64,
-    pub writer: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Writes {
-    pub host: u64,
-    pub units: Vec<UnitWrites>,
-}
-
 /// What the source read; a part it could not read is none.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub tmp_path: String,
     pub tmp_floor_mib: i64,
     pub tmp: Option<Tmp>,
-    pub psi_io: Option<f64>,
-    pub psi_memory: Option<f64>,
-    pub writes: Option<Writes>,
-}
-
-/// The write counters of the last readable pass. Every unit is kept, writer or not: one that
-/// starts building counts only what it adds, and only a unit absent from the last pass counts whole.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub at: i64,
-    pub host: u64,
-    pub units: BTreeMap<String, u64>,
-}
-
-impl Snapshot {
-    /// A unit came or went, or a counter started over: the journaled baseline no longer fits.
-    fn reshapes(&self, prior: &Snapshot) -> bool {
-        self.host < prior.host
-            || !self.units.keys().eq(prior.units.keys())
-            || self
-                .units
-                .iter()
-                .any(|(cg, n)| prior.units.get(cg).is_some_and(|p| n < p))
-    }
-}
-
-/// What was written between two passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
-    pub writers_bytes: u64,
-    pub host_bytes: u64,
-}
-
-impl Progress {
-    /// Stuck writers advance nothing, and a stall someone else causes leaves them the minority.
-    pub fn explains_stall(&self) -> bool {
-        self.writers_bytes >= MIN_PROGRESS_BYTES
-            && self.writers_bytes.saturating_mul(2) > self.host_bytes
-    }
-}
-
-fn increase(now: u64, before: u64) -> u64 {
-    if now < before {
-        now
-    } else {
-        now - before
-    }
-}
-
-/// What was written since `prior`, and the snapshot to keep. Unreadable counters keep `prior`;
-/// a `prior` older than `max_age_secs` explains nothing.
-pub fn observe(
-    writes: Option<&Writes>,
-    prior: &Option<Snapshot>,
-    now: i64,
-    max_age_secs: i64,
-) -> (Option<Progress>, Option<Snapshot>) {
-    let Some(w) = writes else {
-        return (None, prior.clone());
-    };
-    let next = Snapshot {
-        at: now,
-        host: w.host,
-        units: w
-            .units
-            .iter()
-            .map(|u| (u.cgroup.clone(), u.written))
-            .collect(),
-    };
-    let progress = prior
-        .as_ref()
-        .filter(|p| (0..=max_age_secs).contains(&(now - p.at)))
-        .map(|p| Progress {
-            writers_bytes: w
-                .units
-                .iter()
-                .filter(|u| u.writer)
-                .map(|u| increase(u.written, p.units.get(&u.cgroup).copied().unwrap_or(0)))
-                .sum(),
-            host_bytes: w.host.saturating_sub(p.host),
-        });
-    (progress, Some(next))
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub held_max_pct: i64,
-    pub psi_full_avg60: f64,
-    pub psi_sustain_secs: i64,
     pub max_file: usize,
 }
 
-fn cond(key: &str, title: String, body: String, sustain: i64) -> Cond {
+fn cond(key: &str, title: String, body: String) -> Cond {
     Cond {
         key: key.into(),
         reference: format!("incident:pressure-{key}"),
         title,
         body,
         priority: 1,
-        sustain_secs: sustain,
+        sustain_secs: 0,
     }
 }
 
-/// The conditions `seen` makes, given what the write counters progressed since the last pass.
-pub fn reading(seen: &Seen, progress: Option<Progress>, cfg: &Config) -> Reading {
+/// The conditions `seen` makes; a temp directory that could not be read is unknown.
+pub fn reading(seen: &Seen, cfg: &Config) -> Reading {
     let mut standing = Vec::new();
-    let mut held = Vec::new();
-    let mut readable = false;
     let path = &seen.tmp_path;
     let floor = seen.tmp_floor_mib;
-    if let Some(u) = &seen.tmp {
-        readable = true;
-        let used = u.size_mib - u.avail_mib;
-        if let Some(total) = u
-            .mem_total_mib
-            .filter(|t| *t > 0 && u.tmpfs && used > t * cfg.held_max_pct / 100)
-        {
-            standing.push(cond(
-                "tmp-held",
-                format!(
-                    "TMPFS HOLDS RAM: {path} holds {used} MiB, {}% of {total} MiB memory",
-                    used * 100 / total
-                ),
-                u.classes.clone().unwrap_or_default(),
-                0,
-            ));
-        }
-        // A filesystem smaller than the floor can never satisfy it: that is a prerequisite
-        // for install-time checking, not a condition a pass can clear.
-        if u.avail_mib < floor && u.size_mib >= floor {
-            standing.push(cond(
-                "tmp-free",
-                format!("LOW SPACE: {path} has {} MiB free, below the {floor} MiB testenv slots need", u.avail_mib),
-                format!("{path} has {} MiB free; warm testenv slots shed below {floor} MiB and suites fault on quota.\n\nFind what is holding it: `du -xsh {path}/* | sort -h | tail`.\n", u.avail_mib),
-                0,
-            ));
-        }
-    }
-    for (res, v) in [("io", seen.psi_io), ("memory", seen.psi_memory)] {
-        let Some(v) = v else { continue };
-        readable = true;
-        if v < cfg.psi_full_avg60 {
-            continue;
-        }
-        let writers = progress.filter(|_| res == "io");
-        if writers.is_some_and(|w| w.explains_stall()) {
-            held.push(format!("psi-{res}"));
-            continue;
-        }
-        let share = writers.map_or(String::new(), |w| {
-            format!("\nProgressing build, gate and landing units wrote {} of the host's {} MiB since the last pass, too little to explain it.\n", w.writers_bytes >> 20, w.host_bytes >> 20)
-        });
+    let Some(u) = &seen.tmp else {
+        return Reading::Unknown;
+    };
+    let used = u.size_mib - u.avail_mib;
+    if let Some(total) = u
+        .mem_total_mib
+        .filter(|t| *t > 0 && u.tmpfs && used > t * cfg.held_max_pct / 100)
+    {
         standing.push(cond(
-            &format!("psi-{res}"),
-            format!("PRESSURE: {res} full avg60 {v} for over {}s", cfg.psi_sustain_secs),
-            format!("{res} pressure (PSI full avg60) is {v}, at or above {}, and has been for over {}s.\n\nSee what is running: `systemd-cgtop`, `cat /proc/pressure/{res}`.\n{share}", cfg.psi_full_avg60, cfg.psi_sustain_secs),
-            cfg.psi_sustain_secs,
+            "tmp-held",
+            format!(
+                "TMPFS HOLDS RAM: {path} holds {used} MiB, {}% of {total} MiB memory",
+                used * 100 / total
+            ),
+            u.classes.clone().unwrap_or_default(),
         ));
     }
-    if !readable {
-        Reading::Unknown
-    } else if held.is_empty() {
-        Reading::Standing(standing)
-    } else {
-        Reading::Holding { standing, held }
+    // A filesystem smaller than the floor can never satisfy it: that is a prerequisite
+    // for install-time checking, not a condition a pass can clear.
+    if u.avail_mib < floor && u.size_mib >= floor {
+        standing.push(cond(
+            "tmp-free",
+            format!("LOW SPACE: {path} has {} MiB free, below the {floor} MiB testenv slots need", u.avail_mib),
+            format!("{path} has {} MiB free; warm testenv slots shed below {floor} MiB and suites fault on quota.\n\nFind what is holding it: `du -xsh {path}/* | sort -h | tail`.\n", u.avail_mib),
+        ));
     }
+    Reading::Standing(standing)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -234,9 +97,10 @@ impl Probe for Decide {
     const SAMPLED: bool = true;
     const CAUSE: &'static str = "pressure";
     type Config = Config;
-    type Own = Option<Snapshot>;
+    /// Nothing is kept; a `Value` so that what an earlier release journaled here still decodes.
+    type Own = serde_json::Value;
 
-    fn ask(cfg: &Config, _: &Option<Snapshot>, _: i64) -> String {
+    fn ask(cfg: &Config, _: &serde_json::Value, _: i64) -> String {
         serde_json::to_string(&Asked {
             held_max_pct: cfg.held_max_pct,
         })
@@ -246,28 +110,20 @@ impl Probe for Decide {
     fn reading(
         cfg: &Config,
         body: &str,
-        prior: &Option<Snapshot>,
-        now_s: i64,
-    ) -> Result<(Reading, Option<Snapshot>), String> {
+        _: &serde_json::Value,
+        _: i64,
+    ) -> Result<(Reading, serde_json::Value), String> {
         let seen: Seen = serde_json::from_str(body).map_err(|e| format!("{READ}: {e}"))?;
-        let (progress, next) = observe(seen.writes.as_ref(), prior, now_s, cfg.psi_sustain_secs);
-        Ok((reading(&seen, progress, cfg), next))
+        Ok((reading(&seen, cfg), serde_json::Value::Null))
     }
 
     fn max_file(cfg: &Config) -> usize {
         cfg.max_file
     }
-
-    fn unjournaled(was: &Option<Snapshot>, next: &Option<Snapshot>, _: i64) -> bool {
-        match (was, next) {
-            (Some(was), Some(next)) => was != next && !next.reshapes(was),
-            _ => false,
-        }
-    }
 }
 
 impl Decider for Decide {
-    type State = Carry<Option<Snapshot>>;
+    type State = Carry<serde_json::Value>;
     type Config = Config;
 
     fn min_gap_ms(_: &Config) -> u64 {
@@ -285,15 +141,8 @@ impl Decider for Decide {
                 .parse::<i64>()
                 .map_err(|e| format!("{key} must be a number, got {raw:?}: {e}"))
         };
-        let raw = values.get(FULL_AVG60)?;
-        let psi_full_avg60 = raw
-            .trim()
-            .parse::<f64>()
-            .map_err(|e| format!("{FULL_AVG60} must be a number, got {raw:?}: {e}"))?;
         Ok(Config {
             held_max_pct: number(HELD_MAX_PCT)?,
-            psi_full_avg60,
-            psi_sustain_secs: number(SUSTAIN)?,
             max_file: number(MAX_FILE)?.max(1) as usize,
         })
     }
@@ -304,8 +153,8 @@ impl Decider for Decide {
 
     fn decide(
         &self,
-        input: &Input<'_, Carry<Option<Snapshot>>, Config>,
-    ) -> Decision<Carry<Option<Snapshot>>> {
+        input: &Input<'_, Carry<serde_json::Value>, Config>,
+    ) -> Decision<Carry<serde_json::Value>> {
         let mut d = turn::<Decide>(input);
         if matches!(input.event, Event::Woke) {
             d.effects
@@ -321,13 +170,11 @@ mod tests {
     use crate::host_checks_wire::{CondAct, Standing, CONDITION, HOST_SECTION, NOTED};
     use decider::{Asked as Was, Effect, Event, Outcome};
 
-    type State = Carry<Option<Snapshot>>;
+    type State = Carry<serde_json::Value>;
 
     fn cfg() -> Config {
         Config {
             held_max_pct: 25,
-            psi_full_avg60: 12.5,
-            psi_sustain_secs: 240,
             max_file: 4,
         }
     }
@@ -353,9 +200,6 @@ mod tests {
                 mem_total_mib: Some(80_000),
                 classes: None,
             }),
-            psi_io: Some(1.0),
-            psi_memory: Some(1.0),
-            writes: None,
         }
     }
 
@@ -396,24 +240,6 @@ mod tests {
                 CondAct::Clear { .. } => None,
             })
             .collect()
-    }
-
-    fn writes(host: u64, build: u64, other: u64) -> Writes {
-        Writes {
-            host,
-            units: vec![
-                UnitWrites {
-                    cgroup: "build.service".into(),
-                    written: build,
-                    writer: true,
-                },
-                UnitWrites {
-                    cgroup: "other.service".into(),
-                    written: other,
-                    writer: false,
-                },
-            ],
-        }
     }
 
     #[test_id(t7mo75j)]
@@ -463,111 +289,25 @@ mod tests {
         assert!(raised(&at(1000, &read(&seen), &State::default())).is_empty());
     }
 
-    #[test_id(tqmt9uh)]
+    #[test_id(trl52hh)]
     #[test]
-    fn psi_at_its_threshold_raises_after_the_sustain_window_and_just_below_it_never_does() {
-        let mut seen = quiet();
-        seen.psi_memory = Some(12.5);
-        let first = at(1000, &read(&seen), &State::default());
-        assert!(first.effects.is_empty(), "{:?}", first.effects);
-        let early = at(1239, &read(&seen), &first.carry);
-        assert!(early.effects.is_empty(), "{:?}", early.effects);
-        let due = at(1240, &read(&seen), &first.carry);
-        let [CondAct::Raise {
-            reference, title, ..
-        }] = &acts(&due)[..]
-        else {
-            panic!("{:?}", due.effects)
+    fn a_reading_that_still_carries_psi_stall_figures_raises_nothing_and_clears_a_filed_one() {
+        let mut body = serde_json::to_value(quiet()).unwrap();
+        body["psi_io"] = serde_json::json!(99.0);
+        body["psi_memory"] = serde_json::json!(99.0);
+        let stalled = answered(READ, "", Outcome::Succeeded(body.to_string()));
+        let first = at(1000, &stalled, &State::default());
+        assert!(raised(&at(100_000, &stalled, &first.carry)).is_empty());
+        let filed: State = serde_json::from_value(serde_json::json!({
+            "standing": {"pending": {"stall": 1}, "filed": {"stall": "ref-stall"}},
+            "own": {"at": 1, "host": 0, "units": {}},
+        }))
+        .expect("the carry an earlier release journaled still decodes");
+        let cleared = at(1000, &stalled, &filed);
+        let [CondAct::Clear { reference, .. }] = &acts(&cleared)[..] else {
+            panic!("{:?}", cleared.effects)
         };
-        assert_eq!(reference, "incident:pressure-psi-memory");
-        assert_eq!(title, "PRESSURE: memory full avg60 12.5 for over 240s");
-        seen.psi_memory = Some(12.4);
-        let below = at(1000, &read(&seen), &State::default());
-        let later = at(2000, &read(&seen), &below.carry);
-        assert!(later.effects.is_empty(), "{:?}", later.effects);
-    }
-
-    #[test_id(t6wvg5c)]
-    #[test]
-    fn an_io_stall_progressing_writers_account_for_is_held_and_one_they_do_not_is_raised() {
-        let mut seen = quiet();
-        seen.writes = Some(writes(10 << 20, 0, 0));
-        let base = at(1000, &read(&seen), &State::default());
-        seen.psi_io = Some(20.0);
-        seen.writes = Some(writes(14 << 20, 3 << 20, 1 << 20));
-        let filed = State {
-            standing: Standing {
-                filed: [("psi-io".into(), "incident:pressure-psi-io".into())].into(),
-                ..Default::default()
-            },
-            own: base.carry.own.clone(),
-        };
-        let held = at(1100, &read(&seen), &filed);
-        assert!(acts(&held).is_empty(), "{:?}", held.effects);
-        assert!(held.carry.standing.pending.is_empty());
-        seen.writes = Some(writes(14 << 20, 1 << 20, 3 << 20));
-        let unexplained = at(1100, &read(&seen), &base.carry);
-        assert_eq!(unexplained.carry.standing.pending["psi-io"], 1100);
-        let due = at(1340, &read(&seen), &unexplained.carry);
-        let [CondAct::Raise { body, .. }] = &acts(&due)[..] else {
-            panic!("{:?}", due.effects)
-        };
-        assert!(
-            body.contains("wrote 0 of the host's 0 MiB since the last pass, too little"),
-            "{body}"
-        );
-    }
-
-    #[test_id(tl4tfkf)]
-    #[test]
-    fn write_counters_older_than_the_sustain_window_explain_nothing() {
-        let prior = Some(Snapshot {
-            at: 1000,
-            host: 0,
-            units: [("build.service".into(), 0)].into(),
-        });
-        let w = writes(4 << 20, 3 << 20, 0);
-        let (fresh, _) = observe(Some(&w), &prior, 1240, 240);
-        assert!(fresh.is_some_and(|p| p.explains_stall()));
-        let (stale, next) = observe(Some(&w), &prior, 1241, 240);
-        assert_eq!(stale, None);
-        assert_eq!(next.unwrap().at, 1241);
-        let (none, kept) = observe(None, &prior, 1100, 240);
-        assert_eq!((none, kept), (None, prior));
-    }
-
-    #[test_id(tt03gze)]
-    #[test]
-    fn a_carry_that_changes_only_in_counters_skips_the_journal_and_a_reshaped_one_does_not() {
-        let snap = |host, units: &[(&str, u64)]| {
-            Some(Snapshot {
-                at: 1,
-                host,
-                units: units.iter().map(|(c, n)| (c.to_string(), *n)).collect(),
-            })
-        };
-        let was = snap(10, &[("a", 5)]);
-        assert!(Decide::unjournaled(&was, &snap(20, &[("a", 9)]), 0));
-        assert!(!Decide::unjournaled(
-            &was,
-            &snap(20, &[("a", 9), ("b", 1)]),
-            0
-        ));
-        assert!(!Decide::unjournaled(&was, &snap(20, &[("a", 4)]), 0));
-        assert!(!Decide::unjournaled(&was, &snap(9, &[("a", 9)]), 0));
-        assert!(!Decide::unjournaled(&None, &snap(9, &[("a", 9)]), 0));
-    }
-
-    #[test_id(t2thhx2)]
-    #[test]
-    fn a_pass_that_moves_only_the_counters_carries_them_unjournaled() {
-        let mut seen = quiet();
-        seen.writes = Some(writes(10, 1, 1));
-        let base = at(1000, &read(&seen), &State::default());
-        assert!(!base.effects.contains(&Effect::CarryUnjournaled));
-        seen.writes = Some(writes(20, 2, 2));
-        let next = at(1120, &read(&seen), &base.carry);
-        assert_eq!(next.effects, [Effect::CarryUnjournaled]);
+        assert_eq!(reference, "ref-stall");
     }
 
     #[test_id(t96i0ga)]
@@ -599,12 +339,10 @@ mod tests {
                 filed: [("tmp-free".into(), "incident:pressure-tmp-free".into())].into(),
                 ..Default::default()
             },
-            own: None,
+            own: serde_json::Value::Null,
         };
         let blind = Seen {
             tmp: None,
-            psi_io: None,
-            psi_memory: None,
             ..quiet()
         };
         for event in [
@@ -645,20 +383,10 @@ mod tests {
     #[test_id(twmns0v)]
     #[test]
     fn the_declared_keys_are_read_as_numbers_and_one_that_is_not_is_refused_by_name() {
-        let values = |pct: &str, avg: &str| {
-            Values::of([
-                (HELD_MAX_PCT, pct),
-                (FULL_AVG60, avg),
-                (SUSTAIN, "240"),
-                (MAX_FILE, "4"),
-            ])
-        };
-        assert_eq!(Decide::configure(&values("25", "12.5")).unwrap(), cfg());
-        assert!(Decide::configure(&values("x", "12.5"))
+        let values = |pct: &str| Values::of([(HELD_MAX_PCT, pct), (MAX_FILE, "4")]);
+        assert_eq!(Decide::configure(&values("25")).unwrap(), cfg());
+        assert!(Decide::configure(&values("x"))
             .unwrap_err()
             .contains(HELD_MAX_PCT));
-        assert!(Decide::configure(&values("25", "high"))
-            .unwrap_err()
-            .contains(FULL_AVG60));
     }
 }
