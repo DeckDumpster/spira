@@ -31,6 +31,35 @@ pub const OBSERVATION_RULE: &str = "A draft's statement about another item's sta
 
 /// Opens the reason of the hold a held review places; only a hold so reasoned is lifted on apply.
 pub const HOLD_WHY: &str = "its Skuld review";
+/// The reason of the hold `request`'s review places on a follow-up.
+pub fn hold_why(request: &str) -> String {
+    format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`")
+}
+
+/// The request a review hold's reason names; `None` for a hold of any other reason.
+pub fn held_for(reason: &str) -> Option<&str> {
+    reason
+        .strip_prefix(HOLD_WHY)?
+        .strip_prefix(' ')?
+        .split_whitespace()
+        .next()
+}
+
+/// Whether a draft or replacement is neither filed nor declined, or a review is still held: what
+/// a hold naming the request still waits for.
+pub fn outstanding(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let unfiled: Vec<String> = draft_dispositions(session, metadata)
+        .into_iter()
+        .filter(|(_, d)| *d == Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    listing(session).iter().any(|l| unfiled.contains(&l.title))
+        || !crate::held(session, metadata).is_empty()
+}
+
 /// The actor the decider files a pass as.
 pub const DISPATCHER: &str = "source-check-dispatch";
 /// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.
