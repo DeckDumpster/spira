@@ -516,6 +516,7 @@ mod fixture_up {
 mod check_containers {
     use super::{need, Daemon};
     use round_vm::policy_run::{executor_entry, recorded_containers};
+    use round_vm::run::{shell_quote, FOREIGN_SCRIPT};
     use spira_config::check_policy::{CheckPolicy, RoundRun};
     use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
     use std::io::{BufRead, Read};
@@ -835,6 +836,136 @@ mod check_containers {
                 docker(self.daemon, &["rm", "--force", &id]);
             }
         }
+    }
+
+    /// The foreign script's own entry phase, run in `home` against `endpoint`. Its `timeout`
+    /// is replaced so the client stays in the group the test kills.
+    fn foreign_entry(home: &Path, endpoint: &str, image: &str) -> testkit::ChildGuard {
+        let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
+        let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
+        let entry = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
+        let script = format!(
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ shift 3; \"$@\"; }}\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint={}\nset -- 1 2 3 4 5 6 7 8 600\nimage={} workdir=/work pids_limit=64 on_host=- entry='echo up; sleep 600' cache=() deny=()\nctr_init\n{}",
+            &FOREIGN_SCRIPT[from..to],
+            shell_quote(endpoint),
+            shell_quote(image),
+            &FOREIGN_SCRIPT[entry..]
+        );
+        let mut c = Command::new("bash");
+        c.args(["-c", &script])
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        testkit::ChildGuard::spawn(&mut c)
+    }
+
+    /// The id files of the foreign entries recorded under `home`.
+    fn entry_cids(home: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "cid"))
+            .collect()
+    }
+
+    /// The containers recorded by a foreign entry, removed however the test ends.
+    struct Recorded<'a>(&'a Daemon, PathBuf);
+
+    impl Drop for Recorded<'_> {
+        fn drop(&mut self) {
+            for cid_file in entry_cids(&self.1) {
+                if let Ok(id) = std::fs::read_to_string(cid_file) {
+                    docker(self.0, &["kill", id.trim()]);
+                    docker(self.0, &["rm", "--force", id.trim()]);
+                }
+            }
+        }
+    }
+
+    #[test_id(tvmm9iv)]
+    #[test]
+    fn a_stopped_foreign_entrys_container_is_recorded_until_its_own_daemon_drops_it() {
+        let _env = testkit::env_read();
+        let daemon = &need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tag = Tag(daemon, format!("localhost/{run}"));
+        let bin = shared.0.join("rootfs/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(bin.join("bash"), "#!/bin/sh\nexec sh \"$@\"\n");
+        let image = image(daemon, &shared.0, &tag.1);
+        let unrelated = Unrelated(
+            daemon,
+            done(
+                daemon,
+                &[
+                    "run",
+                    "--detach",
+                    "--network",
+                    "none",
+                    &image,
+                    "sleep",
+                    "600",
+                ],
+            ),
+        );
+        let home = shared.0.join("foreign");
+        std::fs::create_dir_all(home.join("round-work")).unwrap();
+        // The recorded endpoint is a link to the daemon's socket, so it can be made unreachable.
+        let links = testkit::TempDir::new("entry-daemon");
+        let link = links.path().join("d.sock");
+        let socket = daemon
+            .endpoint
+            .strip_prefix("unix://")
+            .expect("a unix socket");
+        std::os::unix::fs::symlink(socket, &link).unwrap();
+        let endpoint = format!("unix://{}", link.display());
+
+        let _recorded = Recorded(daemon, home.clone());
+        let mut pass = foreign_entry(&home, &endpoint, &image);
+        let mut up = String::new();
+        let mut lines = std::io::BufReader::new(pass.pipes().0.unwrap());
+        while up.trim() != "up" {
+            up.clear();
+            assert_ne!(lines.read_line(&mut up).unwrap(), 0, "the entry never ran");
+        }
+        pass.kill();
+        let cids = entry_cids(&home);
+        let [cid_file] = &cids[..] else {
+            panic!("one record: {cids:?}");
+        };
+        let id = std::fs::read_to_string(cid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(running(daemon, &id), "the container outlives its client");
+
+        let reap = || {
+            Command::new(testkit::bin_exe("round-vm"))
+                .arg("reap-checks")
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .output()
+                .unwrap()
+        };
+        std::fs::remove_file(&link).unwrap();
+        let blind = reap();
+        assert!(!blind.status.success(), "{blind:?}");
+        assert!(
+            String::from_utf8_lossy(&blind.stderr).contains(&id),
+            "{blind:?}"
+        );
+        assert_eq!(std::fs::read_to_string(cid_file).unwrap().trim(), id);
+
+        std::os::unix::fs::symlink(socket, &link).unwrap();
+        let reaped = reap();
+        assert!(reaped.status.success(), "{reaped:?}");
+        assert!(!held(daemon, &id), "the entry's container {id} is left");
+        assert!(entry_cids(&home).is_empty());
+        assert!(running(daemon, &unrelated.1));
     }
 
     #[test_id(tfoktvy)]
