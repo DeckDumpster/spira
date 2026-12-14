@@ -97,3 +97,66 @@ fn done_on_a_review_of_a_follow_up_that_is_not_express_holds_it_and_files_no_pas
         "{item}"
     );
 }
+
+#[test_id(tz594pu)]
+#[test]
+fn done_on_a_review_makes_a_child_follow_up_wait_on_its_unlanded_parent_in_the_store() {
+    let store = FilingStore::serving("follow-up-waits-on-parent", CONFIG);
+    let parent = create(&store, "The work", "plan,repo:demo");
+    store.ok(&["create-bead", &parent, "--repo", "demo", "--ready"]);
+    let out = store.ok(&[
+        "content",
+        "create",
+        "One",
+        "--silent",
+        "-l",
+        "plan,repo:demo",
+        "-d",
+        "x",
+        "--parent",
+        &parent,
+    ]);
+    let item = out.lines().last().expect("an id").trim().to_string();
+    assert_eq!(item, format!("{parent}.1"));
+    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    store.ok(&["express", &item]);
+    let body = format!(
+        "Review {item} (\"One\"), a follow-up builder filed from {parent}. The follow-up waits on this request.\n"
+    );
+    let out = store.ok(&[
+        "content",
+        "create",
+        "Plan the work",
+        "--silent",
+        "-l",
+        "repo:demo,skuld",
+        "-d",
+        &body,
+    ]);
+    let request = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
+    store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+    store.ok(&[
+        "work",
+        &request,
+        "done",
+        "--delivers",
+        "the drafts",
+        "--actor",
+        "skuld",
+    ]);
+
+    let shown = json(&store, &["content", "show", &item, "--json"]).to_string();
+    assert!(shown.contains(&format!("Depends: {parent}")), "{shown}");
+    let edges = json(&store, &["content", "show", &item, "--json"])[0]["dependencies"].clone();
+    let onto_parent: Vec<String> = edges
+        .as_array()
+        .expect("edges")
+        .iter()
+        .filter(|e| e.to_string().contains(&format!("\"{parent}\"")))
+        .map(|e| e.to_string())
+        .collect();
+    assert_eq!(onto_parent.len(), 1, "{edges}");
+    assert!(onto_parent[0].contains("\"blocks\""), "{edges}");
+}

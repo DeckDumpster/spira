@@ -2176,6 +2176,8 @@ struct Review {
     notes: ::bead::Session,
     metadata: serde_json::Map<String, serde_json::Value>,
     filed: Option<(String, String)>,
+    /// The (follow-up, bound bead) of a follow-up's review, which a split piece's is not.
+    followup_of: Option<(String, String)>,
     /// The follow-ups the notes review: this request's, or its origin's when it redrafts one.
     dependents: Vec<(String, String)>,
     /// The origin a redraft descends from and its held marks, which the redraft's apply clears.
@@ -2188,10 +2190,12 @@ fn review_of(request: &str, r: &dyn Reading) -> Result<Review, String> {
     let notes = ::bead::Session::read(&r.notes(request)?, &metadata).map_err(|e| e.why(request))?;
     let origin = ::bead::steward::redraft_of(&description).map(str::to_string);
     let source = origin.as_deref().unwrap_or(request);
-    let filed = match &origin {
-        Some(o) => ::bead::review_filed_from(&r.description(o)?),
-        None => ::bead::review_filed_from(&description),
+    let reviewed = match &origin {
+        Some(o) => r.description(o)?,
+        None => description.clone(),
     };
+    let filed = ::bead::review_filed_from(&reviewed);
+    let followup_of = ::bead::followup_filed_from(&reviewed);
     // A closed follow-up still owes an amendment its evidence and the filer's note.
     let amends = ::bead::amend_notes(&notes);
     let dependents = r
@@ -2218,6 +2222,7 @@ fn review_of(request: &str, r: &dyn Reading) -> Result<Review, String> {
         notes,
         metadata,
         filed,
+        followup_of,
         dependents,
         origin,
     })
@@ -2285,6 +2290,31 @@ trait Applying {
     fn pass_waits(&self, request: &str, dep: &str) -> Result<bool, String>;
     /// Files the source-check pass that reads `dep` once it lands.
     fn pass_over(&self, request: &str, dep: &str, drafts: &str) -> Result<(), String>;
+    /// The (target, kind) of each edge `id` has onto another bead.
+    fn edges(&self, id: &str) -> Result<Vec<(String, String)>, String>;
+    fn unlink(&self, id: &str, on: &str) -> Result<(), String>;
+    fn block(&self, id: &str, on: &str) -> Result<(), String>;
+
+    /// Makes `id` wait on `on` by a `blocks` edge, once. A pair holds one edge, so any other
+    /// (a child's `parent-child`) gives way to it.
+    fn wait_on(&self, id: &str, on: &str) -> Result<(), String> {
+        match self.edges(id)?.iter().find(|(target, _)| target == on) {
+            Some((_, kind)) if kind == "blocks" => return Ok(()),
+            Some(_) => self.unlink(id, on)?,
+            None => {}
+        }
+        self.block(id, on)
+    }
+}
+
+/// Whether a follow-up's draft must wait on the bead it was filed from: not once that bead has
+/// landed, nor where it waits on the follow-up (a pilgrim's, a prerequisite's).
+pub(crate) fn waits_for_filer(
+    followup: &str,
+    state: Option<bead::BeadState>,
+    waits_on: &[String],
+) -> bool {
+    state != Some(bead::BeadState::Landed) && !waits_on.iter().any(|w| w == followup)
 }
 
 impl Review {
@@ -2410,7 +2440,42 @@ impl Review {
         }
     }
 
-    fn apply(&self, verdicts: Vec<(String, Verdict)>, w: &dyn Applying) -> Option<(i32, String)> {
+    /// Makes a follow-up's draft wait on the unlanded bead it was filed from, and name it.
+    fn wait_on_filer(
+        &self,
+        verdicts: &mut [(String, Verdict)],
+        w: &dyn Applying,
+    ) -> Result<(), (i32, String)> {
+        let Some((followup, bound)) = &self.followup_of else {
+            return Ok(());
+        };
+        for (dep, verdict) in verdicts {
+            let Verdict::Draft(draft, _) = verdict else {
+                continue;
+            };
+            if dep != followup {
+                continue;
+            }
+            let failed = |e: String| {
+                (CANNOT_TELL, format!("cannot tell: {} was left WORKING; {dep} could not be made to wait on {bound}, and its body was not replaced (run work done again): {e}", self.request))
+            };
+            let filer = w.item(bound).map_err(failed)?;
+            if waits_for_filer(dep, filer.state, &filer.waits_on) {
+                w.wait_on(dep, bound).map_err(failed)?;
+                draft.body = ::bead::with_depends(&draft.body, bound);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(
+        &self,
+        mut verdicts: Vec<(String, Verdict)>,
+        w: &dyn Applying,
+    ) -> Option<(i32, String)> {
+        if let Err(refusal) = self.wait_on_filer(&mut verdicts, w) {
+            return Some(refusal);
+        }
         apply_verdicts(
             &self.request,
             self.filed.as_ref(),
@@ -2611,7 +2676,16 @@ impl Applying for LiveHeld {
             None,
             contract_fix(request)?,
         )?;
-        crate::bd::write(&["dep", "add", &id, dep, "--type", "blocks"]).map(|_| ())
+        self.block(&id, dep)
+    }
+    fn edges(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        crate::bd::edges(id)
+    }
+    fn unlink(&self, id: &str, on: &str) -> Result<(), String> {
+        crate::bd::write(&["dep", "remove", id, on]).map(drop)
+    }
+    fn block(&self, id: &str, on: &str) -> Result<(), String> {
+        crate::bd::write(&["dep", "add", id, on, "--type", "blocks"]).map(drop)
     }
 }
 
@@ -3039,6 +3113,11 @@ struct Item {
     title: String,
     /// The items it has a `blocks` edge onto that have not ended.
     waits_on: Vec<String>,
+}
+
+/// `id`'s lifecycle state and the items it waits on.
+pub(crate) fn waiting(id: &str) -> Result<(Option<bead::BeadState>, Vec<String>), String> {
+    filed_item(id).map(|i| (i.state, i.waits_on))
 }
 
 fn filed_item(id: &str) -> Result<Item, String> {
@@ -7010,17 +7089,52 @@ mod tests {
         recorded: std::cell::RefCell<Vec<String>>,
         release_fails: std::cell::Cell<bool>,
         express: bool,
+        /// The bead `sp-f1` was filed from, `sp-b`: its state, Ready unless given, and what it
+        /// waits on.
+        filer_state: Option<bead::BeadState>,
+        filer_waits_on: Vec<String>,
+        /// The edges as (id, target, kind).
+        edges: std::cell::RefCell<Vec<(String, String, String)>>,
     }
 
     impl super::Applying for Held {
         fn item(&self, id: &str) -> Result<super::Item, String> {
+            let filer = id == "sp-b";
             Ok(super::Item {
-                state: Some(bead::BeadState::Ready),
+                state: Some(match self.filer_state {
+                    Some(s) if filer => s,
+                    _ => bead::BeadState::Ready,
+                }),
                 superseded_by: None,
                 repo: Some("spira".to_string()),
                 title: format!("title of {id}"),
-                waits_on: Vec::new(),
+                waits_on: if filer {
+                    self.filer_waits_on.clone()
+                } else {
+                    Vec::new()
+                },
             })
+        }
+        fn edges(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+            Ok(self
+                .edges
+                .borrow()
+                .iter()
+                .filter(|(from, ..)| from == id)
+                .map(|(_, on, kind)| (on.clone(), kind.clone()))
+                .collect())
+        }
+        fn unlink(&self, id: &str, on: &str) -> Result<(), String> {
+            self.edges
+                .borrow_mut()
+                .retain(|(from, to, _)| from != id || to != on);
+            Ok(())
+        }
+        fn block(&self, id: &str, on: &str) -> Result<(), String> {
+            self.edges
+                .borrow_mut()
+                .push((id.into(), on.into(), "blocks".into()));
+            Ok(())
         }
         fn replace(&self, id: &str, body: &str) -> Result<(), String> {
             self.bodies.borrow_mut().insert(id.into(), body.into());
@@ -7082,6 +7196,7 @@ mod tests {
             notes: of(notes),
             metadata: world.metadata.borrow().clone(),
             filed: Some(("builder".into(), "sp-b".into())),
+            followup_of: None,
             dependents: followups
                 .iter()
                 .map(|(d, t)| (d.to_string(), t.to_string()))
@@ -7334,6 +7449,169 @@ mod tests {
             Ok(vec![])
         );
         assert_eq!(world.noted.borrow().len(), 1);
+    }
+
+    const UNDEPENDING: &str = "### Draft: Fix it\n\nthe new body\n\nDepends: none\n";
+
+    /// The stored rows the review `sp-r1` of the follow-up `sp-f1`, filed from `sp-b`, is read
+    /// from: a split piece's where `verb` is `split`.
+    struct FollowupReview {
+        verb: &'static str,
+        metadata: serde_json::Map<String, serde_json::Value>,
+    }
+
+    impl super::Reading for FollowupReview {
+        fn description(&self, _: &str) -> Result<String, String> {
+            Ok(::bead::review_request_body(
+                self.verb,
+                "sp-f1",
+                "Fix it",
+                "spira",
+                "builder",
+                "sp-b",
+                "as filed",
+                (None, None),
+            ))
+        }
+        fn metadata(&self, _: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+            let mut all = drafts::notes::Notebook::session(&[UNDEPENDING]).metadata;
+            all.extend(self.metadata.clone());
+            Ok(all)
+        }
+        fn notes(&self, _: &str) -> Result<String, String> {
+            Ok(drafts::notes::Notebook::session(&[UNDEPENDING]).notes)
+        }
+        fn blocked_dependents(&self, _: &str) -> Result<Vec<crate::bd::Dependent>, String> {
+            Ok(vec![crate::bd::Dependent {
+                id: "sp-f1".into(),
+                title: "Fix it".into(),
+                open: true,
+            }])
+        }
+    }
+
+    fn followup_review(world: &Held, verb: &'static str) -> super::Review {
+        let store = FollowupReview {
+            verb,
+            metadata: world.metadata.borrow().clone(),
+        };
+        super::review_of("sp-r1", &store).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn child_of(state: bead::BeadState, express: bool) -> Held {
+        let world = Held {
+            express,
+            filer_state: Some(state),
+            ..Held::default()
+        };
+        let parent = ("sp-f1".into(), "sp-b".into(), "parent-child".into());
+        world.edges.borrow_mut().push(parent);
+        world
+    }
+
+    fn edges_of(world: &Held) -> Vec<String> {
+        let edges = world.edges.borrow();
+        edges
+            .iter()
+            .map(|(id, on, kind)| format!("{id} {kind} {on}"))
+            .collect()
+    }
+
+    const UNCHANGED: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: none\n";
+    const WAITING: &str = "Drafted by Skuld: sp-r1\n\nthe new body\n\nDepends: sp-b\n";
+
+    /// Holds the review's draft, records a match over it and applies it.
+    fn apply_held_review(world: &Held, verb: &'static str) {
+        assert_eq!(followup_review(world, verb).on_done(true, world), None);
+        assert!(world.bodies.borrow().is_empty());
+        matching(world, UNDEPENDING, ::bead::source_check::Call::Match);
+        assert_eq!(
+            followup_review(world, verb).on_allowed(world),
+            Ok(vec!["sp-f1".to_string()])
+        );
+    }
+
+    #[test_id(t7205aq)]
+    #[test]
+    fn a_held_draft_applies_waiting_on_the_unlanded_bead_the_follow_up_was_filed_from() {
+        for state in [bead::BeadState::Working, bead::BeadState::Rework] {
+            let world = child_of(state, false);
+            apply_held_review(&world, "file-followup");
+            assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"], "{state:?}");
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"].trim_end(),
+                WAITING.trim_end()
+            );
+        }
+    }
+
+    #[test_id(t618khd)]
+    #[test]
+    fn done_applies_a_follow_ups_draft_waiting_on_the_unlanded_bead_it_was_filed_from() {
+        for (rostered, express) in [(true, true), (false, false)] {
+            let world = child_of(bead::BeadState::Working, express);
+            let review = followup_review(&world, "file-followup");
+            assert_eq!(review.on_done(rostered, &world), None);
+            assert_eq!(
+                edges_of(&world),
+                ["sp-f1 blocks sp-b"],
+                "rostered {rostered}"
+            );
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"].trim_end(),
+                WAITING.trim_end()
+            );
+        }
+    }
+
+    #[test_id(txlh0tx)]
+    #[test]
+    fn a_draft_applied_twice_leaves_one_edge_and_one_depends_entry() {
+        let world = child_of(bead::BeadState::Working, true);
+        for _ in 0..2 {
+            let review = followup_review(&world, "file-followup");
+            assert_eq!(review.on_done(true, &world), None);
+        }
+        assert_eq!(edges_of(&world), ["sp-f1 blocks sp-b"]);
+        assert_eq!(
+            world.bodies.borrow()["sp-f1"].trim_end(),
+            WAITING.trim_end()
+        );
+    }
+
+    #[test_id(t1swkj0)]
+    #[test]
+    fn a_follow_up_of_a_landed_bead_takes_its_draft_as_written_and_gets_no_edge() {
+        let world = child_of(bead::BeadState::Landed, false);
+        apply_held_review(&world, "file-followup");
+        assert_eq!(edges_of(&world), ["sp-f1 parent-child sp-b"]);
+        assert_eq!(
+            world.bodies.borrow()["sp-f1"].trim_end(),
+            UNCHANGED.trim_end()
+        );
+    }
+
+    #[test_id(tuhtxsv)]
+    #[test]
+    fn a_follow_up_its_filer_waits_on_gets_no_edge_back_and_neither_does_a_split_piece() {
+        for (verb, filer_waits_on) in [
+            ("file-followup", vec!["sp-f1".to_string()]),
+            ("split", Vec::new()),
+        ] {
+            let world = Held {
+                express: true,
+                filer_state: Some(bead::BeadState::Working),
+                filer_waits_on,
+                ..Held::default()
+            };
+            let review = followup_review(&world, verb);
+            assert_eq!(review.on_done(true, &world), None);
+            assert!(edges_of(&world).is_empty(), "{verb}");
+            assert_eq!(
+                world.bodies.borrow()["sp-f1"].trim_end(),
+                UNCHANGED.trim_end()
+            );
+        }
     }
 
     #[test_id(ty5n4xr)]
@@ -7717,6 +7995,15 @@ mod tests {
     }
 
     impl super::Applying for Writes {
+        fn edges(&self, _: &str) -> Result<Vec<(String, String)>, String> {
+            Ok(Vec::new())
+        }
+        fn unlink(&self, id: &str, _: &str) -> Result<(), String> {
+            self.made("unlink", id)
+        }
+        fn block(&self, id: &str, _: &str) -> Result<(), String> {
+            self.made("block", id)
+        }
         fn item(&self, id: &str) -> Result<super::Item, String> {
             let state = if id == "sp-x" {
                 self.state
@@ -7769,6 +8056,7 @@ mod tests {
             notes: notes.clone(),
             metadata,
             filed: None,
+            followup_of: None,
             dependents: Vec::new(),
             origin: None,
         }

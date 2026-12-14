@@ -14,6 +14,8 @@ struct Fake {
     designs: BTreeMap<String, String>,
     paths: Vec<String>,
     counted: RefCell<Vec<(String, i64)>>,
+    /// Each bead's lifecycle state; a bead not named has none.
+    states: BTreeMap<String, lifecycle::bead::BeadState>,
 }
 
 fn row(title: &str, description: &str, notes: &str) -> Row {
@@ -87,6 +89,12 @@ impl World for Fake {
     }
     fn now(&self) -> i64 {
         160
+    }
+    fn waiting(
+        &self,
+        id: &str,
+    ) -> Result<(Option<lifecycle::bead::BeadState>, Vec<String>), String> {
+        Ok((self.states.get(id).copied(), Vec::new()))
     }
     fn count(&mut self, c: &Counted) {
         self.counted
@@ -183,6 +191,42 @@ fn a_review_of_a_follow_up_prints_the_item_as_its_filer_filed_it() {
     let fake = Fake::pass(&body);
     let out = shown(&fake);
     assert!(out.contains("Source: the item sp-bound (filed by builder), as its filer filed it\n\nThe follow-up as filed."), "{out}");
+}
+
+#[test_id(tp4tqh5)]
+#[test]
+fn show_prints_a_follow_ups_draft_with_the_wait_it_will_be_applied_with_under_the_notes_digest() {
+    let body = ::bead::review_request_body(
+        "file-followup",
+        "sp-fu",
+        "A",
+        "spira",
+        "builder",
+        "sp-bound",
+        "filed",
+        (None, None),
+    );
+    let note = "### Draft: A\n\nfirst draft line\n\nDepends: none\n";
+    let digest = sc::judgeable(
+        &drafts::notes::Notebook::session(&[note]).read(),
+        &serde_json::Map::new(),
+    )[0]
+    .digest
+    .clone();
+    for (state, line) in [
+        (lifecycle::bead::BeadState::Working, "Depends: sp-bound"),
+        (lifecycle::bead::BeadState::Landed, "Depends: none"),
+    ] {
+        let mut fake = Fake::pass(&body);
+        session_notes(fake.rows.get_mut("sp-req").unwrap(), note.into());
+        fake.states.insert("sp-bound".into(), state);
+        let out = shown(&fake);
+        assert!(out.contains(line), "{state:?}: {out}");
+        assert!(
+            out.contains(&format!("# To judge: A (digest {digest})")),
+            "{out}"
+        );
+    }
 }
 
 #[test_id(tlbzbcd)]
