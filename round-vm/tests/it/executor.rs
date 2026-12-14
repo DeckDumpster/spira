@@ -73,7 +73,7 @@ stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped 
 start)
   p="$EX/passes/$a_round"
   [ -e "$p/started" ] && exit 0
-  mkdir -p "$p"; cat > "$p/job.json"; touch "$p/started"
+  mkdir -p "$p"; cat > "$p/job.json"; cp "$p/job.json" "$EX/start-job.json"; touch "$p/started"
   # Read before `suite-runs`: a test lifts the hold once it sees that marker.
   held=; [ -e "$EX/hold-pass" ] && held=1
   echo "$a_round" >> "$EX/suite-runs"
@@ -202,6 +202,7 @@ impl Fixture {
             &[
                 ("SPIRA_RUN", run.to_str().unwrap()),
                 ("SPIRA_ROUND_VM_STATE_DIR", state.to_str().unwrap()),
+                ("SPIRA_TESTENV_NETWORK", "offline"),
                 (
                     "SPIRA_REPO_MAP",
                     f.dir.path().join("repos").to_str().unwrap(),
@@ -1261,4 +1262,20 @@ fn a_run_names_each_container_it_could_not_remove_and_keeps_no_stale_one() {
     let line = format!("round-vm run: check slow: container {id} could not be removed: ");
     assert!(said(&out).contains(&line), "{}", said(&out));
     assert!(!f.results().join("check.gone.unremoved").exists());
+}
+
+#[test_id(tst9aev)]
+#[test]
+fn the_job_an_executor_is_handed_names_the_controllers_network_profile_on_run_and_on_start() {
+    for (name, pass, job) in [
+        ("exec-net-run", None, "job.json"),
+        ("exec-net-start", Some(PASS), "start-job.json"),
+    ] {
+        let f = ready(name);
+        let args: Vec<&str> = pass.iter().flat_map(|p| ["--pass-id", p]).collect();
+        let out = f.run(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        let body = std::fs::read_to_string(f.executor().join(job)).unwrap();
+        assert!(body.contains("\"testenv_network\":\"offline\""), "{body}");
+    }
 }

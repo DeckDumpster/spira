@@ -236,8 +236,9 @@ fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path)
         "",
         "",
         "5",
+        "default",
     ];
-    args.truncate(32);
+    args.truncate(33);
     let mut c = Command::new("bash")
         .args(&args)
         .env_clear()

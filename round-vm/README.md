@@ -216,7 +216,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 the results, `round-bins/` for the binaries, `round-work/.runtime/spira/tsd/` for the time series, and the
 files `round-runner.out`, `round-batch.out`, `round-batch.err` and `round-setup.log`, the same layout a
 pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `toolchain`, `cache_home`,
-`testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `post_guard_secs`, `lint`,
+`testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`, `post_guard_secs`, `lint`,
 `image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch` and `members`;
 the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
 protocol. Binaries are installed only when the tree the executor reports having built is exactly the tree
