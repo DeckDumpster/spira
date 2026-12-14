@@ -7313,6 +7313,13 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
     }
 }
 
+/// Whether the notification policy sends rule `uid` to the bus's contact point.
+fn routed_to_the_bus(uid: &str) -> bool {
+    include_str!("../../spira/metrics/grafana/provisioning/alerting/policies.yaml").contains(
+        &format!("- receiver: spira-page\n        object_matchers: [[spira_rule, \"=\", {uid}]]"),
+    )
+}
+
 #[test_id(tcq4npr)]
 #[test]
 fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it() {
@@ -7328,7 +7335,7 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
             .map(str::trim)
             .collect::<Vec<_>>()
     };
-    assert_eq!(line("receiver:"), ["spira-page"]);
+    assert!(routed_to_the_bus("spira-restart-downtime-over-bound"));
     let expr = *line("expr:").first().expect("a query");
     let [left, right] = expr.split(" - on (unit) ").collect::<Vec<_>>()[..] else {
         panic!("downtime minus bound on unit: {expr}")
@@ -7367,7 +7374,7 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
         .nth(2)
         .expect("the rule for a unit pushed without a bound");
     assert!(
-        unbounded.contains("receiver: spira-page")
+        routed_to_the_bus("spira-restart-downtime-without-bound")
             && unbounded.contains(" unless on (unit) ")
             && unbounded.contains("{{ $labels.unit }}"),
         "{unbounded}"
@@ -7387,17 +7394,10 @@ fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire
         3,
         "calls without a cause, issue latency, check latency"
     );
+    assert!(contact.contains("name: spira-page\n"), "{contact}");
     for rule in &rules {
-        let receiver = rule
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("receiver:"))
-            .map(str::trim)
-            .next()
-            .expect("a receiver");
-        assert!(
-            contact.contains(&format!("name: {receiver}")),
-            "{receiver} is a provisioned contact point"
-        );
+        let uid = rule.lines().next().unwrap_or_default();
+        assert!(routed_to_the_bus(uid), "{uid}");
         assert!(
             rule.contains("noDataState: OK") && rule.contains("spira_page: \"true\""),
             "{rule}"

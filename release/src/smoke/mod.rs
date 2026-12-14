@@ -348,7 +348,8 @@ impl<'h> Smoke<'h> {
         // Nothing listens: the stack only needs addresses it will accept.
         c.push_str(
             "metrics_alert_path_ping_url = http://127.0.0.1:9/alert-path\n\
-             metrics_concierge_reading_ping_url = http://127.0.0.1:9/concierge-reading\n",
+             metrics_concierge_reading_ping_url = http://127.0.0.1:9/concierge-reading\n\
+             metrics_escalation_url = http://127.0.0.1:9/escalation\n",
         );
         c.push_str(&format!(
             "release_repo = {}\nagent = {}\n",
