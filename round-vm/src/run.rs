@@ -6219,6 +6219,7 @@ mod tests {
             probe > script.find("phase image").unwrap(),
             "after the image is present or built"
         );
+        assert!(sysctl < probe, "the lift is in force when the probe runs");
         assert!(
             probe < script.find("phase unit-tests").unwrap(),
             "before any suite"
