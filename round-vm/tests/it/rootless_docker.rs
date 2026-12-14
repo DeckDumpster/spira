@@ -238,16 +238,20 @@ mod check_containers {
         }
     }
 
-    fn on_path(program: &str) -> Option<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|d| d.join(program))
-            .find(|p| p.is_file())
+    fn on_path(program: &str) -> PathBuf {
+        spira_config::deps::which(&std::env::var("PATH").unwrap(), program)
+            .unwrap_or_else(|| panic!("FAULT: need {program} on PATH"))
+    }
+
+    fn last_line(text: &str) -> &str {
+        text.lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or_default()
     }
 
     /// An image of the host's static busybox, loaded into the daemon, under its digest.
     fn image(daemon: &Daemon, dir: &Path) -> String {
-        let busybox = on_path("busybox")
-            .unwrap_or_else(|| panic!("FAULT: need a static busybox to make a test image from"));
+        let busybox = on_path("busybox");
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(busybox, bin.join("busybox")).unwrap();
@@ -332,7 +336,9 @@ mod check_containers {
                             return id;
                         }
                     }
-                    Ok(Said::Ended(said)) => home.never_started(&format!("the pass ended: {said}")),
+                    Ok(Said::Ended(said)) => {
+                        home.never_started(&format!("the pass ended: {}", last_line(&said)))
+                    }
                     Err(e) => home.never_started(&format!("no start reported: {e}")),
                 }
             }
@@ -365,14 +371,14 @@ mod check_containers {
             let tree = dir.join("round-work");
             std::fs::create_dir_all(tree.join(".runtime/spira/batch-results")).unwrap();
             // Host load must not decide when the check is cut: its `timeout -k` starts with a
-            // clock that never runs out, which `expire` ends. The start is held past the
-            // policy's own duration, so a clock running from the launch would cut it first.
-            let timeout = on_path("timeout").unwrap();
+            // long backstop clock, which `expire` ends. The start is held past the policy's
+            // own duration, so a clock running from the launch would cut it first.
+            let timeout = on_path("timeout");
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             testkit::write_exe(
                 dir.join("bin/timeout"),
                 &format!(
-                    "#!/bin/sh\n[ \"$1\" = -k ] || exec {timeout} \"$@\"\necho \"$$ $1 $2 $3\" > \"$HOME/cut-clock\"\nshift 3\nexec {timeout} -k 5 1000000 \"$@\"\n",
+                    "#!/bin/sh\n[ \"$1\" = -k ] || exec {timeout} \"$@\"\necho \"$$ $1 $2 $3\" > \"$HOME/cut-clock\"\nshift 3\nexec {timeout} -k 5 600 \"$@\"\n",
                     timeout = timeout.display()
                 ),
             );
@@ -380,7 +386,7 @@ mod check_containers {
                 dir.join("bin/docker"),
                 &format!(
                     "#!/bin/sh\ncase \"$*\" in *' --cidfile '*) sleep 2 ;; esac\nexec {} \"$@\"\n",
-                    on_path("docker").unwrap().display()
+                    on_path("docker").display()
                 ),
             );
             testkit::git(&tree, &["init", "-q"]);
@@ -444,26 +450,33 @@ mod check_containers {
             }
         }
 
-        /// Runs out the check's cut clock and returns the words the entry gave `timeout`.
-        fn expire(&self) -> String {
-            let clock = std::fs::read_to_string(self.dir.join("cut-clock")).unwrap();
-            let (pid, words) = clock.trim().split_once(' ').unwrap();
-            // SAFETY: a plain signal(2) by pid; `timeout` takes SIGALRM as its expiry.
-            assert_eq!(
-                unsafe { libc::kill(pid.parse().unwrap(), libc::SIGALRM) },
-                0
-            );
-            words.to_string()
+        /// The pid and words of the check's `timeout`, while its clock is still held.
+        fn clock(&self) -> Option<(i32, String)> {
+            let clock = std::fs::read_to_string(self.dir.join("cut-clock")).ok()?;
+            let (pid, words) = clock.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, words.to_string()))
         }
 
-        /// Panics on one line, so a tail that keeps the panic keeps all of its cause.
+        /// Runs out the check's cut clock and returns the words the entry gave `timeout`.
+        fn expire(&self) -> String {
+            let (pid, words) = self.clock().expect("the check ran under `timeout -k`");
+            std::fs::remove_file(self.dir.join("cut-clock")).unwrap();
+            // SAFETY: a plain signal(2) by pid; `timeout` takes SIGALRM as its expiry.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGALRM) }, 0);
+            words
+        }
+
+        /// Two short lines, the cause first: a tail keeps few lines and clips each.
         fn never_started(&self, why: &str) -> ! {
-            let said = format!(
-                "the check never started: {why} / out: {} / refused: {}",
-                self.result("check.slow.out"),
-                self.result("isolation.refused")
-            );
-            panic!("{}", said.replace('\n', "; "))
+            let refused = self.result("isolation.refused");
+            let cause = match last_line(&refused) {
+                "" => why,
+                line => line,
+            };
+            panic!(
+                "the check never started: {cause}\nout: {}",
+                last_line(&self.result("check.slow.out"))
+            )
         }
 
         fn result(&self, file: &str) -> String {
@@ -473,6 +486,21 @@ mod check_containers {
                     .join(file),
             )
             .unwrap_or_default()
+        }
+    }
+
+    /// A test that panics leaves no client and no check container on the daemon. `timeout`
+    /// leads its own process group, which ending the pass's group does not reach.
+    impl Drop for Home<'_> {
+        fn drop(&mut self) {
+            if let Some((pid, _)) = self.clock() {
+                // SAFETY: a plain signal(2) to a process group by its leader's pid.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            for (_, id) in recorded_containers(&self.dir) {
+                docker(self.daemon, &["kill", &id]);
+                docker(self.daemon, &["rm", "--force", &id]);
+            }
         }
     }
 
