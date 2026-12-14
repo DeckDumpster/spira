@@ -2500,6 +2500,37 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
 
 const IMAGE_ID: &str = "sha256:0a1b2c";
 
+fn docker_info(id: &str, root: &str) -> String {
+    serde_json::json!({ "ID": id, "Name": "host", "DockerRootDir": root }).to_string()
+}
+
+/// `docker info` answering `root` for its n-th call and a new `ID` every time.
+fn info_by_call(f: &Fake, root: fn(u32) -> &'static str) {
+    let n = Cell::new(0);
+    f.on(move |a| {
+        if !a.starts_with(&["info".into(), "--format".into()]) {
+            return None;
+        }
+        let id = format!("daemon-{}", n.get());
+        match a[2].as_str() {
+            "{{json .}}" => {
+                let answer = docker_info(&id, root(n.get()));
+                n.set(n.get() + 1);
+                Some((0, answer))
+            }
+            "{{.ID}}" => {
+                n.set(n.get() + 1);
+                Some((0, id))
+            }
+            _ => None,
+        }
+    });
+}
+
+fn identity(root: &str) -> String {
+    format!("name=host root={root} endpoint={DOCKER_ENDPOINT}")
+}
+
 fn docker_fake() -> Fake {
     let mut f = Fake::new();
     f.backend = Selected(Backend::Docker {
@@ -2517,7 +2548,11 @@ fn docker_fake() -> Fake {
         0,
         &format!("{IMAGE_ID}\n"),
     );
-    f.when(&["info", "--format", "{{.ID}}"], 0, "daemon-1\n");
+    f.when(
+        &["info", "--format", "{{json .}}"],
+        0,
+        &docker_info("daemon-1", "/store"),
+    );
     f.when(
         &["info", "--format", "{{.SecurityOptions}}"],
         0,
@@ -2650,7 +2685,7 @@ fn up_on_docker_records_the_backend_endpoint_daemon_and_image_at_the_check_and_a
     for r in &rows {
         assert_eq!(r["backend"], "docker");
         assert_eq!(r["endpoint"], DOCKER_ENDPOINT);
-        assert_eq!(r["daemon_id"], "daemon-1");
+        assert_eq!(r["daemon_id"], identity("/store"));
         assert_eq!(r["image_id"], IMAGE_ID);
     }
     assert_eq!(down(&f, &["--name", "n1"]), 0);
@@ -2658,6 +2693,49 @@ fn up_on_docker_records_the_backend_endpoint_daemon_and_image_at_the_check_and_a
         !f.is_file(Path::new("tmp/n1.container-backend.json")),
         "down removes the record"
     );
+}
+
+#[test_id(tvheg9e)]
+#[test]
+fn up_on_docker_starts_a_daemon_that_answers_a_new_id_on_every_info_call() {
+    let f = docker_fake();
+    info_by_call(&f, |_| "/store");
+    assert_eq!(docker_up(&f, &[]), 0, "{}", f.errs());
+    let text =
+        String::from_utf8(f.read(Path::new("tmp/n1.container-backend.json")).unwrap()).unwrap();
+    let up: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(up["stage"], "up");
+    assert_eq!(up["daemon_id"], identity("/store"));
+}
+
+#[test_id(tow47ma)]
+#[test]
+fn up_on_docker_refuses_when_another_daemon_answers_at_the_start() {
+    let f = docker_fake();
+    info_by_call(&f, |n| if n == 0 { "/store" } else { "/other-store" });
+    assert_eq!(docker_up(&f, &[]), 1);
+    let want = format!(
+        "the docker daemon is {}, not {} the check found",
+        identity("/other-store"),
+        identity("/store")
+    );
+    assert!(f.errs().contains(&want), "{}", f.errs());
+    assert!(f.called(&["rm", "-f", "n1"]));
+}
+
+#[test_id(tv04f1w)]
+#[test]
+fn up_on_docker_refuses_a_daemon_that_does_not_say_which_it_is() {
+    let f = docker_fake();
+    info_by_call(&f, |_| "");
+    assert_eq!(docker_up(&f, &[]), 1);
+    assert!(
+        f.errs()
+            .contains("does not report its Name and DockerRootDir"),
+        "{}",
+        f.errs()
+    );
+    assert!(f.calls_with("run").is_empty());
 }
 
 #[test_id(t10nxfw)]
