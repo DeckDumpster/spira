@@ -337,6 +337,150 @@ fn the_recipe_starts_its_daemon_where_the_round_and_the_sandbox_look_for_it() {
     );
 }
 
+/// `testenv container up` against the daemon itself, identity guard and all.
+#[cfg(feature = "docker-rootless")]
+mod fixture_up {
+    use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
+    use super::{need, Daemon};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    /// A checkout whose image tag no other run shares, so importing it replaces nothing.
+    fn checkout(tree: &Path, run: &str) {
+        let root = testkit::manifest_dir().join("..");
+        for rel in [
+            "spira/testenv/Containerfile",
+            "spira/deps.toml",
+            "rust-toolchain.toml",
+        ] {
+            let to = tree.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root.join(rel), to).unwrap();
+        }
+        let file = tree.join("spira/testenv/Containerfile");
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(&format!("\nLABEL spira.fixture-up-test={run}\n"));
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// Busybox that idles, with an init and a login manager that answer yes to `up`.
+    fn import(daemon: &Daemon, dir: &Path, name: &str) {
+        let bin = dir.join("rootfs/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(on_path("busybox"), bin.join("busybox")).unwrap();
+        for applet in ["sh", "sleep"] {
+            std::os::unix::fs::symlink("busybox", bin.join(applet)).unwrap();
+        }
+        for yes in ["systemctl", "loginctl", "git", "bash"] {
+            testkit::write_exe(bin.join(yes), "#!/bin/sh\nexit 0\n");
+        }
+        let tar = dir.join("rootfs.tar");
+        let packed = Command::new("tar")
+            .arg("-C")
+            .arg(dir.join("rootfs"))
+            .arg("-cf")
+            .arg(&tar)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let cmd = r#"CMD ["/bin/sleep","600"]"#;
+        let tar = tar.to_str().unwrap();
+        done(
+            daemon,
+            &[
+                "import",
+                "--change",
+                cmd,
+                "--change",
+                "ENV PATH=/bin",
+                tar,
+                name,
+            ],
+        );
+    }
+
+    struct Fixture<'a> {
+        daemon: &'a Daemon,
+        home: PathBuf,
+        config: PathBuf,
+        name: String,
+    }
+
+    impl Fixture<'_> {
+        fn testenv(&self, args: &[&str]) -> Output {
+            Command::new(testkit::bin_exe("testenv"))
+                .arg("container")
+                .args(args)
+                .env_clear()
+                .env("HOME", &self.home)
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+                .env("SPIRA_TOML", &self.config)
+                .output()
+                .unwrap()
+        }
+    }
+
+    impl Drop for Fixture<'_> {
+        fn drop(&mut self) {
+            self.testenv(&["down", "--name", &self.name, "--volumes", "--no-grace"]);
+            docker(self.daemon, &["rm", "--force", &self.name]);
+        }
+    }
+
+    #[test_id(tg7ujbz)]
+    #[test]
+    fn container_up_starts_its_container_on_the_daemon_the_round_provides() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tree = shared.0.join("tree");
+        checkout(&tree, &run);
+        let home = shared.0.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let at = |leaf: &str| home.join(leaf).display().to_string();
+        let config = testkit::config_fixture::fixture(
+            &testkit::manifest_dir().join("../spira"),
+            &home,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", &daemon.endpoint),
+                ("SPIRA_TESTENV_PIDS_LIMIT", "256"),
+                ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
+                ("SPIRA_RUN", &at("run")),
+            ],
+        );
+        let fixture = Fixture {
+            daemon: &daemon,
+            home: home.clone(),
+            config,
+            name: run.clone(),
+        };
+        let tagged = fixture.testenv(&["tag", "--tree", tree.to_str().unwrap()]);
+        assert!(tagged.status.success(), "{tagged:?}");
+        let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        import(&daemon, &shared.0, &image.1);
+
+        let up = fixture.testenv(&[
+            "up",
+            "--no-build",
+            "--name",
+            &fixture.name,
+            "--checkout",
+            tree.to_str().unwrap(),
+        ]);
+        assert!(up.status.success(), "{up:?}");
+        let running = done(
+            &daemon,
+            &["inspect", "--format", "{{.State.Running}}", &fixture.name],
+        );
+        assert_eq!(running, "true");
+    }
+}
+
 /// The entry against the daemon itself: what a cut and a cancelled check leave on it.
 #[cfg(feature = "docker-rootless")]
 mod check_containers {
@@ -348,11 +492,11 @@ mod check_containers {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
+    pub(super) fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
         daemon.command().args(args).output().unwrap()
     }
 
-    fn done(daemon: &Daemon, args: &[&str]) -> String {
+    pub(super) fn done(daemon: &Daemon, args: &[&str]) -> String {
         let o = docker(daemon, args);
         assert!(o.status.success(), "docker {args:?}: {o:?}");
         String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -361,7 +505,7 @@ mod check_containers {
     /// A name no other run of the body has, in this process or another: it names what a run
     /// puts on the daemon and on disk. The pid alone repeats across the sandbox's pid
     /// namespaces.
-    fn run_name() -> String {
+    pub(super) fn run_name() -> String {
         let scratch = testkit::TempDir::new("round-vm-cut");
         let name = scratch.path().file_name().unwrap();
         name.to_str().unwrap().to_string()
@@ -369,10 +513,10 @@ mod check_containers {
 
     /// A directory the daemon, outside the test sandbox, can mount: the sandbox's `/tmp` is its
     /// own, the build directory is not.
-    struct Shared(PathBuf);
+    pub(super) struct Shared(pub(super) PathBuf);
 
     impl Shared {
-        fn new(run: &str) -> Shared {
+        pub(super) fn new(run: &str) -> Shared {
             let target = std::env::current_exe().unwrap();
             let dir = target.ancestors().nth(3).unwrap().join(run);
             std::fs::create_dir(&dir).unwrap();
@@ -386,7 +530,7 @@ mod check_containers {
         }
     }
 
-    fn on_path(program: &str) -> PathBuf {
+    pub(super) fn on_path(program: &str) -> PathBuf {
         spira_config::deps::which(&std::env::var("PATH").unwrap(), program)
             .unwrap_or_else(|| panic!("FAULT: need {program} on PATH"))
     }
@@ -398,7 +542,7 @@ mod check_containers {
     }
 
     /// A run's own image name, removed from the daemon with the run.
-    struct Tag<'a>(&'a Daemon, String);
+    pub(super) struct Tag<'a>(pub(super) &'a Daemon, pub(super) String);
 
     impl Drop for Tag<'_> {
         fn drop(&mut self) {
