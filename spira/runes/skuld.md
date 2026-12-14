@@ -174,6 +174,12 @@ follow-up is retired SUPERSEDED by it, whatever waited on it now waits on the su
 filer's bead is told. The Concierge files nothing for an amendment. `work done` refuses to fold a
 follow-up that has an open wait besides its review (one filed `--after-landing`): draft it.
 
+A reviewed follow-up may name itself (`### Amend <follow-up-id>: <its title>`) when the evidence is
+all it lacks. It is noted on the follow-up, which is kept and released, not retired.
+
+Where the source check runs, the note is made at its match. The match also lifts the source
+check's hold on the item amended, including one an earlier request placed.
+
 ## Leaving a replacement
 
 When a waiting item has the outcome asked for but its body as it stands is wrong, not merely short

@@ -578,9 +578,13 @@ fn already_noted(held: &str, text: &str) -> bool {
     }
 }
 
+pub fn noted(id: &str, text: &str) -> Result<bool, String> {
+    Ok(already_noted(&show(id)?, text))
+}
+
 /// Notes `text` on `id` unless it is already there.
 pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
-    if already_noted(&show(id)?, text) {
+    if noted(id, text)? {
         return Ok(());
     }
     content_write(&["note", id, "--stdin", "--writer", WRITER], text)
