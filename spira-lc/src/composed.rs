@@ -117,6 +117,13 @@ pub trait Content {
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         Ok(bead::filing::Policy::none())
     }
+    /// What text written onto an existing bead is judged by, read with no persona.
+    fn text_policy(&self) -> Result<bead::filing::TextPolicy, String> {
+        self.policy().map(|p| bead::filing::TextPolicy {
+            identity: p.identity,
+            statutes: p.statutes,
+        })
+    }
 }
 
 /// A read that was not answered; `cannot_tell` is the store being unreadable, not the request
@@ -266,6 +273,9 @@ impl Content for LiveContent {
         crate::serve::pinned_deadlines()
             .ok()
             .map(|d| step_deadline(d.default))
+    }
+    fn text_policy(&self) -> Result<bead::filing::TextPolicy, String> {
+        bead::filing::TextPolicy::load(&spira_config::process::cfg)
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         let contract = door_contract(
@@ -460,6 +470,11 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                         .clone()
                 })
             };
+            let text_policy = || {
+                steps.step("policy", Err("skipped".into()), || {
+                    phases::time(Phase::PolicyLoad, || content.text_policy())
+                })
+            };
             let shown = std::cell::RefCell::new(std::collections::HashMap::<
                 String,
                 Option<bead::ShowRow>,
@@ -494,6 +509,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                 ask_label: &ask_label,
                 registry: &registry,
                 policy: &policy,
+                text_policy: &text_policy,
                 repo_of: &repo_of,
                 target_of: &target_of,
                 incident_label: &incident_label,
