@@ -83,6 +83,21 @@ pub struct Built {
     pub fresh: bool,
 }
 
+/// The release `sha` already has, said as such; `doing` is what the caller will not do to it.
+pub(crate) fn present(cfg: &Config, sha: &str, doing: &str) -> Option<Built> {
+    let dir = cfg.releases.join(sha);
+    fs::symlink_metadata(&dir).ok()?;
+    eprintln!(
+        "release: {sha} already built at {} — releases are immutable; not {doing}",
+        dir.display()
+    );
+    Some(Built {
+        sha: sha.to_string(),
+        dir,
+        fresh: false,
+    })
+}
+
 /// Removes a directory (read-only or not) when dropped, unless disarmed.
 pub(crate) struct Cleanup(pub(crate) Option<PathBuf>);
 impl Drop for Cleanup {
@@ -160,18 +175,10 @@ pub fn build(
     o: &BuildOpts,
 ) -> Result<Built, String> {
     let sha = git.resolve(o.repo, o.commit)?;
-    let dir = cfg.releases.join(&sha);
-    if fs::symlink_metadata(&dir).is_ok() {
-        eprintln!(
-            "release: {sha} already built at {} — releases are immutable; not rebuilding",
-            dir.display()
-        );
-        return Ok(Built {
-            sha,
-            dir,
-            fresh: false,
-        });
+    if let Some(built) = present(cfg, &sha, "rebuilding") {
+        return Ok(built);
     }
+    let dir = cfg.releases.join(&sha);
     fs::create_dir_all(&cfg.releases)
         .map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
     let pid = std::process::id();

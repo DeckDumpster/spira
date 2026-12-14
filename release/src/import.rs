@@ -114,20 +114,6 @@ fn top_dir(unpacked: &Path) -> Option<PathBuf> {
     (entries.next().is_none() && is_dir && top.join(manifest::FILE).is_file()).then_some(top)
 }
 
-fn present(cfg: &Config, sha: &str) -> Option<Built> {
-    let dir = cfg.releases.join(sha);
-    fs::symlink_metadata(&dir).ok()?;
-    eprintln!(
-        "release: {sha} already built at {} — releases are immutable; not importing",
-        dir.display()
-    );
-    Some(Built {
-        sha: sha.to_string(),
-        dir,
-        fresh: false,
-    })
-}
-
 pub fn import(
     cfg: &Config,
     un: &dyn Unpack,
@@ -135,7 +121,7 @@ pub fn import(
     system_dirs: &[PathBuf],
 ) -> Result<Built, String> {
     let named = un.peek_manifest(tarball).and_then(|t| parse(&t).commit);
-    if let Some(built) = named.and_then(|sha| present(cfg, &sha)) {
+    if let Some(built) = named.and_then(|sha| build::present(cfg, &sha, "importing")) {
         return Ok(built);
     }
     fs::create_dir_all(&cfg.releases)
@@ -171,7 +157,7 @@ pub fn import(
             ))
         }
     };
-    if let Some(built) = present(cfg, &sha) {
+    if let Some(built) = build::present(cfg, &sha, "importing") {
         return Ok(built);
     }
 
@@ -204,9 +190,7 @@ pub fn import(
         },
     )?;
     stage_guard.0 = None;
-    if let Ok(state) = cfg.state_dir() {
-        machine::enter(&state, &sha, ReleaseState::Cut, "imported")?;
-    }
+    machine::record(cfg, &sha, ReleaseState::Cut, "imported")?;
     eprintln!(
         "release: imported {sha}: {} binaries, {} files",
         made.binaries, made.files

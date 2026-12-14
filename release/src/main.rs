@@ -149,15 +149,6 @@ fn system_dirs() -> Vec<PathBuf> {
     release::SYSTEM_DIRS.iter().map(PathBuf::from).collect()
 }
 
-/// Records `sha` entering `to` on the release machine. A configuration with no run directory has
-/// nowhere to record, and is not an error for the build and verify steps that run without one.
-fn record(cfg: &Config, sha: &str, to: ReleaseState, why: &str) -> Result<(), String> {
-    match cfg.state_dir() {
-        Ok(state) => machine::enter(&state, sha, to, why),
-        Err(_) => Ok(()),
-    }
-}
-
 fn usage_err(m: String) -> (u8, String) {
     (
         2,
@@ -649,7 +640,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 bin_dir: a.bin_dir.clone(),
             };
             let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(fail)?;
-            record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
+            machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
         "verify" => {
@@ -670,7 +661,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                     format!("release {} FAILS verify:\n  {}", rest[0], p.join("\n  ")),
                 ));
             }
-            record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
+            machine::record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
             println!("release {} verifies", rest[0]);
         }
         "activate" | "rollback" => {

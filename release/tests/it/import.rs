@@ -4,6 +4,7 @@
 use std::process::{Command, Output};
 
 use release::fsutil;
+use release::install::{RealUnpack, Unpack};
 use release::symbols::fixture::{elf_image, MAIN};
 use testkit::TempDir;
 
@@ -50,6 +51,10 @@ fn an_imported_real_tarball_verifies() {
             .success());
     }
     testkit::write_exe(top.join("spira/job.sh"), "#!/bin/sh\n");
+    file(
+        &top.join("spira/conf-gen.sh"),
+        "echo made > \"$(dirname \"$0\")/generated\"\n",
+    );
     std::fs::create_dir_all(top.join("bin")).unwrap();
     let config_program = std::fs::read(testkit::bin_exe("spira-config")).unwrap();
     testkit::write_exe(top.join("bin/spira-config"), "");
@@ -84,6 +89,9 @@ fn an_imported_real_tarball_verifies() {
         .status()
         .unwrap()
         .success());
+
+    // The pre-unpack read is what keeps a present release from being unpacked again.
+    assert_eq!(RealUnpack.peek_manifest(&tarball), Some(manifest));
 
     let config = dir.join(spira_config::FILE_NAME);
     std::fs::copy(source.join("testlib/complete.toml"), &config).unwrap();
@@ -122,6 +130,15 @@ fn an_imported_real_tarball_verifies() {
             said(&out)
         );
     }
+    let imported = releases.join(SHA);
+    assert_eq!(
+        std::fs::read_to_string(imported.join("spira/generated")).unwrap(),
+        "made\n"
+    );
+    assert!(release::manifest::Manifest::load(&imported)
+        .unwrap()
+        .entries
+        .contains_key("spira/generated"));
     let out = release(&[
         "verify".as_ref(),
         SHA.as_ref(),
