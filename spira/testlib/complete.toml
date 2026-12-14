@@ -206,6 +206,7 @@ runtime_gh_closeout_secs = 120
 incident_drain_batch = 20
 runtime_trigger_mimir_secs = 900
 runtime_dwarf_usage_secs = 60
+runtime_persona_ops_secs = 300
 runtime_intake_filings_secs = 600
 pane_read_ttl = 2
 trace_mark = "=== spira attempt"
@@ -318,6 +319,7 @@ inference_every = 1800
 epic_labels = "spira"
 default_watchers = "operator"
 slow_query_ms = 1000
+ops_sweep_keep_days = 1
 gate_builder_dir_wait_secs = 120
 gate_rebuild_explain_secs = 60
 gate_lock_wait = "0"
