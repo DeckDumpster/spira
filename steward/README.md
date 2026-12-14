@@ -41,8 +41,9 @@ its authority is the trusted GitHub issue (`github:`) of the request `<item>` wa
 request's redraft origin. The entry names the item, the issue and the brief line, and reads `introduced by
 <item>`, so upkeep does not propose striking it when `<item>` lands. It is committed and submitted as `rule`
 does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
-its commit reached the queue. A failed landing withdraws the commit; a carrier sent back is committed again from
-the new landing ref. Exit 3: refused, naming the exit (no departure, no trusted issue, a brief that would fail the
+its commit reached the queue. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
+try releases it; a carrier sent back is committed again from the new landing ref, a submitted one is left as it
+is, and a dropped one is replaced. Exit 3: refused, naming the exit (no departure, no trusted issue, a brief that would fail the
 check). Exit 2: could not tell. The `steward-departure` task runs it; nothing holds `<item>` for it.
 
 `work submit` refuses any branch that changes `.spira/product.md`; `rule` is its exit.

@@ -64,6 +64,40 @@ impl World {
         })
     }
 
+    fn carrier(&self, item: &str) -> String {
+        let facts = self.lc(&[
+            "fact",
+            "list",
+            "--ids",
+            item,
+            "--kinds",
+            "steward-departure-entry",
+        ]);
+        let rows: serde_json::Value = serde_json::from_str(&facts).unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|r| r["new_value"].as_str()?.strip_prefix("filed "))
+            .expect("a carrier was filed")
+            .to_string()
+    }
+
+    /// Records `carrier` as filed to carry `item`'s entry, as a run that was cut off would leave it.
+    fn filed_to(&self, item: &str, carrier: &str) {
+        self.lc(&[
+            "fact",
+            "add",
+            item,
+            "--kind",
+            "steward-departure-entry",
+            "--actor",
+            "steward",
+            "--cause",
+            &format!("filed {carrier}"),
+        ]);
+    }
+
     fn brief(&self) -> String {
         git(&self.repo(), &["show", "main:.spira/product.md"])
     }
@@ -150,6 +184,12 @@ fn a_landing_that_fails_leaves_no_branch_no_ask_and_the_item_as_it_was_and_is_tr
     );
     assert_eq!(w.entries(), 0);
     assert_eq!(w.branches(), "", "no half-made branch");
+    let carrier = w.carrier(&item);
+    assert!(
+        w.shown(&carrier)["holds"].to_string().contains("manual"),
+        "no builder can claim the carrier: {}",
+        w.shown(&carrier)
+    );
     assert_eq!(w.shown(&item)["state"], before);
     assert_eq!(w.lc(&["list-asks"]).trim(), "[]");
     let carriers = w.lc(&[
@@ -178,4 +218,60 @@ fn a_landing_that_fails_leaves_no_branch_no_ask_and_the_item_as_it_was_and_is_tr
         carriers.matches("filed ").count(),
         "one carrier item: {after}"
     );
+}
+
+#[test_id(trm1t8o)]
+#[test]
+fn a_carrier_already_submitted_keeps_its_branch() {
+    let Some(w) = World::served() else { return };
+    let item = w.departed("github:o/r#7");
+    let carrier = w.create("carrier");
+    let branch = format!("spira/{carrier}");
+    git(&w.repo(), &["branch", &branch, "main"]);
+    let tip = git(&w.repo(), &["rev-parse", "main"]);
+    w.row(&carrier, &["--submitted-tip", &tip]);
+    w.filed_to(&item, &carrier);
+
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("on its way"), "{said}");
+    assert!(w.branches().contains(&branch), "{}", w.branches());
+}
+
+#[test_id(tr9zlq3)]
+#[test]
+fn a_dropped_carrier_is_replaced() {
+    let Some(w) = World::served() else { return };
+    let item = w.departed("github:o/r#7");
+    let carrier = w.create("carrier");
+    w.row(&carrier, &["--ready"]);
+    w.lc(&["drop", &carrier, "unwanted"]);
+    w.filed_to(&item, &carrier);
+
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    assert_ne!(w.carrier(&item), carrier);
+    assert_eq!(w.entries(), 1);
+}
+
+#[test_id(tk47yeb)]
+#[test]
+fn a_carrier_that_came_back_is_committed_again_from_the_new_landing_ref() {
+    let Some(w) = World::served() else { return };
+    let item = w.departed("github:o/r#7");
+    let queue = w.dir().join("bin/queue");
+    let working = std::fs::read_to_string(&queue).unwrap();
+    // The queue takes the branch and lands nothing; the carrier stays claimable.
+    testkit::write_exe(&queue, "#!/bin/sh\nexit 0\n");
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    let branch = format!("spira/{}", w.carrier(&item));
+    let first = git(&w.repo(), &["rev-parse", &branch]);
+
+    git(&w.repo(), &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    testkit::write_exe(&queue, &working);
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    assert_ne!(git(&w.repo(), &["rev-parse", "main"]), first);
+    assert_eq!(w.entries(), 1);
 }

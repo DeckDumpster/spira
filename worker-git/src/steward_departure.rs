@@ -8,7 +8,7 @@ use spira_config::change_pass;
 use spira_config::fact_kind::{STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY};
 use spira_config::{brief, upkeep};
 use spira_store::lc_state;
-use steward::departure::HANDED;
+use steward::departure::{is_dead, HANDED};
 
 pub use deciders::steward_departure::{Action, Owed, Snapshot, ACT, NAME, OBSERVE};
 
@@ -63,13 +63,13 @@ fn owes(env: &Env, id: &str, carrier: Option<&str>) -> Result<Option<Owed>, Stri
     if let Some(carrier) = carrier {
         let rows = json(env, &["list", "--ids", carrier])?;
         let Some(row) = rows.as_array().and_then(|r| r.first()) else {
-            return Ok(None);
+            return Err(format!("{carrier} has no row"));
         };
         state = lc_state::row_of(row)?.state;
-        if !lc_state::is_claimable(&state) {
+        if lc_state::past_builder(&state) && !is_dead(&state) {
             return Ok(None);
         }
-        sent_back = Some(format!("{carrier}, which carried it, is {state} again"));
+        sent_back = Some(format!("{carrier}, which carried it, is {state}"));
     }
     let content = json(env, &["content", "show", id, "--json"])?;
     let content = content
@@ -168,6 +168,8 @@ mod tests {
                     fact("sp-back", "steward-departure", "d t"),
                     fact("sp-back", "steward-departure-entry", "handed sp-carry2"),
                     fact("sp-done", "steward-departure", "d t"),
+                    fact("sp-dead", "steward-departure", "d t"),
+                    fact("sp-dead", "steward-departure-entry", "handed sp-carry3"),
                 ])
                 .to_string(),
                 ["list", "--ids", "sp-carry1"] => {
@@ -175,6 +177,9 @@ mod tests {
                 }
                 ["list", "--ids", "sp-carry2"] => {
                     r#"[{"bead_id":"sp-carry2","state":"REWORK"}]"#.into()
+                }
+                ["list", "--ids", "sp-carry3"] => {
+                    r#"[{"bead_id":"sp-carry3","state":"DROPPED"}]"#.into()
                 }
                 ["content", "show", ..] => r#"[{"labels":["repo:app"]}]"#.into(),
                 _ => return Err(format!("no such store read: {argv:?}")),
@@ -231,12 +236,12 @@ mod tests {
         let root = testkit::TempDir::new("git-departure-observe");
         let snap: Snapshot = serde_json::from_str(&observe(&env(root.path())).unwrap()).unwrap();
         let ids: Vec<&str> = snap.owed.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, ["sp-back", "sp-new"], "{snap:?}");
+        assert_eq!(ids, ["sp-back", "sp-dead", "sp-new"], "{snap:?}");
         assert!(snap.owed[0]
             .sent_back
             .as_deref()
             .is_some_and(|w| w.contains("sp-carry2")));
-        assert_eq!(snap.owed[1].inputs, "head1 -");
+        assert_eq!(snap.owed[2].inputs, "head1 -");
     }
 
     #[test_id(trnagfg)]

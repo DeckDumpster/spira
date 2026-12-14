@@ -337,6 +337,23 @@ impl departure::Ports for Real {
     fn withdraw(&self, item: &str) -> Result<(), String> {
         self.git.withdraw(item)
     }
+
+    fn hold(&self, item: &str, why: &str) -> Result<(), String> {
+        let argv = [
+            "hold",
+            item,
+            "manual",
+            "--reason",
+            why,
+            "--purpose",
+            "sequence",
+        ];
+        store(&argv, None).map(drop)
+    }
+
+    fn release(&self, item: &str) -> Result<(), String> {
+        store(&["unhold", item, "manual"], None).map(drop)
+    }
 }
 
 /// The store request that files the item a ruling lands on, its body on stdin.

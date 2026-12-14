@@ -44,6 +44,9 @@ pub trait Ports: rule::Ports {
     /// Removes `item`'s branch when every commit it has off the landing ref is one the steward
     /// made to the brief alone, so an earlier attempt leaves nothing behind.
     fn withdraw(&self, item: &str) -> Result<(), String>;
+    /// Holds the carrier so no builder claims it while its entry is not on its way.
+    fn hold(&self, item: &str, why: &str) -> Result<(), String>;
+    fn release(&self, item: &str) -> Result<(), String>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,6 +126,11 @@ fn last<'a>(facts: &'a Facts, word: &str) -> Option<&'a str> {
         .find_map(|(_, cause)| cause.strip_prefix(word)?.strip_prefix(' '))
 }
 
+/// Ended with nothing landed: it can carry nothing more.
+pub fn is_dead(state: &str) -> bool {
+    lc_state::is_terminal(state) && state != "LANDED"
+}
+
 /// The issue `item` was drafted from, when the intake trusted it.
 fn issue_of(p: &dyn Ports, item: &Content) -> Result<Option<String>, String> {
     let Some(request) = item
@@ -167,13 +175,22 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
             "the brief names {item}'s departure"
         )));
     }
-    let filed = last(&facts, FILED).map(str::to_string);
-    if let Some(carrier) = last(&facts, HANDED) {
-        let row = p.item(carrier).map_err(tell)?;
-        if !row.is_some_and(|r| lc_state::is_claimable(&r.state)) {
-            return Ok(Outcome::Already(format!(
-                "{item}'s departure is on its way on {BRANCH_PREFIX}{carrier}"
-            )));
+    let mut carrier = last(&facts, FILED).map(str::to_string);
+    if let Some(filed) = carrier.clone() {
+        match p.item(&filed).map_err(tell)?.map(|r| r.state) {
+            None => carrier = None,
+            Some(state) if is_dead(&state) => carrier = None,
+            // Its commit is past the builders: on its way, whether or not that was recorded.
+            Some(state) if lc_state::past_builder(&state) => {
+                if last(&facts, HANDED) != Some(filed.as_str()) {
+                    p.record(item, STEWARD_DEPARTURE_ENTRY, &format!("{HANDED} {filed}"))
+                        .map_err(tell)?;
+                }
+                return Ok(Outcome::Already(format!(
+                    "{item}'s departure is on its way on {BRANCH_PREFIX}{filed}"
+                )));
+            }
+            Some(_) => {}
         }
     }
 
@@ -200,7 +217,7 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
         return Err(Refused::BriefFails(faults.iter().map(|f| f.to_string()).collect()).into());
     }
 
-    let carrier = match filed {
+    let carrier = match carrier {
         Some(carrier) => carrier,
         None => {
             let body = format!("## Build\nNothing by hand: `steward depart {item}` commits the Known departures entry for {item} ({issue}) to {BRIEF_PATH} on this item's branch and submits it.\n");
@@ -213,11 +230,17 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
             carrier
         }
     };
-    p.withdraw(&carrier).map_err(tell)?;
+    if p.item(&carrier)
+        .map_err(tell)?
+        .is_some_and(|r| r.holds.iter().any(|h| h == "manual"))
+    {
+        p.release(&carrier).map_err(tell)?;
+    }
     let message = format!(
         "steward: enter the departure of {item} under Known departures\n\nAuthority: {issue}, the operator's own issue\nDeparture:\n{}\n",
         verdict.text.trim()
     );
+    p.withdraw(&carrier).map_err(tell)?;
     let branch = match rule::commit(p, repo, &carrier, &next, &message) {
         Ok(branch) => branch,
         Err(e) => {
@@ -228,6 +251,8 @@ pub fn run(p: &dyn Ports, repo: &str, item: &str) -> Result<Outcome, Failure> {
                 .is_some_and(|r| lc_state::is_claimable(&r.state));
             if untaken {
                 p.withdraw(&carrier).map_err(tell)?;
+                let why = format!("the departure entry of {item} is not committed; `steward depart {item}` releases this");
+                p.hold(&carrier, &why).map_err(tell)?;
             }
             return Err(Failure::Commit(e));
         }

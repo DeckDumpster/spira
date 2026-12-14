@@ -89,3 +89,20 @@ fn an_entry_no_longer_owed_clears_what_was_retained() {
     assert_eq!(publication(&gone).expect("it clears").clear, ["sp-a"]);
     assert!(gone.carry.tried.is_empty() && gone.carry.failed.is_empty());
 }
+
+#[test_id(twyka27)]
+#[test]
+fn a_carrier_sent_back_is_published_as_a_condition() {
+    let snap = Snapshot {
+        owed: vec![Owed {
+            id: "sp-a".into(),
+            inputs: "h1 REWORK".into(),
+            sent_back: Some("sp-c, which carried it, is REWORK".into()),
+        }],
+        ..Snapshot::default()
+    };
+    let body = serde_json::to_string(&snap).unwrap();
+    let said = answered(&Carry::default(), OBSERVE, "", Outcome::Succeeded(body));
+    let line = &publication(&said).expect("published").set["sp-a"].text;
+    assert!(line.contains("sp-c"), "{line}");
+}
