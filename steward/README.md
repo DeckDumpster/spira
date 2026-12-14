@@ -96,7 +96,8 @@ nothing. Landings that arrive while a pass runs fold into one pass over the newe
 - A known departure whose fixing item landed, and whose paths are gone or whose `still: \`text\` in
   \`path\`` no longer holds, is proposed for striking.
 - A ruling that points at a path the landing changed, or two rulings pointing at one path, are put to
-  a steward session, which is dispatched only when the pass found a candidate.
+  a steward session, which is dispatched only when the pass found a candidate. It asks nobody: the
+  amendment it proposes is a note on its pass.
 
 Each amendment is one ask to the operator carrying the whole proposed brief and a default, recorded as a
 `steward-amendment` fact so a later landing does not ask it again. Accepting it is `steward rule` with

@@ -91,10 +91,11 @@ const SCRATCH: &str = "srv/run/scratch/sp-a";
 /// The longest Bash command an enforced session was seen to run.
 const ANALYSABLE: usize = 9_910;
 const BODY_LEN: usize = 20_000;
-const PRESCRIBED: [(&str, &str); 4] = [
+const PRESCRIBED: [(&str, &str); 5] = [
     ("skuld", "work note "),
     ("root-cause", "work note "),
     ("steward", "work verdict "),
+    ("steward", "work note "),
     ("source-check", "work source-verdict gaps "),
 ];
 
@@ -201,4 +202,34 @@ fn a_rune_as_shipped_admits_every_call_its_prompt_prescribes_for_a_body() {
     }
     refused.dedup();
     assert!(refused.is_empty(), "no rule admits: {refused:#?}");
+}
+
+#[test_id(ts6msqn)]
+#[test]
+fn a_steward_session_asks_the_operator_nothing_and_reads_a_tips_history_and_diff() {
+    let (rune, argv) = shipped_through_the_seam("steward");
+    let at = argv.iter().position(|a| a == "--allowedTools").unwrap();
+    let admits = |command: &str| {
+        admits_bash(&argv[at + 1], command) && !admits_bash(&rune.denied_tools, command)
+    };
+    for command in ["git log -1 abc123", "git diff abc123..def456"] {
+        assert!(admits(command), "{command} is refused");
+    }
+    for command in [
+        "work ask --subject x",
+        "git diff --output=f abc123..def456",
+        "git log --output=f -1 abc123",
+        "git blame src/lib.rs",
+    ] {
+        assert!(!admits(command), "{command} is admitted");
+    }
+}
+
+#[test_id(t8p6ngn)]
+#[test]
+fn the_steward_prompt_prescribes_no_operator_ask() {
+    let path = testkit::manifest_dir().join("../spira/runes/steward.md");
+    let prompt = std::fs::read_to_string(path).unwrap();
+    assert!(prompt.contains("work verdict"), "not the steward prompt");
+    assert!(!prompt.contains("work ask --"), "{prompt}");
 }

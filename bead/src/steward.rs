@@ -218,7 +218,7 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
             }
             let quote = quoted(said, judged.draft)?;
             if judged.request_body.contains(quote) {
-                return Err("the quoted words are the request's own, and a draft is not returned for following its request; give fits and raise a brief amendment ask".into());
+                return Err("the quoted words are the request's own, and a draft is not returned for following its request; give fits and note the brief amendment you propose with `work note`".into());
             }
         }
     }
@@ -336,7 +336,7 @@ pub fn upkeep_body(repo: &str, head: &str, ready: i64, judge: &[String]) -> Stri
     };
     let listed: String = judge.iter().map(|j| format!("- {j}\n")).collect();
     format!(
-        "{}\n## To judge\n{listed}\nFor each, decide whether the brief needs amending and, if so, ask the operator with the proposed brief text and a default (`work ask`); then `work done`.\n",
+        "{}\n## To judge\n{listed}\nFor each, decide whether the brief needs amending and, if so, note the whole proposed brief text and a default on this pass (`work note`); then `work done`.\n",
         pass.body().lines().take(3).collect::<Vec<_>>().join("\n")
     )
 }
@@ -435,7 +435,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            refused.contains("give fits and raise a brief amendment ask"),
+            refused.contains("give fits and note the brief amendment"),
             "{refused}"
         );
     }
@@ -468,6 +468,14 @@ mod tests {
         assert_eq!(pass.target, Target::Upkeep("abc123".into()));
         assert_eq!((pass.repo.as_str(), pass.ready), ("app", 40));
         assert!(body.contains("## To judge\n- a ruling\n"));
+    }
+
+    #[test_id(tw3861c)]
+    #[test]
+    fn an_upkeep_pass_body_asks_for_a_note_and_no_operator_ask() {
+        let body = upkeep_body("app", "abc123", 40, &["a ruling".into()]);
+        assert!(body.contains("`work note`"), "{body}");
+        assert!(!body.contains("work ask"), "{body}");
     }
 
     #[test_id(tv07t9f)]
