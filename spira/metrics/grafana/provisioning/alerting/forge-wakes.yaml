@@ -29,6 +29,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_page: "true"
+          spira_rule: spira-forge-calls-without-a-cause
         annotations:
           summary: '{{ $labels.task }} made {{ printf "%.0f" $values.A.Value }} GitHub calls in an hour in which no delivery woke it and no other cause armed a run (harness cost dashboard)'
         notification_settings:
@@ -60,6 +61,7 @@ groups:
                 - evaluator: { type: gt, params: [10] }
         labels:
           spira_page: "true"
+          spira_rule: spira-forge-issue-delivery-over-bound
         annotations:
           summary: 'an issue delivery took {{ printf "%.1f" $values.A.Value }}s to reach intake.gh''s act (harness cost dashboard)'
         notification_settings:
@@ -90,6 +92,7 @@ groups:
                 - evaluator: { type: gt, params: [10] }
         labels:
           spira_page: "true"
+          spira_rule: spira-forge-check-delivery-over-bound
         annotations:
           summary: 'a check delivery took {{ printf "%.1f" $values.A.Value }}s to reach queue.step''s act (harness cost dashboard)'
         notification_settings:

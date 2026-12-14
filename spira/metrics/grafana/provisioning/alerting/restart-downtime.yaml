@@ -36,6 +36,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_page: "true"
+          spira_rule: spira-restart-downtime-over-bound
         annotations:
           summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.B.Value }}s to answer after its restart, {{ printf "%.0f" $values.A.Value }}s over its bound (restart downtime dashboard)'
         notification_settings:
@@ -67,6 +68,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_page: "true"
+          spira_rule: spira-restart-downtime-without-bound
         annotations:
           summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.A.Value }}s to answer after its restart and no bound was pushed with it: SPIRA_RESTART_DOWNTIME_BOUND_S or SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S did not resolve'
         notification_settings:

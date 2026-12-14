@@ -146,6 +146,8 @@ pub fn build(inputs: &Inputs) -> Manifest {
     m.units.push(t("spira-metrics-logs.service", true));
     m.units.push(t("spira-metrics-collector.service", true));
     m.units.push(t("spira-metrics-grafana.service", true));
+    // Where Grafana posts its alerts.
+    m.units.push(t("spira-metrics-alarms.service", true));
     // The daemon a host round's tests reach (`docker-rootless`), on a store of its own.
     m.units.push(t("spira-test-docker.service", true));
 

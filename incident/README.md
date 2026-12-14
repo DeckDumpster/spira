@@ -22,6 +22,7 @@ Program `incident`:
 | `alarm <title>` | Hold a retained alarm topic for the reference (body on stdin). Prints `noted` or `deduped`. |
 | `alarm --clear <reference>` | Clear the topic and forget the alarm. Prints `cleared`. |
 | `retry [<reference>]` | Make unfiled intake rows eligible now. Prints `retried <n>`. |
+| `grafana-alarms` | Serve Grafana's webhook: each firing rule is held on `alarm/grafana/<rule uid>`. Runs until stopped. |
 | `list` | Print open incidents and unfiled intake rows. |
 | `collapse <dup> --of <keep>` | Mark one incident a duplicate of another. |
 | `supersede-red <repo> <landing-sha> <round>` | Clear the repository's held round-red alarms not raised since the landing, and close its open round-red incidents not re-filed since then, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
@@ -56,12 +57,24 @@ and `incident.probe`.
 
 Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 
+`alarm/grafana/<rule uid>`, retained and cleared when the rule resolves, value `{text, title, summary,
+state, since, at}`; `state` is `firing`, `since` is when the rule began firing. A rule firing for several
+label sets holds one value whose `summary` joins each set's, and is cleared when the last one resolves. A
+summary is frozen when its set is first seen, so a repeat changes nothing.
+
+`grafana-alarms` listens on `SPIRA_METRICS_ALARM_ADDR` (`auto:PORT` or `ip:port`, never a wildcard) and
+takes only posts carrying the bearer token in `<SPIRA_METRICS_DATA>/grafana-alarm.credential`, which
+`metrics-stack.sh` creates. `spira-metrics-alarms.service` runs it. A provisioned rule names itself in its
+`spira_rule` label. It answers 503 when the broker does not take a value, so Grafana sends it again. After
+the host's address moves, restart that unit and Grafana's.
+
 ## State it owns
 
 | Where | Contents |
 |---|---|
 | Control-store keys under `incidents/` | One intake row per reference: state `pending`, `filing`, `refused` or `unread`, the payload, the event count with first and last times, a claim with expiry, and the retry time. |
 | `<run>/incident-alarms.tsv` | One row per standing alarm: reference, when last announced, since when, its text, the recurrence count, when last raised, whether the operator was asked, and what ends it. |
+| `<run>/grafana-alarms.json` | Each firing Grafana rule and its label sets, said again when the receiver reconnects. |
 | `<run>/alarms-pages.tsv` | Pages sent, per section and condition, kept seven days. |
 | `<run>/alarms-floor.tsv` | The standing floor ask. |
 | Alarm-attempt rows in the time series | Every attempt to reach someone, with its outcome; a failed one keeps the message. |

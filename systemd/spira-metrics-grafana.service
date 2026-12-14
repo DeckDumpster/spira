@@ -1,8 +1,8 @@
 [Unit]
 Description=Grafana — metrics dashboards, on the configured address only
 Documentation=file://@SPIRA_HOME@/metrics-stack.sh
-After=spira-metrics-vm.service spira-metrics-logs.service
-Wants=spira-metrics-vm.service spira-metrics-logs.service
+After=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms.service
+Wants=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

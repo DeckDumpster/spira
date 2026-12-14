@@ -592,13 +592,13 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
         "GF_USERS_ALLOW_SIGN_UP=false",
         "GF_AUTH_ANONYMOUS_ENABLED=false",
-        "SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured",
+        "SPIRA_ALARM_URL=http://192.0.2.1:9433/grafana",
     ]
     .map(|e| format!("-e {e}"))
     .join(" ");
     assert_eq!(
         recorded("grafana"),
-        format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana:/var/lib/grafana -v TREE/spira/metrics/grafana/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
+        format!("{head} -v LIVE/grafana/plugins:/var/lib/grafana/plugins:ro {common} --user 0:0 {grafana_env} -v WORK/data/grafana.credential:/run/credential:ro -v WORK/data/grafana-alarm.credential:/run/alarm-token:ro -v WORK/data/grafana:/var/lib/grafana -v TREE/spira/metrics/grafana/provisioning:/etc/grafana/provisioning:ro -v TREE/spira/metrics/grafana/dashboards:/var/lib/grafana-dashboards:ro docker.io/grafana/grafana:11.2.0")
     );
 }
 
