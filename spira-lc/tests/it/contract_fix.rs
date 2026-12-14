@@ -1,8 +1,6 @@
 //! `work done` on a Skuld request, against a served store whose `demo` repository has a product
 //! brief and fails its landing contract: the passes it files go through `bead.sh`'s guard.
 
-use std::process::Command;
-
 use testkit::filing_store::FilingStore;
 
 const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\n- 2026-12-05: \"approved\"\n## Known departures\nnone\n";
@@ -23,24 +21,7 @@ fn demo(tag: &str) -> FilingStore {
         store.dir().join("release/bin/repo-contract"),
         "#!/bin/sh\necho 'not met submit-checks: none declared'\nexit 1\n",
     );
-    let repo = store.dir().join("repo");
-    std::fs::create_dir_all(repo.join(".spira")).unwrap();
-    std::fs::write(repo.join(".spira/product.md"), BRIEF).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/local/main", "HEAD"],
-    ] {
-        let done = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(done.success(), "git {args:?}");
-    }
+    store.write_brief(BRIEF);
     store
 }
 

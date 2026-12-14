@@ -21,24 +21,7 @@ fn demo() -> FilingStore {
             ("SPIRA_SKULD_LABEL", "skuld"),
         ],
     );
-    let repo = store.dir().join("repo");
-    std::fs::create_dir_all(repo.join(".spira")).unwrap();
-    std::fs::write(repo.join(".spira/product.md"), BRIEF).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/local/main", "HEAD"],
-    ] {
-        let done = Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(done.success(), "git {args:?}");
-    }
+    store.write_brief(BRIEF);
     store
 }
 
