@@ -122,6 +122,7 @@ pub fn run(
             id,
             tip,
             express,
+            beads: c.beads,
         };
         crate::steward::admit(c.git, c.lc, &ask, c.log)
     };
@@ -585,6 +586,7 @@ mod tests {
     #[derive(Default)]
     struct FBeads {
         status: RefCell<HashMap<String, String>>,
+        external_ref: RefCell<Option<String>>,
     }
     impl Beads for FBeads {
         fn show(&self, ids: &[String]) -> Result<Vec<crate::model::BeadRow>, String> {
@@ -598,7 +600,7 @@ mod tests {
                     superseded: false,
                     closed_at: "2026-09-30".into(),
                     priority: 1,
-                    external_ref: None,
+                    external_ref: self.external_ref.borrow().clone(),
                     title: "a bead".into(),
                     notes: Vec::new(),
                     express: false,
@@ -1408,6 +1410,30 @@ mod tests {
             "{:?}",
             f.tools.forge_calls.borrow()
         );
+    }
+
+    #[test_id(thfdw8s)]
+    #[test]
+    fn a_selected_pull_request_of_an_operator_filed_issue_is_pushed_and_armed() {
+        let f = selected_pr();
+        *f.beads.external_ref.borrow_mut() = Some("github:o/r#7".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        assert!(f.lib.has("force_push origin spira/sp-a"));
+        assert!(
+            f.tools
+                .forge_calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with("pr-create")),
+            "{:?}",
+            f.tools.forge_calls.borrow()
+        );
+        assert!(f
+            .lc
+            .facts
+            .borrow()
+            .iter()
+            .any(|(k, c)| k == "steward-skipped" && c.ends_with(" github:o/r#7")));
     }
 
     #[test_id(tjvqcol)]

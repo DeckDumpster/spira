@@ -61,6 +61,7 @@ struct Content {
     priority: u8,
     repo: Option<String>,
     contract_fix: bool,
+    external_ref: String,
 }
 
 impl Looking<'_> {
@@ -80,6 +81,7 @@ impl Looking<'_> {
             .filter_map(|l| l.as_str())
             .collect();
         Ok(Content {
+            external_ref: row["external_ref"].as_str().unwrap_or_default().to_string(),
             title: row["title"].as_str().unwrap_or_default().to_string(),
             priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
             repo: labels
@@ -127,6 +129,7 @@ impl Looking<'_> {
             tip: tip.to_string(),
             repo: content.repo.unwrap_or_default(),
             title: content.title,
+            external_ref: content.external_ref,
             priority: content.priority,
             ready_ms: ready.max(0) as u64 * 1000,
             due_ms: (ready.max(0) as u64 + self.allowed_secs) * 1000,

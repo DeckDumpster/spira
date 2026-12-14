@@ -45,9 +45,21 @@ pub fn admit(
         w.lc.express_ids()
             .is_ok_and(|ids| ids.iter().any(|i| i == id))
     };
-    let (passed, record) = change_pass::settle(id, tip, &from, admission, || {
-        bypass.or_else(|| express().then_some("express"))
-    });
+    let external_ref = || {
+        let rows = w.bd.show(&[id.to_string()])?;
+        Ok(rows
+            .into_iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.external_ref))
+    };
+    let (passed, record) = change_pass::settle(
+        id,
+        tip,
+        &from,
+        admission,
+        || bypass.or_else(|| express().then_some("express")),
+        external_ref,
+    );
     if let Some((kind, cause)) = record {
         if let Err((rc, e)) = w.lc.fact(id, kind, &actor(w), &cause) {
             w.err(format!(

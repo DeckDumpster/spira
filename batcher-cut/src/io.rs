@@ -850,7 +850,7 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
 }
 
 /// Leaves out each member the steward has not read at its tip, as `queue round open` would
-/// refuse the whole cut for it. Express is never held.
+/// refuse the whole cut for it. Express and an operator's issue are never held.
 fn steward_check(
     env: &Env,
     repo: &Repo,
@@ -884,7 +884,9 @@ fn steward_check(
             &change_pass::covered(&repo.path),
         );
         let unread = match admission {
-            Ok(change_pass::Admission::Held { .. }) => Some(None),
+            Ok(held @ change_pass::Admission::Held { .. }) => {
+                settle_held(env, repo, &base_sha, id, tip, held)
+            }
             Ok(_) => None,
             Err(e) => Some(Some(e)),
         };
@@ -898,6 +900,71 @@ fn steward_check(
         }
     }
     Ok((kept, left))
+}
+
+/// Records the skipped pass of a held member an operator's issue admits. `Some` leaves it out,
+/// with why it could not be read where that is the reason.
+fn settle_held(
+    env: &Env,
+    repo: &Repo,
+    base_sha: &str,
+    id: &str,
+    tip: &str,
+    held: change_pass::Admission,
+) -> Option<Option<String>> {
+    let forked = run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["merge-base", base_sha, tip]),
+        "git merge-base",
+    );
+    let from = match forked {
+        Ok(from) => from.trim().to_string(),
+        Err(e) => return Some(Some(e)),
+    };
+    let mut unread = None;
+    let (passed, record) = change_pass::settle(
+        id,
+        tip,
+        &from,
+        held,
+        || None,
+        || {
+            let shown =
+                bd_show(env, &[id.to_string()]).inspect_err(|e| unread = Some(e.clone()))?;
+            Ok(shown
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|it| it["id"] == id)
+                .and_then(|it| it["external_ref"].as_str())
+                .map(str::to_string))
+        },
+    );
+    if passed.is_err() {
+        return Some(unread);
+    }
+    if let Some((kind, cause)) = record {
+        let said = lcq(
+            env,
+            &[
+                "fact",
+                "add",
+                id,
+                "--kind",
+                kind.as_str(),
+                "--actor",
+                "batcher",
+                "--cause",
+                &cause,
+            ],
+        );
+        if let Err(e) = said {
+            eprintln!("batcher: {id}: {kind} was not recorded: {e}");
+        }
+    }
+    None
 }
 
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
@@ -7053,5 +7120,94 @@ mod batch_red_pool_tests {
         );
         assert_eq!(kept, ["sp-on"]);
         assert_eq!(left, named(&[]));
+    }
+}
+
+#[cfg(test)]
+mod steward_pool_tests {
+    use super::*;
+    use crate::gitport::Fake;
+    use spira_test_id::test_id;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const BRIEF: &str = "## Surfaces\n- Cards: served by `web/cards.rs`\n";
+
+    /// The pool cut from one CERTIFIED, non-express member whose tip the brief selects and
+    /// which has no verdict, with the facts it wrote.
+    fn pool(external_ref: &'static str) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let tip = "a".repeat(40);
+        let dir = testkit::TempDir::new("steward-pool");
+        let heads = dir.path().join("repo/.git/refs/heads/spira");
+        fs::create_dir_all(&heads).unwrap();
+        fs::write(heads.join("sp-a"), format!("{tip}\n")).unwrap();
+        fs::write(
+            dir.path().join("repo/.git/refs/heads/main"),
+            format!("{}\n", "b".repeat(40)),
+        )
+        .unwrap();
+        let row = serde_json::json!({"bead_id": "sp-a", "repo": "r", "state": "CERTIFIED",
+            "tip": tip, "express": false});
+        let added = Rc::new(RefCell::new(Vec::new()));
+        let (facts, shown) = (added.clone(), row.clone());
+        let _fake = Fake::install(move |c| {
+            let a: Vec<&str> = c.args.iter().map(String::as_str).collect();
+            Some(Ok(match a.as_slice() {
+                ["ls-tree", ..] => ".spira/product.md\n".to_string(),
+                ["show", rev] if rev.ends_with(":.spira/product.md") => BRIEF.to_string(),
+                ["diff", ..] => "web/cards.rs\n".to_string(),
+                ["show", _] => serde_json::json!({ "bead": shown }).to_string(),
+                ["plan", "items", rest @ ..] if rest.contains(&"--full") => serde_json::json!(
+                    {"items": [{"id": "sp-a", "external_ref": external_ref}]}
+                )
+                .to_string(),
+                ["plan", "items", ..] => r#"{"items":[]}"#.to_string(),
+                ["list", ..] => serde_json::json!([shown]).to_string(),
+                ["fact", "add", rest @ ..] => {
+                    facts.borrow_mut().push(rest.join(" "));
+                    String::new()
+                }
+                _ => "[]".to_string(),
+            }))
+        });
+        let mut env = lifecycle_tests_env(dir.path());
+        env.lc_bin = Some(dir.path().join("spira-lc"));
+        *env.lc_handed.lock().unwrap() = Some(vec![row]);
+        let repo = Repo {
+            name: "r".into(),
+            path: dir.path().join("repo"),
+            base: "main".into(),
+            forge: dir.path().join("forge"),
+            land: Land::Local,
+        };
+        let (kept, left) = certified_pool_left_out(&env, &repo).unwrap();
+        let wrote = added.borrow().clone();
+        (
+            kept.into_iter().map(|m| m.id).collect(),
+            left.into_iter().map(|l| l.tag()).collect(),
+            wrote,
+        )
+    }
+
+    #[test_id(t8p5nop)]
+    #[test]
+    fn an_operator_filed_issues_member_stays_in_the_pool_and_is_marked() {
+        let (kept, left, wrote) = pool("github:o/r#7");
+        assert_eq!(kept, ["sp-a"], "{left:?}");
+        assert!(
+            wrote
+                .iter()
+                .any(|f| f.contains("steward-skipped") && f.contains("github:o/r#7")),
+            "{wrote:?}"
+        );
+    }
+
+    #[test_id(t336z9v)]
+    #[test]
+    fn an_untrusted_issues_member_is_left_out_of_the_pool() {
+        let (kept, left, wrote) = pool("github-untrusted:o/r#7");
+        assert!(kept.is_empty());
+        assert_eq!(left, ["steward"]);
+        assert!(wrote.is_empty(), "{wrote:?}");
     }
 }
