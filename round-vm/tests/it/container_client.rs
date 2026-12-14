@@ -248,8 +248,9 @@ fn preflight_under(
         "",
         "5",
         network,
+        "true",
     ];
-    args.truncate(33);
+    args.truncate(34);
     let mut c = Command::new("bash")
         .args(&args)
         .env_clear()

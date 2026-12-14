@@ -382,6 +382,7 @@ pub(crate) fn job_json(job: &BatchJob) -> String {
         "testenv_limits": job.testenv_limits,
         "pids_limit": job.pids_limit,
         "testenv_network": job.testenv_network.name(),
+        "tailscale": job.tailscale,
         "post_guard_secs": job.post_guard_secs,
         "lint": job.lint,
         "image_tag": job.image_tag,

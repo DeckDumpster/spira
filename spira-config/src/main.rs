@@ -9,6 +9,8 @@
 //!                                       and, one line each, every key `resolve` would
 //!                                       refuse as not declared
 //!   spira-config get <dotted.path>      one value read out of the document
+//!   spira-config container-backend [file]  the declared container backend and, for docker, its
+//!                                       endpoint; refuses what `Backend::parse` refuses
 //!   spira-config export --sh            `[spira]` as quoted KEY=value lines
 //!   spira-config resolve --sh [file]    env > toml > derived defaults, as KEY='value' lines
 //!                                       for the typed export set (sp-eekjm; SPIRA_HOME and
@@ -320,6 +322,27 @@ fn cmd_get(path: &str, file: Option<&str>) -> ExitCode {
         }
         None => ExitCode::FAILURE,
     }
+}
+
+/// `container-backend` — the two declared values, judged together by the one rule that reads them.
+fn cmd_container_backend(file: Option<&str>) -> ExitCode {
+    use spira_config::container_backend::Backend;
+    let declared = load_input(file).and_then(|(doc, ..)| {
+        let value = |key| get_path(&doc, key).unwrap_or_default();
+        Backend::parse(
+            &value("spira.container_backend"),
+            &value("spira.docker_host"),
+        )
+    });
+    match declared {
+        Ok(Backend::Podman) => println!("podman"),
+        Ok(Backend::Docker { endpoint }) => println!("docker {endpoint}"),
+        Err(e) => {
+            eprintln!("spira-config: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// After a write to the config in force, says whether the running scheduler took the new value.
@@ -1880,6 +1903,9 @@ const VERBS: &[(&str, Verb)] = &[
                 }
             }
         }
+    }),
+    ("container-backend", |args| {
+        cmd_container_backend(args.get(1).map(String::as_str))
     }),
     ("export", |args| {
         if args.get(1).map(String::as_str) == Some("--sh") {
