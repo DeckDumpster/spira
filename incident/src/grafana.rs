@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,7 +23,8 @@ pub const ADDR_KEY: &str = "SPIRA_METRICS_ALARM_ADDR";
 
 const HEAD_MAX: u64 = 16 << 10;
 const BODY_MAX: usize = 4 << 20;
-const CLIENT_DEADLINE: Duration = Duration::from_secs(10);
+/// From accepting a post to its last publish.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize)]
 pub struct Notification {
@@ -173,6 +175,20 @@ pub fn value(rule: &Rule) -> Value {
     })
 }
 
+/// Reads that all end at one instant, however slowly the bytes come.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
+    }
+}
+
 /// An HTTP status and why.
 type Refusal = (u16, String);
 
@@ -220,13 +236,16 @@ impl Receiver {
 
     /// Publishes what `body` changes. Nothing is remembered that the broker did not take, so
     /// Grafana's retry says it again.
-    pub fn deliver(&self, body: &[u8], now: i64) -> Result<(), Refusal> {
+    fn deliver(&self, body: &[u8], now: i64, end: Instant) -> Result<(), Refusal> {
         let notification: Notification = serde_json::from_slice(body)
             .map_err(|e| (400, format!("not a Grafana notification: {e}")))?;
         let mut held = lock(&self.held);
         let mut next = held.clone();
         let applied = apply(&mut next, &notification, now);
         for uid in &applied.touched {
+            if Instant::now() >= end {
+                return Err((503, "out of time before every rule was published".into()));
+            }
             let value = next.get(uid).map(value);
             spira_pub::report::retain_on(&self.publisher, &topic(uid), value.as_ref())
                 .map_err(|e| (503, format!("{} not published: {e}", topic(uid))))?;
@@ -254,9 +273,9 @@ impl Receiver {
         }
     }
 
-    fn request(&self, stream: &TcpStream, now: i64) -> Result<(), Refusal> {
+    fn request(&self, stream: &TcpStream, now: i64, end: Instant) -> Result<(), Refusal> {
         let bad = |why: &str| (400, why.to_string());
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(Until(stream, end));
         let mut head = (&mut reader).take(HEAD_MAX);
         let mut line = String::new();
         head.read_line(&mut line)
@@ -291,19 +310,17 @@ impl Receiver {
         reader
             .read_exact(&mut body)
             .map_err(|_| bad("short body"))?;
-        self.deliver(&body, now)
+        self.deliver(&body, now, end)
     }
 
     fn answer(&self, mut stream: TcpStream) {
-        let timed = stream
-            .set_read_timeout(Some(CLIENT_DEADLINE))
-            .and_then(|()| stream.set_write_timeout(Some(CLIENT_DEADLINE)));
-        if let Err(e) = timed {
+        let end = Instant::now() + REQUEST_DEADLINE;
+        if let Err(e) = stream.set_write_timeout(Some(REQUEST_DEADLINE)) {
             eprintln!("grafana-alarms: {e}");
             return;
         }
         let now = spira_config::vtime::now_epoch() as i64;
-        let status = match self.request(&stream, now) {
+        let status = match self.request(&stream, now, end) {
             Ok(()) => 200,
             Err((status, why)) => {
                 eprintln!("grafana-alarms: {status}: {why}");
@@ -345,12 +362,91 @@ pub fn listen_addr(spec: &str) -> Result<String, String> {
             "{ADDR_KEY}={spec:?} is a wildcard or names no host"
         ));
     }
+    if addr
+        .rsplit_once(':')
+        .is_none_or(|(_, p)| p.parse::<u16>().is_err())
+    {
+        return Err(format!("{ADDR_KEY}={spec:?} has no numeric port"));
+    }
     Ok(addr)
 }
 
-/// Serves Grafana's notifications until the process is stopped.
+/// A netlink socket that reads once for each change of an IPv4 address or route.
+fn address_events() -> std::io::Result<OwnedFd> {
+    // SAFETY: socket(2) returns a descriptor nothing else owns, or -1.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is the open descriptor just returned.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: sockaddr_nl is plain data, valid zeroed; bind reads exactly its size.
+    let bound = unsafe {
+        let mut at: libc::sockaddr_nl = std::mem::zeroed();
+        at.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        at.nl_groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV4_ROUTE) as u32;
+        libc::bind(
+            socket.as_raw_fd(),
+            std::ptr::addr_of!(at).cast(),
+            std::mem::size_of_val(&at) as libc::socklen_t,
+        )
+    };
+    if bound < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(socket)
+}
+
+fn next_event(socket: &OwnedFd) -> std::io::Result<()> {
+    let mut buf = [0u8; 4096];
+    // SAFETY: recv writes at most buf.len() bytes into buf.
+    let n = unsafe { libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+    if n < 0 {
+        let e = std::io::Error::last_os_error();
+        // A burst that overran the socket is itself a change.
+        if e.raw_os_error() != Some(libc::ENOBUFS) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Returns why `bound` must be given up: `resolve` now answers another address. A host between
+/// addresses resolves nothing, which is waited out.
+fn until_moved(
+    bound: &str,
+    resolve: impl Fn() -> Result<String, String>,
+    mut next: impl FnMut() -> std::io::Result<()>,
+) -> String {
+    loop {
+        match resolve() {
+            Ok(now) if now != bound => {
+                return format!("this host's address moved from {bound} to {now}")
+            }
+            _ => {}
+        }
+        if let Err(e) = next() {
+            return format!("address changes cannot be watched: {e}");
+        }
+    }
+}
+
+/// Serves Grafana's notifications until the process is stopped, or, for an `auto` address, until
+/// it moves: the restart that follows rebinds, and takes Grafana with it to re-read the target.
 pub fn serve(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String> {
-    let addr = listen_addr(&cfg(ADDR_KEY)?)?;
+    let spec = cfg(ADDR_KEY)?;
+    // Subscribed before resolving, so no change falls between the two.
+    let events = match spec.trim().starts_with(spira_config::hostaddr::AUTO) {
+        true => Some(address_events().map_err(|e| format!("address changes: {e}"))?),
+        false => None,
+    };
+    let addr = listen_addr(&spec)?;
     let dir = |key: &str| match cfg(key)? {
         d if d.is_empty() => Err(format!("{key} is empty")),
         d => Ok(PathBuf::from(d)),
@@ -364,16 +460,27 @@ pub fn serve(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(), String>
     let listener = TcpListener::bind(&addr).map_err(|e| format!("{ADDR_KEY}={addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     println!("grafana-alarms: listening on {bound}");
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                let receiver = receiver.clone();
-                std::thread::spawn(move || receiver.answer(stream));
+    let accept = move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => {
+                    let receiver = receiver.clone();
+                    std::thread::spawn(move || receiver.answer(stream));
+                }
+                Err(e) => eprintln!("grafana-alarms: accept: {e}"),
             }
-            Err(e) => eprintln!("grafana-alarms: accept: {e}"),
         }
-    }
-    Ok(())
+    };
+    let Some(events) = events else {
+        accept();
+        return Ok(());
+    };
+    std::thread::spawn(accept);
+    Err(until_moved(
+        &addr,
+        || listen_addr(&spec),
+        || next_event(&events),
+    ))
 }
 
 #[cfg(test)]
@@ -450,5 +557,35 @@ mod tests {
             assert!(listen_addr(spec).unwrap_err().contains(ADDR_KEY), "{spec}");
         }
         assert_eq!(listen_addr("192.0.2.7:9433").unwrap(), "192.0.2.7:9433");
+    }
+
+    #[test_id(tukzh0u)]
+    #[test]
+    fn a_moved_address_is_given_up_and_a_host_between_addresses_is_waited_out() {
+        let answers = std::cell::RefCell::new(vec![
+            Ok("192.0.2.2:1".to_string()),
+            Err("no route".to_string()),
+            Ok("192.0.2.1:1".to_string()),
+        ]);
+        let why = until_moved(
+            "192.0.2.1:1",
+            || answers.borrow_mut().pop().unwrap(),
+            || Ok(()),
+        );
+        assert!(why.contains("to 192.0.2.2:1"), "{why}");
+        assert!(answers.borrow().is_empty());
+    }
+
+    #[test_id(tn3ejkf)]
+    #[test]
+    fn the_receiver_declares_its_alarms_cleared_when_the_rule_ends() {
+        let dir = testkit::TempDir::new("grafana-declares");
+        let publisher = Publisher::offline("grafana-alarms").unwrap();
+        let receiver =
+            Receiver::new(publisher, dir.join("state.json"), dir.join("credential")).unwrap();
+        assert_eq!(
+            receiver.publisher.up_record()["ended"],
+            json!({FAMILY: "clears"}),
+        );
     }
 }

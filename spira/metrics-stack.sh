@@ -35,13 +35,12 @@ docker_stop() {
 usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana|alarms | stop <part> <grace-secs>\n' >&2; exit 2; }
 # The ip:port a Grafana container posts to, from SPIRA_METRICS_ALARM_ADDR.
 alarm_target() {
-    local spec="${SPIRA_METRICS_ALARM_ADDR:-}" addr src
+    local spec="${SPIRA_METRICS_ALARM_ADDR:-}" addr
     [ -n "$spec" ] || { printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR is empty (auto:PORT, or ip:port) — alerts would reach nobody\n' >&2; return 2; }
     addr="$spec"
+    # `auto` is resolved by the receiver's own code, so both sides name one address.
     case "$spec" in auto:*)
-        src="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')"  # the address hostaddr resolves
-        [ -n "$src" ] || { printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q: this host has no routed address\n' "$spec" >&2; return 2; }
-        addr="$src:${spec#auto:}" ;;
+        addr="$(timeout 5 incident grafana-alarms address)" || { printf 'metrics-stack: SPIRA_METRICS_ALARM_ADDR=%q did not resolve\n' "$spec" >&2; return 2; } ;;
     esac
     case "${addr%:*}" in
         ''|0.0.0.0|::|'[::]'|'*'|127.*|localhost|::1|'[::1]')

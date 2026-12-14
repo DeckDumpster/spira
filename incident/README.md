@@ -65,8 +65,10 @@ summary is frozen when its set is first seen, so a repeat changes nothing.
 `grafana-alarms` listens on `SPIRA_METRICS_ALARM_ADDR` (`auto:PORT` or `ip:port`, never a wildcard) and
 takes only posts carrying the bearer token in `<SPIRA_METRICS_DATA>/grafana-alarm.credential`, which
 `metrics-stack.sh` creates. `spira-metrics-alarms.service` runs it. A provisioned rule names itself in its
-`spira_rule` label. It answers 503 when the broker does not take a value, so Grafana sends it again. After
-the host's address moves, restart that unit and Grafana's.
+`spira_rule` label. It answers 503 when the broker does not take a value, so Grafana sends it again, and
+drops a request not done within 3 s. With an `auto` address it exits when the host's address moves; its
+restart rebinds, and Grafana's unit is `PartOf` it, so both re-read the address. `grafana-alarms address`
+prints what `SPIRA_METRICS_ALARM_ADDR` resolves to.
 
 ## State it owns
 

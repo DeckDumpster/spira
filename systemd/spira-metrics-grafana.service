@@ -1,8 +1,10 @@
 [Unit]
 Description=Grafana — metrics dashboards, on the configured address only
 Documentation=file://@SPIRA_HOME@/metrics-stack.sh
-After=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms.service
-Wants=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms.service
+After=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms-@SPIRA_INSTANCE@.service
+Wants=spira-metrics-vm.service spira-metrics-logs.service spira-metrics-alarms-@SPIRA_INSTANCE@.service
+# The receiver restarts when this host's address moves; Grafana follows to re-read where to post.
+PartOf=spira-metrics-alarms-@SPIRA_INSTANCE@.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

@@ -5,7 +5,7 @@
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
 //!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
-//!   incident grafana-alarms           hold Grafana's notifications as `alarm/grafana/<rule uid>`
+//!   incident grafana-alarms [address] hold Grafana's notifications as `alarm/grafana/<rule uid>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
@@ -299,7 +299,15 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("grafana-alarms") {
-        return match incident::grafana::serve(&spira_config::process::cfg) {
+        let cfg = spira_config::process::cfg;
+        let done = match args.get(1).map(String::as_str) {
+            None => incident::grafana::serve(&cfg),
+            Some("address") => cfg(incident::grafana::ADDR_KEY)
+                .and_then(|spec| incident::grafana::listen_addr(&spec))
+                .map(|addr| println!("{addr}")),
+            Some(other) => Err(format!("unknown argument {other:?}; only `address`")),
+        };
+        return match done {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("incident: grafana-alarms: {e}");

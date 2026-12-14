@@ -648,6 +648,31 @@ fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() 
     assert_eq!(u.log("incident.log").len(), 1);
 }
 
+#[test_id(tybk6to)]
+#[test]
+fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+    testkit::write_exe(
+        u.dir.join("bin/incident"),
+        "#!/bin/sh\n[ \"$*\" = 'grafana-alarms address' ] && echo 192.0.2.9:9433\n",
+    );
+
+    let out = u
+        .command(&["grafana"])
+        .env("SPIRA_METRICS_ALARM_ADDR", "auto:9433")
+        .output()
+        .unwrap();
+
+    let calls = u.log("client.log");
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("-e SPIRA_ALARM_URL=http://192.0.2.9:9433/grafana ")),
+        "{calls:?} {}",
+        stderr(&out)
+    );
+}
+
 #[test_id(tdyrur1)]
 #[test]
 fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {

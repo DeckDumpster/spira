@@ -665,3 +665,33 @@ fn a_notification_the_broker_did_not_take_or_without_the_token_is_refused() {
     assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
     assert_eq!(grafana_topics(&broker).len(), 1);
 }
+
+#[test_id(tau1la4)]
+#[test]
+fn a_broker_that_lost_a_firing_rule_is_told_again_with_no_new_notification() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-again"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
+    let first = grafana_topics(&broker);
+
+    broker.restart();
+
+    let mut heard = testkit::broker::Subscriber::to(broker.socket(), &["alarm/grafana/+"]);
+    assert_eq!(heard.recv().topic, first[0].0);
+    assert_eq!(grafana_topics(&broker), first);
+}
+
+#[test_id(tiyy0gb)]
+#[test]
+fn a_request_that_never_finishes_is_answered_and_dropped() {
+    use std::io::{Read as _, Write as _};
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-slow"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    let mut stream = std::net::TcpStream::connect(&receiver.addr).unwrap();
+    stream.write_all(b"POST /grafana HTTP/1.1\r\n").unwrap();
+
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+
+    assert!(reply.starts_with("HTTP/1.1 400 "), "{reply:?}");
+}
