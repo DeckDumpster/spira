@@ -1031,6 +1031,7 @@ fn now_secs() -> Result<i64, String> {
 type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 'a;
 
 /// Files `rune`'s pass bead, waiting on `item`; `mark` then records it on the item.
+#[allow(clippy::too_many_arguments)]
 fn file_pass(
     home: &str,
     rune: &str,
