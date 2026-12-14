@@ -841,3 +841,174 @@ pub fn main(argv: &[String]) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(uid: &str, file: &str) -> Rule {
+        Rule {
+            uid: uid.into(),
+            file: file.into(),
+            route: "BUS".into(),
+        }
+    }
+
+    fn selected(changed: &str) -> Vec<String> {
+        let rules = [rule("a", "one.yaml"), rule("b", "two.yaml")];
+        select(&rules, &[changed.to_string()])
+            .iter()
+            .map(|r| r.uid.clone())
+            .collect()
+    }
+
+    #[test_id(ts3jlfu)]
+    #[test]
+    fn a_drill_runs_for_a_changed_rule_file_drill_routing_file_or_drill_run_only() {
+        assert_eq!(selected(&format!("{ALERTING}/two.yaml")), ["b"]);
+        assert_eq!(selected(&format!("{DRILLS}/a.toml")), ["a"]);
+        for every in EVERY_RULE {
+            assert_eq!(selected(every), ["a", "b"], "{every}");
+        }
+        assert!(selected("spira/metrics/grafana/dashboards/d.json").is_empty());
+        assert!(selected("README.md").is_empty());
+    }
+
+    #[test_id(tde2q63)]
+    #[test]
+    fn a_rule_is_heard_on_its_ping_contact_point_or_the_root_policys() {
+        let points = "contactPoints:
+  - name: bus
+    receivers: [{ settings: { url: '$__env{BUS}' } }]
+  - name: ping
+    receivers: [{ settings: { url: '$__env{PING}' } }]
+policies:
+  - receiver: bus
+";
+        let rules = "groups:
+  - rules:
+      - uid: paged
+      - uid: pinged
+        notification_settings: { receiver: ping }
+";
+        let read = read_provisioning(&[
+            ("p.yaml".into(), points.into()),
+            ("r.yaml".into(), rules.into()),
+        ])
+        .unwrap();
+        let routes: Vec<(&str, &str)> = read
+            .rules
+            .iter()
+            .map(|r| (r.uid.as_str(), r.route.as_str()))
+            .collect();
+        assert_eq!(routes, [("paged", "BUS"), ("pinged", "PING")]);
+    }
+
+    #[test_id(tibvuza)]
+    #[test]
+    fn a_contact_point_the_drill_cannot_redirect_is_refused_by_name() {
+        let points = "contactPoints:
+  - name: hard
+    receivers: [{ settings: { url: 'http://example.invalid' } }]
+";
+        let refused = read_provisioning(&[("p.yaml".into(), points.into())]).unwrap_err();
+        assert!(refused.contains("contact point hard"), "{refused}");
+    }
+
+    #[test_id(the1j2g)]
+    #[test]
+    fn hastening_a_rule_file_changes_its_group_intervals_and_nothing_else() {
+        let before = "groups:
+  - name: g
+    interval: 5m
+    rules:
+      - uid: a
+        for: 1m
+        data: [{ model: { expr: 'up > 0' } }]
+        notification_settings: { group_interval: 5m }
+";
+        let mut want: Value = serde_yaml::from_str(before).unwrap();
+        want["groups"][0]["interval"] = "10s".into();
+        let after: Value = serde_yaml::from_str(&hasten(before).unwrap()).unwrap();
+        assert_eq!(after, want);
+    }
+
+    #[test_id(t0mp73z)]
+    #[test]
+    fn samples_are_written_at_their_age_in_milliseconds() {
+        let Drill::Samples(s) =
+            read_drill("samples = [{ series = 'm{a=\"b\"}', value = 3, age = 60 }]").unwrap()
+        else {
+            panic!("samples")
+        };
+        assert_eq!(exposition(&s, 1000), "m{a=\"b\"} 3 940000\n");
+    }
+
+    #[test_id(toskjj8)]
+    #[test]
+    fn a_drill_is_samples_or_an_unreachable_store_and_not_both() {
+        assert_eq!(
+            read_drill("store = \"unreachable\"").unwrap(),
+            Drill::StoreUnreachable
+        );
+        assert!(read_drill("").is_err());
+        assert!(read_drill("store = \"unreachable\"\nsamples = []").is_err());
+        assert!(read_drill("sample = []").is_err());
+    }
+
+    fn notification(route: &str, uid: &str, name: &str, status: &str) -> String {
+        format!(
+            "/{route} {{\"alerts\":[{{\"status\":\"{status}\",\"labels\":{{\"alertname\":\"{name}\"}},\"generatorURL\":\"http://g/alerting/grafana/{uid}/view?orgId=1\"}}]}}"
+        )
+    }
+
+    #[test_id(tptn4a9)]
+    #[test]
+    fn only_the_drilled_rule_firing_on_its_own_route_passes() {
+        let r = rule("a", "one.yaml");
+        let samples = Drill::Samples(vec![]);
+        assert!(fired(
+            &notification("BUS", "a", "T", "firing"),
+            &r,
+            &samples
+        ));
+        for line in [
+            notification("BUSY", "a", "T", "firing"),
+            notification("OTHER", "a", "T", "firing"),
+            notification("BUS", "ab", "T", "firing"),
+            notification("BUS", "a", "T", "resolved"),
+            "/BUS not json".into(),
+        ] {
+            assert!(!fired(&line, &r, &samples), "{line}");
+        }
+    }
+
+    #[test_id(te4wteb)]
+    #[test]
+    fn a_rule_that_only_erred_passes_an_unreachable_store_drill_and_no_other() {
+        let r = rule("a", "one.yaml");
+        for name in ["DatasourceError", "DatasourceNoData"] {
+            let line = notification("BUS", "a", name, "firing");
+            assert!(!fired(&line, &r, &Drill::Samples(vec![])), "{name}");
+            assert!(fired(&line, &r, &Drill::StoreUnreachable), "{name}");
+        }
+    }
+
+    #[test_id(tbhbjp2)]
+    #[test]
+    fn every_drilled_rule_is_reported_and_a_red_outranks_a_drill_that_could_not_run() {
+        let results = [
+            ("a".to_string(), Outcome::Fired(40)),
+            ("b".to_string(), Outcome::Red("why".into())),
+            ("c".to_string(), Outcome::CouldNotRun("cause".into())),
+        ];
+        let (rc, out) = report(&results);
+        assert_eq!(rc, 1, "{out}");
+        assert_eq!(
+            out,
+            "alert-drill: red: b: why\nalert-drill: could not run: c: cause\nfence: alert-drill checked 3 rules: a 40s, b red, c not run\n"
+        );
+        assert_eq!(report(&results[2..]).0, 75);
+        assert_eq!(report(&results[..1]).0, 0);
+    }
+}
