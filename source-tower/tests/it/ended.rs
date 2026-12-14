@@ -1,10 +1,31 @@
-use std::io::BufReader;
+// This starts the binary because the transport (the socket handed over as descriptor 0, the line
+// framing, the exit when the socket closes) is reached by no in-process call
+// (`law-a-unit-test-calls-no-binary`).
+
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 
+use runtime::programs::{Request, Response};
 use tower_readings::SweepData;
 
-use crate::transport::ask;
+fn ask(to: &mut UnixStream, from: &mut impl BufRead, id: u64, fact: &str, input: &str) -> Response {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let request = Request {
+        id,
+        fact: fact.into(),
+        input: input.into(),
+        now_ms,
+        deadline_ms: 5_000,
+    };
+    writeln!(to, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    let mut line = String::new();
+    from.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+}
 
 #[test_id(td8meuj)]
 #[test]

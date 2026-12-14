@@ -80,7 +80,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
 | `<run>/deploy-fault-retry.<repo>`, `<run>/deploy-fault-blind.<repo>` | The last retry of a standing fault, and why the last pass could not judge it. |
-| `<run>/lapsed/` and `<run>/lapsed.swept` | Leases found lapsed, and the time of the last sweep written. |
+| `<run>/lapsed/` | Leases found lapsed. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
 | `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
@@ -93,8 +93,8 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 ### The sweep
 
-`source-tower`'s `gather::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
-reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
+`source-tower`'s `gather::collect` reads the fields of the one part a fact asks for, under a per-probe deadline, so one
+slow source cannot stall the reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
 `escalate` finds in it (a drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix,
 batches stranded or open too long, closed beads stranded, a silent gate, a rune reporting idle while work is ready,
 and failed units). A nominal sweep raises nothing. A sweep that is
@@ -167,7 +167,6 @@ declined by `ctrl_gate` before its detector acts.
 | A probe passes its deadline | The field reads `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
 | World halted | Every detector logs `<check> skipped — world is halted`. The sweep still gathers, logs `halted since ... — sweep skipped`, writes nothing, raises nothing and clears nothing. |
 | A config key does not resolve when building the sweep | The sweep is refused, naming the key. |
-| The sweep line cannot be written | The `source-tower.log` request fails and the lapse marker does not advance. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
