@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_component_invocations{component="release",operation="verify",outcome="error",error_class="exit_1"}', value = 1, age = 60 },
+]

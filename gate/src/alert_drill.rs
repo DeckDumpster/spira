@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +23,7 @@ const EVERY_RULE: [&str; 4] = [
 ];
 const EVALUATION_SECS: u64 = 10;
 const RECEIVER_PORT: u16 = 9999;
-const AT_ONCE: usize = 4;
+const AT_ONCE: usize = 6;
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
@@ -58,6 +58,42 @@ pub struct Rule {
     pub file: String,
     /// The env var of the contact point's address: the rule's ping route, or the bus.
     pub route: String,
+    /// The rule's `for`: how long its condition holds before it can notify.
+    pub held: Duration,
+}
+
+impl Rule {
+    fn limit(&self, base: Duration) -> Duration {
+        base + self.held
+    }
+}
+
+/// A Grafana duration: `30s`, `5m`, `1h30m`.
+fn duration(text: &str) -> Option<Duration> {
+    let mut secs = 0u64;
+    let mut number = String::new();
+    for c in text.chars() {
+        let unit = match c {
+            '0'..='9' => {
+                number.push(c);
+                continue;
+            }
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            _ => return None,
+        };
+        secs += number.parse::<u64>().ok()? * unit;
+        number.clear();
+    }
+    number.is_empty().then(|| Duration::from_secs(secs))
+}
+
+/// The long holds start first, so none of them is what the run waits on alone.
+fn longest_first(mut rules: Vec<&Rule>) -> Vec<&Rule> {
+    rules.sort_by_key(|r| std::cmp::Reverse(r.held));
+    rules
 }
 
 #[derive(Debug)]
@@ -137,7 +173,14 @@ pub fn read_provisioning(files: &[(String, String)]) -> Result<Provisioning, Str
             let route = points.get(receiver).ok_or(format!(
                 "{file}: rule {uid} routes to {receiver}, which is no contact point"
             ))?;
+            let held = match text(rule, "for") {
+                Some(t) => duration(t).ok_or(format!(
+                    "{file}: rule {uid} has a `for` the drill cannot read: {t}"
+                ))?,
+                None => Duration::ZERO,
+            };
             rules.push(Rule {
+                held,
                 uid: uid.to_string(),
                 file: (*file).clone(),
                 route: route.clone(),
@@ -527,6 +570,7 @@ fn drill_rule(
         names: Vec::new(),
     };
     let started = Instant::now();
+    let limit = rule.limit(args.limit);
 
     // An unreachable store is one that listens elsewhere: the namespace still needs its holder.
     let listen = match drill {
@@ -576,7 +620,7 @@ fn drill_rule(
     let port = RECEIVER_PORT.to_string();
     let received = format!("{}/receive", system_paths::TMP);
     let mut nc = client.command(
-        args.limit.as_secs() + 120,
+        limit.as_secs() + 120,
         &["exec", &store, "nc", "-lk", "-p", &port, "-e", &received],
     );
     nc.stdin(Stdio::null())
@@ -665,7 +709,7 @@ fn drill_rule(
         if INTERRUPTED.load(Ordering::SeqCst) {
             return Ok(Outcome::CouldNotRun("interrupted".into()));
         }
-        let Some(left) = args.limit.checked_sub(started.elapsed()) else {
+        let Some(left) = limit.checked_sub(started.elapsed()) else {
             break;
         };
         match receiving
@@ -695,7 +739,7 @@ fn drill_rule(
     if !running {
         return Err(format!(
             "Grafana was not running after {}s",
-            args.limit.as_secs()
+            limit.as_secs()
         ));
     }
     listening(&client, &store, &receiving.lines)?;
@@ -706,7 +750,7 @@ fn drill_rule(
     );
     Ok(Outcome::Red(format!(
         "did not fire within {}s: no notification reached ${}",
-        args.limit.as_secs(),
+        limit.as_secs(),
         rule.route
     )))
 }
@@ -770,6 +814,39 @@ fn stage(args: &Args) -> Result<(Provisioning, Stage), String> {
     Ok((read, stage))
 }
 
+/// Drills `AT_ONCE` rules at a time, the next starting as soon as one ends.
+fn drill_all(args: &Args, stage: &Stage, drills: &[(&Rule, Drill)]) -> Vec<(String, Outcome)> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        while !INTERRUPTED.load(Ordering::SeqCst) {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            let Some((rule, drill)) = drills.get(index) else {
+                break;
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drill_rule(args, stage, index, rule, drill)
+            }));
+            let outcome = match outcome {
+                Ok(Ok(o)) => o,
+                Ok(Err(why)) => Outcome::CouldNotRun(why),
+                Err(_) => Outcome::CouldNotRun("the drill panicked".into()),
+            };
+            done.push((rule.uid.clone(), outcome));
+        }
+        done
+    };
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..AT_ONCE.min(drills.len()))
+            .map(|_| s.spawn(worker))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 fn run(args: &Args) -> Result<i32, String> {
     let (read, stage) = stage(args)?;
     let selected: Vec<&Rule> = match &args.base {
@@ -778,39 +855,17 @@ fn run(args: &Args) -> Result<i32, String> {
     };
     let mut results: Vec<(String, Outcome)> = Vec::new();
     let mut drills = Vec::new();
-    for (index, rule) in selected.iter().enumerate() {
+    for rule in longest_first(selected) {
         let path = format!("{DRILLS}/{}.toml", rule.uid);
         let drill = std::fs::read_to_string(args.tree.join(&path))
             .map_err(|_| format!("the rule has no drill ({path})"))
             .and_then(|c| read_drill(&c).map_err(|e| format!("{path}: {e}")));
         match drill {
-            Ok(d) => drills.push((index, *rule, d)),
+            Ok(d) => drills.push((rule, d)),
             Err(why) => results.push((rule.uid.clone(), Outcome::Red(why))),
         }
     }
-    for batch in drills.chunks(AT_ONCE) {
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::scope(|s| {
-            let running: Vec<_> = batch
-                .iter()
-                .map(|(index, rule, drill)| {
-                    let stage = &stage;
-                    let handle = s.spawn(move || drill_rule(args, stage, *index, rule, drill));
-                    (rule.uid.clone(), handle)
-                })
-                .collect();
-            for (uid, handle) in running {
-                let outcome = match handle.join() {
-                    Ok(Ok(o)) => o,
-                    Ok(Err(why)) => Outcome::CouldNotRun(why),
-                    Err(_) => Outcome::CouldNotRun("the drill panicked".into()),
-                };
-                results.push((uid, outcome));
-            }
-        });
-    }
+    results.extend(drill_all(args, &stage, &drills));
     if INTERRUPTED.load(Ordering::SeqCst) {
         return Ok(130);
     }
@@ -851,6 +906,7 @@ mod tests {
             uid: uid.into(),
             file: file.into(),
             route: "BUS".into(),
+            held: Duration::ZERO,
         }
     }
 
@@ -902,6 +958,41 @@ policies:
             .map(|r| (r.uid.as_str(), r.route.as_str()))
             .collect();
         assert_eq!(routes, [("paged", "BUS"), ("pinged", "PING")]);
+    }
+
+    #[test_id(tfr9eiw)]
+    #[test]
+    fn a_rule_that_holds_for_a_while_gets_that_long_past_the_limit_and_starts_first() {
+        let points = "contactPoints:
+  - name: bus
+    receivers: [{ settings: { url: '$__env{BUS}' } }]
+policies:
+  - receiver: bus
+";
+        let rules = "groups:
+  - rules:
+      - uid: quick
+        for: 0s
+      - uid: slow
+        for: 1h5m
+";
+        let read = read_provisioning(&[
+            ("p.yaml".into(), points.into()),
+            ("r.yaml".into(), rules.into()),
+        ])
+        .unwrap();
+        let limit = Duration::from_secs(240);
+        let limits: Vec<u64> = read
+            .rules
+            .iter()
+            .map(|r| r.limit(limit).as_secs())
+            .collect();
+        assert_eq!(limits, [240, 4140]);
+        let order: Vec<&str> = longest_first(read.rules.iter().collect())
+            .iter()
+            .map(|r| r.uid.as_str())
+            .collect();
+        assert_eq!(order, ["slow", "quick"]);
     }
 
     #[test_id(tibvuza)]

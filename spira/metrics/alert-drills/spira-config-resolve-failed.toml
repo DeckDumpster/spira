@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_config_resolve_failures{component="drill",operation="get"}', value = 1, age = 60 },
+]

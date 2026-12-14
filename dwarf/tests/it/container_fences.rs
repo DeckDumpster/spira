@@ -104,6 +104,17 @@ spira-restart-downtime-over-bound SPIRA_ALARM_URL spira_release_restart_downtime
 spira-restart-downtime-without-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
 spira-alert-path-alive SPIRA_METRICS_ALERT_PATH_PING_URL - 0
 spira-concierge-reading SPIRA_METRICS_CONCIERGE_READING_PING_URL spira_sub_acking_reader 0
+spira-bead-store-error-burst SPIRA_ALARM_URL spira_bead_store_calls 9
+spira-bead-store-all-failing SPIRA_ALARM_URL spira_bead_store_calls 0
+spira-builder-sessions-timing-out SPIRA_ALARM_URL spira_tsd_value -1
+spira-builder-sessions-not-submitting SPIRA_ALARM_URL spira_tsd_value -1
+spira-config-resolve-failed SPIRA_ALARM_URL spira_config_resolve_failures 0
+spira-landing-pass-slow SPIRA_ALARM_URL spira_component_duration_seconds 1800
+spira-lc-requests-over-limit SPIRA_ALARM_URL spira_lc_requests_over 4
+spira-lifecycle-refusal-repeats SPIRA_ALARM_URL spira_tsd_value 2
+spira-prod-unit-timed-out SPIRA_ALARM_URL spira_unit_runs 0
+spira-release-activate-failed SPIRA_ALARM_URL spira_component_invocations 0
+spira-release-verify-failed SPIRA_ALARM_URL spira_component_invocations 0
 ";
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash

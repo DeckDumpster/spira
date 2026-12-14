@@ -479,14 +479,14 @@ its drill.
 `spira/grafana-load.sh` runs `gate alert-drill` when a diff touches an alerting file, a drill, the
 script or `gate/src/alert_drill.rs`; nothing at activation, smoke or rollback does. A changed rule
 file or drill drills its rules; `policies.yaml`, `contact-points.yaml` or the run itself drills all.
-Each rule gets its own VictoriaMetrics and Grafana, four at a time, so one drill's readings cannot
+Each rule gets its own VictoriaMetrics and Grafana, six at a time, so one drill's readings cannot
 fire another's rule. The two share a network namespace with no network and publish nothing. Every
 contact point points at a stand-in receiver inside it. The tree's provisioning is unchanged but for
 the group evaluation interval.
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. Silence
-at `--drill-timeout` (240 s), or no drill, is a red naming the rule. A receiver that does not answer
+at `--drill-timeout` (240 s) plus the rule's own `for`, or no drill, is a red naming the rule. A receiver that does not answer
 a probe, or a container that does not start, is exit 75. A drill takes a little over a minute:
 Grafana applies provisioned routes a minute after it starts.
 
