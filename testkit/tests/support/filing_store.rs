@@ -21,6 +21,7 @@ pub struct FilingStore {
     database: String,
     port: String,
     children: Vec<Child>,
+    override_contract: bool,
 }
 
 /// The dolt a private store is run by; `None` where there is none.
@@ -65,6 +66,15 @@ fn answer_status(listener: UnixListener) {
 impl FilingStore {
     /// Served until the value drops, with `extra` config keys declared.
     pub fn serving(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        FilingStore::served(tag, extra, true)
+    }
+
+    /// [`serving`](Self::serving) with no override of the landing contract, which `demo` fails.
+    pub fn serving_enforcing_contract(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        FilingStore::served(tag, extra, false)
+    }
+
+    fn served(tag: &str, extra: &[(&str, &str)], override_contract: bool) -> FilingStore {
         let dir = TempDir::new(tag);
         let scheduler = dir.join("scheduler.sock");
         let listener = UnixListener::bind(&scheduler).expect("a socket");
@@ -80,6 +90,7 @@ impl FilingStore {
             .chain(extra.iter().copied())
             .collect();
         let mut store = FilingStore::build(dir, tag, &declared);
+        store.override_contract = override_contract;
         store.socket = socket;
         store.start("serve", Some(" ready after "));
         store.start("work-run", None);
@@ -165,6 +176,7 @@ impl FilingStore {
             database: value("TESTDB_DIR"),
             port: value("TESTDB_SERVER_PORT"),
             children: vec![],
+            override_contract: true,
         };
         for verb in [
             "admin-create-store",
@@ -238,9 +250,11 @@ impl FilingStore {
             .env("SPIRA_RELEASE", self.dir.join("release"))
             .env("SPIRA_REPO_MAP", self.dir.join("repos"))
             .env("SPIRA_LC_BIN", crate::bin_exe("spira-lc"))
-            .env("BEAD_CONTRACT_CONSIDERED", "a fixture repository")
             .env("HOME", self.dir.join("home"))
             .env("TMPDIR", self.dir.path());
+        if self.override_contract {
+            c.env("BEAD_CONTRACT_CONSIDERED", "a fixture repository");
+        }
         c
     }
 

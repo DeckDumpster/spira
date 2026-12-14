@@ -38,6 +38,12 @@ change. Drafts whose `Depends:` lines lead back to each other are named there an
 is journaled before it is made, and one that was not answered is made again after a minute until it
 is, so what it filed is announced; a draft the request records as filed is never filed again.
 
+A source-check pass filed for a request labelled `repo-contract-fix` carries that label. Each
+filing is journaled until the pass is recorded on the request, and has the deadline of its own
+call: the decider wakes then and files the pass again, or only records it where it is already
+filed. A refused filing is not made again until the
+drafts owed or the request's labels change, and the request's line names the refusal.
+
 The line also says where the source check stands for the request: not in force where `source-check`
 is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
 pass was called; `gaps` with the failing rows of the ledger; or clear. A chain's third round with `gaps` raises one operator ask,

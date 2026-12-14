@@ -80,6 +80,11 @@ struct World {
 
 /// The row over `store`, a request's content being `shown`.
 fn world(store: &LcStore, shown: String) -> World {
+    world_answering(store, shown, Ok("sp-pass\n"))
+}
+
+/// [`world`], a `work` call answered `filed`.
+fn world_answering(store: &LcStore, shown: String, filed: Result<&'static str, &'static str>) -> World {
     let (_, stream, tick) = task_kernel::decide::boot(sd::NAME);
     let socket = store.socket().to_path_buf();
     let since = Arc::new(Mutex::new(vec![]));
@@ -96,7 +101,7 @@ fn world(store: &LcStore, shown: String) -> World {
             let argv = decider::store_argv(input).expect("a store call names its argv");
             match argv.first().map(String::as_str) {
                 Some("content") => Ok(shown.clone()),
-                Some("work") => Ok("sp-pass\n".into()),
+                Some("work") => filed.map(str::to_string).map_err(str::to_string),
                 _ => runtime::ports::task_scope::as_task(sd::NAME, || {
                     store_call(&socket, FETCH_BOUND, input)
                 }),
@@ -363,6 +368,7 @@ fn a_carry_with_no_revision_takes_the_head_as_its_baseline_and_holds_nothing_rai
 }
 
 const FILING_ROSTER: &str = r#"["builder","skuld","source-check"]"#;
+const FILING_KEYS: [(&str, &str); 2] = [("SPIRA_RUNES", FILING_ROSTER), ("SPIRA_SKULD_LABEL", "skuld")];
 
 /// The served content store, and what a filing test reads and writes in it.
 struct Filer(FilingStore);
@@ -376,10 +382,17 @@ impl std::ops::Deref for Filer {
 
 impl Filer {
     fn new(tag: &str) -> Filer {
-        Filer(FilingStore::serving(
-            tag,
-            &[("SPIRA_RUNES", FILING_ROSTER), ("SPIRA_SKULD_LABEL", "skuld")],
-        ))
+        Filer(FilingStore::serving(tag, &FILING_KEYS))
+    }
+
+    /// `demo` fails its landing contract, and nothing overrides that.
+    fn enforcing_contract(tag: &str) -> Filer {
+        let store = FilingStore::serving_enforcing_contract(tag, &FILING_KEYS);
+        testkit::write_exe(
+            store.dir().join("release/bin/repo-contract"),
+            "#!/bin/sh\necho 'not met submit-checks: none declared'\nexit 1\n",
+        );
+        Filer(store)
     }
 
     fn create(&self, title: &str, labels: &str, priority: &str) -> String {
@@ -1026,4 +1039,142 @@ fn a_redraft_bead_sh_refuses_keeps_the_request_held_naming_the_refusal() {
     assert_eq!(f.filings(), 1);
     f.again();
     assert_eq!(f.filings(), 1, "the request is unchanged");
+}
+
+/// What `content show` prints for a request labelled `extra` too, its draft not yet judged.
+fn unjudged_request(extra: &[&str]) -> (String, String) {
+    let mut book = drafts::notes::Notebook {
+        notes: "### Draft: A\n\nthe text".into(),
+        ..Default::default()
+    };
+    book.write("dwarf", "Released by dwarf: waits on its answer.");
+    let metadata = book.metadata.clone();
+    let session = drafts::Session::read(&book.notes, &metadata).expect("the notes read");
+    let owed = drafts::source_check::fingerprint(&drafts::source_check::judgeable(&session, &metadata));
+    let labels: Vec<&str> = ["skuld", "repo:spira"].iter().chain(extra).copied().collect();
+    let shown = serde_json::json!([{"title": "Plan the work", "priority": 2,
+        "labels": labels, "notes": book.notes, "metadata": metadata}])
+    .to_string();
+    (shown, owed)
+}
+
+fn pass_filings(w: &World) -> Vec<Vec<String>> {
+    w.rig
+        .requested()
+        .iter()
+        .filter_map(|q| decider::store_argv(&q.input))
+        .filter(|argv| argv[0] == "work" && argv[2] == "file")
+        .collect()
+}
+
+fn rostered_done_request(tag: &str) -> (LcStore, u64) {
+    let store = LcStore::serving_with(tag, &[("SPIRA_RUNES", FILING_ROSTER)]);
+    store.ok(&["create-bead", "sp-r", "--repo", "spira", "--ready"]);
+    let carried = head(&store);
+    done(&store, "sp-r");
+    (store, carried)
+}
+
+#[test_id(tfmx7u9)]
+#[test]
+fn a_contract_fix_requests_pass_is_filed_as_one_and_no_other_is() {
+    for (tag, extra, fixes) in [
+        ("skuld-drafts-fix", &["repo-contract-fix"][..], true),
+        ("skuld-drafts-nofix", &[][..], false),
+    ] {
+        let (store, carried) = rostered_done_request(tag);
+        let mut w = world(&store, unjudged_request(extra).0);
+        w.resumed_from(carried, "{}");
+        w.woken();
+        let filed = pass_filings(&w);
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].iter().any(|a| a == "--contract-fix"), fixes, "{filed:?}");
+    }
+}
+
+/// The request `sp-r`, restored with a filing made at `ready` and never answered.
+fn restored_filing(tag: &str, ready: i64, now_ms: u64) -> (LcStore, World) {
+    let (store, _) = rostered_done_request(tag);
+    let (shown, owed) = unjudged_request(&[]);
+    let mut w = world_answering(&store, shown, Err("no answer"));
+    w.rig.clock.advance_to(now_ms);
+    let filing = serde_json::json!([{"request": "sp-r", "drafts": owed, "ready": ready}]);
+    w.resumed_with(&[
+        ("through", head(&store).to_string()),
+        ("watch", "{}".into()),
+        ("cutoff", "0".into()),
+        ("filing", filing.to_string()),
+    ]);
+    (store, w)
+}
+
+fn journaled_filings(w: &World) -> Vec<sd::Filing> {
+    let row = (sd::NAME.to_string(), "filing".to_string());
+    let value = w.rig.journal.state_row(&row).expect("the filings are journaled").value;
+    serde_json::from_str(&value).expect("the filings parse")
+}
+
+#[test_id(thh3gcs)]
+#[test]
+fn a_restored_filing_past_its_deadline_is_made_again_on_the_first_look() {
+    let (_store, mut w) = restored_filing("skuld-drafts-overdue", 100, 10_000_000);
+    w.woken();
+    assert_eq!(pass_filings(&w).len(), 1);
+    let standing = journaled_filings(&w);
+    assert!(matches!(&standing[..], [f] if f.request == "sp-r" && f.ready == 10_000), "{standing:?}");
+}
+
+#[test_id(thp4l6c)]
+#[test]
+fn a_restored_filing_inside_its_deadline_is_left_until_then() {
+    let (_store, mut w) = restored_filing("skuld-drafts-waiting", 9_990, 10_000_000);
+    w.woken();
+    assert!(pass_filings(&w).is_empty());
+    w.rig.advance(sd::CADENCE_MS + 10_000).expect("the deadline wake");
+    assert_eq!(pass_filings(&w).len(), 1);
+}
+
+/// A DONE request on `demo`, a repository that meets no landing contract, its draft unjudged.
+fn unjudged_demo(filer: &Filer, labels: &str) -> (String, u64) {
+    let id = filer.create("Plan the work", labels, "1");
+    filer.ok(&["create-bead", &id, "--repo", "demo", "--ready"]);
+    filer.ok(&["work", &id, "note", ONE, "--writer", "session"]);
+    let carried = head_of(&filer.ok(&["event-seq", "--head"]));
+    filer.event(&id, r#"{"Done":{"delivers":"the drafts"}}"#);
+    (id, carried)
+}
+
+#[test_id(ticv7r3)]
+#[test]
+fn a_pass_the_contract_guard_refuses_is_named_and_filed_again_only_for_new_drafts() {
+    let filer = Filer::enforcing_contract("skuld-drafts-pass-refused");
+    let (request, carried) = unjudged_demo(&filer, "repo:demo,skuld");
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    f.w.rig.advance(sd::CADENCE_MS).expect("the look that says so");
+    assert_eq!(f.filings(), 1);
+    let line = f.line(&request).expect("held");
+    assert!(line.contains("filing was refused:") && line.contains("landing contract"), "{line}");
+    assert!(journaled_filings(&f.w).is_empty());
+    f.again();
+    assert_eq!(f.filings(), 1, "nothing changed");
+    filer.ok(&["work", &request, "note", "### Draft: More\n\nmore", "--writer", "session"]);
+    f.again();
+    assert_eq!(f.filings(), 2);
+}
+
+#[test_id(tcan9dc)]
+#[test]
+fn a_contract_fix_requests_pass_is_admitted_and_recorded_on_it() {
+    let filer = Filer::enforcing_contract("skuld-drafts-pass-fix");
+    let (request, carried) = unjudged_demo(&filer, "repo:demo,repo-contract-fix,skuld");
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let recorded = filer.issue(&request)["metadata"][drafts::source_check::PASS_KEY]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("no pass recorded: {:?}", f.w.published()));
+    let pass = recorded.split('@').next().expect("an id");
+    let labels = filer.issue(pass)["labels"].to_string();
+    assert!(labels.contains("repo-contract-fix"), "{labels}");
 }
