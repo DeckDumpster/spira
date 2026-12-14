@@ -175,34 +175,8 @@ fn an_idle_scheduler_takes_a_turn_inside_the_watchdogs_bound() {
 
 /// The longest the second idle hour went without a turn falling due.
 fn longest_quiet(store: &LcStore, settings: &Settings, views: bool) -> u64 {
-    let logged = Arc::new(Logged {
-        effects: Effects {
-            world: settings.world.clone(),
-            ..Effects::default()
-        },
-        said: Mutex::default(),
-    });
-    let clock = VirtualClock::new(1_700_000_000_000);
-    let engine = Engine::open(
-        MemJournal::new(),
-        Arc::new(clock.clone()),
-        spira_runtime::registrations(settings),
-        7,
-    )
-    .expect("the engine opens");
-    let engine = if views {
-        engine.with_sweep(MINUTE_MS, Arc::new(Rev))
-    } else {
-        engine.without_store_views("the store's socket refused")
-    };
-    let mut engine = engine.with_facts(Arc::new(runtime_host::facts::StoreFacts {
-        lc_socket: store.socket().to_path_buf(),
-        bound: runtime_host::facts::FETCH_BOUND,
-    }));
-    spira_runtime::start_causes(&mut engine, settings, 0);
-    let mut driver = VirtualDriver::new(engine, clock.clone(), logged);
-    let settled = clock.now_ms() + 60 * MINUTE_MS;
-    while driver.step(settled).expect("the loop runs") {}
+    let (mut driver, clock) = settled_engine(store, settings, views);
+    let settled = clock.now_ms();
     let (mut last, mut longest) = (settled, 0);
     let end = settled + 60 * MINUTE_MS;
     while driver.step(end).expect("the loop runs") {
@@ -299,6 +273,33 @@ fn moved_in_an_idle_hour(store: &LcStore, settings: &Settings, views: bool) -> V
         .map(|r| r.name.clone())
         .collect();
     assert!(periodless.len() > 10, "{periodless:?}");
+    let (mut driver, clock) = settled_engine(store, settings, views);
+    let runs = |driver: &VirtualDriver| -> std::collections::BTreeMap<String, u64> {
+        driver
+            .engine()
+            .status()
+            .tasks
+            .iter()
+            .filter(|t| periodless.contains(&t.name))
+            .map(|t| (t.name.clone(), t.runs_by_wake.values().sum()))
+            .collect()
+    };
+    let before = runs(&driver);
+    let hour = clock.now_ms() + 60 * MINUTE_MS;
+    while driver.step(hour).expect("the loop runs") {}
+    runs(&driver)
+        .into_iter()
+        .filter(|(n, r)| before[n] != *r)
+        .map(|(n, r)| (n.clone(), r - before[&n]))
+        .collect()
+}
+
+/// The service's engine, with or without store views, driven through one idle hour to settle.
+fn settled_engine(
+    store: &LcStore,
+    settings: &Settings,
+    views: bool,
+) -> (VirtualDriver, VirtualClock) {
     let logged = Arc::new(Logged {
         effects: Effects {
             world: settings.world.clone(),
@@ -307,8 +308,13 @@ fn moved_in_an_idle_hour(store: &LcStore, settings: &Settings, views: bool) -> V
         said: Mutex::default(),
     });
     let clock = VirtualClock::new(1_700_000_000_000);
-    let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 7)
-        .expect("the engine opens");
+    let engine = Engine::open(
+        MemJournal::new(),
+        Arc::new(clock.clone()),
+        spira_runtime::registrations(settings),
+        7,
+    )
+    .expect("the engine opens");
     let engine = if views {
         engine.with_sweep(MINUTE_MS, Arc::new(Rev))
     } else {
@@ -320,24 +326,7 @@ fn moved_in_an_idle_hour(store: &LcStore, settings: &Settings, views: bool) -> V
     }));
     spira_runtime::start_causes(&mut engine, settings, 0);
     let mut driver = VirtualDriver::new(engine, clock.clone(), logged);
-    let runs = |driver: &VirtualDriver| -> std::collections::BTreeMap<String, u64> {
-        driver
-            .engine()
-            .status()
-            .tasks
-            .iter()
-            .filter(|t| periodless.contains(&t.name))
-            .map(|t| (t.name.clone(), t.runs_by_wake.values().sum()))
-            .collect()
-    };
     let settled = clock.now_ms() + 60 * MINUTE_MS;
     while driver.step(settled).expect("the loop runs") {}
-    let before = runs(&driver);
-    let hour = settled + 60 * MINUTE_MS;
-    while driver.step(hour).expect("the loop runs") {}
-    runs(&driver)
-        .into_iter()
-        .filter(|(n, r)| before[n] != *r)
-        .map(|(n, r)| (n.clone(), r - before[&n]))
-        .collect()
+    (driver, clock)
 }
