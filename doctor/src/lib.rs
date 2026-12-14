@@ -808,7 +808,7 @@ pub fn check_duckdb(w: &dyn World) -> Vec<Line> {
     } else {
         vec![fail(
             "duckdb is not on PATH",
-            "tsd-query.sh refuses every query and every reconciler-flow invariant logs\n        unobservable until this is installed. See deps.toml's duckdb entry.",
+            "tsd-query.sh refuses every query until this is installed. See deps.toml's duckdb entry.",
         )]
     }
 }

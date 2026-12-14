@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use deciders::flow_watch as fw;
+use testkit::lc_store::LcStore;
+use worker_host::flow_watch::Flow;
 
 use crate::{hour_of, other_task_ran_after, PROGRAM};
 
@@ -61,4 +63,44 @@ fn with_the_program_not_running_the_read_fails_naming_it_and_another_task_runs()
     let why = said[at].1.as_ref().unwrap_err();
     assert!(why.contains(PROGRAM), "{why}");
     assert!(other_task_ran_after(&said, at), "{said:#?}");
+}
+
+#[test_id(tp3zo4b)]
+#[test]
+fn a_bead_parked_inside_its_review_time_leaves_the_backlog_and_names_when_it_falls_due() {
+    let store = LcStore::serving("host-flow-parked");
+    let root = testkit::TempDir::new("host-flow-parked-run");
+    store.ok(&["create-bead", "sp-park", "--repo", "spira", "--ready"]);
+    store.ok(&[
+        "event",
+        "bead",
+        "sp-park",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Hold":{"kind":"Manual","cause":"manual-hold","detail":"review-by:2100-01-01 parked"}}"#,
+    ]);
+    let world = task_kernel::world::World {
+        lc_socket: store.socket().to_path_buf(),
+        run_dir: root.path().to_path_buf(),
+        ..Default::default()
+    };
+    let params = fw::Params {
+        now: 1_800_000_000,
+        baseline_hours: 12.0,
+    };
+    let body = Flow(&world)
+        .flow_snapshot(&serde_json::to_string(&params).unwrap())
+        .unwrap();
+    let snap: fw::FlowSnapshot = serde_json::from_str(&body).unwrap();
+    // The only live bead is parked: counting it would ask for content, which this store has none of.
+    // A review date falls due at the end of its day.
+    assert_eq!(
+        (snap.backlog, snap.next_change),
+        (Ok(0), Some(4_102_531_200))
+    );
 }
