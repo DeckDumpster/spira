@@ -1291,8 +1291,18 @@ pub(crate) fn serve_one(
     accepted: Instant,
     door: &Door,
 ) {
+    serve_received(stream, spans, Instant::now(), accepted, door)
+}
+
+/// [`serve_one`] for a request received at `received`, the instant its deadline counts from.
+fn serve_received(
+    stream: UnixStream,
+    spans: Option<&spira_otel::Sink>,
+    received: Instant,
+    accepted: Instant,
+    door: &Door,
+) {
     let started = SystemTime::now();
-    let received = Instant::now();
     let mut reader = BufReader::new(stream.try_clone().expect("clone unix stream"));
     let read_at;
     let (req, size) = match read_request(&mut reader) {

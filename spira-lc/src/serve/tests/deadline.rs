@@ -1351,6 +1351,19 @@ fn a_cut_while_a_lost_compare_is_read_back_says_reread_not_publish() {
     assert_eq!(got, "event@reread");
 }
 
+#[test_id(tuwd6zj)]
+#[test]
+fn a_runner_that_takes_the_work_up_after_the_limit_is_still_cut_at_its_step() {
+    let late = |name: &str| {
+        if name == "queued" {
+            std::thread::sleep(Duration::from_millis(60)); // clock-safe: outlasts the 50 ms limit
+        }
+        name == "reread"
+    };
+    let got = verb_cut_at(late, &event_argv("READY", 0, CLAIM), ready());
+    assert_eq!(got, "event@reread");
+}
+
 #[test_id(t13apvl)]
 #[test]
 fn a_cut_while_a_claim_is_told_to_the_bridge_says_publish() {
@@ -1397,8 +1410,13 @@ fn resent_line(parks: impl Fn(&str) -> bool + Send + Sync + 'static, work: super
     let first_write = write();
     let first = std::thread::spawn(move || {
         super::super::STEP_HOLD.with(|h| *h.borrow_mut() = Some(observer));
-        let now = std::time::Instant::now();
-        super::call_request(first_write, peer(), &original, now, now);
+        super::call_request(
+            first_write,
+            peer(),
+            &original,
+            held_receipt(),
+            std::time::Instant::now(),
+        );
     });
     entered(&at_step);
     let now = std::time::Instant::now();
