@@ -1391,10 +1391,10 @@ mod tests {
     fn a_rows_variables_never_enforce_purity_without_a_build_top() {
         let shell = repo_contract::shell::parse_dev_env(
             r#"{"variables":{
-                "PATH":{"type":"exported","value":"/nix/store/x/bin"},
-                "NIX_BUILD_TOP":{"type":"exported","value":"/build"},
+                "PATH":{"type":"exported","value":"tools"},
+                "NIX_BUILD_TOP":{"type":"exported","value":"top"},
                 "NIX_ENFORCE_PURITY":{"type":"exported","value":"1"},
-                "NIX_STORE":{"type":"exported","value":"/nix/store"}}}"#,
+                "NIX_STORE":{"type":"exported","value":"store"}}}"#,
         )
         .unwrap();
         let process = row_vars(Some(&shell), "sp-3m1p9");
@@ -1406,7 +1406,7 @@ mod tests {
             let get = |key: &str| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
             assert_eq!(get("NIX_BUILD_TOP"), None);
             assert_ne!(get("NIX_ENFORCE_PURITY"), Some("1"));
-            assert_eq!(get("NIX_STORE"), Some("/nix/store"));
+            assert_eq!(get("NIX_STORE"), Some("store"));
         }
     }
 
