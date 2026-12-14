@@ -271,22 +271,22 @@ impl Docker {
             ));
         }
         if info["PidsLimit"].as_bool() != Some(true) {
-            return Err(self.cannot_limit("pids"));
+            return Err(self.cannot_limit("pids", ""));
         }
         let quota = info["CpuCfsQuota"].as_bool() == Some(true);
         Ok((self.identity(&answer)?, quota))
     }
 
-    fn cannot_limit(&self, what: &str) -> String {
+    fn cannot_limit(&self, what: &str, found: &str) -> String {
         self.unfit(
             &format!("the daemon cannot enforce the {what} limit"),
-            "Rootless limits need cgroup v2 with systemd and the cpu and pids controllers delegated to the daemon's user",
+            &format!("{found}Rootless limits need cgroup v2 with systemd and the cpu and pids controllers delegated to the daemon's user"),
         )
     }
 
     /// podman's Docker API answers `CpuCfsQuota: false` on cgroup v2 whatever it enforces, so a
     /// daemon that does not vouch for itself is asked what a `--cpus` container really got.
-    fn applies_cpus(&self, image_id: &str) -> bool {
+    fn applies_cpus(&self, image_id: &str) -> Result<(), String> {
         let label = format!("{OWNER_LABEL}=cpu-limit-probe");
         let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
         let answer = self.cli.query(
@@ -306,7 +306,17 @@ impl Docker {
             ]),
             Some(Instant::now() + CPU_PROBE_TIMEOUT),
         );
-        answer.ok() && answer.output.trim() == CPU_PROBE_QUOTA
+        if answer.ok() && answer.output.trim() == CPU_PROBE_QUOTA {
+            return Ok(());
+        }
+        Err(self.cannot_limit(
+            "CPU",
+            &format!(
+                "A --cpus {CPU_PROBE_CPUS} probe container answered rc={} ({}), not {CPU_PROBE_QUOTA}. ",
+                answer.rc,
+                last_line(&answer.output)
+            ),
+        ))
     }
 
     /// The ID `image` has on the daemon; an absent one is pulled first when `pull` allows it.
@@ -364,8 +374,11 @@ impl Docker {
         for image in images {
             ids.insert(image.clone(), self.image_id(image, pull)?);
         }
-        if !quota_reported && !ids.values().next().is_some_and(|id| self.applies_cpus(id)) {
-            return Err(self.cannot_limit("CPU"));
+        if !quota_reported {
+            let Some(id) = ids.values().next() else {
+                return Err(self.cannot_limit("CPU", "No image to probe it with. "));
+            };
+            self.applies_cpus(id)?;
         }
         let record = self.record(&daemon_id, json!({ "stage": "check", "images": ids }));
         fs::write(results.join(CHECK_RECORD), format!("{record}\n")).map_err(|e| {
@@ -1267,6 +1280,19 @@ mod tests {
         let root = testkit::TempDir::new("docker-cpu-unreported");
         checked(&s, root.path()).unwrap();
         assert!(root.join(CHECK_RECORD).exists());
+        let probe = s.calls().into_iter().find(|c| c[0] == "run").unwrap();
+        let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
+        assert_eq!(
+            probe[probe.len() - 6..],
+            [
+                "--cpus",
+                "0.5",
+                "--entrypoint",
+                "cat",
+                "sha256:aaaa",
+                &cpu_max
+            ]
+        );
     }
 
     #[test_id(tzmri3k)]
@@ -1284,6 +1310,7 @@ mod tests {
                 && e.contains(scripted::ENDPOINT),
             "{e}"
         );
+        assert!(e.contains("answered rc=0 (max 100000)"), "{e}");
         assert!(!root.join(CHECK_RECORD).exists());
     }
 
