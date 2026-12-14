@@ -1006,8 +1006,7 @@ fn pass_record(pass: &Path, name: &str, deps: &Deps) -> Result<PathBuf, String> 
         .rt
         .daemon()
         .ok_or("the container runtime names no daemon")?;
-    let path = (deps.env)("PATH").unwrap_or_default();
-    spira_config::pass_fixtures::create(pass, name, std::process::id(), &daemon, &path)
+    spira_config::pass_fixtures::create(pass, name, std::process::id(), &daemon)
         .map_err(|e| e.to_string())
 }
 

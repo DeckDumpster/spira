@@ -1,7 +1,7 @@
 //! Removes the testenv fixture containers an ordinary pass recorded under its home
 //! ([`spira_config::pass_fixtures`]), by ID on the daemon each record names.
 
-use crate::host::Client;
+use crate::host::{remove_confirmed, Client};
 use spira_config::container_backend::Backend;
 use spira_config::pass_fixtures as records;
 use std::path::{Path, PathBuf};
@@ -23,16 +23,6 @@ impl Left {
     }
 }
 
-/// The client for a record's daemon, found on the search path the record was made with.
-pub fn client(backend: &Backend, path: &str) -> Client {
-    let name = backend.name();
-    let program = std::env::split_paths(path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file())
-        .map_or_else(|| name.to_string(), |p| p.display().to_string());
-    Client::at(backend, &program)
-}
-
 /// The containers on record under `home`, with the ID of each.
 pub fn held(home: &Path) -> Vec<(PathBuf, String)> {
     records::all(home)
@@ -44,7 +34,7 @@ pub fn held(home: &Path) -> Vec<(PathBuf, String)> {
 
 /// Removes every recorded container and drops the records the daemon confirms. Only for a pass
 /// whose processes have ended: a record with no ID is one no client got as far as creating.
-pub fn reap(home: &Path, client: &dyn Fn(&Backend, &str) -> Client) -> Vec<Left> {
+pub fn reap(home: &Path, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
     let found = match records::all(home) {
         Ok(found) => found,
         Err(e) => {
@@ -60,8 +50,10 @@ pub fn reap(home: &Path, client: &dyn Fn(&Backend, &str) -> Client) -> Vec<Left>
         let id = records::id(&record);
         let removed = match &id {
             Ok(None) => Ok(()),
-            Ok(Some(id)) => records::daemon(&record)
-                .and_then(|(backend, path)| client(&backend, &path).remove_container(id)),
+            Ok(Some(id)) => records::daemon(&record).and_then(|backend| {
+                let client = client(&backend);
+                remove_confirmed(&client, id).map_err(|why| client.fault(&why))
+            }),
             Err(e) => Err(e.to_string()),
         }
         .and_then(|()| records::remove(&record).map_err(|e| e.to_string()));
@@ -107,15 +99,13 @@ mod tests {
     }
 
     fn reap_with(home: &Path, runner: Runner) -> Vec<Left> {
-        reap(home, &|backend, _| {
-            Client::scripted(backend, runner.clone())
-        })
+        reap(home, &|backend| Client::scripted(backend, runner.clone()))
     }
 
     fn recorded(tag: &str) -> (testkit::TempDir, PathBuf) {
         let home = testkit::TempDir::new(tag);
         let backend = Backend::parse("docker", ENDPOINT).unwrap();
-        let record = records::create(home.path(), "spira-batch-aa", 7, &backend, "").unwrap();
+        let record = records::create(home.path(), "spira-batch-aa", 7, &backend).unwrap();
         records::set_id(&record, "ours").unwrap();
         (home, record)
     }
@@ -132,7 +122,7 @@ mod tests {
             "{left:?}"
         );
         assert_eq!(records::id(&record).unwrap().as_deref(), Some("ours"));
-        assert_eq!(records::daemon(&record).unwrap().0.name(), "docker");
+        assert_eq!(records::daemon(&record).unwrap().name(), "docker");
         assert!(std::fs::read_to_string(&record).unwrap().contains(ENDPOINT));
 
         let (removing, calls) = daemon(false);
@@ -165,7 +155,7 @@ mod tests {
     #[test]
     fn a_record_no_client_wrote_an_id_into_is_dropped_without_a_call() {
         let home = testkit::TempDir::new("fixture-reap-no-id");
-        let record = records::create(home.path(), "n", 7, &Backend::Podman, "").unwrap();
+        let record = records::create(home.path(), "n", 7, &Backend::Podman).unwrap();
         let none: Runner = Arc::new(|argv: &[String]| panic!("called: {argv:?}"));
         assert_eq!(reap_with(home.path(), none), []);
         assert!(!record.exists());

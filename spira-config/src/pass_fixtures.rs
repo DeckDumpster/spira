@@ -18,14 +18,8 @@ pub fn dir(home: &Path) -> PathBuf {
     home.join(RECORDS)
 }
 
-/// Records that `owner` is about to run `container` on `backend`, found with `path`.
-pub fn create(
-    home: &Path,
-    container: &str,
-    owner: u32,
-    backend: &Backend,
-    path: &str,
-) -> io::Result<PathBuf> {
+/// Records that `owner` is about to run `container` on `backend`.
+pub fn create(home: &Path, container: &str, owner: u32, backend: &Backend) -> io::Result<PathBuf> {
     let dir = dir(home);
     std::fs::create_dir_all(&dir)?;
     let record = dir.join(format!("{container}.{owner}"));
@@ -33,7 +27,7 @@ pub fn create(
         Backend::Podman => "",
         Backend::Docker { endpoint } => endpoint,
     };
-    std::fs::write(&record, format!("{}\n{endpoint}\n{path}\n", backend.name()))?;
+    std::fs::write(&record, format!("{}\n{endpoint}\n", backend.name()))?;
     // Left by an earlier run of the same name and pid; a client refuses to overwrite it.
     remove_if_there(&cid_file(&record))?;
     Ok(record)
@@ -87,13 +81,12 @@ pub fn set_id(record: &Path, id: &str) -> io::Result<()> {
     std::fs::write(cid_file(record), id)
 }
 
-/// The recorded backend and the search path its client was found on.
-pub fn daemon(record: &Path) -> Result<(Backend, String), String> {
+/// The recorded daemon: never the one declared now.
+pub fn daemon(record: &Path) -> Result<Backend, String> {
     let text = std::fs::read_to_string(record).map_err(|e| format!("{}: {e}", record.display()))?;
     let mut lines = text.lines();
     let mut line = || lines.next().unwrap_or_default();
-    let backend = Backend::parse(line(), line())?;
-    Ok((backend, line().to_string()))
+    Backend::parse(line(), line()).map_err(|e| format!("{}: {e}", record.display()))
 }
 
 /// Drops the record. Only for a container the daemon has said it no longer holds.

@@ -240,26 +240,10 @@ fn fixture_check_verb(args: &[String]) -> i32 {
     }
 }
 
-/// `round-vm reap-checks`: removes the check and fixture containers recorded under `$HOME`; a
-/// round executor's `stop` runs it once it has ended the pass's processes.
+/// `round-vm reap-checks`: removes the check, foreign entry and fixture containers recorded under
+/// `$HOME`; a round executor's `stop` runs it once it has ended the pass's processes.
 fn reap_checks_verb() -> i32 {
-    let checks = reap_policy_checks();
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        eprintln!("round-vm reap-checks: HOME is not set, so no pass's records can be read");
-        return 2;
-    };
-    let left = crate::fixtures::reap(std::path::Path::new(&home), &crate::fixtures::client);
-    for l in &left {
-        eprintln!("{}", l.line());
-    }
-    if checks == 0 && !left.is_empty() {
-        return 1;
-    }
-    checks
-}
-
-fn reap_policy_checks() -> i32 {
-    match crate::procs::command("bash")
+    let checks = match crate::procs::command("bash")
         .arg("-c")
         .arg(crate::policy_run::reap_script())
         .counted()
@@ -270,6 +254,24 @@ fn reap_policy_checks() -> i32 {
             eprintln!("round-vm reap-checks: bash: {e}");
             2
         }
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return checks;
+    };
+    let home = std::path::Path::new(&home);
+    let mut left = crate::host::reap_entry_containers(home, &crate::host::Client::of);
+    left.extend(
+        crate::fixtures::reap(home, &crate::host::Client::of)
+            .iter()
+            .map(crate::fixtures::Left::line),
+    );
+    for line in &left {
+        eprintln!("{line}");
+    }
+    if checks == 0 && !left.is_empty() {
+        1
+    } else {
+        checks
     }
 }
 

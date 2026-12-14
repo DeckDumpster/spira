@@ -542,14 +542,37 @@ host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" ent
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#,
-    crate::entry_cid_file!(),
-    r#"
+rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list
 "#,
     round_copy_fn!(),
     container_client_fn!(),
     r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
+# An entry record an earlier pass left is retried on its own daemon, and stays if that fails.
+entry_reap() (
+"#,
+    crate::policy_run::records_client!(),
+    r#"set -a
+for cid_file in "$HOME"/"#,
+    crate::entry_record!(),
+    r#"*.cid; do
+    [ -e "$cid_file" ] || continue
+    rec="${cid_file%.cid}"
+    if [ -s "$cid_file" ] && [ ! -e "$rec" ]; then
+        printf 'round-vm: the CI entry: container %s could not be removed: %s records no daemon; remove the container by hand, then delete %s\n' "$(cat "$cid_file")" "$rec" "$cid_file" >&2
+    else
+        ctr_reap "$rec" "" 'the CI entry' || true
+    fi
+done
+# A podman daemon deletes the id's file with the container, which leaves the daemon file alone.
+for rec in "$HOME"/"#,
+    crate::entry_record!(),
+    r#"*; do
+    case "$rec" in *.cid) continue ;; esac
+    [ -e "$rec.cid" ] || rm -f "$rec"
+done
+)
+entry_reap
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
 ctr_init || exit 2
@@ -610,9 +633,11 @@ t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
 if [ "$image" != "$on_host" ]; then
-timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$HOME/"#,
-    crate::entry_cid_file!(),
-    r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+rec=$(mktemp "$HOME/"#,
+    crate::entry_record!(),
+    r#"-XXXXXX")
+printf 'SPIRA_CONTAINER_BACKEND=%q\nSPIRA_DOCKER_HOST=%q\n' "$ctr_backend" "$ctr_endpoint" > "$rec"
+timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$rec.cid" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 else
     ( cd ~/round-work && timeout -k 5 "$9" bash -c ': > "$2/ci.started"; exec bash -c "$1"' round-vm "$entry" "$res" ) 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 fi
@@ -620,9 +645,7 @@ spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
     # A killed client leaves its container running, which on the host outlives the round.
-    ctr_remove_cid "$HOME/"#,
-    crate::entry_cid_file!(),
-    r#"" >/dev/null 2>&1 || true
+    ctr_remove_cid "${rec:+$rec.cid}" >/dev/null 2>&1 || true
     echo "round-vm: OVER-CAP: guard=ci-entry-cap phase=entry elapsed=${spent}s cap=${9}s — the CI entry ran past the cap" >&2
     echo "over-cap guard=ci-entry-cap phase=entry elapsed=${spent}s cap=${9}s — the CI entry ran past the cap" > "$res/round-fault-kind"
     exit 124
@@ -9916,7 +9939,7 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#""${ctr_argv[@]}" run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains("\"${ctr_argv[@]}\" run --cidfile \"$rec.cid\" --rm -v \"$HOME/round-work:$workdir:Z\" -w \"$workdir\" --pids-limit \"$pids_limit\" \"${cache[@]}\" \"${deny[@]}\" \"$image\" bash -c ': > .runtime/spira/batch-results/ci.started; printf \"round-vm: container pids.max %s\\n\" \"$(cat /sys/fs/cgroup/pids.max 2>&1)\"; exec bash -c \"$1\"' round-vm \"$entry\" 2>&1"));
         let marker = format!(
             "bash -c ': > {}{CI_STARTED_FILE}; ",
             REMOTE_RESULTS.trim_start_matches("round-work/")
@@ -12042,6 +12065,99 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             let found: Vec<&str> = script.lines().filter(|l| tee_words(l) > 0).collect();
             assert!(found.is_empty(), "{name}: {found:?}");
         }
+    }
+
+    #[test_id(tazhion)]
+    #[test]
+    fn a_foreign_pass_retries_the_entry_container_an_earlier_one_left_before_discarding_its_record()
+    {
+        let (from_start, _) = FOREIGN_SCRIPT.split_once("\nctr_init || exit 2\n").unwrap();
+        for (refuses, kept) in [(true, 1), (false, 0)] {
+            let home = TempDir::new();
+            let bin = TempDir::new();
+            testkit::write_exe(
+                bin.path().join("docker"),
+                &format!(
+                    "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
+                ),
+            );
+            let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+            let fixed = "export PATH=\"";
+            let at = from_start.find(fixed).unwrap();
+            let end = at + from_start[at..].find('\n').unwrap();
+            let script = format!(
+                "set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 100 25 26 podman '' 29 30\n{}export PATH=\"{path}\"{}\n",
+                &from_start[..at],
+                &from_start[end..]
+            );
+            fs::write(home.path().join("round-entry.cid"), "earlier").unwrap();
+            fs::write(
+                home.path().join("round-entry"),
+                "SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST=unix:///earlier.sock\n",
+            )
+            .unwrap();
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, &path, &script);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+            let calls = fs::read_to_string(home.path().join("calls")).unwrap_or_default();
+            assert!(
+                calls.contains("-H unix:///earlier.sock rm --force --volumes earlier"),
+                "{calls} / {err}"
+            );
+            let held: Vec<String> = fs::read_dir(home.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("round-entry") && n.ends_with(".cid"))
+                .collect();
+            assert_eq!(held.len(), kept, "{held:?} / {err}");
+            assert_eq!(home.path().join("round-entry").exists(), refuses);
+            if refuses {
+                assert!(err.contains("earlier could not be removed"), "{err}");
+                let record = home.path().join(held[0].trim_end_matches(".cid"));
+                assert!(fs::read_to_string(record).unwrap().contains("earlier.sock"));
+                let left = crate::host::reap_entry_containers(home.path(), &|b| {
+                    crate::host::Client::scripted(
+                        b,
+                        std::sync::Arc::new(|_| Ok(crate::host::reply(1, "", "down"))),
+                    )
+                });
+                assert!(
+                    left[0].contains("earlier"),
+                    "a kept record is still reaped: {left:?}"
+                );
+            }
+        }
+    }
+
+    #[test_id(tojnj25)]
+    #[test]
+    fn a_foreign_entry_cut_at_the_cap_removes_the_container_it_recorded() {
+        let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
+        let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
+        let entry = &FOREIGN_SCRIPT[FOREIGN_SCRIPT.find("\nphase entry\n").unwrap()..];
+        let home = TempDir::new();
+        let bin = TempDir::new();
+        testkit::write_exe(
+            bin.path().join("docker"),
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --cidfile ] && printf cut-id > \"$2\"; shift; done\n",
+        );
+        let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+        // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
+        let script = format!(
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
+            &FOREIGN_SCRIPT[from..to],
+        );
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, &path, &script);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(124), "{err}");
+        let calls = fs::read_to_string(home.path().join("calls")).unwrap();
+        assert!(
+            calls.contains("-H unix:///d.sock rm --force --volumes cut-id"),
+            "{calls} / {err}"
+        );
     }
 
     #[test_id(t7hlvaj)]
