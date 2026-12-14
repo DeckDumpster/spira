@@ -252,9 +252,9 @@ mod tests {
         let mut req = request(dir.path());
         req.env = env_of_needs(&["docker-rootless".into()]);
         req.argv = vec!["printenv".into(), "SPIRA_DOCKER_HOST".into()];
-        let image_dir = system_paths::round_docker_host!()
-            .trim_start_matches("unix://")
-            .trim_end_matches("/spira-test-docker.sock");
+        let image_dir = Path::new(system_paths::round_docker_host!().trim_start_matches("unix://"))
+            .parent()
+            .unwrap();
         for (named, expected) in [
             (None, system_paths::round_docker_host!()),
             (
