@@ -40,6 +40,8 @@ finish_pass() {
 echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -n "$a_round" ] && echo "$verb $a_round" >> "$EX/pass-calls"
 [ -e "$EX/down-at-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
+# One call, held until the test writes to the gate.
+if mv "$EX/pause-$verb-$a_round" "$EX/gate" 2>/dev/null; then touch "$EX/paused"; timeout 60 cat "$EX/gate" >/dev/null; fi
 case $verb in
 driver) [ -e "$EX/driver" ] || exit 1; cat "$EX/driver" ;;
 image) if [ -e "$EX/images/$a_tag" ]; then echo present; else echo absent; fi ;;
@@ -1335,4 +1337,142 @@ fn the_job_an_executor_is_handed_names_the_controllers_network_profile_on_run_an
         let body = std::fs::read_to_string(f.executor().join(job)).unwrap();
         assert!(body.contains("\"testenv_network\":\"offline\""), "{body}");
     }
+}
+
+fn end_pass(f: &Fixture, repo: &str, pass: &str) {
+    let out = f.round_vm(&["end-pass", "--repo", repo, "--pass", pass, "--ack"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+fn owed(f: &Fixture) -> String {
+    std::fs::read_to_string(f.state().join("executor-owed")).unwrap_or_default()
+}
+
+fn owed_line(adapter: &Path, pass: &str, stop: u8) -> String {
+    format!("{}\t{pass}\t{stop}\n", adapter.display())
+}
+
+fn owe_while_down(f: &Fixture, executor: &Path, repo: &str, pass: &str) {
+    put(executor, "down-at-ack");
+    end_pass(f, repo, pass);
+    std::fs::remove_file(executor.join("down-at-ack")).unwrap();
+}
+
+/// An `end-pass` held inside its settle's `ack` of `owed_pass`, until `lift`.
+struct PausedSettle {
+    child: testkit::ChildGuard,
+    gate: PathBuf,
+}
+
+impl PausedSettle {
+    fn on(f: &Fixture, owed_pass: &str) -> PausedSettle {
+        let gate = f.executor().join("gate");
+        let made = Command::new("mkfifo")
+            .arg(f.executor().join(format!("pause-ack-{owed_pass}")))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let child = testkit::ChildGuard::spawn(
+            f.command(&["end-pass", "--repo", REPO, "--pass", "settler", "--ack"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
+        wait_for(&f.executor().join("paused"));
+        PausedSettle { child, gate }
+    }
+
+    fn lift(mut self) {
+        std::fs::write(&self.gate, "go\n").unwrap();
+        assert_eq!(self.child.wait().code(), Some(0));
+    }
+}
+
+#[test_id(t0bqp82)]
+#[test]
+fn a_release_owed_while_an_older_one_is_being_settled_stays_owed_and_is_made_later() {
+    let f = Fixture::new("exec-owed-race");
+    owe_while_down(&f, &f.executor(), REPO, "old.p1");
+    let settle = PausedSettle::on(&f, "old.p1");
+    owe_while_down(&f, &f.executor(), REPO, "new.p1");
+    settle.lift();
+    assert_eq!(owed(&f), owed_line(&f.adapter(), "new.p1", 0));
+    end_pass(&f, REPO, "later");
+    assert!(f.executor().join("acked-new.p1").exists(), "{}", f.calls());
+    assert_eq!(owed(&f), "");
+}
+
+#[test_id(t08x1aq)]
+#[test]
+fn a_duplicate_of_a_release_being_settled_stays_owed_and_no_second_settle_joins_it() {
+    let f = Fixture::new("exec-owed-duplicate");
+    owe_while_down(&f, &f.executor(), REPO, "old.p1");
+    let settle = PausedSettle::on(&f, "old.p1");
+    owe_while_down(&f, &f.executor(), REPO, "old.p1");
+    let asked = f.pass_calls("ack", "old.p1");
+    end_pass(&f, REPO, "bystander");
+    assert_eq!(f.pass_calls("ack", "old.p1"), asked, "{}", f.calls());
+    settle.lift();
+    assert_eq!(owed(&f), owed_line(&f.adapter(), "old.p1", 0));
+    end_pass(&f, REPO, "later");
+    assert_eq!(owed(&f), "");
+}
+
+#[test_id(t5hell2)]
+#[test]
+fn another_repositorys_release_recorded_during_a_settle_stays_owed_and_is_made_by_it() {
+    let f = Fixture::new("exec-owed-two-repos");
+    let other = f.dir.path().join("other-executor");
+    std::fs::create_dir_all(&other).unwrap();
+    let adapter = f.dir.path().join("other-adapter");
+    testkit::write_exe(
+        &adapter,
+        &ADAPTER.replacen("EX=\"$1\"; shift", &format!("EX={other:?}"), 1),
+    );
+    let config = f.dir.path().join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[repo.other]\npath = {:?}\nmode = \"push\"\nround_executor = {adapter:?}\n",
+        f.tree()
+    ));
+    std::fs::write(&config, text).unwrap();
+    owe_while_down(&f, &f.executor(), REPO, "old.p1");
+    let settle = PausedSettle::on(&f, "old.p1");
+    owe_while_down(&f, &other, "other", "theirs.p1");
+    settle.lift();
+    assert_eq!(owed(&f), owed_line(&adapter, "theirs.p1", 0));
+    end_pass(&f, "other", "later");
+    assert!(other.join("acked-theirs.p1").exists());
+    assert_eq!(owed(&f), "");
+}
+
+#[test_id(tws0azs)]
+#[test]
+fn a_release_owed_by_a_controller_that_exited_is_made_once_by_a_later_run() {
+    let f = ready("exec-owed-restart");
+    owe_while_down(&f, &f.executor(), REPO, "old.p1");
+    std::fs::remove_file(f.executor().join("pass-calls")).unwrap();
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(f.pass_calls("ack", "old.p1"), 1);
+    assert_eq!(owed(&f), "");
+}
+
+#[test_id(t0wkamy)]
+#[test]
+fn a_release_whose_settle_fails_keeps_its_stop_flag_and_is_made_when_the_executor_answers() {
+    let f = Fixture::new("exec-owed-failed");
+    put(&f.executor(), "down-at-ack");
+    let out = f.round_vm(&["end-pass", "--repo", REPO, "--pass", "old.p1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    end_pass(&f, REPO, "old.p2");
+    assert_eq!(
+        owed(&f),
+        owed_line(&f.adapter(), "old.p1", 1) + &owed_line(&f.adapter(), "old.p2", 0)
+    );
+    std::fs::remove_file(f.executor().join("down-at-ack")).unwrap();
+    let stops = f.pass_calls("stop", "old.p1");
+    end_pass(&f, REPO, "later");
+    assert_eq!(f.pass_calls("stop", "old.p1"), stops + 1);
+    assert!(f.executor().join("acked-old.p1").exists());
+    assert_eq!(owed(&f), "");
 }
