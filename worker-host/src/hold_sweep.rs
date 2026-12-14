@@ -1,11 +1,11 @@
-//! `hold-sweep.observe`, `.start`, `.case`, `.file` and `.record`: what the sweep decides from
-//! besides the store, the diagnosis cases it keeps, and what it files.
+//! `hold-sweep.observe`, `.start`, `.case` and `.record`: what the sweep decides from
+//! besides the store, and the diagnosis cases it keeps.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use deciders::hold_sweep::{
-    stem, Answer, CaseCall, CaseOp, CaseState, CaseView, Filing, Observed, Record, Start, Sweep,
+    stem, Answer, CaseCall, CaseOp, CaseState, CaseView, Observed, Record, Start, Sweep,
     VerdictKind,
 };
 use reconciler::hold_sweep::{Filing as Bead, FilingKind};
@@ -254,19 +254,6 @@ impl Hold<'_> {
         }
     }
 
-    /// Files a bead through the incident intake.
-    pub fn hold_sweep_file(&self, input: &str) -> Result<String, String> {
-        let f: Filing = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.hold_sweep_config(f.now)?.file_bead(&Bead {
-            kind: FilingKind::Incident {
-                reference: &f.reference,
-            },
-            title: &f.title,
-            body: &f.body,
-            repo: &f.repo,
-        })
-    }
-
     pub fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
         let rec: Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let endpoint = Some(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")?)
@@ -394,7 +381,6 @@ mod tests {
         for run in [
             Hold(&world).hold_sweep_case("{"),
             Hold(&world).hold_sweep_start("{"),
-            Hold(&world).hold_sweep_file("{"),
             Hold(&world).hold_sweep_record("{"),
         ] {
             assert!(run.is_err());

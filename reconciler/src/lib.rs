@@ -461,7 +461,7 @@ impl Config {
         }
     }
 
-    /// Files what the hold sweep asks for: an incident-lane bead (the diagnosing session's call, or an incident), or a request to a persona.
+    /// Files what the hold sweep asks for: an incident-lane bead (the diagnosing session's call), or a request to a persona.
     pub fn file_bead(&self, f: &hold_sweep::Filing) -> Result<String, String> {
         use hold_sweep::FilingKind;
         let incident = |reference: &str, cause: &str, labels: &str| match &self.host {
@@ -478,7 +478,6 @@ impl Config {
             FilingKind::Diagnosis { labels, reference } => {
                 incident(reference, "hold-diagnosis", labels)
             }
-            FilingKind::Incident { reference } => incident(reference, "hold-harness-defect", ""),
             FilingKind::Request { persona } => self
                 .lc(&[
                     "work",

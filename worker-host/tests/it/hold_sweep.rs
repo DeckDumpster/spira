@@ -57,7 +57,8 @@ fn with_the_program_not_running_the_look_fails_naming_it_and_another_task_runs()
     let why = said[at].1.as_ref().unwrap_err();
     assert!(why.contains(PROGRAM), "{why}");
     assert!(
-        said.iter().all(|(n, _)| n != hs::START && n != hs::FILE),
+        said.iter()
+            .all(|(n, _)| n != hs::START && n != "store.call"),
         "{said:#?}"
     );
     assert!(other_task_ran_after(&said, at), "{said:#?}");
