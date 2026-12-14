@@ -197,7 +197,9 @@ container_backend = podman
 
 Three optional answers register the home repository in the same step: `home_repo_path` (its checkout),
 `home_repo_land` (`push`, `pr` or `queue.local`; `push` when omitted) and `home_repo_base` (`origin/main`
-when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest.
+when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest. One of them,
+`metrics_alarm_addr`, is where Grafana posts its alerts: `auto:9433` (the default) is this host's routed
+address. A container cannot reach loopback, so Grafana does not start on a loopback or wildcard value.
 
 A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
 `tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model`, `agent` and a `lease`

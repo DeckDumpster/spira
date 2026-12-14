@@ -31,6 +31,8 @@ sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"
 tsd = { path = "../tsd" }
 mail = { path = "../mail" }
+# The netlink socket address changes arrive on.
+libc = "0.2"
 runtime = { path = "../runtime" }
 reconciler-engine = { path = "../reconciler-engine" }
 spira-desired-state = { path = "../desired-state" }

@@ -36,6 +36,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
         labels:
           spira_page: "true"
+          spira_rule: spira-gate-unit-test-recompiled
         annotations:
           summary: 'gate {{ $labels.repo }} recompiled inside its unit test phase for {{ printf "%.0f" $values.B.Value }}s'
         notification_settings:

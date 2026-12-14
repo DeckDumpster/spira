@@ -6,5 +6,7 @@ contactPoints:
       - uid: spira-page-webhook
         type: webhook
         settings:
-          url: $__env{SPIRA_PAGE_URL}
+          url: $__env{SPIRA_ALARM_URL}
           httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: $__file{/run/alarm-token}

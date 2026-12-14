@@ -1,4 +1,4 @@
-// covers: incident/src/alarm.rs
+// covers: incident/src/alarm.rs incident/src/grafana.rs
 //! An incident alarm's standing condition as one retained value on `alarm/<reference>`, against a
 //! real broker.
 #[macro_use]
@@ -529,4 +529,195 @@ fn incident_alarm_for_a_reference_whose_bead_is_closed_files_nothing() {
     let beads: Vec<Value> = serde_json::from_str(&lane.beads()).unwrap();
     assert_eq!(beads.len(), 1, "no second incident: {beads:?}");
     assert_eq!(lane.store.ok(&["incidents", "list"]).trim(), "[]");
+}
+
+/// `incident grafana-alarms` on a loopback port over `broker`, with its state under `dir`.
+struct GrafanaReceiver {
+    _child: testkit::ChildGuard,
+    addr: String,
+}
+
+const TOKEN: &str = "fixture-token";
+
+impl GrafanaReceiver {
+    fn start(broker: &Broker, dir: &testkit::TempDir) -> GrafanaReceiver {
+        std::fs::create_dir_all(dir.join("release/bin")).unwrap();
+        std::fs::write(dir.join("grafana-alarm.credential"), TOKEN).unwrap();
+        let env = spira_config::process::fixture_metrics_env(
+            dir,
+            "",
+            &[
+                ("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()),
+                ("SPIRA_RUN", dir.path().to_str().unwrap()),
+                ("SPIRA_METRICS_DATA", dir.path().to_str().unwrap()),
+                ("SPIRA_METRICS_ALARM_ADDR", "127.0.0.1:0"),
+                ("SPIRA_PUB_CONNECT_DEADLINE_MS", "60000"),
+            ],
+        );
+        let mut command = std::process::Command::new(testkit::bin_exe("incident"));
+        command
+            .arg("grafana-alarms")
+            .env_clear()
+            .envs(env)
+            .env("SPIRA_RELEASE", dir.join("release"))
+            .env("HOME", dir.path())
+            .stdout(Stdio::piped());
+        let mut child = testkit::ChildGuard::spawn(&mut command);
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.pipes().0.unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let addr = line
+            .trim()
+            .strip_prefix("grafana-alarms: listening on ")
+            .unwrap_or_else(|| panic!("not listening: {line:?}"))
+            .to_string();
+        GrafanaReceiver {
+            _child: child,
+            addr,
+        }
+    }
+
+    /// The status of one webhook POST carrying `alerts`.
+    fn post(&self, token: &str, alerts: &[Value]) -> u16 {
+        use std::io::{Read as _, Write as _};
+        let body = serde_json::json!({ "status": "firing", "alerts": alerts }).to_string();
+        let mut stream = std::net::TcpStream::connect(&self.addr).unwrap();
+        write!(
+            stream,
+            "POST /grafana HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+}
+
+/// One alert of a webhook body, as Grafana 11 writes it.
+fn alert(status: &str, unit: &str, reading: u32) -> Value {
+    serde_json::json!({
+        "status": status,
+        "labels": {"alertname": "Restart over bound", "spira_rule": "spira-restart", "unit": unit},
+        "annotations": {"summary": format!("{unit} took {reading}s")},
+        "startsAt": "2026-01-02T03:04:05.5Z",
+        "endsAt": "0001-01-01T00:00:00Z",
+        "fingerprint": format!("fp-{unit}"),
+    })
+}
+
+fn grafana_topics(broker: &Broker) -> Vec<(String, Value)> {
+    alarms(broker)
+        .into_iter()
+        .filter(|(t, _)| t.starts_with("alarm/grafana/"))
+        .collect()
+}
+
+#[test_id(tr3k73c)]
+#[test]
+fn a_firing_grafana_rule_is_one_retained_value_until_it_resolves() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 90)]), 200);
+
+    let first = grafana_topics(&broker);
+    let [(topic, value)] = first.as_slice() else {
+        panic!("one firing rule: {first:?}")
+    };
+    assert_eq!(topic, "alarm/grafana/spira-restart");
+    assert_eq!(value["title"], "Restart over bound", "{value}");
+    assert_eq!(value["summary"], "a took 90s", "{value}");
+    assert_eq!(value["state"], "firing", "{value}");
+    assert_eq!(value["text"], "Restart over bound: a took 90s", "{value}");
+    assert_eq!(value["since"], 1_767_323_045_i64, "{value}");
+    assert!(value["at"].as_i64().is_some_and(|at| at > 0), "{value}");
+
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 95)]), 200);
+    assert_eq!(
+        grafana_topics(&broker),
+        first,
+        "a repeat changes nothing a subscriber sees"
+    );
+
+    assert_eq!(receiver.post(TOKEN, &[alert("resolved", "a", 95)]), 200);
+    assert_eq!(grafana_topics(&broker), vec![]);
+}
+
+#[test_id(tzwbadz)]
+#[test]
+fn a_rule_firing_for_two_label_sets_is_cleared_when_both_have_resolved() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-sets"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "b", 2)]), 200);
+    let both = grafana_topics(&broker);
+    assert_eq!(both[0].1["summary"], "a took 1s; b took 2s", "{both:?}");
+
+    drop(receiver);
+    broker.restart();
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    assert_eq!(receiver.post(TOKEN, &[alert("resolved", "a", 1)]), 200);
+    let one = grafana_topics(&broker);
+    assert_eq!(
+        one[0].1["summary"], "b took 2s",
+        "a restart forgets no firing set: {one:?}"
+    );
+    assert_eq!(one[0].1["since"], both[0].1["since"]);
+
+    assert_eq!(receiver.post(TOKEN, &[alert("resolved", "b", 2)]), 200);
+    assert_eq!(grafana_topics(&broker), vec![]);
+}
+
+#[test_id(tzts7q3)]
+#[test]
+fn a_notification_the_broker_did_not_take_or_without_the_token_is_refused() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-refused"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+
+    assert_eq!(receiver.post("wrong", &[alert("firing", "a", 1)]), 401);
+    assert_eq!(grafana_topics(&broker), vec![]);
+
+    broker.stop();
+    assert_eq!(
+        receiver.post(TOKEN, &[alert("firing", "a", 1)]),
+        503,
+        "so Grafana sends it again"
+    );
+    broker.restart();
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
+    assert_eq!(grafana_topics(&broker).len(), 1);
+}
+
+#[test_id(tau1la4)]
+#[test]
+fn a_broker_that_lost_a_firing_rule_is_told_again_with_no_new_notification() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-again"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    assert_eq!(receiver.post(TOKEN, &[alert("firing", "a", 1)]), 200);
+    let first = grafana_topics(&broker);
+
+    broker.restart();
+
+    let mut heard = testkit::broker::Subscriber::to(broker.socket(), &["alarm/grafana/+"]);
+    assert_eq!(heard.recv().topic, first[0].0);
+    assert_eq!(grafana_topics(&broker), first);
+}
+
+#[test_id(tiyy0gb)]
+#[test]
+fn a_request_that_never_finishes_is_answered_and_dropped() {
+    use std::io::{Read as _, Write as _};
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("grafana-alarm-slow"));
+    let receiver = GrafanaReceiver::start(&broker, &d);
+    let mut stream = std::net::TcpStream::connect(&receiver.addr).unwrap();
+    stream.write_all(b"POST /grafana HTTP/1.1\r\n").unwrap();
+
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+
+    assert!(reply.starts_with("HTTP/1.1 400 "), "{reply:?}");
 }

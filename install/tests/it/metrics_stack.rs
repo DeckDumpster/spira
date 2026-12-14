@@ -236,11 +236,14 @@ exit 0
     fn command(&self, args: &[&str]) -> Command {
         let spira = testkit::manifest_dir().join("../spira");
         let part = *args.iter().find(|a| **a != "stop").unwrap();
-        std::fs::write(
-            self.dir.join("execstop.sh"),
-            exec_stop(part, &self.dir.join("prod")),
-        )
-        .unwrap();
+        // The receiver is no container, so its unit has no ExecStop.
+        if part != "alarms" {
+            std::fs::write(
+                self.dir.join("execstop.sh"),
+                exec_stop(part, &self.dir.join("prod")),
+            )
+            .unwrap();
+        }
         let mut c = Command::new("bash");
         c.arg(spira.join("metrics-stack.sh"))
             .args(args)
@@ -262,6 +265,7 @@ exit 0
             .env("SPIRA_METRICS_FLUSH_MINUTES", "5")
             .env("SPIRA_OTEL_KEEP_DAYS", "7")
             .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
+            .env("SPIRA_METRICS_ALARM_ADDR", "192.0.2.7:9433")
             .env("XDG_RUNTIME_DIR", self.dir.join("xdg"))
             .stdin(Stdio::null());
         c
@@ -554,5 +558,169 @@ fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
         ],
         "{}",
         stderr(&out)
+    );
+}
+
+/// The contact point's target the launcher must never invent.
+const DEAD_ADDRESS: &str = "127.0.0.1:9/unconfigured";
+
+#[test_id(t0e41w3)]
+#[test]
+fn grafana_is_not_started_without_a_target_its_alerts_can_reach() {
+    for target in [
+        None,
+        Some(""),
+        Some("127.0.0.1:9433"),
+        Some("0.0.0.0:9433"),
+        Some("192.0.2.7"),
+    ] {
+        let u = Unit::new("podman", "exit 0");
+        let mut command = u.command(&["grafana"]);
+        match target {
+            Some(t) => command.env("SPIRA_METRICS_ALARM_ADDR", t),
+            None => command.env_remove("SPIRA_METRICS_ALARM_ADDR"),
+        };
+
+        let out = command.output().unwrap();
+
+        assert_eq!(out.status.code(), Some(2), "{target:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("SPIRA_METRICS_ALARM_ADDR"),
+            "{target:?}: {}",
+            stderr(&out)
+        );
+        assert!(
+            !u.log("client.log").iter().any(|c| c.contains(" run ")),
+            "{target:?}: {:?}",
+            u.log("client.log")
+        );
+    }
+}
+
+#[test_id(tbyqwk0)]
+#[test]
+fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+
+    let out = u.run(&["grafana"]);
+
+    let calls = u.log("client.log");
+    let run = calls
+        .iter()
+        .find(|c| c.contains(" run "))
+        .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
+    assert!(
+        run.contains("-e SPIRA_ALARM_URL=http://192.0.2.7:9433/grafana "),
+        "{run}"
+    );
+    let credential = u.dir.join("data/grafana-alarm.credential");
+    assert!(
+        run.contains(&format!("-v {}:/run/alarm-token:ro ", credential.display())),
+        "{run}"
+    );
+    let token = std::fs::read_to_string(&credential).unwrap();
+    assert!(token.len() >= 24 && !run.contains(&token), "{run}");
+    assert!(!calls.iter().any(|c| c.contains(DEAD_ADDRESS)), "{calls:?}");
+}
+
+#[test_id(t27b0gv)]
+#[test]
+fn the_alarms_unit_runs_the_receiver_only_on_an_address_a_container_can_reach() {
+    let u = Unit::new("podman", "exit 0");
+    testkit::write_exe(
+        u.dir.join("bin/incident"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}/incident.log\"\n",
+            u.dir.display()
+        ),
+    );
+
+    let out = u.run(&["alarms"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(u.log("incident.log"), ["grafana-alarms"]);
+    let refused = u
+        .command(&["alarms"])
+        .env("SPIRA_METRICS_ALARM_ADDR", "127.0.0.1:9433")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert_eq!(u.log("incident.log").len(), 1);
+}
+
+#[test_id(tybk6to)]
+#[test]
+fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+    testkit::write_exe(
+        u.dir.join("bin/incident"),
+        "#!/bin/sh\n[ \"$*\" = 'grafana-alarms address' ] && echo 192.0.2.9:9433\n",
+    );
+
+    let out = u
+        .command(&["grafana"])
+        .env("SPIRA_METRICS_ALARM_ADDR", "auto:9433")
+        .output()
+        .unwrap();
+
+    let calls = u.log("client.log");
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("-e SPIRA_ALARM_URL=http://192.0.2.9:9433/grafana ")),
+        "{calls:?} {}",
+        stderr(&out)
+    );
+}
+
+#[test_id(tdyrur1)]
+#[test]
+fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {
+    let dir = testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let contact = read("contact-points.yaml");
+    let name = contact
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("name: "))
+        .expect("a contact point");
+    assert_eq!(contact.matches("name: ").count(), 1, "{contact}");
+    assert!(
+        contact.contains("url: $__env{SPIRA_ALARM_URL}"),
+        "{contact}"
+    );
+    assert!(
+        contact.contains("authorization_credentials: $__file{/run/alarm-token}"),
+        "{contact}"
+    );
+
+    let mut uids = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        if !text.contains("rules:") {
+            continue;
+        }
+        for rule in text.split("      - uid: ").skip(1) {
+            let uid = rule.lines().next().unwrap().trim();
+            let field = |key: &str| {
+                rule.lines()
+                    .find_map(|l| l.trim().strip_prefix(key))
+                    .map(str::trim)
+            };
+            assert_eq!(field("receiver:"), Some(name), "{uid}");
+            assert_eq!(field("spira_rule:"), Some(uid), "{uid}");
+            uids.push(uid.to_string());
+        }
+    }
+    uids.sort();
+    assert_eq!(
+        uids,
+        [
+            "spira-forge-calls-without-a-cause",
+            "spira-forge-check-delivery-over-bound",
+            "spira-forge-issue-delivery-over-bound",
+            "spira-gate-unit-test-recompiled",
+            "spira-restart-downtime-over-bound",
+            "spira-restart-downtime-without-bound",
+        ]
     );
 }
