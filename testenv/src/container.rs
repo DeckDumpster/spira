@@ -13,6 +13,7 @@ use spira_config::container_backend::Backend;
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::recipe::HAND_BUILD;
 use spira_config::testenv_network::{Network, OFFLINE_NETWORK};
+use spira_config::testenv_security::FixtureSecurity;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,8 +50,6 @@ pub const ISOLATED_NETWORK: &str = "pasta:-T,none,--no-map-gw";
 pub const ISOLATED_NETWORK_ROOTFUL: &str = "bridge";
 /// Docker's default bridge; a rootless daemon's bridge is inside its own network namespace, so the host's loopback is not on it.
 pub const DOCKER_NETWORK: &str = "bridge";
-const PODMAN_LIFT_SYSTEM_PATHS: &str = "unmask=/proc/*";
-const DOCKER_LIFT_SYSTEM_PATHS: &str = "systempaths=unconfined";
 pub const DEFAULT_NAME: &str = "spira-testenv";
 /// Every container `up` starts carries it, so admission counts every caller's containers.
 pub const TESTENV_LABEL: &str = "spira.testenv=1";
@@ -168,6 +167,7 @@ pub struct Conf {
     pub cpus: Option<String>,
     pub pids_limit: u64,
     pub network: Network,
+    pub security: FixtureSecurity,
     pub queue_timeout: u64,
     pub queue_poll: u64,
     pub heartbeat: u64,
@@ -199,6 +199,7 @@ impl Conf {
             cpus: valid_cpus(&cfg("SPIRA_TESTENV_CPUS")?),
             pids_limit: cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,
             network: Network::declared()?,
+            security: FixtureSecurity::declared()?,
             queue_timeout: cfg_parse::<i64>("SPIRA_TESTENV_QUEUE_TIMEOUT")?.max(0) as u64,
             queue_poll: cfg_parse::<i64>("SPIRA_TESTENV_QUEUE_POLL")?.max(1) as u64,
             heartbeat: num("SPIRA_TESTENV_BUILD_HEARTBEAT").unwrap_or(60).max(1) as u64,
@@ -1289,24 +1290,21 @@ impl Driver<'_> {
             ));
             return 1;
         }
-        let (init_options, lift_system_paths): (Vec<String>, &str) = if self.docker() {
-            (
-                [
-                    "--tmpfs",
-                    system_paths::RUN,
-                    "--tmpfs",
-                    &format!("{}/lock", system_paths::RUN),
-                    "--tmpfs",
-                    system_paths::TMP,
-                    "-e",
-                    "container=docker",
-                ]
-                .map(s)
-                .into(),
-                DOCKER_LIFT_SYSTEM_PATHS,
-            )
+        let init_options: Vec<String> = if self.docker() {
+            [
+                "--tmpfs",
+                system_paths::RUN,
+                "--tmpfs",
+                &format!("{}/lock", system_paths::RUN),
+                "--tmpfs",
+                system_paths::TMP,
+                "-e",
+                "container=docker",
+            ]
+            .map(s)
+            .into()
         } else {
-            (vec![s("--systemd=true")], PODMAN_LIFT_SYSTEM_PATHS)
+            vec![s("--systemd=true")]
         };
         let mut img = img;
         let mut fixture_image = None;
@@ -1336,15 +1334,6 @@ impl Driver<'_> {
         .into_iter()
         .chain(init_options)
         .chain([
-            // THE CALLER'S LOGINUID IS NOT THE CONTAINER'S BUSINESS. podman 4.x (the EC2 round
-            // image's) hands the container the loginuid of whoever ran it — 0 under an ssh
-            // session — and changing a set loginuid needs CAP_AUDIT_CONTROL, which the default
-            // set lacks. pam_loginuid in user@1001's PAM stack then fails the session
-            // (224/PAM: "Error writing /proc/self/loginuid: Operation not permitted") and
-            // there is no `systemctl --user`. Seen on a round instance; the same container
-            // started from a service (loginuid unset) or with this capability came up.
-            s("--cap-add"),
-            s("AUDIT_CONTROL"),
             s(crate::runtime::PIDS_LIMIT_FLAG),
             pids_limit.to_string(),
             s("--network"),
@@ -1353,20 +1342,8 @@ impl Driver<'_> {
             s(TESTENV_LABEL),
             s("--volume"),
             format!("{checkout}:{CONTAINER_CHECKOUT}:z"),
-            // Test binaries run under bwrap here too (tools/test-sandbox/runner), and the kernel
-            // refuses bwrap a fresh /proc ("Can't mount proc on /newroot/proc: Operation not
-            // permitted") while any of podman's masks or read-only binds sits over the
-            // container's — /proc/sys's read-only bind alone is enough. So every one is lifted,
-            // rootless and rootful alike. Rootful is the round VMs' podman (the round runs as
-            // root there); under it this also hands the container's root a writable /proc/sys.
-            s("--security-opt"),
-            s(lift_system_paths),
-            // Rootful podman confines the container with AppArmor's containers-default, which
-            // denies mount and grants no userns, so bwrap could make neither its namespace nor
-            // its mounts. Rootless podman applies no profile; this names that for both.
-            s("--security-opt"),
-            s("apparmor=unconfined"),
         ])
+        .chain(self.conf.security.args(self.host.backend()))
         // For a caller that runs containers inside this one: the inner network needs a tap
         // device, and the runtime's sethostname is refused by the default seccomp profile
         // without CAP_SYS_ADMIN.
