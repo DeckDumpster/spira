@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod alarm;
+pub mod bins;
 pub mod ci_yield;
 pub mod cli;
 pub mod config;

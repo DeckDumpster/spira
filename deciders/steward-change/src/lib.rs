@@ -1,7 +1,7 @@
 //! STEWARD CHANGE: a submitted tip its repository's brief selects gets a steward pass, at submit
 //! and beside the gate. A tip with no verdict by the pass's deadline is one retained condition on
 //! `watch/steward-change/<item>`; it stays out of landing, which the landing paths hold. An
-//! express or hand-landed item is read after it lands, and every selected landing is recorded
+//! express, operator-filed or hand-landed item is read after it lands, and every selected landing is recorded
 //! with whether it had captures. A tip that could not be read is said only once every read of it
 //! has failed for the reconciler grace and its deadline has passed.
 //!
@@ -121,6 +121,7 @@ pub struct Item {
     pub base: String,
     pub repo: String,
     pub title: String,
+    pub external_ref: String,
     pub priority: u8,
     /// When the tip was submitted.
     pub ready_ms: u64,
@@ -136,17 +137,22 @@ pub struct Item {
 }
 
 impl Item {
+    /// Lands without waiting on a verdict, and is read after it lands.
+    fn unheld(&self) -> bool {
+        self.express || drafts::issue::trusted_ref(&self.external_ref)
+    }
+
     fn wants_pass(&self) -> bool {
         let owed = if self.landed {
             self.read_after
         } else {
-            !self.express
+            !self.unheld()
         };
         owed && self.pass.is_none() && !self.judged
     }
 
     fn held(&self) -> bool {
-        !self.landed && !self.express && !self.judged
+        !self.landed && !self.unheld() && !self.judged
     }
 }
 

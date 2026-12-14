@@ -277,30 +277,43 @@ pub enum Passed {
     Unselected,
     /// The steward read this tip: land it as it is, since any new tip is unread.
     Fits,
-    /// Express or break-glass: never held, read after it lands.
+    /// Express, break-glass or an operator-filed issue's: never held, read after it lands.
     Skipped,
 }
 
 /// What a landing path does about `admission`: whether the item passes, and the fact it records,
-/// once a tip, for the scheduler's steward-change task. `bypass` is asked only of a held tip.
+/// once a tip, for the scheduler's steward-change task. `bypass` and `external_ref` are asked only
+/// of a held tip. An operator's issue admits a tip with no verdict, never one the steward returned.
 pub fn settle<'a>(
     id: &str,
     tip: &str,
     from: &str,
     admission: Admission,
     bypass: impl FnOnce() -> Option<&'a str>,
+    external_ref: impl FnOnce() -> Result<Option<String>, String>,
 ) -> (Result<Passed, String>, Option<(FactKind, String)>) {
     let (selection, facts) = match admission {
         Admission::Unselected => return (Ok(Passed::Unselected), None),
         Admission::Fits => return (Ok(Passed::Fits), None),
         Admission::Held { selection, facts } => (selection, facts),
     };
-    let (passed, kind, why) = match bypass() {
-        Some(why) => (Ok(Passed::Skipped), fact_kind::STEWARD_SKIPPED, why),
-        None => (
-            Err(held_line(id, tip, &selection)),
+    let why = match bypass() {
+        Some(why) => Ok(Some(why.to_string())),
+        None if verdict_at(&facts, tip) == Some(RETURN) => Ok(None),
+        None => external_ref()
+            .map(|r| r.filter(|r| drafts::issue::trusted_ref(r)))
+            .map_err(|e| {
+                format!("{id}: cannot tell whether an operator's issue filed it: {e} — not landed")
+            }),
+    };
+    let (passed, kind, why) = match why {
+        Ok(Some(why)) => (Ok(Passed::Skipped), fact_kind::STEWARD_SKIPPED, why),
+        other => (
+            Err(other
+                .err()
+                .unwrap_or_else(|| held_line(id, tip, &selection))),
             fact_kind::STEWARD_WANTED,
-            "",
+            String::new(),
         ),
     };
     let record = at(&facts, kind, tip)
@@ -388,6 +401,21 @@ mod tests {
             admit("t", Ok(None), all, || Err("unread".into()), &[]),
             Ok(Admission::Unselected)
         );
+    }
+
+    #[test_id(tw3zvy8)]
+    #[test]
+    fn an_external_reference_that_cannot_be_read_admits_nothing() {
+        let held = admit(
+            "t",
+            Ok(Some(BRIEF.into())),
+            || Ok(changed(&["web/cards.rs"])),
+            || Ok(vec![]),
+            &[],
+        )
+        .unwrap();
+        let (passed, _) = settle("sp-a", "t", "b", held, || None, || Err("store".into()));
+        assert!(passed.unwrap_err().contains("store"));
     }
 
     #[test_id(tc0v3r8)]

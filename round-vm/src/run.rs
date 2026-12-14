@@ -81,6 +81,16 @@ pub struct RunArgs {
     pub pass_id: Option<String>,
 }
 
+impl RunArgs {
+    /// Whether a green pass of this run is the round's release: the harness's own full pass.
+    pub fn produces_release(&self) -> bool {
+        self.ci_entry.is_none()
+            && self.policy_run.is_none()
+            && self.only.is_none()
+            && !self.no_corpus
+    }
+}
+
 /// Parses `run`'s arguments; `--opt value` and `--opt=value` both work.
 pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     let mut it = args.iter();
@@ -430,6 +440,31 @@ log_line() {
 }
 pub(crate) use round_copy_fn;
 
+/// `stage_bins`: copies the round tree's release executables into `~/round-bins/` beside the
+/// manifest ([`crate::bins`]) of what was built. It lists the build, not the copies, so a
+/// copy that fails leaves a listed file missing.
+macro_rules! stage_bins_fn {
+    () => {
+        r#"stage_bins() {
+    local dir="$HOME/round-bins" tree f sum sep=""
+    rm -rf "$dir" && mkdir -p "$dir" || return 1
+    tree=$(git -C "$HOME/round-work" rev-parse 'HEAD^{tree}') || return 1
+    {
+        printf '{"schema":1,"tree":"%s","executables":[' "$tree"
+        while IFS= read -r -d '' f; do
+            sum=$(sha256sum < "$f") || return 1
+            printf '%s{"name":"%s","sha256":"%s"}' "$sep" "${f##*/}" "${sum%% *}"
+            sep=,
+            cp "$f" "$dir/" || echo "round-vm: could not stage $f" >&2
+        done < <(find target/release -maxdepth 1 -type f -executable -print0 | sort -z)
+        printf ']}\n'
+    } > "$dir/.manifest" && mv -f "$dir/.manifest" "$dir/round-bins.json"
+}
+"#
+    };
+}
+pub(crate) use stage_bins_fn;
+
 #[cfg(test)]
 pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 
@@ -721,6 +756,7 @@ mkdir -p ~/round-work/.runtime/spira/batch-results
 "#,
     round_copy_fn!(),
     container_client_fn!(),
+    stage_bins_fn!(),
     r#"ctr_init || exit 2
 exec > >(round_copy ~/round-script.log)
 script_out_copy=${!:-}
@@ -1611,8 +1647,7 @@ if [ -n "$only" ]; then
     esac
     echo "round-vm: ONLY $only: rc=$rc, $(( $(date +%s) - only_t0 ))s" >&2
     kill "$sampler_pid" 2>/dev/null
-    mkdir -p ~/round-bins
-    find target/release -maxdepth 1 -type f -executable -exec cp -t ~/round-bins {} + 2>/dev/null
+    stage_bins || echo "round-vm: staging the binaries failed" >&2
     exit "$rc"
 fi
 phase unit-tests
@@ -1793,8 +1828,7 @@ fi
 if find "$HOME/round-work/.runtime/spira/batch-results" -name run.events -exec grep -l ' verdict FAULT' {} + >/dev/null 2>&1; then
     { systemctl list-units --all --no-pager; systemctl --user list-units --all --no-pager; systemctl --failed --no-pager; } > ~/round-fault-units.txt 2>&1 || true
 fi
-mkdir -p ~/round-bins
-find target/release -maxdepth 1 -type f -executable -exec cp {} ~/round-bins/ \; 2>/dev/null
+stage_bins || echo "round-vm: staging the binaries failed" >&2
 if [ -n "$over_cap" ]; then exit 124; fi
 exit "$rc"
 "#
@@ -2834,25 +2868,6 @@ fn suite_cap_s(dir: &Path) -> Option<String> {
     })
 }
 
-/// The executables directly in `dir` (the pulled `round-bins/`).
-fn executables(dir: &Path) -> Vec<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    fs::metadata(p)
-                        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                        .unwrap_or(false)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
-}
-
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     for e in fs::read_dir(src)
@@ -2941,12 +2956,29 @@ fn install_write_error(what: &Path, e: &std::io::Error) -> String {
     }
 }
 
-/// Installs the pulled executables into `<target>` — the round worktree's own
-/// `target/release`, where `queue land-local --worktree` reads them (G8). The VM's testenv
-/// must report (batch.meta `tree=`) exactly the tree the host sent; any other tree is a
-/// refusal naming both, and no tree at all (the run died first) is a distinct error;
-/// either installs nothing. No executables at all (the batch never
-/// reached its build) is not a refusal.
+/// Why binaries of the reported tree may not be installed, if they may not.
+fn check_reported_tree(
+    expected: &str,
+    reported: Option<&str>,
+    batch: Option<&str>,
+) -> Result<(), String> {
+    match reported {
+        None => {
+            let how = batch.map_or(String::new(), |b| format!(": batch verdict {b}"));
+            Err(format!("round-vm run: the VM reported no tested tree (batch did not complete{how}) — nothing installed"))
+        }
+        Some(r) if r != expected => Err(format!(
+            "round-vm run: {} {r} does not match expected {expected} — nothing installed",
+            spira_config::cut_hold::TREE_MISMATCH
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Installs the collected binaries of a green pass into `<target>` — the round worktree's own
+/// `target/release`, where `queue land-local --worktree` reads them (G8). The tree testenv
+/// reported (batch.meta `tree=`) and the manifest's must both be the tree the host sent, and the
+/// directory must hold exactly what the manifest lists; anything else installs nothing.
 pub fn install_bins(
     pulled: &Path,
     expected: &str,
@@ -2954,23 +2986,27 @@ pub fn install_bins(
     batch: Option<&str>,
     target: &Path,
 ) -> Result<(), String> {
-    let exes = executables(pulled);
+    check_reported_tree(expected, reported, batch)?;
+    let manifest = crate::bins::verify(pulled, expected)
+        .map_err(|e| format!("round-vm run: {e} — nothing installed"))?;
+    crate::bins::replace_executables(pulled, &manifest, target)
+        .map_err(|(at, e)| install_write_error(&at, &e))
+}
+
+/// For a pass that is not accepted as the round's release (red, faulted, or a mode that
+/// produces none): copies whatever executables came back, of the tested tree only.
+fn overlay_bins(
+    pulled: &Path,
+    expected: &str,
+    reported: Option<&str>,
+    batch: Option<&str>,
+    target: &Path,
+) -> Result<(), String> {
+    let exes = crate::bins::executables(pulled);
     if exes.is_empty() {
         return Ok(());
     }
-    match reported {
-        None => {
-            let how = batch.map_or(String::new(), |b| format!(": batch verdict {b}"));
-            return Err(format!("round-vm run: the VM reported no tested tree (batch did not complete{how}) — nothing installed"));
-        }
-        Some(r) if r != expected => {
-            return Err(format!(
-                "round-vm run: {} {r} does not match expected {expected} — nothing installed",
-                spira_config::cut_hold::TREE_MISMATCH
-            ))
-        }
-        Some(_) => {}
-    }
+    check_reported_tree(expected, reported, batch)?;
     fs::create_dir_all(target).map_err(|e| install_write_error(target, &e))?;
     for exe in exes {
         let to = target.join(exe.file_name().unwrap());
@@ -5491,19 +5527,31 @@ fn pull_retry(
     remote_path: &str,
     local: &Path,
 ) -> bool {
+    pull_retry_why(remote, cfg, addr, remote_path, local).is_ok()
+}
+
+/// [`pull_retry`], keeping why the last try failed.
+fn pull_retry_why(
+    remote: &dyn Remote,
+    cfg: &Config,
+    addr: &str,
+    remote_path: &str,
+    local: &Path,
+) -> Result<(), PullError> {
     let tries = cfg.ssh_tries.max(3);
+    let mut last = String::new();
     for i in 0..tries {
         if i > 0 {
             std::thread::sleep(cfg.boot_poll);
             let _ = fs::remove_dir_all(local);
         }
         match remote.pull(addr, remote_path, local) {
-            Ok(()) => return true,
-            Err(PullError::Missing(_)) => {
+            Ok(()) => return Ok(()),
+            Err(PullError::Missing(said)) => {
                 eprintln!(
                     "round-vm run: pull {remote_path}: the VM has no such folder; nothing to pull"
                 );
-                return false;
+                return Err(PullError::Missing(said));
             }
             Err(PullError::Failed(e)) => {
                 eprintln!(
@@ -5513,10 +5561,11 @@ fn pull_retry(
                 if let Some(report) = host_disk_report(&e, local) {
                     eprintln!("round-vm run: {report}");
                 }
+                last = e;
             }
         }
     }
-    false
+    Err(PullError::Failed(last))
 }
 
 /// An incomplete pass leaves the batch's CI_RUNNING so the next pass can start; a refusal is said aloud.
@@ -5909,20 +5958,22 @@ fn after_batch(
     let remote = env.remote;
     let pull_phase = |what: &str, remote_path: &str, local: &Path| {
         let t0 = std::time::Instant::now();
-        let ok = pull_retry(remote, cfg, &vm.addr, remote_path, local);
+        let got = pull_retry_why(remote, cfg, &vm.addr, remote_path, local);
         eprintln!(
             "round-vm run: PULL {what}: {}s ({})",
             t0.elapsed().as_secs(),
-            if ok { "ok" } else { "failed" }
+            if got.is_ok() { "ok" } else { "failed" }
         );
-        ok
+        got
     };
-    let (pulled_ok, tsd_ok) = std::thread::scope(|sc| {
-        let tsd_pull = sc.spawn(|| pull_phase("tsd", TSD_DIR, &tsd));
+    let (pulled_ok, tsd_ok, bins_pulled) = std::thread::scope(|sc| {
+        let tsd_pull = sc.spawn(|| pull_phase("tsd", TSD_DIR, &tsd).is_ok());
         let bins_pull = sc.spawn(|| pull_phase("bins", REMOTE_BINS, &bins));
-        let results_ok = pull_phase("results", REMOTE_RESULTS, &pulled);
-        let _ = bins_pull.join();
-        (results_ok, tsd_pull.join().unwrap_or(false))
+        let results_ok = pull_phase("results", REMOTE_RESULTS, &pulled).is_ok();
+        let bins_pulled = bins_pull
+            .join()
+            .unwrap_or_else(|_| Err(PullError::Failed("the bins pull panicked".into())));
+        (results_ok, tsd_pull.join().unwrap_or(false), bins_pulled)
     });
     let leaf = results_leaf(&pulled);
     if args.ci_entry.is_none() {
@@ -5938,7 +5989,7 @@ fn after_batch(
     if pulled_ok {
         settle_missing_verdict(&pulled, &results_dir, remote_rc);
     }
-    if executables(&bins).is_empty() {
+    if crate::bins::executables(&bins).is_empty() {
         show_setup_log(remote, cfg, &vm.addr, &scratch("setup-log"));
     }
     if build_failed_without_results(remote_rc, leaf.is_some()) {
@@ -5977,6 +6028,39 @@ fn after_batch(
         ));
     }
     let _ = fs::remove_dir_all(&pulled);
+    let reported = reported_tree(&results_dir);
+    let target = args.tree_dir.join("target").join("release");
+    // A green pass that must produce a release is a verdict only with all of it, installed
+    // here and before anything records the pass.
+    let releases = remote_rc == 0 && args.produces_release();
+    if releases && own_fault.is_none() {
+        let installed = match bins_pulled {
+            Ok(()) => install_bins(
+                &bins,
+                tree_sha,
+                reported.as_deref(),
+                batch_cause(&results_dir).as_deref(),
+                &target,
+            ),
+            Err(PullError::Missing(said)) => Err(format!(
+                "{REMOTE_BINS} is missing (fetch exit 66) {said} — nothing installed"
+            )),
+            Err(PullError::Failed(e)) => Err(format!(
+                "the fetch of {REMOTE_BINS} failed after retries: {e} — nothing installed"
+            )),
+        };
+        if let Err(why) = installed {
+            keep_vm(env, vm, keep);
+            record_incomplete(env, args, &why);
+            for d in [&tsd, &bins] {
+                let _ = fs::remove_dir_all(d);
+            }
+            return refuse(format_args!(
+                "INCOMPLETE: the binaries of {} were not collected: {why}; this is not a verdict",
+                vm.handle
+            ));
+        }
+    }
     let suite_sum = suite_wall_sum(&results_dir);
     let build = build_wall(&results_dir);
 
@@ -5994,7 +6078,6 @@ fn after_batch(
     }
     let _ = fs::remove_dir_all(&tsd);
 
-    let reported = reported_tree(&results_dir);
     let manifest = Manifest {
         tree_sha: tree_sha.to_string(),
         tree_sha_found: reported.clone(),
@@ -6020,7 +6103,6 @@ fn after_batch(
         own_fault = Some(format!("manifest: {e}"));
     }
     record_coverage(args, &cfg.state_dir, &results_dir, tree_sha, remote_rc == 0);
-    let target = args.tree_dir.join("target").join("release");
     let cause = batch_cause(&results_dir);
     if cause.as_deref().is_some_and(|c| c.starts_with("FAULT")) {
         match keep_fault_evidence(
@@ -6046,15 +6128,17 @@ fn after_batch(
             record_treeless_end(env, args, c, &results_dir);
         }
     }
-    if let Err(e) = install_bins(
-        &bins,
-        tree_sha,
-        reported.as_deref(),
-        cause.as_deref(),
-        &target,
-    ) {
-        eprintln!("{e}");
-        own_fault = Some(e.to_string());
+    if !releases {
+        if let Err(e) = overlay_bins(
+            &bins,
+            tree_sha,
+            reported.as_deref(),
+            cause.as_deref(),
+            &target,
+        ) {
+            eprintln!("{e}");
+            own_fault = Some(e.to_string());
+        }
     }
     let _ = fs::remove_dir_all(&bins);
 
@@ -10519,6 +10603,22 @@ mod tests {
         assert_eq!(build_wall(&empty), None);
     }
 
+    fn manifest(dir: &Path, tree: &str, exes: &[(&str, &str)]) {
+        use sha2::{Digest, Sha256};
+        let listed: Vec<Value> = exes
+            .iter()
+            .map(|(name, body)| {
+                let sha: String = Sha256::digest(body.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                serde_json::json!({"name": name, "sha256": sha})
+            })
+            .collect();
+        let text = serde_json::json!({"schema": 1, "tree": tree, "executables": listed});
+        fs::write(dir.join(crate::bins::MANIFEST_FILE), text.to_string()).unwrap();
+    }
+
     fn exe(p: &Path) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         exe_with(p, "x");
@@ -10630,10 +10730,79 @@ mod tests {
         let (pulled, target) = (d.path().join("pulled"), d.path().join("wt/target/release"));
         exe(&pulled.join("fakebin"));
         fs::write(pulled.join("not-executable"), "x").unwrap();
+        manifest(&pulled, "expectedsha", &[("fakebin", "x")]);
+        let killed = d.path().join("wt/target/.release.installing");
+        exe(&killed.join("leftover"));
         install_bins(&pulled, "expectedsha", Some("expectedsha"), None, &target).unwrap();
         assert!(target.join("fakebin").is_file());
         assert!(!target.join("not-executable").exists());
-        install_bins(&d.path().join("absent"), "expectedsha", None, None, &target).unwrap();
+        assert!(!killed.exists());
+        assert!(!target.join("leftover").exists());
+        let none = install_bins(
+            &d.path().join("absent"),
+            "expectedsha",
+            Some("expectedsha"),
+            None,
+            &target,
+        )
+        .unwrap_err();
+        assert!(none.contains(crate::bins::MANIFEST_FILE), "{none}");
+    }
+
+    // In this tier because the round script's functions are private to this module.
+    #[test_id(ty7du98)]
+    #[test]
+    fn what_the_round_script_stages_is_accepted_as_the_build_of_its_tree() {
+        let d = TempDir::new();
+        let work = d.path().join("round-work");
+        let release = work.join("target/release");
+        fs::create_dir_all(release.join("deps")).unwrap();
+        testkit::git(&work, &["init", "-q"]);
+        fs::write(work.join("f"), "x").unwrap();
+        testkit::git(&work, &["add", "f"]);
+        testkit::git(&work, &["commit", "-qm", "tree"]);
+        for (name, body) in [("alpha", "a"), ("beta", "b")] {
+            exe_with(&release.join(name), body);
+        }
+        fs::write(release.join("alpha.d"), "not executable").unwrap();
+        let script = format!(
+            "set -euo pipefail\n{}\ncd \"$HOME/round-work\"\nstage_bins",
+            script_fn("stage_bins")
+        );
+        let out = std::process::Command::new(system_paths::BIN_BASH)
+            .args(["-c", &script])
+            .env_clear()
+            .env("HOME", d.path())
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let tree = testkit::git(&work, &["rev-parse", "HEAD^{tree}"]);
+        let built = crate::bins::verify(&d.path().join("round-bins"), tree.trim()).unwrap();
+        let names: Vec<&str> = built.executables.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "beta"]);
+    }
+
+    #[test_id(tuqkffl)]
+    #[test]
+    fn a_manifest_with_an_unknown_field_or_an_unlisted_executable_is_refused() {
+        let d = TempDir::new();
+        let pulled = d.path().join("pulled");
+        exe(&pulled.join("alpha"));
+        manifest(&pulled, "t", &[("alpha", "x")]);
+        crate::bins::verify(&pulled, "t").unwrap();
+        exe(&pulled.join("extra"));
+        let e = crate::bins::verify(&pulled, "t").unwrap_err();
+        assert!(e.contains("extra is not listed"), "{e}");
+        fs::remove_file(pulled.join("extra")).unwrap();
+        let text = fs::read_to_string(pulled.join(crate::bins::MANIFEST_FILE)).unwrap();
+        let text = text.replacen('{', r#"{"note":1,"#, 1);
+        fs::write(pulled.join(crate::bins::MANIFEST_FILE), text).unwrap();
+        let e = crate::bins::verify(&pulled, "t").unwrap_err();
+        assert!(e.contains("malformed") && e.contains("note"), "{e}");
+        manifest(&pulled, "t", &[("alpha", "other bytes")]);
+        let e = crate::bins::verify(&pulled, "t").unwrap_err();
+        assert!(e.contains("alpha: listed sha256"), "{e}");
     }
 
     #[test_id(t8a1353)]
@@ -10914,6 +11083,13 @@ mod tests {
         /// each attribution run waits until a second is live beside it
         pair_attrs: bool,
     }
+    /// What the round script records for [`FakeRemote::green`]'s one binary.
+    const MANIFEST: &str = concat!(
+        r#"{"schema":1,"tree":"treesha","executables":[{"name":"batcher","sha256":""#,
+        "51a1f05af85e342e3c849b47d387086476282d5f50dc240c19216d6edfb1eb5a",
+        r#""}]}"#
+    );
+
     impl FakeRemote {
         fn green() -> FakeRemote {
             let mut files = BTreeMap::new();
@@ -10930,7 +11106,10 @@ mod tests {
                 "round-work/.runtime/spira/tsd/",
                 vec![("suite.jsonl", "{\"suite\":\"a\"}\n")],
             );
-            files.insert(REMOTE_BINS, vec![("batcher", "bin")]);
+            files.insert(
+                REMOTE_BINS,
+                vec![("batcher", "bin"), (crate::bins::MANIFEST_FILE, MANIFEST)],
+            );
             files.insert(
                 REMOTE_RUNNER_OUT,
                 vec![(
@@ -11079,7 +11258,7 @@ mod tests {
             for (rel, body) in files {
                 let p = local.join(rel);
                 fs::create_dir_all(p.parent().unwrap()).unwrap();
-                if remote_path == REMOTE_BINS {
+                if remote_path == REMOTE_BINS && *rel != crate::bins::MANIFEST_FILE {
                     exe_with(&p, body);
                 } else {
                     fs::write(&p, body).unwrap();
@@ -11621,7 +11800,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             .find("if [ -e \"$suites_mark\" ]; then suites_clock=")
             .expect("the clock stops");
         let unit_wait = REMOTE_SCRIPT.find("wait \"$unit_pid\"").unwrap();
-        let bins = REMOTE_SCRIPT.find("round-bins/ \\;").unwrap();
+        let bins = REMOTE_SCRIPT.rfind("stage_bins || echo").unwrap();
         assert!(
             unit_wait < start && start < corpus && corpus < guard && guard < stop && stop < bins,
             "the unit tier is settled before the clock starts"
@@ -13820,6 +13999,72 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             0,
             "the VM is destroyed, so the re-drive gets a fresh one"
         );
+    }
+
+    #[test_id(tn30gpz)]
+    #[test]
+    fn a_green_pass_without_its_binaries_is_recorded_incomplete_and_keeps_its_vm() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.files.remove(REMOTE_BINS);
+        let record = FakeRecorder::default();
+        assert_eq!(go_recording(&fx, &remote, &record, &round_args(&fx)), 2);
+        let calls = record.calls.lock().unwrap();
+        assert!(calls.contains(&"incomplete r-1".to_string()), "{calls:?}");
+        let reasons = record.reasons.lock().unwrap();
+        assert!(reasons[0].contains(REMOTE_BINS), "{reasons:?}");
+        assert_eq!(fx.fp.live_vms().len(), 1, "the VM is kept for its results");
+    }
+
+    #[test_id(tzne9jq)]
+    #[test]
+    fn a_red_pass_still_leaves_its_binaries_in_the_release() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.rc = Ok(1);
+        assert_eq!(go(&fx, &remote, &round_args(&fx)), 1);
+        assert!(fx.d.path().join("tree/target/release/batcher").is_file());
+    }
+
+    #[test_id(trp0oca)]
+    #[test]
+    fn a_red_pass_of_another_tree_installs_nothing() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.rc = Ok(1);
+        remote.files.insert(
+            "round-work/.runtime/spira/batch-results/",
+            vec![
+                ("KEY/test-a.sh.result", "red 1 2 fp p e 1\n"),
+                ("KEY/batch.meta", "key=KEY\ntree=othersha\n"),
+            ],
+        );
+        assert_eq!(go(&fx, &remote, &round_args(&fx)), 1);
+        assert!(!fx.d.path().join("tree/target/release/batcher").exists());
+    }
+
+    #[test_id(tt1sc82)]
+    #[test]
+    fn a_complete_set_that_cannot_be_installed_is_incomplete_and_changes_nothing() {
+        let fx = fixture();
+        let release = fx.d.path().join("tree/target/release");
+        // A directory where a binary belongs: the copy into the staged release fails.
+        fs::create_dir_all(release.join("batcher")).unwrap();
+        exe_with(&release.join("stale"), "stale bytes");
+        let record = FakeRecorder::default();
+        let remote = FakeRemote::green();
+        assert_eq!(go_recording(&fx, &remote, &record, &round_args(&fx)), 2);
+        assert!(release.join("batcher").is_dir());
+        assert_eq!(
+            fs::read_to_string(release.join("stale")).unwrap(),
+            "stale bytes"
+        );
+        assert!(
+            !release.with_file_name(".release.installing").exists(),
+            "no staging directory is left"
+        );
+        let calls = record.calls.lock().unwrap();
+        assert!(calls.contains(&"incomplete r-1".to_string()), "{calls:?}");
     }
 
     #[test_id(t8rc4bv)]

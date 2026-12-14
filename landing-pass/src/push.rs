@@ -231,6 +231,7 @@ fn admission(p: &Pass, w: &Walk, id: &str, tip: &str, express: bool) -> Result<P
         id,
         tip,
         express,
+        beads: p.beads,
     };
     crate::steward::admit(p.git, p.lc, &ask, &|m| p.out.log(m))
 }
