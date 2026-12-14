@@ -2807,7 +2807,6 @@ dependencies = [
 name = "spira-config"
 version = "1.0.0"
 dependencies = [
- "drafts",
  "libc",
  "lifecycle",
  "nonwork-pure",

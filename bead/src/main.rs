@@ -1000,55 +1000,24 @@ fn source_check_rostered() -> Result<bool, String> {
     )
 }
 
-/// Dispatches the steward to read `item`: an express item's pass waits on its landing, an
-/// issue-sourced item's reads it at once.
-fn file_item_pass(home: &str, item: &str, repo: &str, after_landing: bool, contract_fix: bool) {
+/// Dispatches the steward to read `item` of an operator's issue, as filed.
+fn file_item_pass(home: &str, item: &str, repo: &str, contract_fix: bool) {
     let pass = bead::steward::Pass {
         target: bead::steward::Target::Item(item.to_string()),
         repo: repo.to_string(),
         ready: now_secs().unwrap_or_default(),
         change: None,
     };
-    // The mark says a pass came with an express item; a submitted tip is still read by its own.
-    let marked = |lc: &spira_store::lc_call::LcClient| {
-        lc.answer(&[
-            "fact",
-            "add",
-            item,
-            "--kind",
-            spira_config::fact_kind::STEWARD_PASS.as_str(),
-            "--actor",
-            "bead",
-            "--cause",
-            spira_config::change_pass::FILED_WITH_ITEM,
-        ])
-        .map(|_| ())
-        .map_err(|e| {
-            format!(
-                "it is filed, but {item} was not marked, so a second one follows its landing: {e}"
-            )
-        })
-    };
-    let waits_on: Vec<String> = after_landing
-        .then(|| item.to_string())
-        .into_iter()
-        .collect();
     if let Err(e) = file_pass(
         home,
         bead::steward::RUNE,
-        &waits_on,
+        &[],
         repo,
         &format!("Steward pass: {item}"),
         &pass.body(),
-        after_landing.then_some(&marked as &Mark<'_>),
         contract_fix,
     ) {
-        let depends = if after_landing {
-            format!(" --depends-on {item}")
-        } else {
-            String::new()
-        };
-        complain(&format!("bead: {item} is filed, but the steward pass that reads it was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo}{depends} --body-file <Item/Repo/Ready lines>"));
+        complain(&format!("bead: {item} is filed, but the steward pass that reads it was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo} --body-file <Item/Repo/Ready lines>"));
     }
 }
 
@@ -1074,7 +1043,7 @@ fn read_replaced_from_issue(home: &str, item: &str, request: &str) {
         .iter()
         .any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL);
     match has_brief(&repo) {
-        Ok(true) => file_item_pass(home, item, &repo, false, contract_fix),
+        Ok(true) => file_item_pass(home, item, &repo, contract_fix),
         Ok(false) => {}
         Err(e) => complain(&format!("bead: {item} is replaced, but whether {repo} has a product brief could not be read, so no steward pass reads it: {e}")),
     }
@@ -1104,7 +1073,6 @@ fn file_source_check_pass(
         repo,
         &title,
         &body,
-        None,
         contract_fix,
     ) {
         complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Drafts lines>", bead::source_check::RUNE));
@@ -1118,9 +1086,7 @@ fn now_secs() -> Result<i64, String> {
         .map_err(|e| e.to_string())
 }
 
-type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 'a;
-
-/// Files `rune`'s pass bead, waiting on `item`; `mark` then records it on the item.
+/// Files `rune`'s pass bead, waiting on `waits_on`.
 #[allow(clippy::too_many_arguments)]
 fn file_pass(
     home: &str,
@@ -1129,7 +1095,6 @@ fn file_pass(
     repo: &str,
     title: &str,
     body: &str,
-    mark: Option<&Mark<'_>>,
     contract_fix: bool,
 ) -> Result<(), String> {
     let labels = rune_predicate(home, rune)
@@ -1159,7 +1124,7 @@ fn file_pass(
         None,
         false,
     ) {
-        0 => mark.map_or(Ok(()), |m| m(&lc()?)),
+        0 => Ok(()),
         rc => Err(format!("the filing exited {rc}")),
     }
 }
@@ -2109,11 +2074,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             (0, Some(origin)) => record_origin(&printed, origin),
             _ => rc,
         };
-        // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
-        // An issue-sourced item the steward never read is read once it is filed.
-        if (express || from_issue) && requires_skuld(home, &for_rune) {
+        // An issue-sourced item the steward never read is read once it is filed. Any item's built
+        // change, express or not, is read at its submit.
+        if from_issue && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
-                (Ok(true), Some(item)) => file_item_pass(home, &item, &repo, express, contract_fix),
+                (Ok(true), Some(item)) => file_item_pass(home, &item, &repo, contract_fix),
                 (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass reads this item: {e}")),
                 _ => {}
             }
@@ -7721,9 +7686,9 @@ mod tests {
         }
     }
 
-    #[test_id(tj40nlg)]
+    #[test_id(thk3dcv)]
     #[test]
-    fn an_express_filing_is_admitted_with_no_verdict_and_gets_a_pass_that_waits_on_it() {
+    fn an_express_filing_is_admitted_with_no_verdict_and_files_no_pass_of_its_own() {
         rostered();
         let dir = testkit::TempDir::new("bead-steward-express");
         briefed();
@@ -7732,28 +7697,16 @@ mod tests {
             ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
             ("content create", 0, "sp-new\n"),
         ]);
-        assert_eq!(
-            file_as(
-                dir.path(),
-                Some("1"),
-                &["--drafted-by", "sp-req", "--express"]
-            ),
-            0,
-            "{}",
-            said()
-        );
-        let creates: Vec<(Vec<String>, Option<String>)> = writes(&d)
-            .into_iter()
-            .filter(|(a, _)| a[1] == "create")
-            .collect();
-        let [_, (pass, Some(body))] = creates.as_slice() else {
-            panic!("{creates:?}")
-        };
+        let args = ["--drafted-by", "sp-req", "--express"];
+        assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
+        let sent = sent(&d);
         assert!(
-            pass.iter().any(|a| a.starts_with("Steward pass:")),
-            "{pass:?}"
+            !sent
+                .iter()
+                .any(|a| a.iter().any(|w| w.starts_with("Steward pass:"))),
+            "its built change is read at its submit: {sent:?}"
         );
-        assert!(body.starts_with("Item: sp-new\nRepo: home\n"), "{body}");
+        assert!(!sent.iter().any(|a| a[0] == "fact"), "{sent:?}");
     }
 
     #[test_id(t8mwhct)]
@@ -7773,43 +7726,12 @@ mod tests {
                 .map(|(a, _)| a)
                 .filter(|a| a[1] == "create" && a.iter().any(|w| w.contains(" pass")))
                 .collect();
-            assert_eq!(passes.len(), 2, "{:?}", sent(&d));
+            assert_eq!(passes.len(), 1, "{:?}", sent(&d));
             for pass in passes {
                 let labelled = pass.iter().any(|a| a.contains("repo-contract-fix"));
                 assert_eq!(labelled, fix, "{pass:?}");
             }
         }
-    }
-
-    #[test_id(t45lq1r)]
-    #[test]
-    fn an_express_pass_marks_its_item_so_the_landing_files_no_second_one() {
-        let dir = testkit::TempDir::new("bead-steward-express-mark");
-        briefed();
-        let d = install(vec![
-            ("content show sp-req", 0, request_with(None)),
-            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
-            ("content create", 0, "sp-new\n"),
-        ]);
-        let args = ["--drafted-by", "sp-req", "--express"];
-        assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
-        let marks: Vec<Vec<String>> = sent(&d).into_iter().filter(|a| a[0] == "fact").collect();
-        assert_eq!(
-            marks,
-            [argv(&[
-                "fact",
-                "add",
-                "sp-new",
-                "--kind",
-                "steward-pass",
-                "--actor",
-                "bead",
-                "--cause",
-                "express",
-            ])],
-            "{}",
-            said()
-        );
     }
 
     #[test_id(tklex1z)]

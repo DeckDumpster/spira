@@ -2065,19 +2065,6 @@ impl Lc for FLc {
             .push((bead.into(), kind.as_str().into(), cause.into()));
         Ok(())
     }
-    fn facts(
-        &self,
-        bead: &str,
-        kinds: &[spira_config::fact_kind::FactKind],
-    ) -> Result<Vec<(String, String)>, String> {
-        Ok(self
-            .facts
-            .borrow()
-            .iter()
-            .filter(|(b, k, _)| b == bead && kinds.iter().any(|w| w.as_str() == k))
-            .map(|(_, k, c)| (k.clone(), c.clone()))
-            .collect())
-    }
     fn set_carrier(
         &self,
         members: &[&str],

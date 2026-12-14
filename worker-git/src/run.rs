@@ -669,11 +669,8 @@ pub(crate) mod tests {
                     tip: TIP.into(),
                     base: BASE.into(),
                     repo: REPO.into(),
-                    title: "A change".into(),
-                    external_ref: String::new(),
                     priority: 1,
                     ready_ms: since * 1000,
-                    due_ms: (since + 3600) * 1000,
                     ..Item::default()
                 }],
                 ..Snapshot::default()

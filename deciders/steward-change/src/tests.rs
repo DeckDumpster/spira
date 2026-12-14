@@ -84,9 +84,7 @@ fn item(id: &str) -> Item {
         tip: TIP.into(),
         base: "b".into(),
         repo: "r".into(),
-        title: "do P1 thing".into(),
         priority: 1,
-        due_ms: 1_000,
         ..Item::default()
     }
 }
@@ -94,6 +92,20 @@ fn item(id: &str) -> Item {
 fn snap(items: Vec<Item>) -> Snapshot {
     Snapshot {
         items,
+        ..Snapshot::default()
+    }
+}
+
+/// Item `a`, its tip unreadable past its deadline: the one condition the row holds.
+fn blind() -> Snapshot {
+    Snapshot {
+        unreadable: vec!["a".into()],
+        blind: vec![Blind {
+            id: "a".into(),
+            tip: TIP.into(),
+            due_ms: 1_000,
+            error: "refused".into(),
+        }],
         ..Snapshot::default()
     }
 }
@@ -250,27 +262,16 @@ fn a_submitted_tip_with_no_pass_or_verdict_is_dispatched_under_a_key_naming_item
     assert_eq!(acts.len(), 1);
     assert_eq!(acts[0].0, format!("steward-change:pass:a:{TIP}"));
     assert_eq!(acts[0].1, Action::Dispatch(item("a")));
-    assert_eq!(
-        d.next_wake_ms,
-        Some(1_000),
-        "it wakes at the pass's deadline"
-    );
 }
 
-#[test_id(tcedrbo)]
+#[test_id(tste26j)]
 #[test]
-fn a_tip_with_a_pass_filed_or_a_verdict_or_an_express_item_is_owed_nothing() {
+fn a_tip_with_a_pass_filed_or_a_verdict_is_owed_nothing() {
     let mut filed = item("a");
     filed.pass = Some("p".into());
     let mut judged = item("b");
     judged.judged = true;
-    let mut express = item("c");
-    express.express = true;
-    let d = looked(
-        &snap(vec![filed, judged, express, item("d")]),
-        &carried(7),
-        0,
-    );
+    let d = looked(&snap(vec![filed, judged, item("d")]), &carried(7), 0);
     assert_eq!(
         acts(&d).iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
         [format!("steward-change:pass:d:{TIP}")]
@@ -282,7 +283,7 @@ fn a_tip_with_a_pass_filed_or_a_verdict_or_an_express_item_is_owed_nothing() {
 fn a_landed_item_is_recorded_and_owed_journaled_until_it_is() {
     let mut landed = item("a");
     landed.landed = true;
-    landed.express = true;
+    landed.pass = Some("p".into());
     let d = looked(&snap(vec![landed.clone()]), &carried(7), 0);
     assert_eq!(
         acts(&d),
@@ -299,42 +300,31 @@ fn a_landed_item_is_recorded_and_owed_journaled_until_it_is() {
     assert!(acts(&d).is_empty() && d.carry.owing.is_empty());
 }
 
-#[test_id(tzfgpe5)]
+#[test_id(th0cf9s)]
 #[test]
-fn a_landed_item_read_after_it_lands_is_owed_a_pass() {
+fn a_landed_item_with_no_pass_at_its_tip_is_owed_one() {
     let mut landed = item("a");
     landed.landed = true;
-    landed.express = true;
-    landed.read_after = true;
     landed.recorded = true;
     let d = looked(&snap(vec![landed.clone()]), &carried(7), 0);
     assert_eq!(acts(&d)[0].1, Action::Dispatch(landed));
     assert_eq!(d.carry.owing, ["a"]);
 }
 
-#[test_id(t6c09aa)]
+#[test_id(t6scdmb)]
 #[test]
-fn a_tip_past_its_deadline_with_no_verdict_is_held_overdue_with_the_priority_word_masked() {
+fn a_tip_past_its_deadline_with_no_verdict_holds_and_publishes_nothing_and_its_pass_is_dispatched() {
     let d = looked(&snap(vec![item("a")]), &carried(7), 1_000);
-    let set = &published(&d)[0].set;
-    let line = &set["a"].text;
-    assert!(
-        line.contains("OVERDUE") && line.contains("do P- thing"),
-        "{line}"
-    );
-    assert!(line.contains("none filed"));
-    assert_eq!(d.next_wake_ms, None);
-    let inside = looked(&snap(vec![item("a")]), &carried(7), 999);
-    assert!(published(&inside).is_empty() && inside.carry.watch.held.is_empty());
+    assert!(published(&d).is_empty() && d.carry.watch.held.is_empty());
+    assert_eq!(acts(&d)[0].1, Action::Dispatch(item("a")));
+    assert_eq!(d.next_wake_ms, None, "no deadline wakes the row");
 }
 
-#[test_id(thwarxu)]
+#[test_id(t1jo95w)]
 #[test]
-fn a_judged_tip_past_its_deadline_is_not_held_and_its_condition_clears() {
-    let held = looked(&snap(vec![item("a")]), &carried(7), 1_000).carry;
-    let mut judged = item("a");
-    judged.judged = true;
-    let d = looked(&snap(vec![judged]), &held, 5_000);
+fn a_condition_held_for_an_item_is_cleared_once_its_tip_is_read() {
+    let held = looked(&blind(), &carried(7), 1_000).carry;
+    let d = looked(&snap(vec![item("a")]), &held, 5_000);
     assert!(d.carry.watch.held.is_empty());
     assert_eq!(published(&d)[0].clear, ["a"]);
 }
@@ -458,7 +448,7 @@ fn facts_the_scheduler_could_not_fetch_change_nothing_but_the_reads_and_wake_a_c
 #[test_id(tww8vda)]
 #[test]
 fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
-    let d = looked(&snap(vec![item("a")]), &carried(7), 1_000);
+    let d = looked(&blind(), &carried(7), 1_000);
     let lost = serde_json::to_string(&published(&d)[0]).unwrap();
     let facts = Facts::default();
     let again = turn(
@@ -480,7 +470,7 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
 #[test_id(tfuw2ix)]
 #[test]
 fn the_observe_is_asked_with_what_the_row_published_and_an_unparsable_answer_changes_nothing() {
-    let held = looked(&snap(vec![item("a")]), &carried(7), 1_000).carry;
+    let held = looked(&blind(), &carried(7), 1_000).carry;
     let input = observe_input(&woke(&held, &quiet(7), 0));
     let watch: conditions::Carried<serde_json::Value> = serde_json::from_str(&input).unwrap();
     assert_eq!(watch.prefix, "watch/steward-change");

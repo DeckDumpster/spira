@@ -15938,8 +15938,13 @@ fn entry_of(ev: &Path) -> String {
 }
 
 fn logs_facts(t: &T, bead: &str) -> Vec<(String, String)> {
-    t.lc.facts(bead, &[spira_config::fact_kind::SEND_BACK_LOGS])
-        .unwrap()
+    let kind = spira_config::fact_kind::SEND_BACK_LOGS.as_str();
+    t.lc.facts
+        .borrow()
+        .iter()
+        .filter(|(b, k, _)| b == bead && k == kind)
+        .map(|(_, k, c)| (k.clone(), c.clone()))
+        .collect()
 }
 
 #[test_id(tzq9k2m)]

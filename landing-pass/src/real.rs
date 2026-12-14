@@ -1554,13 +1554,6 @@ impl Git for RealGit {
             .map(Some)
             .ok_or_else(|| format!("{path} on {rev} could not be read"))
     }
-    fn brief_at(&self, repo: &Path, rev: &str) -> Result<Option<String>, String> {
-        spira_config::change_pass::read_brief(rev, |args| {
-            let mut c = git(repo);
-            c.args(args);
-            git_out(c).ok_or_else(|| format!("git {}", args[0]))
-        })
-    }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
         let mut c = git(repo);
         c.args(["log", "--format=%s", range]);

@@ -38,30 +38,7 @@ pub(crate) fn git_code_output(repo: &Path, args: &[&str]) -> (i32, String) {
     }
 }
 
-/// Whether a commit message names `bead_id` as a whole id, not as the prefix of a longer one
-/// (`sp-x` inside `sp-x2` or the child `sp-x.1`).
-pub fn message_names_bead(message: &str, bead_id: &str) -> bool {
-    let mut from = 0;
-    while let Some(at) = message[from..].find(bead_id) {
-        let start = from + at;
-        let rest = &message[start + bead_id.len()..];
-        let before_ok = message[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-'));
-        let mut after = rest.chars();
-        let after_ok = match after.next() {
-            None => true,
-            Some('.') => !after.next().is_some_and(|c| c.is_ascii_alphanumeric()),
-            Some(c) => !(c.is_ascii_alphanumeric() || c == '-'),
-        };
-        if before_ok && after_ok {
-            return true;
-        }
-        from = start + bead_id.len();
-    }
-    false
-}
+pub use spira_config::cite::message_names_bead;
 
 /// `git merge-base --is-ancestor <candidate> <base>` — the fast path in [`content_on_base`] below.
 pub fn is_ancestor(repo: &Path, candidate: &str, base: &str) -> bool {
