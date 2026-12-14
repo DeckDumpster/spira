@@ -176,6 +176,9 @@ pub struct SweepData {
     pub due_at: Vec<Due>,
     /// The references the intake holds an alarm for, from its state file.
     pub held: Vec<String>,
+    /// The held references that ended with no detector to say so: a quiet one past the reminder
+    /// interval, a failed unit's whose later run succeeded.
+    pub ended: Vec<String>,
     pub limits: Limits,
     /// The beads the lifecycle record has IN_DELIVERY; `None` when it did not answer.
     pub in_delivery: Option<Vec<String>>,

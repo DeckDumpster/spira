@@ -8,7 +8,7 @@ autotests = false
 description = "source-tower — the source program that takes the pipeline sweep's readings for the scheduler and runs the requests its deciders make of the outside: it blocks on a local socket, answers one message at a time, and exits when the scheduler is gone."
 
 [package.metadata.spira]
-test-bins = ["source-tower"]
+test-bins = ["source-tower", "spira-lc"]
 
 [lib]
 name = "source_tower"

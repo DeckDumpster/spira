@@ -8,7 +8,7 @@ autotests = false
 description = "worker-surfaces — the worker program for the operator's surfaces: submission provisioning, Margin, code reviews, mail wakes, the cockpit's and the Concierge's observes, and the scheduler's mail. It blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
 
 [package.metadata.spira]
-test-bins = ["worker-surfaces"]
+test-bins = ["bead", "incident", "spira-config", "spira-lc", "testenv", "worker-surfaces"]
 
 [lib]
 name = "worker_surfaces"
@@ -22,6 +22,12 @@ test = false
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+required-features = ["integration"]
+
+# one-test-program: it sets the process environment
+[[test]]
+name = "held_lane"
+path = "tests/held_lane.rs"
 required-features = ["integration"]
 
 [features]

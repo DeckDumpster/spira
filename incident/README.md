@@ -2,12 +2,13 @@
 
 `incident` is the one way a detector turns a finding into something a person or a persona will work on. A
 detector that filed beads itself would file one per pass; a detector that mailed would be forgotten. This
-crate gives every finding a reference, and keeps one open bead per reference however often it is raised: a
-repeat becomes a recurrence note, a recent closure is reopened, and a filing that cannot reach the bead
-store is kept on a row and retried. It also owns the lighter sink, the retained alarm topic, the pass that
-pages on a raised condition, and the rule by which an incident closes
-itself. Detectors link the library (`watchtower`, `gate`, `landing-pass`,
-`spira-lc`, the scheduler); the `incident` program gives the same verbs to shells and to the Ops persona
+crate gives every finding a reference. A finding that would land in the home repository's incident lane
+is an operational event and files no bead: it is held as one retained alarm topic until the condition ends.
+Any other finding keeps one open bead per reference however often it is raised: a repeat becomes a
+recurrence note and a recent closure is reopened. A filing that cannot reach its store is kept on a row and
+retried. The crate also owns the pass that pages on a raised condition and the rule by which a held alarm
+ends. Detectors link the library (`watchtower`, `gate`, `landing-pass`,
+`spira-lc`, the scheduler); the `incident` program gives the same verbs to shells and to personas
 through the `work` tool.
 
 ## Interface
@@ -16,15 +17,14 @@ Program `incident`:
 
 | Verb | Purpose |
 |---|---|
-| `file <title> [-\|<file>]` | Raise an incident; the body comes from stdin or a file. Prints the bead it filed or bumped, or null when nothing was filed. |
+| `file <title> [-\|<file>]` | Raise an incident; the body comes from stdin or a file. Prints `{"id":...}` for the bead filed or bumped, `{"id":null,"held":"alarm/<reference>"}` for a held alarm, and a null id alone when nothing was done. |
 | `systemd <unit>` | Raise an incident for a failed unit, with the unit manager's report as the body. |
 | `alarm <title>` | Hold a retained alarm topic for the reference (body on stdin). Prints `noted` or `deduped`. |
 | `alarm --clear <reference>` | Clear the topic and forget the alarm. Prints `cleared`. |
 | `retry [<reference>]` | Make unfiled intake rows eligible now. Prints `retried <n>`. |
 | `list` | Print open incidents and unfiled intake rows. |
-| `settle` | Close incidents whose fixes have landed and whose detector is quiet. |
 | `collapse <dup> --of <keep>` | Mark one incident a duplicate of another. |
-| `supersede-red <repo> <landing-sha> <round>` | Close that repository's open round-red incidents not re-filed since the landing, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
+| `supersede-red <repo> <landing-sha> <round>` | Clear the repository's held round-red alarms not raised since the landing, and close its open round-red incidents not re-filed since then, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
 | `alarms-pass [--no-fallback]` | One pass of the alarms owner. |
 | `page --no-fallback --probe <mailbox> [--interval S]` | Send a probe through the primary delivery path alone, once or every S seconds. |
 | `page --probe-health [--max-age S]` | Whether a probe succeeded within S seconds (default 7200). |
@@ -43,6 +43,7 @@ fields on `intake::Env`:
 | `SPIRA_INCIDENT_REPO`, `SPIRA_INCIDENT_ACTOR` | The repository the finding is about, and who raised it. |
 | `SPIRA_INCIDENT_EXPRESS` | Ask for the express lane. |
 | `SPIRA_FENRIR_EXEMPT` | Exempt this reference from recurrence escalation. |
+| `SPIRA_FENRIR_AT` | The recurrence count at which the operator is asked once (default 5). |
 | `SPIRA_INCIDENT_DEDUP_LOOKBACK` | Days after a bead was handed on within which a repeat still counts as the same incident (default 7). |
 | `SPIRA_INCIDENT_UNIT`, `SPIRA_INCIDENT_PATH` | Where the finding came from, recorded as the bead's provenance. The unit defaults to the caller's own unit, read from its control group. |
 | `SPIRA_INCIDENT_DELIVERS` | Which `delivers:` label an incident-lane bead gets: `note` asks for `delivers:note:<ledger>`, where the ledger is `SPIRA_SOP_LEDGER` (default `<run>/sop/applied.jsonl`); unset or `action` gives `delivers:action`. |
@@ -50,8 +51,8 @@ fields on `intake::Env`:
 Config keys: `SPIRA_DB`, `SPIRA_RUN`, `SPIRA_INCIDENT_LABEL`, `SPIRA_INCIDENT_DRAIN_BATCH`,
 `SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`.
 
-Scheduler tasks that call the library: `incident.file` (on changes under `incidents/`), `incident.settle`,
-`incident.alarms` and `incident.probe`.
+Scheduler tasks that call the library: `incident.file` (on changes under `incidents/`), `incident.alarms`
+and `incident.probe`.
 
 Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 
@@ -60,12 +61,12 @@ Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 | Where | Contents |
 |---|---|
 | Control-store keys under `incidents/` | One intake row per reference: state `pending`, `filing`, `refused` or `unread`, the payload, the event count with first and last times, a claim with expiry, and the retry time. |
-| `<run>/incident-alarms.tsv` | One row per standing alarm: reference, when last announced, since when, and its text. |
+| `<run>/incident-alarms.tsv` | One row per standing alarm: reference, when last announced, since when, its text, the recurrence count, when last raised, whether the operator was asked, and what ends it. |
 | `<run>/alarms-pages.tsv` | Pages sent, per section and condition, kept seven days. |
 | `<run>/alarms-floor.tsv` | The standing floor ask. |
 | Alarm-attempt rows in the time series | Every attempt to reach someone, with its outcome; a failed one keeps the message. |
 | The `Alarms` section in the store | Published by `alarms-pass`: delivery health. |
-| Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `settle-fired:<fix set>`, `delivers:action` or `delivers:note:<ledger>`. |
+| Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `delivers:action` or `delivers:note:<ledger>`. |
 
 ## How it works
 
@@ -91,7 +92,12 @@ An incident-lane bead is given a `delivers:` label when it is created. `delivers
 only when the ledger lies under the run directory and its directory can be created; otherwise the label
 falls back to `delivers:action`. A plan-lane bead takes no such label, because its commit delivers it.
 
-`file_one` decides what a raise becomes. If the finding's text names a configuration key the active
+A finding whose route is the home repository's incident lane, and whose labels include
+`SPIRA_INCIDENT_LABEL`, is held instead: the alarm is raised or counted under the incident lock, the row is
+done, and no bead store is read. Its page, at the threshold below, names the title, the reference, the
+recurrence count, how long it has stood, the unit it came from when known, and the latest evidence.
+
+`file_one` decides what any other raise becomes. If the finding's text names a configuration key the active
 release has retired, it is a symptom of an activation in progress and nothing is filed (`Skew`). Otherwise
 it scans for a bead with this reference in four passes: unfinished beads by `ref:` label, unfinished beads
 by their recorded reference, then beads handed on within the lookback window the same two ways.
@@ -106,7 +112,8 @@ by their recorded reference, then beads handed on within the lookback window the
 The outcome is `Filed`, `Skew`, `Unread` (a scan pass could not read; the row is retried), `Refused`, or
 `LaneRefused` (the target repository does not admit the lane). `route` picks where the bead goes: a mapped
 product repository's own round-red reference, or a caller asking for the plan lane on such a repository,
-goes to that repository's plan lane; everything else goes to the incident lane on the home repository.
+goes to that repository's plan lane; everything else goes to the incident lane on the home repository. A
+finding carrying another persona's labels is filed as a bead there.
 When a reference's recurrence count reaches the threshold (`SPIRA_FENRIR_AT`, default 5), the bead is given
 the label `fenrir` and one question is mailed to the operator: it names the bead and its recurrence count,
 carries the latest payload, and asks whether to mute the alert or keep paging, with muting as the default.
@@ -116,35 +123,23 @@ asked once per bead.
 
 ### Alarms
 
-`alarm` is for a condition that is true now and needs no work item. Under the incident lock it decides
-whether an announcement is due: a new reference is, and a standing one is again after a day. It publishes
-the retained value either way, with the text and `since` frozen at first sight, and records a due
-announcement in the alarm-attempt series. A newly noted alarm files its owning incident only when that
-reference already has a bead that nobody is working; a reference with no bead or an open one stays a topic
-only.
+`alarm` is for a condition that is true now and needs no work item. Under the incident lock it counts the
+raise and decides whether an announcement is due: a new reference is, and a standing one is again after a
+day. It publishes the retained value either way, with the text and `since` frozen at first sight, and records
+a due announcement in the alarm-attempt series. No bead is filed. A reference reaching the threshold is put
+to the operator once, unless exempt.
 
-### Settling
+### Ending a held alarm
 
-`settle` lets incidents close themselves. For each open incident with fix dependencies it follows each fix
-through at most three supersessions, requires every fix landed or dropped, and asks the incident's
-detector for a reading:
+Whoever saw the condition end clears `alarm/<reference>`: the watcher whose stall ended, the landing pass
+whose verdict arrived, and, for round-red references, a later green landing. A reference naming a unit ends
+when that unit's latest run succeeded after the alarm was raised. A finding nothing can re-probe ends once a
+full reminder interval (a day) passes without a recurrence. The failed-unit sweep reads the last two and
+clears them.
 
-| Detector | Result |
-|---|---|
-| Quiet, and each landing is in the active release | `Closed`, with the landings and the time as evidence. |
-| No probe can be re-run, and a fix landed | `Closed` on the landing itself. |
-| Firing | `Persists`: the incident is labelled `settle-fired:<fix set>` and noted, once per fix set; after that it is `Waiting`. |
-| A fix not landed, or landed but not in the active release | `Waiting`. |
-| Anything unreadable | `Skipped`, with the reason. |
-
-The detector is the unit manager's state for the unit a reference names: a reference `incident:<unit>`
-whose unit name ends in `.service`, `.timer`, `.socket` or `.scope` is firing while that unit is failed and
-quiet otherwise. Every other reference has no probe. A fix counts as landed in state `LANDED` or `DONE`; a
-fix that was ejected or reopened is not landed, and the incident waits. While a fix is unlanded, its
-blocking edge also keeps the incident from being claimed.
-
-`supersede-red` handles round-red incidents another way: after a green landing on a repository, each of
-its open round-red incidents whose last filing (creation or recurrence stamp; a claim or note is not one) is not later than the landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered.
+`supersede-red` also closes beads: after a green landing on a repository, each of its open round-red
+incidents whose last filing (creation or recurrence stamp; a claim or note is not one) is not later than the
+landing is closed, and is snoozed out of the claim offer first so a refused close leaves it unoffered.
 
 ### The alarms pass
 
@@ -174,34 +169,31 @@ use the primary path alone, so `incident.probe` proves it works.
 | Primary page delivery fails | The fallback writes the mailbox file; both attempts are recorded. With `--no-fallback` the error is returned. |
 | Both delivery paths fail | The error names both; the failed attempt keeps the message, and the `Alarms` section counts it as undelivered. |
 | Section snapshot unreadable | `alarms-pass` fails with that error and publishes nothing. |
-| `settle` cannot list its candidates | Exit 1. A skipped incident is not a failure. |
 
 ## How it is tested
 
 Unit tests sit beside the code and run against the in-memory ports in `fake.rs` (bead store, intake rows,
 mailer, fixed clock).
 
-- `run` (44): a first filing creates a bead and a second is a recurrence, also from another repository or
+- `run` (41): a first filing creates a bead and a second is a recurrence, also from another repository or
   with other labels; unchanged recurrences leave one counter line and the payload note is written once; an
   unreachable store or lifecycle machine leaves the reference unfiled; both reference fallbacks; a
   recurrence inside the lookback reopens and one outside files anew; a recurrence of a landed incident
   files a fresh bead citing its predecessor, and one across a supersession to a live bead files nothing;
-  an alarm with no bead history stays a topic only; the Fenrir threshold escalates exactly once and an
-  exempt reference is never labelled; routing of declared and undeclared repositories; the `delivers:`
+  the Fenrir threshold pages a held alarm exactly once and never an exempt one; routing of declared and undeclared repositories; the `delivers:`
   label modes; a finding about a retired key files nothing; and `collapse`.
-- `intake` (27): default priority; ten raises of a refused reference being one row; a refused row waiting
+- `intake` (26): default priority; ten raises of a refused reference being one row; a refused row waiting
   on its repository's lanes; an unreadable store retried on the doubling delay and filed once; a lapsed
   claim filed and a live one left; a raise the store cannot take refused and filing nothing; batches filed
   oldest first with the remainder reported; a capped long payload; two filers of one reference serialised
   into one creation and one recurrence; and the routing cases for product and harness references.
-- `decide` (29), `real` (17), `settle` (14), `settle_real` (7), `page` (5: one page per raise, and a kept
-  row still quieting it), `alarm` (4), `supersede` (3), `alarms_pass` (2),
-  `main` (2).
+- `decide` (29), `real` (17), `supersede` (6), `page` (5: one page per raise, and a kept row still
+  quieting it), `alarm` (5), `recovery` (3: what ends a held alarm), `main` (2), `alarms_pass` (1).
 
 Integration tests need the `integration` feature. `tests/alarm_topics.rs` uses a test broker: a standing
 alarm is one retained value until cleared, a clear the broker never took keeps its entry, a condition
-raised ten times is noted once, only the raise that notes a condition asks the store for its owner, and
-the program says `noted`, then `deduped`, and fails when the broker takes nothing. The `incident-stub-bd` program is a stand-in
+raised ten times is noted once, the program says `noted`, then `deduped`, and fails when the broker takes
+nothing, and an incident-lane finding from the program holds an alarm and creates no bead. The `incident-stub-bd` program is a stand-in
 bead store for other crates' tests. Delivery to a real mailbox, the off-host heartbeat and the whole
 alarms pass against a live store are not exercised here; the tasks are tested in
 `spira-runtime/tests/it/` and `deciders/`, and `deciders/incident-probe/`.

@@ -2,9 +2,9 @@
 //!
 //! Every minute, per registered repo: an unheld bead SUBMITTED, CERTIFIED or IN_DELIVERY there that
 //! has waited `SPIRA_THROUGHPUT_STALL_SECS` with nothing landing (counted from the latest of its
-//! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall files one express P0 incident
-//! (hourly landings, the repo's rounds, the last landing) for the ops lane to root-cause and
-//! repair; once the filing succeeded the stall is held on its topic. The episode is cleared by the
+//! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall raises one express P0 incident
+//! (hourly landings, the repo's rounds, the last landing), held as an alarm; the stall is held on
+//! its topic whether or not that filing succeeded, so the Concierge is told once per episode. The episode is cleared by the
 //! next landing; a bead parked IN_DELIVERY as `delivered-certifies-nothing` is deliberate and never waiting; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
 //!
 //! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
@@ -464,7 +464,7 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
         l.repo, l.waiting
     );
     let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
-    let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; incident filed for the ops lane", l.repo, l.waiting);
+    let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; raised as an alarm", l.repo, l.waiting);
     Filing {
         repo: l.repo.clone(),
         last_landing: l.last_landing,
@@ -651,6 +651,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             FILE_DEADLINE_MS,
         )
     }));
+    let mut fresh: Vec<Standing> = vec![];
     for l in snap.landings.iter().filter(|l| is_stalled(l, now_ms, cfg)) {
         if next.stalled.get(&l.repo) == Some(&l.last_landing) {
             continue;
@@ -672,6 +673,12 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             continue;
         }
         let f = stall_filing(l, snap, now_ms, cfg);
+        next.stalled.insert(f.repo.clone(), f.last_landing);
+        fresh.push(Standing {
+            id: stall_id(&f.repo),
+            subject: f.repo.clone(),
+            line: f.line.clone(),
+        });
         acts.push(request(
             FILE,
             format!("{NAME}:file:{}:{}", f.repo, f.last_landing),
@@ -757,28 +764,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         line: format!("P0 round record refused clearing: {h}"),
     }));
     next.conditions = conditions::bounded(conditions::keep(&carry.conditions, standing));
+    for stall in fresh {
+        next.conditions.retain(|c| c.id != stall.id);
+        conditions::lead(&mut next.conditions, stall);
+    }
     Verdict { carry: next, acts }
-}
-
-/// What the decider is asked to carry once a stall's filing has been answered: the episode
-/// stalled, its condition leading.
-fn filed(carry: &Carry, f: &Filing, now_ms: u64) -> (Carry, Vec<Effect>) {
-    let mut next = carry.clone();
-    next.stalled.insert(f.repo.clone(), f.last_landing);
-    let id = stall_id(&f.repo);
-    next.conditions.retain(|c| c.id != id);
-    conditions::lead(
-        &mut next.conditions,
-        Standing {
-            id,
-            subject: f.repo.clone(),
-            line: f.line.clone(),
-        },
-    );
-    let acts = stand(TAG, &mut next.published, &next.conditions, now_ms)
-        .into_iter()
-        .collect();
-    (next, acts)
 }
 
 #[derive(Default, Deserialize)]
@@ -1095,10 +1085,6 @@ impl Decider for Decide {
                 snap.blocked.extend(batcher_blocks(input.facts));
                 judged(was, &snap, now_ms, cfg)
             }
-            (FILE, Outcome::Succeeded(_)) => match input_of::<Filing>(asked) {
-                Some(f) => decided(filed(was, &f, now_ms)),
-                None => unchanged(),
-            },
             (CLOSE, Outcome::Succeeded(_)) => match input_of::<Closing>(asked) {
                 Some(c) => {
                     let mut next = was.clone();

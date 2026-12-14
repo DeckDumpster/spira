@@ -469,7 +469,10 @@ impl Config {
             None => incident::intake::file_payload_with_id(f.title, f.body.as_bytes(), |e| {
                 hold_incident_tune(e, reference, cause, f.repo, labels)
             })
-            .and_then(|id| id.ok_or_else(|| "the intake filed nothing".to_string())),
+            .and_then(|s| {
+                s.named()
+                    .ok_or_else(|| "the intake filed nothing".to_string())
+            }),
         };
         match &f.kind {
             FilingKind::Diagnosis { labels, reference } => {
@@ -511,7 +514,10 @@ fn hold_incident_tune(
     e.actor = Some("reconciler".into());
     e.kind = "bug".into();
     e.priority = "1".into();
-    e.labels = labels.to_string();
+    // None of its own is the intake's default: an incident of the home repository.
+    if !labels.is_empty() {
+        e.labels = labels.to_string();
+    }
     e.clear = incident::clear::no_clear();
 }
 
