@@ -21,10 +21,10 @@ pub const CALLER_SIDE: &[&str] = &["deliver", "content-on-base"];
 /// The composed verbs other than the caller verbs.
 const OWN: &[&str] = &[
     crate::claim_sync::VERB,
+    crate::ask_note::VERB,
     "unclaim",
     "reconcile-closed",
     "close-ask",
-    crate::ask_note::VERB,
     "reconcile-asks",
     "reconcile-epics",
     "reconcile-content",
