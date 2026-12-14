@@ -262,6 +262,7 @@ mod admission_wait {
             incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
             round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
             round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
+            pass_home: get("ROUND_PASS_HOME").map(PathBuf::from),
             run_id: get("GITHUB_RUN_ID")
                 .or_else(|| get("SPIRA_BATCH_RUN_ID"))
                 .unwrap_or_else(|| "local-1000".into()),
@@ -725,6 +726,231 @@ mod admission_wait {
             owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(),
             "{lines:?}"
         );
+    }
+
+    /// What the pass under `pass` has on record: each container's name and ID.
+    fn on_record(pass: &Path) -> Vec<(String, Option<String>)> {
+        use spira_config::pass_fixtures as records;
+        records::all(pass)
+            .unwrap()
+            .iter()
+            .map(|r| (records::container(r), records::id(r).unwrap()))
+            .collect()
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<Vec<(String, Option<String>)>>>>;
+
+    /// One green suite, `ROUND_PASS_HOME` set to `pass` when given; what was on record under
+    /// `watched` at `up` and while the suite ran.
+    fn passed_run(watched: &Path, inside: bool, silent: bool) -> (Seen, Vec<String>) {
+        let seen: Seen = Default::default();
+        // Held until the run is over: a detached removal stays in flight under it.
+        let (_in_flight, hold) = std::sync::mpsc::channel::<()>();
+        let hold = std::cell::Cell::new(Some(hold));
+        let setup = |rt: &FakeRuntime, _: &Path| {
+            *rt.detached_hold.lock().unwrap() = hold.take();
+            let (at_up, pass) = (seen.clone(), watched.to_path_buf());
+            *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args| {
+                if args.first().map(String::as_str) == Some("up") {
+                    // The client writes the ID, so a pass killed while `up` runs has it.
+                    use spira_config::pass_fixtures as records;
+                    let cids: Vec<String> = records::all(&pass)
+                        .unwrap()
+                        .iter()
+                        .map(|r| records::cid_file(r).display().to_string())
+                        .collect();
+                    let asked = args.windows(2).find(|w| w[0] == "--id-file");
+                    assert_eq!(asked.map(|w| &w[1]), cids.first(), "{args:?}");
+                    at_up.lock().unwrap().push(on_record(&pass));
+                }
+            }));
+            let (in_suite, pass) = (seen.clone(), watched.to_path_buf());
+            rt.on_suite("test-a.sh", move |_| {
+                in_suite.lock().unwrap().push(on_record(&pass));
+                crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: "TAP version 14\n1..1\nok 1 - one\n".into(),
+                }
+            });
+            *rt.daemon_silent.lock().unwrap() = silent;
+        };
+        let home = watched.display().to_string();
+        let more: Vec<(&str, &str)> = if inside {
+            vec![("ROUND_PASS_HOME", home.as_str())]
+        } else {
+            vec![]
+        };
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &more,
+            &setup,
+            &|| {},
+        );
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        (seen, lines)
+    }
+
+    #[test_id(t59d96w)]
+    #[test]
+    fn a_pass_records_its_fixture_before_it_is_up_and_drops_the_record_once_it_is_gone() {
+        let pass = testkit::TempDir::new("testenv-pass-home");
+        let (seen, lines) = passed_run(pass.path(), true, false);
+        let seen = seen.lock().unwrap().clone();
+        let [at_up, in_suite] = &seen[..] else {
+            panic!("{seen:?} {lines:#?}");
+        };
+        assert_eq!(at_up.len(), 1, "{at_up:?}");
+        assert!(at_up[0].0.starts_with("spira-batch-"), "{at_up:?}");
+        assert_eq!(
+            in_suite[0].1,
+            Some(format!("id-{}", in_suite[0].0)),
+            "{in_suite:?}"
+        );
+        assert_eq!(on_record(pass.path()), [], "{lines:#?}");
+    }
+
+    #[test_id(tys25ky)]
+    #[test]
+    fn a_run_outside_a_pass_records_nothing() {
+        let pass = testkit::TempDir::new("testenv-no-pass");
+        let (seen, lines) = passed_run(pass.path(), false, false);
+        assert_eq!(*seen.lock().unwrap(), [vec![], vec![]], "{lines:#?}");
+        assert!(!pass.path().join("round-containers").exists());
+    }
+
+    #[test_id(tt412ih)]
+    #[test]
+    fn a_pass_keeps_the_record_while_the_daemon_does_not_confirm_the_container_gone() {
+        let pass = testkit::TempDir::new("testenv-pass-unconfirmed");
+        let (_, lines) = passed_run(pass.path(), true, true);
+        let left = on_record(pass.path());
+        assert_eq!(left.len(), 1, "{lines:#?}");
+        assert_eq!(left[0].1, Some(format!("id-{}", left[0].0)));
+    }
+
+    #[test_id(t4p8ngv)]
+    #[test]
+    fn a_pass_keeps_the_record_of_a_failed_start_the_daemon_cannot_answer_for() {
+        let pass = testkit::TempDir::new("testenv-pass-failed-up");
+        let home = pass.path().display().to_string();
+        let setup = |rt: &FakeRuntime, _: &Path| {
+            rt.testenv_rc.lock().unwrap().insert("up".into(), 1);
+            *rt.daemon_silent.lock().unwrap() = true;
+        };
+        let (_, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &[("ROUND_PASS_HOME", home.as_str())],
+            &setup,
+            &|| {},
+        );
+        let left = on_record(pass.path());
+        assert_eq!(left.len(), 1, "{lines:#?}");
+        assert_eq!(left[0].1, None, "{lines:#?}");
+    }
+
+    #[test_id(tcdp7o5)]
+    #[test]
+    fn no_suite_runs_on_a_fixture_the_pass_could_not_record() {
+        let pass = testkit::TempDir::new("testenv-pass-unrecordable");
+        let file = pass.path().join("a-file");
+        fs::write(&file, "").unwrap();
+        for (home, no_ids) in [(file.as_path(), false), (pass.path(), true)] {
+            let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let setup = |rt: &FakeRuntime, _: &Path| {
+                *rt.no_ids.lock().unwrap() = no_ids;
+                let ran = ran.clone();
+                rt.on_suite("test-a.sh", move |_| {
+                    ran.store(true, Ordering::SeqCst);
+                    Default::default()
+                });
+            };
+            let home = home.display().to_string();
+            let (last, _, _, lines) = run_flags_rt(
+                "none",
+                "test-a.sh",
+                None,
+                None,
+                &["--suites", "test-a.sh"],
+                "",
+                &[("ROUND_PASS_HOME", home.as_str())],
+                &setup,
+                &|| {},
+            );
+            assert!(!ran.load(Ordering::SeqCst), "{lines:#?}");
+            assert!(!last.starts_with("VERDICT GREEN"), "{lines:#?}");
+        }
+    }
+
+    #[test_id(t8sz1kl)]
+    #[test]
+    fn a_pass_records_the_warm_spare_it_claims_and_drops_the_record_once_it_is_gone() {
+        const SPARE: &str = "spira-warm-0-1-2";
+        let _env = testkit::env_read();
+        let pass = testkit::TempDir::new("testenv-pass-spare");
+        let home = pass.path().display().to_string();
+        let seen: Seen = Default::default();
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            let scratch = root.join("run/scratch");
+            fs::create_dir_all(&scratch).unwrap();
+            let spare = crate::warm::Spare {
+                name: SPARE.into(),
+                tag: "tag123".into(),
+                booted: 1,
+            };
+            crate::warm::write_spare(&crate::warm::paths(&scratch, 0).2, &spare).unwrap();
+            rt.containers.lock().unwrap().push(SPARE.into());
+            rt.running_answers(&[Some("true")]);
+            // The claim's mount proof: the spare reads back the nonce written into the slot.
+            let root = root.to_path_buf();
+            rt.on(
+                |r| r.argv[0] == "cat" && r.argv[1].ends_with(crate::warm::NONCE_FILE),
+                move |_| crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: find_file(&root.join("run/scratch"), crate::warm::NONCE_FILE)
+                        .map(|p| fs::read_to_string(p).unwrap())
+                        .unwrap_or_default(),
+                },
+            );
+            let (in_suite, pass) = (seen.clone(), pass.path().to_path_buf());
+            rt.on_suite("test-a.sh", move |_| {
+                in_suite.lock().unwrap().push(on_record(&pass));
+                crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: "TAP version 14\n1..1\nok 1 - one\n".into(),
+                }
+            });
+        };
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh", "--deadline", "600"],
+            "",
+            &[
+                ("SPIRA_TESTENV_WARM_SLOTS", "1"),
+                ("ROUND_PASS_HOME", home.as_str()),
+            ],
+            &setup,
+            &|| {},
+        );
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [vec![(SPARE.to_string(), Some(format!("id-{SPARE}")))]],
+            "{lines:#?}"
+        );
+        assert_eq!(on_record(pass.path()), [], "{lines:#?}");
     }
 
     #[test_id(tsxtdrb)]

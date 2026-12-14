@@ -414,6 +414,8 @@ pub struct Session<'a> {
     /// The host's template cache ([`host_testdb_cache`]), bound read-only at
     /// [`CONTAINER_TESTDB_CACHE`] (`up --testdb-cache`). None = no cache: build every time.
     pub testdb_cache: Option<PathBuf>,
+    /// The record of this container under an ordinary pass's home ([`spira_config::pass_fixtures`]).
+    pub pass_record: Option<PathBuf>,
 }
 
 fn kv(k: &str, v: impl Into<String>) -> (String, String) {
@@ -435,6 +437,7 @@ impl<'a> Session<'a> {
             queue_bound: None,
             cargo_target_volume: None,
             testdb_cache: None,
+            pass_record: None,
         }
     }
 
@@ -521,6 +524,14 @@ impl<'a> Session<'a> {
             args.extend(["--queue-timeout".into(), b.to_string()]);
         }
         args.push("--no-build".into());
+        if let Some(r) = &self.pass_record {
+            args.extend([
+                "--id-file".into(),
+                spira_config::pass_fixtures::cid_file(r)
+                    .display()
+                    .to_string(),
+            ]);
+        }
         if let Some(v) = &self.cargo_target_volume {
             args.extend(["--cargo-target-volume".into(), v.clone()]);
         }
@@ -1318,6 +1329,10 @@ pub mod fake {
         pub testenv_rc: Mutex<std::collections::HashMap<String, i32>>,
         /// Shared, so a held detached removal can finish on a thread of its own.
         pub containers: std::sync::Arc<Mutex<Vec<String>>>,
+        /// While set, the daemon answers for no ID: nothing is confirmed gone.
+        pub daemon_silent: Mutex<bool>,
+        /// While set, `inspect` gives no ID.
+        pub no_ids: Mutex<bool>,
         pub inspect_extra: Mutex<std::collections::HashMap<String, String>>,
         /// `testenv container` subcommand → how long it takes (for the setup-cutoff tests).
         pub testenv_delay: Mutex<std::collections::HashMap<String, Duration>>,
@@ -1585,7 +1600,21 @@ pub mod fake {
             }
             self.exec_one(req)
         }
+        fn daemon(&self) -> Option<spira_config::container_backend::Backend> {
+            Some(spira_config::container_backend::Backend::Podman)
+        }
+        fn gone(&self, id: &str) -> bool {
+            // A container keeps its ID through a rename.
+            let name = id.strip_prefix("id-").unwrap_or(id);
+            let renamed = self.renames.lock().unwrap().clone();
+            !*self.daemon_silent.lock().unwrap()
+                && !self.exists(name)
+                && !renamed.iter().any(|(f, t)| f == name && self.exists(t))
+        }
         fn inspect(&self, name: &str, format: &str) -> Option<String> {
+            if format == "{{.Id}}" && self.exists(name) && !*self.no_ids.lock().unwrap() {
+                return Some(format!("id-{name}"));
+            }
             if format == "{{.State.Running}}" {
                 let mut r = self.running.lock().unwrap();
                 if r.is_empty() {

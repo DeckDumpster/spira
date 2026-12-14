@@ -602,6 +602,22 @@ impl ContainerRuntime for Docker {
         (o.ok() && !s.is_empty()).then_some(s)
     }
 
+    fn daemon(&self) -> Option<spira_config::container_backend::Backend> {
+        Some(spira_config::container_backend::Backend::Docker {
+            endpoint: self.cli.endpoint().to_string(),
+        })
+    }
+
+    fn gone(&self, id: &str) -> bool {
+        crate::runtime::answers_gone(&self.ask(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            id,
+        ]))
+    }
+
     fn exists(&self, name: &str) -> bool {
         let filter = format!("name=^/{name}$");
         let o = self.ask(&["ps", "-a", "-q", "--filter", &filter]);
@@ -1110,6 +1126,24 @@ mod tests {
         c.get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test_id(tjcq1s7)]
+    #[test]
+    fn a_container_is_gone_only_when_the_daemon_answers_that_it_holds_none() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.containers.push(scripted::Ctr {
+                name: "held".into(),
+                owner: String::new(),
+                image_id: String::new(),
+                exit: -1,
+            })
+        });
+        assert!(!docker(&s).gone("held"));
+        assert!(docker(&s).gone("absent"));
+        s.with(|d| d.down = Some(1));
+        assert!(!docker(&s).gone("absent"), "a failed call says nothing");
     }
 
     #[test_id(t017348)]
