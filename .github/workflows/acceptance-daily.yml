@@ -152,8 +152,8 @@ jobs:
         # bin/release is the binary that runs the acceptance.
         run: |
           set -euo pipefail
-          make build
-          _tb="$(bash spira/build-tarball.sh build --workspace . --output "$RUNNER_TEMP/artifacts" \
+          make release-bins
+          _tb="$(bash spira/build-tarball.sh build --workspace . --target x86_64-unknown-linux-gnu --output "$RUNNER_TEMP/artifacts" \
                    --name "spira-daily" --repo-name "${GITHUB_REPOSITORY#*/}")"
           mkdir -p "$HOME/.local/bin"
           tar -xzOf "$_tb" --wildcards '*/bin/release' > "$HOME/.local/bin/release"

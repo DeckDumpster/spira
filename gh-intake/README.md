@@ -15,12 +15,15 @@ The crate builds one program, `gh-intake`.
 | Invocation | What it does |
 |---|---|
 | `gh-intake [--dry-run]` | One ingest pass over every target repository, by hand. `--dry-run` prints what would be filed and writes nothing. |
+| `gh-intake backfill --repo <name> [--dry-run]` | Files every open issue of a registered repository that no bead carries, now. See [Backfill](#backfill). `--dry-run` prints `would file` lines and writes nothing. |
 | `gh-intake closeout <bead-id> <sha> <repo-path>` | Comments one bead's landed commit on its issue and closes the issue unless another item on it is unfinished. |
 | `gh-intake -h`, `--help` | Prints usage. |
 
 Exit codes of the ingest pass: 0 for a completed or deferred pass, 1 for a refusal (named on stderr with the
 prefix `gh-intake:`), 2 for an unknown argument, a priority outside 0 to 4, or a release path that cannot be
-established. `closeout` exits 0 once it starts work and prints one log line per action; it exits 1 when the
+established. `backfill` exits 0 when every issue was judged, 1 for a refusal (the name has no checkout with a
+GitHub remote, a lookup, filing or fetch was refused, or the rate limit was hit) and 2 for a missing `--repo`,
+a bare word or an unknown argument. `closeout` exits 0 once it starts work and prints one log line per action; it exits 1 when the
 home, run directory, config or store client cannot be resolved, and 2 on wrong arguments.
 
 Library modules other crates use:
@@ -65,6 +68,7 @@ the library, and `queue` and the operator run the binary.
 
 The pending closeout rows belong to the lifecycle store; this crate reads them and records outcomes on them.
 The `intake.gh` task keeps its own carried state and does not read the three `gh-intake.*` files.
+`backfill` reads and writes none of these files.
 
 ## How it works
 
@@ -117,6 +121,21 @@ bead it filed there; a store that does not is the wrong store.
 
 A rate-limit refusal (HTTP 429, or 403 naming a rate limit) stops the whole pass. One refusal is logged as a
 deferral and exits 0. Only when no poll has succeeded for 3 hours (`RATE_LIMIT_ALARM_SECS`) does the pass fail.
+
+### Backfill
+
+`logic::backfill` takes one registered repository and judges every open issue by the trust rules above, as if
+none were in a baseline. It skips the `existing_issues` choice, the recorded baseline and the `intake.gh`
+carried state, and changes none of them. It prints one line per open issue, in number order, then the counts:
+
+| Line | Meaning |
+|---|---|
+| `filed #<n> <id>` | A trusted or accepted issue became a work bead; its untrusted record, if any, is closed as promoted. |
+| `tracked #<n> <id>` | A bead already carries `github:<slug>#<n>`, reopened or not. Nothing is noted or filed. |
+| `untrusted #<n>` | Skipped: no untrusted record, digest or operator note is written. |
+
+The store is asked for the reference again just before creating, so a filing `intake.gh` made meanwhile is
+not repeated. A rate limit met by a trust check stops the run, so it is never reported as `untrusted`.
 
 ### Closeout
 
