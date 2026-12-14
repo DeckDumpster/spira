@@ -805,18 +805,29 @@ fn end_pass_verb(args: &[String]) -> i32 {
     };
     crate::executor::settle_owed(&cfg.state_dir, &program);
     let ended = crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack);
-    // A replaced executor is registered nowhere, so no later run would ask it again. Last, so
-    // one that hangs cannot keep this pass from being ended.
-    for owing in crate::executor::owed_programs(&cfg.state_dir) {
-        if owing != program {
-            crate::executor::settle_owed(&cfg.state_dir, &owing);
-        }
-    }
+    settle_replaced(&cfg.state_dir, &program);
     match ended {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("round-vm end-pass: {e}");
             2
+        }
+    }
+}
+
+/// A replaced executor is registered nowhere, so no run of any repository would ask it again.
+/// Called after the pass is ended, so one that hangs cannot prevent that.
+fn settle_replaced(state_dir: &std::path::Path, asked: &std::path::Path) {
+    let registered = match spira_config::round_executor::registered() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("round-vm end-pass: releases owed by replaced executors wait: {e}");
+            return;
+        }
+    };
+    for owing in crate::executor::owed_programs(state_dir) {
+        if owing != asked && !registered.contains(&owing) {
+            crate::executor::settle_owed(state_dir, &owing);
         }
     }
 }

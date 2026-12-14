@@ -68,6 +68,32 @@ impl FileLock {
 }
 
 impl FileLock {
+    /// An exclusive lock on the one byte `at`; `None` when another descriptor holds it.
+    pub fn try_byte(path: &Path, at: i64) -> Result<Option<FileLock>, String> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // SAFETY: flock is plain data, valid when zeroed.
+        let mut range: libc::flock = unsafe { std::mem::zeroed() };
+        range.l_type = libc::F_WRLCK as libc::c_short;
+        range.l_whence = libc::SEEK_SET as libc::c_short;
+        range.l_start = at;
+        range.l_len = 1;
+        // SAFETY: an open-file-description lock on a descriptor this function owns.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &range) } == 0 {
+            return Ok(Some(FileLock { _file: file }));
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(format!("lock {} at {at}: {err}", path.display()))
+        }
+    }
+
     /// `None` when another descriptor holds the lock.
     pub fn try_exclusive(path: &Path) -> Result<Option<FileLock>, String> {
         if let Some(parent) = path.parent() {
