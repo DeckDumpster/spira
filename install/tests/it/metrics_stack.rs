@@ -877,9 +877,15 @@ fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
     assert_eq!(field(alert_path, "expr:"), "vector(1)");
 
     let expr = field(concierge, "expr:");
-    let acking = r#"last_over_time(spira_sub_acking_reader{subscriber="concierge"}[3m])"#;
-    let oldest =
-        r#"last_over_time(spira_sub_oldest_unacked_sent_seconds{subscriber="concierge"}[3m])"#;
+    // The names spira-sub pushes: a rename there must turn this red, not silence the check.
+    let read = |series: &str| {
+        format!(
+            "last_over_time({series}{{subscriber=\"{}\"}}[3m])",
+            spira_sub::cli::DEFAULT_NAME
+        )
+    };
+    let acking = read(spira_sub::run::ACKING_READER);
+    let oldest = read(spira_sub::run::OLDEST_UNACKED_SENT);
     assert_eq!(
         expr,
         format!(
