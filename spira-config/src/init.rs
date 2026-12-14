@@ -33,7 +33,12 @@ pub const REQUIRED: &[(&str, &str)] = &[
 
 /// Asked of a fresh install only: an existing config may leave these empty, so the registry
 /// does not require them.
-const METRICS_STACK: [&str; 2] = ["metrics_data", "metrics_grafana_addr"];
+const METRICS_STACK: [&str; 4] = [
+    "metrics_data",
+    "metrics_grafana_addr",
+    "metrics_alert_path_ping_url",
+    "metrics_concierge_reading_ping_url",
+];
 /// Strings, so an empty registry default would be written silently; asked by name.
 const BACKEND: (&str, &str) = (
     "container_backend",
@@ -311,6 +316,13 @@ fn listenable(addr: &str) -> bool {
     })
 }
 
+/// What `metrics-stack.sh` will ping; it refuses the rest at unit start.
+fn pingable(url: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .any(|s| url.strip_prefix(s).is_some_and(|rest| !rest.is_empty()))
+}
+
 /// The installed release's own tree, where every release-relative default points.
 fn home_of(a: &BTreeMap<String, String>) -> PathBuf {
     PathBuf::from(a.get("releases").map_or("", String::as_str)).join("current/spira")
@@ -366,6 +378,14 @@ pub fn render(
             "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
             METRICS_STACK[1]
         ));
+    }
+    for key in &METRICS_STACK[2..] {
+        let url = &a[*key];
+        if !pingable(url) {
+            return Err(format!(
+                "answer {key} = {url:?}: must be an http or https URL"
+            ));
+        }
     }
     let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
@@ -673,6 +693,7 @@ mod tests {
                 "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
                 "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\ncontainer_backend = podman\n",
                 "metrics_data = /b/metrics\nmetrics_grafana_addr = 127.0.0.1:3000\n",
+                "metrics_alert_path_ping_url = https://monitor.example/a\nmetrics_concierge_reading_ping_url = http://monitor.example/b\n",
             ),
         )
         .unwrap()
@@ -1022,7 +1043,7 @@ mod tests {
     }
 
     /// The answers a fresh install needs on podman: docker adds `docker_host`.
-    const NEEDED: [&str; 14] = [
+    const NEEDED: [&str; 16] = [
         "instance",
         "id_prefix",
         "home_repo",
@@ -1036,6 +1057,8 @@ mod tests {
         "metrics_flush_minutes",
         "metrics_data",
         "metrics_grafana_addr",
+        "metrics_alert_path_ping_url",
+        "metrics_concierge_reading_ping_url",
         "container_backend",
     ];
 
@@ -1104,6 +1127,22 @@ mod tests {
             a.insert("metrics_grafana_addr".into(), addr.into());
             let e = refusal(a);
             assert!(e.contains("metrics_grafana_addr"), "{addr}: {e}");
+        }
+    }
+
+    #[test_id(ttavt7n)]
+    #[test]
+    fn an_outside_monitor_address_the_metrics_stack_would_refuse_is_refused_at_install() {
+        for key in [
+            "metrics_alert_path_ping_url",
+            "metrics_concierge_reading_ping_url",
+        ] {
+            for url in ["ftp://x", "monitor.example/a", "http://"] {
+                let mut a = full();
+                a.insert(key.into(), url.into());
+                let e = refusal(a);
+                assert!(e.contains(key), "{key}={url}: {e}");
+            }
         }
     }
 

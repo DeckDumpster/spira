@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=metrics
+DOC=Outside-monitor address Grafana pings while the alert path is alive: an http or https URL; empty means Grafana does not start
+SCHEMA=The `http`/`https` address of the outside monitor's check that Grafana posts to at every evaluation while the alert path is alive; the monitor pages when the posts stop. No default: metrics-stack.sh refuses an unset, empty or other-scheme value and Grafana stays down.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # NO DEFAULT. Resolves to an empty string unless the environment or spira.toml sets it.
+SPIRA_CONF_DEFAULT_EOF
