@@ -551,6 +551,26 @@ pub fn redraft_round(
     Some(round)
 }
 
+/// [`redraft_chain`] of `request` over the Skuld requests `listed` as `content list
+/// --descriptions --json` prints them.
+pub fn listed_chain(listed: &str, request: &str) -> Result<Option<(Vec<String>, usize)>, String> {
+    let at = listed.find('[').ok_or("no JSON list of requests")?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&listed[at..]).map_err(|e| e.to_string())?;
+    let requests: Vec<_> = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r["id"].as_str()?,
+                redraft_of(r["description"].as_str().unwrap_or("")),
+                r["created_at"].as_str().unwrap_or(""),
+            ))
+        })
+        .collect();
+    Ok(redraft_chain(&requests, request)
+        .map(|(m, round)| (m.into_iter().map(str::to_string).collect(), round)))
+}
+
 /// The redrafts that may carry on from `request` among the Skuld requests `listed`, oldest first:
 /// those made from it, those made beside it from the same request, and any later member of its
 /// chain that records no request it was made from.
