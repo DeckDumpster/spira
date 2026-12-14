@@ -89,8 +89,9 @@ or is never claimed leaves only a missing note, and a pass whose tip the item ha
 
 ## Overruled returns
 
-Every return is a fact, `steward-verdict` on a submitted tip, beginning with the tip; a `steward-overrule`
-fact beginning with the same word overrules it. The
+No new return is recorded. A return already on record is a `steward-verdict` fact on a submitted tip,
+beginning with the tip; `steward overrule` applies only to those, and a `steward-overrule` fact beginning
+with the same word overrules it. The
 "Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
 
 ## Keeping the brief current

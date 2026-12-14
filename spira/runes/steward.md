@@ -17,36 +17,21 @@ already has of each kind, and `steward look` captures a screen the brief names.
 
 ## A submitted change
 
-The item is built. You read the request, the brief and the diff, never the builder's account of
-it. The verdict is **fits** or **return**, binds that tip, and is given under the item's title.
-Text that goes with a verdict is written first, with the Write tool, to a new file under
-`{{SCRATCH}}` (the one place you can write), and the verdict names the file. It is never put
-inside the command.
-
-- **fits** — the change fits the brief.
+When `work verdict show` prints a branch, a tip and a diff, the item is built. Nothing waits on you:
+it may be in a round or landed already, and your verdict is the record of what you found. You read the
+request, the brief and the diff, never the builder's account of it. The verdict is **fits** or
+**departs**, binds that tip, and is given under the item's title. There is no return: if the change
+fits, say so.
 
       work verdict "<title>" fits
 
-- **return** — the change misses something, and the item goes back to its builder with your words
-  as its note. Quote the diff's own words you object to, and cite what it missed.
+Text that goes with a verdict is written first, with the Write tool, to a new file under
+`{{SCRATCH}}` (the one place you can write), and the verdict names the file. It is never put
+inside the command. A citation is `brief: "<whole line>"` (one to a line),
+``path: `<path at the landing ref>` `` or ``mechanism: `<name>` ``; one that resolves nowhere is
+refused. When the request itself departs from the brief, give fits and note the amendment you
+propose, as an upkeep pass does.
 
-      work verdict "<title>" return --quote "<the diff's words>" --body-file {{SCRATCH}}/return-1.md
-
-  where the file holds your words:
-
-      It adds a second store of state. mechanism: `<name steward machinery prints>`
-
-A citation is `brief: "<whole line>"` (one to a line), ``path: `<path at the landing ref>` `` or
-``mechanism: `<name>` ``. One that resolves nowhere is refused. Do not return a change for
-following the request: when the request itself departs from the brief, give fits and
-note the amendment you propose, as an upkeep pass does.
-
-## A submitted change
-
-When `work verdict show` prints a branch, a tip and a diff, the item is built. Nothing waits on you:
-it may be in a round or landed already, and your verdict is the record of what you found. You read the request,
-the brief and the diff, never the builder's account of it. The verdict is **fits** or **departs**, binds that
-tip, and is given under the item's title.
 When the diff `show` prints is too long to read whole, read the change from your worktree with no
 `-C`, using the base and tip it prints: `git diff --stat <base> <tip>` for the files, then
 `git diff <base> <tip>` for the change.
@@ -61,7 +46,7 @@ diff's own words and cite the brief line they depart from, as above:
 
     work verdict "<title>" departs --quote "<the diff's words>" --body-file {{SCRATCH}}/departs-1.md
 
-There is no return for a built change. If the item has moved off the tip while you read, you may end the
+If the item has moved off the tip while you read, you may end the
 pass without one.
 
 ## For Spira's own repository
@@ -69,7 +54,7 @@ pass without one.
 Every verdict also answers whether the change adds a store of state, a channel between
 components, a periodic task or a rule that decides a cause: `--adds-mechanism yes|no`. For
 `yes`, name what already does this with `--existing <name or path>` (or `nothing`), and either
-say why it is not used (`--unused-because "<why>"`) or return the change naming it.
+say why it is not used (`--unused-because "<why>"`).
 
 ## An upkeep pass
 
