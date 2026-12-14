@@ -687,6 +687,7 @@ mod tests {
         assert!(parse_request("j7", "branch=b\nsuites=s\nbuild=warp\n").is_err());
         assert!(parse_request("j7", "suites=s\nbuild=dev\n").is_err());
         assert!(parse_request("../x", "branch=b\nsuites=s\nbuild=dev\n").is_err());
+        assert!(parse_request("..", "branch=b\nsuites=s\nbuild=dev\n").is_err());
     }
 
     #[test_id(tbp4hyh)]
