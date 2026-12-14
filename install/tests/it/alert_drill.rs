@@ -276,16 +276,11 @@ impl Set<'_> {
         }
     }
 
-    /// `total` requests of which `over` passed the answer limit, one delta per push interval.
+    /// `total` requests of which `over` passed the answer limit, as one push interval's deltas.
     fn requests(&self, total: u32, over: u32, verb: &str, caller: &str, task: &str) {
         let labels = [("verb", verb), ("caller", caller), ("task", task)];
-        for i in 0..total {
-            let back = 60 + 60 * u64::from(i % 10);
-            self.sample(back, "spira_lc_requests", 1.0, &labels);
-            if i < over {
-                self.sample(back, "spira_lc_requests_over", 1.0, &labels);
-            }
-        }
+        self.sample(60, "spira_lc_requests", total.into(), &labels);
+        self.sample(60, "spira_lc_requests_over", over.into(), &labels);
     }
 
     /// The label sets the rule fires on, each with the runbook its annotation renders to.

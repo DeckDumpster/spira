@@ -977,6 +977,7 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
                 .unwrap_or_else(|e| panic!("{e}"))
                 .into_iter()
                 .find(|r| r.uid == uid)
+                .filter(|r| !r.unlabelled_branch)
                 .map(|r| r.runbooks)
                 .unwrap_or_default();
             if named.is_empty() {
