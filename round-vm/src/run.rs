@@ -6333,9 +6333,9 @@ mod tests {
                     // Covered: on a round VM the image's socket directory is real.
                     .env(
                         "ROUND_TEST_DOCKER_LOCKED",
-                        image
-                            .trim_start_matches("unix://")
-                            .trim_end_matches("/spira-test-docker.sock"),
+                        std::path::Path::new(image.trim_start_matches("unix://"))
+                            .parent()
+                            .unwrap(),
                     )
                     .env("HOME", d.path())
                     .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))

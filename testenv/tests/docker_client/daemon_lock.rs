@@ -24,11 +24,9 @@ fn a_tier_needing_docker_rootless_waits_for_the_daemons_holder_and_then_runs() {
     let dir = testkit::TempDir::new("tier-daemon-lock");
     let sock = dir.mkdir("sock");
     let said = dir.join("said");
-    assert!(std::process::Command::new("mkfifo")
-        .arg(&said)
-        .status()
-        .unwrap()
-        .success());
+    let path = std::ffi::CString::new(said.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path, read only during the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     testkit::write_exe(dir.path().join("round-vm"), ROUND_VM);
     let ran = dir.join("ran");
     let req = RunRequest {
