@@ -14,9 +14,7 @@ before it is never read, held, filed or given a source-check pass, whatever late
 a line already standing for one is cleared. A request made DONE after it, including again after
 being reopened, is held like any other. For each one that is DONE it asks for the
 content of the request (`content show`), which carries its labels, notes and metadata; the answers
-decide what is held, from `drafts` for what became of each draft. The line says when a steward
-pass owes verdicts, and says OVERDUE once `SPIRA_STEWARD_DEADLINE_SECS` has passed since the
-drafts were ready; the earliest such deadline is a wake of its own.
+decide what is held, from `drafts` for what became of each draft.
 
 A request that cannot be read does not stop the others. If it was held it stays held; if it was
 not, the revision does not move past it, and the look is made again after a minute. A look whose
@@ -64,8 +62,8 @@ the same way, until the draft is filed. Both calls are journaled before they are
 that stops among them is finished by a later one.
 
 A request whose source is a GitHub issue the intake trusted (a `github:` ref on it or on its
-redraft origin, never `github-untrusted:`) is filed as soon as it is DONE: the check and the
-steward hold nothing of it, whatever the roster says. The source check is still called, over its
+redraft origin, never `github-untrusted:`) is filed as soon as it is DONE: the check
+holds nothing of it, whatever the roster says. The source check is still called, over its
 filed drafts too, and its verdict and failing rows are noted on each filed item through `work
 skuld-note`, once per set of verdicts, including a verdict recorded after the item was filed.
 Gaps over it redraft nothing, decline nothing and raise no operator ask.

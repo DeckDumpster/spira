@@ -60,28 +60,19 @@ the steward returned: `<item>` is a submitted item whose tip was returned, or th
 returned draft (`--draft` picks one of several). The authority is the operator's own act (a terminal on stdin
 and no agent session's mark in the environment) or `--ask` of an ask they answered, under the same rule as
 `rule`, whose answer says the why. It records the overrule (a `steward-overrule` fact binding the tip, or
-metadata on the request binding the draft's text), after which the change pass and `bead file --drafted-by`
-take it as a fits; a returned tip goes back from REWORK to SUBMITTED. The why becomes a dated entry under
+metadata on the request binding the draft's text), after which the change pass takes an overruled tip as
+a fits and the tip goes back from REWORK to SUBMITTED; for a draft an old return declined, the overrule only
+clears the decline, since no draft takes a verdict. The why becomes a dated entry under
 Rulings, committed and landed exactly as `rule` does it, on `--ruling-item` or else on a builder item it
 files for the purpose. It counts `spira_steward_overrules` by product. Exit 3: refused, naming the exit
 (no standing return, an empty why, no authority, a tip or draft that has moved, a held item, a red that is
 not the steward's, a brief that would fail the check). Exit 2: could not tell; if the overrule was already
 recorded, running it again finishes it without recording or counting twice.
 
-## The draft pass
+## Drafts
 
-When a Skuld request for a repository with a brief finishes with drafts, `work done` files a pass for the
-`steward` persona. The pass records one verdict per draft with `work verdict` (`work help verdict`), kept as
-metadata on the request and bound to the draft's text. `bead file --drafted-by` admits only a fits or
-fits-with; a return declines the draft and files a Skuld request to draft it again. An `--express` filing
-skips the draft pass; its built change is read at submit, where the brief selects it.
-
-A request whose source is a GitHub issue the intake trusted has no draft pass: `work done` holds nothing and
-`bead file --drafted-by` asks for no verdict. Where the repository has a brief, each item filed from it gets its
-own pass, read at once. Its verdicts are notes on the item and hold nothing:
-`fits`, `fits-with`, or `departs`, which quotes the draft's words and the brief line, is recorded as a
-`steward-departure` fact and is noted on the item. `return`, `work ask` and `work blocked` are refused there:
-the operator's issue takes precedence, and the departure note is the record.
+No Skuld draft takes a steward verdict: `work done` files no pass for a request and `bead file
+--drafted-by` asks for none. The steward reads each item once it is submitted.
 
 ## The change pass
 
@@ -98,8 +89,9 @@ or is never claimed leaves only a missing note, and a pass whose tip the item ha
 
 ## Overruled returns
 
-Every return is a fact: `steward-verdict` on a submitted tip, `steward-draft-return` on the request or item
-whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The
+No new return is recorded. A return already on record is a `steward-verdict` fact on a submitted tip,
+beginning with the tip; `steward overrule` applies only to those, and a `steward-overrule` fact beginning
+with the same word overrules it. The
 "Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
 
 ## Keeping the brief current

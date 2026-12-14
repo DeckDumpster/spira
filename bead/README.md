@@ -18,7 +18,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 |---|---|
 | `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
-| `decline-draft --request <id> --title "<t>" --reason "<why>"`, `withdraw-decline …` (same flags) | Records that a request's draft is not filed, or withdraws that record, each noted on the request. A declined draft is refused by `file` and `amend --replace`. A steward-returned draft's decline is lifted only by `steward overrule`. |
+| `decline-draft --request <id> --title "<t>" --reason "<why>"`, `withdraw-decline …` (same flags) | Records that a request's draft is not filed, or withdraws that record, each noted on the request. A declined draft is refused by `file` and `amend --replace`. |
 | `backfill-drafted-by --filed-before <ISO>` | Sets the drafting-request field (`drafted_by`, which `file --drafted-by` writes) on every open item filed before that time, from the `filed` entry its request holds; an item that has it is left alone. Run once, at the release's activation time, before the first `bias set` that names a `request:` rule. |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
@@ -62,10 +62,8 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
 5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
    the text under `### Draft: <title>` in that request's notes exactly; with no `--body-file` the body is
    taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
-   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. For a
-   repository whose landing ref holds `.spira/product.md`, that draft's title and text also need a steward
-   verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict;
-   the built change is read at submit. A steward session (`SPIRA_RUNE=steward`)
+   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. No steward
+   verdict is asked of a draft. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 
@@ -141,7 +139,6 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | `schema.sh name <key>` or `schema.sh kinds` cannot run (spawn error, non-zero exit, deadline kill, signal) | `bead: cannot read schema name <key>: <schema.sh> name <key>: <observation>: <stderr>; retry`, `bead: cannot list kinds: …; retry` | 75 | Retry once schema.sh runs. |
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
 | No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
-| No steward verdict | `"<title>" has no steward verdict, and its repository has a product brief; …` | 2 | Wait for the steward's verdict, or the operator overrules. |
 | Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work note`. |
 | Declined draft | `bead: refusing: <request> records draft "<title>" declined: <why>; …` | 2 | A new Skuld request, or `withdraw-decline`. |
 | Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |

@@ -398,7 +398,7 @@ fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
     let file = || w.file_draft(&request, &body);
     let (code, said) = file();
     assert_eq!(code, Some(2), "{said}");
-    assert!(said.contains("steward overrule"), "{said}");
+    assert!(said.contains("declined: returned by the steward"), "{said}");
 
     let (code, said) = w.overrule(&[
         &request,
