@@ -11,6 +11,8 @@ mod access_probe;
 mod daemon_lock;
 #[path = "docker_client/verbs.rs"]
 mod verbs;
+#[path = "docker_client/watchdog.rs"]
+mod watchdog;
 
 #[test_id(tp2971l)]
 #[test]

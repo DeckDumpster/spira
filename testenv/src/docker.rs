@@ -24,6 +24,14 @@ const CHECK_RECORD: &str = "container-backend.check.json";
 // not a path: the mount point inside the throwaway container that removes a run directory
 const HELPER_MOUNT: &str = "/d";
 const DAEMON_ID: &str = "{{.ID}}";
+const EXIT_FORMAT: &str = "{{.State.Status}} {{.State.ExitCode}}";
+// A `wait` on a container not yet started returns at once, so the start is waited for first. How
+// it ended is written down before the removal: the parent may only read after it.
+const WATCHDOG: &str = r#"timeout "$1" sh -c '
+while [ "$(docker -H "$1" container inspect --format "{{.State.Status}}" "$2")" = created ]; do sleep 1; done
+docker -H "$1" wait "$2"' sh "$2" "$3" >/dev/null 2>&1
+docker -H "$2" container inspect --format "$5" "$3" >"$4" 2>/dev/null
+docker -H "$2" rm -f "$3" >/dev/null 2>&1"#;
 
 /// The Docker client, bound to one endpoint.
 pub trait DockerCli: Send + Sync {
@@ -41,8 +49,9 @@ pub trait DockerCli: Send + Sync {
     ) -> i32;
     /// `docker exec` for `req`, bounded by its timeout and its live deadline.
     fn exec(&self, req: &ExecRequest) -> ExecOutcome;
-    /// Removes `container` once `bound` has passed, from a process of its own that outlives `testenv`.
-    fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String>;
+    /// Removes `container` once it ends or `bound` passes, from a process of its own that outlives
+    /// `testenv`, leaving how it ended in `ended` first.
+    fn watchdog(&self, container: &str, bound: Duration, ended: &Path) -> Result<(), String>;
 }
 
 /// The client on `PATH`. Nothing but the endpoint it is given chooses the daemon.
@@ -83,6 +92,7 @@ impl ProcDocker {
         &self,
         container: &str,
         bound: Duration,
+        ended: &Path,
         env: Vec<(String, String)>,
     ) -> Command {
         // batch-job: bounded by `timeout`, which ends it when the container ends or `bound` passes
@@ -90,12 +100,13 @@ impl ProcDocker {
         c.envs(env);
         c.args([
             "-c",
-            r#"timeout "$1" docker -H "$2" wait "$3" >/dev/null 2>&1; docker -H "$2" rm -f "$3" >/dev/null 2>&1"#,
+            WATCHDOG,
             "sh",
             &bound.as_secs().max(1).to_string(),
             &self.endpoint,
             container,
         ]);
+        c.arg(ended).arg(EXIT_FORMAT);
         for k in CLIENT_ENV {
             c.env_remove(k);
         }
@@ -127,10 +138,10 @@ impl DockerCli for ProcDocker {
         runtime::exec_via(self.command(&runtime::engine_exec_args(req)), req)
     }
 
-    fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String> {
+    fn watchdog(&self, container: &str, bound: Duration, ended: &Path) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let env = spira_config::release_env::child_path_env_for_process()?;
-        self.watchdog_command(container, bound, env)
+        self.watchdog_command(container, bound, ended, env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -342,16 +353,8 @@ impl Docker {
 
     /// A tier that ran: the container's exit code, or None when the daemon no longer says.
     fn exit_code(&self, name: &str) -> Option<i32> {
-        let o = self.ask(&[
-            "container",
-            "inspect",
-            "--format",
-            "{{.State.Status}} {{.State.ExitCode}}",
-            name,
-        ]);
-        let text = o.ok().then_some(o.output)?;
-        let (status, code) = text.trim().split_once(' ')?;
-        (status == "exited").then(|| code.parse().ok())?
+        let o = self.ask(&["container", "inspect", "--format", EXIT_FORMAT, name]);
+        exited_code(&o.ok().then_some(o.output)?)
     }
 
     /// Starts the tier's container; the rc is the tier's, or one of the fault rcs.
@@ -426,9 +429,11 @@ impl Docker {
         );
         let record_file = req.output.with_extension(format!("{TIER_RECORD}.json"));
         let _ = fs::write(record_file, format!("{tier_record}\n"));
+        let ended = req.output.with_extension(format!("{TIER_RECORD}.exit"));
+        let _ = fs::remove_file(&ended);
         if req.ends_itself {
             if let Some(end) = req.container_end(Instant::now()) {
-                if let Err(e) = self.cli.watchdog(name, end) {
+                if let Err(e) = self.cli.watchdog(name, end, &ended) {
                     self.ask(&["rm", "-f", name]);
                     return Err(self.unfit(
                         &format!("cannot arm the container's end ({e})"),
@@ -447,8 +452,17 @@ impl Docker {
             self.ask(&["rm", "-f", name]);
             return Ok(rc);
         }
-        Ok(self.exit_code(name).unwrap_or(crate::foreign::RC_PODMAN))
+        Ok(self
+            .exit_code(name)
+            .or_else(|| exited_code(&fs::read_to_string(&ended).ok()?))
+            .unwrap_or(crate::foreign::RC_PODMAN))
     }
+}
+
+/// The code in an [`EXIT_FORMAT`] answer, when it is of a container that exited.
+fn exited_code(text: &str) -> Option<i32> {
+    let (status, code) = text.trim().split_once(' ')?;
+    (status == "exited").then(|| code.parse().ok())?
 }
 
 fn last_line(text: &str) -> String {
@@ -706,6 +720,8 @@ pub mod scripted {
         pub volumes: Vec<(String, String)>,
         pub tiers: BTreeMap<String, Tier>,
         pub watchdogs: Vec<(String, Duration)>,
+        /// Where each armed watchdog leaves how its container ended.
+        pub ended: BTreeMap<String, PathBuf>,
         pub down: Option<i32>,
         pub starts: Vec<(String, Option<Duration>)>,
         pub create_reports_image: Option<String>,
@@ -750,6 +766,7 @@ pub mod scripted {
                     volumes: vec![],
                     tiers: BTreeMap::new(),
                     watchdogs: vec![],
+                    ended: BTreeMap::new(),
                     down: None,
                     starts: vec![],
                     create_reports_image: None,
@@ -965,6 +982,11 @@ pub mod scripted {
             match tier {
                 Tier::Exit(rc) => {
                     set(&mut d, rc);
+                    // The armed watchdog wins the race with the parent's read.
+                    if let Some(ended) = d.ended.get(&name) {
+                        let _ = fs::write(ended, format!("exited {rc}\n"));
+                        d.containers.retain(|c| c.name != name);
+                    }
                     rc
                 }
                 Tier::Timeout => RC_TIMEOUT,
@@ -986,12 +1008,10 @@ pub mod scripted {
             }
         }
 
-        fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String> {
-            self.daemon
-                .lock()
-                .unwrap()
-                .watchdogs
-                .push((container.into(), bound));
+        fn watchdog(&self, container: &str, bound: Duration, ended: &Path) -> Result<(), String> {
+            let mut d = self.daemon.lock().unwrap();
+            d.watchdogs.push((container.into(), bound));
+            d.ended.insert(container.into(), ended.into());
             Ok(())
         }
     }
@@ -1030,7 +1050,7 @@ mod tests {
         let a = args(&["info"]);
         for c in [
             cli.command(&a),
-            cli.watchdog_command("c", Duration::from_secs(9), vec![]),
+            cli.watchdog_command("c", Duration::from_secs(9), Path::new("r"), vec![]),
         ] {
             let envs: BTreeMap<_, _> = c
                 .get_envs()
@@ -1057,15 +1077,19 @@ mod tests {
     fn the_watchdog_is_a_process_of_its_own_that_ends_the_container_at_its_bound() {
         let root = testkit::TempDir::new("docker-watchdog");
         let cli = ProcDocker::new(scripted::ENDPOINT, root.path()).unwrap();
-        let c = cli.watchdog_command("tier-1", Duration::from_secs(95), vec![]);
+        let c = cli.watchdog_command("tier-1", Duration::from_secs(95), Path::new("e"), vec![]);
         assert_eq!(c.get_program(), "sh");
         let a = argv(&c);
+        assert!(a[1].starts_with(r#"timeout "$1" sh -c '"#), "{a:?}");
         assert!(
-            a[1].starts_with(r#"timeout "$1" docker -H "$2" wait "$3""#),
-            "{a:?}"
+            a[1].contains(r#"docker -H "$1" wait "$2"' sh "$2" "$3" >/dev/null"#),
+            "the wait is inside the bound: {a:?}"
         );
         assert!(a[1].contains(r#"rm -f "$3""#), "{a:?}");
-        assert_eq!(a[3..], ["95", scripted::ENDPOINT, "tier-1"]);
+        assert_eq!(
+            a[3..],
+            ["95", scripted::ENDPOINT, "tier-1", "e", EXIT_FORMAT]
+        );
     }
 
     #[test_id(tcd8nyq)]
@@ -1394,6 +1418,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test_id(t0v0yd6)]
+    #[test]
+    fn a_tier_the_watchdog_removed_before_the_read_still_reports_its_own_exit_code() {
+        let got = [0, 3].map(|code| {
+            let s = Scripted::new();
+            s.with(|d| {
+                d.tiers.insert("gate".into(), Tier::Exit(code));
+            });
+            let root = testkit::TempDir::new("docker-reaped-exit");
+            let d = docker(&s);
+            d.check_backend(&["i".to_string()], root.path()).unwrap();
+            let rc = d.run_once(&request("t-gate", root.path())).rc;
+            d.purge("t-gate");
+            assert!(s.container_names().is_empty(), "{code}");
+            assert!(s.daemon.lock().unwrap().volumes.is_empty(), "{code}");
+            rc
+        });
+        assert_eq!(got, [0, 3]);
+    }
+
+    #[test_id(t45x35p)]
+    #[test]
+    fn an_earlier_runs_exit_record_never_stands_in_for_a_lost_daemon() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.tiers.insert("gate".into(), Tier::LosesTheDaemon);
+        });
+        let root = testkit::TempDir::new("docker-stale-exit");
+        let d = docker(&s);
+        d.check_backend(&["i".to_string()], root.path()).unwrap();
+        fs::write(root.join("gate.container-backend.exit"), "exited 0\n").unwrap();
+        let got = d.run_once(&request("t-gate", root.path())).rc;
+        assert_eq!(got, crate::foreign::RC_PODMAN);
+    }
+
+    #[test_id(tzh4jan)]
+    #[test]
+    fn a_container_still_there_reports_its_exit_code_with_no_record() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.tiers.insert("gate".into(), Tier::Exit(3));
+        });
+        let root = testkit::TempDir::new("docker-standing-exit");
+        let d = docker(&s);
+        d.check_backend(&["i".to_string()], root.path()).unwrap();
+        let mut req = request("t-gate", root.path());
+        req.ends_itself = false;
+        assert_eq!(d.run_once(&req).rc, 3);
     }
 
     #[test_id(t8eolrf)]
