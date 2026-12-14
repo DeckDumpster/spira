@@ -28,10 +28,30 @@ run_entry() {
   cp "$EX/entry.out" "$r/ci.out"; printf '%s 1 1 - - - %s\n' "$st" "$rc" > "$r/ci.result"
   return $rc
 }
+# What a full harness pass leaves: the tested tree, the binaries and their manifest.
+release_of() {
+  [ -z "$(jq -r '(.ci_entry // "") + (.only // "")' < "$1")" ] || return 0
+  d="$EX/work/round-work/.runtime/spira/batch-results"; mkdir -p "$d"
+  stage_release "$(jq -r .commit < "$1")" "$d"
+}
+stage_release() {
+  tree=$(git -C "$EX/../tree" rev-parse "$1^{tree}")
+  echo "tree=$tree" > "$2/batch.meta"
+  b="$EX/work/round-bins"; rm -rf "$b"
+  [ -e "$EX/bins-missing" ] && return 0
+  mkdir -p "$b"
+  for n in alpha beta; do printf 'built %s\n' $n > "$b/$n"; chmod +x "$b/$n"; done
+  [ -e "$EX/bins-other-tree" ] && tree=0000000000000000000000000000000000000000
+  printf '{"schema":1,"tree":"%s","executables":[{"name":"alpha","sha256":"%s"},{"name":"beta","sha256":"%s"}]}\n' \
+    "$tree" "$(sha256sum < "$b/alpha" | cut -c1-64)" "$(sha256sum < "$b/beta" | cut -c1-64)" > "$b/round-bins.json"
+  [ -e "$EX/bins-partial" ] && rm "$b/beta"
+  return 0
+}
 finish_pass() {
   cd "$EX/work"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
+  release_of "$p/job.json"
   run_entry "$p/job.json"; entry_rc=$?
   echo "runner said this" > round-runner.out
   echo "the pass log of $a_round" > round-pass.log
@@ -53,6 +73,7 @@ run)
   echo "the pass log"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
+  release_of "$EX/job.json"
   echo "runner said this" > round-runner.out
   touch "$EX/running"
   # waits-on: the marker a fetch leaves while the run is on, or the stop marker; cap 600 tries
@@ -95,9 +116,13 @@ attr)
   [ -e "$EX/attr-exits-255" ] && exit 255
   cat > "$EX/attr-$a_name.json"
   d="$EX/work/attr-results/${a_name#attr-}"
-  mkdir -p "$d"; echo ok > "$d/a.result" ;;
+  mkdir -p "$d"; echo ok > "$d/a.result"
+  [ "$(jq -r .build < "$EX/attr-$a_name.json")" != round ] || stage_release "$(cat "$EX/checkouts/$a_name")" "$d"
+  [ -e "$EX/attr-red" ] && exit 1
+  [ -e "$EX/attr-build-failed" ] && exit 4 ;;
 fetch)
   [ -e "$EX/running" ] && touch "$EX/fetched-during-run"
+  [ "$a_path" = round-bins/ ] && [ -e "$EX/bins-fail" ] && { echo "bins link torn" >&2; exit 3; }
   src="$EX/work/$a_path"
   [ -e "$src" ] || exit 66
   case $a_path in */) cp -r "$src". "$a_into/" ;; *) cp "$src" "$a_into/" ;; esac ;;
@@ -302,7 +327,9 @@ impl Fixture {
             .env("PATH", path)
             .env("TMPDIR", self.dir.path())
             .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
-            .env("SPIRA_TOML", self.dir.path().join("config.toml"));
+            .env("SPIRA_TOML", self.dir.path().join("config.toml"))
+            // A retried fetch waits between tries.
+            .env("SPIRA_ROUND_VM_BOOT_POLL", "0");
         c
     }
 
@@ -1555,4 +1582,233 @@ fn a_release_whose_settle_fails_keeps_its_stop_flag_and_is_made_when_the_executo
     assert_eq!(f.pass_calls("stop", "old.p1"), stops + 1);
     assert!(f.executor().join("acked-old.p1").exists());
     assert_eq!(owed(&f), "");
+}
+
+/// A green pass of the harness, over whatever `marker` does to the executor's binaries, into a
+/// worktree whose `target/release` already holds an older build.
+struct Release {
+    f: Fixture,
+}
+
+impl Release {
+    fn new(tag: &str, marker: Option<&str>) -> Release {
+        let f = ready(tag);
+        if let Some(marker) = marker {
+            put(&f.executor(), marker);
+        }
+        let release = f.tree().join("target/release");
+        std::fs::create_dir_all(release.join("deps")).unwrap();
+        std::fs::write(release.join("deps/unit.d"), "kept").unwrap();
+        for (name, body) in [("alpha", "older alpha"), ("stale", "stale bytes")] {
+            testkit::write_exe(release.join(name), body);
+        }
+        Release { f }
+    }
+
+    /// Every executable directly in `target/release`, with its bytes.
+    fn installed(&self) -> Vec<(String, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        let release = self.f.tree().join("target/release");
+        let mut found: Vec<(String, String)> = std::fs::read_dir(&release)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file() && p.metadata().unwrap().permissions().mode() & 0o111 != 0)
+            .map(|p| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&p).unwrap(),
+                )
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            std::fs::read_to_string(release.join("deps/unit.d")).unwrap(),
+            "kept"
+        );
+        found
+    }
+
+    fn untouched(&self) -> bool {
+        self.installed() == owned(&[("alpha", "older alpha"), ("stale", "stale bytes")])
+    }
+
+    /// The run ends INCOMPLETE, installing nothing and leaving the pass unacknowledged.
+    fn refused(&self, extra: &[&str]) -> String {
+        let out = self.f.run(extra);
+        let said = said(&out);
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        assert!(said.contains("REFUSED: INCOMPLETE"), "{said}");
+        assert!(self.untouched(), "{:?}", self.installed());
+        assert!(!self.f.calls().contains("\nack "), "{}", self.f.calls());
+        said
+    }
+}
+
+fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(n, b)| (n.to_string(), b.to_string()))
+        .collect()
+}
+
+#[test_id(td7lux3)]
+#[test]
+fn a_green_pass_whose_binaries_are_missing_is_incomplete() {
+    let said = Release::new("bins-missing", Some("bins-missing")).refused(&[]);
+    assert!(said.contains("round-bins/ is missing"), "{said}");
+}
+
+#[test_id(tnnke2c)]
+#[test]
+fn a_green_pass_whose_binaries_cannot_be_fetched_is_incomplete_and_names_why() {
+    let said = Release::new("bins-fail", Some("bins-fail")).refused(&[]);
+    assert!(said.contains("bins link torn"), "{said}");
+}
+
+#[test_id(txnebys)]
+#[test]
+fn a_partial_set_of_binaries_changes_nothing_in_the_release() {
+    let said = Release::new("bins-partial", Some("bins-partial")).refused(&[]);
+    assert!(said.contains("beta is absent"), "{said}");
+}
+
+#[test_id(tlem7ej)]
+#[test]
+fn binaries_the_manifest_says_another_tree_built_are_refused() {
+    let r = Release::new("bins-tree", Some("bins-other-tree"));
+    let said = r.refused(&[]);
+    let sent = testkit::git(&r.f.tree(), &["rev-parse", "HEAD^{tree}"]);
+    assert!(
+        said.contains(&"0".repeat(40)) && said.contains(sent.trim()),
+        "{said}"
+    );
+}
+
+#[test_id(t87t0n0)]
+#[test]
+fn a_complete_set_replaces_every_executable_of_an_older_build() {
+    let r = Release::new("bins-complete", None);
+    let out = r.f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(
+        r.installed(),
+        owned(&[("alpha", "built alpha\n"), ("beta", "built beta\n")])
+    );
+}
+
+#[test_id(tpzwi8f)]
+#[test]
+fn a_pass_whose_binaries_were_not_collected_is_collected_again_without_running_again() {
+    let r = Release::new("bins-recollect", Some("bins-fail"));
+    r.refused(&["--pass-id", "pass-bins"]);
+    std::fs::remove_file(r.f.executor().join("bins-fail")).unwrap();
+    let out = r.f.run(&["--pass-id", "pass-bins"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(
+        r.installed(),
+        owned(&[("alpha", "built alpha\n"), ("beta", "built beta\n")])
+    );
+    assert_eq!(r.f.pass_calls("start", "pass-bins"), 1);
+    assert_eq!(r.f.suite_invocations(), 1);
+}
+
+/// The `rc=` line of one attribution rerun over an executor whose binaries cannot be fetched.
+fn attribution_rc(tag: &str, build: &str, markers: &[&str]) -> String {
+    let f = ready(tag);
+    for marker in markers {
+        put(&f.executor(), marker);
+    }
+    let spool = f.dir.path().join("spool");
+    for d in ["req", "res"] {
+        std::fs::create_dir_all(spool.join(d)).unwrap();
+    }
+    let branch = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    std::fs::write(
+        spool.join("req/j1.req"),
+        format!("branch={branch}\nsuites=a\nbuild={build}\n"),
+    )
+    .unwrap();
+    let (tree, results) = (f.tree(), f.results());
+    let mut child = testkit::ChildGuard::spawn(&mut f.command(&[
+        "run",
+        tree.to_str().unwrap(),
+        "--round-repo",
+        REPO,
+        "--results-dir",
+        results.to_str().unwrap(),
+        "--attr-spool",
+        spool.to_str().unwrap(),
+        "--no-corpus",
+    ]));
+    let done = testkit::await_file(&spool.join("res/j1.done"), CAP, |p| {
+        std::fs::read_to_string(p).ok()
+    });
+    put(&spool, "close");
+    child.kill();
+    done.trim().to_string()
+}
+
+#[test_id(tlae1qu)]
+#[test]
+fn a_round_rerun_counts_only_with_its_binaries_collected_complete() {
+    assert_eq!(attribution_rc("attr-bins-ok", "round", &[]), "rc=0");
+    for marker in ["bins-fail", "bins-missing", "bins-partial"] {
+        let tag = format!("attr-{marker}");
+        assert_eq!(attribution_rc(&tag, "round", &[marker]), "rc=2", "{marker}");
+    }
+}
+
+#[test_id(t6wx9qx)]
+#[test]
+fn a_red_round_rerun_needs_its_binaries_and_a_failed_build_keeps_its_own_code() {
+    assert_eq!(
+        attribution_rc("attr-red-ok", "round", &["attr-red"]),
+        "rc=1"
+    );
+    assert_eq!(
+        attribution_rc("attr-red-bins", "round", &["attr-red", "bins-fail"]),
+        "rc=2"
+    );
+    assert_eq!(
+        attribution_rc(
+            "attr-built-not",
+            "round",
+            &["attr-build-failed", "bins-fail"]
+        ),
+        "rc=4"
+    );
+}
+
+#[test_id(tst4r9u)]
+#[test]
+fn a_rerun_that_builds_no_release_needs_no_binaries() {
+    assert_eq!(
+        attribution_rc("attr-artifacts", "artifacts", &["bins-fail"]),
+        "rc=0"
+    );
+}
+
+#[test_id(tji70qr)]
+#[test]
+fn a_pass_that_produces_no_release_passes_without_binaries() {
+    let f = ready("bins-none");
+    let (tree, results) = (f.tree(), f.results());
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "run",
+            tree.to_str().unwrap(),
+            "--round-repo",
+            REPO,
+            "--results-dir",
+            results.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = f.round_vm(&args);
+        assert_eq!(out.status.code(), Some(0), "{extra:?}: {}", said(&out));
+    };
+    run(&["--only", "a"]);
+    run(&["--ci-entry", "true", "--ci-on-host"]);
+    let spec = f.policy_spec("registered bytes");
+    run(&["--policy-run", spec.to_str().unwrap()]);
+    assert!(!f.executor().join("work/round-bins").exists());
 }

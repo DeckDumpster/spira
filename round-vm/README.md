@@ -204,7 +204,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 | `clear` | none | none. Drops results an earlier pass left where this one's are fetched from |
 | `run` | the job as JSON on stdin | the pass's log on stdout and stderr, which `round-vm` shows on its own stderr; the exit status is the pass's. Runs the round on checkout `round` in the adapter's own working directory |
 | `attr` | `--name attr-<job>`, the job as JSON on stdin | exit status of the rerun on checkout `attr-<job>`; its results are fetched from `attr-results/<job>/` |
-| `fetch` | `--path REL --into DIR` | copies what the executor holds at `REL` into the existing local directory `DIR`: a `REL` ending in `/` is a directory whose contents go in, any other is one file. Called while `run` is still going and again after it, for results, logs, the time series and the binaries. Status 66 when `REL` does not exist |
+| `fetch` | `--path REL --into DIR` | copies what the executor holds at `REL` into the existing local directory `DIR`: a `REL` ending in `/` is a directory whose contents go in, any other is one file. Called while `run` is still going and again after it, for results, logs, the time series and the binaries. Status 66 when `REL` does not exist. `round-bins/` must arrive whole, its `round-bins.json` included: a green harness pass whose fetch fails or is short is INCOMPLETE |
 | `fixtures` | `--dir DIR` | none. Called only for a policy run whose round checks name fixtures, after `prepare` and before `start` or `run`. `DIR` (on the controller) holds one file or directory per fixture, named by the fixture's name, each already checked against its registered digest. The adapter puts each at `round-fixtures/<name>` under the home the pass runs in, replacing what was there. It checks nothing and sends nothing else: an adapter that does not implement the verb fails it, and the run ends with exit 2 and no verdict before `start`, naming the executor and the verb, and saying the adapter must implement `fixtures` |
 | `start` | the job as JSON on stdin | none. Starts the pass named by `--round` and returns at once; the pass runs on the executor, apart from this call. Asked again for an identifier it already knows, it starts nothing. The pass's own output is kept as `round-pass.log` |
 | `status` | none | stdout `unknown`, `running` or `finished <exit>`: what the executor holds under `--round`. `finished` carries the pass's own exit code, which is never 69 or 255 |
@@ -222,8 +222,16 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
 protocol. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
 file order and empty when it declares none; the adapter installs each with `toolchain`, and `start` is sent the
-same job as `run`. Binaries are installed only when the tree the executor reports having built is exactly the tree
-that was sent, as for any pass.
+same job as `run`.
+
+The script stages the release executables into `round-bins/` beside `round-bins.json`, which names the tree
+the pass tested and every executable built from it with its SHA-256, unknown fields refused:
+`{"schema":1,"tree":"<tree sha>","executables":[{"name":"<file>","sha256":"<hex>"}]}`. A green harness pass
+(no `--ci-entry`, `--policy-run`, `--only` or `--no-corpus`) is accepted only when the fetch succeeds, the
+tree the executor reports and the manifest's are both exactly the tree that was sent, every listed executable
+is there with its digest and no other executable is. Anything else is INCOMPLETE (exit 2): nothing is
+installed, the pass is recorded incomplete and is not acknowledged, so `run --pass-id` collects it again. A
+`build=round` attribution rerun that passed or went red is held to the same rule and is otherwise `rc=2`.
 
 #### Fixtures
 
@@ -334,7 +342,11 @@ runtime's own panic code, and a panic during `run` first releases the run's mach
 
 `run` proceeds in order: check the tree is a git checkout and the host key is readable; list the tree's fences; prepare the git mirror; record the start
 of the pass on the round's record; place the pass; send the round script and start it detached; follow it;
-pull results; install the round's binaries; release the machine.
+pull results; install the round's binaries; release the machine. The install of a green harness pass needs the
+whole verified set (see "A round executor" for the manifest): it is assembled beside `target/release` and
+swapped for it in one step, so the executables directly in `target/release` are then exactly the manifest's, and
+a refused or failed install leaves the directory as it was. Without the whole set the pass ends INCOMPLETE, and a
+machine pass keeps its machine.
 
 The round script is the same on the host (`REMOTE_SCRIPT`) and in a machine (`VM_SCRIPT`), except that only
 the machine's lifts `kernel.apparmor_restrict_unprivileged_userns`: a round on an existing host writes no
