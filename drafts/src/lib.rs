@@ -1,5 +1,5 @@
 //! A Skuld request's drafts as its notes and metadata record them: the headings that open a draft
-//! or an amendment, what became of each draft, and which still await the steward's verdict.
+//! or an amendment, and what became of each draft.
 
 #[cfg(test)]
 #[macro_use]

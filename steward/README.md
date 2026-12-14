@@ -53,8 +53,9 @@ the steward returned: `<item>` is a submitted item whose tip was returned, or th
 returned draft (`--draft` picks one of several). The authority is the operator's own act (a terminal on stdin
 and no agent session's mark in the environment) or `--ask` of an ask they answered, under the same rule as
 `rule`, whose answer says the why. It records the overrule (a `steward-overrule` fact binding the tip, or
-metadata on the request binding the draft's text), after which the change pass and `bead file --drafted-by`
-take it as a fits; a returned tip goes back from REWORK to SUBMITTED. The why becomes a dated entry under
+metadata on the request binding the draft's text), after which the change pass takes an overruled tip as
+a fits and the tip goes back from REWORK to SUBMITTED; for a draft an old return declined, the overrule only
+clears the decline, since no draft takes a verdict. The why becomes a dated entry under
 Rulings, committed and landed exactly as `rule` does it, on `--ruling-item` or else on a builder item it
 files for the purpose. It counts `spira_steward_overrules` by product. Exit 3: refused, naming the exit
 (no standing return, an empty why, no authority, a tip or draft that has moved, a held item, a red that is
