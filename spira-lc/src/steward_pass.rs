@@ -75,6 +75,7 @@ pub trait World {
     fn covered(&self, _repo: &str) -> Vec<String> {
         Vec::new()
     }
+    #[allow(clippy::too_many_arguments)]
     fn file(
         &mut self,
         title: &str,
