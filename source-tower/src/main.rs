@@ -26,7 +26,7 @@ fn main() {
         BufReader::new(socket),
         to,
         &source_tower::ProgramClock,
-        &source_tower::Real::default(),
+        &source_tower::Real,
     );
     if let Err(e) = &served {
         eprintln!("source-tower: {e}"); // loop-safe: no event loop here
