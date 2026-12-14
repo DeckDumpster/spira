@@ -133,7 +133,7 @@ Under `<run>`:
 | `host-round/`, `host-round-foreign/` | the home a host round runs under, kept so the build target stays warm |
 | `host-round*/round-containers/` | one record per policy check container the daemon has not yet been seen to drop: the client and daemon that started it, and its ID. The same directory is kept under a pass's home on a VM or an executor |
 | `host-round*/round-pass.group` | the process group of the pass running in that home and who started it |
-| `host-round*/round-entry`, `round-entry.cid` | the daemon that started a foreign entry, and its container's id, kept until that daemon no longer holds the id; one a later pass could not remove is `round-entry-<suffix>`. The same files are kept under a pass's home on a VM or an executor |
+| `host-round*/round-entry-<suffix>`, `round-entry-<suffix>.cid` | one pair per foreign entry: the daemon that started it, and its container's id, kept until that daemon no longer holds the id. The same files are kept under a pass's home on a VM or an executor |
 | `tsd/` | time-series rows merged from the machine, each tagged with the machine, its vcpus and its slots |
 | `tsd/cert-pass.jsonl` | one row per pass that names a round, however the pass ends: where it ran, its waits and phase seconds, its verdict |
 | the results directory | `<suite>.result` files, `runner.meta`, `runner.place`, phase records, timings, fault evidence |
@@ -412,9 +412,10 @@ repository's own CI entry point in its declared image. Its exit status is the on
 `--ci-image` with the tree mounted at `--ci-workdir`, under `SPIRA_TESTENV_PIDS_LIMIT`. Its own shell writes
 `ci.started` before the command, which is how a caller tells a pass whose entry never started from one that
 lost its connection later. A failed image pull, or a container that could not start, is a fault with exit 3
-and no `ci.result`, never a red. Before the run the script records the backend and endpoint in
-`round-entry`, and the client writes the container's id to `round-entry.cid`; a pass starting in a home that
-holds an earlier record first removes that container on its recorded daemon, and keeps the record aside if the
+and no `ci.result`, never a red. Before the run the script records the backend and endpoint in a
+`round-entry-<suffix>` of its own, and the client writes the container's id beside it, to
+`round-entry-<suffix>.cid`; a podman daemon deletes that file with the container. A pass starting in a home
+that holds an earlier record first removes that container on its recorded daemon, and keeps the record if the
 daemon does not confirm it gone. The cap covers the entry alone: an entry still running at the cap is cut,
 exits 124, records `over-cap guard=ci-entry-cap` in `round-fault-kind` and writes no `ci.result`. A deny
 list, when given, is mounted into the container and named by `SPIRA_TEST_DENY_LIST`. No suite ordering,

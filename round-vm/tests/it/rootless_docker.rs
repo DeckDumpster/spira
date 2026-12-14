@@ -515,7 +515,6 @@ mod fixture_up {
 #[cfg(feature = "docker-rootless")]
 mod check_containers {
     use super::{need, Daemon};
-    use round_vm::host::ENTRY_CID_FILE;
     use round_vm::policy_run::{executor_entry, recorded_containers};
     use round_vm::run::{shell_quote, FOREIGN_SCRIPT};
     use spira_config::check_policy::{CheckPolicy, RoundRun};
@@ -862,14 +861,25 @@ mod check_containers {
         testkit::ChildGuard::spawn(&mut c)
     }
 
+    /// The id files of the foreign entries recorded under `home`.
+    fn entry_cids(home: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "cid"))
+            .collect()
+    }
+
     /// The containers recorded by a foreign entry, removed however the test ends.
     struct Recorded<'a>(&'a Daemon, PathBuf);
 
     impl Drop for Recorded<'_> {
         fn drop(&mut self) {
-            if let Ok(id) = std::fs::read_to_string(&self.1) {
-                docker(self.0, &["kill", id.trim()]);
-                docker(self.0, &["rm", "--force", id.trim()]);
+            for cid_file in entry_cids(&self.1) {
+                if let Ok(id) = std::fs::read_to_string(cid_file) {
+                    docker(self.0, &["kill", id.trim()]);
+                    docker(self.0, &["rm", "--force", id.trim()]);
+                }
             }
         }
     }
@@ -913,8 +923,7 @@ mod check_containers {
         std::os::unix::fs::symlink(socket, &link).unwrap();
         let endpoint = format!("unix://{}", link.display());
 
-        let cid_file = home.join(ENTRY_CID_FILE);
-        let _recorded = Recorded(daemon, cid_file.clone());
+        let _recorded = Recorded(daemon, home.clone());
         let mut pass = foreign_entry(&home, &endpoint, &image);
         let mut up = String::new();
         let mut lines = std::io::BufReader::new(pass.pipes().0.unwrap());
@@ -923,7 +932,11 @@ mod check_containers {
             assert_ne!(lines.read_line(&mut up).unwrap(), 0, "the entry never ran");
         }
         pass.kill();
-        let id = std::fs::read_to_string(&cid_file)
+        let cids = entry_cids(&home);
+        let [cid_file] = &cids[..] else {
+            panic!("one record: {cids:?}");
+        };
+        let id = std::fs::read_to_string(cid_file)
             .unwrap()
             .trim()
             .to_string();
@@ -945,13 +958,13 @@ mod check_containers {
             String::from_utf8_lossy(&blind.stderr).contains(&id),
             "{blind:?}"
         );
-        assert_eq!(std::fs::read_to_string(&cid_file).unwrap().trim(), id);
+        assert_eq!(std::fs::read_to_string(cid_file).unwrap().trim(), id);
 
         std::os::unix::fs::symlink(socket, &link).unwrap();
         let reaped = reap();
         assert!(reaped.status.success(), "{reaped:?}");
         assert!(!held(daemon, &id), "the entry's container {id} is left");
-        assert!(!cid_file.exists());
+        assert!(entry_cids(&home).is_empty());
         assert!(running(daemon, &unrelated.1));
     }
 

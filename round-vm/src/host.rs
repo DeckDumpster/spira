@@ -234,16 +234,9 @@ fn with_config_dir<T>(
 pub const HOST_HANDLE: &str = "host";
 pub const SLOT_FILE: &str = "host-round.lock";
 pub const PASS_GROUP_FILE: &str = "round-pass.group";
-/// Where [`FOREIGN_SCRIPT`] on this host has podman write its entry's container id, under its home.
-#[macro_export]
-macro_rules! entry_cid_file {
-    () => {
-        "round-entry.cid"
-    };
-}
-pub const ENTRY_CID_FILE: &str = entry_cid_file!();
-/// The stem of a foreign entry's records: `<stem>.cid` is the container's id, `<stem>` the daemon
-/// that started it. A record an earlier pass could not remove is kept as `<stem>-<suffix>`.
+/// The prefix of a foreign entry's records under its home: `<record>.cid` is the container's id,
+/// `<record>` the daemon that started it. Each launch takes a name of its own: podman deletes a
+/// container's cidfile with the container, which would take a later launch's at the same path.
 #[macro_export]
 macro_rules! entry_record {
     () => {
@@ -884,30 +877,38 @@ impl EntryRecord {
         .map_err(|e| format!("{}: {e}", self.daemon_file.display()))
     }
 
-    /// The id goes first: a daemon record with no id is nothing to remove.
+    /// The id goes first: a daemon record with no id is nothing to remove. A podman daemon has
+    /// already deleted the id's file when it removed the container.
     fn discard(&self) -> std::io::Result<()> {
-        fs::remove_file(&self.cid_file)?;
-        match fs::remove_file(&self.daemon_file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        for file in [&self.cid_file, &self.daemon_file] {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 }
 
-fn entry_records(home: &Path) -> Vec<EntryRecord> {
-    let mut cid_files: Vec<PathBuf> = fs::read_dir(home)
+/// The record files under `home`: the id files, or the daemon files.
+fn entry_files(home: &Path, ids: bool) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(home)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name.starts_with(entry_record!()) && name.ends_with(".cid")
+            name.starts_with(entry_record!()) && name.ends_with(".cid") == ids
         })
         .map(|e| e.path())
         .collect();
-    cid_files.sort();
-    cid_files
+    files.sort();
+    files
+}
+
+fn entry_records(home: &Path) -> Vec<EntryRecord> {
+    entry_files(home, true)
         .into_iter()
         .map(|cid_file| EntryRecord {
             daemon_file: cid_file.with_extension(""),
@@ -922,7 +923,13 @@ fn unremoved_entry(id: &str, why: &str) -> String {
 
 /// Removes each foreign entry container recorded under `home`, on the daemon that started it, and
 /// drops a record only once that daemon no longer holds the id. Returns a line for each one left.
+/// No pass may be running in `home`: a daemon file with no id yet is dropped.
 pub fn reap_entry_containers(home: &Path, client: &dyn Fn(&Backend) -> Client) -> Vec<String> {
+    for file in entry_files(home, false) {
+        if !file.with_extension("cid").exists() {
+            let _ = fs::remove_file(&file);
+        }
+    }
     entry_records(home)
         .iter()
         .filter_map(|record| {
@@ -1226,6 +1233,7 @@ mod tests {
     }
 
     const ENDPOINT: &str = "unix:///run/user/1/docker.sock";
+    const ENTRY_CID_FILE: &str = concat!(entry_record!(), ".cid");
 
     fn docker() -> Backend {
         Backend::Docker {
@@ -1414,6 +1422,30 @@ mod tests {
             calls.iter().all(|a| a[..3] == ["docker", "-H", ENDPOINT]),
             "{calls:?}"
         );
+    }
+
+    #[test_id(tappp38)]
+    #[test]
+    fn a_daemon_that_deletes_the_cidfile_with_the_container_leaves_no_record() {
+        let home = dir("entry-podman");
+        let cid = home.path().join(ENTRY_CID_FILE);
+        fs::write(&cid, "abc123").unwrap();
+        fs::write(
+            home.path().join(entry_record!()),
+            format!("SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST={ENDPOINT}\n"),
+        )
+        .unwrap();
+        let (daemon, _) = entry_daemon(true);
+        let deleted = cid.clone();
+        let podman: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            if argv.iter().any(|a| a == "rm") {
+                fs::remove_file(&deleted)?;
+            }
+            daemon(argv)
+        });
+        let left = reap_entry_containers(home.path(), &|b| Client::scripted(b, podman.clone()));
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
     #[test_id(tm5uqk9)]
