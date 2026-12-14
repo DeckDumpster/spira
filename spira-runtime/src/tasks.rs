@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn a_re_pin_of_a_batcher_key_is_held_while_a_round_is_mid_act_and_taken_once_it_is_not() {
         const KEY: &str = "SPIRA_BATCHER_PAUSE_LIFT_SECS";
-        let settings = crate::Settings::from_lookup(&crate::fixture::lookup("7")).unwrap();
+        let settings = crate::Settings::from_lookup(&crate::fixture::lookup()).unwrap();
         let repin = runtime_host::repin::Repin::new(
             &COMPOSITION,
             settings.clone(),
@@ -170,7 +170,7 @@ mod tests {
                     .map(|k| (k.clone(), "4242".to_string()))
                     .collect())
             }),
-            std::sync::Arc::new(crate::fixture::lookup("7")),
+            std::sync::Arc::new(crate::fixture::lookup()),
             std::sync::Arc::new(|lookup| crate::Settings::from_lookup(lookup)),
         );
         let before = repin.held(KEY).expect("the batcher pins the key");

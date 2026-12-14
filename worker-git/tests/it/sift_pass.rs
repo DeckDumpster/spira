@@ -99,7 +99,7 @@ fn sift_records_a_pass_through_the_running_program_and_fails_naming_it_when_it_i
     assert!(
         said[failed_at..]
             .iter()
-            .any(|(n, _, _)| n == runtime::heartbeat::PING),
+            .any(|(n, _, _)| n == runtime_watchers::checks::wake_audit::READS),
         "the other task's row still ran after the failure: {said:#?}"
     );
 }

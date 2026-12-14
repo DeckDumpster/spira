@@ -38,7 +38,7 @@ use spira_runtime::{Effects, Settings};
 const WORKER: &str = "worker-git";
 const HOME_REPO: &str = "fixture-home";
 const TASK: &str = worker_git::gate_worker::NAME;
-const OTHER_TASK: &str = runtime::heartbeat::CHECK;
+const OTHER_TASK: &str = runtime_watchers::checks::wake_audit::NAME;
 
 pub(crate) fn settings() -> Settings {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
@@ -49,7 +49,6 @@ pub(crate) fn settings() -> Settings {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
             "SPIRA_CERTIFY_PAR" => "1".into(),
             "SPIRA_TRANSITIONS_TASK_BOUND" => "60".into(),
             k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
@@ -370,7 +369,7 @@ fn the_service_claims_a_queued_gate_job_through_the_running_program_and_fails_th
     assert!(asked(&said, CLAIM).is_empty(), "{said:#?}");
     assert_eq!(w.gate("inbox"), queued, "the queue is untouched");
     assert!(
-        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        !asked(&said, runtime_watchers::checks::wake_audit::READS).is_empty(),
         "the other task's row still ran: {said:#?}"
     );
 }
@@ -409,7 +408,7 @@ fn undriven_round(now_ms: u64) -> String {
     .unwrap()
 }
 
-/// batcher.local and the heartbeat through the engine: batcher.local adopts the undriven round
+/// batcher.local and the wake audit through the engine: batcher.local adopts the undriven round
 /// and certifies it green, and the landing it then asks fails, so it asks to keep the landing's
 /// output. The probe and the certify start are answered at the program's boundary; the certify
 /// leg's end is the world's.
@@ -496,7 +495,7 @@ fn batcher_local_keeps_a_refused_landings_output_through_the_running_program_and
     assert!(
         said[failed_at..]
             .iter()
-            .any(|(n, _, _)| n == runtime::heartbeat::PING),
+            .any(|(n, _, _)| n == runtime_watchers::checks::wake_audit::READS),
         "the other task's row still ran after the failure: {said:#?}"
     );
 }
@@ -579,7 +578,7 @@ fn the_transitions_row_asks_its_observe_of_the_running_program_and_with_it_stopp
         .unwrap_or_else(|| panic!("{said:#?}"));
     assert!(why.contains(WORKER), "{why}");
     assert!(
-        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        !asked(&said, runtime_watchers::checks::wake_audit::READS).is_empty(),
         "{said:#?}"
     );
 }

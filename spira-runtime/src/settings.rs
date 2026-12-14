@@ -12,8 +12,6 @@ use crate::tasks::COMPOSITION;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub host: HostSettings,
-    pub heartbeat_url: String,
-    pub heartbeat_secs: u64,
     pub world: World,
 }
 
@@ -50,8 +48,6 @@ impl runtime_host::Pinned for Settings {
 
     fn checks(&self) -> Vec<runtime_host::Check> {
         runtime_watchers::checks::registrations(&runtime_watchers::checks::CheckConfig {
-            heartbeat_secs: self.heartbeat_secs,
-            ping_deadline_ms: self.ping_deadline_ms(),
             sweep_secs: self.host.sweep_secs,
             run_dir: self.world.run_dir.clone(),
         })
@@ -64,9 +60,7 @@ impl runtime_host::Pinned for Settings {
     fn hash(&self) -> String {
         let h = &self.host;
         let text = format!(
-            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
-            self.heartbeat_url,
-            self.heartbeat_secs,
+            "{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
             h.stall_limit,
             h.metrics_endpoint,
             h.run_dir.display(),
@@ -85,19 +79,10 @@ impl runtime_host::Pinned for Settings {
     }
 }
 
-fn positive<T: std::str::FromStr + PartialOrd + Default>(
-    key: &str,
-    raw: &str,
-) -> Result<T, String> {
-    runtime_host::settings::positive(key, raw)
-}
-
 impl Settings {
     /// The keys the service reads for what its tasks share (the world, the forge); the host's own
     /// are `HostSettings::KEYS`, and a task's own are on its row in `tasks::all()`.
     pub const SERVICE_KEYS: &'static [&'static str] = &[
-        "SPIRA_RUNTIME_HEARTBEAT_URL",
-        "SPIRA_RUNTIME_HEARTBEAT_SECS",
         "SPIRA_LC_LIFECYCLE_ON_STORE",
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
@@ -213,25 +198,12 @@ impl Settings {
             },
             ..World::default()
         };
-        let mut settings = Settings {
-            host,
-            world,
-            heartbeat_url: get("SPIRA_RUNTIME_HEARTBEAT_URL")?,
-            heartbeat_secs: positive(
-                "SPIRA_RUNTIME_HEARTBEAT_SECS",
-                &get("SPIRA_RUNTIME_HEARTBEAT_SECS")?,
-            )?,
-        };
+        let mut settings = Settings { host, world };
         settings.host.topics = COMPOSITION.declared_topics(&settings);
         runtime_host::modes::apply(
             COMPOSITION.all().map(|t| (t.build)(&settings)).collect(),
             &settings.host.effective_modes,
         )?;
         Ok(settings)
-    }
-
-    /// A ping must finish well inside one beat.
-    pub fn ping_deadline_ms(&self) -> u64 {
-        (self.heartbeat_secs * 1000 / 2).clamp(500, 10_000)
     }
 }

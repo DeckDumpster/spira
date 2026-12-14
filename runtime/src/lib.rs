@@ -13,7 +13,6 @@ pub mod engine;
 pub mod event;
 pub mod facts;
 pub mod firings;
-pub mod heartbeat;
 pub mod host;
 pub mod journal;
 pub mod marker;

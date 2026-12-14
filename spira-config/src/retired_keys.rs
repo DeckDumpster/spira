@@ -339,4 +339,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "throughput_abandon_window", bead: "sp-werll7" },
     RetiredKey { key: "throughput_ratio_min_pct", bead: "sp-werll7" },
     RetiredKey { key: "throughput_ratio_min_runs", bead: "sp-werll7" },
+    RetiredKey { key: "runtime_heartbeat_url", bead: "sp-hc6agt" },
+    RetiredKey { key: "runtime_heartbeat_secs", bead: "sp-hc6agt" },
 ];

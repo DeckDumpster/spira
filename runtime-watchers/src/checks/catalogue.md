@@ -3,14 +3,6 @@
 The engine runs these for itself. They are no task: they have no mode, appear in no task table and are
 reported under `checks` in `scheduler status`, each with its last run, outcome and next due time.
 
-#### `heartbeat`
-
-**Trigger:** Cadence `SPIRA_RUNTIME_HEARTBEAT_SECS`
-
-**Writes or publishes:** An HTTP ping of `SPIRA_RUNTIME_HEARTBEAT_URL`, only when other streams' events advanced
-
-**On failure:** With no URL the ping answers "no heartbeat url configured" and succeeds.
-
 #### `topic-feed`
 
 **Trigger:** `topic.feed` only, from the `topic.changed` source; the release activation record closing; no timer

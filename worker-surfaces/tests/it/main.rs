@@ -19,7 +19,7 @@ use spira_runtime::{Effects, Settings};
 
 const WORKER: &str = "worker-surfaces";
 const TASK: &str = "mail.wake";
-const OTHER_TASK: &str = runtime::heartbeat::CHECK;
+const OTHER_TASK: &str = runtime_watchers::checks::wake_audit::NAME;
 const MAILBOX: &str = "operator";
 const SESSION_MAILBOX: &str = "session-box";
 
@@ -96,7 +96,6 @@ fn settings(w: &World) -> Settings {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
             "SPIRA_MAIL_READERS" => readers.clone(),
             "SPIRA_MAIL" => mail.clone(),
             "SPIRA_MAIL_SETTLE" | "SPIRA_MAIL_SETTLE_EVENT" => "3600".into(),
@@ -277,7 +276,7 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
     assert!(asked(&said, deciders::mail_wake::WAKE).is_empty());
     assert!(!w.marker.exists(), "nothing ran the wake command");
     assert!(
-        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        !asked(&said, runtime_watchers::checks::wake_audit::READS).is_empty(),
         "the other task's row still ran: {said:#?}"
     );
 }
@@ -409,7 +408,6 @@ pub(crate) fn hour_with(
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
             "SPIRA_ASK_LABEL" => fixture(k),
             k if k.ends_with("_CALENDAR") => fixture(k),
             _ => "300".into(),
@@ -459,11 +457,11 @@ pub(crate) fn hour_with(
     said
 }
 
-/// That the other task's row asked for its ping after the entry at `from`.
+/// That the other task's row asked for its reads after the entry at `from`.
 pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
     said[from..]
         .iter()
-        .any(|(n, _, _)| n == runtime::heartbeat::PING)
+        .any(|(n, _, _)| n == runtime_watchers::checks::wake_audit::READS)
 }
 
 /// The service's effects over the program, started on its first request or never.
@@ -558,7 +556,7 @@ fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_an
         let why = ask(&effects, name, r#"{"key":"m1","step":"s"}"#).unwrap_err();
         assert!(why.contains(WORKER), "{name}: {why}");
     }
-    let ran = ask(&effects, runtime::heartbeat::PING, "");
+    let ran = ask(&effects, runtime_watchers::checks::wake_audit::READS, "");
     assert!(
         !ran.as_ref().is_err_and(|e| e.contains(WORKER)),
         "a request no program serves still runs: {ran:?}"

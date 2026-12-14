@@ -70,7 +70,6 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_TASK_MODE_OVERRIDES` | `name=observe` or `name=act` for each task to run in other than its declared mode, separated by commas or spaces; empty by default |
 | `SPIRA_RUNTIME_STALL_LIMIT` | stalls of one handler call before its stream is quarantined |
 | `SPIRA_RUNTIME_SWEEP_SECS` | sweep interval; also the cadence of several watchers |
-| `SPIRA_RUNTIME_HEARTBEAT_URL`, `SPIRA_RUNTIME_HEARTBEAT_SECS` | the heartbeat check |
 | `SPIRA_POOL_CAP_STORE`, `_UNIT`, `_GIT`, `_FORGE`, `_HOST`, `_CONTAINER`; `SPIRA_RUNTIME_BROKER_CAP` | effect class caps |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT` | where journal history and metrics are shipped |
 | `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR` | repositories and queues |
@@ -269,12 +268,6 @@ sends clears and waits up to 5 seconds for the broker to take them; a clear not 
 again. On reconnect it republishes everything it holds and resends owed clears. An observe's input carries
 what the row last published, and whatever of that this process has never said is published, so a restarted
 process says it again. A broker that cannot be reached is not an effect failure.
-
-### Heartbeat
-
-The engine check `heartbeat` (reported under `checks` in `scheduler status`, never among its tasks) runs every `SPIRA_RUNTIME_HEARTBEAT_SECS`. It requests the probe `heartbeat.ping`, an
-HTTP GET with a deadline of half a beat clamped to 0.5 to 10 seconds, only when another task's events have
-advanced since the last beat. Its timer is memory-only.
 
 ### Re-pin
 

@@ -1,12 +1,11 @@
-//! The checks the engine runs for itself: `heartbeat`, `topic-feed` and the engine half of
-//! `wake-audit`. No task row lives here.
+//! The checks the engine runs for itself: `topic-feed` and the engine half of `wake-audit`.
+//! No task row lives here.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 
 pub mod checks;
-pub mod effects;
 
 pub use task_kernel::answers::*;
 

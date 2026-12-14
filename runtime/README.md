@@ -24,7 +24,6 @@ The crate builds no program. Its library surface, by module:
 | `offload`, `pools` | the worker pool for effects and the per-class concurrency caps (`PoolCaps`) |
 | `sources` | the `Source` trait, scripted sources for tests, and `UnitRanSource` |
 | `units`, `systemctl` | the `Units` port over the unit manager and its four backends |
-| `heartbeat` | a handler that proves the loop is alive by pinging a URL |
 | `marker` | `Marker` and `FileMarker`, the in-flight marker |
 | `wide` | `Wide`, `Fields`, `Value`, the `WideSink` trait, `MemSink`, `NullSink` |
 | `status_board`, `changes` | the status document shared with the control socket; the applied-revision counter the sweep reads |

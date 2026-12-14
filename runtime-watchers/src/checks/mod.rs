@@ -1,10 +1,9 @@
-//! The checks the engine runs for itself: `heartbeat`, `topic-feed` and the engine half of
-//! `wake-audit`. They are registrations the engine reports under `checks`, not task rows.
+//! The checks the engine runs for itself: `topic-feed` and the engine half of `wake-audit`.
+//! They are registrations the engine reports under `checks`, not task rows.
 
 use std::path::PathBuf;
 
 use runtime::event::{EventKind, Registration};
-use runtime::heartbeat::{self, Heartbeat};
 use runtime::Wake;
 
 pub mod topic_feed;
@@ -13,15 +12,12 @@ pub mod wake_audit;
 /// What the checks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
-    fn ping(&self, spec: &runtime::EffectSpec) -> Result<String, String>;
     /// Hands the publisher what an observe was asked with.
     fn watch_track(&self, input: &str);
 }
 
 /// What the checks read of the service's settings.
 pub struct CheckConfig {
-    pub heartbeat_secs: u64,
-    pub ping_deadline_ms: u64,
     pub sweep_secs: u64,
     pub run_dir: PathBuf,
 }
@@ -31,31 +27,16 @@ pub type Boot = (&'static str, &'static str, EventKind);
 
 /// Every effect the checks ask for.
 pub fn effects() -> impl Iterator<Item = &'static str> {
-    [heartbeat::PING]
-        .into_iter()
-        .chain(topic_feed::EFFECTS.iter().copied())
+    topic_feed::EFFECTS
+        .iter()
+        .copied()
         .chain(wake_audit::EFFECTS.iter().copied())
 }
 
 pub fn registrations(c: &CheckConfig) -> Vec<(Registration, Boot)> {
     let signal = [task_kernel::answers::WATCH_PUBLISH];
-    let beat_ms = c.heartbeat_secs * 1000;
     let sweep_ms = c.sweep_secs * 1000;
     vec![
-        (
-            Heartbeat {
-                interval_ms: beat_ms,
-                ping_deadline_ms: c.ping_deadline_ms,
-            }
-            .registration()
-            .with_effects(&[heartbeat::PING])
-            .with_wake(Wake {
-                min_gap_ms: beat_ms,
-                period_ms: Some(beat_ms),
-                ..Wake::default()
-            }),
-            Heartbeat::boot(),
-        ),
         (
             topic_feed::TopicFeedWatch
                 .registration()
@@ -88,7 +69,7 @@ pub fn registrations(c: &CheckConfig) -> Vec<(Registration, Boot)> {
 pub fn class(effect: &str) -> Option<runtime::pools::EffectClass> {
     use runtime::pools::EffectClass::{Host, Store};
     match effect {
-        e if e == heartbeat::PING || e == topic_feed::ACTIVATING => Some(Host),
+        e if e == topic_feed::ACTIVATING => Some(Host),
         e if e == wake_audit::READS => Some(Store),
         _ => None,
     }
@@ -100,7 +81,6 @@ pub fn run<H: wake_audit::HostBinding>(
     spec: &runtime::EffectSpec,
 ) -> Option<Result<String, String>> {
     match spec.name.as_str() {
-        n if n == heartbeat::PING => Some(host.ping(spec)),
         n if n == topic_feed::ACTIVATING => Some(topic_feed::activating(host.run_dir())),
         n if n == wake_audit::READS => {
             host.watch_track(&spec.input);
@@ -127,11 +107,6 @@ mod tests {
             Path::new("run-dir-not-a-release")
         }
 
-        fn ping(&self, _: &runtime::EffectSpec) -> Result<String, String> {
-            self.asked.borrow_mut().push("ping".into());
-            Ok("pinged".into())
-        }
-
         fn watch_track(&self, input: &str) {
             self.asked.borrow_mut().push(format!("track {input}"));
         }
@@ -153,21 +128,17 @@ mod tests {
     fn a_checks_effect_is_run_by_the_host_and_classed_and_any_other_is_left_to_the_task_table() {
         let host = Host::default();
         assert_eq!(
-            run(&host, &spec(heartbeat::PING, "3")),
-            Some(Ok("pinged".into()))
-        );
-        assert_eq!(
             run(&host, &spec(wake_audit::READS, "held")),
             Some(Ok("[]".into()))
         );
-        assert_eq!(*host.asked.borrow(), ["ping", "track held", "reads"]);
+        assert_eq!(*host.asked.borrow(), ["track held", "reads"]);
         assert!(run(&host, &spec("sweep.tsd.observe", "")).is_none());
         assert_eq!(
             class(wake_audit::READS),
             Some(runtime::pools::EffectClass::Store)
         );
         assert_eq!(
-            class(heartbeat::PING),
+            class(topic_feed::ACTIVATING),
             Some(runtime::pools::EffectClass::Host)
         );
         assert_eq!(class("sweep.tsd.observe"), None);

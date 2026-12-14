@@ -31,7 +31,7 @@ path = "tests/judged_batch.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["hel/integration", "bead/integration", "sift/integration", "gate-worker/integration", "decider/integration", "spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "task-kernel/integration", "incident/integration", "gate/integration", "steward/integration", "skew/integration"]
+integration = ["hel/integration", "bead/integration", "sift/integration", "gate-worker/integration", "decider/integration", "spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "task-kernel/integration", "incident/integration", "gate/integration", "steward/integration", "skew/integration", "runtime-watchers/integration"]
 
 [dependencies]
 incident = { path = "../incident" }
@@ -73,6 +73,7 @@ gate-worker = { path = "../gate-worker" }
 gate = { path = "../gate" }
 libc = "0.2"
 runtime-host = { path = "../runtime-host" }
+runtime-watchers = { path = "../runtime-watchers" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

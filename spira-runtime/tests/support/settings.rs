@@ -16,8 +16,6 @@ pub fn settings_at(socket: &std::path::Path, run: &std::path::Path) -> Settings 
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
-            "SPIRA_RUNTIME_HEARTBEAT_SECS" => "60".into(),
             "SPIRA_RUNTIME_SWEEP_SECS" => "60".into(),
             "SPIRA_LC_SOCKET" => socket.to_string_lossy().into_owned(),
             "SPIRA_RUN" => run.to_string_lossy().into_owned(),
