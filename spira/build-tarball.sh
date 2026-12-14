@@ -3,12 +3,14 @@
 # build-tarball.sh — build a Spira release tarball from a source checkout.
 #
 # USAGE
-#   build-tarball.sh build [--output <dir>] [--workspace <path>] [<commit> [<repo>]]
+#   build-tarball.sh build [--output <dir>] [--workspace <path>] [--target <triple>] [<commit> [<repo>]]
 #   build-tarball.sh verify <release-dir> --repo <git-repo>
 #
 #   The 'build' subcommand is the default: omitting it is equivalent.
 #   --workspace <path>: auto-discover all [[bin]] targets via cargo metadata, then look
 #     each up under cargo's target directory for <path>. Requires cargo on PATH.
+#   --target <triple>: look them up under <triple>/release/ there, where `make release-bins`
+#     leaves the binaries linked against the oldest supported glibc.
 #   --bin-dir <dir>: ship every executable file found directly under <dir>, named for
 #     itself — no cargo call, no workspace needed. Takes priority over --workspace.
 #   --repo-name <name>: the identity stamped into MANIFEST's `repo` line (see below).
@@ -63,13 +65,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # ---------------------------------------------------------------------------
 do_build() {
     local outdir="." commit="" repo="" name_override="" repo_name="" release_repo=""
-    local workspace="" bin_dir=""  # workspace root for auto-discovery via cargo metadata; bin_dir overrides where the discovered names are looked up
+    local workspace="" bin_dir="" target=""  # workspace root for auto-discovery via cargo metadata; bin_dir overrides where the discovered names are looked up
 
     while [ $# -gt 0 ]; do
         case "$1" in
             --output)            outdir="$2";            shift 2 ;;
             --bin-dir)           bin_dir="$2";            shift 2 ;;
             --workspace)         workspace="$2";         shift 2 ;;
+            --target)            target="$2";            shift 2 ;;
             --name)              name_override="$2";     shift 2 ;;
             --repo-name)         repo_name="$2";         shift 2 ;;
             --release-repo)      release_repo="$2";      shift 2 ;;
@@ -155,11 +158,11 @@ do_build() {
         local _binname
         while IFS= read -r _binname; do
             [ -n "$_binname" ] || continue
-            local _binpath="$_target_dir/release/$_binname"
+            local _binpath="$_target_dir/${target:+$target/}release/$_binname"
             if [ ! -f "$_binpath" ]; then
                 printf 'build-tarball.sh: binary not built: %s\n' "$_binpath" >&2
                 printf 'build-tarball.sh:   %s is cargo'"'"'s target directory for %s\n' "$_target_dir" "$workspace" >&2
-                printf 'build-tarball.sh:   run: make build\n' >&2
+                printf 'build-tarball.sh:   run: make %s\n' "$([ -n "$target" ] && echo release-bins || echo build)" >&2
                 exit 1
             fi
             _bin_names+=("$_binname")

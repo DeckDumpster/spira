@@ -149,6 +149,8 @@ pub mod guest {
     pub const SHOTS: &str = "/shots";
     /// The screenshot-script mount.
     pub const SPIRA_SHOTS: &str = "/spira-shots";
+    /// Where a release's `bin/` is mounted to run it under another glibc.
+    pub const RELEASE_BIN: &str = "/spira-bin";
     /// The container user's data directory.
     pub const USER_DATA: &str = concat!(crate::guest_user_home!(), "/.local/share");
     /// The cargo home in a container.

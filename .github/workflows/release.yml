@@ -49,7 +49,7 @@ jobs:
       - uses: ./.github/actions/release-toolchain
 
       - name: Build
-        run: make build
+        run: make release-bins
 
       - name: Build release tarball
         id: tarball
@@ -71,6 +71,7 @@ jobs:
           esac
           tarball=$(bash spira/build-tarball.sh build \
             --workspace . \
+            --target x86_64-unknown-linux-gnu \
             --output /tmp/artifacts \
             --name "$stem" \
             --repo-name "$reponame" \

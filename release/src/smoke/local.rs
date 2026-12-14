@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 const CONTAINER: &str = "spira-smoke-local";
 const HOSTDB_PORT: &str = "3307";
 const BARE_PATH: &str = system_paths::SYSTEM_PATH;
+/// The target `make release-bins` builds, whose directory `build-tarball.sh` packs.
+const RELEASE_TARGET: &str = "x86_64-unknown-linux-gnu";
 
 pub struct LocalArgs {
     pub tree: PathBuf,
@@ -85,7 +87,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
             "{tree}/rust-toolchain.toml names no numeric channel"
         ));
     };
-    let mut make = Cmd::new("make").args(["-C", &tree, "build"]);
+    let mut make = Cmd::new("make").args(["-C", &tree, "release-bins"]);
     if h.on_path("rustup") {
         let inst = h.run(&Cmd::new("rustup").args([
             "toolchain",
@@ -116,6 +118,8 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         "build",
         "--workspace",
         &tree,
+        "--target",
+        RELEASE_TARGET,
         "--output",
         &wd,
         "--repo-name",
