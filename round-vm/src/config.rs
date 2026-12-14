@@ -140,12 +140,12 @@ pub(crate) struct Fields {
 /// [`cfg`], refused with this binary's own "round-vm: " prefix (its existing error idiom —
 /// every caller just `eprintln!`s the `Result`'s `Err` with no prefix of its own). Never a
 /// default: a key `cfg` cannot resolve names itself in the refusal.
-fn must_cfg(key: &str) -> Result<String, String> {
+pub(crate) fn must_cfg(key: &str) -> Result<String, String> {
     cfg(key).map_err(|e| format!("round-vm: {e}"))
 }
 
 /// [`must_cfg`], parsed.
-fn must_cfg_parse<T: std::str::FromStr>(key: &str) -> Result<T, String>
+pub(crate) fn must_cfg_parse<T: std::str::FromStr>(key: &str) -> Result<T, String>
 where
     T::Err: std::fmt::Display,
 {

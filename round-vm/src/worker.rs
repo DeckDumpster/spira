@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use spira_config::container_backend::Backend;
 
-use crate::config::declared;
+use crate::config::{must_cfg, must_cfg_parse};
 use crate::host::LocalRemote;
 use crate::job::{decode, AttrSpec, BatchSpec};
 use crate::procs::{block_termination_signals, FileLock};
 use crate::run::{git, refuse, BareMirror, BatchJob, Remote};
-use crate::spool::{AttrJob, Build};
+use crate::spool::{is_job_name, AttrJob, Build};
 
 pub const USAGE: &str = "usage: round-vm worker batch --checkout DIR --home DIR --cargo-home DIR [--base DIR]|attr --checkout DIR --home DIR|image --tag TAG";
 
@@ -105,21 +105,15 @@ struct HostConfig {
 impl HostConfig {
     fn read() -> Result<HostConfig, String> {
         let host_addr = spira_config::hostaddr::resolve(
-            &declared("SPIRA_ROUND_VM_HOST_ADDR").unwrap_or_default(),
+            &must_cfg("SPIRA_ROUND_VM_HOST_ADDR")?,
             spira_config::hostaddr::PROBE,
         )
         .map_err(|e| format!("SPIRA_ROUND_VM_HOST_ADDR: {e}"))?;
         Ok(HostConfig {
             host_addr,
-            mirror_port: number("SPIRA_ROUND_VM_MIRROR_PORT")?,
+            mirror_port: must_cfg_parse("SPIRA_ROUND_VM_MIRROR_PORT")?,
         })
     }
-}
-
-fn number<T: std::str::FromStr>(key: &str) -> Result<T, String> {
-    let raw = declared(key).ok_or_else(|| format!("{key} is not set"))?;
-    raw.parse()
-        .map_err(|_| format!("{key} = {raw:?} is not a number"))
 }
 
 /// Fills the bare mirror in the pass's home that the round scripts clone from. They name it by
@@ -223,7 +217,7 @@ fn batch(args: &[String]) -> Result<i32, String> {
         head("--base", base)?;
     }
     let config = HostConfig::read()?;
-    let ctr_fit_secs = number("SPIRA_ROUND_VM_CTR_FIT_SECS")?;
+    let ctr_fit_secs = must_cfg_parse("SPIRA_ROUND_VM_CTR_FIT_SECS")?;
     let container = crate::host::declared_backend()?;
     let home = home_of(&named)?;
     // A foreign entry's container mounts these two as its warm cache.
@@ -269,14 +263,8 @@ fn batch(args: &[String]) -> Result<i32, String> {
     }
 }
 
-/// A job id or ref name that stays one path component in the scripts that use it.
 fn plain(what: &str, word: &str) -> Result<(), String> {
-    let safe = !word.starts_with('.')
-        && !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    if safe {
+    if is_job_name(word) {
         Ok(())
     } else {
         Err(format!("the job's {what} {word:?} is not [A-Za-z0-9._-]+"))
@@ -295,7 +283,7 @@ fn attr(args: &[String]) -> Result<i32, String> {
     let config = HostConfig::read()?;
     let home = home_of(&named)?;
     let branch = format!("refs/heads/{}", spec.name);
-    fill_mirror(&home, &config, |m| m.fetch(&checkout, "HEAD", &branch))?;
+    let mirror = fill_mirror(&home, &config, |m| m.fetch(&checkout, "HEAD", &branch))?;
     let job = AttrJob {
         host_addr: config.host_addr,
         mirror_port: config.mirror_port,
@@ -305,7 +293,11 @@ fn attr(args: &[String]) -> Result<i32, String> {
         build,
         toolchain: spec.toolchain,
     };
-    LocalRemote { home }.run_attr("", &job).map(pass_status)
+    let ran = LocalRemote { home }.run_attr("", &job);
+    if let Err(e) = mirror.drop_ref(&branch) {
+        eprintln!("round-vm worker: {e}");
+    }
+    ran.map(pass_status)
 }
 
 fn image(args: &[String]) -> Result<i32, String> {

@@ -64,7 +64,7 @@ echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 if mv "$EX/pause-$verb-$a_round" "$EX/gate" 2>/dev/null; then exec 3<>"$EX/gate"; touch "$EX/paused"; timeout 60 head -n1 <&3 >/dev/null; exec 3<&-; fi
 # The adapter that delegates to the stock worker: the site places the checkouts and names them.
 if [ -e "$EX/worker" ]; then
-  worker() { SPIRA_ROUND_VM_HOST_ADDR=127.0.0.1 @ROUND_VM_DIR@/round-vm worker "$@"; }
+  worker() { @ROUND_VM_DIR@/round-vm worker "$@"; }
   job() { if [ -e "$EX/foreign-contract" ]; then jq -c '.contract="0ld"'; else cat; fi; }
   batch() {
     base=; [ -d "$EX/trees/base" ] && base="--base $EX/trees/base"
@@ -251,6 +251,7 @@ impl Fixture {
                 ("SPIRA_RUN", run.to_str().unwrap()),
                 ("SPIRA_ROUND_VM_STATE_DIR", state.to_str().unwrap()),
                 ("SPIRA_TESTENV_NETWORK", "offline"),
+                ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
                 (
                     "SPIRA_REPO_MAP",
                     f.dir.path().join("repos").to_str().unwrap(),
@@ -1956,6 +1957,8 @@ fn an_attribution_job_run_by_the_worker_leaves_its_results_under_attr_results() 
     let (done, log) = attribute(&f, "artifacts");
     assert_eq!(done.trim(), "rc=0", "{log}");
     assert!(home.join("attr-results/j1/a.result").is_file(), "{log}");
+    let refs = testkit::git(&home.join("mirror.git"), &["for-each-ref"]);
+    assert!(!refs.contains("attr-j1"), "{refs}");
     assert!(
         f.dir.path().join("spool/res/j1/a.result").is_file(),
         "{log}"
@@ -2060,7 +2063,6 @@ fn a_signal_to_the_worker_ends_the_pass_it_started() {
         cargo.to_str().unwrap(),
     ]);
     command
-        .env("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -2135,7 +2137,6 @@ fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
         all.extend_from_slice(extra);
         let mut command = f.command(&all);
         command
-            .env("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -2159,4 +2160,47 @@ fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
         at(&home.join("round-work"), "origin/base"),
         at(&base, "HEAD")
     );
+}
+
+#[test_id(tfxw75h)]
+#[test]
+fn a_host_setting_the_executors_config_lacks_is_refused_by_name() {
+    let f = ready("exec-worker-config");
+    let job = sent_job(&f);
+    let config = std::fs::read_to_string(f.dir.path().join("config.toml")).unwrap();
+    let without: String = config
+        .lines()
+        .filter(|l| !l.starts_with("round_vm_host_addr "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without.lines().count(), config.lines().count());
+    let lacking = f.dir.path().join("lacking.toml");
+    std::fs::write(&lacking, without).unwrap();
+    let (tree, home) = (f.tree(), f.dir.path().join("pass"));
+    let mut command = f.command(&[
+        "worker",
+        "attr",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+    ]);
+    command
+        .env("SPIRA_TOML", &lacking)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let attr = serde_json::json!({"job": "j1", "name": "attr-j1", "suites": "a",
+        "build": "unit", "toolchain": null, "contract": job["contract"]});
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        attr.to_string().as_bytes(),
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.to_lowercase().contains("round_vm_host_addr"), "{text}");
+    assert!(!home.exists(), "{text}");
 }
