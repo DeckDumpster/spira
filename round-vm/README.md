@@ -268,7 +268,8 @@ layout are those of [a pass on the host](#a-pass-on-the-host). Their exit status
 where the pass ended on 69 or 255, which are no verdict. A refusal is exit 2 before any stage: a missing
 input, named, or a job whose `contract` is absent or is not this worker's, naming both and the worker's
 release; install a driver of the controller's contract. A signal to `worker batch` kills the pass it started.
-`worker image` prints `present` or `absent`.
+`worker image` prints `present` or `absent`. The worker removes nothing from a home that is kept between
+passes: bounding it is the site's.
 
 #### Fixtures
 

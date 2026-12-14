@@ -131,5 +131,9 @@ pub fn decode<T: DeserializeOwned>(body: &str) -> Result<T, String> {
             "DRIVER-INCOMPATIBLE: the job {said}, and this worker (release {release}) has contract {ours}; install a round driver of {wanted} on this host"
         ));
     }
-    serde_json::from_value(value).map_err(|e| format!("the job on stdin: {e}"))
+    serde_json::from_value(value).map_err(|e| {
+        format!(
+            "DRIVER-INCOMPATIBLE: the job on stdin is not the shape this worker (release {release}) reads: {e}; install a round driver of the controller's release on this host"
+        )
+    })
 }

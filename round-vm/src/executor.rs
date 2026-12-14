@@ -926,9 +926,17 @@ mod tests {
         let sent = job_json(&batch_job());
         let missing = sent.replace("\"ci_image\":\"img:1\",", "");
         let said = crate::job::decode::<BatchSpec>(&missing).unwrap_err();
-        assert!(said.contains("ci_image"), "{said}");
+        for part in [
+            "ci_image",
+            env!("CARGO_PKG_VERSION"),
+            "install a round driver",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
         let extra = sent.replacen('{', "{\"novel\":1,", 1);
         let said = crate::job::decode::<BatchSpec>(&extra).unwrap_err();
-        assert!(said.contains("novel"), "{said}");
+        for part in ["novel", env!("CARGO_PKG_VERSION"), "install a round driver"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
     }
 }

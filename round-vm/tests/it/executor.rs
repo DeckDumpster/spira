@@ -2093,3 +2093,70 @@ fn a_signal_to_the_worker_ends_the_pass_it_started() {
         "the entry outlived the worker: {stat}"
     );
 }
+
+/// The job the controller sends, as a delegating adapter's `run` would hand it on.
+fn sent_job(f: &Fixture) -> serde_json::Value {
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let sent = std::fs::read_to_string(f.executor().join("job.json")).unwrap();
+    serde_json::from_str(&sent).unwrap()
+}
+
+#[test_id(tjiohz7)]
+#[test]
+fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
+    let f = ready("exec-worker-harness");
+    let mut job = sent_job(&f);
+    job["image_tag"] = serde_json::Value::Null;
+    let commit = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    let base = f.dir.path().join("base");
+    testkit::git(
+        f.dir.path(),
+        &["clone", "-q", f.tree().to_str().unwrap(), "base"],
+    );
+    testkit::git(&base, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let (home, cargo) = (f.dir.path().join("pass"), f.dir.path().join("cargo"));
+    std::fs::create_dir_all(cargo.join("bin")).unwrap();
+    // The preflight asks only that there is a cargo; the pass ends before it would run one.
+    testkit::write_exe(cargo.join("bin/cargo"), "#!/bin/sh\nexit 1\n");
+    let tree = f.tree();
+    let args = [
+        "worker",
+        "batch",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+        "--cargo-home",
+        cargo.to_str().unwrap(),
+    ];
+    let run = |extra: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend_from_slice(extra);
+        let mut command = f.command(&all);
+        command
+            .env("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), job.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("--base is missing"), "{}", said(&out));
+    assert!(!home.exists(), "{}", said(&out));
+
+    let out = run(&["--base", base.to_str().unwrap()]);
+    // The fixture tree declares no flake, so the harness round stops once it has checked out.
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(said(&out).contains("flake.nix"), "{}", said(&out));
+    let at = |dir: &Path, rev: &str| testkit::git(dir, &["rev-parse", rev]);
+    assert_eq!(at(&home.join("round-work"), "HEAD"), commit);
+    assert_eq!(
+        at(&home.join("round-work"), "origin/base"),
+        at(&base, "HEAD")
+    );
+}

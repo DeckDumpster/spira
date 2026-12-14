@@ -14,7 +14,7 @@ use crate::config::declared;
 use crate::host::LocalRemote;
 use crate::job::{decode, AttrSpec, BatchSpec};
 use crate::procs::{block_termination_signals, FileLock};
-use crate::run::{git, refuse, BatchJob, Remote};
+use crate::run::{git, refuse, BareMirror, BatchJob, Remote};
 use crate::spool::{AttrJob, Build};
 
 pub const USAGE: &str = "usage: round-vm worker batch --checkout DIR --home DIR --cargo-home DIR [--base DIR]|attr --checkout DIR --home DIR|image --tag TAG";
@@ -122,57 +122,27 @@ fn number<T: std::str::FromStr>(key: &str) -> Result<T, String> {
         .map_err(|_| format!("{key} = {raw:?} is not a number"))
 }
 
-/// The bare mirror in the pass's home that the round scripts clone from. They name it by the
-/// host's address, which the home's git config rewrites to the directory: no daemon serves it.
-struct Mirror {
-    dir: PathBuf,
-}
-
-impl Mirror {
-    /// Holds the home's lock while `fill` writes: attribution reruns share the home.
-    fn filled(
-        home: &Path,
-        config: &HostConfig,
-        fill: impl FnOnce(&Mirror) -> Result<(), String>,
-    ) -> Result<Mirror, String> {
-        let _lock = FileLock::exclusive(&home.join("worker.lock"))?;
-        let mirror = Mirror {
-            dir: home.join("mirror.git"),
-        };
-        if !mirror.dir.is_dir() {
-            git(&["init", "--quiet", "--bare", &mirror.dir.to_string_lossy()])?;
-        }
-        git(&[
-            "config",
-            "--file",
-            &home.join(".gitconfig").to_string_lossy(),
-            "--replace-all",
-            &format!("url.{}/.insteadOf", home.display()),
-            &format!("git://{}:{}/", config.host_addr, config.mirror_port),
-        ])?;
-        fill(&mirror)?;
-        Ok(mirror)
-    }
-
-    fn take(&self, checkout: &Path, as_ref: &str) -> Result<(), String> {
-        self.git(&[
-            "fetch",
-            "--quiet",
-            &checkout.to_string_lossy(),
-            &format!("+HEAD:{as_ref}"),
-        ])
-    }
-
-    fn drop_ref(&self, name: &str) -> Result<(), String> {
-        self.git(&["update-ref", "-d", name])
-    }
-
-    fn git(&self, args: &[&str]) -> Result<(), String> {
-        let dir = self.dir.to_string_lossy();
-        let mut all = vec!["--git-dir", &dir];
-        all.extend_from_slice(args);
-        git(&all).map(drop)
-    }
+/// Fills the bare mirror in the pass's home that the round scripts clone from. They name it by
+/// the host's address, which the home's git config rewrites to the directory: no daemon serves it.
+/// Holds the home's lock: attribution reruns share the home.
+fn fill_mirror(
+    home: &Path,
+    config: &HostConfig,
+    fill: impl FnOnce(&BareMirror) -> Result<(), String>,
+) -> Result<BareMirror, String> {
+    let _lock = FileLock::exclusive(&home.join("worker.lock"))?;
+    let mirror = BareMirror(home.join("mirror.git"));
+    mirror.init()?;
+    git(&[
+        "config",
+        "--file",
+        &home.join(".gitconfig").to_string_lossy(),
+        "--replace-all",
+        &format!("url.{}/.insteadOf", home.display()),
+        &format!("git://{}:{}/", config.host_addr, config.mirror_port),
+    ])?;
+    fill(&mirror)?;
+    Ok(mirror)
 }
 
 /// The site's inputs and the host's settings a [`BatchJob`] carries beside the job's own.
@@ -264,10 +234,10 @@ fn batch(args: &[String]) -> Result<i32, String> {
         }
     }
     let round_ref = format!("refs/rounds/{}-{}", std::process::id(), spec.commit);
-    let mirror = Mirror::filled(&home, &config, |m| {
-        m.take(&checkout, &round_ref)?;
+    let mirror = fill_mirror(&home, &config, |m| {
+        m.fetch(&checkout, "HEAD", &round_ref)?;
         match &base {
-            Some(base) => m.take(base, "refs/heads/base"),
+            Some(base) => m.fetch(base, "HEAD", "refs/heads/base"),
             None => m.drop_ref("refs/heads/base"),
         }
     })?;
@@ -282,7 +252,6 @@ fn batch(args: &[String]) -> Result<i32, String> {
             round_ref: round_ref.clone(),
         },
     )?;
-    crate::host::reclaim(&home);
     let job = Arc::new(job);
     let signalled = Arc::new(AtomicI32::new(0));
     let (cancel, heard) = (job.clone(), signalled.clone());
@@ -326,7 +295,7 @@ fn attr(args: &[String]) -> Result<i32, String> {
     let config = HostConfig::read()?;
     let home = home_of(&named)?;
     let branch = format!("refs/heads/{}", spec.name);
-    Mirror::filled(&home, &config, |m| m.take(&checkout, &branch))?;
+    fill_mirror(&home, &config, |m| m.fetch(&checkout, "HEAD", &branch))?;
     let job = AttrJob {
         host_addr: config.host_addr,
         mirror_port: config.mirror_port,
