@@ -211,6 +211,11 @@ where
 pub const ROUND_BATCH_ID_ENV: &str = "SPIRA_ROUND_BATCH_ID";
 
 impl Settings {
+    /// What a warm spare is claimed and recorded as under this run's network profile.
+    pub fn spare_tag(&self, image_tag: &str) -> crate::warm::SpareTag {
+        crate::warm::SpareTag::new(image_tag, self.testenv_network)
+    }
+
     /// `now` names a local run (SPIRA_BATCH_RUN_ID / GITHUB_RUN_ID are not registered config
     /// — see the module doc — so this is still a plain parameter, not a `cfg` read).
     pub fn load(src: &Source, now: u64) -> Result<Settings, String> {

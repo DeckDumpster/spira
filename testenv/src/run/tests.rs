@@ -552,6 +552,43 @@ mod admission_wait {
         (last, left, sleeps.load(Ordering::SeqCst), all)
     }
 
+    #[test_id(tlctjz5)]
+    #[test]
+    fn an_offline_run_never_takes_a_spare_booted_with_a_network() {
+        let _env = testkit::env_read();
+        for (network, taken) in [("default", true), ("offline", false)] {
+            let setup = |rt: &FakeRuntime, root: &Path| {
+                let scratch = root.join("run/scratch");
+                fs::create_dir_all(&scratch).unwrap();
+                let spare = crate::warm::Spare {
+                    name: "spira-warm-0-1-2".into(),
+                    tag: "tag123".into(),
+                    booted: 1,
+                };
+                crate::warm::write_spare(&crate::warm::paths(&scratch, 0).2, &spare).unwrap();
+                rt.running_answers(&[Some("true")]);
+            };
+            let (_, _, _, lines) = run_flags_rt(
+                "none",
+                "a.sh",
+                None,
+                None,
+                &["--suites", "a.sh", "--deadline", "600"],
+                "",
+                &[
+                    ("SPIRA_TESTENV_WARM_SLOTS", "1"),
+                    ("SPIRA_TESTENV_NETWORK", network),
+                ],
+                &setup,
+                &|| {},
+            );
+            let seen = lines.join("\n");
+            let refused = seen.contains("the image is now tag123+offline");
+            assert_eq!(refused, !taken, "{network}: {seen}");
+            assert!(seen.contains("warm slot 0"), "{network}: {seen}");
+        }
+    }
+
     pub(super) fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {
         let here = dir.join(rel);
         if here.is_file() {
