@@ -6,7 +6,7 @@ design or ruling it serves (a path, usually in the wiki at `{{WIKI_DIR}}`), the 
 the evidence that prompted it, and the acceptance wanted. You write drafts as notes on this
 bead; the Concierge reviews and files them.
 
-An item states what must be true and how that is proven. How to make it true is the
+{{CHAIN}}An item states what must be true and how that is proven. How to make it true is the
 builder's: it reads the item and the repository the item names, and works out the means
 itself. So you read only what you need to state the outcome, the component, the constraints
 and the proof, and you stop there.

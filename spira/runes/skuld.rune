@@ -27,10 +27,12 @@ RUNE_HEARTBEAT_SECONDS=30
 # no leading `*`, whose wildcard would admit any command after it. git log and diff run unasked
 # unless denied, and --output writes. --help rows name each tool: `* --help` admits `bash -c <cmd>
 # --help`. `<tool> * --help` is `work` alone: elsewhere a verb, or a flag taking --help as its
-# value, can act.
+# value, can act. `work read` and `source-verdict show <request>` read a redraft's earlier drafts and
+# verdicts; `*-*` refuses the bare `show` and the `show -*` deny its `--part`/`--packet` flags, both of
+# which print the source-check packet.
 RUNE_PERMISSIONS=enforced
-RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work note*),Bash(work blocked*),Bash(work done --delivers *),Bash(work show*),Bash(work open-items*),Bash(work law*),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**),Bash(work --help),Bash(test-registry --help),Bash(testenv --help),Bash(steward machinery *),Bash(work * --help)"
-RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*)"
+RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work note*),Bash(work blocked*),Bash(work done --delivers *),Bash(work show*),Bash(work read *),Bash(work source-verdict show *-*),Bash(work open-items*),Bash(work law*),Bash(git show*),Bash(git grep*),Bash(git status*),Bash(git ls-tree*),Bash(git for-each-ref*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(tail *),Bash(ls *),Bash(grep *),Bash(wc *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**),Bash(work --help),Bash(test-registry --help),Bash(testenv --help),Bash(steward machinery *),Bash(work * --help)"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*),Bash(work source-verdict show -*)"
 RUNE_PROJECT_INSTRUCTIONS=none
 
 RUNE_SYSTEM_PROMPT=replace
