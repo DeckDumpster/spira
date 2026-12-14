@@ -8,6 +8,7 @@ pub const OPERATIONS: &[&str] = &[
     "rollback",
     "prune",
     "status",
+    "import",
     "install-tarball",
     "stage",
     "smoke",

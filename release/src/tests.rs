@@ -2185,6 +2185,10 @@ impl Unpack for FakeUnpack {
         }
         Ok(())
     }
+
+    fn peek_manifest(&self, _tarball: &Path) -> Option<String> {
+        None
+    }
 }
 
 fn tarball_bins() -> Vec<(&'static str, &'static str, bool)> {
@@ -10668,4 +10672,341 @@ fn activation_replaces_a_programs_value_of_another_type_with_the_new_default() {
     record_writers(&path, &[("spira.tune_secs", Writer::Program)]);
     activate_sha(&w, &sc, B).unwrap();
     assert_eq!(tuned(&path), 900);
+}
+
+// ---------------------------------------------------------------- import
+
+const TARBALL_TOP: &str = "spira-20260101T000000Z";
+const COMPAT: &str = "[[compat]]\nname = \"tool\"\nalias = \"tool.sh\"\n";
+
+fn compat_git() -> FakeGit {
+    let extra = [
+        ("spira/deps.toml", COMPAT),
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"tool\", \"spira-lc\"]\n",
+        ),
+        (
+            "spira-lc/Cargo.toml",
+            "[package]\nname = \"spira-lc\"\nversion = \"0.0.0\"\n",
+        ),
+        ("spira-lc/src/main.rs", "fn main() {}\n"),
+    ];
+    FakeGit {
+        extra: extra
+            .map(|(p, body)| (p.to_string(), body.to_string(), false))
+            .into(),
+        ..FakeGit::default()
+    }
+}
+
+const PUBLISHED: &[u8] = b"#!/bin/sh\n# published\n";
+
+fn lc_image() -> Vec<u8> {
+    use crate::symbols::fixture::{elf_image, MAIN};
+    elf_image(&[MAIN, "sqlite3_step"], false)
+}
+
+/// An executable holding `bytes`; `write_exe` sets the mode, and nothing here runs the file.
+fn binary(path: &Path, bytes: &[u8]) {
+    exe(path, "");
+    fs::write(path, bytes).unwrap();
+}
+
+struct Program {
+    name: &'static str,
+    listed: Vec<u8>,
+    /// `None` ships nothing under this name.
+    shipped: Option<Vec<u8>>,
+}
+
+/// A tarball shaped like `spira/build-tarball.sh` output: the files [`compat_git`] archives at
+/// `commit`, `bin/` with its compat links, and a MANIFEST hashing `bin/` only.
+struct FakeTarball {
+    commit: String,
+    bins: Vec<Program>,
+}
+
+impl FakeTarball {
+    fn of(commit: &str) -> FakeTarball {
+        let program = |name, body: Vec<u8>| Program {
+            name,
+            listed: body.clone(),
+            shipped: Some(body),
+        };
+        FakeTarball {
+            commit: commit.into(),
+            bins: vec![
+                program("tool", PUBLISHED.to_vec()),
+                program("spira-lc", lc_image()),
+            ],
+        }
+    }
+
+    fn manifest(&self) -> String {
+        let mut m = format!(
+            "commit {}\ntimestamp 20260101T000000Z\nrepo tarball-repo\nrelease-repo owner/published\n",
+            self.commit
+        );
+        for p in &self.bins {
+            let hash = fsutil::sha256_bytes(&p.listed);
+            m.push_str(&format!("bin/{} {hash}\n", p.name));
+            if p.name == "tool" {
+                m.push_str(&format!("bin/tool.sh {hash}\n"));
+            }
+        }
+        m
+    }
+}
+
+impl Unpack for FakeTarball {
+    fn extract(&self, _tarball: &Path, into: &Path) -> Result<(), String> {
+        let root = into.join(TARBALL_TOP);
+        fs::create_dir(&root).unwrap();
+        compat_git().archive(Path::new("repo"), A, &root)?;
+        fs::create_dir(root.join("bin")).unwrap();
+        for p in &self.bins {
+            if let Some(body) = &p.shipped {
+                binary(&root.join("bin").join(p.name), body);
+            }
+        }
+        std::os::unix::fs::symlink("tool", root.join("bin/tool.sh")).unwrap();
+        std::os::unix::fs::symlink("../bin/tool", root.join("spira/tool.sh")).unwrap();
+        file(&root.join("MANIFEST"), &self.manifest());
+        Ok(())
+    }
+
+    fn peek_manifest(&self, _tarball: &Path) -> Option<String> {
+        Some(self.manifest())
+    }
+}
+
+fn import_into(cfg: &Config, un: &dyn Unpack) -> Result<crate::build::Built, String> {
+    crate::import::import(cfg, un, Path::new("spira-1.tar.gz"), &[])
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test_id(t5l4wsq)]
+#[test]
+fn an_imported_tarball_is_a_read_only_cut_release_of_its_commit_and_nothing_else_moves() {
+    let w = World::with_git_and_reg(
+        FakeGit::default(),
+        Registered {
+            home_repo: "host-repo".into(),
+            ..Registered::default()
+        },
+    );
+    let state = w.cfg.state_dir().unwrap();
+    file(&state.join("history"), "as it was\n");
+    fs::create_dir_all(&w.cfg.releases).unwrap();
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+
+    let got = import_into(&w.cfg, &FakeTarball::of(A)).unwrap();
+
+    assert_eq!(got.sha, A);
+    let dir = w.cfg.releases.join(A);
+    assert!(fsutil::writable_paths(&dir).unwrap().is_empty());
+    for name in ["tool", "tool.sh"] {
+        assert_eq!(
+            fs::read_to_string(dir.join("bin").join(name)).unwrap(),
+            "#!/bin/sh\n# published\n"
+        );
+    }
+    assert_eq!(fs::read(dir.join("bin/spira-lc")).unwrap(), lc_image());
+    let m = Manifest::load(&dir).unwrap();
+    assert_eq!(m.check(&dir).unwrap(), Vec::<String>::new());
+    assert_eq!(m.commit, A);
+    assert_eq!(m.repo.as_deref(), Some("tarball-repo"));
+    assert_eq!(
+        spira_config::resolve::read_manifest_field(&dir, "release-repo").as_deref(),
+        Some("owner/published")
+    );
+    assert_eq!(
+        machine::load(&state, A).unwrap().unwrap().state(),
+        Some(machine::ReleaseState::Cut)
+    );
+    assert_eq!(names_in(&w.cfg.releases), [A, "current"]);
+    assert_eq!(
+        fs::read_link(w.cfg.releases.join("current")).unwrap(),
+        Path::new(B)
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("history")).unwrap(),
+        "as it was\n"
+    );
+    assert!(names_in(&w.cfg.unit_dir).is_empty());
+}
+
+#[test_id(tioonxq)]
+#[test]
+fn an_imported_release_has_the_manifest_entries_a_build_of_that_commit_with_those_binaries_has() {
+    let built = World::with_git(compat_git());
+    let tested = built._sb.p().join("tested");
+    binary(&tested.join("tool"), PUBLISHED);
+    binary(&tested.join("spira-lc"), &lc_image());
+    let cargo = FakeCargo {
+        targets: RefCell::default(),
+        fails: true,
+    };
+    let b = build_a(&built, &cargo, Some(tested)).unwrap();
+    let imported = World::with_git(FakeGit::default());
+    let i = import_into(&imported.cfg, &FakeTarball::of(A)).unwrap();
+
+    let entries = Manifest::load(&b.dir).unwrap().entries;
+    assert!(entries.contains_key("spira/tool.sh"), "{entries:?}");
+    assert_eq!(Manifest::load(&i.dir).unwrap().entries, entries);
+}
+
+#[test_id(tq2rwia)]
+#[test]
+fn an_imported_release_verifies_activates_under_an_adapter_and_rolls_back() {
+    const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    for (sha, tag) in [(A, "a"), (C, "c")] {
+        p.adapter.plan(
+            sha,
+            vec![unit_entry(&p.unit("web.service"), &svc(tag), true)],
+        );
+    }
+    p.activate(&sc, A).unwrap();
+
+    import_into(&p.w.cfg, &FakeTarball::of(C)).unwrap();
+    let problems = crate::verify::verify(
+        &p.w.cfg,
+        C,
+        &crate::verify::VerifyOpts {
+            pre_activate: false,
+            system_dirs: Vec::new(),
+            nix: &FakeNix::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+    let state = p.w.cfg.state_dir().unwrap();
+    machine::enter(&state, C, machine::ReleaseState::Accepted, "verified").unwrap();
+    p.run(&sc, &FakeNix::default(), |ctx| {
+        crate::prune::activate_and_prune(ctx, C, None).map(drop)
+    })
+    .unwrap();
+
+    assert_eq!(current_of(&p.w), C);
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("c"));
+    assert_eq!(p.adapter.readied.borrow().last().unwrap()["sha"], C);
+    assert_eq!(p.rollback(&sc).unwrap(), A);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("a"));
+}
+
+/// Imports `tarball` into an empty releases directory and returns the refusal, having checked
+/// that nothing was left there.
+fn refused(tarball: &dyn Unpack) -> String {
+    let w = World::with_git(FakeGit::default());
+    let why = import_into(&w.cfg, tarball).unwrap_err();
+    assert_eq!(names_in(&w.cfg.releases), Vec::<String>::new(), "{why}");
+    why
+}
+
+#[test_id(ty48y0u)]
+#[test]
+fn an_import_refuses_every_program_that_differs_from_its_manifest_line() {
+    let mut t = FakeTarball::of(A);
+    t.bins[0].shipped = Some(b"#!/bin/sh\n# tampered\n".to_vec());
+    let why = refused(&t);
+    assert!(
+        why.contains("bin/tool: sha256") && why.contains("bin/tool.sh: sha256"),
+        "{why}"
+    );
+    assert!(why.contains("fetch the published tarball again"), "{why}");
+}
+
+#[test_id(ts79gwb)]
+#[test]
+fn an_import_refuses_a_listed_program_the_tarball_does_not_hold() {
+    let mut t = FakeTarball::of(A);
+    t.bins[0].shipped = None;
+    let why = refused(&t);
+    assert!(
+        why.contains("bin/tool: listed in MANIFEST but absent"),
+        "{why}"
+    );
+}
+
+#[test_id(tr2djth)]
+#[test]
+fn an_import_refuses_a_program_the_manifest_does_not_list() {
+    struct Extra(FakeTarball);
+    impl Unpack for Extra {
+        fn extract(&self, tarball: &Path, into: &Path) -> Result<(), String> {
+            self.0.extract(tarball, into)?;
+            exe(&into.join(TARBALL_TOP).join("bin/stowaway"), "#!/bin/sh\n");
+            Ok(())
+        }
+        fn peek_manifest(&self, tarball: &Path) -> Option<String> {
+            self.0.peek_manifest(tarball)
+        }
+    }
+    let why = refused(&Extra(FakeTarball::of(A)));
+    assert!(
+        why.contains("bin/stowaway: not listed in MANIFEST"),
+        "{why}"
+    );
+}
+
+#[test_id(t9sdw57)]
+#[test]
+fn an_import_refuses_a_manifest_with_no_full_sha_commit_and_still_reports_the_rest() {
+    let mut t = FakeTarball::of("abc123");
+    t.bins[0].shipped = None;
+    let why = refused(&t);
+    assert!(why.contains("no commit line naming a full sha"), "{why}");
+    assert!(why.contains("listed in MANIFEST but absent"), "{why}");
+}
+
+#[test_id(thpoyw9)]
+#[test]
+fn an_import_refuses_an_archive_without_one_top_directory_holding_a_manifest() {
+    let why = refused(&FakeUnpack {
+        name: TARBALL_TOP,
+        files: vec![("bin/tool", "#!/bin/sh\n", true)],
+        fails: false,
+    });
+    assert!(why.contains("one top-level directory"), "{why}");
+}
+
+#[test_id(t5cv4sp)]
+#[test]
+fn importing_a_sha_already_present_unpacks_nothing_and_changes_nothing() {
+    struct NeverExtract(FakeTarball);
+    impl Unpack for NeverExtract {
+        fn extract(&self, _tarball: &Path, _into: &Path) -> Result<(), String> {
+            Err("extracted".into())
+        }
+        fn peek_manifest(&self, tarball: &Path) -> Option<String> {
+            self.0.peek_manifest(tarball)
+        }
+    }
+    let w = World::with_git(FakeGit::default());
+    file(&w.cfg.releases.join(A).join("marker"), "kept");
+
+    let got = import_into(&w.cfg, &NeverExtract(FakeTarball::of(A))).unwrap();
+
+    assert_eq!((got.sha.as_str(), got.fresh), (A, false));
+    assert_eq!(names_in(&w.cfg.releases), [A]);
+    assert_eq!(names_in(&got.dir), ["marker"]);
+    assert!(machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .is_none());
 }

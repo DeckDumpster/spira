@@ -26,6 +26,7 @@ const USAGE: &str = "usage:
   release prune [--keep N]
   release status [--json]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
+  release import <tarball>   (a published tarball becomes release <sha>, for verify and activate; current does not move)
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
   release smoke-annotate <log>   (prints one ::error:: annotation per FAIL record of a smoke log)
@@ -146,15 +147,6 @@ fn parse(argv: &[String]) -> Result<Args, String> {
 
 fn system_dirs() -> Vec<PathBuf> {
     release::SYSTEM_DIRS.iter().map(PathBuf::from).collect()
-}
-
-/// Records `sha` entering `to` on the release machine. A configuration with no run directory has
-/// nowhere to record, and is not an error for the build and verify steps that run without one.
-fn record(cfg: &Config, sha: &str, to: ReleaseState, why: &str) -> Result<(), String> {
-    match cfg.state_dir() {
-        Ok(state) => machine::enter(&state, sha, to, why),
-        Err(_) => Ok(()),
-    }
 }
 
 fn usage_err(m: String) -> (u8, String) {
@@ -648,7 +640,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 bin_dir: a.bin_dir.clone(),
             };
             let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(fail)?;
-            record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
+            machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
         "verify" => {
@@ -669,7 +661,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                     format!("release {} FAILS verify:\n  {}", rest[0], p.join("\n  ")),
                 ));
             }
-            record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
+            machine::record(&cfg, &rest[0], ReleaseState::Accepted, "verified").map_err(fail)?;
             println!("release {} verifies", rest[0]);
         }
         "activate" | "rollback" => {
@@ -795,6 +787,13 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             } else {
                 print!("{}", activate::status(&cfg).map_err(fail)?);
             }
+        }
+        "import" => {
+            want(1)?;
+            let got =
+                release::import::import(&cfg, &RealUnpack, Path::new(&rest[0]), &system_dirs())
+                    .map_err(fail)?;
+            println!("{}", got.sha);
         }
         "install-tarball" => {
             want(1)?;

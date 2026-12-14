@@ -17,6 +17,7 @@ pub mod deps_check;
 pub mod downtime;
 pub mod fsutil;
 pub mod git;
+pub mod import;
 pub mod install;
 pub mod intake;
 pub mod machine;

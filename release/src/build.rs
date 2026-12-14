@@ -83,8 +83,23 @@ pub struct Built {
     pub fresh: bool,
 }
 
+/// The release `sha` already has, said as such; `doing` is what the caller will not do to it.
+pub(crate) fn present(cfg: &Config, sha: &str, doing: &str) -> Option<Built> {
+    let dir = cfg.releases.join(sha);
+    fs::symlink_metadata(&dir).ok()?;
+    eprintln!(
+        "release: {sha} already built at {} — releases are immutable; not {doing}",
+        dir.display()
+    );
+    Some(Built {
+        sha: sha.to_string(),
+        dir,
+        fresh: false,
+    })
+}
+
 /// Removes a directory (read-only or not) when dropped, unless disarmed.
-struct Cleanup(Option<PathBuf>);
+pub(crate) struct Cleanup(pub(crate) Option<PathBuf>);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
@@ -160,18 +175,10 @@ pub fn build(
     o: &BuildOpts,
 ) -> Result<Built, String> {
     let sha = git.resolve(o.repo, o.commit)?;
-    let dir = cfg.releases.join(&sha);
-    if fs::symlink_metadata(&dir).is_ok() {
-        eprintln!(
-            "release: {sha} already built at {} — releases are immutable; not rebuilding",
-            dir.display()
-        );
-        return Ok(Built {
-            sha,
-            dir,
-            fresh: false,
-        });
+    if let Some(built) = present(cfg, &sha, "rebuilding") {
+        return Ok(built);
     }
+    let dir = cfg.releases.join(&sha);
     fs::create_dir_all(&cfg.releases)
         .map_err(|e| format!("cannot create {}: {e}", cfg.releases.display()))?;
     let pid = std::process::id();
@@ -181,22 +188,7 @@ pub fn build(
     let mut stage_guard = Cleanup(Some(stage.clone()));
 
     git.archive(o.repo, &sha, &stage)?;
-    for k in manifest::HEADER_KEYS {
-        if fs::symlink_metadata(stage.join(k)).is_ok() {
-            return Err(format!("{sha} tracks a top-level file named {k:?}, which MANIFEST reserves as a header key"));
-        }
-    }
-    if fs::symlink_metadata(stage.join("bin")).is_ok() {
-        return Err(format!(
-            "{sha} tracks bin/, which a release reserves for its binaries"
-        ));
-    }
-    if fs::symlink_metadata(stage.join(spira_config::release_env::MODEL_BIN_DIR)).is_ok() {
-        return Err(format!(
-            "{sha} tracks {}/, which a release reserves for the model's binaries",
-            spira_config::release_env::MODEL_BIN_DIR
-        ));
-    }
+    refuse_reserved(&stage, &sha)?;
 
     // GENERATED CONFIG (sp-5fw50): spira/conf.d.keys.generated.sh is gitignored — derived from
     // spira/conf.d/, never committed — so `git archive` does not carry it, and a read-only
@@ -233,7 +225,69 @@ pub fn build(
         }
     };
 
-    let bins = crate::workspace::expected_bins(&stage)?;
+    let made = assemble(
+        &stage,
+        &dir,
+        &Assembly {
+            sha: &sha,
+            programs: &out,
+            repo: cfg.home_repo(),
+            release_repo: None,
+            system_dirs: &o.system_dirs,
+        },
+    )?;
+    stage_guard.0 = None;
+    eprintln!(
+        "release: built {sha}: {} binaries, {} files",
+        made.binaries, made.files
+    );
+    Ok(Built {
+        sha,
+        dir,
+        fresh: true,
+    })
+}
+
+/// Refuses a source tree that already holds a name the release makes for itself.
+pub(crate) fn refuse_reserved(stage: &Path, sha: &str) -> Result<(), String> {
+    for k in manifest::HEADER_KEYS {
+        if fs::symlink_metadata(stage.join(k)).is_ok() {
+            return Err(format!("{sha} tracks a top-level file named {k:?}, which MANIFEST reserves as a header key"));
+        }
+    }
+    if fs::symlink_metadata(stage.join("bin")).is_ok() {
+        return Err(format!(
+            "{sha} tracks bin/, which a release reserves for its binaries"
+        ));
+    }
+    if fs::symlink_metadata(stage.join(spira_config::release_env::MODEL_BIN_DIR)).is_ok() {
+        return Err(format!(
+            "{sha} tracks {}/, which a release reserves for the model's binaries",
+            spira_config::release_env::MODEL_BIN_DIR
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct Assembly<'a> {
+    pub sha: &'a str,
+    /// The directory holding every program the workspace declares.
+    pub programs: &'a Path,
+    pub repo: Option<String>,
+    pub release_repo: Option<String>,
+    pub system_dirs: &'a [PathBuf],
+}
+
+pub(crate) struct Assembled {
+    pub binaries: usize,
+    pub files: usize,
+}
+
+/// Makes the staged source tree the release `dir`: `bin/`, compat names, `model-bin/`, the
+/// registry index, the pin file and the MANIFEST, read-only, then renamed into place.
+pub(crate) fn assemble(stage: &Path, dir: &Path, a: &Assembly) -> Result<Assembled, String> {
+    let sha = a.sha;
+    let bins = crate::workspace::expected_bins(stage)?;
     if bins.is_empty() {
         return Err(format!("{sha}: the workspace declares no [[bin]] targets"));
     }
@@ -241,7 +295,7 @@ pub fn build(
     fs::create_dir(&bin_dir).map_err(|e| format!("cannot create {}: {e}", bin_dir.display()))?;
     let mut missing = Vec::new();
     for b in &bins {
-        let src = out.join(b);
+        let src = a.programs.join(b);
         if !fsutil::is_executable(&src) {
             missing.push(b.clone());
             continue;
@@ -253,7 +307,7 @@ pub fn build(
         return Err(format!(
             "the workspace declares {} but the build at {} did not produce {}",
             missing.join(", "),
-            out.display(),
+            a.programs.display(),
             if missing.len() == 1 { "it" } else { "them" }
         ));
     }
@@ -262,16 +316,16 @@ pub fn build(
     // same way spira/build-tarball.sh reads it, so a release built by either path carries
     // every compat name in bin/ and spira/ — this was the one path (`queue land-local` →
     // `release build --bin-dir`) that never did.
-    crate::compat::link(&stage, &bin_dir)?;
+    crate::compat::link(stage, &bin_dir)?;
 
     // MODEL-BIN (sp-zf4q3): the one release directory the model's restricted PATH names —
     // only `work`, linked to ../bin/work — so no tool in bin/ that calls bd is reachable by
     // name from inside a dwarf's session.
-    spira_config::release_env::link_model_bin(&stage).map_err(|e| format!("{sha}: {e}"))?;
+    spira_config::release_env::link_model_bin(stage).map_err(|e| format!("{sha}: {e}"))?;
 
-    write_registry_index(&stage).map_err(|e| format!("{sha}: {e}"))?;
+    write_registry_index(stage).map_err(|e| format!("{sha}: {e}"))?;
 
-    let clashes = clashes(&stage, &o.system_dirs);
+    let clashes = clashes(stage, a.system_dirs);
     if !clashes.is_empty() {
         return Err(format!(
             "{sha} would shadow system commands: {}",
@@ -279,30 +333,26 @@ pub fn build(
         ));
     }
 
-    spira_config::pin::create(&stage)
+    spira_config::pin::create(stage)
         .map_err(|e| format!("{sha}: cannot create the release's pin file: {e}"))?;
 
     let m = Manifest {
-        commit: sha.clone(),
+        commit: sha.to_string(),
         built: Some(fsutil::now_rfc3339()),
-        repo: cfg.home_repo(),
-        entries: Manifest::scan(&stage)?,
+        repo: a.repo.clone(),
+        entries: Manifest::scan(stage)?,
     };
-    fs::write(stage.join(manifest::FILE), m.render())
-        .map_err(|e| format!("cannot write MANIFEST: {e}"))?;
-    fsutil::set_readonly(&stage)?;
-    fs::rename(&stage, &dir)
+    fs::write(
+        stage.join(manifest::FILE),
+        m.render_with_release_repo(a.release_repo.as_deref()),
+    )
+    .map_err(|e| format!("cannot write MANIFEST: {e}"))?;
+    fsutil::set_readonly(stage)?;
+    fs::rename(stage, dir)
         .map_err(|e| format!("cannot move {} to {}: {e}", stage.display(), dir.display()))?;
-    stage_guard.0 = None;
-    eprintln!(
-        "release: built {sha}: {} binaries, {} files",
-        bins.len(),
-        m.entries.len()
-    );
-    Ok(Built {
-        sha,
-        dir,
-        fresh: true,
+    Ok(Assembled {
+        binaries: bins.len(),
+        files: m.entries.len(),
     })
 }
 

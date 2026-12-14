@@ -56,12 +56,21 @@ impl Manifest {
 
     /// The text written to `MANIFEST`.
     pub fn render(&self) -> String {
+        self.render_with_release_repo(None)
+    }
+
+    /// [`Manifest::render`] with the `release-repo` header, which configuration reads back
+    /// from an installed release and [`Manifest::parse`] accepts without keeping.
+    pub fn render_with_release_repo(&self, release_repo: Option<&str>) -> String {
         let mut s = format!("commit {}\n", self.commit);
         if let Some(b) = &self.built {
             s.push_str(&format!("built {b}\n"));
         }
         if let Some(r) = &self.repo {
             s.push_str(&format!("repo {r}\n"));
+        }
+        if let Some(r) = release_repo {
+            s.push_str(&format!("release-repo {r}\n"));
         }
         for (p, e) in &self.entries {
             match e {
