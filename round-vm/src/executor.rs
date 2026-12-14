@@ -373,6 +373,7 @@ fn job_json(job: &BatchJob) -> String {
         "suites": job.suites,
         "maxpar": job.maxpar,
         "toolchain": job.toolchain,
+        "components": job.components,
         "cache_home": job.cache_home,
         "testenv_registry": job.testenv_registry,
         "setup_alarm_secs": job.setup_alarm_secs,
