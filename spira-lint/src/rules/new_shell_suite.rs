@@ -3,22 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::{direct_child, is_suite, Entry, Finding, LintError, Rule, Tree};
+use crate::{direct_child, is_suite, suite_paths_at, Entry, Finding, LintError, Rule, Tree};
 
 const NAME: &str = "new-shell-suite";
 
 pub struct NewShellSuite;
-
-fn suites_at(tree: &Tree, rev: &str) -> Result<BTreeSet<String>, LintError> {
-    let names = tree
-        .git(&["ls-tree", "--name-only", rev, "--", "spira/"])
-        .map_err(|e| LintError::Refused(format!("could not read the base {rev}: {e}")))?;
-    Ok(String::from_utf8_lossy(&names)
-        .lines()
-        .filter(|p| is_suite(p))
-        .map(str::to_string)
-        .collect())
-}
 
 impl Rule for NewShellSuite {
     fn name(&self) -> &'static str {
@@ -31,7 +20,11 @@ impl Rule for NewShellSuite {
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
-        let held = suites_at(tree, &tree.base_commit()?)?;
+        let base = tree.base_commit()?;
+        let held: BTreeSet<String> = suite_paths_at(tree, &base)
+            .map_err(|e| LintError::Refused(format!("could not read the base {base}: {e}")))?
+            .into_iter()
+            .collect();
         Ok(crate::scope(tree, self)?
             .into_iter()
             .filter(|e| is_suite(&e.path) && !held.contains(&e.path))
