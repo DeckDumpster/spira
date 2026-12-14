@@ -1404,7 +1404,10 @@ fn preflight(
                     return Err(Failure::Request(format!("{me_id} already has a {t} edge onto {on}, and a pair holds one edge: {way}")));
                 }
                 if kind == "blocks" {
-                    if hierarchy(w, me_id, on)? || is_descendant(me_id, on) {
+                    // A child detached from its parent is a descendant in name only.
+                    if hierarchy(w, me_id, on)?
+                        || (is_descendant(me_id, on) && !is_child(me_id, on))
+                    {
                         return Err(Failure::Request(format!("{on} is an ancestor of {me_id} but not its direct parent: depend on the direct parent, or on an item outside {on}'s tree")));
                     }
                     if hierarchy(w, on, me_id)? || is_descendant(on, me_id) {
@@ -1451,6 +1454,13 @@ fn is_descendant(child: &str, parent: &str) -> bool {
     child
         .strip_prefix(parent)
         .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn is_child(child: &str, parent: &str) -> bool {
+    child
+        .strip_prefix(parent)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|n| !n.contains('.'))
 }
 
 /// Whether `from` depending on `to` would close a loop through the blocking and parent-child edges.
