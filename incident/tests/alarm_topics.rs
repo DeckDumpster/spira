@@ -262,6 +262,9 @@ fn an_event_the_intake_holds_pages_once_at_the_threshold_and_never_when_exempt()
     raise("the queue wedged", "");
     raise("a quiet thing", "1");
 
+    assert!(!lane
+        .beads()
+        .contains("external_ref\":\"incident:the-queue-wedged"));
     let pages = operator_mail(lane.store.dir().path());
     assert_eq!(pages.len(), 1, "{pages:?}");
     assert!(
