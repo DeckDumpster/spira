@@ -73,14 +73,23 @@ esac
 "#;
 /// The scripted Grafana, started beside a store: a rule of `$STUB_RULES` (`uid address metric
 /// threshold`) notifies when the largest value written for its metric exceeds the threshold;
-/// metric `-` is a rule that always fires.
+/// metric `-` is a rule that always fires. As the real one does, it takes each address from its
+/// environment, and evaluates often enough to fire only with the lowered interval in both its
+/// environment and the provisioning it has mounted.
 const DRILL_GRAFANA: &str = r#"#!/bin/bash
 store="$1"
 mkdir -p "$STUB_DRILL"
 touch "$STUB_DRILL/$store.samples"
 unreachable=""
 ! tr '\0' '\n' < "$STUB_RUNS/$store.args" | grep -qx -- -httpListenAddr=:8429 || unreachable=1
+args="$(tr '\0' '\n' < "$STUB_RUNS/${store%-v*}-g${store##*-v}.args")"
+grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
+mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
+intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
+[ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
 while read -r uid address metric threshold; do
+    url="$(grep -m1 "^$address=" <<<"$args")"
+    case "$url" in "$address=http://127.0.0.1:9999/"*) path="${url##*/}" ;; *) continue ;; esac
     name="$uid"
     if [ -n "$unreachable" ]; then
         name=DatasourceError
@@ -92,7 +101,7 @@ while read -r uid address metric threshold; do
         [ -n "$over" ] || continue
     fi
     printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
-        "$address" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
+        "$path" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
 done < "$STUB_RULES"
 if [ -p "$STUB_READING" ]; then exec 9>"$STUB_READING"; echo "$$" >&9; fi
 "#;
@@ -181,7 +190,7 @@ inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
 image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac ;;
-exec) drill-exec "$@" ;;
+exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
 *) ;;
 esac
 "#;
@@ -1590,7 +1599,7 @@ fn a_changed_rule_file_drills_its_rules_on_unpublished_containers_and_they_fire(
     for b in BOTH {
         let rig = drill_rig(b);
         rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
-        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
         assert_eq!(rc, 0, "{out}");
         let line = drilled(&out);
         assert!(
@@ -1615,6 +1624,21 @@ fn a_changed_rule_file_drills_its_rules_on_unpublished_containers_and_they_fire(
                 .all(|r| r.contains("--pull never") && !r.contains(" -p ")),
             "{runs:?}"
         );
+        // Each ends and removes itself past the 60s limit, Grafana before the store it lives in.
+        let lifetime = |run: &str| -> u64 {
+            assert!(run.contains(" --rm --entrypoint timeout "), "{run}");
+            let mut words = run
+                .split(' ')
+                .skip_while(|w| !w.contains(':') || !w.contains('/'));
+            while let Some(w) = words.next() {
+                if w.contains("victoria-metrics:") || w.contains("grafana/grafana:") {
+                    return words.next().unwrap().parse().unwrap();
+                }
+            }
+            panic!("no image in {run}")
+        };
+        let (store, grafana) = (lifetime(&runs[0]), lifetime(&runs[1]));
+        assert!(60 < grafana && grafana < store, "{grafana} {store}");
     }
 }
 

@@ -482,7 +482,8 @@ file or drill drills its rules; `policies.yaml`, `contact-points.yaml` or the ru
 Each rule gets its own VictoriaMetrics and Grafana, six at a time, so one drill's readings cannot
 fire another's rule. The two share a network namespace with no network and publish nothing. Every
 contact point points at a stand-in receiver inside it. The tree's provisioning is unchanged but for
-the group evaluation interval.
+the group evaluation interval. Each container also ends and removes itself some minutes
+past its rule's limit, so a run killed without a chance to clean up leaves nothing running.
 
 A rule passes when its firing notification reaches its ping contact point, or the root policy's for
 a rule with none. A `DatasourceError` notification passes only an unreachable-store drill. Silence

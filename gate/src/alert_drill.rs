@@ -27,6 +27,13 @@ const AT_ONCE: usize = 6;
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
+/// Past its rule's limit each container ends and removes itself, for a kill that runs no cleanup.
+/// The store holds Grafana's network namespace, so it is the one that lasts longer.
+const GRAFANA_OUTLIVES_SECS: u64 = 150;
+const STORE_OUTLIVES_SECS: u64 = 300;
+const SELF_ENDING: [&str; 3] = ["--rm", "--entrypoint", "timeout"];
+const STORE_PROGRAM: &str = "/victoria-metrics-prod"; // not a path: inside the store's image
+const GRAFANA_PROGRAM: &str = "/run.sh"; // not a path: inside Grafana's image
 const REWRITE: Duration = Duration::from_secs(30);
 const STORE: &str = "http://127.0.0.1:8428/api/v1/import/prometheus";
 /// busybox `nc -e` puts the connection on stdin and stdout; stderr stays the caller's and is shared
@@ -578,24 +585,27 @@ fn drill_rule(
         Drill::Samples(_) => "-httpListenAddr=:8428",
     };
     held.names.push(store.clone());
+    let lifetime = (limit.as_secs() + STORE_OUTLIVES_SECS).to_string();
+    let mut run = vec![
+        "run",
+        "-d",
+        "--name",
+        &store,
+        "--network",
+        "none",
+        "--pull",
+        "never",
+    ];
+    run.extend(SELF_ENDING);
+    run.extend([
+        &args.vm_image,
+        &lifetime,
+        STORE_PROGRAM,
+        listen,
+        "-search.latencyOffset=0s",
+    ]);
     client
-        .call(
-            60,
-            &[
-                "run",
-                "-d",
-                "--name",
-                &store,
-                "--network",
-                "none",
-                "--pull",
-                "never",
-                &args.vm_image,
-                listen,
-                "-search.latencyOffset=0s",
-            ],
-            "",
-        )
+        .call(60, &run, "")
         .map_err(|e| format!("could not start {}: {e}", args.vm_image))?;
     client
         .call(
@@ -697,7 +707,12 @@ fn drill_rule(
     for (from, to) in mounts {
         run.extend(["-v".into(), format!("{}:{to}:ro", from.display())]);
     }
-    run.push(args.grafana_image.clone());
+    run.extend(SELF_ENDING.map(str::to_string));
+    run.extend([
+        args.grafana_image.clone(),
+        (limit.as_secs() + GRAFANA_OUTLIVES_SECS).to_string(),
+        GRAFANA_PROGRAM.into(),
+    ]);
     held.names.push(grafana.clone());
     client
         .call(60, &run.iter().map(String::as_str).collect::<Vec<_>>(), "")
