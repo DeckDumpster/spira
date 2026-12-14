@@ -9,7 +9,7 @@ groups:
         title: A release activate failed
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
@@ -38,7 +38,7 @@ groups:
         title: A release verify failed
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

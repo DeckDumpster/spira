@@ -64,8 +64,8 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
    the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. For a
    repository whose landing ref holds `.spira/product.md`, that draft's title and text also need a steward
-   verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict
-   and files a steward pass that reads the item once it lands. A steward session (`SPIRA_RUNE=steward`)
+   verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict;
+   the built change is read at submit. A steward session (`SPIRA_RUNE=steward`)
    files nothing.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 

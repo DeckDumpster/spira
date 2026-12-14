@@ -1,0 +1,38 @@
+# The query is a constant under the threshold: it fires only when it cannot be evaluated. Every other
+# bus rule reads that error as OK, so a store outage is this one alarm.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: metrics-store
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-metrics-store-unreachable
+        title: The metrics store is unreachable
+        condition: C
+        noDataState: OK
+        execErrState: Alerting
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-metrics-store-unreachable
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'Grafana cannot query the metrics store, so no other rule can be evaluated'
+          runbook: alarm-metrics-store-unreachable

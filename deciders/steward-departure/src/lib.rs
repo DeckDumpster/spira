@@ -1,4 +1,4 @@
-//! STEWARD DEPARTURE: a departure the steward recorded on an item from a trusted GitHub issue owes
+//! STEWARD DEPARTURE: a departure the steward recorded on an item owes
 //! the brief one Known departures entry. The observe (`steward-departure.observe`) says which are
 //! still owed and on what inputs; each with new inputs gets one act (`steward-departure.act`, `steward
 //! depart`). A failed act is one retained condition on `watch/steward-departure/<item>`. Nothing

@@ -24,6 +24,7 @@ The program is `round-vm`.
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
 | `image-check --repo NAME --tree DIR --rev SHA` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
+| `worker batch\|attr\|image` | on an executor host, run the job an adapter was sent, or answer its image question (see [the worker](#the-worker)) |
 | `reap-checks` | remove the containers recorded under `$HOME`: a policy pass's check containers and a foreign pass's entry container, each on the daemon that started it; non-zero while any record of either kind remains, stderr naming each container left |
 
 `release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
@@ -187,6 +188,10 @@ tag; an unreachable executor ends it with exit 2 and no verdict, naming the exec
 nothing on this host for an executor's absent image; it readmits the members once `image-check` says
 `present`.
 
+An adapter's `run`, `start`, `attr` and `image` verbs delegate to [`round-vm worker`](#the-worker), the
+supported receiver on the executor host: it decodes the job itself, so a key added to the job needs no
+adapter change.
+
 The adapter is run as `<adapter> <verb> --round <name> [flags]`. `<name>` identifies the run (`round-<pid>`)
 and is the same in every call of one run. The adapter answers by exit status:
 
@@ -220,9 +225,10 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 `cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`,
 `testenv_fixture_security` (a list of engine argument words), `tailscale`,
 `post_guard_secs`, `lint`,
-`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch` and `members`;
-the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
-protocol. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
+`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`
+and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
+`build` word of the spool protocol. `contract` is the sending release's driver contract, the one `driver`
+states. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
 file order and empty when it declares none; the adapter installs each with `toolchain`, and `start` is sent the
 same job as `run`.
 
@@ -234,6 +240,37 @@ tree the executor reports and the manifest's are both exactly the tree that was 
 is there with its digest and no other executable is. Anything else is INCOMPLETE (exit 2): nothing is
 installed, the pass is recorded incomplete and is not acknowledged, so `run --pass-id` collects it again. A
 `build=round` attribution rerun that passed or went red is held to the same rule and is otherwise `rc=2`.
+
+#### The worker
+
+On the executor host, with the job's JSON on stdin:
+
+```
+round-vm worker batch --checkout DIR [--base DIR] --home DIR --cargo-home DIR    # `run` and `start`
+round-vm worker attr  --checkout DIR --home DIR                                  # `attr`
+round-vm worker image --tag TAG                                                  # `image`
+```
+
+The site owns placement, transport and supervision, and names every input:
+
+| Argument | What it is |
+|---|---|
+| `--checkout` | the checkout `prepare` made for this call: `round`, or `attr-<job>`. A batch whose checkout's HEAD is not the job's `commit` is refused, naming both |
+| `--base` | the `base` checkout; required unless the job has a `ci_entry` and no `lint` |
+| `--home` | the home the pass runs in, one per pass and shared by its attribution reruns; `fetch` paths are relative to it |
+| `--cargo-home` | the pass's Cargo home, used in place of the job's `cache_home`, which is a path of the controller's. A foreign entry's container mounts its `target/` and `cargo/` as the warm cache |
+
+The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_MIRROR_PORT` and
+`SPIRA_ROUND_VM_CTR_FIT_SECS` come from the executor host's own `spira-config`. The round scripts clone from a
+bare mirror the worker keeps in the home, through a rewrite in the home's `.gitconfig`; no git daemon runs.
+
+The batch and attribution verbs run the engine a pass on the host uses, so the stages, image check and result
+layout are those of [a pass on the host](#a-pass-on-the-host). Their exit status is the pass's own, and 2
+where the pass ended on 69 or 255, which are no verdict. A refusal is exit 2 before any stage: a missing
+input, named, or a job whose `contract` is absent or is not this worker's, naming both and the worker's
+release; install a driver of the controller's contract. A signal to `worker batch` kills the pass it started.
+`worker image` prints `present` or `absent`. The worker removes nothing from a home that is kept between
+passes: bounding it is the site's.
 
 #### Fixtures
 
@@ -274,8 +311,10 @@ abandoned, a member ejected beside the pass, or the pass superseded by one on ot
 finds the executor unreachable is listed in `executor-owed` in the state directory, and made the next time
 `round-vm` reaches that executor.
 
-An executor that cannot be reached ends the run with exit 2, no verdict, and the file `runner.unavailable` in
-the results. The pass is still open under the same identifier: the next `run --pass-id ID` asks for it.
+An executor that cannot be reached leaves the file `runner.unavailable` in the results once the run ends.
+A pass it could not be asked for ends with exit 2 and no verdict; under `--pass-id` it is still open under that
+identifier, and the next `run --pass-id ID` asks for it. An `--attr-spool` job it could not be asked for is
+answered `rc=2`, and the run keeps the corpus's own exit code.
 
 ### A pass on the host
 

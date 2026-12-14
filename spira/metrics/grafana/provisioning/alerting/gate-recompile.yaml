@@ -9,7 +9,7 @@ groups:
         title: A unit gate recompiled inside its test phase
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

@@ -8,11 +8,6 @@ use crate::core::Member;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cause {
     Held(Vec<String>),
-    /// The brief selects the tip and the steward has no fits there; `unread` is why that could
-    /// not be told.
-    Steward {
-        unread: Option<String>,
-    },
     EjectedRed,
     /// The queue's record says this tip went red in a batch.
     BatchRed,
@@ -94,7 +89,6 @@ impl LeftOut {
     pub fn tag(&self) -> String {
         match &self.cause {
             Cause::Held(kinds) => format!("held-{}", kinds.join(",")),
-            Cause::Steward { .. } => "steward".into(),
             Cause::EjectedRed => "ejected-red".into(),
             Cause::BatchRed => "batch-red".into(),
             Cause::RoundRed { .. } => "round-red".into(),
@@ -140,13 +134,6 @@ impl LeftOut {
     pub fn line(&self, repo: &str) -> String {
         let (id, tip) = (&self.id, &self.tip);
         let (why, exit) = match &self.cause {
-            Cause::Steward { unread } => (
-                unread.as_ref().map_or_else(
-                    || format!("it touches what the product brief lists and the steward has no fits at {tip}"),
-                    |e| format!("whether {tip} owes the steward a verdict could not be read: {e}"),
-                ),
-                format!("a steward fits at {tip} readmits it"),
-            ),
             Cause::Held(kinds) => (
                 format!("it is held {}", kinds.join(",")),
                 format!("spira-lc unhold {id} {} … readmits it", kinds.join("|")),

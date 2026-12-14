@@ -9,7 +9,7 @@ groups:
         title: One item's builder sessions keep timing out
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
@@ -38,7 +38,7 @@ groups:
         title: One item had three sessions and no submit
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

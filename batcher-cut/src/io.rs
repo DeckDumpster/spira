@@ -8,7 +8,6 @@
 //! same bd/event-log side effects a second time in Rust.
 
 use lifecycle::reason::{GateRedReason, ReturnedReason};
-use spira_config::change_pass;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -849,124 +848,6 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
     }))
 }
 
-/// Leaves out each member the steward has not read at its tip, as `queue round open` would
-/// refuse the whole cut for it. Express and an operator's issue are never held.
-fn steward_check(
-    env: &Env,
-    repo: &Repo,
-    pool: Vec<PoolRow>,
-) -> Result<(Vec<PoolRow>, Vec<LeftOut>), String> {
-    if pool.iter().all(|r| r.3) {
-        return Ok((pool, Vec::new()));
-    }
-    let base_sha = resolve_base_sha(repo)?;
-    let kinds = change_pass::KINDS.map(|k| k.as_str()).join(",");
-    let (mut kept, mut left) = (Vec::new(), Vec::new());
-    for row in pool {
-        if row.3 {
-            kept.push(row);
-            continue;
-        }
-        let (id, tip) = (&row.0, &row.1);
-        let admission = change_pass::admit(
-            tip,
-            change_pass::read_brief(tip, |args| {
-                run(
-                    Command::new("git").arg("-C").arg(&repo.path).args(args),
-                    "git read brief",
-                )
-            }),
-            || changed_paths_checked(repo, &base_sha, tip),
-            || {
-                let listed = lcq_held(env, &["fact", "list", "--ids", id, "--kinds", &kinds])?;
-                change_pass::facts_from_list(&listed)
-            },
-            &change_pass::covered(&repo.path),
-        );
-        let unread = match admission {
-            Ok(held @ change_pass::Admission::Held { .. }) => {
-                settle_held(env, repo, &base_sha, id, tip, held)
-            }
-            Ok(_) => None,
-            Err(e) => Some(Some(e)),
-        };
-        match unread {
-            Some(unread) => left.push(LeftOut {
-                id: id.clone(),
-                tip: tip.clone(),
-                cause: Cause::Steward { unread },
-            }),
-            None => kept.push(row),
-        }
-    }
-    Ok((kept, left))
-}
-
-/// Records the skipped pass of a held member an operator's issue admits. `Some` leaves it out,
-/// with why it could not be read where that is the reason.
-fn settle_held(
-    env: &Env,
-    repo: &Repo,
-    base_sha: &str,
-    id: &str,
-    tip: &str,
-    held: change_pass::Admission,
-) -> Option<Option<String>> {
-    let forked = run(
-        Command::new("git")
-            .arg("-C")
-            .arg(&repo.path)
-            .args(["merge-base", base_sha, tip]),
-        "git merge-base",
-    );
-    let from = match forked {
-        Ok(from) => from.trim().to_string(),
-        Err(e) => return Some(Some(e)),
-    };
-    let mut unread = None;
-    let (passed, record) = change_pass::settle(
-        id,
-        tip,
-        &from,
-        held,
-        || None,
-        || {
-            let shown =
-                bd_show(env, &[id.to_string()]).inspect_err(|e| unread = Some(e.clone()))?;
-            Ok(shown
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|it| it["id"] == id)
-                .and_then(|it| it["external_ref"].as_str())
-                .map(str::to_string))
-        },
-    );
-    if passed.is_err() {
-        return Some(unread);
-    }
-    if let Some((kind, cause)) = record {
-        let said = lcq(
-            env,
-            &[
-                "fact",
-                "add",
-                id,
-                "--kind",
-                kind.as_str(),
-                "--actor",
-                "batcher",
-                "--cause",
-                &cause,
-            ],
-        );
-        if let Err(e) = said {
-            eprintln!("batcher: {id}: {kind} was not recorded: {e}");
-        }
-    }
-    None
-}
-
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
 /// themselves: held, or ejected or batch-red at their current tip, or stacked on one that is.
 fn barred_ids(
@@ -1197,9 +1078,6 @@ pub fn certified_pool_left_out(
     let (certified, gate_left) = gate_own_check(repo, certified)?;
     barred.extend(gate_left.iter().map(|l| l.id.clone()));
     left.extend(gate_left);
-    let (certified, unjudged) = steward_check(env, repo, certified)?;
-    barred.extend(unjudged.iter().map(|l| l.id.clone()));
-    left.extend(unjudged);
     let ids: Vec<String> = certified.iter().map(|(id, ..)| id.clone()).collect();
     let v = bd_show(env, &ids)?;
     let items = match v {
@@ -7189,25 +7067,11 @@ mod steward_pool_tests {
         )
     }
 
-    #[test_id(t8p5nop)]
+    #[test_id(te9d5yw)]
     #[test]
-    fn an_operator_filed_issues_member_stays_in_the_pool_and_is_marked() {
-        let (kept, left, wrote) = pool("github:o/r#7");
+    fn a_selected_member_the_steward_never_read_stays_in_the_pool() {
+        let (kept, left, wrote) = pool("");
         assert_eq!(kept, ["sp-a"], "{left:?}");
-        assert!(
-            wrote
-                .iter()
-                .any(|f| f.contains("steward-skipped") && f.contains("github:o/r#7")),
-            "{wrote:?}"
-        );
-    }
-
-    #[test_id(t336z9v)]
-    #[test]
-    fn an_untrusted_issues_member_is_left_out_of_the_pool() {
-        let (kept, left, wrote) = pool("github-untrusted:o/r#7");
-        assert!(kept.is_empty());
-        assert_eq!(left, ["steward"]);
         assert!(wrote.is_empty(), "{wrote:?}");
     }
 }

@@ -1,5 +1,5 @@
-//! Which submitted tips owe the steward a verdict, and the facts that record it. Every landing
-//! path asks [`admit`]; the facts are the item's, each cause opening with the tip it binds.
+//! Which submitted tips the steward is asked to read, and the facts that record it: the item's,
+//! each cause opening with the tip it binds. No landing reads them.
 
 use std::path::{Path, PathBuf};
 
@@ -10,8 +10,6 @@ pub const FITS: &str = "fits";
 pub const RETURN: &str = "return";
 /// The file `steward look` leaves beside a capture: one captured screen name to a line.
 pub const LOOK_FILE: &str = "look";
-/// The `steward-pass` cause of a pass filed with an express item, before it has a tip.
-pub const FILED_WITH_ITEM: &str = "express";
 
 /// One fact of an item, as `(kind, cause)`, oldest first.
 pub type Facts = Vec<(String, String)>;
@@ -67,19 +65,6 @@ pub fn read_brief(
         return Ok(None);
     }
     git(&["show", &format!("{rev}:{}", crate::BRIEF_PATH)]).map(Some) // BDQ_READ_CONSIDERED="git show of the brief, no bead store"
-}
-
-/// Whether the brief selects a tip, judged or not. A read that fails counts as selected.
-pub fn selects(
-    brief_at_tip: Result<Option<String>, String>,
-    changed: impl FnOnce() -> Option<Vec<String>>,
-    covered: &[String],
-) -> bool {
-    match brief_at_tip {
-        Ok(None) => false,
-        Ok(Some(text)) => changed().is_none_or(|c| select(&text, &c, covered).is_some()),
-        Err(_) => true,
-    }
 }
 
 /// The file in a checkout's git directory that holds the surfaces open amendments name.
@@ -237,99 +222,6 @@ pub fn last_verdict(facts: &Facts) -> Option<(&str, &str)> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Admission {
-    /// No brief, or nothing it lists was touched.
-    Unselected,
-    /// A fits at this tip, or the operator's overrule of the return at it.
-    Fits,
-    /// Selected with no fits at this tip: it does not land on this rule.
-    Held { selection: Selection, facts: Facts },
-}
-
-/// The admission of `tip`. `brief` is the brief in the tip's own tree. A read that fails is an
-/// error, never an admission.
-pub fn admit(
-    tip: &str,
-    brief_at_tip: Result<Option<String>, String>,
-    changed: impl FnOnce() -> Result<Vec<String>, String>,
-    facts: impl FnOnce() -> Result<Facts, String>,
-    covered: &[String],
-) -> Result<Admission, String> {
-    let Some(text) = brief_at_tip? else {
-        return Ok(Admission::Unselected);
-    };
-    let Some(selection) = select(&text, &changed()?, covered) else {
-        return Ok(Admission::Unselected);
-    };
-    let facts = facts()?;
-    let overruled = at(&facts, fact_kind::STEWARD_OVERRULE, tip).is_some();
-    Ok(if overruled || verdict_at(&facts, tip) == Some(FITS) {
-        Admission::Fits
-    } else {
-        Admission::Held { selection, facts }
-    })
-}
-
-/// How a tip passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Passed {
-    Unselected,
-    /// The steward read this tip: land it as it is, since any new tip is unread.
-    Fits,
-    /// Express, break-glass or an operator-filed issue's: never held, read after it lands.
-    Skipped,
-}
-
-/// What a landing path does about `admission`: whether the item passes, and the fact it records,
-/// once a tip, for the scheduler's steward-change task. `bypass` and `external_ref` are asked only
-/// of a held tip. An operator's issue admits a tip with no verdict, never one the steward returned.
-pub fn settle<'a>(
-    id: &str,
-    tip: &str,
-    from: &str,
-    admission: Admission,
-    bypass: impl FnOnce() -> Option<&'a str>,
-    external_ref: impl FnOnce() -> Result<Option<String>, String>,
-) -> (Result<Passed, String>, Option<(FactKind, String)>) {
-    let (selection, facts) = match admission {
-        Admission::Unselected => return (Ok(Passed::Unselected), None),
-        Admission::Fits => return (Ok(Passed::Fits), None),
-        Admission::Held { selection, facts } => (selection, facts),
-    };
-    let why = match bypass() {
-        Some(why) => Ok(Some(why.to_string())),
-        None if verdict_at(&facts, tip) == Some(RETURN) => Ok(None),
-        None => external_ref()
-            .map(|r| r.filter(|r| drafts::issue::trusted_ref(r)))
-            .map_err(|e| {
-                format!("{id}: cannot tell whether an operator's issue filed it: {e} — not landed")
-            }),
-    };
-    let (passed, kind, why) = match why {
-        Ok(Some(why)) => (Ok(Passed::Skipped), fact_kind::STEWARD_SKIPPED, why),
-        other => (
-            Err(other
-                .err()
-                .unwrap_or_else(|| held_line(id, tip, &selection))),
-            fact_kind::STEWARD_WANTED,
-            String::new(),
-        ),
-    };
-    let record = at(&facts, kind, tip)
-        .is_none()
-        .then(|| (kind, format!("{tip} {from} {why}").trim_end().to_string()));
-    (passed, record)
-}
-
-/// The line a landing path says of a held item, with its exit.
-pub fn held_line(id: &str, tip: &str, selection: &Selection) -> String {
-    format!(
-        "{id}: {tip} touches {}, which the product brief lists, and has no steward fits at this tip — not landed until the steward pass records one (`work verdict`)",
-        selection.path
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,41 +275,6 @@ mod tests {
         assert_eq!(verdict_at(&facts, "aa"), None);
     }
 
-    #[test_id(twen070)]
-    #[test]
-    fn a_read_that_fails_admits_nothing() {
-        let all = || Ok(changed(&["web/cards.rs"]));
-        assert!(admit("t", Err("git".into()), all, || Ok(vec![]), &[]).is_err());
-        assert!(admit(
-            "t",
-            Ok(Some(BRIEF.into())),
-            || Err("git".into()),
-            || Ok(vec![]),
-            &[]
-        )
-        .is_err());
-        assert!(admit("t", Ok(Some(BRIEF.into())), all, || Err("lc".into()), &[]).is_err());
-        assert_eq!(
-            admit("t", Ok(None), all, || Err("unread".into()), &[]),
-            Ok(Admission::Unselected)
-        );
-    }
-
-    #[test_id(tw3zvy8)]
-    #[test]
-    fn an_external_reference_that_cannot_be_read_admits_nothing() {
-        let held = admit(
-            "t",
-            Ok(Some(BRIEF.into())),
-            || Ok(changed(&["web/cards.rs"])),
-            || Ok(vec![]),
-            &[],
-        )
-        .unwrap();
-        let (passed, _) = settle("sp-a", "t", "b", held, || None, || Err("store".into()));
-        assert!(passed.unwrap_err().contains("store"));
-    }
-
     #[test_id(tc0v3r8)]
     #[test]
     fn a_surface_an_open_amendment_names_selects_a_diff_as_if_the_brief_listed_it() {
@@ -425,12 +282,6 @@ mod tests {
         assert_eq!(select(BRIEF, &diff, &[]), None);
         let cover = changed(&["web/newpage.rs"]);
         assert_eq!(select(BRIEF, &diff, &cover).unwrap().path, "web/newpage.rs");
-        assert!(selects(
-            Ok(Some(BRIEF.into())),
-            || Some(diff.clone()),
-            &cover
-        ));
-        assert!(!selects(Ok(Some(BRIEF.into())), || Some(diff.clone()), &[]));
     }
 
     #[test_id(t7m2k5d)]

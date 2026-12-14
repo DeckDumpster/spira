@@ -293,6 +293,17 @@ fn heading(line: &str) -> Option<String> {
     Some(format!("{route} {names:?}"))
 }
 
+/// What an outage drill makes of everything else that was notified while it listened.
+fn outage(fired_after: u64, others: &BTreeMap<String, u32>) -> Outcome {
+    if others.is_empty() {
+        Outcome::Fired(fired_after)
+    } else {
+        Outcome::Red(format!(
+            "an unreachable store must send this rule's notification and no other; also heard: {others:?}"
+        ))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Fired(u64),
@@ -348,6 +359,7 @@ struct Args {
     token: PathBuf,
     remove: Vec<String>,
     limit: Duration,
+    quiet: Duration,
     client: Vec<String>,
 }
 
@@ -388,6 +400,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             need(take("--limit"), "--limit")?
                 .parse()
                 .map_err(|e| format!("--limit: {e}"))?,
+        ),
+        quiet: Duration::from_secs(
+            need(take("--quiet"), "--quiet")?
+                .parse()
+                .map_err(|e| format!("--quiet: {e}"))?,
         ),
         client,
     };
@@ -729,20 +746,33 @@ fn drill_rule(
 
     let mut written = Instant::now();
     let mut heard = BTreeMap::new();
+    let mut outage_fired: Option<(u64, Instant)> = None;
     loop {
         if INTERRUPTED.load(Ordering::SeqCst) {
             return Ok(Outcome::CouldNotRun("interrupted".into()));
         }
-        let Some(left) = limit.checked_sub(started.elapsed()) else {
-            break;
+        let left = match outage_fired {
+            Some((after, at)) => match args.quiet.checked_sub(at.elapsed()) {
+                Some(left) => left,
+                None => return Ok(outage(after, &heard)),
+            },
+            None => match limit.checked_sub(started.elapsed()) {
+                Some(left) => left,
+                None => break,
+            },
         };
         match receiving
             .lines
             .recv_timeout(left.min(Duration::from_millis(200)))
         {
-            Ok(line) if fired(&line, rule, drill) => {
-                return Ok(Outcome::Fired(started.elapsed().as_secs()))
+            Ok(line) if outage_fired.is_none() && fired(&line, rule, drill) => {
+                let after = started.elapsed().as_secs();
+                if *drill != Drill::StoreUnreachable {
+                    return Ok(Outcome::Fired(after));
+                }
+                outage_fired = Some((after, Instant::now()));
             }
+            Ok(line) if line.starts_with(PROBE) => {}
             Ok(line) => {
                 if let Some(h) = heading(&line) {
                     *heard.entry(h).or_insert(0u32) += 1;
@@ -1107,6 +1137,17 @@ policies:
             assert!(!fired(&line, &r, &Drill::Samples(vec![])), "{name}");
             assert!(fired(&line, &r, &Drill::StoreUnreachable), "{name}");
         }
+    }
+
+    #[test_id(t52vbdn)]
+    #[test]
+    fn an_outage_drill_is_red_on_any_notification_beside_its_rules() {
+        assert_eq!(outage(70, &BTreeMap::new()), Outcome::Fired(70));
+        let others = BTreeMap::from([("BUS {\"DatasourceError\"}".to_string(), 2)]);
+        let Outcome::Red(why) = outage(70, &others) else {
+            panic!("a second notifier passed")
+        };
+        assert!(why.contains("DatasourceError"), "{why}");
     }
 
     #[test_id(tbhbjp2)]

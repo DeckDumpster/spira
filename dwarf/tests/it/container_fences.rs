@@ -73,7 +73,8 @@ esac
 "#;
 /// The scripted Grafana, started beside a store: a rule of `$STUB_RULES` (`uid address metric
 /// threshold`) notifies when the largest value written for its metric exceeds the threshold;
-/// metric `-` is a rule that always fires. As the real one does, it takes each address from its
+/// metric `-` is a rule that always fires. A store that cannot be read is heard only from the rules
+/// whose provisioned `execErrState` is not `OK`. As the real one does, it takes each address from its
 /// environment, and evaluates often enough to fire only with the lowered interval in both its
 /// environment and the provisioning it has mounted.
 const DRILL_GRAFANA: &str = r#"#!/bin/bash
@@ -87,12 +88,14 @@ grep -qx 'GF_UNIFIED_ALERTING_MIN_INTERVAL=10s' <<<"$args" || exit 0
 mounted="$(grep -m1 ':/etc/grafana/provisioning:ro$' <<<"$args")"
 intervals="$(grep -rhE '^[ -]*interval:' "${mounted%%:*}/alerting")"
 [ -n "$intervals" ] && ! grep -qv ': 10s$' <<<"$intervals" || exit 0
+errs="$(awk '/uid:/ {u=$NF} /execErrState:/ && $NF != "OK" {print u}' "${mounted%%:*}"/alerting/*.yaml)"
 while read -r uid address metric threshold; do
     url="$(grep -m1 "^$address=" <<<"$args")"
     case "$url" in "$address=http://127.0.0.1:9999/"*) path="${url##*/}" ;; *) continue ;; esac
     name="$uid"
     if [ -n "$unreachable" ]; then
-        name=DatasourceError
+        grep -qx -- "$uid" <<<"$errs" || continue
+        [ "$uid" = spira-metrics-store-unreachable ] || name=DatasourceError
     elif [ "$metric" != - ]; then
         over=""
         while read -r series value _; do
@@ -124,6 +127,7 @@ spira-lifecycle-refusal-repeats SPIRA_ALARM_URL spira_tsd_value 2
 spira-prod-unit-timed-out SPIRA_ALARM_URL spira_unit_runs 0
 spira-release-activate-failed SPIRA_ALARM_URL spira_component_invocations 0
 spira-release-verify-failed SPIRA_ALARM_URL spira_component_invocations 0
+spira-metrics-store-unreachable SPIRA_ALARM_URL spira_never 0
 ";
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash
@@ -1557,6 +1561,7 @@ fn a_fence_that_judged_or_skipped_reports_no_inputs() {
 }
 
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
+const STORE_DRILL: &str = "spira/metrics/alert-drills/spira-metrics-store-unreachable.toml";
 
 /// A rig whose tree carries the shipped alert rules and drills, drilled by the built gate.
 fn drill_rig(b: Backend) -> Rig {
@@ -1814,16 +1819,21 @@ fn the_sweep_removes_an_orphaned_drills_containers_and_keeps_a_live_drills() {
 // covers: UC-safety-fences-36
 #[test_id(tl1gk82)]
 #[test]
-fn an_unreachable_store_drill_starts_the_store_elsewhere_writes_nothing_and_passes_on_the_error() {
+fn the_store_rules_drill_starts_the_store_elsewhere_and_hears_no_other_rule() {
     for b in BOTH {
         let rig = drill_rig(b);
-        let file = "spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml";
-        write(rig.tree.join(file), "store = \"unreachable\"\n");
-        rig.commit(file);
-        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        rig.commit(STORE_DRILL);
+        let (rc, out) = rig.grafana(&[
+            "--base",
+            "HEAD~1",
+            "--drill-timeout",
+            "60",
+            "--drill-quiet",
+            "2",
+        ]);
         assert_eq!(rc, 0, "{out}");
         assert!(
-            drilled(&out).contains("spira-gate-unit-test-recompiled "),
+            drilled(&out).contains("checked 1 rules: spira-metrics-store-unreachable "),
             "{out}"
         );
         let calls = rig.calls();
@@ -1838,4 +1848,32 @@ fn an_unreachable_store_drill_starts_the_store_elsewhere_writes_nothing_and_pass
         );
         rig.assert_nothing_left();
     }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tunecux)]
+#[test]
+fn a_second_rule_that_notifies_of_the_store_outage_reds_the_store_drill_by_name() {
+    let rig = drill_rig(Backend::Podman);
+    amend(
+        &rig,
+        &format!("{ALERTING}/gate-recompile.yaml"),
+        "execErrState: OK",
+        "execErrState: Error",
+    );
+    rig.commit(STORE_DRILL);
+    let (rc, out) = rig.grafana(&[
+        "--base",
+        "HEAD~1",
+        "--drill-timeout",
+        "60",
+        "--drill-quiet",
+        "2",
+    ]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains("red: spira-metrics-store-unreachable: ") && out.contains("DatasourceError"),
+        "{out}"
+    );
+    rig.assert_nothing_left();
 }

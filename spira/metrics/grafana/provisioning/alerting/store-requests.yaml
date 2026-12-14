@@ -10,7 +10,7 @@ groups:
         title: Store requests keep going over the answer limit
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

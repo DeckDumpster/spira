@@ -3,7 +3,7 @@
 # grafana-load.sh — start the pinned Grafana on the tree's provisioning and dashboards; fail on what it refuses,
 # then drill the alert rules the branch changes (`gate alert-drill`).
 #
-#   grafana-load.sh --base REF [--tree DIR] [--head REF] [--gate-bin PATH] [--timeout SECS] [--drill-timeout SECS] | --force
+#   grafana-load.sh --base REF [--tree DIR] [--head REF] [--gate-bin PATH] [--timeout SECS] [--drill-timeout SECS] [--drill-quiet SECS] | --force
 #
 # Runs only when the diff base...head touches spira/metrics/grafana/, spira/metrics/stack.env,
 # spira/metrics-stack.sh, spira/container-client.sh or this script; any other branch pays one git diff. The image and plugin are the
@@ -26,7 +26,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=240
+TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 GATE=() LIMIT=300 DRILL_LIMIT=240 DRILL_QUIET=45
 while [ $# -gt 0 ]; do
     case "$1" in
         --tree) TREE="$2"; shift 2 ;;
@@ -35,6 +35,7 @@ while [ $# -gt 0 ]; do
         --gate-bin) GATE=("$2"); shift 2 ;;
         --timeout) LIMIT="$2"; shift 2 ;;
         --drill-timeout) DRILL_LIMIT="$2"; shift 2 ;;
+        --drill-quiet) DRILL_QUIET="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
         *) echo "grafana-load: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -109,7 +110,7 @@ drill_rules() {   # exits with the drill's verdict
     drill_started=1
     "${DRILL_GATE[@]}" alert-drill --tree "$TREE" --work "$scratch/drill" --base "$BASE" --head "$HEAD_REF" "${force[@]}" \
         --name "$drill_name" --vm-image "$VM_IMAGE" --grafana-image "$GRAFANA_IMAGE" --plugins "$plugins" \
-        --token "$scratch/alarm-token" --remove "${CTR_RM[*]}" --limit "$DRILL_LIMIT" -- "${CTR[@]}" </dev/null & drilling=$!
+        --token "$scratch/alarm-token" --remove "${CTR_RM[*]}" --limit "$DRILL_LIMIT" --quiet "$DRILL_QUIET" -- "${CTR[@]}" </dev/null & drilling=$!
     wait "$drilling"; rc=$?
     drilling=""
     exit "$rc"
