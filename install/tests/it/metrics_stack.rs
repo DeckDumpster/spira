@@ -1216,6 +1216,10 @@ fn program_literals(
     out
 }
 
+fn name_pattern() -> regex::Regex {
+    regex::Regex::new(r#"__name__\s*=~\s*"[^"]*spira_"#).unwrap()
+}
+
 /// The `spira_` metric names a PromQL query reads: no label name and no label value.
 fn series_read(expr: &str) -> std::collections::BTreeSet<String> {
     let find = |pattern: &str, text: &str| -> Vec<String> {
@@ -1282,7 +1286,16 @@ fn unbacked(
     for (uid, rule) in rules {
         let mut queries = Vec::new();
         exprs(rule, &mut queries);
-        assert!(!queries.is_empty(), "{uid}: no expr was read");
+        if queries.is_empty() {
+            red.push(format!("{uid}: no expr was read"));
+        }
+        for query in &queries {
+            if name_pattern().is_match(query) {
+                red.push(format!(
+                    "{uid}: a __name__ pattern over spira_ cannot be judged, name each series: {query}"
+                ));
+            }
+        }
         let series: std::collections::BTreeSet<String> =
             queries.iter().flat_map(|q| series_read(q)).collect();
         for name in series {
@@ -1293,13 +1306,22 @@ fn unbacked(
             for file in files {
                 if !gate_reads.readers_of(&file).contains(&"install") {
                     red.push(format!(
-                        "{uid}: {name} is emitted by {file}: add its directory to emitter_reads()"
+                        "{uid}: {name} is emitted by {file}: add its directory (under spira/, the file) to emitter_reads()"
                     ));
                 }
             }
         }
     }
     red
+}
+
+/// The paths the gate sees this crate's sources read.
+fn install_reads(root: &std::path::Path) -> source_reads::Reads {
+    let install = source_reads::Crate {
+        name: "install".into(),
+        dir: "install".into(),
+    };
+    source_reads::Reads::scan(root, &[install])
 }
 
 #[test_id(tzo0trt)]
@@ -1312,32 +1334,99 @@ fn every_series_a_provisioned_alert_rule_reads_is_emitted_by_program_code() {
         "positive control: {KNOWN_SERIES} in {KNOWN_EMITTER} was not seen under {}",
         root.display()
     );
-    let gate_reads = source_reads::Reads::scan(
-        &root,
-        &[source_reads::Crate {
-            name: "install".into(),
-            dir: "install".into(),
-        }],
-    );
-    assert!(emitter_reads().iter().all(|d| d.is_dir()));
-
-    let planted = serde_yaml::from_str(&format!(
-        "data: [{{model: {{expr: 'sum by (spira_label) ({PLANTED_SERIES}{{a=\"spira_value\"}})'}}}}]"
-    ))
-    .unwrap();
-    assert_eq!(
-        unbacked(
-            &[("planted".to_string(), planted)].into(),
-            &literals,
-            &gate_reads
-        ),
-        [format!(
-            "planted: {PLANTED_SERIES} is emitted by no program code"
-        )]
-    );
+    let gate_reads = install_reads(&root);
+    assert!(emitter_reads().iter().all(|d| d.exists()));
 
     let rules = provisioned_rules();
     assert!(rules.contains_key("spira-forge-calls-without-a-cause"));
     let red = unbacked(&rules, &literals, &gate_reads);
     assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+#[test_id(t1gno6z)]
+#[test]
+fn only_a_literal_of_program_code_or_a_word_of_a_script_counts_as_an_emitter() {
+    let tree = testkit::TempDir::new("series-emitters");
+    let write = |path: &str, text: &str| {
+        let path = tree.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n");
+    write("a/Cargo.toml", "");
+    write(
+        "a/src/lib.rs",
+        "// \"spira_in_comment\"\nconst A: &str = \"spira_in_code\";\n\
+         #[cfg(test)]\nmod t {\n    const B: &str = \"spira_in_test_region\";\n}\n",
+    );
+    write("a/tests/t.rs", "const C: &str = \"spira_in_test_file\";\n");
+    write(
+        "spira/x.sh",
+        "# spira_in_shell_comment\npush spira_in_sh 1\n",
+    );
+    write("spira/hook", "#!/bin/sh\npush 'spira_in_shebang' 1\n");
+    write("spira/testlib/f.sh", "push spira_in_testlib 1\n");
+    write("spira/notes.md", "spira_in_doc\n");
+    let literals = program_literals(tree.path());
+
+    for (name, file) in [
+        ("spira_in_code", "a/src/lib.rs"),
+        ("spira_in_code_total", "a/src/lib.rs"),
+        ("spira_in_sh", "spira/x.sh"),
+        ("spira_in_shebang", "spira/hook"),
+    ] {
+        assert_eq!(
+            emitters(&literals, name),
+            [file.to_string()].into(),
+            "{name}"
+        );
+    }
+    for name in [
+        "spira_in_comment",
+        "spira_in_test_region",
+        "spira_in_test_file",
+        "spira_in_shell_comment",
+        "spira_in_testlib",
+        "spira_in_doc",
+    ] {
+        assert!(emitters(&literals, name).is_empty(), "{name}");
+    }
+}
+
+#[test_id(tq25k8h)]
+#[test]
+fn the_series_check_reports_every_rule_it_cannot_back_in_one_red() {
+    let root = testkit::manifest_dir().join("..");
+    let gate_reads = install_reads(&root);
+    let literals = [(
+        "spira_unread".to_string(),
+        ["unread/src/a.rs".to_string()].into(),
+    )]
+    .into();
+    let rule = |expr: &str| -> serde_yaml::Value {
+        serde_yaml::from_str(&format!("data: [{{model: {{expr: '{expr}'}}}}]")).unwrap()
+    };
+    let by_pattern = "{__name__=~\"spira_.*\"}";
+    let rules = [
+        ("a-empty".to_string(), serde_yaml::Value::Null),
+        (
+            "b-planted".to_string(),
+            rule(&format!(
+                "sum by (spira_label) ({PLANTED_SERIES}{{a=\"spira_value\"}})"
+            )),
+        ),
+        ("c-pattern".to_string(), rule(by_pattern)),
+        ("d-unread".to_string(), rule("{__name__=\"spira_unread\"}")),
+    ]
+    .into();
+
+    assert_eq!(
+        unbacked(&rules, &literals, &gate_reads),
+        [
+            "a-empty: no expr was read".to_string(),
+            format!("b-planted: {PLANTED_SERIES} is emitted by no program code"),
+            format!("c-pattern: a __name__ pattern over spira_ cannot be judged, name each series: {by_pattern}"),
+            "d-unread: spira_unread is emitted by unread/src/a.rs: add its directory (under spira/, the file) to emitter_reads()".to_string(),
+        ]
+    );
 }
