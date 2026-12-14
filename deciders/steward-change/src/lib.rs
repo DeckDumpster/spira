@@ -1,9 +1,8 @@
 //! STEWARD CHANGE: a submitted tip its repository's brief selects gets a steward pass, at submit
-//! and beside the gate. A tip with no verdict by the pass's deadline is one retained condition on
-//! `watch/steward-change/<item>`; it stays out of landing, which the landing paths hold. An
-//! express, operator-filed or hand-landed item is read after it lands, and every selected landing is recorded
-//! with whether it had captures. A tip that could not be read is said only once every read of it
-//! has failed for the reconciler grace and its deadline has passed.
+//! and beside the gate. The steward advises: nothing waits on the verdict, and a missing one is no
+//! condition. Every selected landing is recorded with whether it had captures. A tip that could not
+//! be read is said on `watch/steward-change/<item>` only once every read of it has failed for the
+//! reconciler grace and its deadline has passed.
 //!
 //! A woken turn is given the in-flight rows, what moved in the store since the revision it read
 //! through, and the states of the ids it carried from its last turn. It asks the observe
@@ -43,7 +42,8 @@ const MOVED: &str = "moved";
 const FLYING: &str = "flying";
 const STATES: &str = "states";
 
-/// `SPIRA_STEWARD_DEADLINE_SECS` is read by the observe, which dates each item's deadline.
+/// `SPIRA_STEWARD_DEADLINE_SECS` is read by the observe, which dates when an unreadable tip may
+/// first be said.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     /// How long every read of a tip must have failed before the row says so.
@@ -120,39 +120,19 @@ pub struct Item {
     pub tip: String,
     pub base: String,
     pub repo: String,
-    pub title: String,
-    pub external_ref: String,
     pub priority: u8,
     /// When the tip was submitted.
     pub ready_ms: u64,
-    pub due_ms: u64,
     pub pass: Option<String>,
     pub judged: bool,
-    pub express: bool,
     pub landed: bool,
-    /// A landed item that is read after it lands.
-    pub read_after: bool,
     pub recorded: bool,
     pub captures: bool,
 }
 
 impl Item {
-    /// Lands without waiting on a verdict, and is read after it lands.
-    fn unheld(&self) -> bool {
-        self.express || drafts::issue::trusted_ref(&self.external_ref)
-    }
-
     fn wants_pass(&self) -> bool {
-        let owed = if self.landed {
-            self.read_after
-        } else {
-            !self.unheld()
-        };
-        owed && self.pass.is_none() && !self.judged
-    }
-
-    fn held(&self) -> bool {
-        !self.landed && !self.unheld() && !self.judged
+        self.pass.is_none() && !self.judged
     }
 }
 
@@ -196,7 +176,7 @@ pub enum Action {
     Landed(Item),
 }
 
-/// A title or error as the line shows it: a bare priority word in it would be read as the line's level.
+/// An error as the line shows it: a bare priority word in it would be read as the line's level.
 fn plain(title: &str) -> String {
     title
         .split_whitespace()
@@ -206,17 +186,6 @@ fn plain(title: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn overdue(i: &Item) -> String {
-    let pass = i.pass.as_deref().unwrap_or("none filed");
-    format!(
-        "Item {} \"{}\" P{} — OVERDUE: no steward verdict on tip {} by the pass's deadline (pass {pass}); it stays out of landing",
-        i.id,
-        plain(&i.title),
-        i.priority,
-        i.tip
-    )
 }
 
 fn unread(b: &Blind) -> String {
@@ -269,26 +238,20 @@ fn judged(
             .cloned(),
     );
     next.owing = owing;
-    let mut held: Vec<Standing> = snap
-        .items
+    let held: Vec<Standing> = snap
+        .unreadable
         .iter()
-        .filter(|i| i.held() && now_ms >= i.due_ms)
-        .map(|i| Standing {
-            id: i.id.clone(),
-            subject: i.id.clone(),
-            line: overdue(i),
-        })
-        .collect();
-    held.extend(snap.unreadable.iter().filter_map(|id| {
-        carry.watch.find(id, id).cloned().or_else(|| {
-            let b = snap.blind.iter().find(|b| &b.id == id)?;
-            (now_ms >= b.say_ms(&next.unread_since, grace_ms)).then(|| Standing {
-                id: id.clone(),
-                subject: id.clone(),
-                line: unread(b),
+        .filter_map(|id| {
+            carry.watch.find(id, id).cloned().or_else(|| {
+                let b = snap.blind.iter().find(|b| &b.id == id)?;
+                (now_ms >= b.say_ms(&next.unread_since, grace_ms)).then(|| Standing {
+                    id: id.clone(),
+                    subject: id.clone(),
+                    line: unread(b),
+                })
             })
         })
-    }));
+        .collect();
     let change = next.watch.pass(NAME, held, now_ms);
     (next, actions, change)
 }
@@ -482,18 +445,12 @@ impl Decide {
         let next = next.with_reads();
         let mut effects: Vec<Effect> = actions.iter().map(Action::effect).collect();
         effects.extend(change.map(Effect::Publish));
-        // Neither a steward that never runs nor a store that stays down changes anything in the
-        // store, so the deadline and the grace's end are their own wakes.
+        // A store that stays down changes nothing in the store, so the grace's end is its own
+        // wake.
         let due = snap
-            .items
+            .blind
             .iter()
-            .filter(|i| i.held())
-            .map(|i| i.due_ms)
-            .chain(
-                snap.blind
-                    .iter()
-                    .map(|b| b.say_ms(&next.unread_since, grace_ms)),
-            )
+            .map(|b| b.say_ms(&next.unread_since, grace_ms))
             .filter(|due| *due > now)
             .chain((!next.moved.is_empty()).then_some(now))
             .min();

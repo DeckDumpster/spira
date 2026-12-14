@@ -829,6 +829,7 @@ dependencies = [
  "runtime",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2",
  "source-reads",
  "spira-config",
@@ -2806,7 +2807,6 @@ dependencies = [
 name = "spira-config"
 version = "1.0.0"
 dependencies = [
- "drafts",
  "libc",
  "lifecycle",
  "nonwork-pure",

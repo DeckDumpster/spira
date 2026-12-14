@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_bead_store_calls{verb="show",outcome="error"}', value = 12, age = 60 },
+]

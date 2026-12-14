@@ -1303,8 +1303,8 @@ fn stabilize_round(
         red_kept: None,
     };
     let end = drive::attribute_round(&mut runner, &mut ops, &[], members);
-    let harness_fault = runner.harness_fault();
     runner.close();
+    let harness_fault = runner.harness_fault();
     if let (Some(b), false) = (batch, matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
         io::keep_round_results(
             &env_.run,

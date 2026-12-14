@@ -55,6 +55,25 @@ impl World {
         ]);
     }
 
+    fn landed(&self, id: &str) {
+        let row = self.shown(id);
+        let version = row["version"].to_string();
+        self.lc(&[
+            "event",
+            "bead",
+            id,
+            "--expect",
+            row["state"].as_str().expect("a state"),
+            "--version",
+            version.trim_matches('"'),
+            "--actor",
+            "t",
+            "--kind",
+            r#"{"ContentOnBase":{"proof":"ancestry:test"}}"#,
+        ]);
+        assert_eq!(self.shown(id)["state"], "LANDED");
+    }
+
     fn depart(&self, item: &str) -> (Option<i32>, String) {
         self.run(|| {
             let mut c = self.command(&self.dir().join("bin/steward"));
@@ -152,18 +171,81 @@ fn a_departure_on_an_issue_sourced_item_is_entered_once_as_a_commit_of_the_brief
     assert_eq!(w.entries(), 1, "{}", w.brief());
 }
 
-#[test_id(to27tmy)]
+#[test_id(tio0rg2)]
 #[test]
-fn a_departure_whose_request_is_no_trusted_issue_leaves_the_brief_alone() {
+fn a_second_departure_from_another_line_gets_its_own_entry_after_the_first_carrier_landed() {
     let Some(w) = World::served() else { return };
-    for external_ref in ["", "github-untrusted:o/r#7"] {
+    let item = w.departed("");
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+    let first = w.carrier(&item);
+    w.landed(&first);
+
+    let verdict = bead::steward::Verdict {
+        call: bead::steward::Call::Departs,
+        draft: bead::steward::digest("again"),
+        text: "It also skips the shared path.\nbrief: \"- s: the second line\"".into(),
+    };
+    let pair = format!(
+        "{}={}",
+        bead::draft_key(bead::DraftMark::Verdict, "Draw cards"),
+        verdict.encode()
+    );
+    w.lc(&["content", "update", &item, "--set-metadata", &pair]);
+    w.lc(&[
+        "fact",
+        "add",
+        &item,
+        "--kind",
+        "steward-departure",
+        "--actor",
+        "steward",
+        "--cause",
+        "d2 Draw cards",
+    ]);
+    let (code, said) = w.depart(&item);
+    assert_eq!(code, Some(0), "{said}");
+
+    assert_eq!(w.entries(), 2, "{}", w.brief());
+    assert!(w.brief().contains("departs from \"s: the second line\""));
+    assert_ne!(w.carrier(&item), first);
+}
+
+#[test_id(t22chxg)]
+#[test]
+fn a_departure_on_an_ordinary_item_is_entered_once_as_a_commit_of_the_brief_alone() {
+    let Some(w) = World::served() else { return };
+    for (n, external_ref) in ["", "github-untrusted:o/r#7"].into_iter().enumerate() {
         let item = w.departed(external_ref);
         let (code, said) = w.depart(&item);
-        assert_eq!(code, Some(3), "{external_ref}: {said}");
-        assert!(said.contains("Exit:"), "{said}");
+        assert_eq!(code, Some(0), "{external_ref}: {said}");
+
+        let brief = w.brief();
+        let entry = brief
+            .lines()
+            .find(|l| l.contains(&item))
+            .expect("an entry names the item");
+        assert!(
+            entry.ends_with(&format!(
+                "introduced by {item}: departs from \"{}\" (accepted, because the steward advises and never blocks)",
+                LINE.trim_start_matches("- ")
+            )),
+            "{entry}"
+        );
+        assert_eq!(w.entries(), n + 1);
+        assert_eq!(
+            git(&w.repo(), &["diff", "--name-only", "main^", "main"]),
+            ".spira/product.md"
+        );
+        let message = git(&w.repo(), &["log", "-1", "--format=%B", "main"]);
+        assert!(
+            message.contains("Authority: law-the-steward-advises-and-never-blocks")
+                && message.contains("It draws by hand."),
+            "{message}"
+        );
+        w.brief_check();
     }
-    assert_eq!(w.entries(), 0);
-    assert_eq!(w.branches(), "");
+    assert_eq!(w.lc(&["list-asks"]).trim(), "[]");
 }
 
 #[test_id(tb4x4yb)]

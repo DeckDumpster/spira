@@ -1,0 +1,359 @@
+//! `VmRunner` over the built `round-vm`: a repository's `round_executor` takes its corpus and its
+//! attribution reruns.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use batcher::core::Member;
+use batcher::drive::{MainKind, MainPoll, RoundRunner};
+use batcher_cut::io::{self, Env, Land, Repo};
+use batcher_cut::vm::VmRunner;
+
+#[macro_use]
+extern crate spira_test_id;
+
+/// Its "remote host" is the directory `EX`; `down-run` and `down-attr` make that verb answer unreachable.
+const ADAPTER: &str = r#"#!/bin/sh
+EX=@EX@
+verb=$1; shift
+while [ $# -gt 0 ]; do
+  case $1 in --*) eval "a_$(echo "${1#--}" | tr - _)=\$2"; shift 2 ;; *) shift ;; esac
+done
+echo "$verb $a_name $a_commit" >> "$EX/calls"
+[ -e "$EX/down-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
+# A pass that builds a release leaves its tested tree, its binaries and their manifest.
+stage_release() {
+  tree=$(git -C "$EX/../tree" rev-parse "$1^{tree}")
+  echo "tree=$tree" > "$2/batch.meta"
+  b="$EX/work/round-bins"; rm -rf "$b"; mkdir -p "$b"
+  printf 'built\n' > "$b/alpha"; chmod +x "$b/alpha"
+  printf '{"schema":1,"tree":"%s","executables":[{"name":"alpha","sha256":"%s"}]}\n' \
+    "$tree" "$(sha256sum < "$b/alpha" | cut -c1-64)" > "$b/round-bins.json"
+}
+case $verb in
+prepare) mkdir -p "$EX/checkouts"; echo "$a_commit" > "$EX/checkouts/$a_name" ;;
+driver) cat "$EX/driver" ;;
+image) echo present ;;
+run)
+  cat > "$EX/job.json"
+  d="$EX/work/round-work/.runtime/spira/batch-results"
+  mkdir -p "$d"; echo ok > "$d/a.result"
+  [ -n "$(jq -r '(.ci_entry // "") + (.only // "")' < "$EX/job.json")" ] || stage_release "$(jq -r .commit < "$EX/job.json")" "$d"
+  echo "runner said this" > "$EX/work/round-runner.out" ;;
+attr)
+  cat > "$EX/attr-$a_name.json"
+  d="$EX/work/attr-results/${a_name#attr-}"
+  mkdir -p "$d"; echo ok > "$d/a.result"
+  [ "$(jq -r .build < "$EX/attr-$a_name.json")" != round ] || stage_release "$(cat "$EX/checkouts/$a_name")" "$d" ;;
+fetch)
+  src="$EX/work/$a_path"
+  [ -e "$src" ] || exit 66
+  case $a_path in */) cp -r "$src". "$a_into/" ;; *) cp "$src" "$a_into/" ;; esac ;;
+esac
+exit 0
+"#;
+
+struct Fixture {
+    dir: testkit::TempDir,
+    env: Env,
+    repo: Repo,
+    wt: PathBuf,
+    base: String,
+    members: Vec<Member>,
+}
+
+impl Fixture {
+    fn new(tag: &str, executor: bool) -> Fixture {
+        let dir = testkit::TempDir::new(tag);
+        let at = |name: &str| dir.path().join(name);
+        let root = testkit::manifest_dir().join("..");
+        let tree = at("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        testkit::git(&tree, &["init", "-q", "-b", "main"]);
+        for rel in [
+            "testenv/src/container.rs",
+            "spira-config/src/recipe.rs",
+            "spira/testenv/Containerfile",
+            "spira/deps.toml",
+            "rust-toolchain.toml",
+        ] {
+            let to = tree.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(root.join(rel), to).unwrap();
+        }
+        testkit::git(&tree, &["add", "-A"]);
+        // `--base` makes round-vm list the tree's fences, and a gate with no step is refused.
+        std::fs::write(tree.join("gate.steps"), "step true\n").unwrap();
+        testkit::git(&tree, &["add", "-A"]);
+        testkit::git(&tree, &["commit", "-qm", "base"]);
+        let base = testkit::git(&tree, &["rev-parse", "HEAD"]);
+
+        let members: Vec<Member> = ["m1", "m2"]
+            .iter()
+            .map(|id| {
+                testkit::git(&tree, &["checkout", "-q", "-b", id, &base]);
+                std::fs::write(tree.join(id), id).unwrap();
+                testkit::git(&tree, &["add", "-A"]);
+                testkit::git(&tree, &["commit", "-qm", id]);
+                Member {
+                    id: id.to_string(),
+                    tip: testkit::git(&tree, &["rev-parse", "HEAD"]),
+                    title: id.to_string(),
+                    priority: None,
+                    express: false,
+                    base_fix: false,
+                    certified_at: 0,
+                    stack: Default::default(),
+                    blocked_by: vec![],
+                    provisional: false,
+                    entangled: vec![],
+                }
+            })
+            .collect();
+        testkit::git(&tree, &["checkout", "-q", "main"]);
+        let wt = at("round");
+        testkit::git(
+            &tree,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                wt.to_str().unwrap(),
+                "m1",
+            ],
+        );
+        testkit::git(&wt, &["merge", "-q", "--no-ff", "-m", "round", "m2"]);
+
+        for d in ["executor/work", "bin", "run"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        let driver = std::process::Command::new(testkit::bin_exe("round-vm"))
+            .arg("driver")
+            .output()
+            .unwrap();
+        assert!(driver.status.success());
+        std::fs::write(at("executor/driver"), driver.stdout).unwrap();
+        testkit::write_exe(
+            at("adapter"),
+            &ADAPTER.replace("@EX@", &format!("{:?}", at("executor"))),
+        );
+        // The CPU scope is the host's; what it wraps is what is under test.
+        testkit::write_exe(
+            at("bin/systemd-run"),
+            "#!/bin/sh\nwhile [ \"$1\" != timeout ]; do shift; done\nexec \"$@\"\n",
+        );
+        testkit::write_exe(at("bin/podman"), "#!/bin/sh\nexit 0\n");
+
+        let config = testkit::config_fixture::fixture(
+            &root.join("spira"),
+            dir.path(),
+            &[
+                ("SPIRA_RUN", at("run").to_str().unwrap()),
+                ("SPIRA_ROUND_VM_STATE_DIR", at("state").to_str().unwrap()),
+                ("SPIRA_TESTENV_NETWORK", "offline"),
+                ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
+                ("SPIRA_REPO_MAP", at("repos").to_str().unwrap()),
+            ],
+        );
+        if executor {
+            let out = std::process::Command::new(testkit::bin_exe("spira-config"))
+                .args(["set", "repo.spira.round_executor"])
+                .arg(at("adapter"))
+                .arg(&config)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        let env = Env {
+            run: at("run"),
+            home: root.join("spira"),
+            round_vm: testkit::bin_exe("round-vm"),
+            maxpar: 1,
+            wall_secs: 120,
+            stall_secs: 60,
+            poll: Duration::from_millis(50),
+            ..io::lifecycle_tests_env(dir.path())
+        };
+        let repo = Repo {
+            name: "spira".into(),
+            path: tree,
+            base: "main".into(),
+            forge: PathBuf::from("forge"),
+            land: Land::Local,
+        };
+        Fixture {
+            env,
+            repo,
+            wt,
+            base,
+            members,
+            dir,
+        }
+    }
+
+    fn process_env(&self) -> testkit::EnvGuard {
+        let at = |name: &str| self.dir.path().join(name).display().to_string();
+        let path = format!(
+            "{}:{}:/usr/bin:/bin",
+            at("bin"),
+            testkit::bin_exe("testenv").parent().unwrap().display()
+        );
+        let (home, config) = (at(""), at("config.toml"));
+        testkit::env(&[
+            ("HOME", Some(home.as_str())),
+            ("PATH", Some(path.as_str())),
+            ("SPIRA_TOML", Some(config.as_str())),
+        ])
+    }
+
+    fn runner(&self) -> VmRunner<'_> {
+        let mut r = VmRunner::new(
+            &self.env,
+            &self.repo,
+            &self.wt,
+            &self.base,
+            "r1",
+            Default::default(),
+        )
+        .unwrap();
+        r.set_members(&self.members);
+        r
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("executor/calls")).unwrap_or_default()
+    }
+}
+
+/// Polls the corpus to its end; the count only ends a hang.
+fn corpus(r: &mut VmRunner<'_>) -> Result<MainPoll, String> {
+    r.start_main(MainKind::Corpus, &["a".to_string()])?;
+    for _ in 0..2400 {
+        let polled = r.poll_main()?;
+        if polled.done.is_some() {
+            return Ok(polled);
+        }
+        r.wait();
+    }
+    panic!("the corpus never ended");
+}
+
+fn place(r: &VmRunner<'_>) -> String {
+    std::fs::read_to_string(r.results.join("runner.place")).unwrap_or_default()
+}
+
+fn stderr_of(r: &VmRunner<'_>) -> String {
+    std::fs::read_to_string(r.results.parent().unwrap().join("round-vm.stderr")).unwrap_or_default()
+}
+
+fn head_of(dir: &Path, rev: &str) -> String {
+    testkit::git(dir, &["rev-parse", rev])
+}
+
+#[test_id(tfw9x4h)]
+#[test]
+fn the_corpus_and_an_attribution_rerun_run_on_the_repositorys_executor() {
+    let f = Fixture::new("cut-exec", true);
+    let _env = f.process_env();
+    let mut r = f.runner();
+    let ended = corpus(&mut r);
+    assert!(ended.is_ok(), "{ended:?}\n{}", stderr_of(&r));
+    let probe = r.filter_green_in("spira-lint", &[], &f.members[..1]);
+    assert_eq!(probe, Some(true), "{}\n{}", f.calls(), stderr_of(&r));
+    let placed = place(&r);
+    r.close();
+
+    let calls = f.calls();
+    let round = head_of(&f.wt, "HEAD");
+    let attr = head_of(&f.repo.path, "spira/batcher-attr/spira-r1-b1");
+    assert_ne!(round, attr);
+    for want in [
+        format!("prepare round {round}"),
+        "run  ".to_string(),
+        format!("prepare attr-b1 {attr}"),
+        "attr attr-b1 ".to_string(),
+    ] {
+        assert!(
+            calls.lines().any(|l| l == want),
+            "{want:?} not in:\n{calls}"
+        );
+    }
+    assert!(placed.starts_with("place=executor\n"), "{placed}");
+}
+
+#[test_id(tnckz4z)]
+#[test]
+fn an_unreachable_executor_ends_the_corpus_with_no_verdict_and_nothing_placed_here() {
+    let f = Fixture::new("cut-exec-down", true);
+    let _env = f.process_env();
+    std::fs::write(f.dir.path().join("executor/down-run"), "").unwrap();
+    let mut r = f.runner();
+    let ended = corpus(&mut r);
+    assert!(ended.is_err(), "{ended:?}\n{}", f.calls());
+    assert!(r.harness_fault());
+    // round-vm writes its marker as it exits, which closing waits for.
+    r.close();
+    assert!(r.results.join("runner.unavailable").is_file(), "{ended:?}");
+    let placed = place(&r);
+    assert!(placed.starts_with("place=executor\n"), "{placed}");
+    let state = f.dir.path().join("state");
+    assert!(!state.join("host-round.lock").exists() && !state.join("pool.json").exists());
+}
+
+#[test_id(th9ejfo)]
+#[test]
+fn a_rerun_asked_with_no_corpus_running_is_served_on_the_executor() {
+    let f = Fixture::new("cut-exec-serving", true);
+    let _env = f.process_env();
+    let mut r = f.runner();
+    let probe = r.filter_green_in("spira-lint", &[], &f.members[..1]);
+    assert_eq!(probe, Some(true), "{}\n{}", f.calls(), stderr_of(&r));
+    r.close();
+    let attr = head_of(&f.repo.path, "spira/batcher-attr/spira-r1-b1");
+    let calls = f.calls();
+    for want in [
+        format!("prepare attr-b1 {attr}"),
+        "attr attr-b1 ".to_string(),
+    ] {
+        assert!(
+            calls.lines().any(|l| l == want),
+            "{want:?} not in:\n{calls}"
+        );
+    }
+    assert!(!calls.lines().any(|l| l == "run  "), "{calls}");
+}
+
+#[test_id(tahl0vc)]
+#[test]
+fn a_rerun_the_executor_cannot_reach_answers_no_verdict() {
+    let f = Fixture::new("cut-exec-attr-down", true);
+    let _env = f.process_env();
+    std::fs::write(f.dir.path().join("executor/down-attr"), "").unwrap();
+    let mut r = f.runner();
+    let probe = r.filter_green_in("spira-lint", &[], &f.members[..1]);
+    assert_eq!(probe, None, "{}\n{}", f.calls(), stderr_of(&r));
+    assert_eq!(r.probe_faults().len(), 1);
+    r.close();
+    assert!(r.harness_fault());
+    assert!(r.results.join("runner.unavailable").is_file());
+    assert!(!f.dir.path().join("state/pool.json").exists());
+}
+
+#[test_id(tt0o26b)]
+#[test]
+fn a_repository_with_no_executor_never_asks_the_adapter() {
+    let f = Fixture::new("cut-exec-none", false);
+    let _env = f.process_env();
+    let mut r = f.runner();
+    let ended = corpus(&mut r);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(f.calls(), "", "{ended:?}\n{said}");
+    // This fixture has no VM key: the refusal is the leased-VM path's own.
+    assert!(
+        said.contains("SPIRA_ROUND_VM_HOST_KEY"),
+        "{ended:?}\n{said}"
+    );
+}

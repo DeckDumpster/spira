@@ -8,6 +8,7 @@
 
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::testenv_network::Network;
+use spira_config::testenv_security::FixtureSecurity;
 use std::path::PathBuf;
 
 pub struct Source<'a> {
@@ -109,6 +110,8 @@ pub struct Settings {
     pub unit_runner: crate::sandbox::Runner,
     /// The fixture network profile (`SPIRA_TESTENV_NETWORK`).
     pub testenv_network: Network,
+    /// The fixture security arguments (`SPIRA_TESTENV_FIXTURE_SECURITY`).
+    pub testenv_security: FixtureSecurity,
     /// sp-yx0yu9: where the sandbox keeps each branch's cargo target
     /// (`SPIRA_TESTENV_SANDBOX_TARGET_ROOT`); empty refuses a sandbox run.
     pub sandbox_target_root: String,
@@ -215,7 +218,7 @@ pub const ROUND_BATCH_ID_ENV: &str = "SPIRA_ROUND_BATCH_ID";
 impl Settings {
     /// What a warm spare is claimed and recorded as under this run's network profile.
     pub fn spare_tag(&self, image_tag: &str) -> crate::warm::SpareTag {
-        crate::warm::SpareTag::new(image_tag, self.testenv_network)
+        crate::warm::SpareTag::new(image_tag, self.testenv_network, &self.testenv_security)
     }
 
     /// `now` names a local run (SPIRA_BATCH_RUN_ID / GITHUB_RUN_ID are not registered config
@@ -294,6 +297,7 @@ impl Settings {
             unit_runner: crate::sandbox::Runner::parse(&cfg("SPIRA_TESTENV_UNIT_RUNNER")?)
                 .map_err(|e| format!("SPIRA_TESTENV_UNIT_RUNNER {e}"))?,
             testenv_network: Network::declared()?,
+            testenv_security: FixtureSecurity::declared()?,
             sandbox_target_root: cfg("SPIRA_TESTENV_SANDBOX_TARGET_ROOT")?,
             sandbox_target_keep: cfg_parse("SPIRA_TESTENV_SANDBOX_TARGET_KEEP")?,
             pids_limit: cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,

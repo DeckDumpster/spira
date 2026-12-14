@@ -273,6 +273,20 @@ fn validate_refuses_a_network_profile_other_than_default_or_offline() {
     assert!(err.contains(testenv_network::NETWORK_KEY), "{err}");
 }
 
+#[test_id(tm04g1h)]
+#[test]
+fn validate_refuses_a_fixture_security_value_testenv_cannot_use() {
+    let doc =
+        |words: &str| format!("[spira]\nid_prefix = \"sp\"\ntestenv_fixture_security = {words}\n");
+    for good in [r#"["builtin"]"#, r#"["--cap-add", "SYS_ADMIN"]"#] {
+        validate(&doc(good)).unwrap();
+    }
+    for bad in ["[]", r#"["--network", "host"]"#] {
+        let err = validate(&doc(bad)).unwrap_err();
+        assert!(err.contains(testenv_security::SECURITY_KEY), "{bad}: {err}");
+    }
+}
+
 #[test_id(t4ufhih)]
 #[test]
 fn a_wrongly_typed_enum_names_its_path() {

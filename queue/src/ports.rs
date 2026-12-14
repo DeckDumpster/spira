@@ -598,6 +598,8 @@ pub struct ExecutorContext {
     pub policy: String,
     /// The declared `spira.testenv_network`, or why it cannot be read.
     pub network: String,
+    /// The declared `spira.testenv_fixture_security`, or why it cannot be read.
+    pub fixture_security: String,
     /// The registered `repo.<name>.round_executor` path.
     pub executor: String,
 }
@@ -953,8 +955,6 @@ pub trait Lc {
         actor: &str,
         cause: &str,
     ) -> Result<(), (i32, String)>;
-    /// `fact list --ids <bead> --kinds <kinds>`: the bead's facts, oldest first. Err = cannot tell.
-    fn facts(&self, bead: &str, kinds: &[FactKind]) -> Result<Vec<(String, String)>, String>;
     /// `certify <bead> <tip> pass <detail> <actor>`: record a gate pass at `tip`.
     fn certify(
         &self,

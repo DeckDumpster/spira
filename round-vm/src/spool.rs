@@ -70,6 +70,14 @@ pub struct Request {
     pub build: Build,
 }
 
+/// A job id or ref name that stays one path component wherever it is used.
+pub(crate) fn is_job_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 /// `key=value` lines; `branch`, `suites` and a known `build` are required.
 pub fn parse_request(job: &str, text: &str) -> Result<Request, String> {
     let get = |k: &str| {
@@ -83,12 +91,7 @@ pub fn parse_request(job: &str, text: &str) -> Result<Request, String> {
     let build = get("build")
         .and_then(|b| Build::parse(&b))
         .ok_or(format!("request {job}: build= missing or unknown"))?;
-    let ok_name = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
-    if !ok_name(job) {
+    if !is_job_name(job) {
         return Err(format!("request {job:?}: a job id is [A-Za-z0-9._-]+"));
     }
     Ok(Request {
@@ -696,6 +699,7 @@ mod tests {
         assert!(parse_request("j7", "branch=b\nsuites=s\nbuild=warp\n").is_err());
         assert!(parse_request("j7", "suites=s\nbuild=dev\n").is_err());
         assert!(parse_request("../x", "branch=b\nsuites=s\nbuild=dev\n").is_err());
+        assert!(parse_request("..", "branch=b\nsuites=s\nbuild=dev\n").is_err());
     }
 
     #[test_id(tbp4hyh)]

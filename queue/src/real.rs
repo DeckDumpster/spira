@@ -2014,6 +2014,10 @@ impl Scripts for RealScripts {
             Ok(n) => n.name().to_string(),
             Err(e) => format!("unreadable: {}", e.replace('\n', " ")),
         };
+        let fixture_security = match spira_config::testenv_security::FixtureSecurity::declared() {
+            Ok(s) => serde_json::Value::from(s.words()).to_string(),
+            Err(e) => format!("unreadable: {}", e.replace('\n', " ")),
+        };
         let driver = spira_config::release_env::tool("round-vm")
             .ok()
             .and_then(|bin| {
@@ -2031,6 +2035,7 @@ impl Scripts for RealScripts {
             driver,
             policy,
             network,
+            fixture_security,
             executor,
         }))
     }
@@ -2892,14 +2897,6 @@ impl Lc for RealLc {
     }
     fn create_bead_in(&self, id: &str, repo: &str) {
         let _ = self.run(&["create-bead", id, "--repo", repo, "--ready"]);
-    }
-    fn facts(&self, bead: &str, kinds: &[FactKind]) -> Result<Vec<(String, String)>, String> {
-        let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
-        let (rc, out) = self.run(&["fact", "list", "--ids", bead, "--kinds", &kinds.join(",")]);
-        if rc != 0 {
-            return Err(format!("fact list (rc={rc}): {}", out.trim()));
-        }
-        spira_config::change_pass::facts_from_list(&out)
     }
     fn fact(
         &self,
@@ -3798,6 +3795,53 @@ mod tests {
         let edits: Vec<(&str, Option<&str>)> =
             env.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         testkit::env(&edits)
+    }
+
+    #[test_id(tre1mgi)]
+    #[test]
+    fn a_pass_is_identified_by_the_site_fixture_security_list_the_config_declares() {
+        let d = testkit::TempDir::new("queue-exec-security");
+        let bindir = d.path().join("bin");
+        fs::create_dir_all(&bindir).unwrap();
+        testkit::write_exe(bindir.join("round-vm"), "#!/bin/sh\necho driver\n");
+        testkit::write_exe(bindir.join("adapter"), "#!/bin/sh\n");
+        let toml = spira_config::process::fixture_toml(d.path(), &[]);
+        let text = fs::read_to_string(&toml).unwrap();
+        let builtin = "testenv_fixture_security = [\"builtin\"]";
+        assert!(text.contains(builtin), "{text}");
+        let text = text.replace(
+            builtin,
+            "testenv_fixture_security = [\"--security-opt\", \"seccomp=/etc/a b.json\"]",
+        );
+        fs::write(
+            &toml,
+            format!(
+                "{text}\n[repo.sec]\npath = {:?}\nmode = \"push\"\nround_executor = {:?}\n",
+                d.path(),
+                bindir.join("adapter")
+            ),
+        )
+        .unwrap();
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let path = format!(
+            "{}:{}",
+            bindir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let _env = with_env(&[
+            ("SPIRA_TOML", Some(toml.display().to_string())),
+            ("SPIRA_HOME", Some(home.display().to_string())),
+            ("SPIRA_RELEASE", None),
+            ("PATH", Some(path)),
+        ]);
+        let context = RealScripts { home }
+            .executor_context("sec")
+            .unwrap()
+            .expect("the repository names an executor");
+        assert_eq!(
+            context.fixture_security,
+            "[\"--security-opt\",\"seccomp=/etc/a b.json\"]"
+        );
     }
 
     #[test_id(taqhppd)]

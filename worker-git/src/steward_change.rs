@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use bead::steward::{Change, Pass, Target};
 use spira_config::change_pass::{self, Facts};
+use spira_config::cite::message_names_bead;
 use spira_config::fact_kind::{
     STEWARD_LANDED, STEWARD_PASS, STEWARD_SKIPPED, STEWARD_VERDICT, STEWARD_WANTED,
 };
@@ -57,11 +58,9 @@ pub fn looking<T>(
 }
 
 struct Content {
-    title: String,
     priority: u8,
     repo: Option<String>,
     contract_fix: bool,
-    external_ref: String,
 }
 
 impl Looking<'_> {
@@ -81,8 +80,6 @@ impl Looking<'_> {
             .filter_map(|l| l.as_str())
             .collect();
         Ok(Content {
-            external_ref: row["external_ref"].as_str().unwrap_or_default().to_string(),
-            title: row["title"].as_str().unwrap_or_default().to_string(),
             priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
             repo: labels
                 .iter()
@@ -101,8 +98,9 @@ impl Looking<'_> {
         change_pass::facts_from_list(&said)
     }
 
-    /// The commit the tip's diff is taken from, when the brief at the tip selects that diff.
-    fn selects(&self, repo: &str, tip: &str) -> Result<Option<String>, String> {
+    /// The commit the tip's diff is taken from, when the brief at the tip selects that diff. A
+    /// tip already on the landing ref is measured from where the item's own commits begin.
+    fn selects(&self, id: &str, repo: &str, tip: &str) -> Result<Option<String>, String> {
         let Some((checkout, land_ref)) = (self.repo_of)(repo)? else {
             return Ok(None);
         };
@@ -110,7 +108,21 @@ impl Looking<'_> {
         let Some(brief) = change_pass::read_brief(tip, git)? else {
             return Ok(None);
         };
-        let base = git(&["merge-base", &land_ref, tip])?.trim().to_string();
+        let mut base = git(&["merge-base", &land_ref, tip])?.trim().to_string();
+        if base == tip {
+            let range = format!("{tip}..{land_ref}");
+            let merges = git(&["log", "--merges", "--ancestry-path", "--format=%P", &range])?; // BDQ_READ_CONSIDERED="git log, no bead store"
+            base = match merged_onto(&merges, tip) {
+                Some(onto) => git(&["merge-base", onto, tip])?.trim().to_string(),
+                None => {
+                    let log = git(&["log", "--first-parent", OWN_LOG, "-z", OWN_DEPTH, tip])?; // BDQ_READ_CONSIDERED="git log, no bead store"
+                    let Some(before) = before_own(&log, id) else {
+                        return Ok(None);
+                    };
+                    before
+                }
+            };
+        }
         let range = format!("{base}..{tip}");
         let changed: Vec<String> = git(&["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
             .lines()
@@ -128,11 +140,8 @@ impl Looking<'_> {
             id: id.to_string(),
             tip: tip.to_string(),
             repo: content.repo.unwrap_or_default(),
-            title: content.title,
-            external_ref: content.external_ref,
             priority: content.priority,
             ready_ms: ready.max(0) as u64 * 1000,
-            due_ms: (ready.max(0) as u64 + self.allowed_secs) * 1000,
             pass: pass_id.map(str::to_string),
             judged: change_pass::at(facts, STEWARD_VERDICT, tip).is_some(),
             recorded: change_pass::at(facts, STEWARD_LANDED, tip).is_some(),
@@ -152,7 +161,7 @@ impl Looking<'_> {
         }
         let content = self.content(&row.bead_id)?;
         let selected = match content.repo.as_deref() {
-            Some(repo) => self.selects(repo, tip)?,
+            Some(repo) => self.selects(&row.bead_id, repo, tip)?,
             None => None,
         };
         let Some(base) = selected else {
@@ -162,18 +171,16 @@ impl Looking<'_> {
         let facts = self.facts(&row.bead_id)?;
         let mut item = self.item(&row.bead_id, tip, &facts, content);
         if item.pass.is_none() {
-            let since = row.since.unwrap_or(self.now_secs).max(0) as u64;
-            item.ready_ms = since * 1000;
-            item.due_ms = (since + self.allowed_secs) * 1000;
+            item.ready_ms = row.since.unwrap_or(self.now_secs).max(0) as u64 * 1000;
         }
         item.base = base;
-        item.express = row.express;
         snap.items.push(item);
         Ok(())
     }
 
-    /// A landed item the landing paths marked. A mark names what landed only when its tip is the
-    /// row's or is on the landing ref: the item may have been reworked off an earlier one.
+    /// A landed item. A fact of it names what landed only when its tip is the row's or is on the
+    /// landing ref: the item may have been reworked off an earlier one. A tip that landed before
+    /// any pass read it is measured from git.
     fn landed(&self, row: &Row, snap: &mut Snapshot) -> Result<(), String> {
         let id = row.bead_id.as_str();
         let content = self.content(id)?;
@@ -187,27 +194,82 @@ impl Looking<'_> {
             })
         };
         let facts = self.facts(id)?;
-        let marks = [STEWARD_SKIPPED, STEWARD_WANTED, STEWARD_VERDICT].map(|k| k.as_str());
-        let Some(tip) = facts
+        let marks = [
+            STEWARD_PASS,
+            STEWARD_VERDICT,
+            STEWARD_SKIPPED,
+            STEWARD_WANTED,
+        ]
+        .map(|k| k.as_str());
+        let marked_tips: Vec<&str> = facts
             .iter()
             .rev()
             .filter(|(k, _)| marks.contains(&k.as_str()))
             .filter_map(|(_, cause)| cause.split_whitespace().next())
-            .find(|tip| row.tip.as_deref() == Some(*tip) || on_base(tip))
+            .collect();
+        // The row's tip is what landed when the landing ref holds it; an earlier mark is what
+        // landed only when it does not.
+        let row_tip = row.tip.as_deref().filter(|t| !t.is_empty());
+        let current = row_tip.filter(|t| marked_tips.contains(t) || on_base(t));
+        let Some(tip) = current
+            .or_else(|| marked_tips.iter().copied().find(|t| on_base(t)))
+            .or(row_tip)
         else {
             return Ok(());
         };
-        let skipped = change_pass::skipped(&facts).filter(|(skipped, _)| *skipped == tip);
-        let filed_with_item = facts
-            .iter()
-            .any(|(k, cause)| k == STEWARD_PASS.as_str() && cause == change_pass::FILED_WITH_ITEM);
+        let base = if marked_tips.contains(&tip) {
+            marked_base(&facts, tip)
+        } else {
+            let selected = match content.repo.as_deref() {
+                Some(repo) => self.selects(id, repo, tip)?,
+                None => None,
+            };
+            let Some(base) = selected else {
+                return Ok(());
+            };
+            base
+        };
         let mut item = self.item(id, tip, &facts, content);
-        item.base = skipped.map_or_else(String::new, |(_, base)| base.to_string());
+        item.base = base;
         item.landed = true;
-        item.read_after = skipped.is_some() && !filed_with_item;
         snap.items.push(item);
         Ok(())
     }
+}
+
+/// The parent the merge that brought `tip` in was made on, from `git log --merges --format=%P`.
+fn merged_onto<'a>(merges: &'a str, tip: &str) -> Option<&'a str> {
+    merges.lines().find_map(|parents| {
+        let mut parents = parents.split_whitespace();
+        let onto = parents.next()?;
+        parents.any(|p| p == tip).then_some(onto)
+    })
+}
+
+/// `git log --first-parent`'s format for [`before_own`]: a commit's parents and whole message.
+const OWN_LOG: &str = "--format=%P%n%B";
+/// The most commits of one item's branch read to find where it began.
+const OWN_DEPTH: &str = "--max-count=500";
+
+/// What the oldest commit of a `-z` [`OWN_LOG`] naming `id` was built on. A later commit of the
+/// branch may name only a sibling.
+fn before_own(log: &str, id: &str) -> Option<String> {
+    log.split('\0').rev().find_map(|entry| {
+        let (parents, message) = entry.trim_start_matches('\n').split_once('\n')?;
+        message_names_bead(message, id)
+            .then(|| parents.split_whitespace().next().map(str::to_string))?
+    })
+}
+
+/// The base a fact recorded with `tip`: a pass's, or a skipped landing's.
+fn marked_base(facts: &Facts, tip: &str) -> String {
+    let word = |kind, at: usize| {
+        change_pass::at(facts, kind, tip).and_then(|r| r.split_whitespace().nth(at))
+    };
+    word(STEWARD_PASS, 2)
+        .or_else(|| word(STEWARD_SKIPPED, 0))
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Each in-flight tip the decider names, and each landing among what it read moved or owed.
@@ -215,15 +277,13 @@ pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
     let mut snap = Snapshot::default();
     for row in &asked.flying {
         if let Err(error) = at.in_flight(row, asked, &mut snap) {
-            if !row.express {
-                let since = row.since.unwrap_or_default().max(0) as u64;
-                snap.blind.push(Blind {
-                    id: row.bead_id.clone(),
-                    tip: row.tip.clone().unwrap_or_default(),
-                    due_ms: (since + at.allowed_secs) * 1000,
-                    error,
-                });
-            }
+            let since = row.since.unwrap_or_default().max(0) as u64;
+            snap.blind.push(Blind {
+                id: row.bead_id.clone(),
+                tip: row.tip.clone().unwrap_or_default(),
+                due_ms: (since + at.allowed_secs) * 1000,
+                error,
+            });
             snap.unreadable.push(row.bead_id.clone());
         }
     }

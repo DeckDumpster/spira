@@ -166,7 +166,10 @@ A bead withheld by `redtip::withhold` is announced the same way, once per tip.
 ### Stabilizing
 
 A round red on its own corpus is never sent on. `stabilize_round` runs the corpus on the round's machine
-through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. Every
+through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. Each run
+names the repository with `--round-repo`, so a repository with a
+[`round_executor`](../round-vm/README.md#a-round-executor) has its corpus and reruns there and nowhere else.
+Every
 red goes to its mender through `batcher::drive` (see [a red](../batcher/README.md#a-red)); a failed
 container install, a runner killed by a signal and an undeclared config key are reds like any other. Reruns
 happen only when a mender asks: the request is served from the spool, on a tree holding the base and the
