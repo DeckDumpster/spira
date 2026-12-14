@@ -8,6 +8,7 @@ mod cli;
 mod contract_fix;
 mod door;
 mod events;
+mod follow_up_pass;
 mod hold;
 mod lc_backup_drill;
 mod seed;
