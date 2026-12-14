@@ -1,6 +1,6 @@
 ### `skuld-drafts`
 
-**Trigger:** Store change under `lifecycle/`, `planning/` only; one minute as the minimum gap, and a wake a minute after a filing that was not answered
+**Trigger:** Store change under `lifecycle/`, `planning/` only; one minute as the minimum gap, and a wake a minute after a filing that was not answered, and at the deadline of an unrecorded source-check pass filing
 
 **Reads:** The chains of redrafts (`content list`, only while a request holds `gaps`). Each bead with an event since the carried store revision, and each request already held: its lifecycle state, then, for each DONE one, its title, priority, labels and draft dispositions (`content show`, a read of the request's own)
 

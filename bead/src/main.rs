@@ -716,6 +716,15 @@ fn door_silent(code: i32) -> bool {
     [CANNOT_TELL, DOOR_UNREACHABLE, 127].contains(&code)
 }
 
+/// The exit of a source-check pass whose create printed no id.
+fn pass_exit(code: i32) -> i32 {
+    if door_silent(code) {
+        RETRY_LATER
+    } else {
+        code
+    }
+}
+
 /// The exit of a `--drafted-by` write the door did not accept.
 fn drafted_exit(code: i32) -> i32 {
     match code {
@@ -1971,6 +1980,12 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         );
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
+        // Its filer remembers a refusal, so a store that did not answer must not look like one.
+        let rc = match for_rune == bead::source_check::RUNE && parse_created_id(&printed).is_none()
+        {
+            true => pass_exit(rc),
+            false => rc,
+        };
         let rc = match (rc, came_from.as_deref()) {
             (0, Some(origin)) => record_origin(&printed, origin),
             _ => rc,
@@ -6046,6 +6061,16 @@ mod tests {
             vec![&argv(&[
                 "content", "dep", "add", "sp-two", "sp-one", "--type", "blocks"
             ])]
+        );
+    }
+
+    #[test_id(t2o3t15)]
+    #[test]
+    fn a_pass_the_store_did_not_answer_for_does_not_exit_as_a_refusal() {
+        assert_eq!(pass_exit(CANNOT_TELL), RETRY_LATER);
+        assert_eq!(
+            pass_exit(bead::filing::STILL_RUNNING),
+            bead::filing::STILL_RUNNING
         );
     }
 

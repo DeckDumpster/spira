@@ -5369,7 +5369,7 @@ pub fn plan(
                     "--body-file",
                     "--issue",
                 ],
-                &["--no-issue"],
+                &["--no-issue", "--contract-fix", ANSWER_REFUSAL],
             )?;
             let persona = get(&f, "--for");
             if persona.is_some() == get(&f, "--kind").is_some() {
@@ -5405,7 +5405,11 @@ pub fn plan(
             }
             let mut steps = vec![Step::Tool {
                 program: "bead.sh",
-                args: [vec![s("file"), title.clone()], flatten(&f)].concat(),
+                args: [vec![s("file"), title.clone()], flatten(&f)]
+                    .concat()
+                    .into_iter()
+                    .filter(|a| a != ANSWER_REFUSAL)
+                    .collect(),
                 stdin: call.stdin.clone(),
             }];
             if persona.is_some() {
@@ -6197,6 +6201,15 @@ fn say_pass(rune: &str, session: String) -> (i32, String) {
     }
 }
 
+/// `work file`'s switch: a filing `bead.sh` refused is answered as [`drafts::Filing::Refused`],
+/// which a caller can tell from a call that failed.
+const ANSWER_REFUSAL: &str = "--answer-refusal";
+
+/// What a `bead.sh file` run is answered as when its guards refused it (exit 2).
+fn refusal_answer((code, out): &(i32, String)) -> Option<String> {
+    (*code == 2).then(|| drafts::Filing::Refused(out.trim().to_string()).encode())
+}
+
 fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
     let call = split_reserved(rest);
     let prefix = match crate::cutover::row_prefix() {
@@ -6208,6 +6221,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
         Err(e) => return e,
     };
     let actor = call.actor.as_deref().unwrap_or("dwarf");
+    let answers_refusal = verb == "file" && call.args.iter().any(|a| a == ANSWER_REFUSAL);
     let mut out = String::new();
     for step in steps {
         let (code, text) = match step {
@@ -6230,7 +6244,15 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                 } else {
                     s(program)
                 };
-                crate::bd::tool(&prog, &args, stdin.as_deref(), actor, TOOL_SECS)
+                // A `bead.sh` that cannot be found exits 2 as well and is no refusal.
+                let found = !answers_refusal || spira_config::release_env::tool(program).is_ok();
+                let ran = crate::bd::tool(&prog, &args, stdin.as_deref(), actor, TOOL_SECS);
+                if answers_refusal && found {
+                    if let Some(refused) = refusal_answer(&ran) {
+                        return (0, refused);
+                    }
+                }
+                ran
             }
             Step::Ask {
                 args,
@@ -11900,6 +11922,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
+    }
+
+    #[test_id(t0e3s2s)]
+    #[test]
+    fn a_contract_fix_filing_reaches_bead_sh_and_its_guard_admits_it() {
+        let given = [
+            "T",
+            "--for",
+            "source-check",
+            "--repo",
+            "deck",
+            "--contract-fix",
+            "--answer-refusal",
+        ];
+        let steps = plan("sp", "file", "-", &call(&given, "source-check-dispatch")).unwrap();
+        let Step::Tool { args, .. } = &steps[0] else {
+            panic!("{steps:?}")
+        };
+        assert!(
+            !args.iter().any(|a| a == "--answer-refusal"),
+            "bead.sh knows no such flag: {args:?}"
+        );
+        let fix = args.iter().any(|a| a == "--contract-fix");
+        let labels = ::bead::with_contract_fix("source-check,repo:deck".into(), fix);
+        let labels: Vec<String> = labels.split(',').map(str::to_string).collect();
+        assert!(
+            labels.iter().any(|l| l == "repo-contract-fix"),
+            "{labels:?}"
+        );
+        let unmet = ::bead::filing::Contract::new("spira", |_| {
+            Ok(::bead::filing::CheckRun {
+                code: Some(1),
+                stdout: "not met checks\n".into(),
+                ..Default::default()
+            })
+        });
+        let admit =
+            |labels: &[String]| ::bead::filing::contract_guard("deck", labels, &unmet, &|_| None);
+        assert!(admit(&labels).is_ok());
+        assert!(admit(&labels[..2]).is_err());
+    }
+
+    #[test_id(t1vz8oi)]
+    #[test]
+    fn only_a_refusing_exit_is_answered_as_a_refusal() {
+        let said = super::refusal_answer(&(2, "bead: refusing: no\n".into())).expect("a refusal");
+        assert_eq!(
+            drafts::Filing::decode(&said),
+            Some(drafts::Filing::Refused("bead: refusing: no".into()))
+        );
+        for code in [0, 4, 75, 124] {
+            assert_eq!(super::refusal_answer(&(code, "x".into())), None, "{code}");
+        }
     }
 
     #[test_id(te7u48e)]

@@ -45,6 +45,12 @@ const ROSTER: &str = "roster";
 const FILE_DEADLINE_MS: u64 = 60_000;
 /// A filing or replacement is waited on as long as the store's client waits for it to run.
 const CALL_DEADLINE_MS: u64 = 330_000;
+/// Makes `work file` answer a refused filing as [`Answer::Refused`], apart from a call that failed.
+const ANSWER_REFUSAL: &str = "--answer-refusal";
+const CONTRACT_FIX: &str = "--contract-fix";
+/// `spira_config::scoped_stop::CONTRACT_FIX_LABEL`, which a decider cannot depend on; a test holds
+/// them equal.
+const CONTRACT_FIX_LABEL: &str = "repo-contract-fix";
 /// The verbs that file a matched draft and apply a matched replacement.
 const FILE_VERB: &str = "skuld-file";
 const AMEND_VERB: &str = "skuld-amend";
@@ -109,6 +115,12 @@ pub struct Req {
     /// A digest of the notes and draft records, which a refusal is remembered against.
     #[serde(default)]
     pub inputs: String,
+    /// Labelled [`CONTRACT_FIX_LABEL`], so its pass is filed with it.
+    #[serde(default)]
+    pub contract_fix: bool,
+    /// A digest of the owed fingerprint and labels, which a refused pass is remembered against.
+    #[serde(default)]
+    pub pass_inputs: String,
 }
 
 /// One draft to file, or one replacement to apply.
@@ -295,12 +307,25 @@ pub struct Link {
     pub created: String,
 }
 
-/// A pass filed and not yet recorded on its request.
+/// A pass filing not yet recorded on its request, owed until [`Filing::due_ms`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filing {
     pub request: String,
     pub drafts: String,
     pub ready: i64,
+    /// Set once the pass is filed: the deadline of the call that records it.
+    #[serde(default)]
+    pub due: i64,
+    /// [`Req::pass_inputs`] as it was filed.
+    #[serde(default)]
+    pub inputs: String,
+}
+
+impl Filing {
+    fn due_ms(&self) -> u64 {
+        let own = self.ready.saturating_add((FILE_DEADLINE_MS / 1000) as i64);
+        own.max(self.due).max(0) as u64 * 1000
+    }
 }
 
 /// The store revision read through (`None` before the baseline), what is held, the arguments of
@@ -319,6 +344,8 @@ pub struct Carry {
     /// before it is left alone.
     pub cutoff: Option<i64>,
     pub filing: Vec<Filing>,
+    /// The pass filings refused, by request.
+    pub pass_refused: BTreeMap<String, Refusal>,
     /// The chains as last listed.
     pub links: Vec<Link>,
     /// The operator ask raised for the third round of a chain, by the request it was raised on.
@@ -432,6 +459,7 @@ fn decline_reason(redraft: &str, gaps: u32) -> String {
 /// What a line says beyond the request: whether the check is in force, its round, the ask raised.
 struct Context<'a> {
     refused: &'a Refusals,
+    pass_refused: &'a BTreeMap<String, Refusal>,
     held_items: &'a BTreeSet<String>,
     rostered: Option<bool>,
     position: Option<&'a Position>,
@@ -469,7 +497,15 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
     if cx.rostered == Some(true) {
         match &r.check {
             Check::Owed { pass, due_ms } => {
-                let named = if pass.is_empty() { "its pass is being filed".to_string() } else { format!("pass {pass}") };
+                let refused = cx.pass_refused.get(&r.id).filter(|x| x.inputs == r.pass_inputs);
+                let named = match refused {
+                    _ if !pass.is_empty() => format!("pass {pass}"),
+                    Some(x) => {
+                        let why = x.why.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+                        format!("its pass filing was refused: {}; it is filed again once the drafts or labels change", plain(why))
+                    }
+                    None => "its pass is being filed".to_string(),
+                };
                 return match due_ms {
                     Some(due) if now_ms >= *due => format!("{head} OVERDUE: no source-check verdict on the drafts by the pass's deadline ({named}); they stay unfileable; the persona's pass records one, or the operator overrules: steward overrule {id} \"<why>\"{}", holding(r)),
                     _ => format!("{head} the drafts await the source check ({named}); file after it{}", holding(r)),
@@ -707,13 +743,20 @@ fn file(r: &Req, now_ms: u64) -> (Effect, Filing) {
     let repo = r.repo.clone().unwrap_or_default();
     let body = Pass { request: r.id.clone(), repo: repo.clone(), ready, drafts: r.owed.clone() }.body();
     let priority = r.priority.to_string();
-    let filing = [
-        "work", "-", "file", &pass_title(&r.id), "--for", source_check::RUNE, "--repo", &repo,
-        "--priority", &priority, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER,
+    let title = pass_title(&r.id);
+    let mut filing = vec![
+        "work", "-", "file", &title, "--for", source_check::RUNE, "--repo", &repo,
+        "--priority", &priority, "--body-file", "-", ANSWER_REFUSAL,
     ];
+    if r.contract_fix {
+        filing.push(CONTRACT_FIX);
+    }
+    filing.extend(["--stdin", &body, "--actor", source_check::DISPATCHER]);
+    // Keyed by `ready`, so a re-drive is not dropped as a repeat of the call still in flight.
+    let key = format!("{NAME}:file:{}:{}:{ready}", r.id, r.owed);
     (
-        Effect::Request(Request::store_call(&format!("{NAME}:file:{}:{}", r.id, r.owed), &filing, FILE_DEADLINE_MS)),
-        Filing { request: r.id.clone(), drafts: r.owed.clone(), ready },
+        Effect::Request(Request::store_call(&key, &filing, FILE_DEADLINE_MS)),
+        Filing { request: r.id.clone(), drafts: r.owed.clone(), ready, due: 0, inputs: r.pass_inputs.clone() },
     )
 }
 
@@ -797,6 +840,13 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
     if !labelled {
         return Ok(None);
     }
+    let mut labels: Vec<&str> = row["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    labels.sort_unstable();
     let notes = row["notes"].as_str().unwrap_or("");
     let metadata = row["metadata"].as_object().cloned().unwrap_or_default();
     let session = Session::read(notes, &metadata).map_err(|e| e.why(id))?;
@@ -877,6 +927,8 @@ fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String>
         todo,
         filed,
         inputs: drafts::digest(&format!("{notes}\0{records}")),
+        contract_fix: labels.contains(&CONTRACT_FIX_LABEL),
+        pass_inputs: drafts::digest(&format!("{}\0{}", fingerprint(&owing), labels.join(","))),
         id: id.to_string(),
         title: row["title"].as_str().unwrap_or("").to_string(),
         priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
@@ -1251,6 +1303,12 @@ impl Decide {
             refused.entry(request.clone()).or_default().extend(found.clone());
         }
         refused.retain(|_, held| !held.is_empty());
+        let mut pass_refused = carry.pass_refused.clone();
+        for r in &look.requests {
+            if pass_refused.get(&r.id).is_some_and(|x| x.inputs != r.pass_inputs) {
+                pass_refused.remove(&r.id);
+            }
+        }
         let mut unanswered = carry.unanswered.clone();
         for (request, owed) in &mut unanswered {
             let read = look.requests.iter().find(|r| r.id == *request);
@@ -1287,7 +1345,7 @@ impl Decide {
                     effects.push(ask);
                 }
             }
-            let cx = Context { refused: &refused, held_items: &look.held_items, rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
+            let cx = Context { refused: &refused, pass_refused: &pass_refused, held_items: &look.held_items, rostered: look.rostered, position: at.as_ref(), ask: raised.get(&r.id).map(String::as_str) };
             standing.push(Standing { id: r.id.clone(), subject: r.id.clone(), line: line(r, now, &cx) });
         }
         standing.extend(
@@ -1302,6 +1360,7 @@ impl Decide {
         let mut next = Carry {
             raised,
             refused,
+            pass_refused,
             unanswered,
             redrafting,
             declining,
@@ -1338,9 +1397,12 @@ impl Decide {
             .filter(|at| *at > now)
             .min();
         let more = full.then_some(now + CADENCE_MS);
-        let retry = look.retry.then_some(now + CADENCE_MS);
-        let wake = [deadline, more, retry].into_iter().flatten().min();
-        if next.watch != carry.watch || next.raised != carry.raised || next.refused != carry.refused || next.unanswered != carry.unanswered || next.redrafting != carry.redrafting || next.declining != carry.declining || next.cutoff != carry.cutoff {
+        // A filing past its deadline that this look could not make again is tried after a cadence.
+        let overdue = look.rostered != Some(false) && next.filing.iter().any(|f| f.due_ms() <= now);
+        let retry = (look.retry || overdue).then_some(now + CADENCE_MS);
+        let filing_due = next.filing.iter().map(Filing::due_ms).filter(|at| *at > now).min();
+        let wake = [deadline, more, retry, filing_due].into_iter().flatten().min();
+        if next.watch != carry.watch || next.raised != carry.raised || next.refused != carry.refused || next.filing != carry.filing || next.pass_refused != carry.pass_refused || next.unanswered != carry.unanswered || next.redrafting != carry.redrafting || next.declining != carry.declining || next.cutoff != carry.cutoff {
             return Decision {
                 effects,
                 carry: next,
@@ -1405,6 +1467,7 @@ impl Decide {
             .chain(carry.unanswered.keys().cloned())
             .chain(carry.redrafting.iter().cloned())
             .chain(carry.declining.keys().cloned())
+            .chain(carry.filing.iter().map(|f| f.request.clone()))
             .collect();
         let rostered = rostered(facts);
         let fresh = candidates.iter().any(|id| {
@@ -1472,49 +1535,64 @@ impl Decide {
         Self::next_round(input, look, vec![])
     }
 
-    /// The step after the store answered a pass filed or recorded.
+    /// The step after the store answered a pass filed or recorded. A call that failed leaves the
+    /// filing owed until its deadline, when it is made again.
     fn filed(input: &Input<'_, Carry, Config>, argv: &[String], outcome: &Outcome) -> Decision<Carry> {
-        let carry = input.carried;
+        let (carry, now) = (input.carried, input.now_ms);
         let body = argv.iter().position(|a| a == "--stdin").and_then(|i| argv.get(i + 1));
         let recorded = argv
             .iter()
             .position(|a| a == "--set-metadata")
             .and_then(|i| argv.get(i + 1))
             .and_then(|kv| kv.strip_prefix(&format!("{}=", source_check::PASS_KEY)));
-        let (request, drafts) = match (body.and_then(|b| Pass::parse(b)), recorded) {
-            (Some(p), _) => (p.request, p.drafts),
+        let (request, drafts, ready) = match (body.and_then(|b| Pass::parse(b)), recorded) {
+            (Some(p), _) => (p.request, p.drafts, Some(p.ready)),
             (None, Some(kv)) => {
                 let Some(called) = kv.split('@').nth(2) else {
                     return Self::unchanged(carry, None);
                 };
-                (argv.get(2).cloned().unwrap_or_default(), called.to_string())
+                (argv.get(2).cloned().unwrap_or_default(), called.to_string(), None)
             }
             (None, None) => return Self::unchanged(carry, None),
         };
         let mut next = carry.clone();
         let at = next.filing.iter().position(|f| f.request == request && f.drafts == drafts);
+        let Some(i) = at else {
+            return Self::unchanged(carry, None);
+        };
         let mut effects = vec![];
-        match (&body, outcome, at) {
-            (Some(_), Outcome::Succeeded(printed), Some(i)) => {
-                let pass = printed
-                    .split_whitespace()
-                    .find(|w| decider::is_bead_id(w))
-                    .unwrap_or("filed");
-                let f = &next.filing[i];
-                let called = source_check::Called { pass: pass.to_string(), ready: f.ready, drafts: f.drafts.clone() };
-                let kv = format!("{}={}", source_check::PASS_KEY, called.encode());
-                effects.push(Effect::Request(Request::store_call(
-                    &format!("{NAME}:record:{request}:{drafts}"),
-                    &["content", "update", &request, "--set-metadata", &kv],
-                    FILE_DEADLINE_MS,
-                )));
+        let mut wake = None;
+        match (ready, outcome) {
+            (Some(ready), Outcome::Succeeded(printed)) => {
+                if let Some(Answer::Refused(why)) = Answer::decode(printed) {
+                    let f = next.filing.remove(i);
+                    next.pass_refused.insert(request.clone(), Refusal { inputs: f.inputs, why });
+                    wake = Some(now);
+                } else {
+                    let pass = printed
+                        .split_whitespace()
+                        .find(|w| decider::is_bead_id(w))
+                        .unwrap_or("filed");
+                    let f = &mut next.filing[i];
+                    f.due = (now / 1000 + FILE_DEADLINE_MS / 1000) as i64;
+                    let called = source_check::Called { pass: pass.to_string(), ready, drafts: f.drafts.clone() };
+                    let kv = format!("{}={}", source_check::PASS_KEY, called.encode());
+                    effects.push(Effect::Request(Request::store_call(
+                        &format!("{NAME}:record:{request}:{drafts}"),
+                        &["content", "update", &request, "--set-metadata", &kv],
+                        FILE_DEADLINE_MS,
+                    )));
+                }
             }
-            (_, _, Some(i)) => {
+            (None, Outcome::Succeeded(_)) => {
                 next.filing.remove(i);
             }
-            (_, _, None) => {}
+            _ => wake = (next.filing[i].due_ms() <= now).then_some(now),
         }
-        Self::kept(carry, next, effects, None)
+        if next.filing != carry.filing || next.pass_refused != carry.pass_refused {
+            return Decision { effects, carry: next, next_wake_ms: wake };
+        }
+        Self::kept(carry, next, effects, wake)
     }
 
     /// The step after the operator ask was answered: a refused or lost one is raised again.
@@ -1541,11 +1619,23 @@ impl Decide {
         if look.rostered != Some(true) {
             return (effects, filing);
         }
-        for r in &look.requests {
-            let pending = filing.iter().any(|f| f.request == r.id && f.drafts == r.owed);
-            if r.owed.is_empty() || r.repo.is_none() || r.called == r.owed || pending {
+        let owes = |r: &Req| !r.owed.is_empty() && r.repo.is_some() && r.called != r.owed;
+        let refused = |r: &Req| {
+            input.carried.pass_refused.get(&r.id).is_some_and(|x| x.inputs == r.pass_inputs)
+        };
+        // Every filing's request is a candidate of the look, so one not read as owing is over.
+        filing.retain(|f| {
+            look.unreadable.contains(&f.request)
+                || look.requests.iter().any(|r| r.id == f.request && owes(r) && !refused(r))
+        });
+        for r in look.requests.iter().filter(|r| owes(r) && !refused(r)) {
+            let pending = filing
+                .iter()
+                .any(|f| f.request == r.id && f.drafts == r.owed && f.due_ms() > input.now_ms);
+            if pending {
                 continue;
             }
+            filing.retain(|f| f.request != r.id);
             let (effect, record) = file(r, input.now_ms);
             effects.push(effect);
             filing.push(record);
@@ -1572,6 +1662,7 @@ impl Decider for Decide {
         Row::Field("look"),
         Row::Field("cutoff"),
         Row::Field("filing"),
+        Row::Field("pass_refused"),
         Row::Field("links"),
         Row::Field("raised"),
         Row::Field("refused"),
@@ -1888,7 +1979,7 @@ mod tests {
         };
         let held_items = held_items.iter().map(|i| i.to_string()).collect();
         let refused = Refusals::new();
-        let cx = Context { refused: &refused, held_items: &held_items, rostered: Some(true), position: None, ask: None };
+        let cx = Context { refused: &refused, pass_refused: &BTreeMap::new(), held_items: &held_items, rostered: Some(true), position: None, ask: None };
         line(&r, NOW, &cx)
     }
 
@@ -2275,6 +2366,99 @@ mod tests {
         assert!(filed_for(&racing).is_empty(), "a pass filed and not yet recorded is not filed again");
     }
 
+    #[test_id(tnk8clj)]
+    #[test]
+    fn the_contract_fix_label_is_the_one_the_guard_admits() {
+        assert_eq!(CONTRACT_FIX_LABEL, spira_config::scoped_stop::CONTRACT_FIX_LABEL);
+    }
+
+    fn answer_to(argv: &[String], outcome: Outcome, carry: &Carry, now: u64) -> Decision<Carry> {
+        let answered = Event::Answered {
+            asked: Asked { name: STORE_CALL.into(), input: serde_json::json!({ "argv": argv }).to_string() },
+            outcome,
+        };
+        turn(&answered, Err("not asked"), carry, now)
+    }
+
+    fn journaled(d: &Decision<Carry>) -> bool {
+        !d.effects.contains(&Effect::CarryUnjournaled)
+    }
+
+    #[test_id(t82fh8k)]
+    #[test]
+    fn a_filing_entry_added_is_journaled_though_nothing_else_moved() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let without = Carry { filing: vec![], ..first.carry };
+        let again = look(&without, 70, &["sp-r"], &world, NOW + 1);
+        assert_eq!(filed_for(&again), ["sp-r"]);
+        assert!(journaled(&again), "{:?}", again.effects);
+    }
+
+    #[test_id(t4gigua)]
+    #[test]
+    fn a_filing_owed_wakes_the_decider_at_its_own_deadline_and_is_made_again_there() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let due = NOW + FILE_DEADLINE_MS;
+        assert_eq!(first.next_wake_ms, Some(due));
+        let early = look(&first.carry, 70, &[], &world, due - 1);
+        assert!(filed_for(&early).is_empty());
+        assert_eq!(early.next_wake_ms, Some(due));
+        let late = look(&first.carry, 70, &[], &world, due);
+        assert_eq!(filed_for(&late), ["sp-r"]);
+        assert_eq!(late.carry.filing.len(), 1);
+        assert!(late.carry.filing[0].due_ms() > due);
+    }
+
+    #[test_id(tlefr4d)]
+    #[test]
+    fn a_filing_call_that_failed_stays_owed_until_its_deadline() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let argv = &filings(&first)[0];
+        for outcome in [Outcome::Failed("store unavailable".into()), Outcome::TimedOut { lost_at_restart: true }] {
+            let d = answer_to(argv, outcome, &first.carry, NOW + 1);
+            assert_eq!(d.carry.filing, first.carry.filing);
+            assert!(filings(&d).is_empty());
+        }
+        let expired = answer_to(argv, Outcome::TimedOut { lost_at_restart: false }, &first.carry, NOW + FILE_DEADLINE_MS);
+        assert_eq!(expired.next_wake_ms, Some(NOW + FILE_DEADLINE_MS));
+    }
+
+    #[test_id(tu3cdue)]
+    #[test]
+    fn a_refused_pass_is_journaled_named_on_the_line_and_filed_again_only_for_new_drafts_or_labels() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let refused = Answer::Refused("bead: refusing: no landing contract\nmore".into()).encode();
+        let d = answer_to(&filings(&first)[0], Outcome::Succeeded(refused), &first.carry, NOW + 1);
+        assert!(d.carry.filing.is_empty() && journaled(&d), "{:?}", d.effects);
+        assert_eq!(d.next_wake_ms, Some(NOW + 1), "a look to say so");
+
+        let again = look(&d.carry, 70, &[], &world, NOW + CADENCE_MS);
+        assert!(filed_for(&again).is_empty());
+        let line = line_of(&again, "sp-r");
+        assert!(line.contains("filing was refused: bead: refusing: no landing contract;"), "{line}");
+        assert!(!line.contains("being filed") && !line.contains("more"), "{line}");
+
+        for shown in [drafted(&["A", "B"], &[]), content(&["skuld", "repo:spira", CONTRACT_FIX_LABEL], &texts_of(&["A"]), serde_json::json!({}))] {
+            let changed = rostered_world().with("sp-r", "DONE", Ok(shown));
+            let d = look(&again.carry, 80, &["sp-r"], &changed, NOW + 2 * CADENCE_MS);
+            assert_eq!(filed_for(&d), ["sp-r"]);
+            assert!(line_of(&d, "sp-r").contains("being filed"));
+        }
+    }
+
+    #[test_id(t0n54q8)]
+    #[test]
+    fn a_filing_for_a_request_that_no_longer_owes_one_is_dropped() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let judged = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[verdict_over(&["A"])])));
+        assert!(look(&first.carry, 70, &[], &judged, NOW + 1).carry.filing.is_empty());
+    }
+
     #[test_id(ta770qc)]
     #[test]
     fn with_source_check_not_rostered_no_pass_is_filed_and_nothing_is_listed() {
@@ -2516,7 +2700,8 @@ mod tests {
             world.shown.insert("sp-old".into(), Ok(drafted(&["A"], &[gaps_over(&["A"], 1)])));
             let moved = look(&d.carry, 120, &["sp-old"], &world, NOW + 9_000_000);
             assert_eq!(held(&moved), ["sp-new"], "the cutoff does not move with the clock");
-            assert!(filed_for(&moved).is_empty());
+            let expected: &[&str] = if rostered { &["sp-new"] } else { &[] };
+            assert_eq!(filed_for(&moved), expected, "only the unanswered filing is made again");
 
             world.since.insert("sp-old".into(), 2_000);
             world.shown.insert("sp-old".into(), Ok(drafted(&["A"], &[])));
