@@ -685,6 +685,32 @@ fn a_matched_requests_drafts_are_filed_in_order_with_their_edges_and_said_in_one
     assert_eq!(f.line(&request), None);
 }
 
+#[test_id(t2uqpap)]
+#[test]
+fn a_contract_fix_requests_draft_is_filed_as_one_and_no_other_is_admitted() {
+    for (tag, labels, fixes) in [
+        ("skuld-drafts-item-fix", "repo:demo,repo-contract-fix,skuld", true),
+        ("skuld-drafts-item-nofix", "repo:demo,skuld", false),
+    ] {
+        let filer = Filer::enforcing_contract(tag);
+        let id = filer.create("Plan the work", labels, "1");
+        let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Match, serde_json::json!({}));
+        let mut f = filing_world(&filer, carried);
+        f.w.woken();
+        assert_eq!(f.filings(), 1);
+        if fixes {
+            let item = filer.filed_as(&id, "One");
+            let labels = filer.issue(&item)["labels"].to_string();
+            assert!(labels.contains("repo-contract-fix"), "{labels}");
+        } else {
+            f.w.rig.advance(sd::CADENCE_MS).expect("the look that says so");
+            let line = f.line(&id).expect("held");
+            assert!(line.contains("demo does not meet the landing contract"), "{line}");
+            assert!(filer.items().is_empty());
+        }
+    }
+}
+
 #[test_id(t3qv2q5)]
 #[test]
 fn the_narrow_listing_is_served_from_the_content_store_of_every_labelled_request() {
