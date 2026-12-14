@@ -9,7 +9,8 @@ use spira_otel::testresult::Outcome;
 /// The unit tier's filter: the targets whose tests share nothing with another binary.
 pub const LIB_BINS: &str = "--lib --bins";
 
-/// `test --no-run`: compile every test harness the tiers run, once.
+/// `test --no-run`: compile every test harness the tiers name, once. `--all-targets` because the
+/// tiers' `--lib --bins` also select `test = false` targets, which a bare `cargo test` skips.
 #[macro_export]
 macro_rules! unit_tier_build {
     ($profile:literal, $sel:literal) => {
@@ -19,7 +20,8 @@ macro_rules! unit_tier_build {
             " --features integration --config profile.",
             $profile,
             ".incremental=false ",
-            $sel
+            $sel,
+            " --all-targets"
         )
     };
 }
@@ -123,7 +125,7 @@ fn profile_words(profile: Option<&str>, flag: &str) -> String {
 /// [`unit_tier_build!`], with `profile` of `None` for the default profile.
 pub fn build_words(profile: Option<&str>, selection: &str) -> String {
     format!(
-        "test --no-run {} {selection}",
+        "test --no-run {} {selection} --all-targets",
         profile_words(profile, "--profile")
     )
 }

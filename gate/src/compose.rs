@@ -942,10 +942,10 @@ pub fn run_all(cmd: &str) -> String {
 /// both produce the same artefacts for the same crates: the default profile, no config override, no `-j`.
 ///
 /// The build is [`spira_config::unit_tier::build_words`] with `--timings`: it compiles the test
-/// harnesses only, with the flags the test phase uses, so the test phase recompiles nothing. The
-/// non-test build of each lib and bin (code behind `cfg(not(test))`) is the round's job, which
-/// builds the whole workspace in release before anything lands (operator ruling 2026-11-10:
-/// build targets once).
+/// harnesses only, with the flags the test phase uses and over every target it can name, so the
+/// test phase recompiles nothing. The non-test build of each lib and bin (code behind
+/// `cfg(not(test))`) is the round's job, which builds the whole workspace in release before
+/// anything lands (operator ruling 2026-11-10: build targets once).
 ///
 /// Only the named crates build; the binaries of other crates their tests launch are built ahead
 /// of it ([`unit_commands_with`]).
@@ -1652,6 +1652,32 @@ mod tests {
             read.contains(&format!("-p {} ", tier::UNIFIER_PACKAGE)),
             "{read}"
         );
+    }
+
+    /// Naming a target kind overrides a manifest's `test = false`; a cargo call naming none skips
+    /// those targets, so the build must name every kind a test command does.
+    #[test_id(txq1huv)]
+    #[test]
+    fn the_build_phase_compiles_every_target_kind_a_test_command_names() {
+        let sel = ["gate".to_string(), "queue".to_string()];
+        let [build, test] = unit_commands_with(&sel, &[], ALL, false, 4, &Default::default());
+        let harnesses = build.1.split(" && ").last().unwrap();
+        let tiers: Vec<&str> = test
+            .1
+            .split("; ")
+            .filter(|c| c.contains(" nextest run "))
+            .collect();
+        assert_eq!(tiers.len(), 2, "unit and integration: {}", test.1);
+        for command in tiers {
+            for kind in ["--lib", "--bins", "--test"] {
+                assert!(
+                    !command.contains(&format!(" {kind}"))
+                        || harnesses.contains(" --all-targets")
+                        || harnesses.contains(&format!(" {kind}")),
+                    "the test phase names {kind} and the build phase does not\nbuild: {harnesses}\ntest: {command}"
+                );
+            }
+        }
     }
 
     fn build_selection(build: &str) -> Vec<String> {
@@ -2367,7 +2393,7 @@ mod tests {
         );
         assert!(
             b.1.ends_with(
-                " --features integration --config profile.dev.incremental=false -p spira-runtime"
+                " --features integration --config profile.dev.incremental=false -p spira-runtime --all-targets"
             ),
             "{}",
             b.1
@@ -2380,7 +2406,7 @@ mod tests {
         let [b, _] = unit_commands(&["spira-sim".into()], ALL, 4, &Default::default());
         assert!(
             b.1.ends_with(
-                " --features integration --config profile.dev.incremental=false -p spira-sim"
+                " --features integration --config profile.dev.incremental=false -p spira-sim --all-targets"
             ),
             "{}",
             b.1
@@ -2396,7 +2422,6 @@ mod tests {
             4,
             &Default::default(),
         );
-        assert!(!b.1.contains("--all-targets"), "{}", b.1);
         let build = b.1.strip_prefix("CARGO_BUILD_JOBS=4 ").unwrap();
         let sel = ["gate".to_string(), "queue".to_string()];
         let [unit, integ] = two(&unit_test_commands(&sel, ALL, &Default::default()));
@@ -2946,7 +2971,7 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(b.0, "build");
-        assert_eq!(b.1, "CARGO_BUILD_JOBS=4 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p gate -p queue");
+        assert_eq!(b.1, "CARGO_BUILD_JOBS=4 cargo test --no-run --timings --features integration --config profile.dev.incremental=false -p gate -p queue --all-targets");
         assert_eq!(t.0, "test");
         assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --lib --bins --cargo-verbose; _g_r=$?; echo \"gate-substep unit secs=$((SECONDS-_g_t))\"; "), "{}", t.1);
         assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --test '*' --cargo-verbose; _g_r=$?; echo \"gate-substep integration secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r; exit $_g_rc"), "{}", t.1);
