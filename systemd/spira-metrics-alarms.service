@@ -3,8 +3,8 @@ Description=Spira alarms — Grafana's alert notifications, published on the bus
 Documentation=file://@SPIRA_HOME@/metrics-stack.sh
 After=spira-broker-@SPIRA_INSTANCE@.service
 Wants=spira-broker-@SPIRA_INSTANCE@.service
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@

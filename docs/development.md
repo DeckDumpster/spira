@@ -359,7 +359,8 @@ same; exit 2 is a refusal that a retry cannot fix.
 
 1. Add the template to `systemd/`. Set `PATH` outright to the launcher path, name programs as
    `@SPIRA_PROD_ROOT@/bin/<name>`, and use only `@KEY@` placeholders the renderer fills; an unfilled one is
-   refused. Give a long-running service start limits.
+   refused. Give a long-running service start limits, unless it
+   is one that never gives up (`systemd/README.md`, "Restart limits").
 2. Add it to the manifest in `install/src/manifest.rs`, saying when an instance gets it and whether it is
    enabled at install.
 3. Where the default is wrong, say so: `X-Spira-StartWhenChanged=<paths>` starts a oneshot when its paths

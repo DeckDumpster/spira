@@ -1,7 +1,7 @@
 [Unit]
 Description=Mosquitto — the harness's MQTT broker, on a Unix socket only
-StartLimitIntervalSec=60
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 # mosquitto reports ready once its listener accepts.

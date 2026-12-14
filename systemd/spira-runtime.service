@@ -2,8 +2,8 @@
 Description=Spira runtime — the long-running host of the loop's workflows (heartbeat, wide events, stall quarantine)
 After=lc-serve.service
 Wants=lc-serve.service
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@

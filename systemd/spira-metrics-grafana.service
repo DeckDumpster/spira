@@ -5,8 +5,8 @@ After=spira-metrics-vm-@SPIRA_INSTANCE@.service spira-metrics-logs-@SPIRA_INSTAN
 Wants=spira-metrics-vm-@SPIRA_INSTANCE@.service spira-metrics-logs-@SPIRA_INSTANCE@.service spira-metrics-alarms-@SPIRA_INSTANCE@.service
 # The receiver restarts when this host's address moves; Grafana follows to re-read where to post.
 PartOf=spira-metrics-alarms-@SPIRA_INSTANCE@.service
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Restart= redrives it for as long as it fails.
+StartLimitIntervalSec=0
 
 [Service]
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
