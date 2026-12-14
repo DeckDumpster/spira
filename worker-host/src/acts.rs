@@ -368,7 +368,7 @@ pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
 }
 
 /// `sentinel-pass.alarm`: an incident raised or its held references cleared, as the deciders ask.
-pub fn alarm(site: &Site, input: &str) -> Result<String, String> {
+pub fn alarm(_site: &Site, input: &str) -> Result<String, String> {
     use deciders::sentinel_wire::Alarm;
     use watchtower::incident::{self, Finding};
     let alarm: Alarm = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
