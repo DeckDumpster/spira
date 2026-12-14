@@ -3731,6 +3731,7 @@ pub fn keep_top_files(pulled: &Path, results_dir: &Path) {
         WORKSPACE_METADATA,
         WORKSPACE_TREES,
         CI_STARTED_FILE,
+        round_codes::TEST_DAEMON_UNREADY_FILE,
     ]
     .into_iter()
     .chain(PROGRESS_FILES)

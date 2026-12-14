@@ -4056,7 +4056,7 @@ fn test_daemon_pass(w: &World, label: &str, c: &Ctx, batch: &str, line: &str, er
     infra_pass(w, label, c, batch, &why)
 }
 
-/// A pass that never reached a suite or a CI entry (no VM, boot, checkout or image) holds no
+/// A pass the infrastructure left unjudged (no VM, boot, checkout, image or test daemon) holds no
 /// verdict, so it touches no member and no pass ledger: the next certify places the pass again.
 /// The second on one head is paged under the infrastructure cause.
 fn infra_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
@@ -4085,11 +4085,11 @@ fn infra_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
             &c.s.mailbox,
             &c.r.name,
             &format!(
-                "Round {batch} cannot be placed, no suite ran twice on {head}: {}",
+                "Round {batch} cannot be placed, no verdict twice on {head}: {}",
                 one_line(&bounded_text(why))
             ),
             &format!(
-                "Round {batch} of {} ended {n} passes on {head} before any suite ran. No member is implicated and nobody was ejected; the pass is placed again on the next certify. The infrastructure is the cause:\n{}",
+                "Round {batch} of {} ended {n} passes on {head} with no verdict. No member is implicated and nobody was ejected; the pass is placed again on the next certify. The infrastructure is the cause:\n{}",
                 c.r.name,
                 bounded_text(why)
             ),
