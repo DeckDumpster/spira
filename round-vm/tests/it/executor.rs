@@ -1367,11 +1367,10 @@ struct PausedSettle {
 impl PausedSettle {
     fn on(f: &Fixture, owed_pass: &str) -> PausedSettle {
         let gate = f.executor().join("gate");
-        let made = Command::new("mkfifo")
-            .arg(f.executor().join(format!("pause-ack-{owed_pass}")))
-            .status()
-            .unwrap();
-        assert!(made.success());
+        let armed = f.executor().join(format!("pause-ack-{owed_pass}"));
+        let armed = std::ffi::CString::new(armed.into_os_string().into_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo reads a NUL-terminated path this test owns.
+        assert_eq!(unsafe { libc::mkfifo(armed.as_ptr(), 0o600) }, 0);
         let child = testkit::ChildGuard::spawn(
             f.command(&["end-pass", "--repo", REPO, "--pass", "settler", "--ack"])
                 .stdout(std::process::Stdio::null())
