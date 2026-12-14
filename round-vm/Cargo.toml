@@ -25,7 +25,7 @@ required-features = ["integration"]
 [features]
 # Compiles the tests that need a real rootless Docker daemon; only a round passes it.
 docker-rootless = []
-integration = ["ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["batcher/integration", "ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
@@ -46,6 +46,7 @@ system-paths = { path = "../system-paths" }
 toml = "0.8"
 
 [dev-dependencies]
+batcher = { path = "../batcher" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
 spira-test-id = { path = "../spira-test-id" }

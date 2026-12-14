@@ -2093,6 +2093,7 @@ dependencies = [
 name = "round-vm"
 version = "0.1.0"
 dependencies = [
+ "batcher",
  "gate",
  "libc",
  "ports",
