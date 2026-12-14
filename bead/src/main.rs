@@ -188,6 +188,39 @@ fn door(args: &[String]) -> (i32, String) {
 }
 
 /// The row `id` shows through the door, or `None` when there is no such bead.
+/// The body of a redraft of `named`, titled `title`, carrying the section naming the drafts it
+/// redrafts. A section the body brings is kept, unless it was copied from `named`'s own; without
+/// one, the request's own title redrafts every unfiled draft and `Redraft: <draft>` that draft.
+fn naming_drafts(
+    body: &str,
+    title: &str,
+    id: &str,
+    named: &bead::ShowRow,
+) -> Result<String, String> {
+    let body = bead::steward::without_redraft_line(body);
+    let brought = bead::steward::drafts_named(&body);
+    if !brought.is_empty() && brought != bead::steward::drafts_named(&named.description) {
+        return Ok(body);
+    }
+    let session = bead::Session::read(&named.notes, &named.metadata).map_err(|e| e.why(id))?;
+    let mut titles: Vec<String> = bead::draft_dispositions(&session, &named.metadata)
+        .into_iter()
+        .filter(|(_, d)| *d == bead::Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    if title != named.title {
+        let one = title.strip_prefix("Redraft: ");
+        titles.retain(|t| Some(t.as_str()) == one);
+    }
+    Ok(format!(
+        "{}\n\n{}",
+        bead::steward::without_drafts_section(&body).trim_end(),
+        bead::steward::drafts_section(&titles)
+    )
+    .trim_start()
+    .to_string())
+}
+
 fn shown_row(id: &str) -> Option<bead::ShowRow> {
     let (_, out) = door(&s(&["show", id, "--json"]));
     parse_show_row(&out)
@@ -1538,13 +1571,22 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 return 2;
             }
         };
+        let body = match naming_drafts(&body, &title, named, &row) {
+            Ok(body) => body,
+            Err(why) => {
+                complain(&format!(
+                    "bead: --redraft-of {named}: cannot read its drafts: {why}"
+                ));
+                return 2;
+            }
+        };
         let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
         if let Err(e) = std::fs::write(
             &path,
             format!(
-                "{}\n\n{}",
+                "{}\n{}\n\n{body}",
                 bead::steward::redraft_line(origin),
-                bead::steward::without_redraft_line(&body)
+                bead::steward::from_line(named),
             ),
         ) {
             eprintln!("bead: writing {}: {e}", path.display());
@@ -3587,7 +3629,8 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
 }
 
 /// Unholds each follow-up whose review hold names `request`, now that nothing of it is left to
-/// apply. While a later redraft is live the chain has not ended: the hold moves to the redraft.
+/// apply. While a redraft carrying on from it is live the chain has not ended: the hold moves to
+/// the newest of them.
 fn lift_review_holds(request: &str) -> Result<(), String> {
     let client = lc()?;
     let listed = client.answer(&["list", "--live"]).map_err(String::from)?;
@@ -3599,9 +3642,9 @@ fn lift_review_holds(request: &str) -> Result<(), String> {
     if held.is_empty() {
         return Ok(());
     }
-    let (chain, round) = skuld_chain(request)?;
+    let successors = skuld_successors(request)?;
     let live: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
-    let redraft = chain[round..].iter().rev().find(|id| {
+    let redraft = successors.iter().rev().find(|id| {
         live.iter()
             .any(|r| r["bead_id"].as_str() == Some(id.as_str()))
     });
@@ -3631,8 +3674,7 @@ fn lift_review_holds(request: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The requests of `request`'s chain, and its place among them counted from 1.
-fn skuld_chain(request: &str) -> Result<(Vec<String>, usize), String> {
+fn skuld_successors(request: &str) -> Result<Vec<String>, String> {
     let label = cfg_label("SPIRA_SKULD_LABEL");
     let (code, out) = door(&s(&[
         "list",
@@ -3647,8 +3689,7 @@ fn skuld_chain(request: &str) -> Result<(Vec<String>, usize), String> {
     if code != 0 {
         return Err("the Skuld requests could not be listed".to_string());
     }
-    Ok(bead::source_check::listed_chain(&out, request)?
-        .unwrap_or_else(|| (vec![request.to_string()], 1)))
+    bead::source_check::listed_successors(&out, request)
 }
 
 /// Withdraws a draft's decline, recording who and why.
@@ -7841,6 +7882,28 @@ mod tests {
         assert_eq!(
             moved,
             [("sp-f".to_string(), bead::source_check::hold_why("sp-next"))]
+        );
+    }
+
+    #[test_id(tbfpqjr)]
+    #[test]
+    fn a_hold_stays_on_a_live_redraft_made_beside_the_one_declined_whole() {
+        let listed = r#"[{"id":"sp-o","description":"words","created_at":"1"},{"id":"sp-sib","description":"Redraft of: sp-o\nRedrafted from: sp-o","created_at":"2"},{"id":"sp-req","description":"Redraft of: sp-o\nRedrafted from: sp-o","created_at":"3"}]"#;
+        let live = held_rows(&[
+            ("sp-f", bead::source_check::hold_why("sp-req")),
+            ("sp-sib", String::new()),
+        ]);
+        let (rc, d) = decline(a_declined(), "B", live, listed, FOLLOW_UP);
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(lifted(&d), (vec![], vec![]), "{:?}", sent(&d));
+        let moved: Vec<_> = writes(&d)
+            .into_iter()
+            .filter(|(a, _)| a[0] == "hold")
+            .map(|(a, _)| (a[1].clone(), a[3].clone()))
+            .collect();
+        assert_eq!(
+            moved,
+            [("sp-f".to_string(), bead::source_check::hold_why("sp-sib"))]
         );
     }
 

@@ -320,13 +320,16 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
     })
 }
 
-pub use drafts::source_check::{redraft_line, redraft_of};
+pub use drafts::source_check::{
+    drafts_named, drafts_section, from_line, redraft_line, redraft_of, redrafted_from,
+    without_drafts_section,
+};
 
-/// `body` without any `Redraft of:` line, and the blank lines that followed it at the head.
+/// `body` without any `Redraft of:` or `Redrafted from:` line, and the blank lines that followed it at the head.
 pub fn without_redraft_line(body: &str) -> String {
-    let prefix = redraft_line("");
+    let prefixes = [redraft_line(""), from_line("")];
     body.split_inclusive('\n')
-        .filter(|l| !l.starts_with(&prefix))
+        .filter(|l| !prefixes.iter().any(|p| l.starts_with(p.as_str())))
         .collect::<String>()
         .trim_start_matches(['\r', '\n'])
         .to_string()
