@@ -698,6 +698,9 @@ struct Drafted {
     sectioned: bool,
     /// The fingerprint of this draft's title and digest when it was admitted unchecked because a stop is not held.
     unchecked: Option<String>,
+    /// The request's source is a trusted GitHub issue, so nothing of the source check or the
+    /// steward holds it.
+    from_issue: bool,
 }
 
 /// Counts and says a refusal of a Skuld draft or replacement; the exit is always 2.
@@ -865,8 +868,22 @@ fn skuld_gate(
     ) {
         return refuse(why);
     }
+    let from_issue = drafts::issue::sourced_by(&row.description, &row.external_ref, |origin| {
+        row_or_retry(origin)?
+            .map(|r| (r.description, r.external_ref))
+            .ok_or_else(|| {
+                cannot_tell(&format!(
+                    "cannot tell what {origin}, which {id} redrafts, holds, so the filing waits; retry"
+                ))
+            })
+    })?;
     let mut unchecked = None;
-    match source_check_rostered() {
+    let rostered = if from_issue {
+        Ok(false)
+    } else {
+        source_check_rostered()
+    };
+    match rostered {
         Err(e) => {
             return Err(cannot_tell(&format!(
                 "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
@@ -908,7 +925,7 @@ fn skuld_gate(
     };
     let section = match bead::steward::admit(title, &plain, id, &row.metadata) {
         Ok(section) => section,
-        Err(why) if briefed && !express => return refuse(why),
+        Err(why) if briefed && !express && !from_issue => return refuse(why),
         Err(_) => None,
     };
     let sectioned = section.is_some();
@@ -921,6 +938,7 @@ fn skuld_gate(
         body,
         sectioned,
         unchecked,
+        from_issue,
     })
 }
 
@@ -949,14 +967,16 @@ fn source_check_rostered() -> Result<bool, String> {
     )
 }
 
-/// Dispatches the steward to read an express item once it lands: its pass waits on the item.
-fn file_express_pass(home: &str, item: &str, repo: &str, contract_fix: bool) {
+/// Dispatches the steward to read `item`: an express item's pass waits on its landing, an
+/// issue-sourced item's reads it at once.
+fn file_item_pass(home: &str, item: &str, repo: &str, after_landing: bool, contract_fix: bool) {
     let pass = bead::steward::Pass {
         target: bead::steward::Target::Item(item.to_string()),
         repo: repo.to_string(),
         ready: now_secs().unwrap_or_default(),
         change: None,
     };
+    // The mark says a pass came with an express item; a submitted tip is still read by its own.
     let marked = |lc: &spira_store::lc_call::LcClient| {
         lc.answer(&[
             "fact",
@@ -976,17 +996,55 @@ fn file_express_pass(home: &str, item: &str, repo: &str, contract_fix: bool) {
             )
         })
     };
+    let waits_on: Vec<String> = after_landing
+        .then(|| item.to_string())
+        .into_iter()
+        .collect();
     if let Err(e) = file_pass(
         home,
         bead::steward::RUNE,
-        item,
+        &waits_on,
         repo,
         &format!("Steward pass: {item}"),
         &pass.body(),
-        Some(&marked),
+        after_landing.then_some(&marked as &Mark<'_>),
         contract_fix,
     ) {
-        complain(&format!("bead: {item} is filed express, but the steward pass that reads it once it lands was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo} --depends-on {item} --body-file <Item/Repo/Ready lines>"));
+        let depends = if after_landing {
+            format!(" --depends-on {item}")
+        } else {
+            String::new()
+        };
+        complain(&format!("bead: {item} is filed, but the steward pass that reads it was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo}{depends} --body-file <Item/Repo/Ready lines>"));
+    }
+}
+
+/// The steward reads a replacement applied from an issue-sourced request as it reads its filings.
+fn read_replaced_from_issue(home: &str, item: &str, request: &str) {
+    let (_, shown) = door(&s(&["show", item, "--json"]));
+    let row = bead::parse_show_row(&shown);
+    let repo = row.as_ref().and_then(|r| {
+        r.labels
+            .iter()
+            .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
+    });
+    let (Some(row), Some(repo)) = (row, repo) else {
+        complain(&format!("bead: {item} is replaced, but its repository could not be read, so no steward pass reads it"));
+        return;
+    };
+    if let Err(e) = set_metadata(item, drafts::DRAFTED_BY_KEY, request) {
+        complain(&format!(
+            "bead: {item} is replaced, but not marked as drafted from {request}: {e}"
+        ));
+    }
+    let contract_fix = row
+        .labels
+        .iter()
+        .any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL);
+    match has_brief(&repo) {
+        Ok(true) => file_item_pass(home, item, &repo, false, contract_fix),
+        Ok(false) => {}
+        Err(e) => complain(&format!("bead: {item} is replaced, but whether {repo} has a product brief could not be read, so no steward pass reads it: {e}")),
     }
 }
 
@@ -1010,7 +1068,7 @@ fn file_source_check_pass(
     if let Err(e) = file_pass(
         home,
         bead::source_check::RUNE,
-        item,
+        &[item.to_string()],
         repo,
         &title,
         &body,
@@ -1035,7 +1093,7 @@ type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 
 fn file_pass(
     home: &str,
     rune: &str,
-    item: &str,
+    waits_on: &[String],
     repo: &str,
     title: &str,
     body: &str,
@@ -1059,7 +1117,7 @@ fn file_pass(
         &args,
         Some(body),
         None,
-        &[item.to_string()],
+        waits_on,
         Some(title),
         Some(title),
         false,
@@ -1555,6 +1613,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
 
     let mut request_id: Option<String> = None;
     let mut unchecked: Option<(String, String)> = None;
+    let mut from_issue = false;
     let mut github_ref: Option<String> = issue.clone();
     if let (Some(text), Some(resolved)) = (&issue, &resolved_redraft) {
         if text != resolved {
@@ -1606,6 +1665,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             request,
             body,
             unchecked: unchecked_fp,
+            from_issue: issue_sourced,
             ..
         } = match skuld_gate(
             "file",
@@ -1620,6 +1680,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             Err(rc) => return rc,
         };
         unchecked = unchecked_fp.map(|fp| (id.clone(), fp));
+        from_issue = issue_sourced;
         request_id = Some(id.clone());
         let origin = bead::steward::redraft_of(&request.description).and_then(shown_row);
         let resolved = github_ref_of(&request)
@@ -2008,10 +2069,11 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             _ => rc,
         };
         // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
-        if express && requires_skuld(home, &for_rune) {
+        // An issue-sourced item the steward never read is read once it is filed.
+        if (express || from_issue) && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
-                (Ok(true), Some(item)) => file_express_pass(home, &item, &repo, contract_fix),
-                (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass follows this express item: {e}")),
+                (Ok(true), Some(item)) => file_item_pass(home, &item, &repo, express, contract_fix),
+                (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass reads this item: {e}")),
                 _ => {}
             }
         }
@@ -2385,6 +2447,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     }
 
     let mut drafted: Option<(String, String)> = None;
+    let mut replaced_from_issue = false;
     let mut admitted_body: Option<String> = None;
     let mut replacing = false;
     if replace && is_concierge() {
@@ -2457,6 +2520,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                     } else {
                         d.sectioned.then_some(d.body)
                     };
+                    replaced_from_issue = replacing && d.from_issue;
                     drafted = Some((d.id, title));
                 }
                 Err(rc) => return rc,
@@ -2639,6 +2703,9 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         if let (0, Some((request, title))) = (replaced, &drafted) {
             if let Err(why) = record_filed(request, title, &id) {
                 say_unrecorded(&id, title, request, &why);
+            }
+            if replaced_from_issue {
+                read_replaced_from_issue(home, &id, request);
             }
         }
         let (text, plain) = if append_file.is_some() {
@@ -6726,6 +6793,71 @@ mod tests {
             .iter()
             .filter(|a| a[1] == "create" && a.iter().any(|x| x.starts_with("Source-check pass:")))
             .count()
+    }
+
+    /// `unchecked(Some(Gaps(2)))` with `external_ref` and `description` on the request.
+    fn gapped_request(external_ref: &str, description: &str) -> &'static str {
+        let row = unchecked(Some(bead::source_check::Call::Gaps(2)));
+        let mut v: serde_json::Value = serde_json::from_str(row).unwrap();
+        v[0]["external_ref"] = external_ref.into();
+        v[0]["description"] = description.into();
+        Box::leak(v.to_string().into_boxed_str())
+    }
+
+    fn file_gapped(row: &'static str, origin_ref: &str) -> (i32, Arc<Door>) {
+        rostered();
+        briefed();
+        let dir = testkit::TempDir::new("bead-issue-sourced");
+        let origin = Box::leak(
+            serde_json::json!([{"id": "sp-orig", "external_ref": origin_ref, "labels": ["spira", "draft"]}])
+                .to_string()
+                .into_boxed_str(),
+        );
+        let d = install(vec![
+            ("content show sp-req", 0, row),
+            ("content show sp-orig", 0, origin),
+            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        script_git(vec![(
+            "rev-parse",
+            0,
+            "1111111111111111111111111111111111111111\n",
+        )]);
+        let args = ["--drafted-by", "sp-req", "--no-body"];
+        (file_titled(dir.path(), "T", "", Some("1"), &args), d)
+    }
+
+    #[test_id(txpw253)]
+    #[test]
+    fn a_draft_of_an_issue_sourced_request_files_over_gaps_and_without_a_steward_verdict() {
+        for (held, description, origin) in [
+            ("github:o/r#7", "", ""),
+            ("", "Redraft of: sp-orig\n", "github:o/r#7"),
+        ] {
+            let (rc, d) = file_gapped(gapped_request(held, description), origin);
+            assert_eq!(rc, 0, "{held}{origin}: {}", said());
+            let sent = sent(&d);
+            let pass = sent
+                .iter()
+                .find(|a| a[1] == "create" && a.iter().any(|x| x == "Steward pass: sp-new"))
+                .unwrap_or_else(|| panic!("the item is read once filed: {sent:?}"));
+            assert!(pass.iter().all(|a| a != "--depends-on"), "{pass:?}");
+            assert_eq!(passes(&d), 0, "{sent:?}");
+        }
+    }
+
+    #[test_id(tltpp45)]
+    #[test]
+    fn an_untrusted_issue_does_not_lift_the_source_check() {
+        let (rc, d) = file_gapped(gapped_request("github-untrusted:o/r#7", ""), "");
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(
+            said().contains("holds gaps 2 over this draft"),
+            "{}",
+            said()
+        );
     }
 
     #[test_id(ti5c6uv)]

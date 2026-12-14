@@ -1017,17 +1017,28 @@ fn a_filing_whose_answer_was_lost_before_a_restart_is_still_announced() {
     assert_eq!(filer.items().len(), 1);
 }
 
-#[test_id(tvwst2u)]
+#[test_id(t9llllf)]
 #[test]
-fn an_issue_backed_requests_redraft_carries_its_issue() {
+fn an_issue_backed_requests_gapped_draft_is_filed_and_noted_and_never_redrafted() {
     let filer = Filer::new("skuld-drafts-redraft-issue");
     let (request, carried) = filer.gapped(&[ONE], false);
     filer.ok(&["content", "update", &request, "--external-ref", "github:o/r#7"]);
     let mut f = filing_world(&filer, carried);
     f.w.woken();
-    let filed = filer.redrafts_of(&request);
-    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
-    assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+    let item = filer.filed_as(&request, "One");
+    assert_eq!(
+        filer.redrafts_of(&request),
+        Vec::<String>::new(),
+        "{:?}",
+        f.w.published()
+    );
+    let filed = filer.issue(&item);
+    assert_eq!(filed["external_ref"], "github:o/r#7");
+    let notes = filed["notes"].as_str().unwrap_or("");
+    assert!(
+        notes.contains(&format!("Source check of {request}: gaps 2")),
+        "{notes}"
+    );
 }
 
 #[test_id(txfjtb1)]

@@ -183,10 +183,17 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 }
 
 /// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
-fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
+fn owed(id: &str, row: &Row, world: &dyn World) -> Result<Vec<(Judged, String)>, (i32, String)> {
     let session =
         ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
-    let mut all = sc::judgeable_texts(&session, &row.metadata);
+    let issue = drafts::issue::sourced_by(&row.description, &row.external_ref, |origin| {
+        world.row(origin).map(|r| (r.description, r.external_ref))
+    });
+    let mut all = if cannot(&format!("reading the source of {id}"), issue)? {
+        sc::issue_texts(&session, &row.metadata)
+    } else {
+        sc::judgeable_texts(&session, &row.metadata)
+    };
     let lacking = sc::uncovered(all.iter().map(|(j, _)| j.clone()).collect(), &row.metadata);
     all.retain(|(j, _)| lacking.contains(j));
     Ok(all)
@@ -232,7 +239,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             &format!("reading {}", pass.request),
             world.row(&pass.request),
         )?;
-        Ok::<_, (i32, String)>(owed(&pass.request, &row)?.len())
+        Ok::<_, (i32, String)>(owed(&pass.request, &row, world)?.len())
     })();
     match found {
         Ok(0) => None,
@@ -268,7 +275,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let mut owed = owed(&pass.request, &row)?;
+    let mut owed = owed(&pass.request, &row, world)?;
     if owed.is_empty() {
         return Ok(Shown::Moot(format!(
             "no draft or amendment of {} is owed a verdict: the pass is moot; exit with `{}`\n",
@@ -451,7 +458,7 @@ pub fn verdict(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let mut items = owed(&pass.request, &row)?;
+    let mut items = owed(&pass.request, &row, world)?;
     if items.is_empty() {
         return Err(refused(format!(
             "{} owes no verdict: it holds no draft or amendment without one, so a second verdict over the same digests is refused too; the pass is moot, exit with `{}`",

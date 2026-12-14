@@ -61,6 +61,13 @@ the request's notes or records change. A refused decline is said once on the eve
 the same way, until the draft is filed. Both calls are journaled before they are made, so a look
 that stops among them is finished by a later one.
 
+A request whose source is a GitHub issue the intake trusted (a `github:` ref on it or on its
+redraft origin, never `github-untrusted:`) is filed as soon as it is DONE: the check and the
+steward hold nothing of it, whatever the roster says. The source check is still called, over its
+filed drafts too, and its verdict and failing rows are noted on each filed item through `work
+skuld-note`, once per set of verdicts, including a verdict recorded after the item was filed.
+Gaps over it redraft nothing, decline nothing and raise no operator ask.
+
 Where `source-check` is rostered, a review that would replace a follow-up's body and an amendment
 are not applied at `work done`: the request records each under `skuld_held.*` and the follow-up is
 held. The line names what is held until a `match` over it, or the operator's `steward overrule`,

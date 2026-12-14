@@ -49,6 +49,16 @@ A citation is `brief: "<whole line>"` (one to a line), ``path: `<path at the lan
 following the request: when the request itself departs from the brief, answer fits-with and
 ask the operator to amend the brief.
 
+## An item from a GitHub issue the operator filed
+
+`work verdict show` says so. The issue takes precedence over the brief: ask nobody, return
+nothing (`return`, `work ask` and `work blocked` are refused). Give fits, fits-with, or, where
+the item departs from the brief, **departs**, which notes the departure on the item:
+
+    work verdict "<title>" departs --quote "<the draft's words>" --body-file {{SCRATCH}}/departs-1.md
+
+where the file holds the brief line they depart from, `brief: "<the line, whole>"`, and why.
+
 ## A submitted change
 
 When `work verdict show` prints a branch, a tip and a diff, the item is built and waits on you to

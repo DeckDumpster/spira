@@ -19,6 +19,8 @@ pub mod identity;
 pub mod lc;
 pub mod statute;
 pub mod steward;
+pub use drafts::review::review_filed_from;
+use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
 pub use drafts::source_check;
 /// Set to `1` in the Concierge's session: its filings are held to the Skuld draft gates.
 pub const CONCIERGE_ENV: &str = "SPIRA_CONCIERGE";
@@ -815,27 +817,6 @@ pub fn review_request_body(
          ## The filer's text\n{}\n",
         filer_text.trim()
     )
-}
-
-/// How the request's first line names the item and says that it waits.
-const FOLLOWUP_WORDS: (&str, &str) = (", a follow-up ", ". The follow-up waits on this request.");
-const SPLIT_WORDS: (&str, &str) = (
-    ", a split piece ",
-    ". The split piece waits on this request.",
-);
-
-/// The (filer, bound bead) a `review_request_body` names; `None` for any other request.
-pub fn review_filed_from(description: &str) -> Option<(String, String)> {
-    let (of, line) = description
-        .lines()
-        .filter(|l| l.starts_with("Review "))
-        .find_map(|l| {
-            [FOLLOWUP_WORDS, SPLIT_WORDS]
-                .into_iter()
-                .find_map(|(of, waits)| Some((of, l.strip_suffix(waits)?)))
-        })?;
-    let (filer, bound) = line.rsplit_once(of)?.1.split_once(" filed from ")?;
-    Some((filer.to_string(), bound.to_string()))
 }
 
 /// The (follow-up, bound bead) a follow-up's review names; `None` for a split piece's and any

@@ -57,7 +57,7 @@ pub fn admit(
         ));
     }
     match v.call {
-        Call::Fits => Ok(None),
+        Call::Fits | Call::Departs => Ok(None),
         Call::FitsWith => Ok(Some(v.text)),
         Call::Return => Err(format!(
             "the steward returned \"{title}\" to Skuld; file the redraft; {exit}"
@@ -237,11 +237,32 @@ pub struct Judged<'a> {
     pub asks_mechanism: bool,
 }
 
+/// The draft's own words a return or a departure is about.
+fn quoted<'a>(said: &'a Said, draft: &str) -> Result<&'a str, String> {
+    let Some(quote) = said
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    else {
+        return Err(format!(
+            "a {} quotes the draft text it objects to: --quote \"<the draft's words>\"",
+            said.call
+        ));
+    };
+    if !draft.contains(quote) {
+        return Err(format!(
+            "the draft does not say \"{quote}\"; quote it as written"
+        ));
+    }
+    Ok(quote)
+}
+
 /// The verdict `said` records, or why it is refused.
 pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict, String> {
     let Some(call) = Call::parse(&said.call) else {
         return Err(format!(
-            "{:?} is not a verdict: fits, fits-with or return",
+            "{:?} is not a verdict: fits, fits-with, return or departs",
             said.call
         ));
     };
@@ -269,26 +290,19 @@ pub fn judge(said: &Said, judged: &Judged, from: &dyn Sources) -> Result<Verdict
                 ));
             }
         }
+        Call::Departs => {
+            if !cites.iter().any(|c| matches!(c, Cite::Brief(_))) {
+                return Err(
+                    "departs cites the brief line the draft departs from: brief: \"<line>\"".into(),
+                );
+            }
+            quoted(said, judged.draft)?;
+        }
         Call::Return => {
             if cites.is_empty() {
                 return Err("a return cites a brief line (brief: \"<line>\"), an existing path (path: `<path>`) or an existing mechanism (mechanism: `<name>`), and this one cites none".into());
             }
-            let Some(quote) = said
-                .quote
-                .as_deref()
-                .map(str::trim)
-                .filter(|q| !q.is_empty())
-            else {
-                return Err(
-                    "a return quotes the draft text it objects to: --quote \"<the draft's words>\""
-                        .into(),
-                );
-            };
-            if !judged.draft.contains(quote) {
-                return Err(format!(
-                    "the draft does not say \"{quote}\"; quote it as written"
-                ));
-            }
+            let quote = quoted(said, judged.draft)?;
             if judged.request_body.contains(quote) {
                 return Err("the quoted words are the request's own, and a draft is not returned for following its request; answer fits-with and raise a brief amendment ask".into());
             }

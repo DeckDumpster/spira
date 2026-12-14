@@ -59,6 +59,13 @@ metadata on the request and bound to the draft's text. `bead file --drafted-by` 
 fits-with; a return declines the draft and files a Skuld request to draft it again. An `--express` filing
 skips the pass and is read once it lands, the verdict going on the item.
 
+A request whose source is a GitHub issue the intake trusted has no draft pass: `work done` holds nothing and
+`bead file --drafted-by` asks for no verdict. Where the repository has a brief, each item filed from it gets its
+own pass, read at once (an express one once it lands). Its verdicts are notes on the item and hold nothing:
+`fits`, `fits-with`, or `departs`, which quotes the draft's words and the brief line, is recorded as a
+`steward-departure` fact and is noted on the item. `return`, `work ask` and `work blocked` are refused there:
+the operator's issue takes precedence, and the departure note is the record.
+
 ## The change pass
 
 A submitted tip whose diff touches a file the brief at that tip lists under Surfaces or Conventions lands,
