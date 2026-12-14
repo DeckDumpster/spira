@@ -451,23 +451,3 @@ pub fn idle_while_ready(d: &SweepData, who: &Who) -> Vec<Finding> {
         })
         .collect()
 }
-
-/// Every threshold escalation the readings raise but the failed-unit one: how many a report counts.
-pub fn thresholds(d: &SweepData, who: &Who) -> Vec<Finding> {
-    [
-        drain,
-        hel_oldest_unsent,
-        unadopted_refs,
-        hotfix,
-        batched_stranded,
-        batched_too_long,
-        closed_stranded,
-        dedup_meter,
-        gate_silent,
-        gate_slow,
-        idle_while_ready,
-    ]
-    .iter()
-    .flat_map(|rule| rule(d, who))
-    .collect()
-}

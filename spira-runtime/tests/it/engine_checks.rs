@@ -204,7 +204,6 @@ fn each_row_that_lost_its_timer_is_woken_by_the_causes_it_decides_from() {
         ("gate-silent", "world.draining"),
         ("gate-slow", "world.draining"),
         ("idle-while-ready", "world.halted"),
-        ("report", "world.halted"),
     ] {
         let w = wake(row);
         if !w.files.iter().any(|f| f.ends_with(file)) {
