@@ -144,6 +144,85 @@ fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
     );
 }
 
+/// `unit -> reference` for each `spira-*` unit a directive names that `units` does not hold.
+fn dangling_references(units: &[(String, String, String)]) -> Vec<String> {
+    let names: Vec<&str> = units.iter().map(|(n, _, _)| n.as_str()).collect();
+    let mut out = Vec::new();
+    for (name, _, text) in units {
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            if !matches!(
+                key.trim(),
+                "After" | "Before" | "Wants" | "Requires" | "BindsTo" | "PartOf" | "OnFailure"
+            ) {
+                continue;
+            }
+            out.extend(
+                value
+                    .split_whitespace()
+                    .filter(|r| r.starts_with("spira-") && !names.contains(r))
+                    .map(|r| format!("{name} -> {r}")),
+            );
+        }
+    }
+    out
+}
+
+#[test_id(t2y5mxk)]
+#[test]
+fn every_spira_unit_a_rendered_unit_depends_on_is_one_the_manifest_installs() {
+    let planted = [(
+        "spira-a-beta.service".to_string(),
+        String::new(),
+        "[Unit]\nAfter=lc-serve.service spira-b.service\n".to_string(),
+    )];
+    assert_eq!(
+        dangling_references(&planted),
+        ["spira-a-beta.service -> spira-b.service"]
+    );
+
+    let out = rendered(
+        "beta",
+        &build(&Inputs {
+            dolt_durable_set: true,
+            sccache_dav_addr_set: true,
+            ..inputs("beta")
+        }),
+    );
+    let dangling = dangling_references(&out);
+    assert!(dangling.is_empty(), "no such unit: {dangling:#?}");
+
+    let has = |unit: &str, key: &str, dep: &str| {
+        let text = &out
+            .iter()
+            .find(|(n, _, _)| n == unit)
+            .unwrap_or_else(|| panic!("{unit} not rendered"))
+            .2;
+        assert!(
+            text.lines()
+                .filter_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .any(|v| v.split_whitespace().any(|d| d == dep)),
+            "{unit}: {key}= does not name {dep}"
+        );
+    };
+    for unit in [
+        "spira-metrics-collector-beta.service",
+        "spira-metrics-grafana-beta.service",
+    ] {
+        for dep in [
+            "spira-metrics-vm-beta.service",
+            "spira-metrics-logs-beta.service",
+        ] {
+            has(unit, "After", dep);
+            has(unit, "Wants", dep);
+        }
+    }
+    has(
+        "spira-cockpit-snapshot-beta.service",
+        "After",
+        "spira-broker-beta.service",
+    );
+}
+
 // covers: UC-instance-lifecycle-25
 #[test_id(twsxgjk)]
 #[test]
