@@ -232,11 +232,11 @@ fn runes_with_a_tripwire() -> testkit::TempDir {
 
 /// What `spira-lc <args>` printed on stderr in the process `args` ran in.
 fn stderr_of(store: &FilingStore, args: &[&str]) -> String {
-    let out = store
-        .command(&testkit::bin_exe("spira-lc"))
-        .args(args)
-        .output()
-        .expect("spira-lc runs");
+    let out = store.run(|| {
+        let mut command = store.command(&testkit::bin_exe("spira-lc"));
+        command.args(args);
+        command
+    });
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success(), "{args:?}: {said}");
     said
@@ -340,12 +340,14 @@ fn text_written_onto_an_item_is_still_refused_by_the_identity_terms_and_statute_
             ],
             vec!["content", "update", item.as_str(), "--body-file", "-"],
         ] {
-            let mut command = store.command(&testkit::bin_exe("spira-lc"));
-            command.args(&args);
             let body = terms.join("body");
             std::fs::write(&body, text).expect("writes");
-            command.stdin(std::fs::File::open(&body).expect("opens"));
-            let out = command.output().expect("spira-lc runs");
+            let out = store.run(|| {
+                let mut command = store.command(&testkit::bin_exe("spira-lc"));
+                command.args(&args);
+                command.stdin(std::fs::File::open(&body).expect("opens"));
+                command
+            });
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(!out.status.success(), "{args:?} {text:?}: {stderr}");
             assert!(stderr.contains(said), "{args:?} {text:?}: {stderr}");
