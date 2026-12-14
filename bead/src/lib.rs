@@ -1316,6 +1316,7 @@ fn own(
 /// records it, and was created after `newer_than` when that is given. A title is not an identity: any other bead is another filing's, as is an older one. A listing that failed or is not JSON is
 /// `Unreadable`, never `Absent`: only a readable listing without the bead proves nothing was
 /// written. See [`titled_since`] for `since`; `drafted_by` is also its `except`.
+#[allow(clippy::too_many_arguments)]
 pub fn readback(
     list_code: i32,
     listing: &str,
@@ -1342,6 +1343,7 @@ pub fn readback(
 
 /// The beads of the title that [`readback`] passes over: each id with
 /// what tells it apart. An unreadable listing names none.
+#[allow(clippy::too_many_arguments)]
 pub fn passed_over(
     list_code: i32,
     listing: &str,
