@@ -5323,19 +5323,16 @@ fn verify_symbol_problems(lc: &[u8]) -> Vec<String> {
 #[test_id(t4nqf84)]
 #[test]
 fn verify_refuses_a_spira_lc_whose_function_names_are_stripped() {
-    let p = verify_symbol_problems(&crate::symbols::fixture::elf_image(&[], false));
+    let p = verify_symbol_problems(&crate::symbols::tests::elf_image(&[], false));
     assert!(p.iter().any(|p| p.contains("bin/spira-lc")), "{p:?}");
-    let p = verify_symbol_problems(&crate::symbols::fixture::elf_image(
-        &["sqlite3_step"],
-        false,
-    ));
+    let p = verify_symbol_problems(&crate::symbols::tests::elf_image(&["sqlite3_step"], false));
     assert!(p.iter().any(|p| p.contains("spira_lc::")), "{p:?}");
 }
 
 #[test_id(tnskqvr)]
 #[test]
 fn verify_accepts_a_spira_lc_that_keeps_its_function_names() {
-    let p = verify_symbol_problems(&crate::symbols::fixture::elf_image(
+    let p = verify_symbol_problems(&crate::symbols::tests::elf_image(
         &["_RNCNvCsiVYX3EDehpB_8spira_lc4mains0_0B3_", "sqlite3_step"],
         false,
     ));

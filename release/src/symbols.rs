@@ -202,7 +202,7 @@ pub mod fixture {
 pub(crate) mod tests {
     use super::*;
 
-    use super::fixture::{elf_image, MAIN};
+    pub(crate) use super::fixture::{elf_image, MAIN};
 
     fn run(img: &[u8]) -> Vec<String> {
         let mut out = Vec::new();
