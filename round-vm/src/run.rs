@@ -1141,12 +1141,14 @@ unit_stream() {
         BEGIN { wrote_at = -1 }
         /^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { lines++; next }
         /^ *Summary \[/ { nx_done = 1 }
+        # A later run of the log adds its reds; k and total stay the first run'"'"'s.
+        nx_done && /^    Starting [0-9]+ tests? / { nx_done = 0; later = 1 }
         nx_done { next }
         { lines++ }
-        /^ *Starting [0-9]+ tests? / { total = $2 + 0; dirty = 1; publish(1); next }
+        /^ *Starting [0-9]+ tests? / { if (!later) { total = $2 + 0; dirty = 1; publish(1) } next }
         match($0, /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) {
-            n = substr($0, RLENGTH + 1); st = $1; split(substr($0, 1, RLENGTH), c, /[()\/]/); k = c[2] + 0; total = c[3] + 0
-            if (st != "PASS" && st != "LEAK" && st != "FLAKY" && st != "SKIP") { reds = reds " " n; printf "round-vm: UNIT-TEST %s %s (%d/%d)\n", n, st, k, total > "/dev/stderr"; fflush("/dev/stderr") }
+            n = substr($0, RLENGTH + 1); st = $1; split(substr($0, 1, RLENGTH), c, /[()\/]/); if (!later) { k = c[2] + 0; total = c[3] + 0 }
+            if (st != "PASS" && st != "LEAK" && st != "FLAKY" && st != "SKIP") { reds = reds " " n; printf "round-vm: UNIT-TEST %s %s (%d/%d)\n", n, st, c[2], c[3] > "/dev/stderr"; fflush("/dev/stderr") }
             dirty = 1; publish(0); next }
         /^ *Running / { bin = $0; if (match(bin, /\(.*\)/)) { bin = substr(bin, RSTART + 1, RLENGTH - 2); sub(/.*\//, "", bin); sub(/-[0-9a-f]+$/, "", bin) } else { sub(/^ *Running /, "", bin) } cur = bin; next }
         /^ *Doc-tests / { cur = "doc-tests " $2; next }
@@ -6957,6 +6959,17 @@ mod tests {
             log.push_str(&format!("        PASS [   0.001s] ({i}/{n}) fx t::n{i}\n"));
         }
         log
+    }
+
+    #[test_id(t2ob6xc)]
+    #[test]
+    fn a_red_in_a_logs_second_nextest_run_streams_without_disturbing_the_first_runs_count() {
+        let (prog, said) = stream_with_clock(&two_run_log(), 0);
+        assert_eq!(prog, format!("2 2 {DAEMON_RED}\n"), "{said}");
+        assert!(
+            said.contains(&format!("UNIT-TEST {DAEMON_RED} FAIL (6/6)")),
+            "{said}"
+        );
     }
 
     #[test_id(t9c4yef)]
