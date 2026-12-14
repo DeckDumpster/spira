@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 
 use spira_config::container_backend::Backend;
 
@@ -281,17 +283,21 @@ fn batch(args: &[String]) -> Result<i32, String> {
         },
     )?;
     crate::host::reclaim(&home);
-    let me = std::process::id();
-    let stopping = home.clone();
+    let job = Arc::new(job);
+    let signalled = Arc::new(AtomicI32::new(0));
+    let (cancel, heard) = (job.clone(), signalled.clone());
     block_termination_signals(move |sig| {
-        LocalRemote { home: stopping }.stop_pass_of(Some(me));
-        std::process::exit(128 + sig);
+        heard.store(sig, Ordering::SeqCst);
+        cancel.cancel.raise();
     });
     let ran = LocalRemote { home }.run_batch("", &job);
     if let Err(e) = mirror.drop_ref(&round_ref) {
         eprintln!("round-vm worker: {e}");
     }
-    ran.map(pass_status)
+    match signalled.load(Ordering::SeqCst) {
+        0 => ran.map(pass_status),
+        sig => Ok(128 + sig),
+    }
 }
 
 /// A job id or ref name that stays one path component in the scripts that use it.

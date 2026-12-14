@@ -2032,3 +2032,64 @@ fn a_checkout_at_another_commit_than_the_jobs_is_refused_before_any_stage() {
         "{text}"
     );
 }
+
+#[test_id(t8z5dba)]
+#[test]
+fn a_signal_to_the_worker_ends_the_pass_it_started() {
+    let f = ready("exec-worker-signal");
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let sent = std::fs::read_to_string(f.executor().join("job.json")).unwrap();
+    let mut job: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    job["ci_entry"] =
+        "echo $$ > \"$HOME/entry.pid\"; touch \"$HOME/started\"; exec sleep 300".into();
+    job["ci_image"] = "-".into();
+    let (home, cargo) = (f.dir.path().join("pass"), f.dir.path().join("cargo"));
+    for d in [&home, &cargo] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let tree = f.tree();
+    let mut command = f.command(&[
+        "worker",
+        "batch",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+        "--cargo-home",
+        cargo.to_str().unwrap(),
+    ]);
+    command
+        .env("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut worker = command.spawn().unwrap();
+    std::io::Write::write_all(
+        &mut worker.stdin.take().unwrap(),
+        job.to_string().as_bytes(),
+    )
+    .unwrap();
+    wait_for(&home.join("started"));
+    let entry: i32 = std::fs::read_to_string(home.join("entry.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signals a child this test spawned
+    unsafe { libc::kill(worker.id() as i32, libc::SIGTERM) };
+    assert_eq!(worker.wait().unwrap().code(), Some(128 + libc::SIGTERM));
+    assert!(!home.join("round-pass.group").exists());
+    // SAFETY: signal 0 sends nothing
+    let alive = unsafe { libc::kill(entry, 0) } == 0;
+    let stat = std::fs::read_to_string(
+        Path::new(system_paths::PROC)
+            .join(entry.to_string())
+            .join("stat"),
+    )
+    .unwrap_or_default();
+    assert!(
+        !alive || stat.contains(") Z "),
+        "the entry outlived the worker: {stat}"
+    );
+}
