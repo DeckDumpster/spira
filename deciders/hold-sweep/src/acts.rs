@@ -23,16 +23,6 @@ pub struct Mail {
     pub body: String,
 }
 
-/// A bead the sweep files through the incident intake.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Filing {
-    pub reference: String,
-    pub title: String,
-    pub body: String,
-    pub repo: String,
-    pub now: u64,
-}
-
 /// Which diagnosis case a step belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseRef {
@@ -88,7 +78,6 @@ pub enum Step {
         argv: Vec<String>,
         wrap: Option<String>,
     },
-    File(Filing),
     Mark(String),
     /// Ends the act; its own failure changes nothing.
     Close,
@@ -200,6 +189,8 @@ pub struct Ctx<'a> {
     pub now: u64,
     /// Whether the hold's placer has a mailbox of its own.
     pub placer_has_mailbox: bool,
+    /// Where a harness defect is filed.
+    pub home_repo: &'a str,
     pub diag: Option<&'a Diag>,
     /// The steps of this act the case already records, when the case is readable.
     pub done: Option<&'a [String]>,
@@ -337,21 +328,22 @@ fn execute(
             wrap: None,
         },
     );
-    let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
-    let request = |steps: &mut Vec<Step>, persona: &str, verb: &str, stated: &[&str]| {
-        let title = format!("{verb} {bead}: {}", first_line(&answer.detail));
-        let body = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
+    let said = first_line(&answer.detail);
+    let held = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
+    let request = |steps: &mut Vec<Step>,
+                   (persona, repo): (&str, &str),
+                   stated: &[&str],
+                   title: &str,
+                   body: &str| {
         once(
             steps,
             ctx,
             "filing",
             Step::Store {
-                argv: [
-                    "work", "-", "file", &title, "--for", persona, "--repo", &repo,
-                ]
-                .into_iter()
-                .chain(stated.iter().copied())
-                .chain(["--body-file", "-", "--stdin", &body, "--actor", ACTOR])
+                argv: ["work", "-", "file", title, "--for", persona, "--repo", repo]
+                    .into_iter()
+                    .chain(stated.iter().copied())
+                    .chain(["--body-file", "-", "--stdin", body, "--actor", ACTOR])
                 .map(String::from)
                 .collect(),
                 wrap: None,
@@ -359,7 +351,13 @@ fn execute(
         );
     };
     match answer.kind {
-        VerdictKind::Split => request(steps, "groomer", "split", &[]),
+        VerdictKind::Split => request(
+            steps,
+            ("groomer", &repo),
+            &[],
+            &format!("split {bead}: {said}"),
+            &held,
+        ),
         VerdictKind::Rewrite => {
             let issue = ctx
                 .diag
@@ -369,21 +367,22 @@ fn execute(
                 Some(r) => vec!["--issue", r],
                 None => vec!["--no-issue"],
             };
-            request(steps, "skuld", "rewrite", &stated)
-        }
-        VerdictKind::Harness => {
-            let title = format!(
-                "{bead} held by its {trigger}: harness defect — {}",
-                first_line(&answer.detail)
-            );
-            let body = format!("item: {bead}\n\ndefect: {account}");
-            once(
+            request(
                 steps,
-                ctx,
-                "filing",
-                Step::File(Filing { reference, title, body, repo, now: ctx.now }),
-            );
+                ("skuld", &repo),
+                &stated,
+                &format!("rewrite {bead}: {said}"),
+                &held,
+            )
         }
+        // The item's GitHub issue is not the harness's defect.
+        VerdictKind::Harness => request(
+            steps,
+            ("skuld", ctx.home_repo),
+            &["--no-issue"],
+            &format!("{bead} held by its {trigger}: harness defect — {said}"),
+            &format!("item: {bead}\n\ndefect: {account}"),
+        ),
         VerdictKind::MissingInput => {
             let body = format!(
                 "bead: {bead}\n\n## Question\n{}\n\nAn agent read the item's failed claims and its history and found an input missing. Diagnosis: {}\n\nEvidence: {}\n\nThe item is held until this is answered.\n\n## Default\n{}\n\n## What was read\nlaw-a-retry-must-change-an-input stops the claims until an input changes. It does not supply the input, and the diagnosis above found it in neither the item nor its history.\n\n## Class basis\nOnly the operator can supply the input the item was blocked on; the lifecycle will not re-call it until then.\n",

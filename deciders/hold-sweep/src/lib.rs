@@ -19,9 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use delivered::{Delivery, Known, Looked};
 
-pub use acts::{
-    case_of, stem, CaseCall, CaseOp, CaseRef, Diag, Filing, Mail, Start, Step, ACTOR,
-};
+pub use acts::{case_of, stem, CaseCall, CaseOp, CaseRef, Diag, Mail, Start, Step, ACTOR};
 pub use history::{bead_ids, ends_terminal, exits_from_history, live_hold_from_history, open_asks};
 pub use rule::{
     decide, key_of, next_act_at, Action, Answer, AskMail, Breaker, Exit, Hold, Kind, NoVerdict,
@@ -36,7 +34,6 @@ pub const OBSERVE: &str = "hold-sweep.observe";
 pub const RECORD: &str = "hold-sweep.record";
 pub const START: &str = "hold-sweep.start";
 pub const CASE: &str = "hold-sweep.case";
-pub const FILE: &str = "hold-sweep.file";
 pub const MAIL: &str = "reconciler.mail";
 
 pub const SHADOW_KEY: &str = "SPIRA_RECONCILER_SHADOW_KINDS";
@@ -44,6 +41,7 @@ pub const CLAIMS_KEY: &str = "SPIRA_NO_PROGRESS_BREAKER_CLAIMS";
 pub const WINDOW_KEY: &str = "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES";
 pub const DEADLINE_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS";
 pub const FALLBACK_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_FALLBACK";
+pub const HOME_REPO_KEY: &str = "SPIRA_HOME_REPO";
 /// The diagnosis cases' directory under the run directory, and every `spira/` branch of any repository.
 pub const DIAGNOSIS_DIR: &str = "hold-diagnosis";
 pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
@@ -74,6 +72,8 @@ pub struct Config {
     pub deadline_secs: u64,
     /// Whether today's message may stand in for a verdict that did not come.
     pub fallback: bool,
+    /// Where a harness defect is filed.
+    pub home_repo: String,
 }
 
 /// The remedy events and log lines of a sweep, as the record effect writes them.
@@ -471,7 +471,6 @@ impl Pass {
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 Effect::Request(Request::store_call(&key, &argv, STEP_DEADLINE_MS))
             }
-            Step::File(f) => request(FILE, key, json(f), STEP_DEADLINE_MS),
             Step::Mark(name) => request(
                 CASE,
                 key,
@@ -918,7 +917,7 @@ impl Decide {
                 window_secs: *window_secs,
             },
             Action::DiagnosePoison { .. } => Subject::Poison,
-            _ => return self.act(pass, held, candidate, None),
+            _ => return self.act(pass, cfg, held, candidate, None),
         };
         let case = case_of(hold, &subject);
         match diagnosis_of(pass.observed.cases.get(&case.stem()), now, cfg) {
@@ -927,7 +926,7 @@ impl Decide {
                 Visit::Skip
             }
             Diagnosis::Answered(answer) => {
-                self.act(pass, held, Action::Execute { subject, answer }, None)
+                self.act(pass, cfg, held, Action::Execute { subject, answer }, None)
             }
             Diagnosis::Missing(no_verdict) => self.missing(pass, cfg, held, &candidate, no_verdict),
             Diagnosis::Start => {
@@ -996,13 +995,14 @@ impl Decide {
                 no_verdict: Some(no_verdict.clone()),
             },
         };
-        self.act(pass, held, action, Some(no_verdict))
+        self.act(pass, cfg, held, action, Some(no_verdict))
     }
 
     /// Takes `action` on the hold: its first step is asked for.
     fn act(
         &self,
         pass: &mut Pass,
+        cfg: &Config,
         held: &Held,
         action: Action,
         fallback: Option<NoVerdict>,
@@ -1034,6 +1034,7 @@ impl Decide {
                 .is_some_and(|a| pass.observed.mailboxes.contains(a)),
             diag: held.diag.as_ref(),
             done: view.map(|c| c.done.as_slice()),
+            home_repo: &cfg.home_repo,
         };
         match acts::steps_of(hold, &action, &ctx) {
             Err(e) => {
@@ -1154,6 +1155,7 @@ impl Decider for Decide {
                 .parse()
                 .map_err(|_| format!("{DEADLINE_KEY} is not a valid value: {deadline:?}"))?,
             fallback: values.get(FALLBACK_KEY)?.trim() != "0",
+            home_repo: values.get(HOME_REPO_KEY)?.to_string(),
         })
     }
 
@@ -1166,7 +1168,7 @@ impl Decider for Decide {
             Event::Woke => self.woke(input),
             Event::Answered { asked, outcome } => match asked.name.as_str() {
                 OBSERVE => self.looked(input, outcome),
-                START | MAIL | CASE | FILE | decider::STORE_CALL => {
+                START | MAIL | CASE | decider::STORE_CALL => {
                     self.answered(input, &asked.name, outcome)
                 }
                 _ => unchanged(input.carried),

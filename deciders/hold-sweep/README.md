@@ -11,7 +11,7 @@ check, the earlier release's state file, the mailboxes, the diagnosis cases and 
 the declared facts give the live holds of each kind and the open asks. Each following turn reads
 one held bead's history, row and issue, and the turn after the last judges them all and asks for the
 first step of each act. Every step is an effect: `reconciler.mail`, `store.call`,
-`hold-sweep.start`, `hold-sweep.file` and `hold-sweep.case`; `hold-sweep.record` writes the log
+`hold-sweep.start` and `hold-sweep.case`; `hold-sweep.record` writes the log
 and the remedy events. Intermediate turns keep their carry unjournaled, so only the carry a pass
 ends with is kept; after a restart the sweep begins afresh.
 
@@ -24,6 +24,7 @@ reads a bead's events; `acts` builds the steps of an act and the texts they send
 - `SPIRA_RECONCILER_SHADOW_KINDS`: kinds the sweep records but does not act on (`*` for all).
 - `SPIRA_NO_PROGRESS_BREAKER_CLAIMS` and `..._WINDOW_MINUTES`: the breaker; unset or zero skips
   every wait and says so.
+- `SPIRA_HOME_REPO`: where a diagnosis's harness defect is filed for Skuld.
 - `SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS` and `SPIRA_HOLD_DIAGNOSIS_FALLBACK` (`1` mails the concierge and holds on no verdict).
 
 A failed `list-asks` read fails the whole pass: it cannot tell, acts on nothing and keeps the time

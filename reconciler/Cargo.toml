@@ -11,12 +11,6 @@ name = "it"
 path = "tests/it/main.rs"
 required-features = ["integration"]
 
-# one-test-program: it sets the process environment
-[[test]]
-name = "held_lane"
-path = "tests/held_lane.rs"
-required-features = ["integration"]
-
 [package.metadata.spira]
 test-bins = ["bead", "incident", "spira-config", "spira-lc", "testenv"]
 

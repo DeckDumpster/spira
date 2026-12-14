@@ -20,6 +20,7 @@ fn values(shadow: &str, claims: &str, window: &str, fallback: &str) -> Values {
         (WINDOW_KEY, window),
         (DEADLINE_KEY, "900"),
         (FALLBACK_KEY, fallback),
+        (HOME_REPO_KEY, "home-repo"),
     ])
 }
 
@@ -643,15 +644,23 @@ fn kind_word(kind: VerdictKind) -> &'static str {
 
 #[test_id(tllwniw)]
 #[test]
-fn a_harness_verdict_files_an_incident_and_a_missing_input_one_asks_the_operator_and_holds() {
-    let mut run = run(tripped());
+fn a_harness_verdict_files_for_skuld_and_a_missing_input_one_asks_the_operator_and_holds() {
+    let mut store = tripped();
+    store.issues.insert("sp-x".into(), json!([{"id": "sp-x", "external_ref": "github:o/r#7"}]).to_string());
+    let mut run = run(store);
     run.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Harness)), &[]));
     let got = run.pass(NOW + 1000, ok);
-    assert_eq!(got.names(), [OBSERVE, decider::STORE_CALL, CASE, FILE, CASE, CASE, RECORD]);
-    let filing: Filing = serde_json::from_str(&got.named(FILE)[0].input).unwrap();
-    assert_eq!(filing.reference, "hold-diagnosis:sp-x:breaker:10000180");
-    assert_eq!(filing.repo, "spira");
-    assert!(filing.title.starts_with("sp-x held by its breaker: harness defect — the detail"), "{}", filing.title);
+    assert_eq!(got.names(), [OBSERVE, decider::STORE_CALL, CASE, decider::STORE_CALL, CASE, CASE, RECORD]);
+    assert!(got.named("hold-sweep.file").is_empty());
+    let filing = &got.stores()[1];
+    assert_eq!(filing[..3], ["work", "-", "file"].map(String::from));
+    assert!(filing[3].starts_with("sp-x held by its breaker: harness defect — the detail"), "{filing:?}");
+    assert_eq!(filing[4..11], ["--for", "skuld", "--repo", "home-repo", "--no-issue", "--body-file", "-"].map(String::from));
+    let body = &filing[12];
+    assert!(body.starts_with("item: sp-x\n") && body.contains("the detail\nmore") && body.contains("why"), "{body}");
+    let mut retried = super::tests::run(tripped());
+    retried.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Harness)), &["note", "filing"]));
+    assert!(retried.pass(NOW + 1000, ok).stores().is_empty(), "a filing the case records is not made again");
     let mut ask = super::tests::run(tripped());
     ask.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::MissingInput)), &[]));
     let got = ask.pass(NOW + 1000, ok);
@@ -704,7 +713,7 @@ fn a_poison_hold_is_given_to_the_agent_at_its_first_sighting_and_once_per_hold()
     assert!(got.mails().is_empty());
     run.observed.cases.insert(start.case.stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Harness)), &[]));
     let acted = run.pass(NOW + 100, ok);
-    assert_eq!(acted.named(FILE).len(), 1, "the verdict is carried out");
+    assert_eq!(acted.stores()[1][4..6], ["--for", "skuld"].map(String::from), "the verdict is carried out");
     assert!(run.pass(NOW + 200, ok).named(START).is_empty(), "done is done");
 }
 
@@ -937,7 +946,7 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
 #[test]
 fn the_config_reads_the_kill_switch_the_breaker_the_deadline_and_the_fallback_from_the_declared_keys() {
     let cfg = Decide::configure(&values("disk holds", "3", "90", "1")).unwrap();
-    assert_eq!(cfg, Config { shadow: true, breaker: Breaker::new(3, 90), deadline_secs: 900, fallback: true });
+    assert_eq!(cfg, Config { shadow: true, breaker: Breaker::new(3, 90), deadline_secs: 900, fallback: true, home_repo: "home-repo".into() });
     assert!(Decide::configure(&values("*", "3", "90", "0")).unwrap().shadow);
     let other = Decide::configure(&values("disk", "3", "90", " 0 ")).unwrap();
     assert_eq!((other.shadow, other.fallback), (false, false));
