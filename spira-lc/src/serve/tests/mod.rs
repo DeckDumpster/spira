@@ -310,6 +310,12 @@ fn send_spanned(
     send_held(door, sink, argv, body, request_id, None)
 }
 
+/// The receipt of a request a test holds at a step. The store refuses a write begun past receipt
+/// plus the limit, so a runner taken up late would otherwise never reach the step.
+fn held_receipt() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(600) // clock-safe: far ahead, so only the wait cuts
+}
+
 /// [`send`], its deadline starting only once `hold` returns (see [`super::DEADLINE_HOLD`]).
 fn send_cut_after(
     door: &Arc<super::Door>,
@@ -346,10 +352,15 @@ fn send_held(
     let mut got = String::new();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            if let Some(arm) = arm {
-                arm();
-            }
-            super::serve_one(server, sink, std::time::Instant::now(), door)
+            let now = std::time::Instant::now();
+            let received = match arm {
+                Some(arm) => {
+                    arm();
+                    held_receipt()
+                }
+                None => now,
+            };
+            super::serve_received(server, sink, received, now, door)
         });
         (&client).read_to_string(&mut got).unwrap();
     });
