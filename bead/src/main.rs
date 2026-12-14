@@ -3583,49 +3583,48 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
 }
 
 /// Unholds each follow-up whose review hold names `request`, now that nothing of it is left to
-/// apply, or names an earlier request of its chain likewise. While a later redraft is live the
-/// chain has not ended: that redraft's review takes the hold over.
+/// apply. While a later redraft is live the chain has not ended: the hold moves to the redraft.
 fn lift_review_holds(request: &str) -> Result<(), String> {
     let client = lc()?;
     let listed = client.answer(&["list", "--live"]).map_err(String::from)?;
-    let held: Vec<(String, String)> = bead::hold_review::manual_raises(&listed)
+    let held: Vec<String> = bead::hold_review::manual_raises(&listed)
         .into_iter()
-        .filter_map(|(id, why)| Some((id, bead::source_check::held_for(&why)?.to_string())))
+        .filter(|(_, why)| bead::source_check::held_for(why) == Some(request))
+        .map(|(id, _)| id)
         .collect();
     if held.is_empty() {
         return Ok(());
     }
     let (chain, round) = skuld_chain(request)?;
     let live: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
-    let is_live = |id: &String| {
+    let redraft = chain[round..].iter().rev().find(|id| {
         live.iter()
             .any(|r| r["bead_id"].as_str() == Some(id.as_str()))
-    };
-    if chain[round..].iter().any(is_live) {
-        return Ok(());
-    }
-    for (id, named) in held {
-        if !chain[..round].contains(&named) || (named != request && outstanding(&named)?) {
-            continue;
-        }
-        let note =
-            format!("The Skuld review {named} was declined whole: this item stands as filed.");
-        // Noted before the unhold, so a run cut between them is finished by declining again.
-        let row = shown_row(&id).ok_or_else(|| format!("{id} could not be read"))?;
-        if !row.notes.contains(&note) && put_note(&id, &note) != 0 {
-            return Err(format!("{id} was not noted"));
-        }
-        client
-            .answer(&["unhold", &id, "manual", &amender()])
-            .map_err(|e| format!("{id}: {e}"))?;
+    });
+    let note = format!("The Skuld review {request} was declined whole: this item stands as filed.");
+    for id in held {
+        let moved = match redraft {
+            Some(next) => client.answer(&[
+                "hold",
+                &id,
+                "manual",
+                &bead::source_check::hold_why(next),
+                &amender(),
+                "--purpose",
+                "sequence",
+            ]),
+            None => {
+                // Noted before the unhold, so a run cut between them is finished by declining again.
+                let row = shown_row(&id).ok_or_else(|| format!("{id} could not be read"))?;
+                if !row.notes.contains(&note) && put_note(&id, &note) != 0 {
+                    return Err(format!("{id} was not noted"));
+                }
+                client.answer(&["unhold", &id, "manual", &amender()])
+            }
+        };
+        moved.map_err(|e| format!("{id}: {e}"))?;
     }
     Ok(())
-}
-
-fn outstanding(request: &str) -> Result<bool, String> {
-    let row = shown_row(request).ok_or_else(|| format!("{request} could not be read"))?;
-    let session = bead::Session::read(&row.notes, &row.metadata).map_err(|e| e.why(request))?;
-    Ok(bead::source_check::outstanding(&session, &row.metadata))
 }
 
 /// The requests of `request`'s chain, and its place among them counted from 1.
@@ -7819,9 +7818,9 @@ mod tests {
         assert_eq!(lifted(&d), (vec!["sp-f manual".to_string()], vec![]));
     }
 
-    #[test_id(toe0ch9)]
+    #[test_id(t7wcinp)]
     #[test]
-    fn a_review_a_redraft_replaces_keeps_its_hold_for_the_redraft() {
+    fn a_hold_on_a_review_a_live_redraft_replaces_moves_to_the_redraft() {
         let redrafted = r#"[{"id":"sp-req","description":"words","created_at":"1"},{"id":"sp-next","description":"Redraft of: sp-req","created_at":"2"}]"#;
         let live = held_rows(&[
             ("sp-f", bead::source_check::hold_why("sp-req")),
@@ -7830,29 +7829,33 @@ mod tests {
         let (rc, d) = decline(a_declined(), "B", live, redrafted, FOLLOW_UP);
         assert_eq!(rc, 0, "{}", said());
         assert_eq!(lifted(&d), (vec![], vec![]), "{:?}", sent(&d));
+        let moved: Vec<_> = writes(&d)
+            .into_iter()
+            .filter(|(a, _)| a[0] == "hold")
+            .map(|(a, _)| (a[1].clone(), a[3].clone()))
+            .collect();
+        assert_eq!(
+            moved,
+            [("sp-f".to_string(), bead::source_check::hold_why("sp-next"))]
+        );
     }
 
-    #[test_id(t86gokt)]
+    #[test_id(tgywd0z)]
     #[test]
-    fn declining_the_last_redraft_lifts_a_hold_still_naming_the_request_it_redrafted() {
-        let chain = r#"[{"id":"sp-first","description":"words","created_at":"1"},{"id":"sp-req","description":"Redraft of: sp-first","created_at":"2"}]"#;
-        let live = held_rows(&[("sp-f", bead::source_check::hold_why("sp-first"))]);
-        let first = with_metadata(
-            a_declined(),
-            &bead::draft_key(bead::DraftMark::Declined, "B"),
-            "replaced",
+    fn a_review_with_an_amendment_still_held_keeps_its_hold() {
+        let notes = format!("{TWO_DRAFTS}\n### Amend sp-x: C\n\nmore evidence");
+        let row = with_metadata(
+            with_metadata(
+                request_noting(&notes, None),
+                &bead::draft_key(bead::DraftMark::Declined, "A"),
+                "dup",
+            ),
+            &bead::draft_key(bead::DraftMark::Held, "C"),
+            "sp-x",
         );
-        let first = Box::leak(first.replace("sp-req", "sp-first").into_boxed_str());
-        let d = install(vec![
-            ("content show sp-req", 0, a_declined()),
-            ("content show sp-first", 0, first),
-            ("content show sp-f", 0, FOLLOW_UP),
-            ("content list", 0, chain),
-            ("list --live", 0, live),
-        ]);
-        let args = ["--request", "sp-req", "--title", "B", "--reason", "dup"];
-        assert_eq!(decline_over(&args), 0, "{}", said());
-        assert_eq!(lifted(&d).0, ["sp-f manual"], "{:?}", sent(&d));
+        let (rc, d) = decline(row, "B", under_review(), REQUESTS, FOLLOW_UP);
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(lifted(&d), (vec![], vec![]), "{:?}", sent(&d));
     }
 
     #[test_id(tqs7kr0)]
