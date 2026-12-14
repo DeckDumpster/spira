@@ -558,7 +558,7 @@ impl LocalRemote {
             held.into_iter()
                 .map(|(record, id)| crate::fixtures::Left {
                     container: spira_config::pass_fixtures::container(&record),
-                    id,
+                    id: id.unwrap_or_else(|| crate::fixtures::NO_ID.into()),
                     why: "its removal was not confirmed before the pass had to end".into(),
                 })
                 .collect()
@@ -983,20 +983,31 @@ pub fn reap_entry_containers(home: &Path, client: &dyn Fn(&Backend) -> Client) -
 /// The deadline of each call that removes a container.
 const REMOVE_TIMEOUT_SECS: &str = "30";
 
+/// `Ok` only when the daemon answers that it holds no container `reference`, an ID or a name.
+pub(crate) fn confirm_gone(client: &Client, reference: &str) -> Result<(), String> {
+    with_config_dir(client, |scratch| answers_gone(client, scratch, reference))
+}
+
+fn answers_gone(client: &Client, scratch: &Path, reference: &str) -> Result<(), String> {
+    let o = client.call_within(
+        REMOVE_TIMEOUT_SECS,
+        scratch,
+        &["container", "inspect", "--format", "{{.Id}}", reference],
+    )?;
+    if o.status.success() {
+        return Err("the daemon still holds it".into());
+    }
+    if spira_config::pass_fixtures::says_no_such(&String::from_utf8_lossy(&o.stderr)) {
+        return Ok(());
+    }
+    Err(last_line(&o.stderr))
+}
+
 /// `Ok` only when the daemon answers that it holds no container of that id.
 pub(crate) fn remove_confirmed(client: &Client, id: &str) -> Result<(), String> {
     with_config_dir(client, |scratch| {
         let call = |args: &[&str]| client.call_within(REMOVE_TIMEOUT_SECS, scratch, args);
-        let gone = || -> Result<(), String> {
-            let o = call(&["container", "inspect", "--format", "{{.Id}}", id])?;
-            if o.status.success() {
-                return Err("the daemon still holds it".into());
-            }
-            if spira_config::pass_fixtures::says_no_such(&String::from_utf8_lossy(&o.stderr)) {
-                return Ok(());
-            }
-            Err(last_line(&o.stderr))
-        };
+        let gone = || answers_gone(client, scratch, id);
         if gone().is_ok() {
             return Ok(());
         }

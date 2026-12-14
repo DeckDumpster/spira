@@ -326,6 +326,8 @@ fn conf(root: &str) -> Conf {
         target_cap: 0,
         scratch_root: PathBuf::from("s"),
         keep_log: None,
+        pass_home: None,
+        record_up: false,
     }
 }
 
@@ -1820,6 +1822,50 @@ fn up_clears_a_stale_cid_file_and_down_removes_the_cid_file_with_the_owner() {
     f.when(&["container", "exists"], 1, "");
     assert_eq!(down(&f, &["--name", "n1"]), 0);
     assert!(!f.is_file(Path::new("tmp/n1.cid")));
+}
+
+#[test_id(tpwltfu)]
+#[test]
+fn up_asked_to_records_its_fixture_in_a_pass_and_down_drops_it_on_the_daemons_word() {
+    use spira_config::pass_fixtures as records;
+    let pass = testkit::TempDir::new("container-up-on-record");
+    let f = Fake::new();
+    booting(&f);
+    let mut c = conf("h");
+    c.pass_home = Some(pass.path().to_path_buf());
+    let up = |c: &Conf| {
+        let d = Driver { host: &f, conf: c };
+        d.cmd_up(&args(&["--name", "n1", "--checkout", "wt"]))
+    };
+    assert_eq!(up(&c), 0);
+    assert!(records::all(pass.path()).unwrap().is_empty(), "not asked");
+
+    c.record_up = true;
+    assert_eq!(up(&c), 0);
+    let record = records::all(pass.path()).unwrap().remove(0);
+    let run = f.calls_with("run").pop().unwrap();
+    let at = run.iter().position(|a| a == "--cidfile").unwrap();
+    assert_eq!(
+        run[at + 1],
+        records::cid_file(&record).display().to_string()
+    );
+
+    records::set_id(&record, "abc").unwrap();
+    f.when(&["container", "exists"], 1, "");
+    let down = || {
+        let d = Driver { host: &f, conf: &c };
+        d.cmd_down(&args(&["--name", "n1"]))
+    };
+    f.when(&["ps"], 125, "");
+    assert_eq!(down(), 0);
+    assert!(record.exists(), "a failed query is no answer");
+    f.when(&["ps"], 0, "abc");
+    assert_eq!(down(), 0);
+    assert!(record.exists(), "still listed");
+    f.when(&["ps"], 0, "");
+    assert_eq!(down(), 0);
+    assert!(!record.exists());
+    assert!(f.called(&["ps", "-a", "-q", "--filter", "id=abc"]));
 }
 
 #[test_id(t3isdn6)]

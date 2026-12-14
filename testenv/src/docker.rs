@@ -609,8 +609,13 @@ impl ContainerRuntime for Docker {
     }
 
     fn gone(&self, id: &str) -> bool {
-        let o = self.ask(&["container", "inspect", "--format", "{{.Id}}", id]);
-        !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
+        crate::runtime::answers_gone(&self.ask(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            id,
+        ]))
     }
 
     fn exists(&self, name: &str) -> bool {

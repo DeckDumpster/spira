@@ -1,10 +1,13 @@
 //! Removes the testenv fixture containers an ordinary pass recorded under its home
 //! ([`spira_config::pass_fixtures`]), by ID on the daemon each record names.
 
-use crate::host::{remove_confirmed, Client};
+use crate::host::{confirm_gone, remove_confirmed, Client};
 use spira_config::container_backend::Backend;
 use spira_config::pass_fixtures as records;
 use std::path::{Path, PathBuf};
+
+/// Stands for the ID of a record no client wrote one into.
+pub const NO_ID: &str = "(none written)";
 
 /// A container that may still be there; its record stays.
 #[derive(Debug, PartialEq)]
@@ -41,16 +44,19 @@ fn found(home: &Path, ended: Ended) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// The containers a [`reap`] would act on, with the ID of each.
-pub fn held(home: &Path, ended: Ended) -> Vec<(PathBuf, String)> {
+pub fn held(home: &Path, ended: Ended) -> Vec<(PathBuf, Option<String>)> {
     found(home, ended)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|r| records::id(&r).ok().flatten().map(|id| (r, id)))
+        .map(|r| {
+            let id = records::id(&r).ok().flatten();
+            (r, id)
+        })
         .collect()
 }
 
-/// Removes every covered container and drops the records the daemon confirms. Only for a pass
-/// whose script has ended: a record with no ID is one no client got as far as creating.
+/// Removes every covered container and drops the records the daemon confirms. A record with no
+/// ID names nothing to remove: it is dropped only once no container of its name is held.
 pub fn reap(home: &Path, ended: Ended, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
     let found = match found(home, ended) {
         Ok(found) => found,
@@ -66,10 +72,14 @@ pub fn reap(home: &Path, ended: Ended, client: &dyn Fn(&Backend) -> Client) -> V
     for record in found {
         let id = records::id(&record);
         let removed = match &id {
-            Ok(None) => Ok(()),
-            Ok(Some(id)) => records::daemon(&record).and_then(|backend| {
+            Ok(id) => records::daemon(&record).and_then(|backend| {
                 let client = client(&backend);
-                remove_confirmed(&client, id).map_err(|why| client.fault(&why))
+                match id {
+                    Some(id) => remove_confirmed(&client, id),
+                    None => confirm_gone(&client, &records::container(&record))
+                        .map_err(|why| format!("no client wrote its ID: {why}")),
+                }
+                .map_err(|why| client.fault(&why))
             }),
             Err(e) => Err(e.to_string()),
         }
@@ -77,7 +87,7 @@ pub fn reap(home: &Path, ended: Ended, client: &dyn Fn(&Backend) -> Client) -> V
         if let Err(why) = removed {
             left.push(Left {
                 container: records::container(&record),
-                id: id.ok().flatten().unwrap_or_else(|| "(unread)".into()),
+                id: id.ok().flatten().unwrap_or_else(|| NO_ID.into()),
                 why,
             });
         }
@@ -170,12 +180,27 @@ mod tests {
         assert!(record.exists());
     }
 
-    #[test_id(twth87x)]
+    #[test_id(t7cwz2e)]
     #[test]
-    fn a_record_no_client_wrote_an_id_into_is_dropped_without_a_call() {
+    fn a_record_with_no_id_is_dropped_only_once_the_daemon_holds_nothing_of_its_name() {
         let home = testkit::TempDir::new("fixture-reap-no-id");
         let record = records::create(home.path(), "n", 7, &Backend::Podman).unwrap();
-        let none: Runner = Arc::new(|argv: &[String]| panic!("called: {argv:?}"));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let holding: Runner = Arc::new(move |argv: &[String]| {
+            log.lock().unwrap().push(argv.to_vec());
+            Ok(reply(0, "someid", ""))
+        });
+        let left = reap_with(home.path(), holding);
+        assert_eq!((left.len(), left[0].id.as_str()), (1, NO_ID), "{left:?}");
+        assert!(record.exists());
+        let calls = calls.lock().unwrap().clone();
+        assert!(
+            calls.iter().all(|a| a.contains(&"inspect".to_string())),
+            "nothing is removed by name: {calls:?}"
+        );
+
+        let none: Runner = Arc::new(|_| Ok(reply(1, "", "Error: no such container n")));
         assert_eq!(reap_with(home.path(), none), []);
         assert!(!record.exists());
     }

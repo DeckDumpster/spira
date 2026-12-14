@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 /// Set by the ordinary round script to the pass's home; testenv records only when it is set.
 pub const PASS_HOME_ENV: &str = "ROUND_PASS_HOME";
 
+/// Asks `testenv container up` to record what it starts: the round script's own fixture. A
+/// warm spare is booted without it, and outlives the pass.
+pub const RECORD_UP_ENV: &str = "ROUND_PASS_RECORD_UP";
+
 /// Under a pass's home. A directory of its own: the check records beside it are shell files.
 pub const RECORDS: &str = "round-containers/fixtures";
 

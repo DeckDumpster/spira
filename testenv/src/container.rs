@@ -179,6 +179,10 @@ pub struct Conf {
     pub scratch_root: PathBuf,
     /// `image --keep-log`: the build log lives here, outliving its stage.
     pub keep_log: Option<PathBuf>,
+    /// The home of the ordinary pass this runs inside.
+    pub pass_home: Option<PathBuf>,
+    /// Whether `up` records what it starts under `pass_home`.
+    pub record_up: bool,
 }
 
 /// SPIRA_TESTENV_CPUS: trimmed and kept only when it parses as a positive number — a given
@@ -209,6 +213,13 @@ impl Conf {
             scratch_root: crate::worktree::scratch_root(&cfg(crate::worktree::SCRATCH_ROOT_KEY)?)?,
             harness,
             keep_log: None,
+            pass_home: src
+                .get(spira_config::pass_fixtures::PASS_HOME_ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            record_up: src
+                .get(spira_config::pass_fixtures::RECORD_UP_ENV)
+                .is_some_and(|v| !v.is_empty()),
         })
     }
 
@@ -1325,6 +1336,20 @@ impl Driver<'_> {
         // podman refuses a cidfile that exists.
         let own_cid = self.cid_file(&name);
         self.host.remove(&own_cid);
+        if id_file.is_none() && self.conf.record_up {
+            if let Some(pass) = &self.conf.pass_home {
+                use spira_config::pass_fixtures as records;
+                match records::create(pass, &name, self.host.parent_pid(), self.host.backend()) {
+                    Ok(record) => id_file = Some(records::cid_file(&record)),
+                    Err(e) => {
+                        self.err(&format!(
+                            "testenv: cannot record {name} under the pass's home: {e}"
+                        ));
+                        return 1;
+                    }
+                }
+            }
+        }
         // A pass's record takes the ID from the client itself, as soon as the container exists.
         let cid = id_file.unwrap_or_else(|| own_cid.clone());
         self.host.remove(&cid);
@@ -1544,12 +1569,41 @@ impl Driver<'_> {
             self.host.remove(&self.cid_file(&name));
             self.host.remove(&self.backend_record_file(&name));
         }
+        self.forget_pass_records(&name);
         if let Some(base) = volumes_of.as_deref().or(volumes.then_some(name.as_str())) {
             self.pq(&["volume", "rm", &format!("{base}-cargo-reg")]);
             self.pq(&["volume", "rm", &format!("{base}-cargo-git")]);
             self.pq(&["volume", "rm", &format!("{base}-state")]);
         }
         0
+    }
+
+    /// Drops the pass's records of `name` whose container the daemon answers it no longer holds.
+    fn forget_pass_records(&self, name: &str) {
+        use spira_config::pass_fixtures as records;
+        let Some(pass) = &self.conf.pass_home else {
+            return;
+        };
+        for record in records::all(pass).unwrap_or_default() {
+            if records::container(&record) != name {
+                continue;
+            }
+            let filter = match records::id(&record) {
+                Ok(Some(id)) => format!("id={id}"),
+                Ok(None) if self.docker() => format!("name=^/{name}$"),
+                Ok(None) => format!("name=^{name}$"),
+                Err(_) => continue,
+            };
+            // A query that lists nothing and succeeds is an answer; a failed one is not.
+            let (rc, listed) = self
+                .host
+                .engine(&sv(&["ps", "-a", "-q", "--filter", &filter]), Io::Quiet);
+            if rc == 0 && listed.trim().is_empty() {
+                if let Err(e) = records::remove(&record) {
+                    self.err(&format!("testenv: cannot drop {}: {e}", record.display()));
+                }
+            }
+        }
     }
 
     pub fn exec_args(name: &str, user: &str, cmd: &[String]) -> Vec<String> {

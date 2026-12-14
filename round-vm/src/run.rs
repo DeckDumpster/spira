@@ -1516,7 +1516,7 @@ fi
 # network and security profile are the ones every suite's fixture gets.
 probe_red() { echo "round-vm: $1: $2" >&2; exit 3; }
 probe_fixture="spira-probe-$$-$t_start"
-probe_up="$(testenv container up --no-build --name "$probe_fixture" --checkout "$HOME/round-work" 2>&1)" ||
+probe_up="$(ROUND_PASS_RECORD_UP=1 testenv container up --no-build --name "$probe_fixture" --checkout "$HOME/round-work" 2>&1)" ||
     probe_red BWRAP-PROBE-START-FAILED "the fixture did not start from localhost/spira-testenv:$tag: $probe_up"
 # `up` does not wait for the whole user session, so ask until it is there or the wait is spent.
 probe_session_up() {
@@ -6298,6 +6298,17 @@ mod tests {
         assert!(progress_refusal("b1", Some(2), b"", b"").contains("said nothing"));
     }
     use super::*;
+
+    #[test_id(to5mjnj)]
+    #[test]
+    fn the_round_script_asks_for_its_probe_fixture_to_be_recorded() {
+        let up = format!(
+            "{}=1 testenv container up ",
+            spira_config::pass_fixtures::RECORD_UP_ENV
+        );
+        assert!(REMOTE_SCRIPT.contains(&up));
+        assert_eq!(REMOTE_SCRIPT.matches("testenv container up ").count(), 1);
+    }
 
     #[test_id(tra34kz)]
     #[test]
