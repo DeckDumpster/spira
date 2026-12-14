@@ -2,7 +2,7 @@
 //! attribution reruns.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use batcher::core::Member;
 use batcher::drive::{MainKind, MainPoll, RoundRunner};
@@ -215,18 +215,17 @@ impl Fixture {
     }
 }
 
-/// Polls the corpus to its end; the bound only ends a hang.
+/// Polls the corpus to its end; the count only ends a hang.
 fn corpus(r: &mut VmRunner<'_>) -> Result<MainPoll, String> {
     r.start_main(MainKind::Corpus, &["a".to_string()])?;
-    let began = Instant::now();
-    loop {
+    for _ in 0..2400 {
         let polled = r.poll_main()?;
         if polled.done.is_some() {
             return Ok(polled);
         }
-        assert!(began.elapsed() < Duration::from_secs(120), "no corpus end");
         r.wait();
     }
+    panic!("the corpus never ended");
 }
 
 fn place(r: &VmRunner<'_>) -> String {
