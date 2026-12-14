@@ -307,7 +307,7 @@ fn send_spanned(
     body: Option<&str>,
     request_id: Option<&str>,
 ) -> (i32, String) {
-    send_held(door, sink, argv, body, request_id, None)
+    send_held(door, sink, argv, body, request_id, std::time::Instant::now)
 }
 
 /// The receipt of a request a test holds at a step. The store refuses a write begun past receipt
@@ -324,16 +324,20 @@ fn send_cut_after(
     hold: impl FnOnce() + Send + 'static,
 ) -> (i32, String) {
     let arm = move || super::DEADLINE_HOLD.with(|h| *h.borrow_mut() = Some(Box::new(hold)));
-    send_held(door, None, argv, None, request_id, Some(Box::new(arm)))
+    send_held(door, None, argv, None, request_id, move || {
+        arm();
+        held_receipt()
+    })
 }
 
+/// One request over a socket pair; `receipt` runs on the serving thread and says when it was received.
 fn send_held(
     door: &Arc<super::Door>,
     sink: Option<&spira_otel::Sink>,
     argv: &[&str],
     body: Option<&str>,
     request_id: Option<&str>,
-    arm: Option<Box<dyn FnOnce() + Send>>,
+    receipt: impl FnOnce() -> std::time::Instant + Send,
 ) -> (i32, String) {
     use std::io::{Read, Write};
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
@@ -353,14 +357,7 @@ fn send_held(
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let now = std::time::Instant::now();
-            let received = match arm {
-                Some(arm) => {
-                    arm();
-                    held_receipt()
-                }
-                None => now,
-            };
-            super::serve_received(server, sink, received, now, door)
+            super::serve_received(server, sink, receipt(), now, door)
         });
         (&client).read_to_string(&mut got).unwrap();
     });

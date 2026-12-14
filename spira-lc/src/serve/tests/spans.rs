@@ -451,35 +451,31 @@ fn a_span_cut_at_its_deadline_says_where_its_time_went() {
     }
 }
 
-/// One write through `serve_received`, received `ago` before it is served and worked by nothing
-/// until it has been answered: the cut and every stage are then decided without a race.
+/// One write received `ago` before it is served and worked by nothing until it has been answered:
+/// the cut and every stage are then decided without a race.
 fn cut_of_a_request_received(sink: &Spans, ago: Duration, request_id: Option<&str>) {
-    use std::io::{Read, Write};
     let (release, parked) = std::sync::mpsc::channel::<()>();
     let parked = Mutex::new(parked);
     let work: super::Work = Arc::new(move |_| {
         let _ = parked.lock().unwrap().recv();
         crate::callers::Answer::default()
     });
-    let door = super::Door {
+    let door = Arc::new(super::Door {
         ledger: super::Ledger::new(Duration::from_secs(60)),
         work,
         deadlines: fifty_ms(),
         task_reads: None,
-    };
-    let argv = ["content", "note", "sp-a", "x", "--writer", "bead.sh"].map(String::from);
-    let head =
-        spira_store::lc_call::request_head(&argv, None, &Default::default(), None, request_id)
-            .unwrap();
-    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
-    (&client).write_all(format!("{head}\n").as_bytes()).unwrap();
-    let now = std::time::Instant::now();
-    let received = now.checked_sub(ago).unwrap();
-    super::serve_received(server, Some(&sink.sink), received, now, &door);
+    });
+    let cut = send_held(
+        &door,
+        Some(&sink.sink),
+        &["content", "note", "sp-a", "x", "--writer", "bead.sh"],
+        None,
+        request_id,
+        move || std::time::Instant::now().checked_sub(ago).unwrap(),
+    );
+    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
     drop(release);
-    let mut got = String::new();
-    (&client).read_to_string(&mut got).unwrap();
-    assert!(got.contains("cannot tell: deadline"), "{got}");
 }
 
 fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span, waited: Duration) {
