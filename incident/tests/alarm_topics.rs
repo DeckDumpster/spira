@@ -154,7 +154,6 @@ fn a_clear_the_broker_never_took_keeps_the_entry_for_another_try() {
 fn the_command_line_clears_the_alarm_a_detector_names() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-cli"));
     let state = d.join("incident-alarms.tsv");
-    note(&on(&broker), &state, REFERENCE, "DOLT DROP").unwrap();
     let env = spira_config::process::fixture_metrics_env(
         &d,
         "",
@@ -172,9 +171,17 @@ fn the_command_line_clears_the_alarm_a_detector_names() {
             .envs(env.clone())
             .env("SPIRA_RELEASE", d.join("release"))
             .env("HOME", d.path())
+            .env("SPIRA_INCIDENT_REF", REFERENCE)
             .output()
             .unwrap()
     };
+    let raised = run(&["alarm", "DOLT DROP", "-"]);
+    assert_eq!(
+        String::from_utf8_lossy(&raised.stdout),
+        "noted\n",
+        "{}",
+        String::from_utf8_lossy(&raised.stderr)
+    );
 
     let usage = run(&["alarm", "--clear"]);
     assert_eq!(usage.status.code(), Some(2));
