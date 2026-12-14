@@ -145,6 +145,7 @@ fn a_container_started_with_cpus_gets_that_quota() {
     let shared = Shared::new(&run);
     let tag = Tag(&daemon, format!("localhost/{run}"));
     let image = image(&daemon, &shared.0, &tag.1);
+    let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
     let quota = done(
         &daemon,
         &[
@@ -156,7 +157,7 @@ fn a_container_started_with_cpus_gets_that_quota() {
             "2",
             &image,
             "cat",
-            "/sys/fs/cgroup/cpu.max",
+            &cpu_max,
         ],
     );
     assert_eq!(quota, "200000 100000");

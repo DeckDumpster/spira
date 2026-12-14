@@ -288,6 +288,7 @@ impl Docker {
     /// daemon that does not vouch for itself is asked what a `--cpus` container really got.
     fn applies_cpus(&self, image_id: &str) -> bool {
         let label = format!("{OWNER_LABEL}=cpu-limit-probe");
+        let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
         let answer = self.cli.query(
             &args(&[
                 "run",
@@ -301,8 +302,7 @@ impl Docker {
                 "--entrypoint",
                 "cat",
                 image_id,
-                // not a path: read inside the probe container
-                "/sys/fs/cgroup/cpu.max",
+                &cpu_max,
             ]),
             Some(Instant::now() + CPU_PROBE_TIMEOUT),
         );
