@@ -37,7 +37,7 @@ nothing enables it; something else starts it when needed.
 | `spira-metrics-logs.service` | `metrics-stack.sh logs`: the log store container. | service (`notify`, always restarted) | enabled | user |
 | `spira-metrics-collector.service` | `metrics-stack.sh collector`: the telemetry collector container. Ordered after the two stores. | service (`notify`, always restarted) | enabled | user |
 | `spira-metrics-grafana.service` | `metrics-stack.sh grafana`: the dashboard container. Ordered after the two stores. | service (`notify`, always restarted) | enabled | user |
-| `spira-test-docker.service` | `podman system service`: a rootless Docker-compatible socket over a store of its own, for round tests that need a real daemon. | service (`exec`, always restarted) | enabled | user |
+| `spira-test-docker.service` | `test-docker-daemon.sh`, which execs the host's `podman system service`: a rootless Docker-compatible socket over a store of its own, for round tests that need a real daemon. | service (`exec`, always restarted) | enabled | user |
 | `sccache-dav.service` | `sccache-dav.sh`, which runs `sccache-dav`, the shared compilation cache over WebDAV. Address and storage root are set on the unit. | service (`simple`, always restarted) | enabled when the cache address key is set | user |
 | `cockpit-ensure.service` | `layout ensure`, which repairs the cockpit terminal layout. | oneshot, on demand | the scheduler's `cockpit.ensure` task | user |
 | `concierge.service` | `concierge.sh start`, which brings up the Concierge session if it is gone. | oneshot, on demand | the scheduler's `concierge.ensure` task | user |

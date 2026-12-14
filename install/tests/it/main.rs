@@ -6,3 +6,4 @@ mod no_build;
 mod no_config;
 mod owned;
 mod seed_writer;
+mod shipped_programs;
