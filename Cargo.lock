@@ -1203,18 +1203,23 @@ dependencies = [
  "libc",
  "lifecycle",
  "mail",
+ "regex",
  "release",
  "runtime",
  "serde_json",
  "serde_yaml",
+ "source-reads",
  "spira-config",
+ "spira-lint",
  "spira-otel",
  "spira-store",
  "spira-sub",
  "spira-test-id",
  "system-paths",
  "testkit",
+ "toml",
  "watchdog",
+ "workspace-members",
 ]
 
 [[package]]
