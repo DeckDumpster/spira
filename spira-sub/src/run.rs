@@ -1,5 +1,5 @@
 //! `spira-sub run`: the one broker connection, the control socket over it and the set file.
-//! Nothing here wakes on a timer while no batch is pending and the broker answers.
+//! While no batch is pending and the broker answers, only the gauge heartbeat wakes on a timer.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
@@ -46,6 +46,10 @@ pub const DELIVERIES: &str = "spira_sub_deliveries";
 pub const SUBSCRIPTIONS: &str = "spira_sub_subscriptions";
 pub const COMMANDS: &str = "spira_sub_control_commands";
 pub const UNDELIVERED: &str = "spira_sub_undelivered";
+pub const ACKING_READER: &str = "spira_sub_acking_reader";
+pub const OLDEST_UNACKED_SENT: &str = "spira_sub_oldest_unacked_sent_seconds";
+/// The reader gauges are pushed this often while unchanged, so a stopped process goes stale.
+const HEARTBEAT: Duration = Duration::from_secs(60);
 
 pub struct Options {
     pub name: String,
@@ -101,52 +105,78 @@ enum Happened {
     Held,
 }
 
-/// One thing that happened, and what was held once it had.
-struct Sample {
-    what: Happened,
-    subscriptions: usize,
-    unacked: usize,
+/// What the pushing thread is woken with.
+enum Sample {
+    /// One thing that happened, and what was held once it had.
+    Happened {
+        what: Happened,
+        subscriptions: usize,
+        unacked: usize,
+    },
+    Reader(ReaderGauges),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ReaderGauges {
+    acking: bool,
+    oldest_unacked_sent_ms: Option<u64>,
 }
 
 /// Pushes from its own thread, woken only by a sample, so a slow store delays no delivery.
-fn telemetry(sink: Option<MetricsSink>, name: String) -> Option<SyncSender<Sample>> {
-    let sink = sink?;
+fn telemetry(
+    mut push: impl FnMut(&[Point], &[(&str, &str)]) + Send + 'static,
+    name: String,
+) -> Option<SyncSender<Sample>> {
     let (tx, rx) = sync_channel::<Sample>(1024);
     let spawned = std::thread::Builder::new()
         .name("spira-sub-otel".into())
         .spawn(move || {
             for sample in rx {
-                let (count, command) = match sample.what {
-                    Happened::Delivered(n) => (
-                        Some(Point::Count {
-                            name: DELIVERIES,
-                            value: n as u64,
-                        }),
-                        None,
-                    ),
-                    Happened::Command(command) => (
-                        Some(Point::Count {
-                            name: COMMANDS,
-                            value: 1,
-                        }),
-                        Some(command),
-                    ),
-                    Happened::Held => (None, None),
-                };
                 let mut labels = vec![("subscriber", name.as_str())];
-                labels.extend(command.map(|c| ("command", c)));
-                let gauges = [
-                    (SUBSCRIPTIONS, sample.subscriptions),
-                    (UNDELIVERED, sample.unacked),
-                ];
-                let points: Vec<Point> = count
-                    .into_iter()
-                    .chain(gauges.map(|(name, held)| Point::Gauge {
-                        name,
-                        value: held as f64,
-                    }))
-                    .collect();
-                sink.push(&points, &labels);
+                let gauge = |name, value| Point::Gauge { name, value };
+                let points: Vec<Point> = match sample {
+                    Sample::Happened {
+                        what,
+                        subscriptions,
+                        unacked,
+                    } => {
+                        let (count, command) = match what {
+                            Happened::Delivered(n) => (
+                                Some(Point::Count {
+                                    name: DELIVERIES,
+                                    value: n as u64,
+                                }),
+                                None,
+                            ),
+                            Happened::Command(command) => (
+                                Some(Point::Count {
+                                    name: COMMANDS,
+                                    value: 1,
+                                }),
+                                Some(command),
+                            ),
+                            Happened::Held => (None, None),
+                        };
+                        labels.extend(command.map(|c| ("command", c)));
+                        count
+                            .into_iter()
+                            .chain([
+                                gauge(SUBSCRIPTIONS, subscriptions as f64),
+                                gauge(UNDELIVERED, unacked as f64),
+                            ])
+                            .collect()
+                    }
+                    Sample::Reader(reader) => vec![
+                        gauge(ACKING_READER, f64::from(u8::from(reader.acking))),
+                        gauge(
+                            OLDEST_UNACKED_SENT,
+                            reader
+                                .oldest_unacked_sent_ms
+                                .map_or(0.0, |ms| ms as f64 / 1000.0),
+                        ),
+                    ],
+                };
+                push(&points, &labels);
             }
         });
     spawned.ok().map(|_| tx)
@@ -191,6 +221,8 @@ struct State {
     told: Option<String>,
     /// What a replay has sent and is yet to be logged.
     owed: Owed,
+    /// The reader gauges last handed to be pushed, and when.
+    gauged: Option<(ReaderGauges, u64)>,
 }
 
 /// How the set file's new text reaches disk.
@@ -293,11 +325,46 @@ impl State {
             entered,
             told: None,
             owed: Owed::default(),
+            gauged: None,
         }
     }
 
     fn acking_reader(&self) -> bool {
         self.readers.iter().any(Reader::receiving)
+    }
+
+    fn reader_gauges(&self) -> ReaderGauges {
+        let acking = self.acking_reader();
+        ReaderGauges {
+            acking,
+            oldest_unacked_sent_ms: self.core.oldest_unacked_ms().filter(|_| acking),
+        }
+    }
+
+    /// When the reader gauges are due again though unchanged.
+    fn heartbeat_due_ms(&self) -> Option<u64> {
+        let (_, at) = self.gauged?;
+        Some(at.saturating_add(HEARTBEAT.as_millis() as u64))
+    }
+
+    /// When a batch, a going or a reading judgement is next due.
+    fn due_ms(&self) -> Option<u64> {
+        let timers = self
+            .core
+            .next_due_ms()
+            .filter(|_| self.mode() != Mode::Nobody);
+        [timers, self.observers_due_ms(), self.reading_due_ms()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// When the timing thread must next wake by itself: for what is due, or the heartbeat.
+    fn wake_ms(&self) -> Option<u64> {
+        self.due_ms()
+            .into_iter()
+            .chain(self.heartbeat_due_ms())
+            .min()
     }
 
     /// When the longest-waiting line makes an attached reader unconfirmed.
@@ -435,11 +502,26 @@ impl Server {
 
     fn sample(&self, state: &State, what: Happened) {
         if let Some(tx) = &self.telemetry {
-            let _ = tx.try_send(Sample {
+            let _ = tx.try_send(Sample::Happened {
                 what,
                 subscriptions: state.core.len(),
                 unacked: state.core.unacked(),
             });
+        }
+    }
+
+    /// Hands the reader gauges to be pushed when they changed or the heartbeat is due.
+    fn gauge_reader(&self, state: &mut State) {
+        let Some(tx) = &self.telemetry else { return };
+        let (gauges, now) = (state.reader_gauges(), state.core.now_ms());
+        // A clock stepped back would otherwise hold the heartbeat for the size of the step.
+        let fresh = state.gauged.is_some_and(|(told, at)| {
+            told == gauges && at <= now && now - at < HEARTBEAT.as_millis() as u64
+        });
+        if !fresh {
+            // One the full queue drops is made good by the next heartbeat.
+            let _ = tx.try_send(Sample::Reader(gauges));
+            state.gauged = Some((gauges, now));
         }
     }
 
@@ -492,6 +574,7 @@ impl Server {
 
     /// Judges the reading state and publishes it, retained, when this connection lacks it.
     fn tell_reading(&self, state: &mut State) {
+        self.gauge_reader(state);
         let reading = state.reading();
         state.entered = (reading.state, reading.since_ms);
         let Some(client) = &state.client else { return };
@@ -940,22 +1023,16 @@ impl Server {
         Ok(())
     }
 
-    /// Fires due goings and due batches, and judges a reading deadline: asleep for good
-    /// while there is none pending, or nobody to tell.
+    /// Fires due goings and due batches, judges a reading deadline and keeps the reader gauges
+    /// fresh: with nowhere to push them, asleep for good while nothing is pending.
     fn timers(&self) {
         let mut state = self.lock();
         loop {
-            let timers = state
-                .core
-                .next_due_ms()
-                .filter(|_| state.mode() != Mode::Nobody);
-            let due = [timers, state.observers_due_ms(), state.reading_due_ms()]
-                .into_iter()
-                .flatten()
-                .min();
+            self.gauge_reader(&mut state);
+            let due = state.due_ms();
             let now = state.core.now_ms();
-            state = match due {
-                Some(at) if at <= now => {
+            state = match state.wake_ms() {
+                Some(_) if due.is_some_and(|due| due <= now) => {
                     let mode = state.mode();
                     let out = state.core.flush_due(mode);
                     self.apply(&mut state, out);
@@ -963,7 +1040,7 @@ impl Server {
                     state
                 }
                 Some(at) => {
-                    let sleep = Duration::from_millis(at - now).min(TIMER_SLICE);
+                    let sleep = Duration::from_millis(at.saturating_sub(now)).min(TIMER_SLICE);
                     self.changed
                         .wait_timeout(state, sleep)
                         .unwrap_or_else(|e| e.into_inner())
@@ -1161,7 +1238,12 @@ pub fn run(options: Options) -> Result<(), String> {
         .map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
     let store = LcClient::configured();
     let server = Arc::new(Server {
-        telemetry: telemetry(options.metrics, options.name.clone()),
+        telemetry: options.metrics.and_then(|sink| {
+            telemetry(
+                move |points, labels| sink.push(points, labels),
+                options.name.clone(),
+            )
+        }),
         name: options.name,
         set,
         run: options.run,
@@ -1679,6 +1761,101 @@ mod tests {
         );
     }
 
+    /// A server pushing to `pushed`, one `(name, value, subscriber)` per point, with its
+    /// timing thread running.
+    fn gauged(dir: &Path, clock: &VirtualClock) -> (Arc<Server>, Receiver<Pushed>) {
+        let core = Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO);
+        let mut server = server(dir, core);
+        let (tx, pushed) = sync_channel(64);
+        server.telemetry = telemetry(
+            move |points, labels| {
+                for point in points {
+                    let Point::Gauge { name, value } = *point else {
+                        continue;
+                    };
+                    if name == ACKING_READER || name == OLDEST_UNACKED_SENT {
+                        tx.send((name.to_string(), value, labels[0].1.to_string()))
+                            .unwrap();
+                    }
+                }
+            },
+            "t".to_string(),
+        );
+        let server = Arc::new(server);
+        let timing = server.clone();
+        std::thread::spawn(move || timing.timers());
+        (server, pushed)
+    }
+
+    type Pushed = (String, f64, String);
+
+    /// The next push of the two reader gauges, as `(acking, oldest)`.
+    fn next_push(pushed: &Receiver<Pushed>) -> (f64, f64) {
+        // A hang guard only: the push is the signal.
+        let next = || pushed.recv_timeout(Duration::from_secs(5)).expect("a push");
+        let (acking, oldest) = (next(), next());
+        assert_eq!(
+            (acking.0.as_str(), oldest.0.as_str()),
+            (ACKING_READER, OLDEST_UNACKED_SENT)
+        );
+        assert_eq!((acking.2.as_str(), oldest.2.as_str()), ("t", "t"));
+        (acking.1, oldest.1)
+    }
+
+    #[test_id(t5tjeoj)]
+    #[test]
+    fn the_reader_gauges_follow_an_attach_a_delivery_and_its_ack() {
+        let dir = TempDir::new("sub-gauges");
+        let clock = VirtualClock::new(1_000_000);
+        let (server, pushed) = gauged(&dir, &clock);
+        assert_eq!(next_push(&pushed), (0.0, 0.0), "nobody attached");
+        server
+            .lock()
+            .core
+            .add("release/active", "", false, Mode::Nobody)
+            .unwrap();
+
+        let (reader, lines) = server.attach(Request::Receive { session: None }, None);
+        assert_eq!(next_push(&pushed), (1.0, 0.0), "attached, nothing owed");
+
+        clock.advance(5_000);
+        server.received("release/active", br#"{"release":"r1"}"#, true);
+        assert_eq!(next_push(&pushed), (1.0, 1005.0), "sent and unacked");
+
+        clock.advance(5_000);
+        let sent: Delivery = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+        let ack = serde_json::to_string(&Request::Ack { seq: sent.seq }).unwrap() + "\n";
+        server.take_acks(&mut ack.as_bytes());
+        assert_eq!(next_push(&pushed), (1.0, 0.0), "acked");
+
+        server.detach(reader);
+        assert_eq!(next_push(&pushed), (0.0, 0.0), "gone");
+    }
+
+    #[test_id(tpbpq2n)]
+    #[test]
+    fn the_reader_gauges_are_pushed_again_each_minute_that_nothing_happens() {
+        let dir = TempDir::new("sub-heartbeat");
+        let clock = VirtualClock::new(1_000_000);
+        let (server, pushed) = gauged(&dir, &clock);
+        assert_eq!(next_push(&pushed), (0.0, 0.0));
+        let (_, _lines) = server.attach(Request::Receive { session: None }, None);
+        assert_eq!(next_push(&pushed), (1.0, 0.0));
+
+        for pushed_at in [1_000_000, 1_061_000] {
+            let state = server.lock();
+            assert_eq!(
+                state.wake_ms(),
+                Some(pushed_at + 60_000),
+                "nothing pending, and the timing thread wakes by itself"
+            );
+            clock.advance(61_000);
+            server.changed.notify_all();
+            drop(state);
+            assert_eq!(next_push(&pushed), (1.0, 0.0), "unchanged, pushed again");
+        }
+    }
+
     #[test_id(t7ec4a4)]
     #[test]
     fn a_delivery_is_counted_by_its_ack_and_a_line_only_a_follow_got_is_never_counted() {
@@ -1695,8 +1872,11 @@ mod tests {
         let counted = || {
             samples
                 .try_iter()
-                .filter(|s| !matches!(s.what, Happened::Command(_)))
-                .map(|s| (s.what, s.unacked))
+                .filter_map(|s| match s {
+                    Sample::Happened { what, unacked, .. } => Some((what, unacked)),
+                    Sample::Reader(_) => None,
+                })
+                .filter(|(what, _)| !matches!(what, Happened::Command(_)))
                 .collect::<Vec<_>>()
         };
         let say = |release: &str| {
