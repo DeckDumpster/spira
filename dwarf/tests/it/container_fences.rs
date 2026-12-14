@@ -1698,14 +1698,9 @@ fn an_interrupted_drill_leaves_no_container_and_no_scratch() {
     for b in BOTH {
         let rig = drill_rig(b);
         write(rig.dir.join("rules"), "");
-        rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
+        // A drill file alone is no load input, so the drill is the only thing running.
+        rig.commit("spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml");
         let reading = follower(&rig);
-        // The load before the drill must not be what speaks on the follower's pipe.
-        std::fs::remove_file(rig.tree.join("spira/metrics/grafana/dashboards/d.json")).unwrap();
-        write(
-            rig.tree.join("spira/metrics/grafana/dashboards/d.json"),
-            "{}\n",
-        );
         let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
         let mut child = rig
             .command(
@@ -1717,6 +1712,8 @@ fn an_interrupted_drill_leaves_no_container_and_no_scratch() {
             .spawn()
             .unwrap();
         assert!(heard(&reading).is_some());
+        let drill = format!("spira-alert-drill-{}-", child.id());
+        assert_eq!(rig.state(), [format!("{drill}g0"), format!("{drill}v0")]);
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         assert_eq!(child.wait().unwrap().code(), Some(130));
         rig.assert_nothing_left();
