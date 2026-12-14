@@ -1148,7 +1148,7 @@ unit_stream() {
         /^ *Starting [0-9]+ tests? / { if (!later) { total = $2 + 0; dirty = 1; publish(1) } next }
         match($0, /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) {
             n = substr($0, RLENGTH + 1); st = $1; split(substr($0, 1, RLENGTH), c, /[()\/]/); if (!later) { k = c[2] + 0; total = c[3] + 0 }
-            if (st != "PASS" && st != "LEAK" && st != "FLAKY" && st != "SKIP") { reds = reds " " n; printf "round-vm: UNIT-TEST %s %s (%d/%d)\n", n, st, c[2], c[3] > "/dev/stderr"; fflush("/dev/stderr") }
+            if (st != "PASS" && st != "LEAK" && st != "FLAKY" && st != "SKIP" && !(later && index(reds " ", " " n " "))) { reds = reds " " n; printf "round-vm: UNIT-TEST %s %s (%d/%d)\n", n, st, c[2], c[3] > "/dev/stderr"; fflush("/dev/stderr") }
             dirty = 1; publish(0); next }
         /^ *Running / { bin = $0; if (match(bin, /\(.*\)/)) { bin = substr(bin, RSTART + 1, RLENGTH - 2); sub(/.*\//, "", bin); sub(/-[0-9a-f]+$/, "", bin) } else { sub(/^ *Running /, "", bin) } cur = bin; next }
         /^ *Doc-tests / { cur = "doc-tests " $2; next }
@@ -1184,17 +1184,17 @@ test_phase_bound() {
 # In each nextest reader, a "[" at column 18, 22, … is a log some test quoted (nextest's own is at 14).
 # A log may hold several runs: each is read from its "Starting" line (4 spaces; a quoted one has more)
 # to its summary, which repeats the reds.
-# "<STATUS> <test>" per red test of a nextest log.
+# "<STATUS> <test>" per red test of a nextest log, once each: two runs can hold the same test.
 nextest_reds() {
     awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
          /^    Starting [0-9]+ tests? / { summed = 0 } /^ *Summary \[/ { summed = 1 } summed { next }
-         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
+         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); t = substr($0, RLENGTH + 1); if (!seen[head[n], t]++) print $1, t, head[n] }' "$1"
 }
 # "<STATUS> <binary> <test>" per red test of a nextest log, a timed-out test's stall-capture lines under its own.
 nextest_red_lines() {
     awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
          /^    Starting [0-9]+ tests? / { summed = 0; cap = 0 } /^ *Summary \[/ { summed = 1 } summed { next }
-         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, head[n], substr($0, RLENGTH + 1); cap = ($1 == "TIMEOUT"); next }
+         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); t = substr($0, RLENGTH + 1); cap = 0; if (!seen[head[n], t]++) { print $1, head[n], t; cap = ($1 == "TIMEOUT") } next }
          /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { cap = 0 }
          cap && /^ *stall-capture:/ { sub(/^ */, ""); print "    " $0 }' "$1"
 }
@@ -6764,6 +6764,25 @@ mod tests {
                 && !kept.contains("Deleted Images"),
             "{kept}"
         );
+    }
+
+    #[test_id(tylyyj1)]
+    #[test]
+    fn a_test_red_in_both_nextest_runs_of_a_log_is_counted_and_listed_once() {
+        let red = "        FAIL [   0.010s] (1/1) round-vm::it rootless_docker::ungated\n";
+        let run = format!("    Starting 1 test across 1 binary\n{red}     Summary [   0.010s] 1 test run: 0 passed, 1 failed\n{red}");
+        let log = format!("{run}{run}");
+        let (out, _) = red_phase_files(&log, "");
+        assert!(out.contains("failures=1\n"), "{out}");
+        let head = out.split("--- last output").next().unwrap();
+        for line in [
+            "test rootless_docker::ungated ... FAILED",
+            "FAIL round-vm::it rootless_docker::ungated",
+        ] {
+            assert_eq!(head.lines().filter(|l| *l == line).count(), 1, "{out}");
+        }
+        let (prog, said) = stream_with_clock(&log, 0);
+        assert_eq!(prog, "1 1 rootless_docker::ungated\n", "{said}");
     }
 
     #[test_id(tu4pk74)]
