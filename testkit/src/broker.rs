@@ -97,7 +97,7 @@ impl Process {
             .socket
             .as_deref()
             .and_then(Path::to_str)
-            .expect("stop_clean needs a `listener 0 <socket>` line in the config");
+            .expect("a CONNECT needs a `listener 0 <socket>` line in the config");
         let mut options = MqttOptions::new(client_id(), socket, 0);
         options.set_transport(Transport::Unix);
         options.set_keep_alive(Duration::ZERO);
@@ -386,7 +386,7 @@ pub struct Broker {
 }
 
 impl Broker {
-    /// A running broker: its listener accepts by the time this returns.
+    /// A running broker: it has answered a CONNECT by the time this returns.
     pub fn up() -> Broker {
         let dir = TempDir::new("mq");
         let socket = dir.join("s");
@@ -420,7 +420,10 @@ impl Broker {
 
     fn start(&mut self) {
         assert!(self.child.is_none(), "the broker is already running");
-        self.child = Some(Process::start(&self.dir, &self.dir.join("mosquitto.conf")));
+        let process = Process::start(&self.dir, &self.dir.join("mosquitto.conf"));
+        // Ready precedes the main loop; a loaded host's gap must not count against a client's deadline.
+        process.answers();
+        self.child = Some(process);
     }
 
     /// Kills the broker: a killed broker writes nothing, so every retained value is gone with it.
