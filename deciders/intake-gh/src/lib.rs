@@ -4,7 +4,7 @@
 //! the registry are the observe's answer (`intake.gh.observe`, a request); each filing, note,
 //! close, mail and topic publish is a request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::Watching;
 use decider::{Ask, Decider, Decision, Event, ForgeKind, Input, Row, Values};
@@ -40,7 +40,12 @@ pub const EFFECTS: &[&str] = &[
     decider::PUBLISH,
 ];
 
+/// The wait before the first retry of a failed read; each later one doubles it.
 pub const RETRY_MS: u64 = 60_000;
+/// The dues one failing read arms before it waits for a delivery.
+pub const RETRIES: u32 = 5;
+/// The key a failing observe is carried under; a failing page's is its slug.
+pub const OBSERVE_FAILING: &str = "observe";
 /// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.
 pub const WAKE_GAP_MS: u64 = 0;
 pub const KEYS: &[&str] = &[
@@ -163,9 +168,20 @@ pub struct Snapshot {
     /// Carried-open numbers this read's pages lack, as far as GitHub answered for them.
     #[serde(default)]
     pub closed: Vec<Closed>,
-    /// Read from the store and the held pages: no list, trust or closed read.
+    /// Asked to read from the store and the held pages: no list, trust or closed read, but for
+    /// the slugs in `read`.
     #[serde(default)]
     pub offline: bool,
+    /// The slugs an offline ask read whole all the same, its process not having read them yet.
+    #[serde(default)]
+    pub read: BTreeSet<String>,
+}
+
+impl Snapshot {
+    /// Whether GitHub was asked about `slug`, rather than its held page read.
+    pub fn was_read(&self, slug: &str) -> bool {
+        !self.offline || self.read.contains(slug)
+    }
 }
 
 /// An issue that left the open list: how it closed, or `gone` when GitHub no longer has it
@@ -203,8 +219,13 @@ pub struct Carry {
     pub untrusted: BTreeMap<String, Vec<u64>>,
     /// Per slug, each number and hidden accept actor the operator has been told of.
     pub warned: BTreeMap<String, Vec<(u64, String)>>,
-    /// The due a pass armed, ms; an offline pass keeps it because any tick clears the engine's.
+    /// The due armed, ms: the earliest of `limit_at` and the dues in `failing`. A turn that moves
+    /// neither keeps it, because any tick clears the engine's.
     pub look_at: Option<u64>,
+    /// The rate limit's reset or its alarm's moment, ms.
+    pub limit_at: Option<u64>,
+    /// The reads that failed and have not since answered, by slug or by what was read.
+    pub failing: BTreeMap<String, Failing>,
     /// The ids of the work beads of the issues last read as reopened, comma-joined, which the
     /// next turn's lifecycle read asks the store for; [`NO_IDS`] for none.
     pub asking: String,
@@ -223,9 +244,24 @@ impl Default for Carry {
             untrusted: BTreeMap::new(),
             warned: BTreeMap::new(),
             look_at: None,
+            limit_at: None,
+            failing: BTreeMap::new(),
             asking: NO_IDS.to_string(),
         }
     }
+}
+
+/// A read that keeps failing: the tries so far, and the first's time and error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failing {
+    /// Empty when the read is no one bead repo's.
+    pub bead_repo: String,
+    pub count: u32,
+    /// Epoch seconds.
+    pub since: u64,
+    pub why: String,
+    /// The retry's due, ms; none once the retries are spent.
+    pub due: Option<u64>,
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -329,7 +365,7 @@ pub struct Ref {
 }
 
 /// What the observe is asked: the pinned config, what the carry holds of each slug, whether the
-/// run is woken by the store alone, the store's refs, and the reopened issues whose work beads
+/// run has no cause to read GitHub, the store's refs, and the reopened issues whose work beads
 /// have all settled, the only ones whose reopen it reads from GitHub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -339,6 +375,10 @@ pub struct ObserveIn {
     pub untrusted: BTreeMap<String, Vec<u64>>,
     pub open: BTreeMap<String, Vec<u64>>,
     pub offline: bool,
+    /// Slugs whose failed read the decider retries itself: an offline ask leaves them.
+    pub owed: BTreeSet<String>,
+    /// The observe itself is failing: an offline ask reads nothing.
+    pub no_start: bool,
     pub refs: Vec<Ref>,
     pub settled: Vec<Settled>,
 }
@@ -392,6 +432,8 @@ impl Decider for Decide {
         Row::Map("untrusted"),
         Row::Map("warned"),
         Row::Field("look_at"),
+        Row::Field("limit_at"),
+        Row::Map("failing"),
         Row::Field("asking"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];

@@ -1,8 +1,9 @@
 //! `intake.gh`'s requests: the observe, which reads GitHub, the page cache, git config and the
 //! registry; the filings; the operator's mail; and the issue topics' publish.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use deciders::intake_gh::*;
 use gh_intake::logic as gh;
@@ -144,6 +145,15 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
     }
 }
 
+/// What this process has read of GitHub since it started.
+#[derive(Debug, Default)]
+pub struct ReadRecord {
+    /// The slugs read whole.
+    read: BTreeSet<String>,
+    /// The last read met the rate limit, so none is made without a cause.
+    limited: bool,
+}
+
 /// What `intake.gh.observe` reads through: the run directory and store, the repositories under
 /// the home, GitHub, and the clock.
 pub struct ObservePorts<'a> {
@@ -158,10 +168,13 @@ pub struct ObservePorts<'a> {
     pub tally: fn(&str, Option<u16>),
     /// Epoch seconds.
     pub now_secs: &'a dyn Fn() -> u64,
+    /// Which targets an offline ask still owes their first read.
+    pub record: &'a Mutex<ReadRecord>,
 }
 
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
-/// issue not yet handled, GitHub's trust answer.
+/// issue not yet handled, GitHub's trust answer. Asked offline it reads the held pages, and
+/// whole only the targets this process has not read.
 pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
     let mut input: ObserveIn =
         serde_json::from_str(input).map_err(|e| format!("{NAME}: unreadable input: {e}"))?;
@@ -179,6 +192,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         reopens: vec![],
         closed: vec![],
         offline: false,
+        read: BTreeSet::new(),
     };
     if halted {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
@@ -215,11 +229,17 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
             })
             .collect())
     };
+    let mut record = p.record.lock().unwrap_or_else(PoisonError::into_inner);
     let probed = probe(
-        &targets, &http, &held, &api, &input, now, p.now_secs, &by_ref,
+        &targets, &http, &held, &api, &input, &record, now, p.now_secs, &by_ref,
     )?;
-    serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
-        .map_err(|e| e.to_string())
+    // Recorded only once the whole answer is made, so a read that did not finish is asked again.
+    let (answered, limited) = (probed.answered.clone(), probed.limited());
+    let said = serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
+        .map_err(|e| e.to_string())?;
+    record.limited = limited || (record.limited && input.offline);
+    record.read.extend(answered);
+    Ok(said)
 }
 
 /// Where the last 200 answer of each open-issue page is kept, beside the run state, so a restart
@@ -315,9 +335,19 @@ struct Probed {
     hidden: Vec<(String, String, bool)>,
     reopens: Vec<Reopened>,
     closed: Vec<Closed>,
+    /// The slugs an offline ask read whole.
+    read: BTreeSet<String>,
+    /// The slugs whose whole read answered.
+    answered: Vec<String>,
 }
 
 impl Probed {
+    fn limited(&self) -> bool {
+        self.pages
+            .values()
+            .any(|p| matches!(p, Pages::RateLimited { .. }))
+    }
+
     fn snapshot(self, halted: bool, targets: Vec<Target>, now: u64, offline: bool) -> Snapshot {
         Snapshot {
             halted,
@@ -330,6 +360,7 @@ impl Probed {
             reopens: self.reopens,
             closed: self.closed,
             offline,
+            read: self.read,
         }
     }
 }
@@ -341,6 +372,7 @@ fn probe(
     held: &dyn gh_intake::ports::PageHold,
     api: &str,
     input: &ObserveIn,
+    record: &ReadRecord,
     now: u64,
     clock: &dyn Fn() -> u64,
     by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
@@ -348,7 +380,15 @@ fn probe(
     let mut out = Probed::default();
     let mut lookups = Lookups::new(clock);
     for t in targets {
-        let pages_http: &dyn gh_intake::ports::Http = if input.offline { &HeldOnly } else { http };
+        let first = !input.no_start
+            && !record.limited
+            && !input.owed.contains(&t.slug)
+            && !record.read.contains(&t.slug);
+        let whole = !input.offline || first;
+        if input.offline && whole {
+            out.read.insert(t.slug.clone());
+        }
+        let pages_http: &dyn gh_intake::ports::Http = if whole { http } else { &HeldOnly };
         match gh::fetch_open_issues_held(pages_http, api, &t.slug, held) {
             Err(gh::Fetch::RateLimited) => {
                 let reset = gh::rate_limit_reset(http, api).unwrap_or(0).max(0) as u64;
@@ -356,12 +396,12 @@ fn probe(
                     .insert(t.slug.clone(), Pages::RateLimited { reset });
                 break;
             }
-            Err(gh::Fetch::Error(_)) if input.offline => {}
+            Err(gh::Fetch::Error(_)) if !whole => {}
             Err(gh::Fetch::Error(err)) => {
                 out.pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
-                if let Some(carried) = input.open.get(&t.slug).filter(|_| !input.offline) {
+                if let Some(carried) = input.open.get(&t.slug).filter(|_| whole) {
                     out.closed.extend(closed_answers(
                         http,
                         api,
@@ -372,7 +412,10 @@ fn probe(
                         &mut lookups,
                     ));
                 }
-                let read = read_slug(http, api, &t.slug, issues, input, by_ref)?;
+                let read = read_slug(http, api, &t.slug, issues, input, whole, by_ref)?;
+                if whole {
+                    out.answered.push(t.slug.clone());
+                }
                 out.store.extend(read.store);
                 out.accept.extend(read.accept);
                 out.hidden.extend(read.contributor_hidden);
@@ -390,7 +433,7 @@ struct HeldOnly;
 
 impl gh_intake::ports::Http for HeldOnly {
     fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
-        Err(format!("{url}: not asked, the store woke this run"))
+        Err(format!("{url}: not asked, this run reads the held pages"))
     }
 
     fn get_validated(
@@ -571,12 +614,13 @@ fn read_slug(
     slug: &str,
     issues: Vec<gh_intake::model::GhIssue>,
     input: &ObserveIn,
+    whole: bool,
     by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
 ) -> Result<SlugRead, String> {
     let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
     let store = known_for(slug, &issues, seen, untrusted, by_ref)?;
     let reopens = reopen_answers(http, api, slug, &issues, &input.settled)?;
-    let (accept, contributor_hidden) = if input.offline {
+    let (accept, contributor_hidden) = if !whole {
         (vec![], vec![])
     } else {
         trust_answers(http, api, slug, &issues, seen, untrusted)

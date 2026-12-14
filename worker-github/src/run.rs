@@ -36,6 +36,7 @@ pub const TABLE: &[(&str, Runner)] = &[
                 http: &*http,
                 tally: count_api_call,
                 now_secs: &now_secs,
+                record: &env.intake_read,
             },
             input,
         );
@@ -306,6 +307,7 @@ pub(crate) mod tests {
                 ))
             }),
             stamp: |_| String::new(),
+            intake_read: Default::default(),
             gh_http: Box::new(move || Box::new(Spent(http_said.clone()))),
             closeout: Box::new(move |_| {
                 Ok(ClosePorts {

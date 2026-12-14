@@ -8,9 +8,10 @@ use super::text;
 use super::{
     Act, Carry, Close, Digest, ExistingIssues, Filing, GhIssue, KnownRef, Note,
     Pages, Refusal, ReopenNote, Snapshot, Target, Unverifiable, CLOSE_PROMOTED, DIGEST, FILE_UNTRUSTED,
-    FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH, RETRY_MS, STORE_DEADLINE_MS,
+    FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH, RETRIES, STORE_DEADLINE_MS,
     UNVERIFIABLE,
 };
+use super::Failing;
 
 fn act<T: serde::Serialize>(name: &'static str, key: String, body: &T, deadline_ms: u64) -> Act {
     Act {
@@ -84,17 +85,18 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
             }
             Some(Pages::Error(_)) | None => continue,
         };
-        if !snap.offline {
+        let read = snap.was_read(&t.slug);
+        if read {
             next.last_ok_hour = Some(snap.now / HOUR_S);
         }
         let mut open: Vec<&GhIssue> = issues.iter().filter(|i| !i.is_pr).collect();
         open.sort_by_key(|i| i.number);
         let carried_seen = next.seen.get(&t.slug).cloned();
         // Held for the operator's choice (`standing` says so): nothing of the slug is carried.
-        if carried_seen.is_none() && (t.existing_issues.is_none() || snap.offline) {
+        if carried_seen.is_none() && (t.existing_issues.is_none() || !read) {
             continue;
         }
-        if !snap.offline {
+        if read {
             follow_open(t, &open, snap, &mut next.open, &mut changed);
         }
         let skip = match (carried_seen, t.existing_issues) {
@@ -318,7 +320,7 @@ pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>
             {
                 note_unverifiable(&issue.author, &mut acts);
             }
-            if snap.offline && refile.is_none() {
+            if !read && refile.is_none() {
                 // Trust is GitHub's to answer: the carry stands until a read that asks.
                 if retry {
                     filing.push(issue.number);
@@ -516,13 +518,16 @@ pub(crate) fn standing(
         })
         .collect();
     let fetched = bad_root.is_none()
-        && !snap.offline
-        && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
+        && snap
+            .pages
+            .iter()
+            .any(|(slug, p)| snap.was_read(slug) && matches!(p, Pages::Issues(_)));
     if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
         held.extend(watch.find("rate-limit", "all").cloned());
     }
     held.extend(held_backlogs(watch, snap, &next.seen));
     held.extend(refused_filings(&next.refused));
+    held.extend(given_up(watch, &next.failing));
     held.extend(left.map(|(beads, line)| {
         watch.kept(
             &conditions::digest_id("unclaimable/", &beads.join(",")),
@@ -531,6 +536,23 @@ pub(crate) fn standing(
         )
     }));
     held
+}
+
+/// The prefix of the condition ids of reads whose retries are spent.
+pub(crate) const UNREAD: &str = "unread/";
+
+/// One condition per read whose retries are spent.
+pub(crate) fn given_up(watch: &Watching, failing: &BTreeMap<String, Failing>) -> Vec<Standing> {
+    failing
+        .iter()
+        .filter(|(_, f)| f.count > RETRIES)
+        .map(|(key, f)| {
+            let subject = Some(f.bead_repo.as_str()).filter(|r| !r.is_empty()).unwrap_or("all");
+            watch.kept(&format!("{UNREAD}{key}"), subject, || {
+                keeping_the_end(refusal(&format!("the read of {key} has failed since {} (epoch seconds) and no retry is due until a delivery — {}", f.since, f.why)))
+            })
+        })
+        .collect()
 }
 
 /// One condition per unread slug whose bead repo has no `existing-issues` choice. A pass that
@@ -589,57 +611,26 @@ pub(crate) fn keeping_the_end(line: String) -> String {
     format!("{}{GAP}{}", &line[..head], &line[tail..])
 }
 
-/// Whether a repository's issues could not be read, which only a later read can mend.
-pub(crate) fn unread(snap: &Snapshot) -> bool {
-    snap.targets.iter().any(|t| match snap.pages.get(&t.slug) {
-        Some(Pages::Error(_)) => true,
-        Some(Pages::RateLimited { reset }) => *reset <= snap.now,
-        _ => false,
-    })
-}
-
-/// How long after this pass the next must run for a time it is waiting on, or none.
-pub(crate) fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
+/// How long after this pass the rate limit's reset or alarm is due, or none.
+pub(crate) fn limit_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
     let mut waits = vec![];
     for t in &snap.targets {
-        match snap.pages.get(&t.slug) {
-            Some(Pages::RateLimited { reset }) => {
-                if *reset > snap.now {
-                    waits.push((reset - snap.now) * 1_000);
-                }
-                let last = next.last_ok_hour.map(|h| h * HOUR_S);
-                if let Some(last) = last.filter(|_| !alarmed) {
-                    waits.push(
-                        (last + text::RATE_LIMIT_ALARM_SECS as u64 + 1)
-                            .saturating_sub(snap.now)
-                            .max(1)
-                            * 1_000,
-                    );
-                }
+        if let Some(Pages::RateLimited { reset }) = snap.pages.get(&t.slug) {
+            if *reset > snap.now {
+                waits.push((reset - snap.now) * 1_000);
             }
-            Some(Pages::Error(_)) => {}
-            Some(Pages::Issues(page))
-                if next.open.get(&t.slug).is_some_and(|open| {
-                    open.iter().any(|n| !page.iter().any(|i| i.number == *n))
-                }) =>
-            {
-                waits.push(RETRY_MS)
+            let last = next.last_ok_hour.map(|h| h * HOUR_S);
+            if let Some(last) = last.filter(|_| !alarmed) {
+                waits.push(
+                    (last + text::RATE_LIMIT_ALARM_SECS as u64 + 1)
+                        .saturating_sub(snap.now)
+                        .max(1)
+                        * 1_000,
+                );
             }
-            Some(Pages::Issues(_)) => {}
-            None => {}
         }
     }
     waits.into_iter().min()
-}
-
-/// `look_at` once a retry is asked for at `at`: the earlier of it and a due still ahead.
-pub(crate) fn retry_by(carry: &Carry, now: u64, at: u64) -> Option<u64> {
-    Some(
-        carry
-            .look_at
-            .filter(|due| *due > now)
-            .map_or(at, |due| due.min(at)),
-    )
 }
 
 /// Topic to payload.

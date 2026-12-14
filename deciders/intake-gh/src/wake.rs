@@ -6,19 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use conditions::resend;
 use decider::{Asked, Decision, Effect, Input, Outcome, Request};
 
-use super::judge::{keeping_the_end, publication, retry_by, standing, unclaimable, Topics};
+use super::judge::{
+    given_up, keeping_the_end, limit_after_ms, publication, standing, unclaimable, Topics, UNREAD,
+};
 use super::text::{in_flight, BeadFact};
 use super::{
-    not_created, Act, Carry, Close, Config, DoorRefused, Filing, Note, ObserveIn, Pages, Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NO_IDS, NOTE_SEEN, OBSERVE,
-    OBSERVE_DEADLINE_MS, PUBLISH, REFS,
+    not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, Note, ObserveIn, Pages,
+    Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN,
+    NO_IDS, OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH, REFS, RETRIES, RETRY_MS,
 };
 
 type In<'a> = Input<'a, Carry, Config>;
 
-/// The key prefix of a store change a wake carries.
-const STORE_KEY_PREFIX: &str = "store:";
-/// The key of more store changes than a wake names.
-const STORE_KEYS_OVERFLOW: &str = "store:*";
+/// The key prefix of a forge change a wake carries.
+const FORGE_KEY_PREFIX: &str = "forge:";
 
 pub fn unchanged(input: &In) -> Decision<Carry> {
     Decision {
@@ -26,15 +27,6 @@ pub fn unchanged(input: &In) -> Decision<Carry> {
         carry: input.carried.clone(),
         next_wake_ms: None,
     }
-}
-
-/// Whether the run was woken by a change in the store and by nothing else: no delivery, due or
-/// restart came with it.
-fn store_only(delivered: &[String]) -> bool {
-    !delivered.is_empty()
-        && delivered
-            .iter()
-            .all(|k| k.starts_with(STORE_KEY_PREFIX) && k != STORE_KEYS_OVERFLOW)
 }
 
 /// The store's GitHub refs, from what the declared read printed: a bare list, or the `items` of
@@ -113,36 +105,88 @@ fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
         .collect()
 }
 
-/// The carry marked as owing a read, so that the next cause reads GitHub and not only the store;
-/// it arms nothing but a due still ahead.
-fn retrying(input: &In, carry: Carry) -> Decision<Carry> {
-    let next = Carry {
-        look_at: retry_by(input.carried, input.now_ms, input.now_ms),
-        ..carry
-    };
+/// Nothing asked: `carry`, and the due still ahead.
+fn waiting(input: &In, carry: Carry) -> Decision<Carry> {
     Decision {
         effects: vec![],
-        next_wake_ms: input.carried.look_at.filter(|due| *due > input.now_ms),
-        carry: next,
+        next_wake_ms: carry.look_at.filter(|due| *due > input.now_ms),
+        carry,
+    }
+}
+
+/// Counts a failed try of the read `key`, and gives it its retry's due while one is left.
+fn record_failure(
+    failing: &mut BTreeMap<String, Failing>,
+    key: &str,
+    bead_repo: &str,
+    why: &str,
+    now_ms: u64,
+) {
+    let held = failing.entry(key.to_string()).or_insert_with(|| Failing {
+        bead_repo: bead_repo.to_string(),
+        since: now_ms / 1_000,
+        why: why.to_string(),
+        ..Failing::default()
+    });
+    held.count = held.count.saturating_add(1);
+    held.due = (held.count <= RETRIES).then(|| now_ms + (RETRY_MS << (held.count - 1)));
+}
+
+/// The earliest due still ahead that the rate limit or a failed read waits on.
+fn due_of(carry: &Carry, now_ms: u64) -> Option<u64> {
+    carry
+        .failing
+        .values()
+        .filter_map(|f| f.due)
+        .chain(carry.limit_at)
+        .filter(|at| *at > now_ms)
+        .min()
+}
+
+/// A read that got no answer. `tried` is whether a delivery or a due asked for it: any other turn
+/// finds it failing still and spends no retry.
+fn failed(input: &In, mut carry: Carry, key: &str, why: &str, tried: bool) -> Decision<Carry> {
+    if !tried && carry.failing.contains_key(key) {
+        return Decision {
+            effects: vec![],
+            next_wake_ms: carry.look_at,
+            carry,
+        };
+    }
+    record_failure(&mut carry.failing, key, "", why, input.now_ms);
+    carry.look_at = due_of(&carry, input.now_ms);
+    let mut held = carry.watch.held.clone();
+    held.retain(|h| !h.id.starts_with(UNREAD));
+    held.extend(given_up(&carry.watch, &carry.failing));
+    let published = carry.watch.pass(NAME, held, input.now_ms);
+    Decision {
+        effects: published.map(Effect::Publish).into_iter().collect(),
+        next_wake_ms: carry.look_at,
+        carry,
     }
 }
 
 pub fn woke(input: &In) -> Decision<Carry> {
-    let carry = input.carried;
+    let mut carry = input.carried.clone();
+    let cause = carry.look_at.is_some_and(|due| due <= input.now_ms)
+        || input.delivered.iter().any(|k| k.starts_with(FORGE_KEY_PREFIX));
     let refs = input
         .facts
         .map_err(str::to_string)
         .and_then(|f| f.read(REFS).and_then(refs_of));
-    let Ok(refs) = refs else {
-        return retrying(input, carry.clone());
+    let refs = match refs {
+        Ok(refs) => refs,
+        Err(why) => return failed(input, carry, REFS, &why, cause),
     };
-    let offline = store_only(input.delivered) && !carry.look_at.is_some_and(|due| due <= input.now_ms);
+    carry.failing.remove(REFS);
     let ask = ObserveIn {
         cfg: input.config.0.clone(),
         seen: carry.seen.clone(),
         untrusted: carry.untrusted.clone(),
         open: carry.open.clone(),
-        offline,
+        offline: !cause,
+        owed: carry.failing.keys().filter(|k| k.contains('/')).cloned().collect(),
+        no_start: carry.failing.contains_key(OBSERVE_FAILING),
         settled: rows_given(input).map_or(vec![], |rows| settled(&refs, &rows)),
         refs,
     };
@@ -158,9 +202,14 @@ pub fn woke(input: &In) -> Decision<Carry> {
             input: body,
             deadline_ms: OBSERVE_DEADLINE_MS,
         })],
-        carry: carry.clone(),
+        carry,
         next_wake_ms: None,
     }
+}
+
+/// Whether the observe asked with `input` had a cause to read GitHub.
+fn asked_whole(input: &str) -> bool {
+    !serde_json::from_str::<ObserveIn>(input).is_ok_and(|ask| ask.offline)
 }
 
 pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
@@ -168,7 +217,7 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
     if let Some((ext_ref, refusal)) = refusal_of(asked, outcome, input.now_ms) {
         let mut next = carry.clone();
         record(&mut next.refused, ext_ref, refusal);
-        return retrying(input, next);
+        return waiting(input, next);
     }
     let lost = matches!(outcome, Outcome::TimedOut { lost_at_restart: true });
     match (asked.name.as_str(), outcome) {
@@ -195,11 +244,54 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
             Ok(snap) => judged(input, &snap),
             Err(_) => unchanged(input),
         },
+        (OBSERVE, Outcome::Failed(why)) => {
+            let why = format!("{OBSERVE} failed: {why}");
+            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_whole(&asked.input))
+        }
+        (OBSERVE, Outcome::TimedOut { lost_at_restart: false }) => {
+            let why = format!("{OBSERVE} gave no answer within {OBSERVE_DEADLINE_MS} ms");
+            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_whole(&asked.input))
+        }
         (_, Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false }) => {
-            retrying(input, carry.clone())
+            waiting(input, carry.clone())
         }
         _ => unchanged(input),
     }
+}
+
+/// Moves `next`'s failing reads and rate-limit due on by what a pass that asked GitHub read.
+fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
+    next.failing
+        .retain(|k, _| !k.contains('/') || snap.targets.iter().any(|t| t.slug == *k));
+    next.failing.remove(OBSERVE_FAILING);
+    for t in snap.targets.iter().filter(|t| snap.was_read(&t.slug)) {
+        let why = match snap.pages.get(&t.slug) {
+            Some(Pages::Issues(page)) => {
+                let unsettled: Vec<String> = next
+                    .open
+                    .get(&t.slug)
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| !page.iter().any(|i| i.number == **n))
+                    .map(|n| format!("#{n}"))
+                    .collect();
+                if unsettled.is_empty() {
+                    next.failing.remove(&t.slug);
+                    continue;
+                }
+                format!("no answer settled how {} closed", unsettled.join(", "))
+            }
+            Some(Pages::Error(why)) => why.clone(),
+            Some(Pages::RateLimited { reset }) if *reset <= snap.now => {
+                "rate limited, naming no reset still ahead".to_string()
+            }
+            _ => continue,
+        };
+        record_failure(&mut next.failing, &t.slug, &t.bead_repo, &why, now_ms);
+    }
+    next.limit_at = limit_after_ms(next, snap, alarmed)
+        .map(|ms| now_ms + ms)
+        .or(next.limit_at.filter(|_| snap.offline));
 }
 
 fn request(act: &Act) -> Effect {
@@ -217,22 +309,23 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let rows = rows_given(input);
     let snap = &with_rows(snap, rows.as_deref());
     let (mut next, acts, refused) = super::judge(carry, snap);
-    let wait = (!snap.offline)
-        .then(|| super::judge::look_after_ms(&next, snap, refused.is_some()))
-        .flatten()
-        .map(|ms| input.now_ms + ms);
-    // A repo left unread is owed to the next cause, whatever deadline is armed meanwhile.
-    next.look_at = if snap.offline {
-        carry.look_at
-    } else if super::judge::unread(snap) {
-        Some(input.now_ms)
-    } else {
-        wait
-    };
+    let idle = snap.halted || snap.targets.is_empty();
+    let asked_github = !idle && (!snap.offline || !snap.read.is_empty());
+    if asked_github {
+        retries(&mut next, snap, refused.is_some(), input.now_ms);
+    }
     let (asking, uncovered) = asking_of(snap, &carry.asking);
     next.asking = asking;
-    if uncovered || (rows.is_none() && next.asking != NO_IDS) {
-        next.look_at = retry_by(&next, input.now_ms, input.now_ms);
+    let mut moved = asked_github;
+    if rows.is_some() || next.asking == NO_IDS {
+        moved |= next.failing.remove(LIFECYCLE).is_some();
+    } else if !snap.offline || !next.failing.contains_key(LIFECYCLE) {
+        let why = "the lifecycle rows of a reopened issue's beads were not read";
+        record_failure(&mut next.failing, LIFECYCLE, "", why, input.now_ms);
+        moved = true;
+    }
+    if moved {
+        next.look_at = due_of(&next, input.now_ms);
     }
     let scope = input
         .config
@@ -299,11 +392,11 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     }
     Decision {
         effects,
-        // A look owed but due now waits for its next cause; a row not yet read is asked at once.
+        // A row not yet read is asked at once, offline: no due of `look_at` is reached by it.
         next_wake_ms: if uncovered {
-            next.look_at
+            Some(input.now_ms)
         } else {
-            wait.or(next.look_at).filter(|at| *at > input.now_ms)
+            next.look_at.filter(|at| !idle || *at > input.now_ms)
         },
         carry: next,
     }
