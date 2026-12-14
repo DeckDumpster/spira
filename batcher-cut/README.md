@@ -151,7 +151,7 @@ out is removed.
 | `blocked` | a blocker has not landed and is not in the pool | the blocker landing, or the edge removed |
 | `stacked-on-barred` | it stacks on a bead that is held, red at its tip or left out | that bead readmitted |
 | `no-content-row` | the content store returned no row | a readable row |
-| `refused-<kind>` | `queue round open` refused it at this tip and base | a new tip, or the base moving |
+| `refused-<kind>` | `queue round open` refused it at this tip and base; `in-force-unread` (like `held`, `state` and `no-row`) is not remembered | a new tip, or the base moving; an unremembered kind is asked again at the next cut |
 | `no-sift` | the tip has no sift pass | a sift pass at the tip |
 | `round-full` | the round reached its member cap | the next round |
 | `outside-feature` | the round is a feature round it is not part of | the next cut |

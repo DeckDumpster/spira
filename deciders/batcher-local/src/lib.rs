@@ -33,8 +33,8 @@ pub const IMAGE_ABSENT: &str = "image-absent";
 pub const IMAGE_KEY: &str = ".image-";
 pub const RELEASE_KEY: &str = ":release";
 pub const RELEASE_REFUSED_KEPT: usize = 32;
-/// Refusal kinds the observe's pool read (`cut::pool_rows`) already excludes while they hold; remembering them would only outlive the lifting.
-pub const POOL_READ_REFUSALS: [&str; 3] = ["held", "state", "no-row"];
+/// Refusal kinds that can lift with tip and base unchanged, so remembering them would outlive the cause.
+pub const LEG_ONLY_REFUSALS: [&str; 4] = ["held", "state", "no-row", "in-force-unread"];
 pub const EJECT: &str = "batcher.local.eject";
 pub const EJECT_GATE_RED: &str = "batcher.local.eject_red";
 pub const WITHDRAW: &str = "batcher.local.withdraw";
@@ -869,7 +869,7 @@ pub struct RepoCarry {
     #[serde(default)]
     pub assemble_failed: Option<(String, u32)>,
     /// Members `queue round open` refused, as id → (tip, base, kind): each stays out of the cut
-    /// until its tip or the base moves. Kinds in `POOL_READ_REFUSALS` are not kept.
+    /// until its tip or the base moves. Kinds in `LEG_ONLY_REFUSALS` are not kept.
     #[serde(default)]
     pub refused: BTreeMap<String, (String, String, String)>,
     /// The testenv images refused members wait on, by tag: each is built once.
@@ -4459,14 +4459,14 @@ impl Machine<'_> {
     }
 
     /// `round open` refused the members it names (typed, sp-822b8l): each is set aside at its tip
-    /// and the round's base (but not a `POOL_READ_REFUSALS` kind, which only leaves this leg), and the round is asked for again with the rest; with none left the
+    /// and the round's base (but not a `LEG_ONLY_REFUSALS` kind, which only leaves this leg), and the round is asked for again with the rest; with none left the
     /// cut is over, nothing opened and nothing abandoned. The queue has already routed them (a
     /// base conflict back to rework, a round conflict into an integration that carries it).
     pub fn refused_some(&mut self, opened: &Opened, leg: &Leg) {
         let refused = &opened.refused;
         for (id, kind, _) in refused
             .iter()
-            .filter(|(_, kind, _)| !POOL_READ_REFUSALS.contains(&kind.as_str()))
+            .filter(|(_, kind, _)| !LEG_ONLY_REFUSALS.contains(&kind.as_str()))
         {
             let tip = self
                 .rc
