@@ -4861,6 +4861,10 @@ pub fn run_composed<W: World>(
         if asked.is_some() {
             o = rebuilt.phase(format!("{prefix}{name}"), wall, &o);
         }
+        let mut test_compile = String::new();
+        if unit_test {
+            (test_compile, o) = crate::rebuilt::test_output(&o);
+        }
         let split =
             if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
                 parse::test_split(&o, wall)
@@ -4879,6 +4883,12 @@ pub fn run_composed<W: World>(
                 phases.push((format!("{prefix}{name}"), wall - compiled));
             }
             None => phases.push((format!("{prefix}{name}"), wall)),
+        }
+        if unit_test {
+            let walls = phases.iter().map(|(n, s)| (n.as_str(), *s));
+            if let Some(secs) = parse::recompiled_secs(walls) {
+                rebuilt.test(secs, &test_compile);
+            }
         }
         if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
             let t = spira_config::unit_tier::timings(&o);
