@@ -845,7 +845,7 @@ mod tests {
                 "activating",
             ),
             (
-                "spira-run-sentinel_2dcall-ops_2d1794012840137_2d2.service",
+                "spira-run-sentinel_2dcall-warden_2d1794012840137_2d2.service",
                 "active",
             ),
             (
@@ -869,7 +869,7 @@ mod tests {
             1,
             "the caller's own unit is excluded"
         );
-        assert_eq!(dwarf_count(&cfg, "ops", None), 1);
+        assert_eq!(dwarf_count(&cfg, "warden", None), 1);
         assert_eq!(
             dwarves_live_total(&cfg),
             3,
@@ -1013,7 +1013,11 @@ mod tests {
             "RUNE_LABELS=spira,plan\nRUNE_EXCLUDE_LABELS=poison\n",
         )
         .unwrap();
-        std::fs::write(home.join("runes/ops.rune"), "RUNE_LABELS=spira,incident\n").unwrap();
+        std::fs::write(
+            home.join("runes/warden.rune"),
+            "RUNE_LABELS=spira,incident\n",
+        )
+        .unwrap();
         let cfg = Config {
             home: Some(home.path().to_path_buf()),
             runes_override: None,
@@ -1031,14 +1035,14 @@ mod tests {
                 PartitionSpec {
                     labels: "spira,incident".into(),
                     exclude: String::new(),
-                    runes: vec!["ops".into()]
+                    runes: vec!["warden".into()]
                 },
             ]
         );
         let one = roster(&cfg, Some("nobody")).unwrap();
         assert_eq!(
             one[0].runes,
-            vec!["builder", "ops"],
+            vec!["builder", "warden"],
             "a partition no persona names falls back to the whole roster"
         );
         let gone = Config {

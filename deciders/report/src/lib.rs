@@ -1,17 +1,14 @@
-//! REPORT: the ops prompt and the `watchtower.log` line, from one reading of the whole sweep.
+//! REPORT: the `watchtower.log` line, from one reading of the whole sweep.
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Root, Values, Watch};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Root, Values, Watch};
 use serde::{Deserialize, Serialize};
 use tower_readings::alarm::{self, CADENCE_MS};
 use tower_readings::escalate::{self, Who};
-use tower_readings::{fact, request, Count, Prompt, SweepData};
+use tower_readings::{fact, request, Count, LogLine, SweepData};
 
 pub const NAME: &str = "report";
 const STALE_KEY: &str = "SPIRA_SNAP_STALE_S";
 const NOVERDICT_KEY: &str = "SPIRA_NOVERDICT_MAX";
-
-/// How the line of a sweep with nothing to sweep begins.
-const NOMINAL: &str = "SWEEP:NOMINAL";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Decide;
@@ -23,12 +20,9 @@ pub struct Config {
     pub noverdict_max: u64,
 }
 
-/// The last nominal line said, so an unchanged nominal sweep says nothing again.
+/// Nothing is carried from one reading to the next.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Carry {
-    pub prompt: Option<String>,
-}
+pub struct Carry {}
 
 fn lapsed_count(d: &SweepData) -> Option<u32> {
     match d.lapsed.count {
@@ -55,71 +49,48 @@ pub fn is_nominal(d: &SweepData, config: &Config) -> bool {
         && d.failed_units.as_ref().is_some_and(Vec::is_empty)
 }
 
-fn say(text: String, d: &SweepData, now_ms: u64) -> Effect {
-    alarm::request(
-        request::PROMPT,
-        format!("{NAME}:prompt:{now_ms}"),
-        serde_json::to_string(&Prompt {
-            text,
-            lapsed_now: Some(d.lapsed_now.clone()).filter(|m| !m.is_empty()),
-        })
-        .unwrap_or_default(),
-    )
-}
-
 impl Decide {
-    fn pass(&self, config: &Config, carried: &Carry, d: &SweepData, now_ms: u64) -> Decision<Carry> {
-        let wake = alarm::next_wake_ms(&alarm::Carry::default(), d, now_ms, &[]);
-        if d.halted() {
-            return Decision {
-                effects: vec![],
-                carry: carried.clone(),
-                next_wake_ms: wake,
-            };
-        }
-        if is_nominal(d, config) {
-            let line = format!(
-                "{NOMINAL} lapsed={} nv_worst={}\n",
-                lapsed_count(d).unwrap_or(0),
-                d.nv_worst
-            );
-            let said = carried.prompt.as_deref() == Some(line.as_str());
-            return Decision {
-                effects: if said { vec![] } else { vec![say(line.clone(), d, now_ms)] },
-                carry: Carry { prompt: Some(line) },
-                next_wake_ms: wake,
-            };
-        }
-        let escalations = escalate::thresholds(
-            d,
-            &Who {
-                db: "",
-                repo: "",
-            },
-        )
-        .len();
-        let slow = if d.slow_probes.is_empty() {
-            String::new()
+    fn pass(&self, config: &Config, d: &SweepData, now_ms: u64) -> Decision<Carry> {
+        let effects = if d.halted() || is_nominal(d, config) {
+            vec![]
         } else {
-            format!(" (timed out: {})", d.slow_probes.join("; "))
+            vec![log_line(d, now_ms)]
         };
-        let effects = vec![
-            say(tower_readings::render::render(d), d, now_ms),
-            alarm::request(
-                request::LOG,
-                format!("{NAME}:log:{now_ms}"),
-                format!(
-                    "watchtower: swept — {} lapsed, {escalations} escalation(s){slow}",
-                    lapsed_count(d).unwrap_or(0)
-                ),
-            ),
-        ];
         Decision {
             effects,
-            carry: Carry { prompt: None },
-            next_wake_ms: wake,
+            carry: Carry {},
+            next_wake_ms: alarm::next_wake_ms(&alarm::Carry::default(), d, now_ms, &[]),
         }
     }
+}
+
+/// The line, and the lapse marker it advances, so each lapse is counted by one line.
+fn log_line(d: &SweepData, now_ms: u64) -> Effect {
+    let escalations = escalate::thresholds(
+        d,
+        &Who {
+            db: "",
+            repo: "",
+        },
+    )
+    .len();
+    let slow = if d.slow_probes.is_empty() {
+        String::new()
+    } else {
+        format!(" (timed out: {})", d.slow_probes.join("; "))
+    };
+    let line = LogLine {
+        text: format!(
+            "watchtower: swept — {} lapsed, {escalations} escalation(s){slow}",
+            lapsed_count(d).unwrap_or(0)
+        ),
+        lapsed_now: Some(d.lapsed_now.clone()).filter(|m| !m.is_empty()),
+    };
+    alarm::request(
+        request::LOG,
+        format!("{NAME}:log:{now_ms}"),
+        serde_json::to_string(&line).unwrap_or_default(),
+    )
 }
 
 impl Decider for Decide {
@@ -152,25 +123,17 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let quiet = |carry: Carry| Decision {
+        let quiet = || Decision {
             effects: vec![],
-            carry,
+            carry: Carry {},
             next_wake_ms: None,
         };
         match input.event {
             Event::Woke => match alarm::read_fact(&input.facts, fact::REPORT) {
-                Some(d) => self.pass(input.config, input.carried, &d, input.now_ms),
-                None => quiet(input.carried.clone()),
+                Some(d) => self.pass(input.config, &d, input.now_ms),
+                None => quiet(),
             },
-            Event::Answered { asked, outcome } if asked.name == request::PROMPT => {
-                let lost = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
-                quiet(if lost {
-                    Carry { prompt: None }
-                } else {
-                    input.carried.clone()
-                })
-            }
-            Event::Answered { .. } | Event::Heard { .. } => quiet(input.carried.clone()),
+            Event::Answered { .. } | Event::Heard { .. } => quiet(),
         }
     }
 }
@@ -178,7 +141,6 @@ impl Decider for Decide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use decider::Asked;
     use tower_readings::testing::*;
     use tower_readings::{Drain, Due, Halt};
 
@@ -205,8 +167,14 @@ mod tests {
         }
     }
 
-    fn wake_at(d: &SweepData, carried: &Carry, now_ms: u64) -> Decision<Carry> {
-        wake(&Decide, Ok(&facts_of(fact::REPORT, d)), carried, now_ms, &config())
+    fn wake_at(d: &SweepData, now_ms: u64) -> Decision<Carry> {
+        wake(
+            &Decide,
+            Ok(&facts_of(fact::REPORT, d)),
+            &Carry {},
+            now_ms,
+            &config(),
+        )
     }
 
     fn named<'a>(got: &'a Decision<Carry>, name: &str) -> Vec<&'a decider::Request> {
@@ -272,40 +240,9 @@ mod tests {
 
     #[test_id(tsdzcbd)]
     #[test]
-    fn a_nominal_sweep_says_its_line_once_and_carries_it() {
-        let first = wake_at(&nominal(), &Carry::default(), NOW_MS);
-        let said = named(&first, request::PROMPT);
-        assert_eq!(said.len(), 1, "{:?}", first.effects);
-        let p: Prompt = serde_json::from_str(&said[0].input).unwrap();
-        assert_eq!(p.text, "SWEEP:NOMINAL lapsed=0 nv_worst=0\n");
-        assert_eq!(p.lapsed_now.as_deref(), Some("marker"));
-        assert_eq!(first.carry.prompt.as_deref(), Some(p.text.as_str()));
-        let again = wake_at(&nominal(), &first.carry, NOW_MS + 60_000);
-        assert!(again.effects.is_empty(), "{:?}", again.effects);
-    }
-
-    #[test_id(tn1b2xw)]
-    #[test]
-    fn a_nominal_line_the_intake_did_not_take_is_forgotten_and_said_again() {
-        let first = wake_at(&nominal(), &Carry::default(), NOW_MS);
-        let failed = Event::Answered {
-            asked: Asked {
-                name: request::PROMPT.into(),
-                input: String::new(),
-            },
-            outcome: Outcome::Failed("no broker".into()),
-        };
-        let forgot = Decide.decide(&Input {
-            event: &failed,
-            now_ms: NOW_MS + 1_000,
-            facts: Ok(&decider::Facts::default()),
-            delivered: &[],
-            carried: &first.carry,
-            config: &config(),
-        });
-        assert_eq!(forgot.carry, Carry { prompt: None });
-        let again = wake_at(&nominal(), &forgot.carry, NOW_MS + 60_000);
-        assert_eq!(named(&again, request::PROMPT).len(), 1);
+    fn a_nominal_sweep_writes_no_line() {
+        let got = wake_at(&nominal(), NOW_MS);
+        assert!(got.effects.is_empty(), "{:?}", got.effects);
     }
 
     #[test_id(thap3wq)]
@@ -314,17 +251,16 @@ mod tests {
         let mut d = nominal();
         d.failed_units = Some(vec!["u.service".into()]);
         d.slow_probes = vec!["branch guard (>30s)".into()];
-        let got = wake_at(&d, &Carry::default(), NOW_MS);
-        let said = named(&got, request::PROMPT);
-        let p: Prompt = serde_json::from_str(&said[0].input).unwrap();
-        assert_eq!(p.text, tower_readings::render::render(&d));
-        let logged = named(&got, request::LOG);
-        assert_eq!(
-            logged[0].input,
-            "watchtower: swept — 0 lapsed, 0 escalation(s) (timed out: branch guard (>30s))"
-        );
-        assert_eq!(got.carry, Carry { prompt: None });
-        assert_eq!(named(&wake_at(&d, &got.carry, NOW_MS + 60_000), request::LOG).len(), 1);
+        for now in [NOW_MS, NOW_MS + 60_000] {
+            let got = wake_at(&d, now);
+            assert_eq!(got.effects.len(), 1, "{:?}", got.effects);
+            let line: LogLine = serde_json::from_str(&named(&got, request::LOG)[0].input).unwrap();
+            assert_eq!(
+                line.text,
+                "watchtower: swept — 0 lapsed, 0 escalation(s) (timed out: branch guard (>30s))"
+            );
+            assert_eq!(line.lapsed_now.as_deref(), Some("marker"));
+        }
     }
 
     #[test_id(t44fb5w)]
@@ -334,7 +270,7 @@ mod tests {
         d.disk.disk_breach = true;
         d.env.set("SP_UNADOPTED", "2");
         d.env.set("SP_DUP_REFS", "1");
-        let got = wake_at(&d, &Carry::default(), NOW_MS);
+        let got = wake_at(&d, NOW_MS);
         assert!(named(&got, request::LOG)[0].input.contains("2 escalation(s)"));
     }
 
@@ -344,23 +280,21 @@ mod tests {
         let mut d = nominal();
         d.halt = Some(Halt::default());
         d.disk.disk_breach = true;
-        let carried = Carry {
-            prompt: Some("old".into()),
-        };
-        let got = wake_at(&d, &carried, NOW_MS);
-        assert!(got.effects.is_empty());
-        assert_eq!(got.carry, carried);
+        assert!(wake_at(&d, NOW_MS).effects.is_empty());
     }
 
     #[test_id(ta7gkrs)]
     #[test]
-    fn a_source_reported_down_says_nothing_and_leaves_what_is_carried() {
-        let carried = Carry {
-            prompt: Some("old".into()),
-        };
-        let got = wake(&Decide, Err("source-tower exited"), &carried, NOW_MS, &config());
+    fn a_source_reported_down_says_nothing() {
+        let got = wake(
+            &Decide,
+            Err("source-tower exited"),
+            &Carry {},
+            NOW_MS,
+            &config(),
+        );
         assert!(got.effects.is_empty());
-        assert_eq!((got.carry, got.next_wake_ms), (carried, None));
+        assert_eq!(got.next_wake_ms, None);
     }
 
     #[test_id(ti4ei7u)]
@@ -371,6 +305,6 @@ mod tests {
             at: (NOW_MS / 1000) as i64 + 120,
             reading: "snapshot age".into(),
         }];
-        assert_eq!(wake_at(&d, &Carry::default(), NOW_MS).next_wake_ms, Some(NOW_MS + 120_000));
+        assert_eq!(wake_at(&d, NOW_MS).next_wake_ms, Some(NOW_MS + 120_000));
     }
 }

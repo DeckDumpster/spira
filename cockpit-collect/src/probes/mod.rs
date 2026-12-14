@@ -2024,7 +2024,7 @@ mod tests {
     fn the_sentinel_timer_is_read_from_the_schedulers_record_and_no_last_fire_is_stored() {
         let doc = r#"{"at":100000,"tasks":[
             {"name":"dead-holder-reclaim","mode":"act","next_due_at":160000,"last_fired_at":95000},
-            {"name":"persona.ops","mode":"act","next_due_at":null,"last_fired_at":40000}]}"#;
+            {"name":"bead-sweep","mode":"act","next_due_at":null,"last_fired_at":40000}]}"#;
         let armed: Vec<String> = loop_pulse(Ok(doc.to_string()))
             .into_iter()
             .map(|(k, v)| format!("{k}={v}"))

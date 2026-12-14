@@ -9,7 +9,6 @@ use runtime::units;
 
 use crate::acts;
 use crate::broker_exec;
-use crate::persona_ops;
 use crate::sentinel_call;
 
 use crate::env::Env;
@@ -103,21 +102,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (acts::DEPLOY, |env, input| acts::deploy(&env.site(), input)),
     (acts::HOST_SECTION, |env, _input| {
         acts::host_section(&env.site())
-    }),
-    (persona_ops::OBSERVE, |env, input| {
-        persona_ops::run_observe(&env.place(), input)
-    }),
-    (persona_ops::INTAKE_INSTALL, |_env, input| {
-        persona_ops::run_intake_install(input)
-    }),
-    (persona_ops::BRIEF, |env, input| {
-        persona_ops::run_brief(&env.place(), input)
-    }),
-    (persona_ops::LEDGER, |env, input| {
-        persona_ops::run_ledger(&env.place(), input)
-    }),
-    (persona_ops::CLEANUP, |env, input| {
-        persona_ops::run_cleanup(&env.place(), input)
     }),
     (deciders::broker_exec::RUN, |env, input| {
         broker_exec::run(&env.lc_socket, input, &*env.exec)

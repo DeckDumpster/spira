@@ -14,6 +14,8 @@ pub struct Report {
     pub updated: Vec<String>,
     pub unchanged: u32,
     pub retired: Vec<String>,
+    /// Files a retired persona left in the operator's rune directories.
+    pub removed: Vec<std::path::PathBuf>,
     pub missing_target: Vec<String>,
     pub enabled_started: Vec<String>,
     pub errors: Vec<String>,
@@ -27,10 +29,24 @@ pub enum Under {
 }
 
 /// [`run`], unless the deployment adapter `adapter` (`SPIRA_DEPLOY_ADAPTER`) owns the units.
-pub fn run_under(ctx: &Ctx, retire: bool, adapter: &str) -> Result<Under, String> {
+pub fn run_under(
+    ctx: &Ctx,
+    retire: bool,
+    adapter: &str,
+    rune_dirs: &[std::path::PathBuf],
+) -> Result<Under, String> {
     Ok(match crate::adapter::aside("unit-ensure", adapter)? {
         Some(line) => Under::Aside(line),
-        None => Under::Ran(run(ctx, retire)),
+        None => {
+            let mut r = run(ctx, retire);
+            if retire {
+                match crate::retired_persona::remove(ctx.systemctl, rune_dirs) {
+                    Ok(removed) => r.removed = removed,
+                    Err(e) => r.errors.push(e),
+                }
+            }
+            Under::Ran(r)
+        }
     })
 }
 
@@ -671,7 +687,7 @@ pub(crate) mod tests {
         };
         let before = o.listing();
 
-        let said = match run_under(&ctx, true, &o.adapter).unwrap() {
+        let said = match run_under(&ctx, true, &o.adapter, &[]).unwrap() {
             Under::Aside(line) => line,
             Under::Ran(_) => panic!("unit-ensure wrote units under an adapter"),
         };
@@ -682,11 +698,42 @@ pub(crate) mod tests {
         );
         assert_eq!(o.listing(), before);
         untouched(&sc);
-        let Under::Ran(r) = run_under(&ctx, true, "").unwrap() else {
+        let Under::Ran(r) = run_under(&ctx, true, "", &[]).unwrap() else {
             panic!("the built-in renderer is the default");
         };
         assert_eq!(r.installed.len(), 2, "control: with no adapter it installs");
         assert_eq!(r.retired, ["spira-dropped-prod.service"]);
+    }
+
+    #[test_id(tx29am3)]
+    #[test]
+    fn a_retiring_unit_ensure_takes_the_retired_personas_rune_copies_and_session() {
+        let o = Owned::new();
+        let (manifest, h, sc, no_suspend) = (
+            tiny_manifest(),
+            host(),
+            FakeSystemctl::default(),
+            |_: &str| false,
+        );
+        let ctx = Ctx {
+            unit_dir: &o.unit_dir,
+            templates_dir: &o.tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
+        let runes = o.tmpl_dir.with_file_name("operator-runes");
+        std::fs::create_dir_all(&runes).unwrap();
+        std::fs::write(runes.join("ops.rune"), "x").unwrap();
+        let ran = |retire| match run_under(&ctx, retire, "", std::slice::from_ref(&runes)) {
+            Ok(Under::Ran(r)) => r,
+            _ => panic!("the built-in renderer is the default"),
+        };
+        assert!(ran(false).removed.is_empty() && sc.kills.borrow().is_empty());
+        assert_eq!(ran(true).removed, [runes.join("ops.rune")]);
+        assert_eq!(*sc.kills.borrow(), ["spira-run-persona.ops-*.service"]);
     }
 
     #[test_id(tq8f3yc)]

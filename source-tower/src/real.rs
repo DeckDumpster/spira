@@ -6,14 +6,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use runtime::ports::{Proc, ProcSpec, SysProc};
-use spira_pub::persona::{self, Pass};
-use tower_readings::{Prompt, SweepData};
+use tower_readings::{LogLine, SweepData};
 use watchtower::cpu_throttle::Sample;
 
 use crate::gather::{self, Part};
 use crate::Host;
-
-const NOMINAL: &str = "SWEEP:NOMINAL";
 
 /// The CPU counters of the last report, which the next reading's interval is taken from.
 #[derive(Default)]
@@ -75,26 +72,8 @@ impl Host for Real {
         }
     }
 
-    fn prompt(&self, prompt: &str) -> Result<String, String> {
-        let p: Prompt = serde_json::from_str(prompt).map_err(|e| format!("prompt: {e}"))?;
-        let at = spira_config::vtime::now_epoch();
-        let pass = if p.text.starts_with(NOMINAL) {
-            Pass::Nominal { at }
-        } else {
-            Pass::Wanted { at, prompt: p.text }
-        };
-        spira_pub::Publisher::new(crate::NAME)
-            .and_then(|publisher| persona::say(&publisher, persona::OPS, &pass))
-            .map_err(|e| format!("prompt: {e}"))?;
-        if let Some(m) = &p.lapsed_now {
-            let marker = watchtower::process::sweep_cfg()?.lapsed_marker();
-            std::fs::write(&marker, format!("{m}\n"))
-                .map_err(|e| format!("{}: {e}", marker.display()))?;
-        }
-        Ok(persona::OPS_TOPIC.to_string())
-    }
-
-    fn log(&self, line: &str) -> Result<String, String> {
+    fn log(&self, input: &str) -> Result<String, String> {
+        let line: LogLine = serde_json::from_str(input).map_err(|e| format!("log: {e}"))?;
         let path =
             std::path::Path::new(&spira_config::process::cfg("SPIRA_RUN")?).join("watchtower.log");
         let mut f = std::fs::OpenOptions::new()
@@ -102,8 +81,13 @@ impl Host for Real {
             .append(true)
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        writeln!(f, "{} spira: {line}", watchtower::log::now_iso())
+        writeln!(f, "{} spira: {}", watchtower::log::now_iso(), line.text)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(m) = &line.lapsed_now {
+            let marker = watchtower::process::sweep_cfg()?.lapsed_marker();
+            std::fs::write(&marker, format!("{m}\n"))
+                .map_err(|e| format!("{}: {e}", marker.display()))?;
+        }
         Ok(path.display().to_string())
     }
 }

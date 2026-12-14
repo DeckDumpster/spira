@@ -222,6 +222,7 @@ mod reconcile_content;
 mod repo_config;
 mod republish;
 mod restore;
+mod retire_ops;
 mod rows;
 mod serve;
 mod settle;

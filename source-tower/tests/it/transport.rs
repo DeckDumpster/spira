@@ -41,11 +41,16 @@ fn the_program_runs_a_request_over_its_socket_names_a_fact_it_does_not_publish_a
         run.path(),
         &[("SPIRA_RUN", &run.path().display().to_string())],
     );
+    // The lapse marker's path comes from the sweep's config, which resolves a release.
+    let release = run.path().join("release");
+    std::fs::create_dir_all(release.join("bin")).unwrap();
+    testkit::write_exe(release.join("bin/spira-lc"), "#!/bin/sh\n");
     let (ours, theirs) = UnixStream::pair().unwrap();
     let mut child = Command::new(testkit::bin_exe("source-tower"))
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("SPIRA_TOML", &toml)
+        .env("SPIRA_RELEASE", &release)
         .env("SPIRA_HOME", spira_config::process::fixture_home())
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
         .stdout(Stdio::null())
@@ -54,13 +59,16 @@ fn the_program_runs_a_request_over_its_socket_names_a_fact_it_does_not_publish_a
 
     let mut to = ours.try_clone().unwrap();
     let mut from = BufReader::new(ours);
-    let logged = ask(&mut to, &mut from, 7, "log", "watchtower: swept");
+    let line = r#"{"text":"watchtower: swept","lapsed_now":"20260101T000000Z"}"#;
+    let logged = ask(&mut to, &mut from, 7, "log", line);
     assert_eq!((logged.id, logged.err), (7, None));
     let text = std::fs::read_to_string(run.path().join("watchtower.log")).unwrap();
     assert!(
         text.trim_end().ends_with("spira: watchtower: swept"),
         "{text}"
     );
+    let marker = std::fs::read_to_string(run.path().join("lapsed.swept")).unwrap();
+    assert_eq!(marker, "20260101T000000Z\n");
 
     let unknown = ask(&mut to, &mut from, 8, "sweep.nothing", "");
     assert_eq!(unknown.id, 8);

@@ -1,8 +1,6 @@
 //! `release intake`: wire systemd's `OnFailure=` alert templates into Spira's incident intake
 //! by writing a drop-in beside each one (DESIGN.md "intake"). Replaces
-//! `spira/install-intake.sh`. Idempotent and cheap — `spira-ops.service` runs `install` as an
-//! `ExecStartPre` on every pass (the cockpit-ensure lesson: a repair loop hung off a session
-//! cannot repair the case where the session died).
+//! `spira/install-intake.sh`. Idempotent and cheap.
 //!
 //! **No default glob.** `SPIRA_ALERT_GLOB` names the caller's own alert units; unset, every
 //! subcommand refuses nothing and does nothing, printing why, and exits `0` — a default would

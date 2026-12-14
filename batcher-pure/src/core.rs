@@ -912,7 +912,7 @@ pub fn base_fail_event(repo: &str, suites: &[Id]) -> Event {
         "basefail",
         vec![],
         format!(
-            "{repo}: base itself red on {} — held for Ops, no member ejected",
+            "{repo}: base itself red on {} — held for the incident, no member ejected",
             suites.join(",")
         ),
     )

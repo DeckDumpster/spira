@@ -226,12 +226,12 @@ pub fn check_ask_label_write(args: &[String], ask_label: &str) -> Option<String>
     }
     Some(format!(
         "spira: refusing to add {ask_label} to an existing bead — it is the operator's decision queue and an ask is created whole.\n\
-         Exit: post the decision with `work ask` (question, default, class), or label the bead overseer (and the no-loop label to stop dispatch) so the Concierge or Ops works it.\n" // literal-ok: fixture/fallback
+         Exit: post the decision with `work ask` (question, default, class), or label the bead overseer (and the no-loop label to stop dispatch) so the Concierge works it.\n" // literal-ok: fixture/fallback
     ))
 }
 
 /// The ask label belongs on a decision: a question, a stated default and one of the four
-/// operator classes. Anything else is worked by the overseer/ops queue without it.
+/// operator classes. Anything else is worked by the overseer queue without it.
 pub fn check_ask_shape(args: &[String], ask_label: &str) -> Option<String> {
     let (title, desc, labels) = ask_fields(args);
     if ask_label.is_empty() || !labels.split(',').any(|l| l == ask_label) {
@@ -253,7 +253,7 @@ pub fn check_ask_shape(args: &[String], ask_label: &str) -> Option<String> {
     Some(format!(
         "spira: refusing label {ask_label} — it is the operator's decision queue and this bead states no complete decision (question: {has_question}, default: {has_default}, class: {has_class}).\n\
          Exit: put a question (a '?' in the title or a '## Question' section), a 'Default: <what you would do>' line and a 'Class: permissions|policy|destructive|design' line in --description,\n\
-         or drop {ask_label} and label it overseer so the Concierge or Ops works it.\n"
+         or drop {ask_label} and label it overseer so the Concierge works it.\n"
     ))
 }
 

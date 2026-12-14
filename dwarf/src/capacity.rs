@@ -7,7 +7,7 @@
 //! processes probing is several times the cost for the same answer
 //! (wave4-decomposition.md (c)3: "if both callers' ports each probe, the cost doubles").
 //! [`check_and_probe`] is now the only function that ever calls [`probe`] or clears a
-//! stale pause file, and only dwarf's own call sites (`run.rs`, `sweep.rs`, `escape.rs`)
+//! stale pause file, and only dwarf's own call sites (`run.rs`, `escape.rs`)
 //! pass it a real [`ProbeCfg`]. Every other reader — sentinel's call gate, cockpit-
 //! collect's probe, `capacity.sh` — calls [`pause_state`] directly, which
 //! decides expiry against `now`: a
@@ -1307,7 +1307,7 @@ mod tests {
         )
     }
 
-    const OWN_AGENT_PERSONAS: &str = "[persona.builder]\nmodel = \"own-model\"\nagent = \"own-agent\"\n[persona.ops]\nmodel = \"ops-model\"\n";
+    const OWN_AGENT_PERSONAS: &str = "[persona.builder]\nmodel = \"own-model\"\nagent = \"own-agent\"\n[persona.czar]\nmodel = \"czar-model\"\n";
 
     #[test_id(toyktnm)]
     #[test]

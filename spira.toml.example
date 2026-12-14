@@ -17,7 +17,7 @@ ask_label = "needs-operator"
 ci_label = "awaiting-ci"
 scope_label = "myproject"
 max_dwarves = 4
-runes = ["builder", "ops"]
+runes = ["builder"]
 czar_stage_deadlock = "shadow"
 
 [repo.home]
@@ -46,14 +46,4 @@ system_prompt = "append"
 
 [persona.builder.lease]
 minutes = 90
-heartbeat_seconds = 30
-
-[persona.ops]
-model = "claude-haiku-4-5-20251001"
-tools = ["Bash", "Read", "Glob", "Grep", "TodoWrite"]
-labels = ["myproject", "incident"]
-system_prompt = "replace"
-
-[persona.ops.lease]
-minutes = 10
 heartbeat_seconds = 30

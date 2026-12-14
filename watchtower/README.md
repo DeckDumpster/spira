@@ -1,8 +1,7 @@
 # watchtower
 
 `watchtower` is the host's general-purpose watch: the collection of checks that do not belong to one
-component. It has three jobs. It gathers a sweep, a one-screen reading of the whole system that the Ops
-persona works from. It runs twelve narrow detectors, each of which either applies a small deterministic
+component. It has three jobs. It gathers a sweep, a reading of the whole system. It runs twelve narrow detectors, each of which either applies a small deterministic
 remedy or raises an alarm through the `incident` library. And it publishes the `Host` section, the
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
@@ -54,7 +53,7 @@ Never raised: a `spira-run-*` unit and testenv's containers and volumes (`spira-
 The standing conditions are `release-currency`, `failing-units`, `oom-restarts`, `pressure`, `disk-room`,
 `cold-overlap`, `release-store`, `rowless-beads` and `content-drift`.
 
-Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, `cfg`), `incident`
+Library modules beyond the detectors: `sweep` (`collect`, `escalate`, `cfg`), `incident`
 (the seam to the incident library: `Finding`, `alarm`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `io_writers`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
@@ -97,12 +96,10 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 ### The sweep
 
 `source-tower`'s `gather::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
-reading; a field that could not be read renders as `?`, never as zero. `render` lays the fields out as
-text. The `report` decider says the answer retained on `persona/ops/pass`: when nothing needs
-attention it is `nominal`; otherwise it is `wanted` with the full reading as its prompt, and the task raises what `escalate::thresholds` finds (a
-drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix, batches
-stranded or open too long, closed beads stranded, a silent or slow gate, and a rune reporting idle while
-work is ready) and, by the `failed_units` rule, failed units. A nominal sweep raises nothing. A sweep that is
+reading; a field that could not be read reads as `?`, never as zero. One decider per escalation (`deciders/`) raises what
+`escalate` finds in it (a drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix,
+batches stranded or open too long, closed beads stranded, a silent or slow gate, a rune reporting idle while work is ready,
+and failed units). A nominal sweep raises nothing. A sweep that is
 not halted clears the alarms whose condition `escalate::ended` positively reads as ended.
 
 ### Detectors
@@ -183,10 +180,10 @@ declined by `ctrl_gate` before its detector acts.
 
 | Trigger | Result |
 |---|---|
-| A probe passes its deadline | The field renders `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
+| A probe passes its deadline | The field reads `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
 | World halted | Every detector logs `<check> skipped — world is halted`. The sweep still gathers, logs `halted since ... — sweep skipped`, writes nothing, raises nothing and clears nothing. |
 | A config key does not resolve when building the sweep | The sweep is refused, naming the key. |
-| The sweep cannot be said on the broker | The `source-tower.prompt` request fails and the lapse marker does not advance. |
+| The sweep line cannot be written | The `source-tower.log` request fails and the lapse marker does not advance. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
@@ -200,8 +197,7 @@ declined by `ctrl_gate` before its detector acts.
 ## How it is tested
 
 Every module has unit tests on scripted readings and temp directories; raises and clears are captured by a
-per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/render`
-(22), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
+per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
 `slow_query` (15), `cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
 `branch_guard` (9), `incident` (5), `conditions` (8).
 
@@ -212,7 +208,6 @@ Integration tests need the `integration` feature:
 | `tests/alarm_in_process.rs` | A held condition starts no program, is noted once and still clears. |
 | `tests/conditions_on_store.rs` | A standing condition is raised once when the store holds no item for it and never when it holds one. |
 | `tests/pressure_topic.rs` | Against a test broker: a crossing published once, a new process republishing the recorded band, a stopped broker not blocking the pass, and a malformed pressure file refused. |
-| `tests/sweep_yield.rs` | The rendered sweep counts the reds recorded under its run directory. |
 | `tests/no_fork_edges.rs` | No unmarked launch of a harness program remains in the source. |
 
 Remedies against a real forge, cache server, unit manager or process table are not exercised; `host_real`

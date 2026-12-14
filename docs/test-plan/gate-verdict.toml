@@ -204,7 +204,7 @@ bead = "sp-pvyq3h"
 [[use_case]]
 id = "UC-gate-verdict-24"
 tier = "T1"
-statement = "Yield reaches Ops and the cockpit: the ops sweep carries the yield columns, and every `SP_YIELD_*` key is written by the collector, read by the pane and defaults to `?`."
+statement = "Yield reaches the cockpit: every `SP_YIELD_*` key is written by the collector, read by the pane and defaults to `?`."
 
 [use_case.uncovered]
 reason = "its suites were deleted with watchtower's tests and are to be rewritten under the new test rules"

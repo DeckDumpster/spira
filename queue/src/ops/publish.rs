@@ -963,7 +963,7 @@ fn adopt_forge_publish(
     Ok(true)
 }
 
-/// Pages Ops once per PR (`no_run_paged` on the record) that it has no CI run, and says what was done.
+/// Pages once per PR (`no_run_paged` on the record) that it has no CI run, and says what was done.
 fn page_no_run(w: &World, c: &Ctx, pfile: &std::path::Path, kv: Option<&Kv>, act: &str) {
     let Some(mut rec) = kv.cloned() else {
         return;

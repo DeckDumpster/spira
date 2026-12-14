@@ -62,6 +62,7 @@ const BEFORE_CALLERS: &[&str] = &[
     "drop-orphans",
     "close",
     "drop-bead",
+    "retire-ops-items",
     "drop-row",
     "reopen",
     "bd-supersede",

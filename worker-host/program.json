@@ -14,11 +14,6 @@
     "sentinel-call.preempt_log",
     "sentinel-call.metric",
     "sentinel-call.hold_lift",
-    "persona.ops.observe",
-    "persona.ops.intake_install",
-    "persona.ops.brief",
-    "persona.ops.ledger",
-    "persona.ops.cleanup",
     "broker.exec.run",
     "watch.mend.observe",
     "watch.mend.log_append",
@@ -79,7 +74,6 @@
     "trigger.warden.file"
   ],
   "default_answers": {
-    "persona.ops.observe": "{}",
     "watch.store_unit.observe": "{}",
     "watch.dwarf_usage.sample": "{}",
     "watch.unit_usage.sample": "{}",

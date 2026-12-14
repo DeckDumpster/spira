@@ -8,7 +8,7 @@ whether the attempt counts against the bead) is decided by a program and never b
 scheduler's call task starts it as a transient systemd unit; it calls `spira-claim` for ranking, `spira-lc`
 for the lifecycle row and the bead's content, git for the worktree, and the agent program named by
 `SPIRA_AGENT` for the session. The crate is also a library that `sentinel`, `census`,
-`cockpit-collect` and `spira-runtime` link for the capacity pause, the trace readers and the ops sweep.
+`cockpit-collect` and `spira-runtime` link for the capacity pause, the trace readers.
 
 ## Interface
 
@@ -19,7 +19,6 @@ directory; without it the directory is `SPIRA_HOME`, else `<release>/spira`.
 |---|---|
 | `dwarf <rune>` | Claim mode: decline or claim one ready bead of the rune's lane and work it. |
 | `dwarf <rune> --dry-run` | Print up to ten candidate ids from the rune's ready set; claim nothing. |
-| `dwarf <rune> --sweep [--prompt <text>\|-]` | Run the persona with no bead (used for the ops sweep). `-` reads the prompt from stdin. |
 | `dwarf direct <rune> <bead> --by <who> --reason <why>` | Start a dwarf on one named bead, past the pool caps and the world's state. |
 | `dwarf <rune> --directed <bead> --by … --reason … [--replaced <dwarf>]` | The form `direct` launches inside the unit; not typed by hand. |
 | `dwarf --escape <rune> [--dry-run]` | Start a dwarf of a rune directly, skipping the pool and lane arithmetic of the call planner. |
@@ -78,8 +77,7 @@ call jitter key and the build-directory keys owned by `spira-config`. Environmen
 `SPIRA_BDJSON_FIXTURE`, and the four `SPIRA_CAPACITY_*` file and backoff overrides.
 
 Library entry points other crates use: `capacity::pause_state` and `capacity::check_and_probe`,
-`trace` (trace readers), `naming::dwarf_named`, `ops_sweep` (the sweep as separate steps for the
-scheduler's ops task) and `fast_tier`.
+`trace` (trace readers), `naming::dwarf_named` and `fast_tier`.
 
 Topics published (retained, through the broker): `session/<bead>/state` and
 `session/<bead>/age/<15m|30m|60m>`. It subscribes to nothing.
@@ -89,7 +87,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | Path or record | Format |
 |---|---|
 | `<run>/dwarf-ledger.log` | Append-only, one line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. A session field the trace does not give is `?`, never 0. |
-| `<run>/dwarf-<rune>-<bead>.pid`, `.name`, and its lease file | Identity of a live dwarf: pid, dwarf name, lease expiry. Sweeps use `dwarf-<rune>-sweep-<pid>.pid`. |
+| `<run>/dwarf-<rune>-<bead>.pid`, `.name`, and its lease file | Identity of a live dwarf: pid, dwarf name, lease expiry. |
 | `<run>/dwarf/<bead>.lease` | The heartbeat's current lease deadline as an epoch; removed at teardown. |
 | `<run>/<bead>.log` | The session trace: the agent's stream-JSON output, each attempt headed by a mark line. |
 | `<run>/<bead>.system.md`, `<run>/<bead>.task.md` | The rendered brief: system prompt and first message. |
@@ -110,7 +108,7 @@ the rune once through the bash seam (`seam.rs`: a fixed `bash -c` script that ta
 calls only allow-listed functions), then merges the fully resolved config in-process. The seam's input is
 NUL-framed on stdin (the library path, the rune file, the rune name, the function, its arguments), so no
 bead text ever travels in an argv; a function off the allow-list exits 97. The run refuses to start if the
-rune's label predicate is empty or does not include the scope label, and this applies to a sweep too.
+rune's label predicate is empty or does not include the scope label.
 
 **Ledger.** The ledger is trimmed to its last 5,000 lines once it passes 20,000, and then `born` is written,
 before any check that takes time. `awake` is written once the decline or the claim is decided, and `done`
@@ -255,8 +253,7 @@ An outcome that is not charged returns the bead with a requeue cause of the form
 error, an unknown rune, an unfenced predicate, a claim error and a death during setup exit 1. A dwarf that
 was signalled, or whose heartbeat cut the session, exits 128 plus the signal (143 for TERM). When the
 session ran to its own end and left the bead open (unlanded, no progress, not judged), the exit code is the
-session's own, for example 124 at the wall cap. A sweep exits 0 when its session's outcome is unlanded or
-killed, otherwise with the session's code.
+session's own, for example 124 at the wall cap.
 
 **Executors.** `persona.<rune>.executor` names where the rune's item sessions run: `local` (the default, a
 process on this host) or an `[executor.<name>]` registered in the config document, whose `command` is an
@@ -289,10 +286,6 @@ itself from the adapter's process. When `stop` fails there, the recorded failure
 
 **Slots.** An attempt on a registered executor keeps its slot until `status` answers `ended` for it: the controller unit going away, a `stop` that exits 0, a restart and an executor that no longer resolves are not that answer, and no timer frees the slot. The one way past an adapter that never answers is an operator act, `spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who and why. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
 `dwarf/tests/it/executor.rs`; it places the session in its own namespaces when the host allows them.
-
-**Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
-side thread renews, the statutes plus the given prompt (or the rune's prompt) as the brief, and a `done`
-line. `ops_sweep.rs` exposes the same steps separately so the scheduler can run the session as its own unit.
 
 **Direct and escape.** `direct` reserves the bead's row, stops any dwarf holding it while keeping its work,
 and launches a unit named `spira-dwarf-<rune>-directed-<epoch>` whose claim ignores holds, blockers and the

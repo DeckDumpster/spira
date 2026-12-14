@@ -1,4 +1,4 @@
-//! `dwarf [--home DIR] <rune> [--dry-run | --sweep [--prompt <text>|-]]` — DESIGN.md §2.1.
+//! `dwarf [--home DIR] <rune> [--dry-run]` — DESIGN.md §2.1.
 
 #[cfg(test)]
 #[macro_use]
@@ -83,7 +83,6 @@ pub struct Cli {
     pub home: Option<String>,
     pub rune: String,
     pub mode: Mode,
-    pub prompt_from_stdin: bool,
     /// `--escape`: direct-call this rune, bypassing pool and lane checks (replaces
     /// `spira/escape.sh`, sp-zpaq0). Every other field is ignored in this mode except
     /// `home` and `rune`.
@@ -96,7 +95,7 @@ pub struct Cli {
 }
 
 pub fn parse(args: &[String]) -> Result<Cli, String> {
-    let usage = "usage: dwarf <rune> [--dry-run | --sweep [--prompt <text>|-]]".to_string();
+    let usage = "usage: dwarf <rune> [--dry-run]".to_string();
     let mut a: Vec<String> = args.to_vec();
     let mut home = None;
     if a.first().map(|s| s.as_str()) == Some("--home") {
@@ -118,7 +117,6 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             home,
             rune,
             mode: Mode::Claim,
-            prompt_from_stdin: false,
             escape: true,
             escape_dry_run,
             direct: None,
@@ -130,7 +128,6 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             home,
             rune: req.rune.clone(),
             mode: Mode::Claim,
-            prompt_from_stdin: false,
             escape: false,
             escape_dry_run: false,
             direct: Some(req),
@@ -141,35 +138,16 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         .cloned()
         .filter(|f| !f.is_empty())
         .ok_or_else(|| usage.clone())?;
-    let (mut mode, mut stdin) = (Mode::Claim, false);
+    let mut mode = Mode::Claim;
     match a.get(1).map(|s| s.as_str()) {
         Some("--directed") => mode = Mode::Directed(dwarf::direct::parse_directed(&a[1..])?),
         Some("--dry-run") => mode = Mode::DryRun,
-        Some("--sweep") => {
-            let prompt = match a.get(2).map(|s| s.as_str()) {
-                Some("--prompt") => match a.get(3).map(|s| s.as_str()) {
-                    Some("-") => {
-                        stdin = true;
-                        None
-                    }
-                    Some(t) => Some(t.to_string()),
-                    None => Some(String::new()),
-                },
-                Some("-") => {
-                    stdin = true;
-                    None
-                }
-                _ => None,
-            };
-            mode = Mode::Sweep { prompt };
-        }
         _ => {}
     }
     Ok(Cli {
         home,
         rune,
         mode,
-        prompt_from_stdin: stdin,
         escape: false,
         escape_dry_run: false,
         direct: None,
@@ -341,19 +319,11 @@ fn main() {
         spira_otel::metrics::process::finish(code);
         std::process::exit(code)
     }
-    let mut cli = match parse(&args) {
+    let cli = match parse(&args) {
         Ok(c) => c,
         Err(u) => fatal(&u),
     };
-    if cli.prompt_from_stdin {
-        let mut p = String::new();
-        let _ = std::io::stdin().read_to_string(&mut p);
-        cli.mode = Mode::Sweep {
-            prompt: Some(p.trim_end_matches('\n').to_string()),
-        };
-    }
-    // THE LAUNCHER SETS PATH (sp-31gtu): the dwarf's launcher (the call's systemd-run, the
-    // ops unit) hands it a PATH set outright from SPIRA_RELEASE, and the dwarf carries it to
+    // THE LAUNCHER SETS PATH (sp-31gtu): the dwarf's launcher (the call's systemd-run) hands it a PATH set outright from SPIRA_RELEASE, and the dwarf carries it to
     // the session and its subagents unchanged — it never rebuilds or appends to it.
     let original: BTreeMap<String, String> = std::env::vars().collect();
     let home = conf::resolve_home(cli.home.as_deref(), &original)
@@ -539,7 +509,6 @@ fn operation_of(args: &[String]) -> String {
         Some(c) if verbs().any(|v| v == c) => c.to_string(),
         _ if args.iter().any(|a| a == "--directed") => "directed".into(),
         _ if args.iter().any(|a| a == "--escape") => "escape".into(),
-        _ if args.iter().any(|a| a == "--sweep") => "sweep".into(),
         _ if args.iter().any(|a| a == "--dry-run") => "dry-run".into(),
         _ => "claim".into(),
     }
@@ -609,29 +578,8 @@ mod tests {
             parse(&a(&["builder", "--dry-run"])).unwrap().mode,
             Mode::DryRun
         );
-        let c = parse(&a(&[
-            "--home", "h/spira", "ops", "--sweep", "--prompt", "-",
-        ]))
-        .unwrap();
+        let c = parse(&a(&["--home", "h/spira", "builder", "--dry-run"])).unwrap();
         assert_eq!(c.home.as_deref(), Some("h/spira"));
-        assert!(c.prompt_from_stdin);
-        assert_eq!(
-            parse(&a(&["ops", "--sweep", "--prompt", "look"]))
-                .unwrap()
-                .mode,
-            Mode::Sweep {
-                prompt: Some("look".into())
-            }
-        );
-        assert!(
-            parse(&a(&["ops", "--sweep", "-"]))
-                .unwrap()
-                .prompt_from_stdin
-        );
-        assert_eq!(
-            parse(&a(&["ops", "--sweep"])).unwrap().mode,
-            Mode::Sweep { prompt: None }
-        );
     }
 
     fn transcript(run: &Path, args: &[&str]) -> (i32, String, String) {

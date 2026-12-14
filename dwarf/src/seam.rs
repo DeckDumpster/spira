@@ -14,7 +14,7 @@
 //! no longer shell into this seam for it at all — not even through a lib.sh shim.
 //!
 //! `dwarf_name_take` is dropped the same way (wave 4.23, sp-0ffox): this crate was its
-//! only caller, so `run.rs::take_name`/`sweep.rs::sweep` now call `crate::naming` directly
+//! only caller, so `run.rs::take_name` now call `crate::naming` directly
 //! and lib.sh's own `dwarf_name_take` is retired outright, not shimmed. `dwarf_count` and
 //! `rune_free` stay on the seam — their owning crate is `strand`, not this one, so the
 //! unchanged bash names (now one-line shims) are still the right way to reach them.
@@ -22,7 +22,7 @@
 //! Bead and delivery state is read and written through `spira-lc` via `self.d.exec`, never this seam.
 //!
 //! `_dwarf_capacity_paused`, `capacity_reset_at` and `capacity_pause_set` are dropped the
-//! same way (wave 4.26, family K → `capacity.rs`): `run.rs`/`sweep.rs`/`escape.rs`/
+//! same way (wave 4.26, family K → `capacity.rs`): `run.rs`/`escape.rs`/
 //! `teardown.rs` call that module in-process now, and `lib.sh`'s own `capacity_*`
 //! functions are one-line shims onto `dwarf capacity <verb>` for the one bash caller left
 //! (`capacity.sh`) — not reached through this seam at all.

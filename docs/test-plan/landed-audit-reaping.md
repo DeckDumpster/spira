@@ -280,7 +280,7 @@ brief, and each noting the dependency it is blocked on:
 
 sp-qsona's C3 did not land the skip/restore/reopen decision table these UCs describe. It
 replaced CHECK 5 with a single straight-line invariant — closed, dwarf-worked, not
-superseded/dropped/`delivers:`-labeled, no ancestry-verified LANDED tip → file an Ops
+superseded/dropped/`delivers:`-labeled, no ancestry-verified LANDED tip → file an
 incident; otherwise leave the bead alone — and deleted all 15 old suites plus
 `test-content-landed-no-reopen.sh` and `test-landed-stays-landed.sh` itself, replacing them
 with `test-check5-invariant.sh` (5 cases: positive control, LANDED, DROPPED, SUPERSEDED,

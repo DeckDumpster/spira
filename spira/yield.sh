@@ -395,7 +395,7 @@ PY
 }
 
 # ---------------------------------------------------------------------------------------
-# report — KEY=VALUE, for the Ops sweep and the pane. Nothing here is coloured or aligned:
+# report — KEY=VALUE, for the host sweep and the pane. Nothing here is coloured or aligned:
 # two readers render it and they disagree about width.
 # ---------------------------------------------------------------------------------------
 cmd_report() {

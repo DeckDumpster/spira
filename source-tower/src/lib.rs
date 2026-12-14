@@ -36,7 +36,6 @@ pub trait Host {
     fn alarm(&self, finding: &str) -> Result<String, String>;
     fn clear(&self, reference: &str) -> Result<String, String>;
     fn drain_check(&self, deadline_ms: u64) -> Result<String, String>;
-    fn prompt(&self, prompt: &str) -> Result<String, String>;
     fn log(&self, line: &str) -> Result<String, String>;
 }
 
@@ -55,7 +54,6 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         "alarm" => host.alarm(&request.input),
         "clear" => host.clear(&request.input),
         "drain-check" => host.drain_check(request.deadline_ms),
-        "prompt" => host.prompt(&request.input),
         "log" => host.log(&request.input),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
@@ -141,11 +139,6 @@ mod tests {
             Ok("drain checked".into())
         }
 
-        fn prompt(&self, prompt: &str) -> Result<String, String> {
-            self.0.lock().unwrap().push(format!("prompt {prompt}"));
-            Ok("persona/ops/pass".into())
-        }
-
         fn log(&self, line: &str) -> Result<String, String> {
             Err(format!("log refused {line}"))
         }
@@ -188,9 +181,7 @@ mod tests {
         }
         let said = host.0.lock().unwrap().join("\n");
         assert!(said.contains("Report at 1000"), "{said}");
-        assert!(
-            said.contains("alarm in") && said.contains("clear in") && said.contains("prompt in")
-        );
+        assert!(said.contains("alarm in") && said.contains("clear in"));
         assert!(said.contains("drain-check 5000"), "{said}");
     }
 

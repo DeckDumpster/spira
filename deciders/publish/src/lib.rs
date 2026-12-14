@@ -762,7 +762,7 @@ impl Machine<'_> {
         );
     }
 
-    /// Pages Ops once per PR that it has no CI run, and sets `no_run_paged` on the record.
+    /// Pages once per PR that it has no CI run, and sets `no_run_paged` on the record.
     fn page_no_run(&mut self, rec: &PublishRec, idle: u64, act: &str) {
         if rec.no_run_paged {
             return;

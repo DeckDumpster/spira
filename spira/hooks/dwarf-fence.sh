@@ -4,7 +4,7 @@
 # Registered by dwarf.sh via --settings so it is bound to the dwarf, not to a global
 # profile (law-guard-binds-the-caller). Only fires when SPIRA_DWARF is set.
 #
-# OVERRIDE (Ops incidents only): the operator sets SPIRA_DWARF_OVERRIDE=1 before
+# OVERRIDE (operator incidents only): the operator sets SPIRA_DWARF_OVERRIDE=1 before
 # starting the session; a dwarf cannot set it from inside a running session.
 #
 # EXIT: 0 always. Block by printing {"decision":"block","reason":"..."} to stdout.
@@ -73,7 +73,7 @@ except Exception: print("")' 2>/dev/null)"
     if [ -n "$file_path" ] && [ -n "${SPIRA_PROD:-}" ]; then
         case "$file_path" in
             "${SPIRA_PROD}"|"${SPIRA_PROD}"/*)
-                tw_reason="dwarves may not write to the production checkout \$SPIRA_PROD via $tool (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+                tw_reason="dwarves may not write to the production checkout \$SPIRA_PROD via $tool (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
         esac
     fi
     # The operator's own config (repo-map, spira.toml, ...) is not this dwarf's ref either
@@ -83,7 +83,7 @@ except Exception: print("")' 2>/dev/null)"
         _config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/spira"
         case "$file_path" in
             "${_config_dir}"|"${_config_dir}"/*)
-                tw_reason="dwarves may not write to the operator's config \$HOME/.config/spira via $tool (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+                tw_reason="dwarves may not write to the operator's config \$HOME/.config/spira via $tool (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
         esac
     fi
     if [ -n "$tw_reason" ]; then
@@ -182,7 +182,7 @@ reason=""
 for _script in landing.sh slay.sh world.sh deploy.sh; do
     case "$cmd" in
         *"$_script"*)
-            [ "$(_exec_ctx "$_script" "$cmd")" = "1" ] && { reason="dwarves may not call $_script (sp-kz8ob: landing and batch handle forge writes; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)"; break; } ;;
+            [ "$(_exec_ctx "$_script" "$cmd")" = "1" ] && { reason="dwarves may not call $_script (sp-kz8ob: landing and batch handle forge writes; use SPIRA_DWARF_OVERRIDE=1 for incidents)"; break; } ;;
     esac
 done
 
@@ -193,7 +193,7 @@ if [ -z "$reason" ]; then
         *incoming*)
             { [ "$(_exec_ctx world "$cmd" "" "hold-incoming,release-incoming")" = "1" ] ||
                 [ "$(_exec_ctx spira-lc "$cmd" "" "incoming-hold")" = "1" ]; } &&
-                reason="dwarves may not set or lift the incoming hold (law-dwarves-never-operate-the-queue): ask the Concierge with work blocked --to concierge; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents" ;;
+                reason="dwarves may not set or lift the incoming hold (law-dwarves-never-operate-the-queue): ask the Concierge with work blocked --to concierge; use SPIRA_DWARF_OVERRIDE=1 for incidents" ;;
     esac
 fi
 
@@ -205,7 +205,7 @@ if [ -z "$reason" ]; then
     case "$cmd" in
         *release*)
             [ "$(_exec_ctx release "$cmd" "" "activate,install-tarball,rollback")" = "1" ] && \
-                reason="dwarves may not call release activate/install-tarball/rollback (sp-kz8ob: landing and batch handle forge writes; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+                reason="dwarves may not call release activate/install-tarball/rollback (sp-kz8ob: landing and batch handle forge writes; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
 fi
 
@@ -215,7 +215,7 @@ if [ -z "$reason" ]; then
     case "$cmd" in
         *queue*)
             { [ "$(_exec_ctx "queue.sh" "$cmd" "stats,round status")" = "1" ] || [ "$(_exec_ctx "queue" "$cmd" "stats,round status")" = "1" ]; } && \
-                reason="dwarves may not operate the queue (sp-kz8ob: queue stats and queue round status are the read-only subcommands; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+                reason="dwarves may not operate the queue (sp-kz8ob: queue stats and queue round status are the read-only subcommands; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
 fi
 
@@ -244,7 +244,7 @@ if [ -z "$reason" ] && [ -n "${SPIRA_RUN:-}" ]; then
     case "$cmd" in
         *">${SPIRA_RUN}/queue"*|*"> ${SPIRA_RUN}/queue"*|\
         *">>${SPIRA_RUN}/queue"*|*">> ${SPIRA_RUN}/queue"*)
-            reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+            reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
         _run_write="$(printf '%s' "$cmd" | python3 -c '
@@ -273,7 +273,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
             if t == "-i" or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]):
                 print("1"); sys.exit(0)
 ' "${SPIRA_RUN}/queue" 2>/dev/null)"
-        [ "$_run_write" = "1" ] && reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)"
+        [ "$_run_write" = "1" ] && reason="dwarves may not write to \$SPIRA_RUN/queue (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
 
@@ -285,7 +285,7 @@ if [ -z "$reason" ]; then
     case "$cmd" in
         *">${_config_dir}"*|*"> ${_config_dir}"*|\
         *">>${_config_dir}"*|*">> ${_config_dir}"*)
-            reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+            reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
         _config_write="$(printf '%s' "$cmd" | python3 -c '
@@ -314,7 +314,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
             if t == "-i" or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]):
                 print("1"); sys.exit(0)
 ' "$_config_dir" 2>/dev/null)"
-        [ "$_config_write" = "1" ] && reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)"
+        [ "$_config_write" = "1" ] && reason="dwarves may not write to the operator's config \$HOME/.config/spira (sp-iks0y: a config change belongs in the bead's notes as a deploy step; use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
 
@@ -326,7 +326,7 @@ if [ -z "$reason" ] && [ -n "${SPIRA_PROD:-}" ]; then
     case "$cmd" in
         *">${SPIRA_PROD}"*|*"> ${SPIRA_PROD}"*|\
         *">>${SPIRA_PROD}"*|*">> ${SPIRA_PROD}"*)
-            reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)" ;;
+            reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)" ;;
     esac
     if [ -z "$reason" ]; then
         _prod_write="$(printf '%s' "$cmd" | python3 -c '
@@ -365,7 +365,7 @@ for seg in re.split(r"&&|\|\||;|\||\n", cmd):
                 break
             i += 1
 ' "${SPIRA_PROD}" 2>/dev/null)"
-        [ "$_prod_write" = "1" ] && reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for Ops incidents)"
+        [ "$_prod_write" = "1" ] && reason="dwarves may not write to the production checkout \$SPIRA_PROD (sp-kz8ob: use SPIRA_DWARF_OVERRIDE=1 for incidents)"
     fi
 fi
 
@@ -483,7 +483,7 @@ def hit(text, depth=0):
 if hit(sys.stdin.read()): print("1")
 ' 2>/dev/null)"
     [ "$_pattern_kill" = "1" ] && \
-        reason="dwarves may not kill by pattern (pkill, killall, pgrep|xargs kill match other sessions' processes, the Concierge's included; law-guard-binds-the-caller): kill by PID after reading /proc/<pid>/cmdline, or stop a systemd unit by name with systemctl --user stop <unit>; SPIRA_DWARF_OVERRIDE=1 for Ops incidents"
+        reason="dwarves may not kill by pattern (pkill, killall, pgrep|xargs kill match other sessions' processes, the Concierge's included; law-guard-binds-the-caller): kill by PID after reading /proc/<pid>/cmdline, or stop a systemd unit by name with systemctl --user stop <unit>; SPIRA_DWARF_OVERRIDE=1 for incidents"
 fi
 
 # A restricted PATH does not stop an absolute path. `dwarf search-fence` (search_fence.rs STORE_REFUSAL) is the override-proof twin of this rule.
@@ -558,7 +558,7 @@ def hit(text, depth=0):
 if hit(strip_heredocs(sys.stdin.read())): print("1")
 ' 2>/dev/null)"
     [ "$_direct_bd" = "1" ] && \
-        reason="dwarves may not run bd/bdq directly (law-only-spira-lc-talks-to-the-stores): file with work file \"<title>\" --for builder --repo <name> --body-file -, note with work note-on <id> -, find with work search \"<q>\"; SPIRA_DWARF_OVERRIDE=1 for Ops incidents"
+        reason="dwarves may not run bd/bdq directly (law-only-spira-lc-talks-to-the-stores): file with work file \"<title>\" --for builder --repo <name> --body-file -, note with work note-on <id> -, find with work search \"<q>\"; SPIRA_DWARF_OVERRIDE=1 for incidents"
 fi
 
 [ -n "$reason" ] || exit 0

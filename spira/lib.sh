@@ -140,9 +140,8 @@ dwarves_live_total() {     # how many dwarves exist right now, across every pers
 # partition of the graph is ITS OWN, and every question the harness asks about a persona
 # must be asked through that persona's own predicate. Asking one predicate on behalf of all
 # of them is not a rounding error, it is an unreachable persona: sentinel.sh CHECK 7 gated
-# every call on a single `--label spira,plan` count, so Ops could only ever wake when the
-# BUILDER had work — exactly backwards for an on-call role, and ops.rune shipped complete
-# and inert, with a correct predicate nothing ever evaluated.
+# every call on a single `--label spira,plan` count, so a reactive persona could only wake when
+# the BUILDER had work, and its own predicate was never evaluated.
 #
 # The list of personas is likewise DISCOVERED, never hardcoded. A default of `builder`
 # meant a persona that landed was not a persona that ran, and nothing said so; enumerating
@@ -512,7 +511,7 @@ park_unmapped() {
 # SPIRA_MAX_DWARVES is the pool size, and every persona is one of two kinds:
 #
 #   RESIDENT RUNES (RUNE_ROLE=party) are NOT drawn from this pool: they are persistent roles
-#   with their own caller (Ops has spira-ops.timer). Keeping them out of the pool is what
+#   with their own caller. Keeping them out of the pool is what
 #   guarantees them a place; a reserved slot inside a shared pool is still a slot somebody has
 #   to release, and builders hold theirs for ~10 minutes (p50 9.4 min, p90 18.6 min measured
 #   over 28 runs).
@@ -524,25 +523,12 @@ park_unmapped() {
 # A rune is the CLASS, a persona definition, and a dwarf one called instance of it, which is
 # what lets RUNE_SINGLE_FLIGHT exist at all.
 #
-# A PARTY MEMBER SHOULD ALWAYS BE PRESENT, which is the part that is not in this file: Ops
-# is only called when an incident bead is waiting, so a quiet hour means the healer is not
-# in the party at all and the role exists only on paper. The watchtower binary is what keeps it
-# seated — it hands Ops the pipeline's vital signs on a timer whether or not anything has
-# crashed, so the persistent role has something to be persistent about. Until now it was a documented, validated
-# configuration key that NOTHING READ — no default, no enforcement, unset on this host — so
-# there was no pool at all: every persona had its own private cap and nothing coordinated
-# them. Ops could take one and the builder three whether or not the box could carry four,
-# and an on-call persona had no more claim on a slot than a feature worker.
-#
 # The order in SPIRA_RUNES IS the priority. A persona declaring RUNE_ELASTIC=1 takes the
 # remainder of the pool, which is what "builders scale to fill" means; it belongs last. A
 # RUNE_SINGLE_FLIGHT=1 persona is held to one live; any other has no cap of its own.
 #
-# WHY THERE IS NO RESERVATION MECHANISM. The first version of this gave Ops a reserved slot
-# inside the shared pool, because ordering alone only stops a builder taking a slot AHEAD of
-# Ops within one pass and does nothing about builders already inside ~10-minute sessions.
-# Taking party members out of the pool entirely is the simpler answer to the same problem and
-# has no arithmetic to get wrong: a role that never competes cannot be starved.
+# A party member takes no slot from the pool: a role that never competes cannot be starved.
+#
 # THE POOL IS A CEILING, NOT A FLOOR. It only ever lowers what a persona may start, so a
 # host that sets nothing behaves exactly as before.
 #
@@ -1199,7 +1185,7 @@ conflict_reopen_note() {
 
 # --------------------------------------------------------------------------------------
 # Memory delivery. A dwarf has no SessionStart hook, so this is how it reads the law — and
-# now also how Ops reads its runbooks, since a statute and an SOP are the same mechanism
+# now also how a persona reads its runbooks, since a statute and an SOP are the same mechanism
 # under two prefixes (law- and sop-).
 #
 # TWO DEFECTS THIS REPLACES. `bd memories` is a LISTING: it truncates every body at ~110
@@ -1332,9 +1318,9 @@ detect_livelocked() {
 # is actually a code change, the queue starves it until a human reads the bead and moves the
 # label by hand (sp-awm1q, sp-qlcvc, sp-c1ot2, sp-18v9k — the same misroute, caught by hand
 # every time). The signal has to be one that cannot fire on a genuinely operational incident:
-# ops.rune gives Ops no Edit or Write tool, so a commit on an incident bead's own branch is
-# never Ops's own work. It exists only if code was already written for this bead under some
-# other persona — which is exactly "the remaining work is a code change", fully computable,
+# a session working an incident does not write code, so a commit on the bead's own branch exists
+# only if it was written under some other persona — which is exactly "the remaining work is a code
+# change", fully computable,
 # with nothing left to a model's judgment.
 # Ported to Rust (sp-8ofmt, "wave 4.29" — family T-b); see `strand::detectors::detect_incident_needs_builder`.
 detect_incident_needs_builder() {
