@@ -6,6 +6,8 @@ extern crate spira_test_id;
 use spira_lint::{all_rules, kept_by, run, DiffScope, Tree};
 use std::path::Path;
 
+mod new_shell_suite;
+
 const NAME: &str = "persona-prompt-refs";
 const WITH_SUBMIT: &str = "fn main() { \"submit\"; }\n";
 const FINDING: &str = "persona-prompt-refs: spira/runes/p.md:1: queue submit";

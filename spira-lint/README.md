@@ -115,11 +115,11 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Fourteen rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`workspace-license`, `persona-prompt-refs` and `published-command-refs`. The list is `BASE_RELATIVE` in `lib.rs`.
+`workspace-license`, `persona-prompt-refs`, `published-command-refs` and `new-shell-suite`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
@@ -176,6 +176,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `proc-walk` | A `read_dir` of the proc root, or any use of the shared process table (`spira_config::procs`), in Rust code. | `spira-lint/proc-walk-allow` |
 | `lockfile-lint` | A version rising in `Cargo.lock` with no `Cargo.toml` change since the base that names the package. | none |
 | `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (a count of sites); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
+| `new-shell-suite` | A `spira/test-*.sh` the base does not hold: the round reads it as a corpus suite, and no new shell suite is allowed. | none; rename the file, or write the test in Rust |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
 | `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow` (a count of crates) |
