@@ -463,6 +463,8 @@ starts it again.
 backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` runs once a week
 (`lc-backup-drill.timer`). It restores both stores with the two restore commands below, over the local
 copies laid out as the destination is, then compares each database's row counts with the live store's.
+Both reach a live database only through its running server: with the server down a run fails and a drill
+defers.
 
 The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
 destination, so you download a backup under your own identity, then restore the local copy. A `file://`

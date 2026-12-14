@@ -19,9 +19,11 @@
 # Downloading from the bucket is the operator's, under their own identity (docs/operating.md);
 # `restore` reads the downloaded files.
 #
-# The sync goes through the running server (`dolt sql` in the database directory), so it is one
-# consistent commit however busy the store is. Only committed history syncs, so the working set
-# is committed first.
+# A live database is reached only through the running server (SPIRA_BEADS_SQL_HOST/PORT, with the
+# local secret the server writes beside its data), so a sync is one consistent commit however busy
+# the store is. With no server, a run fails and a drill defers: nothing opens the database's files,
+# which would take the lock a starting server needs. Only committed history syncs, so the working
+# set is committed first.
 #
 # SPIRA_LC_BACKUP_DB is a space-separated list of databases. Each has its own stamp
 # (lc-backup.<db>.ok), backup dir and ledger, so one database's fresh backup cannot mask another's.
@@ -83,8 +85,17 @@ _lcb_refuse_same_disk() {
     fi
 }
 
+_lcb_server() { printf '%s:%s' "$SPIRA_BEADS_SQL_HOST" "$SPIRA_BEADS_SQL_PORT"; }
+
+# Run in the database directory without --host, the client opens the files when no server answers.
 # batch-job: a sync and a restore run for as long as what changed, or the store, is large
-_lcb_sql() { local db="$1"; shift; ( cd "$(_lcb_db_dir "$db")" && dolt sql "$@" ); }
+_lcb_sql() {
+    local db="$1" info="$SPIRA_DOLT_DATA/.dolt/sql-server.info" secret; shift
+    secret="$(cut -d: -f3 "$info" 2>/dev/null)"
+    [ -n "$secret" ] || { echo "no server is running: $info holds no secret" >&2; return 1; }
+    ( cd "$SPIRA_RUN" && DOLT_CLI_PASSWORD="$secret" dolt --host "$SPIRA_BEADS_SQL_HOST" --port "$SPIRA_BEADS_SQL_PORT" \
+        --no-tls -u __dolt_local_user__ --use-db "$db" sql "$@" )
+}
 
 # bd's own planning watermark, or `-` while nothing is stamped or it cannot be read.
 _lcb_plan_watermark() {
@@ -124,6 +135,8 @@ _lcb_run_db_locked() {
     local db="$1" out head sync target stamp wm
     _lcb_require_db "$db" || return 1
     wm="$(_lcb_plan_watermark)"
+    out="$(_lcb_sql "$db" -q "SELECT 1" 2>&1)" \
+        || { echo "lc-backup: $db: the Dolt server at $(_lcb_server) could not be reached: $(tr '\n' ' ' <<<"$out")" >&2; return 1; }
     out="$(_lcb_sql "$db" -q "CALL DOLT_COMMIT('-Am', 'lc-backup $(date -u +%Y-%m-%dT%H:%M:%SZ)')" 2>&1)" \
         || case "$out" in *"nothing to commit"*) ;; *) echo "lc-backup: commit failed: $out" >&2; return 1 ;; esac
     sync="$(_lcb_sync_dir "$db")"
@@ -200,7 +213,7 @@ cmd_run() {
 cmd_explain() {
     [ "${SERVICE_RESULT:-}" != success ] || return 0
     local line
-    line="$(grep '^lc-backup:' "$SPIRA_RUN/lc-backup.log" 2>/dev/null | tail -n1)"
+    line="$(grep '^lc-backup:' "$SPIRA_RUN/lc-backup.log" 2>/dev/null | grep -v '^lc-backup: uploaded ' | tail -n1)"
     [ -n "$line" ] || line="lc-backup: failed with no error line in $SPIRA_RUN/lc-backup.log"
     printf '%s\n' "$line" >&2
     command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$line" | systemd-cat -t lc-backup -p err
