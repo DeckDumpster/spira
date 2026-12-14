@@ -221,6 +221,30 @@ impl Fixture {
         f
     }
 
+    fn register_executor(&self, program: &Path) {
+        let out = Command::new(testkit::bin_exe("spira-config"))
+            .args(["set", "repo.spira.round_executor"])
+            .arg(program)
+            .arg(self.dir.path().join("config.toml"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+    }
+
+    /// Registers an executor in the fixture's place that only records what it is asked.
+    fn replace_executor(&self) -> PathBuf {
+        let (program, asked) = (
+            self.dir.path().join("adapter-two"),
+            self.dir.path().join("asked-of-two"),
+        );
+        testkit::write_exe(
+            &program,
+            &format!("#!/bin/sh\necho \"$@\" >> {asked:?}\nexit 0\n"),
+        );
+        self.register_executor(&program);
+        asked
+    }
+
     fn forget_calls(&self) {
         let _ = std::fs::remove_file(self.executor().join("calls"));
     }
@@ -1088,6 +1112,54 @@ fn ending_a_running_pass_stops_it_and_leaves_no_kept_results_on_the_executor() {
     assert!(f.executor().join("stopped").exists());
     assert!(f.executor().join(format!("acked-{PASS}")).exists());
     assert!(!f.executor().join(format!("passes/{PASS}")).exists());
+}
+
+#[test_id(t8k7bwx)]
+#[test]
+fn a_pass_is_ended_on_the_executor_named_for_it_not_the_one_registered_now() {
+    let f = ready("exec-end-named");
+    f.dispatched_then_controller_killed(PASS);
+    let asked_of_two = f.replace_executor();
+    let adapter = f.adapter();
+    let out = f.round_vm(&[
+        "end-pass",
+        "--repo",
+        REPO,
+        "--pass",
+        PASS,
+        "--executor",
+        adapter.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(f.executor().join("stopped").exists(), "{}", f.calls());
+    assert!(f.executor().join(format!("acked-{PASS}")).exists());
+    assert!(!asked_of_two.exists(), "the new executor holds nothing");
+}
+
+#[test_id(teuwtov)]
+#[test]
+fn a_release_owed_by_a_replaced_executor_is_still_made_when_it_answers() {
+    let f = ready("exec-owed-replaced");
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    put(&f.executor(), "down-at-ack");
+    let adapter = f.adapter();
+    let end = |pass: &str, more: &[&str]| {
+        let mut args = vec!["end-pass", "--repo", REPO, "--pass", pass, "--ack"];
+        args.extend_from_slice(more);
+        f.round_vm(&args)
+    };
+    let out = end(PASS, &["--executor", adapter.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    f.replace_executor();
+    std::fs::remove_file(f.executor().join("down-at-ack")).unwrap();
+    let out = end("another", &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(
+        f.executor().join(format!("acked-{PASS}")).exists(),
+        "{}",
+        f.calls()
+    );
 }
 
 #[test_id(t8giuq8)]

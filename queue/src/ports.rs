@@ -551,12 +551,20 @@ pub trait Scripts {
     ) -> RunOut;
     /// What a pass of `repo` sent to its named round executor is tied to besides the tree: the
     /// round driver's release and build contract, and the controller-owned check policy in force.
-    /// None when `repo` names no executor, whose passes keep the places' own handling.
-    fn executor_context(&self, repo: &str) -> Option<ExecutorContext>;
-    /// `round-vm end-pass --repo <repo> --pass <pass> [--ack]`: the executor stops the pass
+    /// None when `repo` names no executor, whose passes keep the places' own handling; an error
+    /// when the registration cannot be read, which says nothing about what was registered.
+    fn executor_context(&self, repo: &str) -> Result<Option<ExecutorContext>, String>;
+    /// `round-vm end-pass --repo <repo> --pass <pass> [--executor <path>] [--ack]`: the executor
+    /// the pass was sent to (the registered one when none was recorded) stops the pass
     /// (unless `ack`) and releases what it kept for it; an executor that is unreachable is
     /// asked again when it next answers.
-    fn end_executor_pass(&self, repo: &str, pass: &str, ack: bool) -> Result<(), String>;
+    fn end_executor_pass(
+        &self,
+        repo: &str,
+        pass: &str,
+        executor: Option<&str>,
+        ack: bool,
+    ) -> Result<(), String>;
     /// Runs the registered round checks of a repository with a check policy on a round VM,
     /// each leaving `check.<name>.result` and `check.<name>.out` in `results`.
     #[allow(clippy::too_many_arguments)]
@@ -588,6 +596,10 @@ pub trait Scripts {
 pub struct ExecutorContext {
     pub driver: String,
     pub policy: String,
+    /// The declared `spira.testenv_network`, or why it cannot be read.
+    pub network: String,
+    /// The registered `repo.<name>.round_executor` path.
+    pub executor: String,
 }
 
 /// A finished child: its exit status (127 when it could not run), stdout and stderr.

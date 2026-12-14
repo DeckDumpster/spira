@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, refuse, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--ack]";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|reap-checks|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--executor <path>] [--ack]";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -760,20 +760,21 @@ fn build_template(
 }
 
 const END_PASS_USAGE: &str =
-    "round-vm end-pass: usage: round-vm end-pass --repo NAME --pass ID [--ack]";
+    "round-vm end-pass: usage: round-vm end-pass --repo NAME --pass ID [--executor PATH] [--ack]";
 
-/// `round-vm end-pass --repo NAME --pass ID [--ack]`: the repository's round executor stops the
-/// pass and releases what it kept for it; with `--ack` the pass is over and only what it kept is
-/// released. An executor that cannot be reached is asked when it next answers. A repository with
-/// no executor has nothing to end.
+/// `round-vm end-pass --repo NAME --pass ID [--executor PATH] [--ack]`: the executor the pass was
+/// sent to (`--executor`, else the repository's registered one) stops the pass and releases what
+/// it kept for it; with `--ack` the pass is over and only what it kept is released. An executor
+/// that cannot be reached is asked when it next answers. With neither there is nothing to end.
 fn end_pass_verb(args: &[String]) -> i32 {
-    let (mut repo, mut pass, mut ack) = (None, None, false);
+    let (mut repo, mut pass, mut executor, mut ack) = (None, None, None, false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         match (flag.as_str(), it.as_slice()) {
             ("--ack", _) => ack = true,
             ("--repo", [_, ..]) if repo.is_none() => repo = it.next(),
             ("--pass", [_, ..]) if pass.is_none() => pass = it.next(),
+            ("--executor", [_, ..]) if executor.is_none() => executor = it.next(),
             _ => {
                 eprintln!("{END_PASS_USAGE}");
                 return 2;
@@ -784,13 +785,16 @@ fn end_pass_verb(args: &[String]) -> i32 {
         eprintln!("{END_PASS_USAGE}");
         return 2;
     };
-    let program = match spira_config::round_executor::read(repo) {
-        Ok(Some(p)) => p,
-        Ok(None) => return 0,
-        Err(e) => {
-            eprintln!("round-vm end-pass: {e}");
-            return 2;
-        }
+    let program = match executor {
+        Some(named) => std::path::PathBuf::from(named),
+        None => match spira_config::round_executor::read(repo) {
+            Ok(Some(p)) => p,
+            Ok(None) => return 0,
+            Err(e) => {
+                eprintln!("round-vm end-pass: {e}");
+                return 2;
+            }
+        },
     };
     let cfg = match Config::load() {
         Ok(c) => c,
@@ -800,11 +804,30 @@ fn end_pass_verb(args: &[String]) -> i32 {
         }
     };
     crate::executor::settle_owed(&cfg.state_dir, &program);
-    match crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack) {
+    let ended = crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack);
+    settle_replaced(&cfg.state_dir, &program);
+    match ended {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("round-vm end-pass: {e}");
             2
+        }
+    }
+}
+
+/// A replaced executor is registered nowhere, so no run of any repository would ask it again.
+/// Called after the pass is ended, so one that hangs cannot prevent that.
+fn settle_replaced(state_dir: &std::path::Path, asked: &std::path::Path) {
+    let registered = match spira_config::round_executor::registered() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("round-vm end-pass: releases owed by replaced executors wait: {e}");
+            return;
+        }
+    };
+    for owing in crate::executor::owed_programs(state_dir) {
+        if owing != asked && !registered.contains(&owing) {
+            crate::executor::settle_owed(state_dir, &owing);
         }
     }
 }

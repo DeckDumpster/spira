@@ -30,6 +30,26 @@ pub fn read(repo: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Every adapter some repository names, as written: a path that no longer resolves is still
+/// that repository's.
+pub fn registered() -> Result<std::collections::BTreeSet<PathBuf>, String> {
+    match crate::discover(None) {
+        None => Ok(Default::default()),
+        Some(spec) => registered_in(&spec),
+    }
+}
+
+fn registered_in(spec: &Path) -> Result<std::collections::BTreeSet<PathBuf>, String> {
+    let merged = crate::merge_layers(&spec.to_string_lossy())?;
+    let repos = merged.get("repo").and_then(|r| r.as_table());
+    Ok(repos
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(|r| r.get(FIELD)?.as_str())
+        .map(PathBuf::from)
+        .collect())
+}
+
 fn check(key: &str, text: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let path = PathBuf::from(text);
@@ -90,6 +110,18 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    #[test_id(tvmqfs0)]
+    #[test]
+    fn the_registered_adapters_include_one_that_no_longer_resolves() {
+        let dir = testkit::TempDir::new("rexec-all");
+        let spec = doc(&dir, Some("adapters/gone"));
+        assert_eq!(
+            registered_in(&spec).unwrap(),
+            std::collections::BTreeSet::from([PathBuf::from("adapters/gone")])
+        );
+        assert!(registered_in(&doc(&dir, None)).unwrap().is_empty());
     }
 
     #[test_id(tfm9mf1)]

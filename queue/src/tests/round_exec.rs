@@ -13,6 +13,8 @@ fn executor_world() -> (T, String) {
     *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
+        network: "default".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok".into())];
@@ -158,6 +160,8 @@ fn a_changed_driver_contract_names_the_driver_and_runs_a_new_pass() {
     *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
         driver: "release=1;contract=c2".into(),
         policy: "none".into(),
+        network: "default".into(),
+        executor: "exec/one".into(),
     });
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert!(
@@ -297,6 +301,8 @@ fn a_profiled_pass_whose_start_reply_was_lost_is_recovered_as_the_same_pass() {
     *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
+        network: "default".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     let batch = open(&t, "sp-a:ta,sp-b:tb");
@@ -362,6 +368,8 @@ fn policy_executor_world() -> (T, Doc, String) {
     *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
+        network: "default".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     let batch = open(&t, "sp-a:ta,sp-b:tb");
@@ -546,4 +554,149 @@ fn a_green_round_check_round_is_not_sent_again_until_a_registered_input_changes(
         *t.scripts.ended_passes.borrow(),
         [format!("{batch}.p1 ack"), format!("{batch}.p2 ack")]
     );
+}
+
+/// Changes what the round executor is tied to, leaving the rest as it was.
+fn reconfigure(t: &T, change: impl FnOnce(&mut ExecutorContext)) {
+    change(t.scripts.executor.borrow_mut().as_mut().unwrap());
+}
+
+/// The executor finished p1 and kept its result, and the controller was lost before judging it.
+fn controller_lost_after_the_pass() -> (T, String) {
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    (t, batch)
+}
+
+fn assert_superseded(t: &T, batch: &str, named: &str) {
+    assert_eq!(
+        passes_named(t),
+        [format!("{batch}.p1"), format!("{batch}.p2")]
+    );
+    let out = t.out();
+    assert!(
+        out.contains(named) && out.contains("its evidence is refused for this state"),
+        "{out}"
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop"), format!("{batch}.p2 ack")]
+    );
+}
+
+#[test_id(t9fiuzt)]
+#[test]
+fn a_pass_started_under_another_network_profile_is_not_collected() {
+    let (t, batch) = controller_lost_after_the_pass();
+    reconfigure(&t, |c| c.network = "offline".into());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_superseded(&t, &batch, "testenv-network (default then, offline now)");
+}
+
+#[test_id(tn7hzlv)]
+#[test]
+fn a_pass_on_a_replaced_executor_is_not_collected_and_is_stopped_on_the_one_that_holds_it() {
+    let (t, batch) = controller_lost_after_the_pass();
+    reconfigure(&t, |c| c.executor = "exec/two".into());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_superseded(&t, &batch, "executor (exec/one then, exec/two now)");
+    assert_eq!(
+        *t.scripts.ended_on.borrow(),
+        [Some("exec/one".to_string()), Some("exec/two".to_string())]
+    );
+    assert_eq!(
+        kv_of(&t, "round").get(&format!("exec-prior.{batch}.p1.executor")),
+        Some(&"exec/one".to_string())
+    );
+}
+
+#[test_id(tfysah6)]
+#[test]
+fn a_green_round_earned_under_another_network_profile_is_refused_on_re_certify() {
+    let (t, batch) = executor_world();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    reconfigure(&t, |c| c.network = "offline".into());
+    assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.out());
+    assert!(
+        t.err()
+            .contains("testenv-network (default then, offline now)"),
+        "{}",
+        t.err()
+    );
+}
+
+#[test_id(t3v8l8s)]
+#[test]
+fn an_unreadable_network_profile_recovers_nothing_even_when_it_was_unreadable_before() {
+    let (t, batch) = executor_world();
+    reconfigure(&t, |c| c.network = "unreadable: no such key".into());
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_superseded(&t, &batch, "testenv-network (unreadable: no such key then");
+}
+
+#[test_id(tkrz78e)]
+#[test]
+fn a_pass_under_an_unchanged_profile_and_executor_is_collected_once() {
+    let (t, batch) = controller_lost_after_the_pass();
+    let started = events_of(&t, &batch).len();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_same_pass_recovered(&t, &batch, started);
+    assert_eq!(*t.scripts.ended_on.borrow(), [Some("exec/one".to_string())]);
+}
+
+#[test_id(tl8gmv5)]
+#[test]
+fn an_unregistered_executor_has_its_pass_refused_and_stopped_and_the_round_run_without_it() {
+    let (t, batch) = controller_lost_after_the_pass();
+    *t.scripts.executor.borrow_mut() = None;
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
+    assert!(
+        t.out().contains("executor (exec/one then, none now)"),
+        "{}",
+        t.out()
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop")]
+    );
+    assert_eq!(*t.scripts.ended_on.borrow(), [Some("exec/one".to_string())]);
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+}
+
+#[test_id(tfz8ii0)]
+#[test]
+fn a_green_round_whose_executor_was_unregistered_is_refused_on_re_certify() {
+    let (t, batch) = executor_world();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    *t.scripts.executor.borrow_mut() = None;
+    assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.out());
+    assert!(
+        t.err().contains("executor (exec/one then, none now)"),
+        "{}",
+        t.err()
+    );
+}
+
+#[test_id(t5mqw3p)]
+#[test]
+fn an_unreadable_executor_registration_refuses_the_certify_and_keeps_the_pass() {
+    let (t, batch) = controller_lost_after_the_pass();
+    let before = kv_of(&t, "round");
+    *t.scripts.executor_unreadable.borrow_mut() = Some("not an executable file".into());
+    assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.out());
+    assert!(t.err().contains("not an executable file"), "{}", t.err());
+    assert!(t.scripts.ended_passes.borrow().is_empty());
+    assert_eq!(kv_of(&t, "round"), before);
+    *t.scripts.executor_unreadable.borrow_mut() = None;
+    let started = events_of(&t, &batch).len();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_same_pass_recovered(&t, &batch, started);
 }

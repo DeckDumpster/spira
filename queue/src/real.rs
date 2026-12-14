@@ -2005,8 +2005,15 @@ impl Scripts for RealScripts {
             pass,
         )
     }
-    fn executor_context(&self, repo: &str) -> Option<ExecutorContext> {
-        spira_config::round_executor::read(repo).ok().flatten()?;
+    fn executor_context(&self, repo: &str) -> Result<Option<ExecutorContext>, String> {
+        let Some(executor) = spira_config::round_executor::read(repo)? else {
+            return Ok(None);
+        };
+        let executor = executor.to_string_lossy().into_owned();
+        let network = match spira_config::testenv_network::Network::declared() {
+            Ok(n) => n.name().to_string(),
+            Err(e) => format!("unreadable: {}", e.replace('\n', " ")),
+        };
         let driver = spira_config::release_env::tool("round-vm")
             .ok()
             .and_then(|bin| {
@@ -2020,14 +2027,28 @@ impl Scripts for RealScripts {
             Ok(None) => "none".into(),
             Err(e) => format!("unreadable: {e}"),
         };
-        Some(ExecutorContext { driver, policy })
+        Ok(Some(ExecutorContext {
+            driver,
+            policy,
+            network,
+            executor,
+        }))
     }
-    fn end_executor_pass(&self, repo: &str, pass: &str, ack: bool) -> Result<(), String> {
+    fn end_executor_pass(
+        &self,
+        repo: &str,
+        pass: &str,
+        executor: Option<&str>,
+        ack: bool,
+    ) -> Result<(), String> {
         let bin = spira_config::release_env::tool("round-vm")?;
         // batch-job: the adapter reaches another host; bounded by its own deadline here
         // FORK-EDGE: machine leg round-vm (end-pass)
         let mut cmd = spira_config::bounded::bounded_for(&bin, "120s");
         cmd.args(["end-pass", "--repo", repo, "--pass", pass]);
+        if let Some(executor) = executor {
+            cmd.args(["--executor", executor]);
+        }
         if ack {
             cmd.arg("--ack");
         }
