@@ -33,8 +33,9 @@ groups:
           spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.task }} made {{ printf "%.0f" $values.A.Value }} GitHub calls in an hour in which no delivery woke it and no other cause armed a run (harness cost dashboard)'
-      - uid: spira-forge-issue-delivery-over-bound
-        title: An issue delivery took over 10 s to reach intake.gh's act
+          runbook: alarm-forge-calls-without-a-cause
+      - uid: spira-forge-delivery-over-bound
+        title: A forge delivery took over 10 s to reach its task's act
         condition: C
         noDataState: OK
         execErrState: Error
@@ -46,7 +47,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: max(max_over_time(spira_runtime_forge_delivery_to_act_seconds{task="intake.gh",kind="issue"}[15m]))
+              expr: max by (task, kind) (max_over_time(spira_runtime_forge_delivery_to_act_seconds[15m]))
           - refId: C
             datasourceUid: __expr__
             model:
@@ -57,35 +58,8 @@ groups:
                 - evaluator: { type: gt, params: [10] }
         labels:
           spira_page: "true"
-          spira_rule: spira-forge-issue-delivery-over-bound
+          spira_rule: spira-forge-delivery-over-bound
           spira_escalate_after: 1h
         annotations:
-          summary: 'an issue delivery took {{ printf "%.1f" $values.A.Value }}s to reach intake.gh''s act (harness cost dashboard)'
-      - uid: spira-forge-check-delivery-over-bound
-        title: A check delivery took over 10 s to reach queue.step's act
-        condition: C
-        noDataState: OK
-        execErrState: Error
-        for: 0s
-        data:
-          - refId: A
-            relativeTimeRange: { from: 900, to: 0 }
-            datasourceUid: spira-vm
-            model:
-              refId: A
-              instant: true
-              expr: max(max_over_time(spira_runtime_forge_delivery_to_act_seconds{task="queue.step",kind="check"}[15m]))
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: { type: gt, params: [10] }
-        labels:
-          spira_page: "true"
-          spira_rule: spira-forge-check-delivery-over-bound
-          spira_escalate_after: 1h
-        annotations:
-          summary: 'a check delivery took {{ printf "%.1f" $values.A.Value }}s to reach queue.step''s act (harness cost dashboard)'
+          summary: 'a {{ $labels.kind }} delivery took {{ printf "%.1f" $values.A.Value }}s to reach {{ $labels.task }}''s act (harness cost dashboard)'
+          runbook: alarm-forge-delivery-over-bound

@@ -958,8 +958,7 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
         bus_uids,
         [
             "spira-forge-calls-without-a-cause",
-            "spira-forge-check-delivery-over-bound",
-            "spira-forge-issue-delivery-over-bound",
+            "spira-forge-delivery-over-bound",
             "spira-gate-unit-test-recompiled",
             "spira-restart-downtime-over-bound",
             "spira-restart-downtime-without-bound",
@@ -994,8 +993,11 @@ fn every_alarm_reaches_the_bus_as_before_and_the_operator_after_its_escalation_t
     let by = |more: &[&'static str]| [&["grafana_folder", "alertname"][..], more].concat();
     let bus = [
         ("spira-forge-calls-without-a-cause", by(&["task"]), "1h"),
-        ("spira-forge-issue-delivery-over-bound", by(&[]), "1h"),
-        ("spira-forge-check-delivery-over-bound", by(&[]), "1h"),
+        (
+            "spira-forge-delivery-over-bound",
+            by(&["task", "kind"]),
+            "1h",
+        ),
         ("spira-gate-unit-test-recompiled", by(&["repo"]), "8760h"),
         ("spira-restart-downtime-over-bound", by(&["unit"]), "8760h"),
         (
@@ -1117,4 +1119,157 @@ fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
         assert_eq!(field(c, "httpMethod:"), "POST", "{c}");
         assert_eq!(c.matches("type: ").count(), 1, "{c}");
     }
+}
+
+const LIVENESS_LABEL: &str = "spira_liveness";
+
+/// Every fault of every rule in the provisioning files `(name, text)` against the rule format:
+/// the fields it must state, the states a liveness or ping rule must read, one rule per runbook.
+fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let said = |v: &serde_yaml::Value| v.as_str().unwrap_or_default().trim().to_string();
+    let (mut uids, mut faults) = (Vec::new(), Vec::new());
+    let mut runbooks = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for (file, body) in files {
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str(body).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let groups = doc["groups"].as_sequence().into_iter().flatten();
+        for rule in groups.flat_map(|g| g["rules"].as_sequence().into_iter().flatten()) {
+            let uid = said(&rule["uid"]);
+            let mut wrong = Vec::new();
+            for field in ["title", "for", "noDataState", "execErrState"] {
+                if said(&rule[field]).is_empty() {
+                    wrong.push(format!("lacks {field}"));
+                }
+            }
+            let data: Vec<&serde_yaml::Value> =
+                rule["data"].as_sequence().into_iter().flatten().collect();
+            if !data.iter().any(|d| !said(&d["model"]["expr"]).is_empty()) {
+                wrong.push("lacks a query".to_string());
+            }
+            let condition = said(&rule["condition"]);
+            if !data.iter().any(|d| said(&d["refId"]) == condition) {
+                wrong.push("lacks a condition naming one of its data".to_string());
+            }
+            let summary = said(&rule["annotations"]["summary"]);
+            if summary.is_empty() {
+                wrong.push("lacks summary".to_string());
+            } else if [". ", "? ", "! ", "\n"].iter().any(|b| summary.contains(b)) {
+                wrong.push("summary is more than one sentence".to_string());
+            }
+            let runbook = said(&rule["annotations"]["runbook"]);
+            if runbook.is_empty() {
+                wrong.push("lacks runbook".to_string());
+            } else {
+                runbooks.entry(runbook).or_default().push(uid.clone());
+            }
+            let ping = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
+                .contains(&said(&rule["notification_settings"]["receiver"]).as_str());
+            let liveness = said(&rule["labels"][LIVENESS_LABEL]) == "true";
+            let (no_data, error) = (said(&rule["noDataState"]), said(&rule["execErrState"]));
+            if ping && (no_data != "OK" || error != "OK") {
+                wrong
+                    .push("is a ping rule and must read noDataState and execErrState as OK".into());
+            }
+            if liveness && no_data != "Alerting" {
+                wrong.push("is a liveness rule and must have noDataState: Alerting".into());
+            }
+            if (ping || liveness) && error == "KeepLast" {
+                wrong.push("must not have execErrState: KeepLast".into());
+            }
+            if !wrong.is_empty() {
+                faults.push(format!("{uid} ({file}): {}", wrong.join(", ")));
+            }
+            uids.push(uid);
+        }
+    }
+    for (runbook, rules) in runbooks.iter().filter(|(_, r)| r.len() > 1) {
+        faults.push(format!(
+            "runbook {runbook} is named by {}",
+            rules.join(" and ")
+        ));
+    }
+    (uids, faults)
+}
+
+fn alerting_files() -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = std::fs::read_dir(alerting_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(p).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test_id(tucrtg0)]
+#[test]
+fn every_provisioned_rule_states_every_field_of_the_rule_format() {
+    let (uids, faults) = format_faults(&alerting_files());
+    let read = |uid: &str| uids.iter().any(|u| u == uid);
+    assert!(read(ALERT_PATH_RULE), "the rules were not found: {uids:?}");
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    for uid in [
+        "spira-forge-calls-without-a-cause",
+        "spira-forge-delivery-over-bound",
+        "spira-gate-unit-test-recompiled",
+        "spira-restart-downtime-over-bound",
+        "spira-restart-downtime-without-bound",
+        ALERT_PATH_RULE,
+        CONCIERGE_RULE,
+    ] {
+        assert!(read(uid), "{uid} was not read: {uids:?}");
+    }
+}
+
+#[test_id(tpnqiyg)]
+#[test]
+fn the_rule_format_check_reports_each_planted_fault() {
+    let rule = |uid: &str, edit: &[(&str, &str)]| {
+        let mut body = format!(
+            "      - uid: {uid}\n        title: t\n        condition: C\n        for: 0s\n        \
+             noDataState: OK\n        execErrState: Error\n        \
+             data: [{{ refId: A, model: {{ expr: up }} }}, {{ refId: C }}]\n        \
+             annotations: {{ summary: s, runbook: alarm-{uid} }}\n"
+        );
+        for (from, to) in edit {
+            assert!(body.contains(from), "{from}: {body}");
+            body = body.replace(from, to);
+        }
+        body
+    };
+    let found = |rules: &[String]| {
+        let file = format!("groups:\n  - rules:\n{}", rules.concat());
+        format_faults(&[("planted.yaml".to_string(), file)]).1
+    };
+    assert_eq!(found(&[rule("whole", &[])]), Vec::<String>::new());
+    assert_eq!(
+        found(&[rule("a", &[("noDataState: OK", "noDataState:")])]),
+        ["a (planted.yaml): lacks noDataState"]
+    );
+    assert_eq!(
+        found(&[rule(
+            "b",
+            &[(
+                "for: 0s",
+                "for: 0s\n        labels: { spira_liveness: \"true\" }"
+            )]
+        )]),
+        ["b (planted.yaml): is a liveness rule and must have noDataState: Alerting"]
+    );
+    let ping = format!("        notification_settings: {{ receiver: {ALERT_PATH_CONTACT} }}\n");
+    let pinging = rule("c", &[("execErrState: Error", "execErrState: KeepLast")]) + &ping;
+    assert_eq!(
+        found(&[pinging]),
+        [
+            "c (planted.yaml): is a ping rule and must read noDataState and execErrState as OK, \
+          must not have execErrState: KeepLast"
+        ]
+    );
+    assert_eq!(
+        found(&[rule("d", &[]), rule("e", &[("alarm-e", "alarm-d")])]),
+        ["runbook alarm-d is named by d and e"]
+    );
 }
