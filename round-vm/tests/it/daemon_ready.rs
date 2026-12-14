@@ -1,20 +1,14 @@
 //! What a round pass leaves behind when its test-only Docker daemon is not ready.
 
-use round_vm::run::REMOTE_SCRIPT;
+use crate::daemon_lock::{self, script_part as part};
+use round_vm::run::keep_top_files;
 use spira_test_id::test_id;
 use std::fs::{self, File};
 use std::process::Command;
 use testkit::TempDir;
 
-/// The piece of the round script from `from` through `to`.
-fn part(from: &str, to: &str) -> &'static str {
-    let a = REMOTE_SCRIPT.find(from).unwrap();
-    let b = a + REMOTE_SCRIPT[a..].find(to).unwrap() + to.len();
-    &REMOTE_SCRIPT[a..b]
-}
-
 fn functions() -> String {
-    [
+    daemon_lock::functions(&[
         "test_daemon_holder",
         "test_daemon_lock",
         "test_daemon_unlock",
@@ -23,14 +17,7 @@ fn functions() -> String {
         "daemon_tests",
         "test_daemon_record_held",
         "daemon_rc",
-    ]
-    .map(
-        |name| match REMOTE_SCRIPT.contains(&format!("\n{name}() {{")) {
-            true => part(&format!("\n{name}() {{"), "\n}\n"),
-            false => "",
-        },
-    )
-    .concat()
+    ])
     .replace(" 1200 ||", " 0.1 ||")
 }
 
@@ -106,9 +93,10 @@ fn pass(path: Path, info: &str, held_at: Option<&str>) -> Pass {
         .unwrap();
     let mut said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
     said += &fs::read_to_string(d.join("round-integration-tests.log")).unwrap_or_default();
-    let record = d
-        .join("round-work/.runtime/spira/batch-results")
-        .join(round_codes::TEST_DAEMON_UNREADY_FILE);
+    // What certify reads is what the host kept of the VM's results.
+    let kept = d.join("kept");
+    keep_top_files(&d.join("round-work/.runtime/spira/batch-results"), &kept);
+    let record = kept.join(round_codes::TEST_DAEMON_UNREADY_FILE);
     Pass {
         rc: out.status.code(),
         said,

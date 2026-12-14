@@ -16,7 +16,7 @@ fn script_fn(name: &str) -> String {
     REMOTE_SCRIPT[a..end].to_string()
 }
 
-fn functions(names: &[&str]) -> String {
+pub(crate) fn functions(names: &[&str]) -> String {
     names.iter().copied().map(script_fn).collect()
 }
 
@@ -288,7 +288,7 @@ wait "$job""#
 }
 
 /// The piece of the round script from `from` through `to`.
-fn script_part(from: &str, to: &str) -> &'static str {
+pub(crate) fn script_part(from: &str, to: &str) -> &'static str {
     let a = REMOTE_SCRIPT.find(from).unwrap();
     let b = a + REMOTE_SCRIPT[a..].find(to).unwrap() + to.len();
     &REMOTE_SCRIPT[a..b]
