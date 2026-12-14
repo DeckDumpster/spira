@@ -6502,6 +6502,28 @@ fn a_selected_push_tip_with_a_fits_at_it_lands_as_the_steward_read_it() {
     );
 }
 
+#[test_id(t45wlfh)]
+#[test]
+fn a_selected_push_tip_of_an_operator_filed_issue_is_rebased_and_pushed() {
+    let h = selected_push();
+    h.beads
+        .rows
+        .borrow_mut()
+        .get_mut("sp-a")
+        .unwrap()
+        .external_ref = Some("github:o/r#7".into());
+    h.run();
+    assert_eq!(h.lib.count("push origin landing:main"), 1, "{:?}", h.lib.calls.borrow());
+    assert!(
+        h.lc.facts
+            .borrow()
+            .iter()
+            .any(|(k, c)| k == "steward-skipped" && c.ends_with(" github:o/r#7")),
+        "{:?}",
+        h.lc.facts.borrow()
+    );
+}
+
 #[test_id(tlic5wc)]
 #[test]
 fn a_held_tip_survives_another_landing_without_being_rebased() {

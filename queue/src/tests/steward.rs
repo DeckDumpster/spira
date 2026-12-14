@@ -34,6 +34,112 @@ fn cut(t: &T) -> i32 {
     t.run(&["round", "open", "--members", "sp-a:ta"])
 }
 
+const ISSUE: &str = "github:o/r#7";
+
+/// `sp-a`'s content row carries `external_ref`.
+fn filed_from(t: &T, external_ref: &str) {
+    let mut rows = t.bd.rows.borrow_mut();
+    if !rows.iter().any(|r| r.id == "sp-a") {
+        rows.push(crate::model::BeadRow {
+            id: "sp-a".into(),
+            ..Default::default()
+        });
+    }
+    for r in rows.iter_mut().filter(|r| r.id == "sp-a") {
+        r.external_ref = Some(external_ref.into());
+    }
+}
+
+#[test_id(tr66il7)]
+#[test]
+fn an_operator_filed_issues_item_is_cut_unread_and_marked_with_the_issue() {
+    let t = round_world();
+    changes(&t, "local/main", "ta", "web/cards.rs");
+    filed_from(&t, ISSUE);
+    assert_eq!(cut(&t), 0, "{}{}", t.out(), t.err());
+    assert!(t.lc.has("cut "));
+    assert_eq!(
+        recorded(&t, "sp-a", "steward-skipped"),
+        ["ta local/main github:o/r#7"]
+    );
+}
+
+#[test_id(tvm3nxe)]
+#[test]
+fn an_untrusted_issues_item_is_held_on_the_cut() {
+    let t = round_world();
+    changes(&t, "local/main", "ta", "web/cards.rs");
+    filed_from(&t, "github-untrusted:o/r#7");
+    assert_ne!(cut(&t), 0);
+    assert!(t.out().contains("refused=sp-a kind=steward"), "{}", t.out());
+    assert!(recorded(&t, "sp-a", "steward-skipped").is_empty());
+}
+
+#[test_id(tfizq7p)]
+#[test]
+fn a_returned_tip_of_an_operator_filed_issues_item_is_still_held() {
+    let t = round_world();
+    changes(&t, "local/main", "ta", "web/cards.rs");
+    filed_from(&t, ISSUE);
+    verdict(&t, "sp-a", "ta return\nby hand");
+    assert_ne!(cut(&t), 0);
+    assert!(!t.lc.has("cut "));
+    assert!(recorded(&t, "sp-a", "steward-skipped").is_empty());
+}
+
+#[test_id(tpq2cex)]
+#[test]
+fn land_local_lands_an_operator_filed_issues_member_with_no_verdict() {
+    let t = round_world();
+    changes(&t, "local/main", "ta", "web/cards.rs");
+    filed_from(&t, ISSUE);
+    let tree = t.git.trees.borrow()["merged-ta"].clone();
+    let cert = gate::cert::Cert::lint_only("spira", tree, "merged-ta", "sp-a", "x".into(), 0);
+    gate::cert::write(&t.s().run.join("verdicts"), &cert).unwrap();
+    t.git.ancestor("ta", "merged-ta");
+    let land = ["land-local", "--head", "merged-ta", "--members", "sp-a:ta"];
+    assert_eq!(t.run(&land), 0, "{}", t.err());
+    assert_eq!(
+        t.git.get("refs/heads/local/main").as_deref(),
+        Some("merged-ta")
+    );
+    assert_eq!(
+        recorded(&t, "sp-a", "steward-skipped"),
+        ["ta local/main github:o/r#7"]
+    );
+}
+
+#[test_id(tv3xgui)]
+#[test]
+fn push_mode_lands_an_operator_filed_issues_tip_with_no_verdict() {
+    let t = T::new(LandMode::Push);
+    t.submitted(&["sp-a"]);
+    filed_from(&t, ISSUE);
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    changes(&t, "origin/main", "t1", "web/cards.rs");
+    t.git.ancestor("origin/main", "t1");
+    assert_eq!(push_submit(&t), 0, "{}", t.err());
+    assert!(t.lib.has("push origin spira/sp-a:main"), "{}", t.out());
+    assert_eq!(
+        recorded(&t, "sp-a", "steward-skipped"),
+        ["t1 origin/main github:o/r#7"]
+    );
+}
+
+#[test_id(tgb26ck)]
+#[test]
+fn a_forge_batch_includes_an_operator_filed_issues_member_with_no_verdict() {
+    let t = super::forge_store::forge_world();
+    changes(&t, "origin/main", "ta", "web/cards.rs");
+    filed_from(&t, ISSUE);
+    assert_eq!(t.run(&super::forge_store::open_args()), 0, "{}", t.err());
+    assert!(t.out().contains("pr=77"), "{}", t.out());
+    assert_eq!(
+        recorded(&t, "sp-a", "steward-skipped"),
+        ["ta origin/main github:o/r#7"]
+    );
+}
+
 #[test_id(tmn60ma)]
 #[test]
 fn the_cut_leaves_a_selected_tip_until_the_steward_says_fits_at_it() {

@@ -380,3 +380,69 @@ fn a_tip_refused_past_the_grace_waits_for_its_steward_deadline() {
     row.until(due);
     row.assert_published_once_at(due);
 }
+
+/// One in-flight tip, then the same item landed, as the observe answers each.
+struct Issue;
+
+impl FactSource for Issue {
+    fn fetch(&self, _: &str, asks: &[Ask]) -> Result<Facts, String> {
+        let mut facts = Facts::default();
+        for ask in asks {
+            let Ask::Read { fact, .. } = ask else {
+                continue;
+            };
+            let printed = match fact.as_str() {
+                "head" | "moved" => r#"{"seq":5,"keys":[]}"#.to_string(),
+                "flying" => format!(
+                    r#"[{{"bead_id":"sp-a","state":"SUBMITTED","tip":"{TIP}"}}]"#
+                ),
+                _ => "[]".to_string(),
+            };
+            facts.reads.insert(fact.clone(), printed);
+        }
+        Ok(facts)
+    }
+}
+
+fn issue_item(landed: bool) -> String {
+    format!(
+        r#"{{"items":[{{"id":"sp-a","tip":"{TIP}","external_ref":"github:o/r#7","due_ms":0,"landed":{landed},"read_after":{landed}}}]}}"#
+    )
+}
+
+#[test_id(t4f8cku)]
+#[test]
+fn an_operator_filed_issues_item_is_never_said_to_stay_out_of_landing_and_is_read_once_landed() {
+    let landed = Arc::new(AtomicBool::new(false));
+    let now = landed.clone();
+    let (declared, reg) = registration::<sc::Decide>(DECLARATION, CONFIG);
+    let mut rig = TaskRig::new(1, reg)
+        .expect("the row boots")
+        .with_facts(Arc::new(Issue))
+        .double(sc::OBSERVE, move |_| Ok(issue_item(now.load(Ordering::SeqCst))))
+        .double(sc::ACT, |_| Ok("done".into()))
+        .double("watch.publish", |_| Ok(String::new()));
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    rig.tick(stream, tick.clone()).expect("the in-flight turn");
+    let said: Vec<String> = rig.requested().iter().map(|q| q.input.clone()).collect();
+    assert!(
+        !said.iter().any(|i| i.contains("stays out of landing")),
+        "{said:?}"
+    );
+    assert!(!rig.requested().iter().any(|q| q.name == sc::ACT));
+
+    landed.store(true, Ordering::SeqCst);
+    rig.advance(sc::CADENCE_MS).expect("the next turn");
+    rig.tick(stream, tick).expect("the landed turn");
+    let passes: Vec<String> = rig
+        .requested()
+        .iter()
+        .filter(|q| q.name == sc::ACT)
+        .map(|q| q.key.clone())
+        .collect();
+    assert!(
+        passes.contains(&format!("steward-change:pass:sp-a:{TIP}")),
+        "{:?}",
+        rig.requested()
+    );
+}

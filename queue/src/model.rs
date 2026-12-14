@@ -164,6 +164,8 @@ pub struct BeadRow {
     pub description: Option<String>,
     #[serde(default)]
     pub dependencies: Vec<Dependency>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
 }
 
 /// One edge of a bead row's `dependencies`.
