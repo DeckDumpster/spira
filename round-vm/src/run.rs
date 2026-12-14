@@ -690,7 +690,9 @@ pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
 /// Then it runs the round's own `testenv` (release profile — its binaries ship; its in-place
 /// build is incremental on the one just made) and stages `target/release`'s executables
 /// into `~/round-bins/` so the host pulls the binaries and not cargo's target directory.
-pub const REMOTE_SCRIPT: &str = concat!(
+macro_rules! round_script {
+    ($vm_only:literal) => {
+        concat!(
     r#"set -Eeuo pipefail
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
@@ -954,11 +956,9 @@ fi
 # bwrap and refuses without it; an image built before the recipe carried bubblewrap has none,
 # so the round installs it here, as it does a toolchain the image lacks.
 command -v bwrap >/dev/null || { echo "round-vm: installing bubblewrap (the image has none)" >&2; DEBIAN_FRONTEND=noninteractive apt-get update -qq >&2 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap >&2; }
-# sp-7dmcls: the suites run that sandbox inside rootful podman's container, as spirauser, and
-# Ubuntu's restrict_unprivileged_userns moves an unprivileged userns creator into a profile
-# that strips mount, so bwrap could make none of its own. The VM is the round's alone.
-sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >&2 || { echo "round-vm: cannot lift kernel.apparmor_restrict_unprivileged_userns; bwrap cannot sandbox a test in the container" >&2; exit 5; }
-export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+"#,
+    $vm_only,
+    r#"export PATH="$CARGO_HOME/bin:$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rustc_id="$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | tr '\n' ' ')"
 echo "round-vm: round rustc $rustc_id" >&2
 if [ -d ~/round-work/target ] && [ "$(cat ~/round-work/target/.rustc-id 2>/dev/null)" != "$rustc_id" ]; then
@@ -1747,6 +1747,19 @@ find target/release -maxdepth 1 -type f -executable -exec cp {} ~/round-bins/ \;
 if [ -n "$over_cap" ]; then exit 124; fi
 exit "$rc"
 "#
+        )
+    };
+}
+
+/// The harness round on an existing host: it writes no host-wide setting.
+pub const REMOTE_SCRIPT: &str = round_script!("");
+
+/// The harness round on a round VM, which is the round's alone to reconfigure.
+pub const VM_SCRIPT: &str = round_script!(
+    r#"# Ubuntu's restrict_unprivileged_userns strips mount from the userns bwrap makes as spirauser
+# inside rootful podman's container.
+sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >&2 || { echo "round-vm: cannot lift kernel.apparmor_restrict_unprivileged_userns; bwrap cannot sandbox a test in the container" >&2; exit 5; }
+"#
 );
 
 /// What REMOTE_SCRIPT leaves on the VM for the attribution jobs: the launcher's
@@ -2051,6 +2064,16 @@ fn rsync_said(stderr: &[u8]) -> String {
     }
 }
 
+impl SshRemote {
+    fn script(job: &BatchJob) -> &'static str {
+        if job.ci_entry.is_some() {
+            FOREIGN_SCRIPT
+        } else {
+            VM_SCRIPT
+        }
+    }
+}
+
 impl Remote for SshRemote {
     fn clear_results(&self, _addr: &str) -> Result<(), String> {
         Ok(())
@@ -2080,16 +2103,8 @@ impl Remote for SshRemote {
             .counted()
             .spawn()
             .map_err(|e| format!("ssh: {e}"))?;
-        crate::procs::feed_script(
-            &mut child,
-            if job.ci_entry.is_some() {
-                FOREIGN_SCRIPT
-            } else {
-                REMOTE_SCRIPT
-            }
-            .as_bytes(),
-        )
-        .map_err(|e| format!("ssh stdin: {e}"))?;
+        crate::procs::feed_script(&mut child, Self::script(job).as_bytes())
+            .map_err(|e| format!("ssh stdin: {e}"))?;
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("ssh: {e}"))? {
                 return Ok(st.code().unwrap_or(255));
@@ -6072,6 +6087,7 @@ mod tests {
     use super::*;
 
     use crate::config::Fields;
+    use crate::host::LocalRemote;
     use crate::pool::Attempt;
     use crate::provider::Timing;
     use crate::testutil::{FakeAlarm, FakeProvider, TempDir};
@@ -6183,29 +6199,33 @@ mod tests {
         // sp-7dmcls: Ubuntu's restrict_unprivileged_userns strips mount from a bwrap the
         // container's user starts, and only a probe in the round's own image shows the VM
         // grants what the test sandbox needs.
-        let sysctl = REMOTE_SCRIPT
+        let script = SshRemote::script(&harness_job());
+        let sysctl = script
             .find("sysctl -w kernel.apparmor_restrict_unprivileged_userns=0")
             .expect("the round lifts the userns restriction");
+        let step = &script[sysctl..sysctl + script[sysctl..].find('\n').unwrap()];
         assert!(
-            sysctl
-                > REMOTE_SCRIPT
-                    .find("command -v bwrap >/dev/null || ")
-                    .unwrap(),
+            step.contains("exit 5"),
+            "a refused lift fails the round: {step}"
+        );
+        assert!(
+            sysctl > script.find("command -v bwrap >/dev/null || ").unwrap(),
             "beside the bubblewrap install"
         );
-        let probe = REMOTE_SCRIPT
+        let probe = script
             .find(r#"ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
             .expect("the round probes bwrap inside its image");
         assert!(
-            probe > REMOTE_SCRIPT.find("phase image").unwrap(),
+            probe > script.find("phase image").unwrap(),
             "after the image is present or built"
         );
+        assert!(sysctl < probe, "the lift is in force when the probe runs");
         assert!(
-            probe < REMOTE_SCRIPT.find("phase unit-tests").unwrap(),
+            probe < script.find("phase unit-tests").unwrap(),
             "before any suite"
         );
-        let line = &REMOTE_SCRIPT[probe..probe + REMOTE_SCRIPT[probe..].find('\n').unwrap()];
-        let after = &REMOTE_SCRIPT[probe..probe + 600];
+        let line = &script[probe..probe + script[probe..].find('\n').unwrap()];
+        let after = &script[probe..probe + 600];
         assert!(line.contains("2>&1"), "bwrap's stderr is captured: {line}");
         assert!(
             after.contains("BWRAP-PROBE-FAILED")
@@ -6213,6 +6233,27 @@ mod tests {
                 && after.contains("exit 3"),
             "a refused probe fails the round naming bwrap's words: {after}"
         );
+    }
+
+    #[test_id(tyx6b1n)]
+    #[test]
+    fn a_round_on_an_existing_host_writes_no_host_setting_and_the_probe_alone_gates_it() {
+        let script = LocalRemote::script(&harness_job());
+        assert!(!script.contains("sysctl -w"), "no host-wide write");
+        assert!(!script.contains("apparmor_restrict_unprivileged_userns"));
+        let probe = script
+            .find(r#"ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
+            .expect("the round probes bwrap inside its image");
+        assert!(probe > script.find("phase image").unwrap());
+        assert!(probe < script.find("phase unit-tests").unwrap());
+        let after = &script[probe..probe + 600];
+        assert!(
+            after.contains("BWRAP-PROBE-FAILED")
+                && after.contains("$bwrap_probe")
+                && after.contains("exit 3"),
+            "{after}"
+        );
+        assert_eq!(LocalRemote::script(&sample_job()), FOREIGN_SCRIPT);
     }
 
     #[test_id(tu9kyt2)]
@@ -9133,6 +9174,14 @@ mod tests {
         let cmd = remote_command(&sample_job());
         assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120'", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+    }
+
+    /// A job that runs the harness round rather than a repository's own CI entry.
+    fn harness_job() -> BatchJob {
+        BatchJob {
+            ci_entry: None,
+            ..sample_job()
+        }
     }
 
     /// The 1-based position of each `name="$N"` / `name="${N...}"` read ahead of the script's first

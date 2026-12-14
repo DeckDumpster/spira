@@ -335,7 +335,9 @@ runtime's own panic code, and a panic during `run` first releases the run's mach
 of the pass on the round's record; place the pass; send the round script and start it detached; follow it;
 pull results; install the round's binaries; release the machine.
 
-The round script (`REMOTE_SCRIPT`) is the same on the host and in a machine. Its phases, in order, are
+The round script is the same on the host (`REMOTE_SCRIPT`) and in a machine (`VM_SCRIPT`), except that only
+the machine's lifts `kernel.apparmor_restrict_unprivileged_userns`: a round on an existing host writes no
+host-wide setting, and the `bwrap` probe in the image phase alone decides whether its sandbox is fit. Its phases, in order, are
 `clone`, `checkout`, `toolchain`, `image`, `preflight`, `build`, `lint`, `fences`, `unit-build`,
 `unit-tests`, `integration-tests`, `release`, `suites` and `post`. It builds the tree, stages that build as
 a release, and runs the suites against that release, so the binaries tested are the ones that can later be

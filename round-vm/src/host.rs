@@ -449,6 +449,14 @@ pub struct LocalRemote {
 }
 
 impl LocalRemote {
+    pub(crate) fn script(job: &BatchJob) -> &'static str {
+        if job.ci_entry.is_some() {
+            FOREIGN_SCRIPT
+        } else {
+            REMOTE_SCRIPT
+        }
+    }
+
     fn at(&self, rel: &str) -> PathBuf {
         let p = Path::new(rel);
         if p.is_absolute() {
@@ -732,16 +740,7 @@ impl Remote for LocalRemote {
         let mut shell = self.shell(&remote_command(job));
         shell.stdin(Stdio::piped());
         let mut child = self.start_pass(shell).map_err(|e| format!("bash: {e}"))?;
-        feed_script(
-            &mut child,
-            if job.ci_entry.is_some() {
-                FOREIGN_SCRIPT
-            } else {
-                REMOTE_SCRIPT
-            }
-            .as_bytes(),
-        )
-        .map_err(|e| format!("stdin: {e}"))?;
+        feed_script(&mut child, Self::script(job).as_bytes()).map_err(|e| format!("stdin: {e}"))?;
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("bash: {e}"))? {
                 // The pass ended by itself: what it could not remove is in its results.
