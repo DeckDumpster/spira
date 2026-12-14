@@ -293,11 +293,15 @@ fn a_checkout_named_only_by_the_registry_is_found_while_a_delta_key_is_still_unw
     );
     let sha = git(&repo, &["rev-parse", "HEAD"]);
     let install = Install::of(dir, &sha);
+    let mut doc = spira_config::load(&install.dir.join("base.toml")).unwrap();
+    doc.repo.get_mut("spira").unwrap().path = repo.display().to_string();
+    let map = spira_config::repos::map_path_at(install.dir.path());
+    std::fs::write(&map, spira_config::repos::render_map(&doc)).unwrap();
     let mut layer = std::fs::OpenOptions::new()
         .append(true)
         .open(install.dir.join("override.toml"))
         .unwrap();
-    writeln!(layer, "[repo.spira]\npath = \"{}\"", repo.display()).unwrap();
+    writeln!(layer, "repo_map = \"{}\"", map.display()).unwrap();
     let state = install.dir.join("run/release");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
