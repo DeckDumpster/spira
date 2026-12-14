@@ -1799,9 +1799,24 @@ mod tests {
                 );
             }
             assert!(
-                allows(&denied, "git log") && allows(&denied, "git diff"),
+                allows(&denied, "git log"),
                 "{name}: the agent runs a read-only git verb unasked unless a deny names it"
             );
+            if name == "steward" {
+                for read in ["git diff a1 b2", "git diff --stat a1 b2"] {
+                    assert!(admits(read), "{name}: {read}");
+                }
+                for barred in [
+                    "git diff --output=f a1 b2",
+                    "git diff a1 b2 --output f",
+                    "git diff -Of a1 b2",
+                    "git difftool a1 b2",
+                ] {
+                    assert!(!admits(barred), "{name}: {barred}");
+                }
+            } else {
+                assert!(allows(&denied, "git diff"), "{name}");
+            }
         }
     }
 
