@@ -523,7 +523,7 @@ mod check_containers {
     #[test]
     fn a_cut_or_cancelled_check_leaves_no_container_on_the_daemon_and_keeps_any_other() {
         let _env = testkit::env_read();
-        cut_and_cancel(&need());
+        cut_and_cancel(&need(), &|| (), &|| ());
     }
 
     #[test_id(t538y1p)]
@@ -531,16 +531,33 @@ mod check_containers {
     fn two_runs_of_the_cut_and_cancel_body_on_one_daemon_do_not_touch_each_other() {
         let _env = testkit::env_read();
         let daemon = need();
+        let (first_up, after_first) = std::sync::mpsc::channel();
+        let (second_up, after_second) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
-            s.spawn(|| cut_and_cancel(&daemon));
-            s.spawn(|| cut_and_cancel(&daemon));
+            let daemon = &daemon;
+            // The second run loads its image after the first has its own in use, and before
+            // either launches a check: the order in which a shared name is untagged.
+            s.spawn(move || {
+                cut_and_cancel(daemon, &|| (), &|| {
+                    first_up.send(()).unwrap();
+                    after_second.recv().expect("the other run set up");
+                })
+            });
+            s.spawn(move || {
+                cut_and_cancel(
+                    daemon,
+                    &|| after_first.recv().expect("the other run set up"),
+                    &|| second_up.send(()).unwrap(),
+                )
+            });
         });
     }
 
-    fn cut_and_cancel(daemon: &Daemon) {
+    fn cut_and_cancel(daemon: &Daemon, loading: &dyn Fn(), ready: &dyn Fn()) {
         let run = run_name();
         let shared = Shared::new(&run);
         let tag = Tag(daemon, format!("localhost/{run}"));
+        loading();
         let image = image(daemon, &shared.0, &tag.1);
         let unrelated = Unrelated(
             daemon,
@@ -557,6 +574,8 @@ mod check_containers {
                 ],
             ),
         );
+
+        ready();
 
         let cut = Home::new(daemon, &shared.0, "cut");
         let mut pass = cut.pass(&policy(&run, &image, "timeout = 1\n"));
