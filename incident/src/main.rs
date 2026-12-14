@@ -5,6 +5,7 @@
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
 //!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
+//!   incident grafana-alarms           hold Grafana's notifications as `alarm/grafana/<rule uid>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
@@ -297,6 +298,15 @@ fn main() -> ExitCode {
         std::process::exit(2);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("grafana-alarms") {
+        return match incident::grafana::serve(&spira_config::process::cfg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("incident: grafana-alarms: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let env_cfg = match Env::load() {
         Ok(e) => e,
         Err(e) => {
@@ -401,7 +411,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead or a held alarm\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident grafana-alarms           hold Grafana's notifications as alarm topics\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

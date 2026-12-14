@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=metrics
+DOC=Where Grafana posts its alert notifications: auto:PORT (this host's routed address) or ip:port on an interface a container can reach, never loopback or a wildcard
+SCHEMA=The `auto:PORT` or `ip:port` that `incident grafana-alarms` listens on and Grafana's contact point posts to, to publish each firing rule as `alarm/grafana/<rule uid>`. `auto` is the host's routed address, resolved when each side starts. A container cannot reach the host's loopback, so metrics-stack.sh refuses a loopback, wildcard or empty value and Grafana stays down. Posts must carry the token generated under SPIRA_METRICS_DATA.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_METRICS_ALARM_ADDR:=auto:9433}"
+SPIRA_CONF_DEFAULT_EOF
