@@ -347,6 +347,26 @@ impl State {
         Some(at.saturating_add(HEARTBEAT.as_millis() as u64))
     }
 
+    /// When a batch, a going or a reading judgement is next due.
+    fn due_ms(&self) -> Option<u64> {
+        let timers = self
+            .core
+            .next_due_ms()
+            .filter(|_| self.mode() != Mode::Nobody);
+        [timers, self.observers_due_ms(), self.reading_due_ms()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// When the timing thread must next wake by itself: for what is due, or the heartbeat.
+    fn wake_ms(&self) -> Option<u64> {
+        self.due_ms()
+            .into_iter()
+            .chain(self.heartbeat_due_ms())
+            .min()
+    }
+
     /// When the longest-waiting line makes an attached reader unconfirmed.
     fn unconfirmed_at(&self) -> Option<u64> {
         let oldest = self
@@ -1009,17 +1029,9 @@ impl Server {
         let mut state = self.lock();
         loop {
             self.gauge_reader(&mut state);
-            let timers = state
-                .core
-                .next_due_ms()
-                .filter(|_| state.mode() != Mode::Nobody);
-            let due = [timers, state.observers_due_ms(), state.reading_due_ms()]
-                .into_iter()
-                .flatten()
-                .min();
+            let due = state.due_ms();
             let now = state.core.now_ms();
-            let wake = due.into_iter().chain(state.heartbeat_due_ms()).min();
-            state = match wake {
+            state = match state.wake_ms() {
                 Some(_) if due.is_some_and(|due| due <= now) => {
                     let mode = state.mode();
                     let out = state.core.flush_due(mode);
@@ -1830,8 +1842,13 @@ mod tests {
         let (_, _lines) = server.attach(Request::Receive { session: None }, None);
         assert_eq!(next_push(&pushed), (1.0, 0.0));
 
-        for _ in 0..2 {
+        for pushed_at in [1_000_000, 1_061_000] {
             let state = server.lock();
+            assert_eq!(
+                state.wake_ms(),
+                Some(pushed_at + 60_000),
+                "nothing pending, and the timing thread wakes by itself"
+            );
             clock.advance(61_000);
             server.changed.notify_all();
             drop(state);
