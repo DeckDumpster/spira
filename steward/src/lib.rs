@@ -7,6 +7,7 @@ extern crate spira_test_id;
 pub mod answer;
 pub use spira_config::brief;
 pub mod cli;
+pub mod departure;
 pub mod git;
 pub mod live;
 pub mod look;

@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
+//! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
 
-use steward::{brief, cli, overrule, rule};
+use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -54,6 +54,38 @@ fn rule_verb(args: &[String]) -> i32 {
         }
         Err(f) => {
             eprintln!("steward rule: {f}");
+            f.exit()
+        }
+    }
+}
+
+fn depart_verb(args: &[String]) -> i32 {
+    let [item] = args else {
+        eprintln!("{USAGE}");
+        return rule::CANNOT_TELL;
+    };
+    let found = steward::real::repo_of(item).and_then(|repo| steward::real::Real::for_repo(&repo));
+    let real = match found {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("steward depart: cannot tell: {e}");
+            return rule::CANNOT_TELL;
+        }
+    };
+    match departure::run(&real, &real.repo, item) {
+        Ok(departure::Outcome::Entered(branch)) => {
+            println!(
+                "entered: the departure of {item} is submitted on {branch} to the queue of {}",
+                real.repo
+            );
+            0
+        }
+        Ok(departure::Outcome::Already(why)) => {
+            println!("already entered: {why}");
+            0
+        }
+        Err(f) => {
+            eprintln!("steward depart: {f}");
             f.exit()
         }
     }
@@ -158,6 +190,7 @@ type Verb = fn(&[String]) -> i32;
 
 const VERBS: &[(&str, Verb)] = &[
     ("brief-check", brief_check),
+    ("depart", depart_verb),
     ("look", look_verb),
     ("rule", rule_verb),
     ("overrule", overrule_verb),

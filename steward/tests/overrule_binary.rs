@@ -6,6 +6,8 @@ use std::process::Command;
 use testkit::filing_store::FilingStore;
 
 const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\n- 2026-12-05: \"approved\"\n## Known departures\nnone\n";
+#[path = "overrule_binary/departure.rs"]
+mod departure;
 #[path = "overrule_binary/draft_notes.rs"]
 mod draft_notes;
 #[path = "overrule_binary/verbs.rs"]
@@ -37,13 +39,20 @@ struct World {
 impl World {
     /// `None` where there is no dolt.
     fn new() -> Option<World> {
+        World::over(|| FilingStore::unserved("steward-overrule", &[]))
+    }
+
+    /// Served as production is, so that `work file` receives its body.
+    fn served() -> Option<World> {
+        World::over(|| FilingStore::serving("steward-depart", &[]))
+    }
+
+    fn over(store: impl FnOnce() -> FilingStore) -> Option<World> {
         if testkit::filing_store::dolt().is_none() {
             eprintln!("SKIP: no dolt in TESTDB_DOLT, on PATH or in ~/spira-env/bin");
             return None;
         }
-        let w = World {
-            store: FilingStore::unserved("steward-overrule", &[]),
-        };
+        let w = World { store: store() };
         let repo = w.repo();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(repo.join(".spira")).unwrap();
