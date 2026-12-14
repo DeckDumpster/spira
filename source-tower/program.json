@@ -8,11 +8,9 @@
     "sweep.release",
     "sweep.gate",
     "sweep.idle",
-    "sweep.report",
     "alarm",
     "clear",
-    "drain-check",
-    "log"
+    "drain-check"
   ],
   "default_answers": {
     "sweep.failed-units": "{}",
@@ -21,8 +19,6 @@
     "sweep.stranded": "{}",
     "sweep.release": "{}",
     "sweep.gate": "{}",
-    "sweep.idle": "{}",
-    "sweep.report": "{}",
-    "log": "{}"
+    "sweep.idle": "{}"
   }
 }

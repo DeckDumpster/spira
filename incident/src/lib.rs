@@ -12,6 +12,7 @@ pub mod clear;
 pub mod decide;
 #[cfg(test)]
 mod fake;
+pub mod grafana;
 pub mod intake;
 pub mod page;
 pub mod ports;

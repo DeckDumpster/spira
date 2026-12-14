@@ -327,4 +327,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_incident_settle_secs", bead: "sp-nxb1c1" },
     RetiredKey { key: "ops_sweep_keep_days", bead: "sp-damzh3" },
     RetiredKey { key: "runtime_persona_ops_secs", bead: "sp-damzh3" },
+    RetiredKey { key: "metrics_page_url", bead: "sp-jt62u9" },
 ];

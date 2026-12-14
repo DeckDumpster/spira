@@ -1,6 +1,5 @@
-//! The sweep's readings, taken from the host: one function for each fact a decider asks for, and
-//! `Part::Report` for all of them. Each reading keeps its own probe cap; a reading that could not
-//! be taken is left unread, never zero.
+//! The sweep's readings, taken from the host: one part for each fact a decider asks for. Each
+//! reading keeps its own probe cap; a reading that could not be taken is left unread, never zero.
 
 use tower_readings::{
     Count, DiskMem, Drain, GateWait, Halt, Lapsed, Limits, Silence, Slow, SweepData, ThrottleState,
@@ -22,7 +21,6 @@ pub enum Part {
     Release,
     Gate,
     Idle,
-    Report,
 }
 
 impl Part {
@@ -36,13 +34,8 @@ impl Part {
             RELEASE => Part::Release,
             GATE => Part::Gate,
             IDLE => Part::Idle,
-            REPORT => Part::Report,
             _ => return None,
         })
-    }
-
-    fn takes(self, wanted: &[Part]) -> bool {
-        self == Part::Report || wanted.contains(&self)
     }
 }
 
@@ -158,7 +151,8 @@ pub fn collect(
     prev: &std::collections::BTreeMap<String, cpu_throttle::Sample>,
 ) -> SweepData {
     let run = &cfg.spira_run;
-    let takes = |wanted: &[Part]| part.takes(wanted);
+    // A block that takes no part is read for no fact.
+    let takes = |wanted: &[Part]| wanted.contains(&part);
     let mut out = SweepData {
         now,
         limits: Limits {

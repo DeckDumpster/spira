@@ -17,7 +17,7 @@
 #
 # Not covered: what Grafana checks only when a rule evaluates or a panel queries, against live
 # data sources (a bad query, an unknown metric, a rule that errors on NoData), and anything
-# that needs the production credential, the page URL or the network the live unit joins.
+# that needs the production credential, the alarm receiver or the network the live unit joins.
 
 # covers: spira/grafana-load.sh spira/container-client.sh spira/metrics/grafana/* spira/metrics/stack.env spira/metrics-stack.sh
 set -uo pipefail
@@ -74,6 +74,7 @@ trap 'exit 130' INT TERM
 scratch="$(mktemp -d)" || exit 2
 . "$HERE/container-client.sh"
 ctr_stage_config grafana-load "$TREE" "$scratch" || exit 75
+echo fence-token > "$scratch/alarm-token" || exit 2
 ctr_select grafana-load "$scratch" || exit 75
 
 ctr_image_present "$GRAFANA_IMAGE" || { echo "grafana-load: could not run: $CTR_BACKEND has no $GRAFANA_IMAGE and the fence pulls nothing" >&2; exit 75; }
@@ -88,7 +89,7 @@ started=1
 timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never --log-driver json-file \
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
     -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e GF_DATABASE_WAL=true \
-    -e SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured \
+    -e SPIRA_ALARM_URL=http://192.0.2.1:9/grafana -v "$scratch/alarm-token:/run/alarm-token:ro" \
     ${plugins:+-v "$plugins:/var/lib/grafana/plugins:ro"} -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
     "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: could not run: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 75; }
 
