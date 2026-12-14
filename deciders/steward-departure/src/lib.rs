@@ -159,14 +159,9 @@ fn acted(carry: &Carry, asked: &str, outcome: &Outcome, now_ms: u64) -> Decision
     published(carry, next, vec![], now_ms)
 }
 
+#[derive(Default)]
 pub struct Decide {
     asks: Vec<Ask>,
-}
-
-impl Default for Decide {
-    fn default() -> Self {
-        Decide { asks: vec![] }
-    }
 }
 
 impl Decider for Decide {
