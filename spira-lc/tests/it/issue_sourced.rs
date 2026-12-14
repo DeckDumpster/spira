@@ -74,6 +74,8 @@ fn work_done_on_an_issue_sourced_request_holds_nothing_and_dispatches_no_steward
     let store = demo("issue-sourced-done");
     let survivor = create(&store, "Old work", &["-l", "plan,repo:demo"]);
     store.ok(&["create-bead", &survivor, "--repo", "demo", "--ready"]);
+    let replaced = create(&store, "Stale work", &["-l", "plan,repo:demo"]);
+    store.ok(&["create-bead", &replaced, "--repo", "demo", "--ready"]);
     let request = create(
         &store,
         "Plan the work",
@@ -81,7 +83,7 @@ fn work_done_on_an_issue_sourced_request_holds_nothing_and_dispatches_no_steward
     );
     store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
     let notes = format!(
-        "### Draft: One\n\n## Build\nthe thing\nDepends: none\n\n### Amend {survivor}: Old work\n\nnew evidence"
+        "### Draft: One\n\n## Build\nthe thing\nDepends: none\n\n### Amend {survivor}: Old work\n\nnew evidence\n\n### Replace {replaced}: Stale work\n\n## Build\nthe replacement thing\n"
     );
     store.ok(&["work", &request, "note", &notes, "--writer", "session"]);
     let done = work(
@@ -171,4 +173,43 @@ fn a_pass_over_an_item_from_an_issue_is_refused_an_ask_and_told_to_note_the_depa
         assert_eq!(out.status.code(), Some(3), "{}", said(&out));
         assert!(said(&out).contains("departs"), "{}", said(&out));
     }
+}
+
+#[test_id(teia8un)]
+#[test]
+fn the_redraft_and_decline_verbs_touch_nothing_of_an_issue_sourced_request() {
+    let store = demo("issue-sourced-verbs");
+    let request = create(
+        &store,
+        "Plan the work",
+        &["-l", "repo:demo,skuld", "--external-ref", "github:o/r#7"],
+    );
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    let notes = "### Draft: One\n\n## Build\nthe thing\nDepends: none\n";
+    store.ok(&["work", &request, "note", notes, "--writer", "session"]);
+    let before = listed(&store);
+    let redraft = work(
+        &store,
+        "-",
+        &["skuld-redraft", &request, "--actor", "skuld-drafts"],
+    );
+    let decline = work(
+        &store,
+        "-",
+        &[
+            "skuld-decline",
+            &request,
+            "One",
+            "gaps",
+            "--actor",
+            "skuld-drafts",
+        ],
+    );
+    assert!(said(&redraft).contains("waiting"), "{}", said(&redraft));
+    assert!(
+        said(&decline).contains("declines none"),
+        "{}",
+        said(&decline)
+    );
+    assert_eq!(listed(&store), before);
 }

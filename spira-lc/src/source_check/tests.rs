@@ -175,6 +175,19 @@ fn a_redraft_resolves_its_origins_source_not_its_own_body() {
     );
 }
 
+#[test_id(t3hxymf)]
+#[test]
+fn a_redraft_with_its_own_trusted_ref_is_judged_against_that_issue() {
+    let mut fake = Fake::pass("Redraft of: sp-orig\n\nThe body.")
+        .with("sp-orig", row("Origin", "The operator's words.", ""));
+    fake.rows.get_mut("sp-req").unwrap().external_ref = "github:o/r#7".into();
+    let out = shown(&fake);
+    assert!(
+        out.contains("Source: the GitHub issue github:o/r#7"),
+        "{out}"
+    );
+}
+
 #[test_id(tctlrv4)]
 #[test]
 fn a_review_of_a_follow_up_prints_the_item_as_its_filer_filed_it() {

@@ -107,9 +107,13 @@ pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32,
             text,
         });
     }
-    if external_ref.starts_with("github:") {
+    // A redraft's own trusted ref counts too, as it does where drafts::issue says nothing holds them.
+    if let Some(reference) = [external_ref, row.external_ref.clone()]
+        .into_iter()
+        .find(|r| drafts::issue::trusted_ref(r))
+    {
         return Ok(Source::Issue {
-            reference: external_ref,
+            reference,
             body: description.trim().to_string(),
         });
     }

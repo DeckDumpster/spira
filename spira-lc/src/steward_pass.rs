@@ -155,6 +155,10 @@ pub fn ask_refusal(verb: &str, bound: &str, world: &dyn World) -> Option<(i32, S
         let (Target::Request(id) | Target::Item(id)) = &pass.target else {
             return Ok(None);
         };
+        // The change pass at submit reads an issue item as any other.
+        if change_of(&pass, world).map_err(|(_, why)| why)?.is_some() {
+            return Ok(None);
+        }
         let row = world.row(id)?;
         Ok::<_, String>(reads_an_issue(&pass.target, &row, world)?.then(|| (id.clone(), row.title)))
     })();
@@ -1463,6 +1467,23 @@ file it as is
             let (code, why) = say(&mut w, "sp-pass", &DEPARTS, Some(CITED)).unwrap_err();
             assert_eq!(code, REFUSED, "{why}");
             assert!(why.contains("fits-with or return"), "{why}");
+        }
+    }
+
+    #[test_id(twwisbz)]
+    #[test]
+    fn a_change_pass_over_an_item_from_an_issue_can_still_ask() {
+        let mut w = submitted(&["web/cards.rs"]);
+        w.refs.insert("sp-req".into(), "github:o/r#7".into());
+        w.rows
+            .insert("sp-req".into(), row("Plan the work", "x", ""));
+        w.rows
+            .get_mut("sp-x")
+            .unwrap()
+            .metadata
+            .insert(drafts::DRAFTED_BY_KEY.into(), "sp-req".into());
+        for verb in ["ask", "blocked"] {
+            assert_eq!(ask_refusal(verb, "sp-pass", &w), None);
         }
     }
 

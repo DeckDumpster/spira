@@ -7030,6 +7030,11 @@ mod tests {
                 0,
                 Box::leak(row.into_boxed_str()),
             ),
+            (
+                Box::leak(format!("show {item}").into_boxed_str()),
+                0,
+                READY_ROW,
+            ),
         ]);
         let rc = spira_config::process::with_fresh(|| {
             cmd_amend(
@@ -7046,6 +7051,42 @@ mod tests {
         })
         .expect("the fixture resolves");
         (rc, d)
+    }
+
+    #[test_id(tj5djz7)]
+    #[test]
+    fn a_replacement_from_an_issue_is_applied_unchecked_marked_drafted_and_read_by_the_steward() {
+        rostered();
+        TEST_BRIEF.with(|b| b.set(Some("brief")));
+        let dir = testkit::TempDir::new("bead-issue-replacement");
+        let row = replacing_with("sp-f", "## Build\nthe thing", false);
+        let request = row.replacen(
+            "\"id\":\"sp-req\"",
+            "\"id\":\"sp-req\",\"external_ref\":\"github:o/r#7\"",
+            1,
+        );
+        assert_ne!(request, row, "the fixture took the ref");
+        let (rc, d) = amend_replace(
+            dir.path(),
+            Box::leak(request.into_boxed_str()),
+            "sp-f",
+            &["spira", "plan", "repo:r"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let sent: Vec<String> = writes(&d)
+            .into_iter()
+            .map(|(argv, _)| argv.join(" "))
+            .collect();
+        assert!(
+            sent.iter()
+                .any(|a| a == "content update sp-f --set-metadata drafted_by=sp-req"),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .any(|a| a.starts_with("content create Steward pass: sp-f")),
+            "{sent:?}"
+        );
     }
 
     #[test_id(tdu6pk2)]
