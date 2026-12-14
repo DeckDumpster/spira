@@ -198,7 +198,11 @@ _lcb_import_drill_stamps() {
     done
 }
 
+# `explain` reads only what follows the last of these: the log is appended across runs.
+_LCB_RUN_MARK="lc-backup: run started"
+
 cmd_run() {
+    echo "$_LCB_RUN_MARK $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     _lcb_refuse_unconfigured || return 1
     _lcb_refuse_same_disk || return 1
     local db rc=0 mlock="$SPIRA_RUN/maintenance/lc-backup.lock"
@@ -213,7 +217,10 @@ cmd_run() {
 cmd_explain() {
     [ "${SERVICE_RESULT:-}" != success ] || return 0
     local line
-    line="$(grep '^lc-backup:' "$SPIRA_RUN/lc-backup.log" 2>/dev/null | grep -v '^lc-backup: uploaded ' | tail -n1)"
+    line="$(awk -v mark="$_LCB_RUN_MARK " '
+        index($0, mark) == 1 { line = ""; next }
+        /^lc-backup:/ && !/^lc-backup: uploaded / { line = $0 }
+        END { print line }' "$SPIRA_RUN/lc-backup.log" 2>/dev/null)"
     [ -n "$line" ] || line="lc-backup: failed with no error line in $SPIRA_RUN/lc-backup.log"
     printf '%s\n' "$line" >&2
     command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$line" | systemd-cat -t lc-backup -p err

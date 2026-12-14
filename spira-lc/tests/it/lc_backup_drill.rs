@@ -318,6 +318,10 @@ fn a_run_with_no_server_fails_naming_it_and_leaves_the_database_free_for_one() {
     std::fs::write(b.w.dir.join("run/lc-backup.log"), &said).unwrap();
     let (_, journal) = b.lc_backup_said(&["explain"], &[("SERVICE_RESULT", "exit-code")]);
     assert!(journal.contains(&unreached), "{journal}");
+    let mark = said.lines().find(|l| l.contains("run started")).unwrap();
+    std::fs::write(b.w.dir.join("run/lc-backup.log"), format!("{said}{mark}\n")).unwrap();
+    let (_, journal) = b.lc_backup_said(&["explain"], &[("SERVICE_RESULT", "timeout")]);
+    assert!(journal.contains("failed with no error line"), "{journal}");
     b.a_server_starts_and_answers();
 }
 
