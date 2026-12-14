@@ -65,6 +65,21 @@ fn a_bead_session_of_an_enforced_rune_is_launched_refusing_what_it_does_not_list
     }
 }
 
+#[test_id(t5dz1r9)]
+#[test]
+fn an_enforced_rune_can_say_why_it_cannot_deliver() {
+    for name in ["root-cause", "skuld", "source-check", "steward"] {
+        let (rune, _) = shipped_through_the_seam(name);
+        assert!(
+            rune.tools
+                .split(',')
+                .any(|r| r == "Bash(work blocked*)" || r == "Bash(work blocked *)"),
+            "{name}: {}",
+            rune.tools
+        );
+    }
+}
+
 #[test_id(tfwnd97)]
 #[test]
 fn a_bead_session_has_the_binaries_its_rune_declares() {
