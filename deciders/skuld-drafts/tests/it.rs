@@ -385,8 +385,14 @@ impl Filer {
         Filer(FilingStore::serving(tag, &FILING_KEYS))
     }
 
+    /// `demo` fails its landing contract, and nothing overrides that.
     fn enforcing_contract(tag: &str) -> Filer {
-        Filer(FilingStore::serving_enforcing_contract(tag, &FILING_KEYS))
+        let store = FilingStore::serving_enforcing_contract(tag, &FILING_KEYS);
+        testkit::write_exe(
+            store.dir().join("release/bin/repo-contract"),
+            "#!/bin/sh\necho 'not met submit-checks: none declared'\nexit 1\n",
+        );
+        Filer(store)
     }
 
     fn create(&self, title: &str, labels: &str, priority: &str) -> String {

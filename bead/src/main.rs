@@ -716,15 +716,6 @@ fn door_silent(code: i32) -> bool {
     [CANNOT_TELL, DOOR_UNREACHABLE, 127].contains(&code)
 }
 
-/// The exit of a source-check pass whose create printed no id.
-fn pass_exit(code: i32) -> i32 {
-    if door_silent(code) {
-        RETRY_LATER
-    } else {
-        code
-    }
-}
-
 /// The exit of a `--drafted-by` write the door did not accept.
 fn drafted_exit(code: i32) -> i32 {
     match code {
@@ -1889,7 +1880,13 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
                 body_file = Some(path.to_string_lossy().into_owned());
             }
             Ok(None) => {}
-            Err(r) => return refused(r),
+            Err(r) => {
+                return match refused(r) {
+                    bead::filing::UNCHECKED if for_rune == bead::source_check::RUNE => RETRY_LATER,
+                    bead::filing::UNCHECKED => 2,
+                    code => code,
+                }
+            }
         }
 
         for dep in &depends_on {
@@ -1983,7 +1980,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         // Its filer remembers a refusal, so a store that did not answer must not look like one.
         let rc = match for_rune == bead::source_check::RUNE && parse_created_id(&printed).is_none()
         {
-            true => pass_exit(rc),
+            true => drafted_exit(rc),
             false => rc,
         };
         let rc = match (rc, came_from.as_deref()) {
@@ -6064,14 +6061,38 @@ mod tests {
         );
     }
 
-    #[test_id(t2o3t15)]
+    #[test_id(t3qk0ug)]
     #[test]
-    fn a_pass_the_store_did_not_answer_for_does_not_exit_as_a_refusal() {
-        assert_eq!(pass_exit(CANNOT_TELL), RETRY_LATER);
+    fn a_source_check_pass_exits_as_a_refusal_only_for_a_verdict_on_it() {
+        let pass = |create: (i32, &'static str), extra: &[&str]| {
+            let dir = testkit::TempDir::new("bead-pass-exit");
+            let _d = install(vec![("content create", create.0, create.1)]);
+            let map = dir.join("two.repos");
+            let row = |name: &str| format!("{name}|{}|push\n", dir.join(name).display());
+            std::fs::write(&map, format!("{}{}", row("home"), row("deck"))).unwrap();
+            let pins = [("SPIRA_REPO_MAP", &*map.to_string_lossy())];
+            let mut args = vec!["--no-body", "--priority", "2"];
+            args.extend_from_slice(extra);
+            let title = "Source-check pass: sp-r";
+            file_pinned(dir.path(), title, "", Some("1"), b"", &pins, &args)
+        };
+        let dispatched = ["--for", "source-check"];
         assert_eq!(
-            pass_exit(bead::filing::STILL_RUNNING),
-            bead::filing::STILL_RUNNING
+            pass((DOOR_UNREACHABLE, ""), &dispatched),
+            RETRY_LATER,
+            "{}",
+            said()
         );
+        assert_eq!(
+            pass((spira_store::lc_call::REFUSED, ""), &dispatched),
+            2,
+            "{}",
+            said()
+        );
+        let unchecked = ["--for", "source-check", "--repo", "deck"];
+        assert_eq!(pass((0, "sp-new\n"), &unchecked), RETRY_LATER, "{}", said());
+        let other = ["--for", "builder", "--repo", "deck"];
+        assert_eq!(pass((0, "sp-new\n"), &other), 2, "{}", said());
     }
 
     #[test_id(th0iot9)]

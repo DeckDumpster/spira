@@ -30,6 +30,9 @@ pub const CONTRACT_OVERRIDE_ENV: &str = "BEAD_CONTRACT_CONSIDERED";
 /// The code of a refusal that is not one: the contract check for the filing's repo has not finished.
 pub const STILL_RUNNING: i32 = 4;
 
+/// The code of a refusal that says nothing about the filing: the contract check gave no verdict.
+pub const UNCHECKED: i32 = 5;
+
 /// Exit code `bead.sh` refuses a filing with.
 const REFUSED: i32 = 2;
 
@@ -695,11 +698,15 @@ pub fn contract_guard(
             }
         }
     };
+    let mut code = REFUSED;
     let (headline, detail) = match settled {
-        Err(e) => (
-            format!("cannot tell whether {repo} meets the landing contract: {e}"),
-            String::new(),
-        ),
+        Err(e) => {
+            code = UNCHECKED;
+            (
+                format!("cannot tell whether {repo} meets the landing contract: {e}"),
+                String::new(),
+            )
+        }
         Ok(run) => {
             let not_met: Vec<&str> = run
                 .stdout
@@ -713,12 +720,13 @@ pub fn contract_guard(
                     format!("{}\n", not_met.join("\n")),
                 ),
                 other => {
-                    let code = match other {
+                    code = UNCHECKED;
+                    let gave = match other {
                         None => "no exit code".to_string(),
                         Some(1) => "exit 1 naming no clause".to_string(),
                         Some(c) => format!("exit {c}"),
                     };
-                    (format!("cannot tell whether {repo} meets the landing contract: repo-contract check gave {code}"), format!("{}{}", run.stdout, run.stderr))
+                    (format!("cannot tell whether {repo} meets the landing contract: repo-contract check gave {gave}"), format!("{}{}", run.stdout, run.stderr))
                 }
             }
         }
@@ -730,7 +738,7 @@ pub fn contract_guard(
                 .to_string(),
         )),
         None => Err(refuse(
-            REFUSED,
+            code,
             format!("bead: refusing: {headline}\n{detail}bead: {exits}"),
         )),
     }

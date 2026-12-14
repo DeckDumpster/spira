@@ -313,7 +313,10 @@ pub struct Filing {
     pub request: String,
     pub drafts: String,
     pub ready: i64,
-    /// Set once the pass is filed: the deadline of the call that records it.
+    /// The pass, once filed: what is owed from then on is recording it on the request.
+    #[serde(default)]
+    pub pass: String,
+    /// The deadline of the call that records `pass`.
     #[serde(default)]
     pub due: i64,
     /// [`Req::pass_inputs`] as it was filed.
@@ -325,6 +328,18 @@ impl Filing {
     fn due_ms(&self) -> u64 {
         let own = self.ready.saturating_add((FILE_DEADLINE_MS / 1000) as i64);
         own.max(self.due).max(0) as u64 * 1000
+    }
+
+    /// The call that records `pass` on the request, giving it a deadline of its own.
+    fn record(&mut self, now_ms: u64) -> Effect {
+        self.due = (now_ms / 1000 + FILE_DEADLINE_MS / 1000) as i64;
+        let called = source_check::Called { pass: self.pass.clone(), ready: self.ready, drafts: self.drafts.clone() };
+        let kv = format!("{}={}", source_check::PASS_KEY, called.encode());
+        Effect::Request(Request::store_call(
+            &format!("{NAME}:record:{}:{}:{}", self.request, self.drafts, self.due),
+            &["content", "update", &self.request, "--set-metadata", &kv],
+            FILE_DEADLINE_MS,
+        ))
     }
 }
 
@@ -756,7 +771,7 @@ fn file(r: &Req, now_ms: u64) -> (Effect, Filing) {
     let key = format!("{NAME}:file:{}:{}:{ready}", r.id, r.owed);
     (
         Effect::Request(Request::store_call(&key, &filing, FILE_DEADLINE_MS)),
-        Filing { request: r.id.clone(), drafts: r.owed.clone(), ready, due: 0, inputs: r.pass_inputs.clone() },
+        Filing { request: r.id.clone(), drafts: r.owed.clone(), ready, pass: String::new(), due: 0, inputs: r.pass_inputs.clone() },
     )
 }
 
@@ -1545,13 +1560,13 @@ impl Decide {
             .position(|a| a == "--set-metadata")
             .and_then(|i| argv.get(i + 1))
             .and_then(|kv| kv.strip_prefix(&format!("{}=", source_check::PASS_KEY)));
-        let (request, drafts, ready) = match (body.and_then(|b| Pass::parse(b)), recorded) {
-            (Some(p), _) => (p.request, p.drafts, Some(p.ready)),
+        let (request, drafts, filing_call) = match (body.and_then(|b| Pass::parse(b)), recorded) {
+            (Some(p), _) => (p.request, p.drafts, true),
             (None, Some(kv)) => {
                 let Some(called) = kv.split('@').nth(2) else {
                     return Self::unchanged(carry, None);
                 };
-                (argv.get(2).cloned().unwrap_or_default(), called.to_string(), None)
+                (argv.get(2).cloned().unwrap_or_default(), called.to_string(), false)
             }
             (None, None) => return Self::unchanged(carry, None),
         };
@@ -1562,8 +1577,8 @@ impl Decide {
         };
         let mut effects = vec![];
         let mut wake = None;
-        match (ready, outcome) {
-            (Some(ready), Outcome::Succeeded(printed)) => {
+        match (filing_call, outcome) {
+            (true, Outcome::Succeeded(printed)) => {
                 if let Some(Answer::Refused(why)) = Answer::decode(printed) {
                     let f = next.filing.remove(i);
                     next.pass_refused.insert(request.clone(), Refusal { inputs: f.inputs, why });
@@ -1574,17 +1589,11 @@ impl Decide {
                         .find(|w| decider::is_bead_id(w))
                         .unwrap_or("filed");
                     let f = &mut next.filing[i];
-                    f.due = (now / 1000 + FILE_DEADLINE_MS / 1000) as i64;
-                    let called = source_check::Called { pass: pass.to_string(), ready, drafts: f.drafts.clone() };
-                    let kv = format!("{}={}", source_check::PASS_KEY, called.encode());
-                    effects.push(Effect::Request(Request::store_call(
-                        &format!("{NAME}:record:{request}:{drafts}"),
-                        &["content", "update", &request, "--set-metadata", &kv],
-                        FILE_DEADLINE_MS,
-                    )));
+                    f.pass = pass.to_string();
+                    effects.push(f.record(now));
                 }
             }
-            (None, Outcome::Succeeded(_)) => {
+            (false, Outcome::Succeeded(_)) => {
                 next.filing.remove(i);
             }
             _ => wake = (next.filing[i].due_ms() <= now).then_some(now),
@@ -1633,6 +1642,10 @@ impl Decide {
                 .iter()
                 .any(|f| f.request == r.id && f.drafts == r.owed && f.due_ms() > input.now_ms);
             if pending {
+                continue;
+            }
+            if let Some(f) = filing.iter_mut().find(|f| f.request == r.id && f.drafts == r.owed && !f.pass.is_empty()) {
+                effects.push(f.record(input.now_ms));
                 continue;
             }
             filing.retain(|f| f.request != r.id);
@@ -2427,6 +2440,26 @@ mod tests {
     }
 
     #[test_id(tu3cdue)]
+    #[test]
+    fn a_record_call_that_failed_is_made_again_and_no_second_pass_is_filed() {
+        let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));
+        let first = look(&at(40), 60, &["sp-r"], &world, NOW);
+        let printed = Outcome::Succeeded("sp-pass1\n".into());
+        let filed = answer_to(&filings(&first)[0], printed, &first.carry, NOW + 1);
+        let records = |d: &Decision<Carry>| -> Vec<Vec<String>> {
+            let calls = d.effects.iter().filter_map(|e| match e {
+                Effect::Request(r) => store_argv(&r.input),
+                _ => None,
+            });
+            calls.filter(|a| a.first().is_some_and(|w| w == "content")).collect()
+        };
+        let failed = answer_to(&records(&filed)[0], Outcome::Failed("down".into()), &filed.carry, NOW + 2);
+        let late = look(&failed.carry, 70, &[], &world, NOW + 2 * FILE_DEADLINE_MS);
+        assert!(filings(&late).is_empty(), "{:?}", filings(&late));
+        assert_eq!(records(&late), records(&filed));
+    }
+
+    #[test_id(ti65a1a)]
     #[test]
     fn a_refused_pass_is_journaled_named_on_the_line_and_filed_again_only_for_new_drafts_or_labels() {
         let world = rostered_world().with("sp-r", "DONE", Ok(drafted(&["A"], &[])));

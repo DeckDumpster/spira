@@ -40,7 +40,8 @@ is, so what it filed is announced; a draft the request records as filed is never
 
 A source-check pass filed for a request labelled `repo-contract-fix` carries that label. Each
 filing is journaled until the pass is recorded on the request, and has the deadline of its own
-call: the decider wakes then and files the pass again. A refused filing is not made again until the
+call: the decider wakes then and files the pass again, or only records it where it is already
+filed. A refused filing is not made again until the
 drafts owed or the request's labels change, and the request's line names the refusal.
 
 The line also says where the source check stands for the request: not in force where `source-check`
