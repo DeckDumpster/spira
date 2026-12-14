@@ -3067,7 +3067,7 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
         );
     };
     match crate::bd::metadata(request) {
-        Ok(m) => decline_as_standing(&m, request, title, reason, |argv| as_the_concierge(argv)),
+        Ok(m) => decline_as_standing(&m, request, title, reason, as_the_concierge),
         Err(e) => cannot_tell(request, &e),
     }
 }
