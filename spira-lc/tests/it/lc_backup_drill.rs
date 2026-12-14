@@ -1,20 +1,38 @@
 //! `lc-backup.sh` as an operator runs it, on a real dolt database: the restore drill moves the
-//! bytes the data needs, whatever churn the database has been through.
+//! bytes the data needs, whatever churn the database has been through, and a live database is
+//! reached only through its running server.
 
 use crate::{home, text, World};
+use std::io::BufRead;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use testkit::ChildGuard;
 
 const DB: &str = "hist";
 const CHURN_ROUNDS: usize = 8;
 
 struct Backup {
     w: World,
+    port: u16,
+    server: Option<ChildGuard>,
 }
 
 impl Backup {
+    /// The database served, as the store unit serves it.
     fn new() -> Backup {
+        let mut b = Backup::unserved(30);
+        b.start_server();
+        b
+    }
+
+    /// The database on disk with no server over it.
+    fn unserved(drill_wait_secs: u64) -> Backup {
         let w = World::new(&[]);
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let d = |p: &str| w.dir.join(p).display().to_string();
         let declared = [
             ("lc_backup_url", format!("file://{}", d("bucket"))),
@@ -22,7 +40,8 @@ impl Backup {
             ("lc_backup_allow_local", "true".to_string()),
             ("lc_backup_sync_dir", d("sync")),
             ("lc_backup_drill_dir", d("scratch")),
-            ("lc_backup_drill_wait_secs", "30".to_string()),
+            ("lc_backup_drill_wait_secs", drill_wait_secs.to_string()),
+            ("beads_sql_port", port.to_string()),
             ("dolt_data", d("data")),
         ];
         for (key, value) in &declared {
@@ -42,7 +61,11 @@ impl Backup {
             "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --out ] && : > \"$2\"; shift; done\n",
         );
         std::fs::create_dir_all(w.dir.join("data").join(DB)).unwrap();
-        let b = Backup { w };
+        let b = Backup {
+            w,
+            port,
+            server: None,
+        };
         b.dolt(&["config", "--global", "--add", "user.name", "fixture"]);
         b.dolt(&[
             "config",
@@ -63,6 +86,80 @@ impl Backup {
         b.dolt(&["add", "-A"]);
         b.dolt(&["commit", "-m", "base"]);
         b
+    }
+
+    /// Returns once the server says it accepts connections; it is killed, as a failed one is, on drop.
+    fn start_server(&mut self) {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "exec dolt sql-server -l info -H 127.0.0.1 -P \"$1\" 2>&1",
+            "sh",
+        ])
+        .arg(self.port.to_string())
+        .current_dir(self.w.dir.join("data"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", self.w.dir.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+        let mut server = ChildGuard::spawn(&mut cmd);
+        let mut out = std::io::BufReader::new(server.pipes().0.unwrap());
+        let (mut said, mut line) = (String::new(), String::new());
+        while !line.contains("Server ready") {
+            line.clear();
+            assert!(
+                out.read_line(&mut line).expect("the server's log reads") > 0,
+                "dolt sql-server ended before it was ready: {said}"
+            );
+            said.push_str(&line);
+        }
+        std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+        self.server = Some(server);
+    }
+
+    fn served(&self, q: &str) -> String {
+        let port = self.port.to_string();
+        self.dolt_in(
+            &self.w.dir,
+            &[
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port,
+                "--no-tls",
+                "-u",
+                "root",
+                "-p",
+                "",
+                "--use-db",
+                DB,
+                "sql",
+                "-r",
+                "csv",
+                "-q",
+                q,
+            ],
+        )
+    }
+
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn stamped(&self) -> bool {
+        self.w
+            .dir
+            .join("run")
+            .join(format!("lc-backup.{DB}.ok"))
+            .exists()
+    }
+
+    /// A server starting on the data directory answers only if nothing left its lock held.
+    fn a_server_starts_and_answers(&mut self) {
+        self.start_server();
+        let said = self.served("SELECT COUNT(*) FROM t");
+        assert!(said.contains("5000"), "{said}");
     }
 
     fn db_dir(&self) -> std::path::PathBuf {
@@ -97,17 +194,22 @@ impl Backup {
 
     /// One day of the store: one row in `share` rewritten and committed, one backup run.
     fn day(&self, n: usize, share: usize) {
-        self.sql(&format!(
+        self.served(&format!(
             "UPDATE t SET v = repeat(md5(rand()), 4) WHERE id % {share} = {}",
             n % share
         ));
-        self.dolt(&["add", "-A"]);
-        self.dolt(&["commit", "-m", &format!("day {n}")]);
+        self.served(&format!("CALL DOLT_COMMIT('-Am', 'day {n}')"));
         let run = self.lc_backup(&["run"]);
         assert!(run.contains("lc-backup: uploaded hist"), "{run}");
     }
 
     fn lc_backup(&self, args: &[&str]) -> String {
+        let (ok, said) = self.lc_backup_said(args, &[]);
+        assert!(ok, "lc-backup.sh {args:?}: {said}");
+        said
+    }
+
+    fn lc_backup_said(&self, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
         let out = Command::new("bash")
             .arg(home().join("lc-backup.sh"))
             .args(args)
@@ -124,11 +226,11 @@ impl Backup {
             .env("SPIRA_TOML", &self.w.toml)
             .env("SPIRA_HOME", home())
             .env("SPIRA_RELEASE", self.w.dir.join("release"))
+            .envs(env.iter().copied())
             .output()
             .expect("lc-backup.sh runs");
         let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
-        assert!(out.status.success(), "lc-backup.sh {args:?}: {said}");
-        said
+        (out.status.success(), said)
     }
 
     /// The bytes of table files the newest backup's restore reads, as the drill's verdict says.
@@ -202,4 +304,37 @@ fn a_backup_dir_grown_past_twice_its_built_size_is_rebuilt_by_the_next_run() {
     }
     let built = b.built_bytes();
     assert!(built > first, "the dir was built at {first} bytes on day 0 and still at {built} after {CHURN_ROUNDS} days that rewrote half the rows");
+}
+
+#[test_id(tdsg7xl)]
+#[test]
+fn a_run_with_no_server_fails_naming_it_and_leaves_the_database_free_for_one() {
+    let mut b = Backup::unserved(30);
+    let (ok, said) = b.lc_backup_said(&["run"], &[]);
+    assert!(!ok, "{said}");
+    let unreached = format!("the Dolt server at {} could not be reached", b.address());
+    assert!(said.contains(&unreached), "{said}");
+    assert!(!b.stamped(), "{said}");
+    std::fs::write(b.w.dir.join("run/lc-backup.log"), &said).unwrap();
+    let (_, journal) = b.lc_backup_said(&["explain"], &[("SERVICE_RESULT", "exit-code")]);
+    assert!(journal.contains(&unreached), "{journal}");
+    let mark = said.lines().find(|l| l.contains("run started")).unwrap();
+    std::fs::write(b.w.dir.join("run/lc-backup.log"), format!("{said}{mark}\n")).unwrap();
+    let (_, journal) = b.lc_backup_said(&["explain"], &[("SERVICE_RESULT", "timeout")]);
+    assert!(journal.contains("failed with no error line"), "{journal}");
+    b.a_server_starts_and_answers();
+}
+
+#[test_id(tmgfw4k)]
+#[test]
+fn a_drill_with_the_server_killed_defers_and_leaves_the_database_free_for_one() {
+    let mut b = Backup::unserved(0);
+    b.start_server();
+    b.day(0, 20);
+    b.server = None;
+    let (ok, said) = b.lc_backup_said(&["drill", "--db", DB], &[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("DEFERRED"), "{said}");
+    assert!(said.contains("live store did not answer a probe"), "{said}");
+    b.a_server_starts_and_answers();
 }

@@ -34,6 +34,8 @@ impl Rig {
             dir.join("data"),
         );
         std::fs::create_dir_all(data.join("beads").join(".dolt")).unwrap();
+        std::fs::create_dir_all(data.join(".dolt")).unwrap();
+        std::fs::write(data.join(".dolt/sql-server.info"), "1:3307:stub").unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join("lc-backup.beads.ok"), format!("1 {HEAD}\n")).unwrap();
         let store_path = if store {
@@ -77,7 +79,7 @@ impl Rig {
         );
         write_exe(
             bin.join("dolt"),
-            &format!("#!/bin/bash\ncase \"$1 $2\" in 'backup restore') {BLOCK} ;; 'sql -q') [ -z \"$STUB_BUSY\" ] || {{ echo $$ > \"$STUB_BLOCKED\"; exit 1; }} ;; esac\nexit 0\n"),
+            &format!("#!/bin/bash\ncase \" $* \" in ' backup restore '*) {BLOCK} ;; *' sql -q '*) [ -z \"$STUB_BUSY\" ] || {{ echo $$ > \"$STUB_BLOCKED\"; exit 1; }} ;; esac\nexit 0\n"),
         );
         write_exe(
             bin.join("mail"),
