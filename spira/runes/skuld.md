@@ -59,6 +59,7 @@ and the proof, and you stop there.
 7. **Write the item** and leave it as a note (below). When the default you would take keeps what
    the system does today, write it into the draft's Build as the decision and add no `Open:` line for
    it. Any other question goes in the `Open:` line, which the Concierge reads when it reviews the draft.
+   Step 1's doubt whether the change should exist always goes in `Open:`, whatever its default.
 
 ## The item
 
