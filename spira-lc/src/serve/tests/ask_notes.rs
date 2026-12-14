@@ -3,10 +3,12 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use drafts::notes::Notebook;
+
 /// The content plane's notes, readable as `show --json` gives them.
 #[derive(Default)]
 struct Planning {
-    notes: RefCell<BTreeMap<String, String>>,
+    books: RefCell<BTreeMap<String, Notebook>>,
     /// Writes to refuse before the next one is applied.
     refuse: Cell<u32>,
     /// Writes to apply and then answer as failed.
@@ -15,7 +17,11 @@ struct Planning {
 
 impl Planning {
     fn notes(&self, id: &str) -> String {
-        self.notes.borrow().get(id).cloned().unwrap_or_default()
+        self.book(id).notes
+    }
+
+    fn book(&self, id: &str) -> Notebook {
+        self.books.borrow().get(id).cloned().unwrap_or_default()
     }
 }
 
@@ -23,25 +29,30 @@ impl crate::composed::Content for Planning {
     fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
         match args {
             [verb, id, json] if verb == "show" && json == "--json" => {
-                Ok(serde_json::json!([{ "id": id, "notes": self.notes(id) }]).to_string())
+                let book = self.book(id);
+                Ok(serde_json::json!([
+                    { "id": id, "notes": book.notes, "metadata": book.metadata }
+                ])
+                .to_string())
             }
             other => panic!("unexpected read {other:?}"),
         }
     }
     fn write(&self, args: &[&str]) -> Result<String, String> {
-        let ["note", id, text, ..] = args else {
-            panic!("unexpected write {args:?}")
-        };
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        assert!(
+            crate::content_write::Mutation::of(&argv, None).is_some(),
+            "not a write the service applies: {argv:?}"
+        );
         if self.refuse.get() > 0 {
             self.refuse.set(self.refuse.get() - 1);
             return Err("the content store is down".into());
         }
-        let mut notes = self.notes.borrow_mut();
-        let held = notes.entry(id.to_string()).or_default();
-        if !held.is_empty() {
-            held.push('\n');
-        }
-        held.push_str(text);
+        self.books
+            .borrow_mut()
+            .entry(argv[1].clone())
+            .or_default()
+            .call(args, None);
         if self.lose_answer.get() > 0 {
             self.lose_answer.set(self.lose_answer.get() - 1);
             return Err("the answer was lost".into());
@@ -176,6 +187,20 @@ fn an_ask_closed_without_an_answer_or_naming_no_item_writes_no_note() {
         assert_eq!(close(&w, &c, exit, more), 0, "{exit}");
         assert!(pass(&w, &c).is_empty(), "{exit}");
         over(&w, &c, &["note-ask-answer", "sp-q"], None);
-        assert!(c.notes.borrow().is_empty(), "{exit}: {:?}", c.notes);
+        assert!(c.books.borrow().is_empty(), "{exit}: {:?}", c.books);
     }
+}
+
+#[test_id(tygo0ib)]
+#[test]
+fn a_session_note_quoting_the_header_does_not_stand_in_for_the_answer() {
+    let (w, c) = asked(Some("sp-w"));
+    let quoted = "Answer to ask sp-q from operator by chat:";
+    c.books
+        .borrow_mut()
+        .insert("sp-w".into(), Notebook::session(&[quoted]));
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    assert!(c.notes("sp-w").contains(WORDS), "{}", c.notes("sp-w"));
+    let record = c.book("sp-w").metadata["note_writers"].to_string();
+    assert!(record.contains(":ask-answer;"), "{record}");
 }

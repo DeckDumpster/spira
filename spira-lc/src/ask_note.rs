@@ -42,10 +42,7 @@ pub fn note(id: &str, m: &mut dyn Machine, content: &dyn Content) -> Result<(), 
     let ask: Value = answered(m, &["show-ask", id])?;
     let work = s(&ask, "work_bead");
     let header = format!("Answer to ask {id} from ");
-    if !notes(content, &work)?
-        .lines()
-        .any(|l| l.starts_with(&header))
-    {
+    if !noted(content, &work, &header)? {
         let text = format!(
             "{header}{} by {}:\n{}",
             s(&ask, "closed_by"),
@@ -73,9 +70,10 @@ fn answered<T: serde::de::DeserializeOwned>(
     serde_json::from_str(out.trim()).map_err(|e| format!("{}: not JSON: {e}", argv[0]))
 }
 
-/// The item's notes as `show` gives them. An answer that is not that item refuses, so a note
-/// already there is never taken for absent.
-fn notes(content: &dyn Content, item: &str) -> Result<String, String> {
+/// Whether `item`'s notes already hold this answer, by the writer record and not the text alone: a
+/// session may quote the line. A record that cannot be cut falls back to the text, so a note is
+/// never written twice. An answer from `show` that is not that item refuses.
+fn noted(content: &dyn Content, item: &str, header: &str) -> Result<bool, String> {
     let args = ["show", item, "--json"].map(String::from);
     let shown = content.read(&args).map_err(|e| e.text)?;
     let shown: Value = serde_json::from_str(shown.trim()).map_err(|e| format!("show: {e}"))?;
@@ -83,5 +81,14 @@ fn notes(content: &dyn Content, item: &str) -> Result<String, String> {
     if s(row, "id") != item {
         return Err(format!("show did not answer {item}"));
     }
-    Ok(s(row, "notes"))
+    let notes = s(row, "notes");
+    let record = row["metadata"]
+        .as_object()
+        .map_or("", drafts::notes::record_of);
+    Ok(match drafts::notes::cut(&notes, record) {
+        Ok(cut) => cut
+            .iter()
+            .any(|n| n.writer == WRITER && n.text.starts_with(header)),
+        Err(_) => notes.lines().any(|l| l.starts_with(header)),
+    })
 }
