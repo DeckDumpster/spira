@@ -1185,6 +1185,7 @@ impl Driver<'_> {
         let mut memory: Option<String> = None;
         let mut target_volume: Option<String> = None;
         let mut testdb_cache: Option<String> = None;
+        let mut id_file: Option<PathBuf> = None;
         let mut state_volume = false;
         let mut nested = false;
         let mut i = 0;
@@ -1220,6 +1221,7 @@ impl Driver<'_> {
                     target_volume = Some(v.clone())
                 }
                 ("--testdb-cache", Some(v)) if !v.is_empty() => testdb_cache = Some(v.clone()),
+                ("--id-file", Some(v)) if !v.is_empty() => id_file = Some(PathBuf::from(v)),
                 ("--name", Some(v)) => name = v.clone(),
                 ("--checkout", Some(v)) => checkout = Some(v.clone()),
                 (a, _) => {
@@ -1323,7 +1325,10 @@ impl Driver<'_> {
             }
         }
         // podman refuses a cidfile that exists.
-        let cid = self.cid_file(&name);
+        let own_cid = self.cid_file(&name);
+        self.host.remove(&own_cid);
+        // A pass's record takes the ID from the client itself, as soon as the container exists.
+        let cid = id_file.unwrap_or_else(|| own_cid.clone());
         self.host.remove(&cid);
         let run: Vec<String> = [
             s("run"),
@@ -1411,7 +1416,13 @@ impl Driver<'_> {
             img,
         ])
         .collect();
-        if self.host.engine(&run, Io::Loud).0 != 0 {
+        let ran = self.host.engine(&run, Io::Loud).0;
+        if cid != own_cid {
+            if let Some(id) = self.host.read(&cid) {
+                self.host.write(&own_cid, &String::from_utf8_lossy(&id));
+            }
+        }
+        if ran != 0 {
             self.err(&format!(
                 "testenv: {} run {name} failed",
                 self.host.backend().name()

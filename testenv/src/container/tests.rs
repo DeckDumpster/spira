@@ -64,6 +64,8 @@ struct Fake {
     /// The lock files some process holds.
     held: RefCell<BTreeSet<PathBuf>>,
     held_at_build: RefCell<BTreeSet<PathBuf>>,
+    /// The ID a `run` writes into its `--cidfile`, as the client does.
+    run_cid: RefCell<Option<String>>,
 }
 
 struct FakeBuild<'a>(&'a Fake);
@@ -150,6 +152,16 @@ impl Host for Fake {
     }
     fn engine(&self, args: &[String], _io: Io) -> (i32, String) {
         self.calls.borrow_mut().push(args.to_vec());
+        if let (Some("run"), Some(id)) = (
+            args.first().map(String::as_str),
+            self.run_cid.borrow().as_ref(),
+        ) {
+            if let Some(i) = args.iter().position(|a| a == "--cidfile") {
+                self.files
+                    .borrow_mut()
+                    .insert(PathBuf::from(&args[i + 1]), id.clone().into_bytes());
+            }
+        }
         for r in self.rules.borrow().iter().rev() {
             if let Some(x) = r(args) {
                 return x;
@@ -1807,6 +1819,36 @@ fn up_clears_a_stale_cid_file_and_down_removes_the_cid_file_with_the_owner() {
     f.when(&["container", "exists"], 1, "");
     assert_eq!(down(&f, &["--name", "n1"]), 0);
     assert!(!f.is_file(Path::new("tmp/n1.cid")));
+}
+
+#[test_id(t3isdn6)]
+#[test]
+fn up_has_the_client_write_the_id_into_a_passs_record_and_keeps_it_through_down() {
+    let f = Fake::new();
+    booting(&f);
+    *f.run_cid.borrow_mut() = Some("abc".into());
+    let c = conf("h");
+    assert_eq!(
+        Driver { host: &f, conf: &c }.cmd_up(&args(&[
+            "--name",
+            "n1",
+            "--checkout",
+            "wt",
+            "--id-file",
+            "pass/n1.1.cid",
+        ])),
+        0
+    );
+    let run = f.calls_with("run").remove(0);
+    let at = run.iter().position(|a| a == "--cidfile").unwrap();
+    assert_eq!(run[at + 1], "pass/n1.1.cid");
+    assert_eq!(f.read(Path::new("tmp/n1.cid")), Some(b"abc".to_vec()));
+    f.when(&["container", "exists"], 1, "");
+    assert_eq!(down(&f, &["--name", "n1"]), 0);
+    assert!(
+        f.is_file(Path::new("pass/n1.1.cid")),
+        "only the pass's own teardown or reaper drops its record"
+    );
 }
 
 #[test_id(thuwxto)]

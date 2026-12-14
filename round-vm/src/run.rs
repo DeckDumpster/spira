@@ -733,6 +733,15 @@ pub(crate) use test_docker_fn;
 #[cfg(test)]
 pub(crate) const UNIT_ENV_FN: &str = unit_env_fn!();
 
+/// The line that puts a pass's testenv runs on record: each fixture container they start is
+/// written under this home ([`spira_config::pass_fixtures`]) for `reap-checks` and a stop to find.
+macro_rules! pass_home_export {
+    () => {
+        "export ROUND_PASS_HOME=\"$HOME\"\n"
+    };
+}
+pub const PASS_HOME_EXPORT: &str = pass_home_export!();
+
 /// The VM side of a round. The VM is a LAUNCHER (design runtime-is-a-release, sp-dvfea): it
 /// builds the round's tree, stages that build as a release (`release build --bin-dir`, the
 /// same layout production and GitHub CI run, sp-6cbna) and sets `SPIRA_RELEASE` and `PATH`
@@ -747,7 +756,9 @@ macro_rules! round_script {
         concat!(
     r#"set -Eeuo pipefail
 unset SPIRA_HOME
-host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
+"#,
+    pass_home_export!(),
+    r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
 deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases

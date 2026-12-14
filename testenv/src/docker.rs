@@ -602,6 +602,17 @@ impl ContainerRuntime for Docker {
         (o.ok() && !s.is_empty()).then_some(s)
     }
 
+    fn daemon(&self) -> Option<spira_config::container_backend::Backend> {
+        Some(spira_config::container_backend::Backend::Docker {
+            endpoint: self.cli.endpoint().to_string(),
+        })
+    }
+
+    fn gone(&self, id: &str) -> bool {
+        let o = self.ask(&["container", "inspect", "--format", "{{.Id}}", id]);
+        !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
+    }
+
     fn exists(&self, name: &str) -> bool {
         let filter = format!("name=^/{name}$");
         let o = self.ask(&["ps", "-a", "-q", "--filter", &filter]);

@@ -262,6 +262,7 @@ mod admission_wait {
             incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
             round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
             round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
+            pass_home: get("ROUND_PASS_HOME").map(PathBuf::from),
             run_id: get("GITHUB_RUN_ID")
                 .or_else(|| get("SPIRA_BATCH_RUN_ID"))
                 .unwrap_or_else(|| "local-1000".into()),
@@ -724,6 +725,98 @@ mod admission_wait {
             owned(&root_seen.lock().unwrap().join("run"), Who::Bead("sp-bt")).is_empty(),
             "{lines:?}"
         );
+    }
+
+    /// What the pass under `pass` has on record: each container's name and ID.
+    fn on_record(pass: &Path) -> Vec<(String, Option<String>)> {
+        use spira_config::pass_fixtures as records;
+        records::all(pass)
+            .unwrap()
+            .iter()
+            .map(|r| (records::container(r), records::id(r).unwrap()))
+            .collect()
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<Vec<(String, Option<String>)>>>>;
+
+    /// One green suite, `ROUND_PASS_HOME` set to `pass` when given; what was on record under
+    /// `watched` at `up` and while the suite ran.
+    fn passed_run(watched: &Path, inside: bool, silent: bool) -> (Seen, Vec<String>) {
+        let seen: Seen = Default::default();
+        let setup = |rt: &FakeRuntime, _: &Path| {
+            let (at_up, pass) = (seen.clone(), watched.to_path_buf());
+            *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args| {
+                if args.first().map(String::as_str) == Some("up") {
+                    at_up.lock().unwrap().push(on_record(&pass));
+                }
+            }));
+            let (in_suite, pass) = (seen.clone(), watched.to_path_buf());
+            rt.on_suite("test-a.sh", move |_| {
+                in_suite.lock().unwrap().push(on_record(&pass));
+                crate::runtime::ExecOutcome {
+                    rc: 0,
+                    output: "TAP version 14\n1..1\nok 1 - one\n".into(),
+                }
+            });
+            *rt.daemon_silent.lock().unwrap() = silent;
+        };
+        let home = watched.display().to_string();
+        let more: Vec<(&str, &str)> = if inside {
+            vec![("ROUND_PASS_HOME", home.as_str())]
+        } else {
+            vec![]
+        };
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &more,
+            &setup,
+            &|| {},
+        );
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        (seen, lines)
+    }
+
+    #[test_id(t59d96w)]
+    #[test]
+    fn a_pass_records_its_fixture_before_it_is_up_and_drops_the_record_once_it_is_gone() {
+        let pass = testkit::TempDir::new("testenv-pass-home");
+        let (seen, lines) = passed_run(pass.path(), true, false);
+        let seen = seen.lock().unwrap().clone();
+        let [at_up, in_suite] = &seen[..] else {
+            panic!("{seen:?} {lines:#?}");
+        };
+        assert_eq!(at_up.len(), 1, "{at_up:?}");
+        assert!(at_up[0].0.starts_with("spira-batch-"), "{at_up:?}");
+        assert_eq!(
+            in_suite[0].1,
+            Some(format!("id-{}", in_suite[0].0)),
+            "{in_suite:?}"
+        );
+        assert_eq!(on_record(pass.path()), [], "{lines:#?}");
+    }
+
+    #[test_id(tys25ky)]
+    #[test]
+    fn a_run_outside_a_pass_records_nothing() {
+        let pass = testkit::TempDir::new("testenv-no-pass");
+        let (seen, lines) = passed_run(pass.path(), false, false);
+        assert_eq!(*seen.lock().unwrap(), [vec![], vec![]], "{lines:#?}");
+        assert!(!pass.path().join("round-containers").exists());
+    }
+
+    #[test_id(tt412ih)]
+    #[test]
+    fn a_pass_keeps_the_record_while_the_daemon_does_not_confirm_the_container_gone() {
+        let pass = testkit::TempDir::new("testenv-pass-unconfirmed");
+        let (_, lines) = passed_run(pass.path(), true, true);
+        let left = on_record(pass.path());
+        assert_eq!(left.len(), 1, "{lines:#?}");
+        assert_eq!(left[0].1, Some(format!("id-{}", left[0].0)));
     }
 
     #[test_id(tsxtdrb)]

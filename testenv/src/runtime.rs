@@ -4,6 +4,7 @@
 
 use ports::Keep;
 use spira_config::bounded::Counted as _;
+use spira_config::container_backend::Backend;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -333,6 +334,14 @@ pub trait ContainerRuntime: Send + Sync {
     /// `podman container inspect --format <format> <name>`; None on failure or empty output.
     fn inspect(&self, name: &str, format: &str) -> Option<String>;
     fn exists(&self, name: &str) -> bool;
+    /// The daemon this runtime starts its containers on.
+    fn daemon(&self) -> Option<Backend> {
+        None
+    }
+    /// Whether the daemon itself says it holds no container `id`; a call that fails is not that.
+    fn gone(&self, _id: &str) -> bool {
+        false
+    }
     /// Every container (running or not) whose name starts with `prefix`.
     fn names_with_prefix(&self, prefix: &str) -> Vec<String>;
     /// Force-remove with no stop grace (`rm -f -t 0`), then both cargo volumes — the orphan
@@ -418,7 +427,6 @@ pub fn select(
     harness: PathBuf,
     scratch_root: PathBuf,
 ) -> Result<Box<dyn ContainerRuntime>, String> {
-    use spira_config::container_backend::Backend;
     Ok(match Backend::declared()? {
         Backend::Podman => Box::new(Podman {
             exe,
@@ -718,6 +726,15 @@ impl ContainerRuntime for Podman {
 
     fn exists(&self, name: &str) -> bool {
         self.podman_quiet(&["container", "exists", name])
+    }
+
+    fn daemon(&self) -> Option<Backend> {
+        Some(Backend::Podman)
+    }
+
+    fn gone(&self, id: &str) -> bool {
+        let o = self.podman_ask(&["container", "inspect", "--format", "{{.Id}}", id]);
+        !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
     }
 
     fn check_offline(&self, images: &[String], _results: &Path) -> Result<(), String> {

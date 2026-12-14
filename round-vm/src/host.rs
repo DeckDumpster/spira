@@ -161,6 +161,55 @@ impl Client {
         Ok(())
     }
 
+    /// Removes container `id`, `Ok` only once the daemon says it holds none of that ID.
+    pub(crate) fn remove_container(&self, id: &str) -> Result<(), String> {
+        with_config_dir(self, |config| {
+            if self.confirm_gone(config, id).is_ok() {
+                return Ok(());
+            }
+            let removal: &[&str] = match self.backend {
+                Backend::Podman => &["rm", "--force", "--ignore", "--time", "0", id],
+                Backend::Docker { .. } => {
+                    // `rm --force` may first wait out the container's stop timeout; `kill` does not.
+                    self.call(config, &["kill", id])?;
+                    &["rm", "--force", "--volumes", id]
+                }
+            };
+            let removed = self.call(config, removal)?;
+            let said = (!removed.status.success()).then(|| last_line(&removed.stderr));
+            // A removal already under way, as `--rm` starts one, is waited for.
+            if said
+                .as_deref()
+                .is_some_and(|s| s.contains("already in progress"))
+            {
+                for _ in 0..50 {
+                    if self.confirm_gone(config, id).is_ok() {
+                        return Ok(());
+                    }
+                    // clock-safe: a cap on the wait for another removal of this container
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            self.confirm_gone(config, id)
+                .map_err(|held| said.unwrap_or(held))
+        })
+    }
+
+    /// `Ok` only when the daemon answers that it holds no container `id`; else why it may.
+    fn confirm_gone(&self, config_dir: &Path, id: &str) -> Result<(), String> {
+        let o = self.call(
+            config_dir,
+            &["container", "inspect", "--format", "{{.Id}}", id],
+        )?;
+        if o.status.success() {
+            return Err("the daemon still holds it".into());
+        }
+        if spira_config::pass_fixtures::says_no_such(&String::from_utf8_lossy(&o.stderr)) {
+            return Ok(());
+        }
+        Err(self.fault(&last_line(&o.stderr)))
+    }
+
     /// Whether the store holds `reference`: `Err` when the backend cannot say, never `Ok(false)`.
     pub fn holds(&self, config_dir: &Path, reference: &str) -> Result<bool, String> {
         self.fit(config_dir)?;
@@ -525,13 +574,53 @@ impl LocalRemote {
             Self::kill_pass(pgid, started);
         }
         self.remove_entry_container();
+        let deadline = within.map(|w| Instant::now() + w);
         self.remove_check_containers(say, within);
+        self.remove_fixture_containers(say, deadline);
+    }
+
+    /// The testenv fixtures a stopped ordinary pass left recorded under this home.
+    fn remove_fixture_containers(&self, say: bool, deadline: Option<Instant>) {
+        let held = crate::fixtures::held(&self.home);
+        let home = self.home.clone();
+        // Not joined past `deadline`: a daemon that hangs must not spend what the caller has left.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(crate::fixtures::reap(&home, &crate::fixtures::client)));
+        let left = match deadline {
+            Some(d) => rx
+                .recv_timeout(d.saturating_duration_since(Instant::now()))
+                .ok(),
+            None => rx.recv().ok(),
+        };
+        let left = left.unwrap_or_else(|| {
+            held.into_iter()
+                .map(|(record, id)| crate::fixtures::Left {
+                    container: spira_config::pass_fixtures::container(&record),
+                    id,
+                    why: "its removal was not confirmed before the pass had to end".into(),
+                })
+                .collect()
+        });
+        let results = self.at(crate::run::REMOTE_RESULTS);
+        for l in left {
+            if say {
+                eprintln!("{}", l.line());
+            }
+            if results.is_dir() {
+                if let Err(e) =
+                    crate::policy_run::write_unremoved(&results, &l.container, &l.id, &l.why)
+                {
+                    eprintln!("round-vm: {}: {e}", results.display());
+                }
+            }
+        }
     }
 
     /// The check containers a killed policy entry left recorded under this home.
     fn remove_check_containers(&self, say: bool, within: Option<Duration>) {
         let records = self.home.join(crate::policy_run::CHECK_RECORDS);
-        if fs::read_dir(records).map_or(true, |mut d| d.next().is_none()) {
+        // The fixtures' own directory in there is not a check record.
+        if fs::read_dir(records).map_or(true, |d| d.flatten().all(|e| e.path().is_dir())) {
             return;
         }
         let mut reap = self.shell(&crate::policy_run::reap_script());
