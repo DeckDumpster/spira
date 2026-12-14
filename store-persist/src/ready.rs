@@ -1,10 +1,11 @@
 //! The store is ready when Dolt has bound its listeners. Dolt binds its unix socket after its
-//! TCP port and its engine load, so the socket's creation is the event; it is never probed.
+//! TCP port and its engine load, so the socket's creation is the event; it is never probed. A
+//! server that exits first is an event too, so its start fails at once.
 
 use inotify::{EventMask, Inotify, WatchMask};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,44 @@ use std::path::{Path, PathBuf};
 pub enum Outcome {
     Ready,
     Stopped,
+    Exited,
+}
+
+/// The unit's main process, as `$MAINPID` gave it: readable once it exits.
+pub struct ProcessWatch {
+    /// `None` when it had already exited and been reaped.
+    exit: Option<OwnedFd>,
+}
+
+impl ProcessWatch {
+    pub fn arm(pid: libc::pid_t) -> Result<ProcessWatch, String> {
+        // SAFETY: pidfd_open takes no pointer; the descriptor it returns is owned below.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ESRCH) => Ok(ProcessWatch { exit: None }),
+                _ => Err(format!("cannot watch the server's process {pid}: {e}")),
+            };
+        }
+        // SAFETY: a fresh descriptor owned by nobody else.
+        let exit = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        Ok(ProcessWatch { exit: Some(exit) })
+    }
+}
+
+/// The pid systemd names as the unit's main process.
+pub fn main_pid(mainpid: Option<&str>) -> Result<libc::pid_t, String> {
+    mainpid
+        .and_then(|v| v.parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| {
+            format!(
+                "MAINPID is {}: systemd names no main process to watch, so the server may \
+                 already have exited",
+                mainpid.map_or("unset".to_string(), |v| format!("{v:?}"))
+            )
+        })
 }
 
 pub struct SocketWatch {
@@ -42,28 +81,27 @@ impl SocketWatch {
         })
     }
 
-    /// Blocks until the socket exists or `stop` becomes readable. The socket is looked for once
-    /// after arming, so one created before the watch was set is not missed.
-    pub fn wait(&mut self, stop: BorrowedFd<'_>) -> Result<Outcome, String> {
+    /// Blocks until the socket exists, `main` exits or `stop` becomes readable. The socket is
+    /// looked for once after arming, so one created before the watch was set is not missed.
+    pub fn wait(&mut self, stop: BorrowedFd<'_>, main: &ProcessWatch) -> Result<Outcome, String> {
         let mut buf = [0u8; 4096];
         if self.path.symlink_metadata().is_ok() {
             return Ok(Outcome::Ready);
         }
+        let Some(exit) = &main.exit else {
+            return Ok(Outcome::Exited);
+        };
         loop {
-            let mut fds = [
-                libc::pollfd {
-                    fd: self.inotify.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: stop.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            // SAFETY: `fds` is a live array of two pollfd structs, and the count says so.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            let mut fds =
+                [self.inotify.as_raw_fd(), stop.as_raw_fd(), exit.as_raw_fd()].map(|fd| {
+                    libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    }
+                });
+            // SAFETY: `fds` is a live array of pollfd structs, and the count is its length.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
             if n < 0 {
                 let e = std::io::Error::last_os_error();
                 if e.kind() == ErrorKind::Interrupted {
@@ -88,6 +126,10 @@ impl SocketWatch {
                     if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(format!("inotify: {e}")),
             }
+            // Read after the socket's events, so a socket bound before the exit still counts.
+            if fds[2].revents != 0 {
+                return Ok(Outcome::Exited);
+            }
         }
     }
 }
@@ -97,14 +139,14 @@ pub fn verdict(outcome: Result<Outcome, String>) -> Result<(), String> {
     match outcome {
         Ok(Outcome::Ready) => Ok(()),
         Ok(Outcome::Stopped) => Err("the store did not bind its listeners".into()),
+        Ok(Outcome::Exited) => Err("the server exited before it bound its listeners".into()),
         Err(e) => Err(format!("the store did not bind its listeners: {e}")),
     }
 }
 
 /// A descriptor that becomes readable when this process is sent SIGTERM, which systemd does to a
 /// start step at the unit's start deadline.
-pub fn on_sigterm() -> Result<std::os::fd::OwnedFd, String> {
-    use std::os::fd::FromRawFd;
+pub fn on_sigterm() -> Result<OwnedFd, String> {
     // SAFETY: the sigset is initialised by sigemptyset before use; signalfd returns a fresh fd
     // that OwnedFd then owns.
     unsafe {
@@ -118,7 +160,7 @@ pub fn on_sigterm() -> Result<std::os::fd::OwnedFd, String> {
         if fd < 0 {
             return Err(format!("signalfd: {}", std::io::Error::last_os_error()));
         }
-        Ok(std::os::fd::OwnedFd::from_raw_fd(fd))
+        Ok(OwnedFd::from_raw_fd(fd))
     }
 }
 

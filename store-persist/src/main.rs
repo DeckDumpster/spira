@@ -249,9 +249,12 @@ fn serve_step(argv: &[String]) -> Option<u8> {
     })
 }
 
-/// Returns when Dolt has bound; ends at systemd's start deadline (SIGTERM) saying it did not.
+/// Returns when Dolt has bound; fails when `$MAINPID` exits first, or at systemd's start
+/// deadline (SIGTERM).
 fn await_socket(served: &Path) -> u8 {
-    use store_persist::ready::{on_sigterm, verdict, watched_socket, SocketWatch};
+    use store_persist::ready::{
+        main_pid, on_sigterm, verdict, watched_socket, ProcessWatch, SocketWatch,
+    };
     let stop = match on_sigterm() {
         Ok(fd) => fd,
         Err(e) => {
@@ -259,9 +262,12 @@ fn await_socket(served: &Path) -> u8 {
             return 1;
         }
     };
-    let outcome = watched_socket(served)
-        .and_then(|socket| SocketWatch::arm(&socket))
-        .and_then(|mut w| w.wait(std::os::fd::AsFd::as_fd(&stop)));
+    let outcome = main_pid(std::env::var("MAINPID").ok().as_deref())
+        .and_then(ProcessWatch::arm)
+        .and_then(|main| {
+            let mut watch = SocketWatch::arm(&watched_socket(served)?)?;
+            watch.wait(std::os::fd::AsFd::as_fd(&stop), &main)
+        });
     match verdict(outcome) {
         Ok(()) => 0,
         Err(e) => {
