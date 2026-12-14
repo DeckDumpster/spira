@@ -96,24 +96,11 @@ impl World {
         self.dir().join("repo")
     }
 
-    /// Runs the command `make` builds. A guard step cut by the served deadline answers before
-    /// anything is written, so on a loaded host that answer alone is asked again, as its callers do.
     fn run_split(&self, make: impl Fn() -> Command) -> (Option<i32>, String, String) {
-        let mut tries = 0;
-        loop {
-            let out = make().output().unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            tries += 1;
-            let overran = format!("{stdout}{stderr}");
-            if tries < 8
-                && overran.contains("cannot tell:")
-                && overran.contains("against its bound of")
-            {
-                continue;
-            }
-            return (out.status.code(), stdout, stderr);
-        }
+        let out = self.store.run(make);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), stdout, stderr)
     }
 
     fn run(&self, make: impl Fn() -> Command) -> (Option<i32>, String) {

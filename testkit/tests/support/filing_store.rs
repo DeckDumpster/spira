@@ -373,9 +373,20 @@ impl FilingStore {
         c
     }
 
+    /// What `make`'s command answered once the code, not a clock, answered it. A served store's
+    /// relay sees to that for what crosses the socket; with nothing serving, the guard is timed in
+    /// the command's own process and the command is run again.
+    pub fn run(&self, make: impl Fn() -> Command) -> Output {
+        clock_relay::rerun(make, clock_relay::CAP)
+    }
+
     /// What `spira-lc <args>` printed; it must have succeeded.
     pub fn ok(&self, args: &[&str]) -> String {
-        let out = output(self.command(&crate::bin_exe("spira-lc")).args(args));
+        let out = self.run(|| {
+            let mut c = self.command(&crate::bin_exe("spira-lc"));
+            c.args(args);
+            c
+        });
         assert!(
             out.status.success(),
             "{args:?}: {}{}",
@@ -388,7 +399,11 @@ impl FilingStore {
     /// `bead.sh <args>` as the Concierge runs it by hand; it must have succeeded.
     pub fn concierge(&self, args: &[&str]) {
         let script = self.dir.join("release/spira/bead.sh");
-        let out = output(self.command(&script).env("SPIRA_CONCIERGE", "1").args(args));
+        let out = self.run(|| {
+            let mut c = self.command(&script);
+            c.env("SPIRA_CONCIERGE", "1").args(args);
+            c
+        });
         assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
     }
 }

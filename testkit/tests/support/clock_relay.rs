@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -124,6 +125,42 @@ impl Reply {
     }
 }
 
+/// Which clock the guard's refusal in `said` names, if it is one. Given before anything is written.
+fn guard_cut(said: &str) -> Option<Clock> {
+    if !said.contains("(SPIRA_LC_REQUEST_DEADLINE_MS)") {
+        None
+    } else if said.contains(": the step took ") {
+        Some(Clock::StepOverran)
+    } else {
+        said.contains(": the step did not start, ")
+            .then_some(Clock::BudgetSpent)
+    }
+}
+
+/// Runs what `make` builds, again while it answers with a guard step's clock. For a program that
+/// times the guard itself, with no server for [`front`] to stand before.
+pub fn rerun(make: impl Fn() -> Command, cap: Duration) -> Output {
+    let began = Instant::now();
+    loop {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: no scheduler task starts it"
+        )]
+        let mut out = make().output().expect("the program runs");
+        let said = [&out.stdout[..], &out.stderr[..]].concat();
+        let said = String::from_utf8_lossy(&said);
+        // The relay's own giving up quotes the refusal it gave up on.
+        if guard_cut(&said).is_none() || said.contains("served filing store: ") {
+            return out;
+        }
+        if began.elapsed() >= cap {
+            let waited = format!("served filing store: waited {cap:?} for the code to answer\n");
+            out.stderr.extend_from_slice(waited.as_bytes());
+            return out;
+        }
+    }
+}
+
 /// Which clock gave `reply` to `argv`; `None` for an answer the code gave. The texts are the ones
 /// the server writes.
 fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
@@ -137,13 +174,8 @@ fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
         Some(Clock::DeadlineCut)
     } else if said == r#"{"cannot_tell":"deadline"}"# {
         Some(Clock::DeadlineRefused)
-    } else if content && said.contains("(SPIRA_LC_REQUEST_DEADLINE_MS)") {
-        if said.contains(": the step took ") {
-            Some(Clock::StepOverran)
-        } else {
-            said.contains(": the step did not start, ")
-                .then_some(Clock::BudgetSpent)
-        }
+    } else if content && guard_cut(&said).is_some() {
+        guard_cut(&said)
     } else if content
         && said.contains("the contract check for ")
         && said.contains("is still running; file again once it finishes")

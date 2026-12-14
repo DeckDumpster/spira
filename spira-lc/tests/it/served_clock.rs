@@ -170,3 +170,28 @@ fn a_contract_check_still_running_is_waited_out_and_its_refusal_is_what_the_test
         store.clock_cuts()
     );
 }
+
+#[test_id(tsm257s)]
+#[test]
+fn a_store_nothing_serves_runs_a_command_again_when_its_own_guard_step_overran() {
+    let store = FilingStore::unserved("direct-clock", &KEYS);
+    let held = store.hold_file("guards");
+    let out = std::thread::scope(|s| {
+        let filed = s.spawn(|| {
+            store.run(|| {
+                let mut c = store.command(&testkit::bin_exe("spira-lc"));
+                c.args(["content", "create", "direct", "--silent"]).args([
+                    "-l",
+                    "spira,repo:demo,skuld",
+                    "-d",
+                    "x",
+                ]);
+                c
+            })
+        });
+        held.release(|| std::thread::sleep(PAST_A_STEP));
+        filed.join().expect("the filing")
+    });
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(titled(&store, "direct"), 1);
+}

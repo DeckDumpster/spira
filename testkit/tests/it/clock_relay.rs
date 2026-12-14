@@ -223,3 +223,24 @@ fn a_cut_create_of_a_type_that_has_no_row_waits_for_none() {
     assert_eq!(out, "sp-a\n");
     assert_eq!(s.seen().len(), 2);
 }
+
+#[test_id(t42xf96)]
+#[test]
+fn a_program_that_answers_with_its_own_guards_clock_is_run_again() {
+    let dir = TempDir::new("clock-rerun");
+    let ran = dir.join("ran");
+    let script = format!(
+        "if [ -e '{0}' ]; then echo sp-a; else : > '{0}'; printf %s \"{1}\" >&2; exit 2; fi",
+        ran.display(),
+        BUDGET.trim_end(),
+    );
+    let out = clock_relay::rerun(
+        || {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &script]);
+            c
+        },
+        clock_relay::CAP,
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "sp-a\n");
+}
