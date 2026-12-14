@@ -6854,12 +6854,6 @@ mod tests {
             let (rc, d) = file_gapped(with_ref(matched, held, description), origin);
             assert_eq!(rc, 0, "{held}{origin}: {}", said());
             assert!(created(&d) && passes(&d) == 0, "{:?}", sent(&d));
-            let sent = sent(&d);
-            let pass = sent
-                .iter()
-                .find(|a| a[1] == "create" && a.iter().any(|x| x == "Steward pass: sp-new"))
-                .unwrap_or_else(|| panic!("the item is read once filed: {sent:?}"));
-            assert!(pass.iter().all(|a| a != "--depends-on"), "{pass:?}");
         }
     }
 

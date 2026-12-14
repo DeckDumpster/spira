@@ -3099,31 +3099,34 @@ mod tests {
             let first = look(&at(40), 60, &["sp-r"], &world, NOW);
             assert_eq!(called(&world, REDRAFT_VERB).len(), 1, "{ledger}: {:?}", world.calls);
             assert!(called(&world, FILE_VERB).is_empty() && asks(&first).is_empty(), "{ledger}");
-
         }
     }
 
     #[test_id(tz2zzya)]
     #[test]
     fn a_redrafted_issue_request_has_each_draft_declined_and_none_filed() {
-        let ledger = serde_json::json!({"artifacts": [{"url": "https://example.com/m.html", "mark": "unnamed"}]});
-        let mut world = filing_world(issue_drafts(&[issue_gaps(&["A", "B"], ledger)]));
-        let mut rows: Vec<Value> = serde_json::from_str(&link_rows(&[
-            ("sp-r", None, "2026-01-01T00:00:00Z"),
-            ("sp-r2", Some("sp-r"), "2026-01-02T00:00:00Z"),
-        ]))
-        .unwrap();
-        rows[1]["description"] = format!(
-            "Redraft of: sp-r\nRedrafted from: sp-r\n\n{}",
-            drafts::source_check::drafts_section(&["A", "B"])
-        )
-        .into();
-        world.listing = Value::from(rows).to_string();
-        let d = look(&at(40), 60, &["sp-r"], &world, NOW);
-        let declined: Vec<String> = called(&world, DECLINE_VERB).iter().map(|a| a[4].clone()).collect();
-        assert_eq!(declined, ["A", "B"], "{:?}", world.calls);
-        assert!(called(&world, FILE_VERB).is_empty() && called(&world, REDRAFT_VERB).is_empty());
-        assert!(asks(&d).is_empty());
+        for ledger in [
+            serde_json::json!({"requirements": [{"quote": "a line of the issue", "mark": "missing"}]}),
+            serde_json::json!({"artifacts": [{"url": "https://example.com/m.html", "mark": "unnamed"}]}),
+        ] {
+            let mut world = filing_world(issue_drafts(&[issue_gaps(&["A", "B"], ledger.clone())]));
+            let mut rows: Vec<Value> = serde_json::from_str(&link_rows(&[
+                ("sp-r", None, "2026-01-01T00:00:00Z"),
+                ("sp-r2", Some("sp-r"), "2026-01-02T00:00:00Z"),
+            ]))
+            .unwrap();
+            rows[1]["description"] = format!(
+                "Redraft of: sp-r\nRedrafted from: sp-r\n\n{}",
+                drafts::source_check::drafts_section(&["A", "B"])
+            )
+            .into();
+            world.listing = Value::from(rows).to_string();
+            let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+            let declined: Vec<String> = called(&world, DECLINE_VERB).iter().map(|a| a[4].clone()).collect();
+            assert_eq!(declined, ["A", "B"], "{ledger}: {:?}", world.calls);
+            assert!(called(&world, FILE_VERB).is_empty() && called(&world, REDRAFT_VERB).is_empty());
+            assert!(asks(&d).is_empty());
+        }
     }
 
     #[test_id(tq0nn79)]

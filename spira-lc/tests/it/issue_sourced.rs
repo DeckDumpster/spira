@@ -142,6 +142,32 @@ fn work_done_on_an_issue_sourced_request_leaves_its_amendment_for_the_source_che
     }
 }
 
+#[test_id(toxcywm)]
+#[test]
+fn work_done_on_an_issue_sourced_request_files_its_source_check_pass() {
+    for (tag, body) in [
+        ("issue-sourced-pass-image", IMAGE_BODY),
+        ("issue-sourced-pass-words", "The page, in words."),
+    ] {
+        let store = demo(tag);
+        let request = issue_request(&store, body, DRAFT);
+        let item = create(&store, "One", &["-l", "plan,repo:demo"]);
+        store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+        store.ok(&["express", &item]);
+        store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+        done(&store, &request);
+        let passes = listed(&store)
+            .into_iter()
+            .filter(|r| {
+                r["title"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Source-check pass:"))
+            })
+            .count();
+        assert_eq!(passes, 1, "{body}");
+    }
+}
+
 #[test_id(t67trhr)]
 #[test]
 fn the_pass_over_an_issue_sourced_request_is_shown_the_issues_artifacts() {
