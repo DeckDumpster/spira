@@ -1780,7 +1780,6 @@ mod tests {
             }
             for barred in [
                 "git -C . commit -m \"x show cat-file -p grep -e y\"",
-                "git log --oneline",
                 "git -C x log",
                 "git diff",
                 "git cat-file -p x --output=f",
@@ -1797,12 +1796,12 @@ mod tests {
                     "{name}: a barred command is admitted: {barred}"
                 );
             }
-            assert!(
-                allows(&denied, "git log"),
-                "{name}: the agent runs a read-only git verb unasked unless a deny names it"
-            );
             if name == "steward" {
-                for read in ["git diff a1 b2", "git diff --stat a1 b2"] {
+                for read in [
+                    "git log --oneline",
+                    "git diff a1 b2",
+                    "git diff --stat a1 b2",
+                ] {
                     assert!(admits(read), "{name}: {read}");
                 }
                 for barred in [
@@ -1810,10 +1809,16 @@ mod tests {
                     "git diff a1 b2 --output f",
                     "git diff -Of a1 b2",
                     "git difftool a1 b2",
+                    "git log --output=f",
                 ] {
                     assert!(!admits(barred), "{name}: {barred}");
                 }
             } else {
+                assert!(!admits("git log --oneline"), "{name}");
+                assert!(
+                    allows(&denied, "git log"),
+                    "{name}: the agent runs a read-only git verb unasked unless a deny names it"
+                );
                 assert!(allows(&denied, "git diff"), "{name}");
             }
         }

@@ -10,7 +10,7 @@ RUNE_LABELS="${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_STEWARD_LABEL"
 RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
 
 RUNE_MEMORY_PREFIXES="law-"
-RUNE_STATUTE_CORE="law-escalate-decisions-not-problems,law-absence-needs-a-positive-control,law-work-enters-only-from-the-operator"
+RUNE_STATUTE_CORE="law-the-steward-advises-and-never-blocks,law-absence-needs-a-positive-control,law-work-enters-only-from-the-operator"
 
 # SEED ONLY: the live value is persona.steward.model, resolved by lib.sh's persona_model.
 RUNE_MODEL=claude-opus-5-5
