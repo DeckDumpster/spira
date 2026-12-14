@@ -86,6 +86,7 @@ macro_rules! unremoved_suffix {
         ".unremoved"
     };
 }
+pub(crate) use unremoved_suffix;
 const UNREMOVED: &str = unremoved_suffix!();
 
 fn unremoved_name(file: &str) -> Option<&str> {
@@ -205,8 +206,10 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     format!("{timeout}{}", words.join(" "))
 }
 
-/// The client the entry starts containers with: the backend the pass exported, never a default.
-const CLIENT: &str = concat!(
+/// The client a pass's containers are removed with: the backend it was started on, never a default.
+macro_rules! records_client {
+    () => {
+        concat!(
     r#"ctr() {
     case "${SPIRA_CONTAINER_BACKEND:?}" in
         podman) podman "$@" ;;
@@ -216,7 +219,7 @@ const CLIENT: &str = concat!(
 }
 ctr_within() { timeout 30 bash -c "$(declare -f ctr); ctr \"\$@\"" ctr "$@"; }
 ctr_records="$HOME/"#,
-    check_records!(),
+    $crate::check_records!(),
     r#""
 # A launch's record names the client and daemon it used; the client writes the ID beside it.
 ctr_record() {
@@ -258,9 +261,9 @@ ctr_reap() {
         ) || {
             why=${why//$'\n'/ }
             [ -d "$res" ] && printf '%s\n%s\n' "$cid" "$why" > "$res/check.$name"#,
-    unremoved_suffix!(),
+    $crate::policy_run::unremoved_suffix!(),
     r#""
-            printf 'round-vm: check %s: container %s could not be removed: %s\n' "$name" "$cid" "$why" >&2
+            printf 'round-vm: %s: container %s could not be removed: %s\n' "${3:-check $name}" "$cid" "$why" >&2
             return 1
         }
     fi
@@ -276,7 +279,11 @@ ctr_reap_all() {
     return "$left"
 }
 "#
-);
+        )
+    };
+}
+pub(crate) use records_client;
+const CLIENT: &str = records_client!();
 
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
 /// (`<status> <secs> <rc>`, `fault` for a cut or an image that would not start) and

@@ -507,14 +507,37 @@ host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" ent
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#,
-    crate::entry_cid_file!(),
-    r#"
+rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list
 "#,
     round_copy_fn!(),
     container_client_fn!(),
     r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
+# An entry record an earlier pass left is retried on its own daemon, and kept aside if it stays.
+entry_reap() (
+"#,
+    crate::policy_run::records_client!(),
+    r#"set -a
+for cid_file in "$HOME"/"#,
+    crate::entry_record!(),
+    r#"*.cid; do
+    [ -e "$cid_file" ] || continue
+    rec="${cid_file%.cid}"
+    if [ -s "$cid_file" ] && [ ! -e "$rec" ]; then
+        printf 'round-vm: the CI entry: container %s could not be removed: %s records no daemon\n' "$(cat "$cid_file")" "$rec" >&2
+    elif ctr_reap "$rec" "" 'the CI entry'; then
+        continue
+    fi
+    if [ "$rec" = "$HOME/"#,
+    crate::entry_record!(),
+    r#"" ]; then
+        keep=$(mktemp "$rec-XXXXXX")
+        if [ -e "$rec" ]; then mv -f "$rec" "$keep"; else rm -f "$keep"; fi
+        mv -f "$cid_file" "$keep.cid"
+    fi
+done
+)
+entry_reap
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
 ctr_init || exit 2
@@ -575,6 +598,9 @@ t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
 if [ "$image" != "$on_host" ]; then
+printf 'SPIRA_CONTAINER_BACKEND=%q\nSPIRA_DOCKER_HOST=%q\n' "$ctr_backend" "$ctr_endpoint" > "$HOME/"#,
+    crate::entry_record!(),
+    r#""
 timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$HOME/"#,
     crate::entry_cid_file!(),
     r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
@@ -11851,6 +11877,73 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         ] {
             let found: Vec<&str> = script.lines().filter(|l| tee_words(l) > 0).collect();
             assert!(found.is_empty(), "{name}: {found:?}");
+        }
+    }
+
+    #[test_id(tazhion)]
+    #[test]
+    fn a_foreign_pass_retries_the_entry_container_an_earlier_one_left_before_discarding_its_record()
+    {
+        let (from_start, _) = FOREIGN_SCRIPT.split_once("\nctr_init || exit 2\n").unwrap();
+        for (refuses, kept) in [(true, 1), (false, 0)] {
+            let home = TempDir::new();
+            let bin = TempDir::new();
+            testkit::write_exe(
+                bin.path().join("docker"),
+                &format!(
+                    "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$*\" in\n*inspect*) [ -e \"$HOME/removed\" ] || {{ echo id; exit 0; }}; echo 'No such container' >&2; exit 1 ;;\n*' rm '*) if {refuses}; then echo refused >&2; exit 1; fi; : > \"$HOME/removed\" ;;\nesac\n"
+                ),
+            );
+            let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+            let fixed = "export PATH=\"";
+            let at = from_start.find(fixed).unwrap();
+            let end = at + from_start[at..].find('\n').unwrap();
+            let script = format!(
+                "set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 100 25 26 podman '' 29 30\n{}export PATH=\"{path}\"{}\n",
+                &from_start[..at],
+                &from_start[end..]
+            );
+            fs::write(home.path().join("round-entry.cid"), "earlier").unwrap();
+            fs::write(
+                home.path().join("round-entry"),
+                "SPIRA_CONTAINER_BACKEND=docker\nSPIRA_DOCKER_HOST=unix:///earlier.sock\n",
+            )
+            .unwrap();
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, &path, &script);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+            let calls = fs::read_to_string(home.path().join("calls")).unwrap_or_default();
+            assert!(
+                calls.contains("-H unix:///earlier.sock rm --force --volumes earlier"),
+                "{calls} / {err}"
+            );
+            assert!(
+                !home.path().join("round-entry.cid").exists(),
+                "the new pass's cidfile is free"
+            );
+            let held: Vec<String> = fs::read_dir(home.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("round-entry") && n.ends_with(".cid"))
+                .collect();
+            assert_eq!(held.len(), kept, "{held:?} / {err}");
+            if refuses {
+                assert!(err.contains("earlier could not be removed"), "{err}");
+                let record = home.path().join(held[0].trim_end_matches(".cid"));
+                assert!(fs::read_to_string(record).unwrap().contains("earlier.sock"));
+                let left = crate::host::reap_entry_containers(home.path(), &|b| {
+                    crate::host::Client::scripted(
+                        b,
+                        std::sync::Arc::new(|_| Ok(crate::host::reply(1, "", "down"))),
+                    )
+                });
+                assert!(
+                    left[0].contains("earlier"),
+                    "a kept record is still reaped: {left:?}"
+                );
+            }
         }
     }
 
