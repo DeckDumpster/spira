@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <branch> <screen>...` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
+//! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
 
 use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <branch> <screen>... | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -139,7 +139,7 @@ fn overrule_verb(args: &[String]) -> i32 {
 }
 
 fn look_verb(args: &[String]) -> i32 {
-    let [repo, branch, screens @ ..] = args else {
+    let [repo, reference, screens @ ..] = args else {
         eprintln!("{USAGE}");
         return rule::CANNOT_TELL;
     };
@@ -177,7 +177,7 @@ fn look_verb(args: &[String]) -> i32 {
             return rule::CANNOT_TELL;
         }
     };
-    let out = steward::look::look(&dir, &run, branch, screens, &rt, &harness);
+    let out = steward::look::look(repo, &dir, &run, reference, screens, &rt, &harness);
     if out.code == 0 {
         println!("{}", out.text);
     } else {

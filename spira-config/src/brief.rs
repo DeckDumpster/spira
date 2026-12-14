@@ -122,11 +122,11 @@ fn pages(text: &str) -> Vec<&str> {
 }
 
 /// A screen the Surfaces section names: the entry's label (its text before the first `:`) and
-/// the URL path, a backticked span starting with `/`, the product serves it at.
+/// the URL paths, backticked spans starting with `/`, the product serves it at, as listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub name: String,
-    pub page: Option<String>,
+    pub pages: Vec<String>,
 }
 
 pub fn screens(text: &str) -> Vec<Screen> {
@@ -136,18 +136,18 @@ pub fn screens(text: &str) -> Vec<Screen> {
         .flat_map(|s| &s.entries)
         .map(|e| Screen {
             name: e.text.split(':').next().unwrap_or("").trim().to_string(),
-            page: pages(&e.text).first().map(|p| p.to_string()),
+            pages: pages(&e.text).into_iter().map(str::to_string).collect(),
         })
         .collect()
 }
 
-/// One Surfaces entry: what serves it (the paths before its `siblings:`), the page it is seen
+/// One Surfaces entry: what serves it (the paths before its `siblings:`), the pages it is seen
 /// at, and the text naming its siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Surface {
     pub name: String,
     pub paths: Vec<String>,
-    pub page: Option<String>,
+    pub pages: Vec<String>,
     pub siblings: String,
 }
 
@@ -159,10 +159,15 @@ pub fn surfaces(text: &str) -> Vec<Surface> {
         .map(|e| {
             let at = e.text.to_ascii_lowercase().find("siblings:");
             let (own, siblings) = e.text.split_at(at.unwrap_or(e.text.len()));
+            // A route named under `siblings:` is another screen's, unless the entry has no other.
+            let mut at_pages = pages(own);
+            if at_pages.is_empty() {
+                at_pages = pages(&e.text);
+            }
             Surface {
                 name: e.text.split(':').next().unwrap_or("").trim().to_string(),
                 paths: paths(own).into_iter().map(str::to_string).collect(),
-                page: pages(&e.text).first().map(|p| p.to_string()),
+                pages: at_pages.into_iter().map(str::to_string).collect(),
                 siblings: siblings.to_string(),
             }
         })
@@ -589,9 +594,19 @@ mod tests {
             screens(&text),
             vec![Screen {
                 name: "cards".into(),
-                page: Some("/cards/1".into())
+                pages: vec!["/cards/1".into()]
             }]
         ); // not a path: a page URL
+    }
+
+    #[test_id(t8ycq3c)]
+    #[test]
+    fn a_surface_naming_several_url_paths_yields_each_in_order() {
+        let text = GOOD.replace(
+            "served by `web/cards.rs`; siblings: `web/decks.rs`",
+            "at `/cubes` and `/cubes/1`, served by `web/cards.rs`",
+        );
+        assert_eq!(screens(&text)[0].pages, ["/cubes", "/cubes/1"]); // not a path: page URLs
     }
 
     #[test_id(tprcjwd)]

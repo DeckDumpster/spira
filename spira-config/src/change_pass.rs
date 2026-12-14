@@ -141,18 +141,18 @@ pub fn select(brief_text: &str, changed: &[String], covered: &[String]) -> Optio
     let surfaces = brief::surfaces(brief_text);
     let screens = surfaces
         .iter()
-        .filter(|s| s.page.is_some())
+        .filter(|s| !s.pages.is_empty())
         .filter(|s| s.paths.iter().any(|p| changed.iter().any(|c| under(p, c))))
         .map(|s| ChangedScreen {
             name: s.name.clone(),
             siblings: surfaces
                 .iter()
-                .filter(|o| o.name != s.name && o.page.is_some())
+                .filter(|o| o.name != s.name && !o.pages.is_empty())
                 .filter(|o| {
                     names(&s.siblings, &o.name)
                         || o.paths
                             .iter()
-                            .chain(&o.page)
+                            .chain(&o.pages)
                             .any(|p| s.siblings.contains(&format!("`{p}`")))
                 })
                 .map(|o| o.name.clone())
@@ -368,6 +368,14 @@ mod tests {
         assert_eq!(uncaptured(&lone, &changed(&["Decks"])), None);
         let code = select(BRIEF, &changed(&["lib/id.rs"]), &[]).unwrap();
         assert_eq!(uncaptured(&code, &[]), None, "no screen changed");
+    }
+
+    #[test_id(tkh7hn4)]
+    #[test]
+    fn a_sibling_named_by_any_of_its_routes_is_a_sibling() {
+        let brief = "## Surfaces\n- Cards: served by `web/cards.rs`, at `/cards`; siblings: `/shelf/1`\n- Decks: at `/shelf` and `/shelf/1`, served by `web/decks.rs`\n";
+        let s = select(brief, &changed(&["web/cards.rs"]), &[]).unwrap();
+        assert_eq!(s.screens[0].siblings, ["Decks"]);
     }
 
     fn verdict(cause: &str) -> (String, String) {
