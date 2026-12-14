@@ -130,6 +130,26 @@ fn the_real_probe_of_an_endpoint_with_no_daemon_faults_rather_than_passing() {
     assert!(line.contains(NEED) && line.contains(ENDPOINT), "{line}");
 }
 
+/// A daemon busy with container work answers `info` later than an ordinary call is given.
+#[test_id(t92gsoj)]
+#[test]
+fn a_live_rootless_daemon_slower_than_the_call_deadline_is_fit() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("slow-daemon");
+    let docker = dir.path().join("docker");
+    let call_deadline: u64 = spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap();
+    testkit::write_exe(
+        &docker,
+        &format!(
+            "#!/bin/sh\nsleep {}\necho '[name=rootless]'\n",
+            call_deadline + 1
+        ),
+    );
+    let backend = Backend::parse("docker", ENDPOINT).unwrap();
+    let client = Client::at(&backend, docker.to_str().unwrap());
+    assert_eq!(client.fit(dir.path()), Ok(()));
+}
+
 /// The test sandbox's own `--print-args`, the statement of the environment it hands a test.
 fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");

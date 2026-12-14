@@ -2,7 +2,7 @@
 //! under a home of its own so the build target stays warm between rounds. One host round at a
 //! time, held by a kernel lock that dies with its holder; a second round waits for it.
 
-use spira_config::bounded::Counted as _;
+use spira_config::bounded::{bounded_for, Counted as _, CALL_TIMEOUT_SECS};
 use spira_config::container_backend::Backend;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -21,6 +21,10 @@ pub fn image_ref(tag: &str) -> String {
 }
 
 use spira_config::container_backend::CLIENT_ENV;
+
+/// The fitness probe's own deadline: a daemon builds the whole `info` reply, helper package
+/// lookups included, whatever the client's format asks for, so a busy one outlasts an ordinary call.
+const FIT_TIMEOUT_SECS: &str = "120";
 
 /// The container client of one backend. Nothing but the declared endpoint chooses the daemon.
 pub struct Client {
@@ -81,6 +85,15 @@ impl Client {
     }
 
     fn call(&self, config_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+        self.call_within(CALL_TIMEOUT_SECS, config_dir, args)
+    }
+
+    fn call_within(
+        &self,
+        secs: &str,
+        config_dir: &Path,
+        args: &[&str],
+    ) -> Result<std::process::Output, String> {
         let not_runnable = |why: String| {
             self.fault(&format!(
                 "the {} client is not runnable: {why}",
@@ -97,7 +110,7 @@ impl Client {
                 run(&argv)
             }
             None => {
-                let mut c = spira_config::bounded::bounded(&self.program);
+                let mut c = bounded_for(&self.program, secs);
                 if let Backend::Docker { endpoint } = &self.backend {
                     c.arg("-H").arg(endpoint);
                     for k in CLIENT_ENV {
@@ -122,7 +135,7 @@ impl Client {
             Backend::Podman => "{{.Host.Hostname}}",
             Backend::Docker { .. } => "{{.SecurityOptions}}",
         };
-        let o = self.call(config_dir, &["info", "--format", format])?;
+        let o = self.call_within(FIT_TIMEOUT_SECS, config_dir, &["info", "--format", format])?;
         if !o.status.success() {
             return Err(self.fault(&format!(
                 "the daemon does not answer ({})",
