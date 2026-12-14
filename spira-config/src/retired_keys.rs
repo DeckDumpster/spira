@@ -334,4 +334,9 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "flow_rework_window_hours", bead: "sp-3zpl6k" },
     RetiredKey { key: "flow_velocity_floor", bead: "sp-3zpl6k" },
     RetiredKey { key: "flow_dwell_limit_secs", bead: "sp-3zpl6k" },
+    RetiredKey { key: "disk_fill_hours", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_abandon_count", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_abandon_window", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_ratio_min_pct", bead: "sp-werll7" },
+    RetiredKey { key: "throughput_ratio_min_runs", bead: "sp-werll7" },
 ];

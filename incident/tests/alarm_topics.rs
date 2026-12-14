@@ -22,8 +22,8 @@ use std::time::Duration;
 use testkit::broker::Broker;
 use testkit::held_lane::HeldLane;
 
-const REFERENCE: &str = "incident:dolt/drop";
-const TOPIC: &str = "alarm/incident:dolt-drop";
+const REFERENCE: &str = "incident:dropped/client";
+const TOPIC: &str = "alarm/incident:dropped-client";
 
 /// `incident`'s write with deadlines load cannot reach; a stopped broker is still refused at
 /// once.
@@ -146,7 +146,7 @@ fn a_clear_the_broker_never_took_keeps_the_entry_for_another_try() {
 
     assert!(std::fs::read_to_string(&state)
         .unwrap()
-        .starts_with("incident:dolt/drop\t"));
+        .starts_with("incident:dropped/client\t"));
 }
 
 #[test_id(tkhjnms)]

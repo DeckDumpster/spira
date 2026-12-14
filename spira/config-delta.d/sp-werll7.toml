@@ -1,0 +1,1 @@
+removed = ["spira.disk_fill_hours", "spira.throughput_abandon_count", "spira.throughput_abandon_window", "spira.throughput_ratio_min_pct", "spira.throughput_ratio_min_runs"]

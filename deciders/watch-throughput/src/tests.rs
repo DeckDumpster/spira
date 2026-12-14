@@ -7,10 +7,6 @@ const NOW: u64 = 10_000_000;
 fn cfg() -> Config {
     Config {
         stall_s: 600,
-        abandon_count: 3,
-        abandon_window_s: 1800,
-        ratio_min_pct: 50,
-        ratio_min_runs: 4,
         passed_grace_s: 300,
         activation_bound_s: 120,
     }
@@ -352,42 +348,30 @@ fn a_record_refused_clearing_is_held_and_published() {
     assert_eq!(named(&v, PUBLISH).len(), 1);
 }
 
-#[test_id(tt6m0i2)]
+#[test_id(tvsahm8)]
 #[test]
-fn abandoned_rounds_with_no_landing_page_at_the_count() {
-    let round = |abandoned_recent, landed_recent| RepoRounds {
+fn abandoned_rounds_and_a_low_landed_ratio_hold_nothing_and_drop_what_was_held() {
+    let mut snap = readable(vec![]);
+    snap.repos = vec![RepoRounds {
         repo: "r".into(),
-        abandoned_recent,
-        landed_recent,
-        ..Default::default()
+        cut: 40,
+        abandoned: 39,
+        landed: 0,
+    }];
+    let held = |id: &str| Standing {
+        id: id.into(),
+        subject: "r".into(),
+        line: "held by the earlier release".into(),
     };
-    let held = |r| {
-        let mut snap = readable(vec![]);
-        snap.repos = vec![r];
-        ids(&turn(&Carry::default(), &snap, NOW, &cfg()).carry)
+    let carry = Carry {
+        conditions: vec![held("starved/r"), held("diluted/r")],
+        ..Carry::default()
     };
-    assert_eq!(held(round(3, 0)), vec!["starved/r"]);
-    assert!(held(round(2, 0)).is_empty());
-    assert!(held(round(9, 1)).is_empty());
-}
-
-#[test_id(ti4e7nm)]
-#[test]
-fn a_low_landed_ratio_pages_only_once_there_are_enough_runs() {
-    let round = |landed, green_runs| RepoRounds {
-        repo: "r".into(),
-        landed,
-        green_runs,
-        ..Default::default()
-    };
-    let held = |r| {
-        let mut snap = readable(vec![]);
-        snap.repos = vec![r];
-        ids(&turn(&Carry::default(), &snap, NOW, &cfg()).carry)
-    };
-    assert_eq!(held(round(1, 4)), vec!["diluted/r"]);
-    assert!(held(round(2, 4)).is_empty());
-    assert!(held(round(0, 3)).is_empty());
+    let v = turn(&carry, &snap, NOW, &cfg());
+    assert!(v.carry.conditions.is_empty(), "{:?}", v.carry.conditions);
+    snap.unlanded = vec![unlanded(300)];
+    let control = turn(&carry, &snap, NOW, &cfg());
+    assert_eq!(ids(&control.carry), vec!["unlanded/bt"]);
 }
 
 #[test_id(tetoqsp)]
@@ -548,9 +532,8 @@ fn due_never_asks_for_a_moment_already_past() {
 
 #[test_id(t2d5lt6)]
 #[test]
-fn due_takes_the_earliest_of_the_stall_round_windows_and_the_passed_grace() {
+fn due_takes_the_earliest_of_the_stall_the_day_window_and_the_passed_grace() {
     let mut snap = readable(vec![waiting_landing("r", 9500, 0)]);
-    snap.oldest_recent_round = Some(9000);
     snap.oldest_round = Some(9000);
     snap.unlanded = vec![unlanded(100)];
     assert_eq!(
@@ -565,7 +548,7 @@ fn due_takes_the_earliest_of_the_stall_round_windows_and_the_passed_grace() {
     snap.unlanded.clear();
     assert_eq!(
         turn(&Carry::default(), &snap, NOW, &cfg()).wake,
-        Some(10_801_000)
+        Some(95_401_000)
     );
 }
 
@@ -913,17 +896,7 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
     assert_eq!(l.oldest.as_ref().map(|o| o.bead.as_str()), Some("b2"));
     assert_eq!(l.last_landing, 9900, "stamped from the newest LANDED round");
     let r = snap.repos.iter().find(|r| r.repo == "r").unwrap();
-    assert_eq!(
-        (
-            r.cut,
-            r.abandoned,
-            r.abandoned_recent,
-            r.landed,
-            r.landed_recent,
-            r.green_runs
-        ),
-        (5, 2, 1, 2, 2, 4)
-    );
+    assert_eq!((r.cut, r.abandoned, r.landed), (5, 2, 2));
     assert_eq!(snap.repos.len(), 2);
     assert_eq!(
         snap.unlanded,

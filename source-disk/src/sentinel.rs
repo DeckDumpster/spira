@@ -1,14 +1,14 @@
 //! What the sentinel's store and log checks read outside the store: the queue's branches, the lock
 //! files and the throttle stamp, the repository holding each certified branch, the slow-query log
-//! and the metrics store, the dolt log, and the alarms the intake holds. Each fact is the answer to
+//! and the metrics store, and the alarms the intake holds. Each fact is the answer to
 //! one message; the reading is data and the deciding is the check's.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use deciders::sentinel_wire::{
-    Branch, BranchesAsk, BranchesSeen, Certified, DoltSeen, Drop, Found, HeldSeen, Holder,
-    QueueAsk, QueueSeen, SlowAsk, SlowSeen, Spent, Tail,
+    Branch, BranchesAsk, BranchesSeen, Certified, Found, HeldSeen, Holder, QueueAsk, QueueSeen,
+    SlowAsk, SlowSeen, Spent, Tail,
 };
 use spira_store::lc_call::{BUDGET_SPENT_SERIES, UNALARMED_MARKS};
 
@@ -324,62 +324,6 @@ pub fn slow_query_read(env: &Env, text: &str) -> Result<String, String> {
     )
 }
 
-const DROP_WORDS: [&str; 2] = ["client connection went away", "connection was closed"];
-/// The most of the dolt log's end that is read.
-const DOLT_TAIL_BYTES: u64 = 4 << 20;
-
-/// The minute bucket (`YYYY-MM-DDTHH:MM` of the line's own stamp) and the epoch second of a
-/// client-drop warning.
-fn drop_of(line: &str) -> Option<Drop> {
-    if !DROP_WORDS.iter().any(|w| line.contains(w)) {
-        return None;
-    }
-    let i = line.find("time=\"")?;
-    let minute = line.get(i + 6..i + 22)?.to_string();
-    let at = strand::timefmt::parse_rfc3339(line.split_once("time=\"")?.1.split('"').next()?)?;
-    Some(Drop { at, minute })
-}
-
-fn dolt_tail(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(DOLT_TAIL_BYTES)))
-        .ok()?;
-    let mut bytes = vec![];
-    f.read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// `dolt-log.read`: the client-drop warnings in the dolt log's last four mebibytes, the spans a
-/// release activation was restarting units, the burst limits and the held alarms.
-pub fn dolt_log_read(env: &Env) -> Result<String, String> {
-    let run = run_dir(env)?;
-    let path = (env.getenv)("SPIRA_DOLT_LOG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| run.join("dolt-beads.log"));
-    let number = |key: &str, default: usize| {
-        (env.getenv)(key)
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(default as i64)
-            .max(1) as usize
-    };
-    let text = dolt_tail(&path);
-    said(
-        "dolt-log.read",
-        &DoltSeen {
-            present: text.is_some(),
-            drops: text
-                .as_deref()
-                .map(|t| t.lines().filter_map(drop_of).collect())
-                .unwrap_or_default(),
-            spans: release::waiting::spans(&run.join("release")),
-            window_mins: number("SPIRA_DOLT_DROP_WINDOW_MINS", 5),
-            per_min: number("SPIRA_DOLT_DROP_PER_MIN", 30),
-            noted: noted(&run),
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -676,43 +620,6 @@ mod tests {
         let seen: SlowSeen =
             serde_json::from_str(&with(&f, |e| slow_query_read(e, &ask)).unwrap()).unwrap();
         assert_eq!((seen.log, seen.spent), (None, Ok(vec![])));
-    }
-
-    #[test_id(t8mfm88)]
-    #[test]
-    fn a_dolt_log_line_of_a_dropped_client_reads_as_its_minute_and_second_and_other_lines_do_not() {
-        let line =
-            r#"time="2026-12-09T10:15:30-08:00" level=warning msg="client connection went away""#;
-        let d = drop_of(line).unwrap();
-        assert_eq!(d.minute, "2026-12-09T10:15");
-        assert_eq!(
-            d.at,
-            strand::timefmt::parse_rfc3339("2026-12-09T10:15:30-08:00").unwrap()
-        );
-        assert!(
-            drop_of(r#"time="2026-12-09T10:15:30-08:00" msg="connection was closed""#).is_some()
-        );
-        assert!(drop_of(r#"time="2026-12-09T10:15:30-08:00" msg="all well""#).is_none());
-        assert!(drop_of("client connection went away, no stamp").is_none());
-    }
-
-    #[test_id(ta9ob7q)]
-    #[test]
-    fn a_dolt_read_names_the_drops_the_limits_the_environment_gives_and_no_log_as_absent() {
-        let dir = testkit::TempDir::new("source-dolt");
-        let mut f = fixture(dir.path());
-        let none: DoltSeen = serde_json::from_str(&with(&f, dolt_log_read).unwrap()).unwrap();
-        assert!(!none.present && none.drops.is_empty());
-        assert_eq!((none.window_mins, none.per_min), (5, 30));
-        std::fs::write(
-            dir.path().join("dolt-beads.log"),
-            "time=\"2026-12-09T10:15:30-08:00\" msg=\"connection was closed\"\nunrelated\n",
-        )
-        .unwrap();
-        f.envs.insert("SPIRA_DOLT_DROP_PER_MIN".into(), "7".into());
-        let seen: DoltSeen = serde_json::from_str(&with(&f, dolt_log_read).unwrap()).unwrap();
-        assert!(seen.present);
-        assert_eq!((seen.drops.len(), seen.per_min), (1, 7));
     }
 
     #[test_id(tk3f57l)]

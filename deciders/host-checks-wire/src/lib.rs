@@ -50,12 +50,6 @@ pub struct Cond {
 pub enum Reading {
     Unknown,
     Standing(Vec<Cond>),
-    /// As `Standing`, with the keys of conditions still crossed but accounted for: nothing new is
-    /// raised for one and its sustain window restarts, and one already raised is not cleared.
-    Holding {
-        standing: Vec<Cond>,
-        held: Vec<String>,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,8 +144,7 @@ pub fn safe(key: &str) -> String {
 }
 
 /// What a reading changes: each condition standing past its sustain window is raised (at most
-/// `max_file` not already raised), and each raised one that no longer stands and is not held is
-/// cleared. `None` for a reading that could not be made.
+/// `max_file` not already raised), and each raised one that no longer stands is cleared. `None` for a reading that could not be made.
 pub fn reconcile(
     now_s: i64,
     was: &Standing,
@@ -159,13 +152,11 @@ pub fn reconcile(
     reading: Reading,
     max_file: usize,
 ) -> Option<(Standing, Vec<CondAct>)> {
-    let (conds, held) = match reading {
+    let conds = match reading {
         Reading::Unknown => return None,
-        Reading::Standing(conds) => (conds, vec![]),
-        Reading::Holding { standing, held } => (standing, held),
+        Reading::Standing(conds) => conds,
     };
     let standing: BTreeSet<String> = conds.iter().map(|c| safe(&c.key)).collect();
-    let held: BTreeSet<String> = held.iter().map(|k| safe(k)).collect();
     let mut next = Standing {
         pending: BTreeMap::new(),
         filed: was.filed.clone(),
@@ -194,7 +185,7 @@ pub fn reconcile(
         });
     }
     for (k, reference) in &was.filed {
-        if !standing.contains(k) && !held.contains(k) {
+        if !standing.contains(k) {
             acts.push(CondAct::Clear {
                 key: k.clone(),
                 reference: reference.clone(),
@@ -306,7 +297,7 @@ pub fn turn<P: Probe>(input: &Input<'_, Carry<P::Own>, P::Config>) -> Decision<C
             let unjournaled = P::unjournaled(&input.carried.own, &own, now_s);
             let conds = match &reading {
                 Reading::Unknown => vec![],
-                Reading::Standing(conds) | Reading::Holding { standing: conds, .. } => conds.clone(),
+                Reading::Standing(conds) => conds.clone(),
             };
             let other = P::due(body, &own, now_s);
             d.carry.own = own;
@@ -409,25 +400,13 @@ mod tests {
 
     #[test_id(tu3qhtz)]
     #[test]
-    fn a_raised_condition_that_stops_standing_is_cleared_and_a_held_one_is_not() {
+    fn a_raised_condition_that_stops_standing_is_cleared_and_an_unknown_reading_clears_nothing() {
         let was = Standing {
             pending: BTreeMap::new(),
             filed: [("a".to_string(), "incident:a".to_string())].into(),
         };
         let (_, acts) = reconcile(1, &was, "c", Reading::Standing(vec![]), 5).unwrap();
         assert_eq!(cleared(&acts), ["incident:a"]);
-        let (_, kept) = reconcile(
-            1,
-            &was,
-            "c",
-            Reading::Holding {
-                standing: vec![],
-                held: vec!["a".into()],
-            },
-            5,
-        )
-        .unwrap();
-        assert!(kept.is_empty());
         assert!(reconcile(1, &was, "c", Reading::Unknown, 5).is_none());
     }
 

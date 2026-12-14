@@ -1,5 +1,4 @@
-//! DISK ROOM: each watched filesystem below its free-space floor, or losing space fast enough to
-//! be empty within the fill window with no recovery across it.
+//! DISK ROOM: each watched filesystem below its free-space floor.
 
 use std::collections::BTreeMap;
 
@@ -13,12 +12,7 @@ pub const NAME: &str = "disk-room-check";
 /// The message that reads each watched path's filesystem.
 pub const READ: &str = "source-disk.disk.read";
 const FLOOR_PCT: &str = "SPIRA_DISK_FLOOR_PCT";
-const FILL_HOURS: &str = "SPIRA_DISK_FILL_HOURS";
 const MAX_FILE: &str = "SPIRA_CONDITIONS_MAX_FILE";
-/// A fill is measured over no less than the window less this.
-const MIN_SPAN_SECS: i64 = 600;
-/// The samples are journaled at most this often, so a restart loses less than this much trend.
-const JOURNAL_SECS: i64 = 3600;
 
 /// One watched path's filesystem.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,47 +30,10 @@ pub struct Seen {
     pub watched: Vec<Watched>,
 }
 
-/// Free MiB sampled per device, and when the samples were last journaled.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Samples {
-    pub by_dev: BTreeMap<u64, Vec<(i64, i64)>>,
-    pub journaled_at: Option<i64>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub floor_pct: i64,
-    pub fill_hours: i64,
     pub max_file: usize,
-}
-
-/// Seconds the window's loss would take to consume what is left, when the samples cover the whole
-/// `window` and free space never recovered across it. Any recovery (an eviction) beyond `noise_mib`
-/// means the series is a sawtooth, not a fill, so there is nothing to report.
-pub fn secs_to_empty(
-    samples: &[(i64, i64)],
-    now: i64,
-    avail_mib: i64,
-    window: i64,
-    noise_mib: i64,
-) -> Option<i64> {
-    let points: Vec<(i64, i64)> = samples
-        .iter()
-        .copied()
-        .filter(|(t, _)| now - t <= window)
-        .chain([(now, avail_mib)])
-        .collect();
-    let (start, first) = *points.first()?;
-    if now - start < window - MIN_SPAN_SECS
-        || points.windows(2).any(|w| w[1].1 - w[0].1 > noise_mib)
-    {
-        return None;
-    }
-    let lost = first - avail_mib;
-    (lost > 0 && lost >= avail_mib).then(|| {
-        i64::try_from(i128::from(avail_mib) * i128::from(now - start) / i128::from(lost))
-            .unwrap_or(i64::MAX)
-    })
 }
 
 fn cond(key: &str, title: String, body: String) -> Cond {
@@ -90,19 +47,17 @@ fn cond(key: &str, title: String, body: String) -> Cond {
     }
 }
 
-/// The conditions `seen` makes against the samples `was` holds, and the samples to keep.
-pub fn reading(seen: &Seen, was: &Samples, now: i64, cfg: &Config) -> (Reading, Samples) {
-    let window = cfg.fill_hours.max(1) * 3600;
+/// The conditions `seen` makes; no readable path is unknown.
+pub fn reading(seen: &Seen, cfg: &Config) -> Reading {
     let mut by_dev: BTreeMap<u64, &Watched> = BTreeMap::new();
     for w in &seen.watched {
         by_dev.entry(w.dev).or_insert(w);
     }
     if by_dev.is_empty() {
-        return (Reading::Unknown, was.clone());
+        return Reading::Unknown;
     }
-    let mut next = was.clone();
     let mut standing = Vec::new();
-    for (dev, r) in &by_dev {
+    for r in by_dev.values() {
         let (path, free) = (&r.path, 100 - r.used_pct);
         let key = safe(path);
         if free < cfg.floor_pct {
@@ -112,26 +67,8 @@ pub fn reading(seen: &Seen, was: &Samples, now: i64, cfg: &Config) -> (Reading, 
                 format!("The filesystem holding {path} has {free}% free ({} of {} MiB; floor {}%).\n\nFind what holds it: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, cfg.floor_pct),
             ));
         }
-        let samples = next.by_dev.entry(*dev).or_default();
-        if let Some(secs) = secs_to_empty(samples, now, r.avail_mib, window, r.size_mib / 100) {
-            let gib_per_hour = r.avail_mib as f64 / secs.max(1) as f64 * 3600.0 / 1024.0;
-            standing.push(cond(
-                &format!("disk-fill-{key}"),
-                format!("FILLING: {path} empties in about {}h at its {}h loss, with no recovery in the window", secs / 3600, cfg.fill_hours),
-                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing {gib_per_hour:.1} GiB/h over a window with no recovery, fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
-            ));
-        }
-        samples.push((now, r.avail_mib));
-        samples.retain(|(t, _)| now - t <= window);
     }
-    next.by_dev.retain(|d, _| by_dev.contains_key(d));
-    if was
-        .journaled_at
-        .is_none_or(|at| !(0..JOURNAL_SECS).contains(&(now - at)))
-    {
-        next.journaled_at = Some(now);
-    }
-    (Reading::Standing(standing), next)
+    Reading::Standing(standing)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -142,33 +79,30 @@ impl Probe for Decide {
     const SAMPLED: bool = true;
     const CAUSE: &'static str = "disk-room";
     type Config = Config;
-    type Own = Samples;
+    /// Nothing is kept; a `Value` so that what an earlier release journaled here still decodes.
+    type Own = serde_json::Value;
 
-    fn ask(_: &Config, _: &Samples, _: i64) -> String {
+    fn ask(_: &Config, _: &serde_json::Value, _: i64) -> String {
         String::new()
     }
 
     fn reading(
         cfg: &Config,
         body: &str,
-        was: &Samples,
-        now_s: i64,
-    ) -> Result<(Reading, Samples), String> {
+        _: &serde_json::Value,
+        _: i64,
+    ) -> Result<(Reading, serde_json::Value), String> {
         let seen: Seen = serde_json::from_str(body).map_err(|e| format!("{READ}: {e}"))?;
-        Ok(reading(&seen, was, now_s, cfg))
+        Ok((reading(&seen, cfg), serde_json::Value::Null))
     }
 
     fn max_file(cfg: &Config) -> usize {
         cfg.max_file
     }
-
-    fn unjournaled(was: &Samples, next: &Samples, _: i64) -> bool {
-        was != next && was.journaled_at == next.journaled_at
-    }
 }
 
 impl Decider for Decide {
-    type State = Carry<Samples>;
+    type State = Carry<serde_json::Value>;
     type Config = Config;
 
     fn min_gap_ms(_: &Config) -> u64 {
@@ -188,7 +122,6 @@ impl Decider for Decide {
         };
         Ok(Config {
             floor_pct: number(FLOOR_PCT)?,
-            fill_hours: number(FILL_HOURS)?,
             max_file: number(MAX_FILE)?.max(1) as usize,
         })
     }
@@ -197,7 +130,10 @@ impl Decider for Decide {
         &[]
     }
 
-    fn decide(&self, input: &Input<'_, Carry<Samples>, Config>) -> Decision<Carry<Samples>> {
+    fn decide(
+        &self,
+        input: &Input<'_, Carry<serde_json::Value>, Config>,
+    ) -> Decision<Carry<serde_json::Value>> {
         turn::<Decide>(input)
     }
 }
@@ -208,12 +144,11 @@ mod tests {
     use crate::host_checks_wire::{CondAct, Standing, CONDITION, NOTED};
     use decider::{Asked, Effect, Event, Outcome};
 
-    type State = Carry<Samples>;
+    type State = Carry<serde_json::Value>;
 
     fn cfg() -> Config {
         Config {
             floor_pct: 12,
-            fill_hours: 2,
             max_file: 4,
         }
     }
@@ -308,37 +243,19 @@ mod tests {
         assert_eq!(reference, "incident:pressure-disk-free-run_x");
     }
 
-    #[test_id(tpan8mp)]
+    #[test_id(t88sg7a)]
     #[test]
-    fn a_filesystem_losing_its_room_across_the_whole_window_raises_disk_fill() {
-        let window = 2 * 3600;
-        let carried = State {
-            own: Samples {
-                by_dev: [(1, vec![(10_000 - window, 40_000), (10_000 - 3600, 30_000)])].into(),
-                journaled_at: Some(9_000),
-            },
-            ..Default::default()
-        };
+    fn a_filesystem_losing_room_fast_raises_nothing_above_its_floor_and_clears_a_filed_projection() {
+        let carried: State = serde_json::from_value(serde_json::json!({
+            "standing": {"pending": {"room-fill": 1}, "filed": {"room-fill": "ref-fill"}},
+            "own": {"by_dev": {"1": [[2800, 40000], [6400, 30000]]}, "journaled_at": 9000},
+        }))
+        .expect("the carry an earlier release journaled still decodes");
         let d = at(10_000, &read(vec![fs("data", 1, 20_000, 50)]), &carried);
-        let [CondAct::Raise {
-            reference, title, ..
-        }] = &acts(&d)[..]
-        else {
+        let [CondAct::Clear { reference, .. }] = &acts(&d)[..] else {
             panic!("{:?}", d.effects)
         };
-        assert_eq!(reference, "incident:pressure-disk-fill-data");
-        assert_eq!(
-            title,
-            "FILLING: data empties in about 2h at its 2h loss, with no recovery in the window"
-        );
-        let short = State {
-            own: Samples {
-                by_dev: [(1, vec![(10_000 - 3600, 40_000)])].into(),
-                journaled_at: Some(9_000),
-            },
-            ..Default::default()
-        };
-        assert!(acts(&at(10_000, &read(vec![fs("data", 1, 20_000, 50)]), &short)).is_empty());
+        assert_eq!(reference, "ref-fill");
     }
 
     #[test_id(t9s5c9x)]
@@ -364,28 +281,6 @@ mod tests {
         assert_eq!(reference, "incident:pressure-disk-free-data");
     }
 
-    #[test_id(tzhcm5o)]
-    #[test]
-    fn samples_are_journaled_at_most_once_an_hour() {
-        let first = at(
-            10_000,
-            &read(vec![fs("data", 1, 50_000, 50)]),
-            &State::default(),
-        );
-        assert!(!first.effects.contains(&Effect::CarryUnjournaled));
-        assert_eq!(first.carry.own.by_dev[&1], [(10_000, 50_000)]);
-        let within = at(13_599, &read(vec![fs("data", 1, 50_000, 50)]), &first.carry);
-        assert_eq!(within.effects, [Effect::CarryUnjournaled]);
-        assert_eq!(within.carry.own.journaled_at, Some(10_000));
-        let hour = at(
-            13_600,
-            &read(vec![fs("data", 1, 50_000, 50)]),
-            &within.carry,
-        );
-        assert!(hour.effects.is_empty(), "{:?}", hour.effects);
-        assert_eq!(hour.carry.own.journaled_at, Some(13_600));
-    }
-
     #[test_id(tfmu6gl)]
     #[test]
     fn a_source_reported_down_or_no_readable_path_raises_and_clears_nothing() {
@@ -398,10 +293,7 @@ mod tests {
                 .into(),
                 ..Default::default()
             },
-            own: Samples {
-                by_dev: [(1, vec![(9_000, 5)])].into(),
-                journaled_at: Some(9_000),
-            },
+            own: serde_json::Value::Null,
         };
         for event in [
             answered(READ, "", Outcome::Failed("source-disk exited".into())),
@@ -434,8 +326,7 @@ mod tests {
     #[test_id(toy057v)]
     #[test]
     fn the_declared_keys_are_read_as_numbers_and_one_that_is_not_is_refused_by_name() {
-        let values =
-            |floor: &str| Values::of([(FLOOR_PCT, floor), (FILL_HOURS, "2"), (MAX_FILE, "4")]);
+        let values = |floor: &str| Values::of([(FLOOR_PCT, floor), (MAX_FILE, "4")]);
         assert_eq!(Decide::configure(&values("12")).unwrap(), cfg());
         assert!(Decide::configure(&values("x"))
             .unwrap_err()

@@ -1,11 +1,10 @@
 //! What the alarms pass decides from the store's section snapshot: the pages its page-on-raise
-//! conditions ask, the floor's standing ask, and the Alarms section's status and when it is next
-//! due. Sending, recording and publishing are `incident`'s.
+//! conditions ask, and the Alarms section's status and when it is next due. Sending, recording and publishing are `incident`'s.
 
 use desired_state_pure::section::{
     format_rfc3339, parse_rfc3339, parse_section, Condition, ConditionStatus, Freshness, Section,
 };
-use desired_state_pure::sections::{self, alarms, lifecycle};
+use desired_state_pure::sections::{self, alarms};
 use reconciler_pure::alert::{classify_escalation, EscalationClass};
 pub use round_codes::Message;
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,6 @@ use crate::page::{Candidate, Decision};
 
 /// The attempt kinds this component records.
 pub const PAGE: &str = "page";
-pub const FLOOR: &str = "floor";
 pub const TARGET_LATENCY_S: u64 = 300;
 
 /// A section as the snapshot shows it, and its freshness.
@@ -126,42 +124,6 @@ pub fn message_of(c: &Candidate) -> Message {
     }
 }
 
-fn numeric(s: &Section, field: &str) -> Option<f64> {
-    s.status.fields.get(field)?.get("value")?.as_f64()
-}
-
-/// The floor's standing ask while the Lifecycle section is below its floor: the binding
-/// condition it is filed under, and what it sends. `None` when the floor holds.
-pub fn floor_ask(seen: &[Seen]) -> Option<(String, Message)> {
-    let lc = seen.iter().find(|s| {
-        s.section.kind == lifecycle::NAME && s.section.metadata.name == lifecycle::SECTION
-    });
-    let below = lc.is_some_and(|s| s.open().any(|c| c.type_ == lifecycle::BELOW_FLOOR));
-    let lc = lc.filter(|_| below)?;
-    let binding = lifecycle::BELOW_FLOOR.to_string();
-    let rate = numeric(&lc.section, "goodput_rate_24h")
-        .map_or("unmeasured".into(), |v| format!("{v:.1}/day"));
-    let floor = lc
-        .section
-        .spec
-        .get("goodput_rate_floor")
-        .map_or("undeclared".into(), |t| t.value.to_string());
-    let evidence = format!("goodput rate (24 h, unhalted): {rate}, floor {floor}\n");
-    let default = "The world runs below the floor while the binding constraint is structural, and law-throughput-floor is amended to say so.";
-    let body = format!(
-        "## Question\nThe 24 h goodput rate is below the floor (law-throughput-floor). Does the world run below the floor while its binding constraint is structural?\n\n## Default\n{default}\n\n## Evidence\n{evidence}\n## What was read\nlaw-a-landing-stall-starts-a-repair, which replaced law-throughput-floor: it says what a stall starts and that a low daily rate halts nothing, not whether a rate below this floor is accepted while its cause is structural.\n\n## Class basis\nWhether the world runs below a statute's floor is policy (law-throughput-floor).\n"
-    );
-    let m = Message {
-        mailbox: "operator".into(),
-        subject: "goodput below the floor".into(),
-        kind: "question".into(),
-        class: Some("policy".into()),
-        default: default.into(),
-        body,
-    };
-    Some((binding, m))
-}
-
 fn level(v: f64) -> Value {
     json!({ "value": v, "window": "level" })
 }
@@ -264,14 +226,13 @@ pub fn section_body(status: &Value, now: u64) -> Value {
     })
 }
 
-/// What a page or the floor's ask sends.
+/// What a page sends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Send {
-    /// The attempt reference: `page:<section>:<conditions>` or `floor:<binding>`.
+    /// The attempt reference: `page:<section>:<conditions>`.
     pub reference: String,
     pub kind: String,
     pub message: Message,
-    pub binding: Option<String>,
 }
 
 /// The `spira-lc` call that publishes `body` as the Alarms status against revision `rev`.

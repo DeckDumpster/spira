@@ -35,7 +35,7 @@ remedied.
 
 | Sink | What it is | Used by |
 |---|---|---|
-| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | the `watch.refusals` task, `reconciler` rows, and the gate and landing crates |
+| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `reconciler` rows, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
 | Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
 | Mail | One message per gap streak or episode | `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
@@ -64,7 +64,6 @@ disk on a fixed cadence regardless of any finding.
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The host sweep's readings, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
-| `watch.refusals` | Repeated refused lifecycle events become incidents | [README](../../deciders/watch-refusals/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
 | `incident` | One bead per reference, alarm topics, self-closing, operator pages | [README](../../incident/README.md) |
 | `census` | Ranks failure classes; hides those with a remedy in flight | [README](../../census/README.md) |
@@ -92,7 +91,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Queue lock held too long | `reconciler` `queue-lock-age`: incident after grace. `watchtower` `lock-holders`: alarm naming each held lock from its locker's record | none |
 | CI job queued with no runner | decider `queue-stranded-runs`: re-runs the workflow; a job's queued delivery arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, which a started or completed delivery disarms, and it reads the forge at no other time | none |
 | Base ref red | decider `main-health`: runs the lint and lifecycle fences on the landing ref and files an incident for a red one. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
-| Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent or slow gate | none |
+| Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent gate | none |
 | Gates building cold | `heimdall` `gate-cold-streak/<repo>`: condition and alarm | none |
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
@@ -102,7 +101,6 @@ detector acts and what every other observer does. Four words mark an observer th
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
-| Repeated refused events | `watch.refusals`: incident bead | none |
 | Unread actionable log lines | `watchd notify`: operator mail | none |
 | A hold nobody is acting on | `reconciler` hold sweep | none |
 

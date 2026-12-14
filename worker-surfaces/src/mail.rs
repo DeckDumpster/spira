@@ -91,7 +91,7 @@ pub fn reconciler(env: &Env, input: &str) -> Result<String, String> {
     )
 }
 
-/// An ask or a page through the alarms' delivery: the primary path, then the maildir fallback.
+/// A page through the alarms' delivery: the primary path, then the maildir fallback.
 pub fn alarm(env: &Env, input: &str) -> Result<String, String> {
     use incident::alarms_pass::{send, Delivery};
     let base = env

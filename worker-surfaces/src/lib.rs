@@ -16,7 +16,6 @@ pub mod incident_probe;
 pub mod mail;
 pub mod mail_wake;
 pub mod margin_comments;
-pub mod refusals;
 pub mod review_topics;
 pub mod run;
 pub mod submission_provision;

@@ -73,8 +73,7 @@ filed once it has landed. Neither path rebases a selected tip while it still mer
 ## Overruled returns
 
 Every return is a fact: `steward-verdict` on a submitted tip, `steward-draft-return` on the request or item
-whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The `steward-overruled` decider holds `watch/steward-overruled/<product>`
-while more than one in ten of a product's returns of the last 30 days is overruled, once it has 10. The
+whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The
 "Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
 
 ## Keeping the brief current

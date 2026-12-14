@@ -1,5 +1,5 @@
 //! `incident alarms-pass`: the alarms component, once a minute on the observability plane. It
-//! pages from conditions declared page-on-raise, keeps the floor's one standing ask, then publishes the Alarms section. The reconciler pages no one; every page
+//! pages from conditions declared page-on-raise, then publishes the Alarms section. The reconciler pages no one; every page
 //! is sent here (law-a-reconciler-redrives-it-does-not-alarm).
 //!
 //! Every effect is a port, and every attempt to reach someone is recorded with its outcome, so a
@@ -23,7 +23,6 @@ pub const PROBE: &str = "probe";
 pub const CALLER: &str = "alarms";
 pub const PROBE_CALLER: &str = "alarms-probe";
 pub const PAGES_STATE: &str = "alarms-pages.tsv";
-pub const FLOOR_STATE: &str = "alarms-floor.tsv";
 
 /// The primary path: `mail send`, which files a tracking bead for an operator ask.
 pub trait Primary {
@@ -133,8 +132,6 @@ pub struct Config {
 pub struct Report {
     /// References of the pages sent, whatever path reached someone.
     pub sent: Vec<String>,
-    /// The binding condition a floor ask was filed for.
-    pub floor: Option<String>,
     pub undelivered_open: usize,
     pub published: bool,
 }
@@ -243,38 +240,6 @@ fn page_all(p: &Ports, cfg: &Config, cands: &[Candidate], now: u64, report: &mut
     write_rows(&path, &rows);
 }
 
-fn floor(p: &Ports, cfg: &Config, seen: &[Seen], now: u64, report: &mut Report) {
-    let path = cfg.run_dir.join(FLOOR_STATE);
-    let rows = read_rows(&path);
-    let Some((binding, m)) = floor_ask(seen) else {
-        if !rows.is_empty() {
-            write_rows(&path, &[]);
-        }
-        return;
-    };
-    if rows.iter().any(|r| r.condition == binding) {
-        return;
-    }
-    // Asked once whether or not it reached anyone, which the attempt record holds.
-    let _ = deliver(
-        p,
-        cfg,
-        CALLER,
-        FLOOR,
-        &format!("floor:{binding}"),
-        &m,
-        cfg.fallback,
-    );
-    let row = Row {
-        section: FLOOR.into(),
-        condition: binding.clone(),
-        identity: String::new(),
-        sent: now as i64,
-    };
-    write_rows(&path, &[row]);
-    report.floor = Some(binding);
-}
-
 /// The attempt record's reading at `now`: what reached no one, and the 24 h counts.
 pub fn attempt_reading(all: &[Attempt], now: u64) -> AttemptReading {
     let open = attempts::undelivered(all, now);
@@ -341,7 +306,6 @@ pub fn run(p: &Ports, cfg: &Config) -> Result<Report, String> {
     let mut report = Report::default();
     let cands = raised(&seen, now);
     page_all(p, cfg, &cands, now, &mut report);
-    floor(p, cfg, &seen, now, &mut report);
     publish(p, cfg, &seen, &mut report, now)?;
     Ok(report)
 }
@@ -461,8 +425,8 @@ impl Delivery {
     }
 }
 
-/// A page or the floor's ask, `deliver`ed (primary, then the fallback), which records each attempt
-/// itself. A page answers the ask; a floor ask answers `<binding>\t<ask>`.
+/// A page, `deliver`ed (primary, then the fallback), which records each attempt itself and
+/// answers the ask it was filed as.
 pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let ports = Ports {
@@ -471,7 +435,7 @@ pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
         fallback: &d.fallback,
         clock: &runtime::ports::WallClock,
     };
-    let ask = deliver(
+    deliver(
         &ports,
         &d.cfg,
         CALLER,
@@ -479,11 +443,7 @@ pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
         &s.reference,
         &s.message,
         d.cfg.fallback,
-    )?;
-    match s.binding {
-        Some(b) => Ok(format!("{b}\t{ask}")),
-        None => Ok(ask),
-    }
+    )
 }
 
 #[cfg(test)]

@@ -1,4 +1,0 @@
-stream = "watch.refusals"
-
-[pools]
-"watch.refusals.file" = "store"
