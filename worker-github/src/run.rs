@@ -308,6 +308,7 @@ pub(crate) mod tests {
             }),
             stamp: |_| String::new(),
             intake_read: Default::default(),
+            intake_instance: None,
             gh_http: Box::new(move || Box::new(Spent(http_said.clone()))),
             closeout: Box::new(move |_| {
                 Ok(ClosePorts {
