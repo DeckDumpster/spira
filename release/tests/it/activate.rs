@@ -24,16 +24,20 @@ const UNITS: [&str; 2] = ["spira-tool-prod.service", "spira-other-prod.service"]
 struct Install {
     dir: TempDir,
     bus: PathBuf,
+    sha: String,
 }
 
 impl Install {
     fn new() -> Install {
-        let dir = TempDir::new("activate-child");
+        Install::of(TempDir::new("activate-child"), SHA)
+    }
+
+    fn of(dir: TempDir, sha: &str) -> Install {
         for d in ["home", "run", "units", "repo", "queue/spira"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let repo_spira = testkit::manifest_dir().join("../spira");
-        let rel = dir.join("releases").join(SHA);
+        let rel = dir.join("releases").join(sha);
         for d in ["bin", "systemd", "spira"] {
             std::fs::create_dir_all(rel.join(d)).unwrap();
         }
@@ -55,13 +59,11 @@ impl Install {
             rel.join("bin/spira-lc"),
             "#!/bin/sh\ncase \"$1\" in list) echo '[]' ;; *) echo ok ;; esac\n",
         );
-        let manifest = Manifest {
-            commit: SHA.into(),
-            built: None,
-            repo: None,
-            entries: Manifest::scan(&rel).unwrap(),
-        };
-        std::fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
+        std::fs::copy(
+            repo_spira.join("testlib/complete.toml"),
+            dir.join("base.toml"),
+        )
+        .unwrap();
 
         testkit::write_exe(
             dir.join("systemctl"),
@@ -80,7 +82,23 @@ impl Install {
         .unwrap();
         let bus = dir.join("bus");
         serve_user_manager(UnixListener::bind(&bus).unwrap());
-        Install { dir, bus }
+        let sha = sha.to_string();
+        let install = Install { dir, bus, sha };
+        install.seal();
+        install
+    }
+
+    /// Writes the release's MANIFEST over its files as they stand.
+    fn seal(&self) {
+        let rel = self.dir.join("releases").join(&self.sha);
+        let _ = std::fs::remove_file(rel.join("MANIFEST"));
+        let manifest = Manifest {
+            commit: self.sha.clone(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        std::fs::write(rel.join("MANIFEST"), manifest.render()).unwrap();
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -97,20 +115,19 @@ impl Install {
 
     /// `command` with the fixture's environment and no other but `PATH`.
     fn isolated(&self, mut command: Command) -> Command {
-        let complete = testkit::manifest_dir().join("../spira/testlib/complete.toml");
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.join("home"))
             .env("SPIRA_UNIT_DIR", self.dir.join("units"))
             .env("SPIRA_UNITS", "scripted")
-            .env("SPIRA_RELEASE", self.dir.join("releases").join(SHA))
+            .env("SPIRA_RELEASE", self.dir.join("releases").join(&self.sha))
             .env("SPIRA_SYSTEMCTL", self.dir.join("systemctl"))
             .env(
                 "SPIRA_TOML",
                 format!(
                     "{}:{}",
-                    complete.display(),
+                    self.dir.join("base.toml").display(),
                     self.dir.join("override.toml").display()
                 ),
             )
@@ -156,7 +173,7 @@ impl Install {
             assert!(restarts.lines().any(|l| l == unit), "{restarts}: {said}");
         }
         let state = self.dir.join("run/release");
-        let record = release::machine::load(&state, SHA).unwrap().unwrap();
+        let record = release::machine::load(&state, &self.sha).unwrap().unwrap();
         assert_eq!(
             record.state(),
             Some(release::machine::ReleaseState::Activated)
@@ -184,6 +201,120 @@ fn activate_and_rollback_beside_a_running_activation_exit_75_and_activating_name
     let out = install.release(&["activating"]);
     let answered: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answered["sha"], SHA);
+}
+
+/// Gives the release a registry key no layer holds and a delta, in `file`, setting it to `value`.
+fn declare_new_key(install: &Install, file: &str, value: &str) {
+    let rel = install.dir.join("releases").join(&install.sha);
+    let conf_d = rel.join("spira/conf.d");
+    let shipped = std::fs::read_link(&conf_d).unwrap();
+    std::fs::remove_file(&conf_d).unwrap();
+    std::fs::create_dir(&conf_d).unwrap();
+    for f in std::fs::read_dir(shipped).unwrap() {
+        let f = f.unwrap();
+        if f.path().is_file() {
+            std::fs::copy(f.path(), conf_d.join(f.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        conf_d.join("SPIRA_ZZ_NEW_URL"),
+        "TYPE=string\nGROUP=metrics\nDOC=d\nSCHEMA=No default.\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT.\nSPIRA_CONF_DEFAULT_EOF\n",
+    )
+    .unwrap();
+    let delta = rel.join("spira").join(file);
+    std::fs::create_dir_all(delta.parent().unwrap()).unwrap();
+    std::fs::write(delta, format!("[spira]\nzz_new_url = \"{value}\"\n")).unwrap();
+    install.seal();
+}
+
+fn assert_key_is_live(install: &Install, value: &str) {
+    let live = std::fs::read_to_string(install.dir.join("base.toml")).unwrap();
+    let live: toml::Value = live.parse().unwrap();
+    assert_eq!(live["spira"]["zz_new_url"].as_str(), Some(value));
+}
+
+/// Activates a release whose registry declares a key no layer holds.
+fn a_new_delta_key_is_written_before_anything_reads_without_it(file: &str, value: &str) {
+    let install = Install::new();
+    declare_new_key(&install, file, value);
+
+    let out = install.activate();
+
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!said.contains("is not declared"), "{said}");
+    install.assert_activated(out);
+    assert_key_is_live(&install, value);
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=t", "-c", "user.email=t@fixture.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test_id(tzuc3c6)]
+#[test]
+fn an_empty_new_key_from_the_base_delta_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it("config-delta.toml", "");
+}
+
+#[test_id(t98xz9m)]
+#[test]
+fn an_empty_new_key_from_a_delta_fragment_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it("config-delta.d/x.toml", "");
+}
+
+#[test_id(tk5lbr1)]
+#[test]
+fn a_non_empty_new_key_is_written_before_it_is_needed() {
+    a_new_delta_key_is_written_before_anything_reads_without_it(
+        "config-delta.d/x.toml",
+        "http://fixture.invalid",
+    );
+}
+
+/// With no `--repo` the checkout comes from the repo registry, and a standing hotfix is checked there.
+#[test_id(taxj6w2)]
+#[test]
+fn a_checkout_named_only_by_the_registry_is_found_while_a_delta_key_is_still_unwritten() {
+    let dir = TempDir::new("activate-child");
+    let repo = dir.join("checkout");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "the hotfix"],
+    );
+    let sha = git(&repo, &["rev-parse", "HEAD"]);
+    let install = Install::of(dir, &sha);
+    let mut doc = spira_config::load(&install.dir.join("base.toml")).unwrap();
+    doc.repo.get_mut("spira").unwrap().path = repo.display().to_string();
+    let map = spira_config::repos::map_path_at(install.dir.path());
+    std::fs::write(&map, spira_config::repos::render_map(&doc)).unwrap();
+    let mut layer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(install.dir.join("override.toml"))
+        .unwrap();
+    writeln!(layer, "repo_map = \"{}\"", map.display()).unwrap();
+    let state = install.dir.join("run/release");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("hotfix"),
+        format!("sha {sha}\nreason r\nat 2000-01-01T00:00:00Z\n"),
+    )
+    .unwrap();
+    declare_new_key(&install, "config-delta.d/x.toml", "");
+
+    let out = install.release(&["activate", &sha, "--landed-ref", "main", "--settle", "0"]);
+
+    install.assert_activated(out);
+    assert_key_is_live(&install, "");
 }
 
 /// The hold must be one a second locker is refused by, or the case proves nothing.

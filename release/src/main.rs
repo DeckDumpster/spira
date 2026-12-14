@@ -164,17 +164,29 @@ fn fail_err(m: String) -> (u8, String) {
     (1, m)
 }
 
+/// `--repo`, else the home repo's checkout, as the registry `env` names answers it.
+fn checkout_for(a: &Args, env: &config::Env) -> Option<PathBuf> {
+    release::repo::resolve(a.repo.as_deref().map(Path::new), env)
+        .or_else(|| a.repo.clone())
+        .or_else(|| {
+            env.get("SPIRA_REPO")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
 /// [`Config::resolve`], except that `verify` and `activate` of a release resolve against that
 /// release's registry, and the layers with its own config delta already applied: this binary is
 /// the new release's, its registry requires the keys the delta adds, and `activate` is what writes them.
 /// The real spec stays in `env`, so units are still rendered with, and the delta still applied
-/// to, the files in force.
+/// to, the files in force. The checkout comes back too when the config had to be staged: the
+/// repo registry refuses the files in force for the same reason.
 fn resolve_config(
     a: &Args,
     env: &config::Env,
     cmd: &str,
     rest: &[String],
-) -> Result<Config, String> {
+) -> Result<(Config, Option<Option<PathBuf>>), String> {
     let staged = match (
         cmd,
         rest.first(),
@@ -184,14 +196,7 @@ fn resolve_config(
             release::config_delta::staged_for_resolution(spec, a.flags.releases.as_deref(), sha)?
         }
         ("build", Some(commit), Some(spec)) => {
-            let repo = release::repo::resolve(a.repo.as_deref().map(Path::new), env)
-                .or_else(|| a.repo.clone())
-                .or_else(|| {
-                    env.get("SPIRA_REPO")
-                        .filter(|s| !s.is_empty())
-                        .map(PathBuf::from)
-                })
-                .unwrap_or_else(|| PathBuf::from("."));
+            let repo = checkout_for(a, env).unwrap_or_else(|| PathBuf::from("."));
             release::config_delta::staged_for_commit(&RealGit, spec, &repo, commit)?
         }
         _ => None,
@@ -212,10 +217,14 @@ fn resolve_config(
         None => Config::resolve(&a.flags, env),
     };
     let Some((dir, spec)) = staged else {
-        return resolve();
+        return Ok((resolve()?, None));
     };
     std::env::set_var("SPIRA_TOML", &spec);
-    let cfg = resolve();
+    let cfg = resolve().map(|cfg| {
+        let mut staged_env = env.clone();
+        staged_env.insert(spira_config::process::TOML_ENV.into(), spec.clone());
+        (cfg, Some(checkout_for(a, &staged_env)))
+    });
     std::env::set_var(
         "SPIRA_TOML",
         env.get("SPIRA_TOML")
@@ -612,15 +621,11 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
     if let (true, Ok(toml)) = (cmd == "install-tarball", spira_config::process::spec()) {
         env.insert(spira_config::process::TOML_ENV.into(), toml);
     }
-    let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
+    let (cfg, staged_repo) = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
     let repo = || {
-        release::repo::resolve(a.repo.as_deref().map(Path::new), &env)
-            .or_else(|| a.repo.clone())
-            .or_else(|| {
-                env.get("SPIRA_REPO")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-            })
+        staged_repo
+            .clone()
+            .unwrap_or_else(|| checkout_for(&a, &env))
     };
     match cmd.as_str() {
         "build" => {
