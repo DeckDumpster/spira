@@ -731,8 +731,7 @@ struct Drafted {
     sectioned: bool,
     /// The fingerprint of this draft's title and digest when it was admitted unchecked because a stop is not held.
     unchecked: Option<String>,
-    /// The request's source is a trusted GitHub issue, so nothing of the source check or the
-    /// steward holds it.
+    /// The request's source is a trusted GitHub issue, so the steward holds nothing of it.
     from_issue: bool,
 }
 
@@ -911,12 +910,7 @@ fn skuld_gate(
             })
     })?;
     let mut unchecked = None;
-    let rostered = if from_issue {
-        Ok(false)
-    } else {
-        source_check_rostered()
-    };
-    match rostered {
+    match source_check_rostered() {
         Err(e) => {
             return Err(cannot_tell(&format!(
                 "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
@@ -940,7 +934,10 @@ fn skuld_gate(
                     &judged.title,
                     &judged.digest,
                 ) => {}
-                _ if stop => unchecked = Some(bead::source_check::fingerprint(&[judged])),
+                // An operator's issue is built only as checked, however urgent.
+                _ if stop && !from_issue => {
+                    unchecked = Some(bead::source_check::fingerprint(&[judged]))
+                }
                 found => {
                     let seen = match found {
                         Some(call) => format!("{} over this draft", call.text()),
@@ -6803,6 +6800,10 @@ mod tests {
     /// `unchecked(Some(Gaps(2)))` with `external_ref` and `description` on the request.
     fn gapped_request(external_ref: &str, description: &str) -> &'static str {
         let row = unchecked(Some(bead::source_check::Call::Gaps(2)));
+        with_ref(row, external_ref, description)
+    }
+
+    fn with_ref(row: &str, external_ref: &str, description: &str) -> &'static str {
         let mut v: serde_json::Value = serde_json::from_str(row).unwrap();
         v[0]["external_ref"] = external_ref.into();
         v[0]["description"] = description.into();
@@ -6833,22 +6834,44 @@ mod tests {
         (file_titled(dir.path(), "T", "", Some("1"), &args), d)
     }
 
-    #[test_id(txpw253)]
+    #[test_id(thby67b)]
     #[test]
-    fn a_draft_of_an_issue_sourced_request_files_over_gaps_and_without_a_steward_verdict() {
+    fn a_draft_of_an_issue_sourced_request_is_refused_over_gaps_and_filed_over_a_match() {
         for (held, description, origin) in [
             ("github:o/r#7", "", ""),
             ("", "Redraft of: sp-orig\n", "github:o/r#7"),
         ] {
             let (rc, d) = file_gapped(gapped_request(held, description), origin);
+            assert_eq!(rc, 2, "{held}{origin}: {}", said());
+            assert!(!created(&d), "{:?}", sent(&d));
+            assert!(
+                said().contains("holds gaps 2 over this draft"),
+                "{}",
+                said()
+            );
+
+            let matched = unchecked(Some(bead::source_check::Call::Match));
+            let (rc, d) = file_gapped(with_ref(matched, held, description), origin);
             assert_eq!(rc, 0, "{held}{origin}: {}", said());
+            assert!(created(&d) && passes(&d) == 0, "{:?}", sent(&d));
             let sent = sent(&d);
             let pass = sent
                 .iter()
                 .find(|a| a[1] == "create" && a.iter().any(|x| x == "Steward pass: sp-new"))
                 .unwrap_or_else(|| panic!("the item is read once filed: {sent:?}"));
             assert!(pass.iter().all(|a| a != "--depends-on"), "{pass:?}");
-            assert_eq!(passes(&d), 0, "{sent:?}");
+        }
+    }
+
+    #[test_id(tzce5fe)]
+    #[test]
+    fn an_issue_sourced_draft_is_not_filed_unchecked_however_urgent() {
+        for extra in [&["--express"][..], &["--submitted", "--tip", TIP][..]] {
+            rostered();
+            let row = with_ref(unchecked(None), "github:o/r#7", "");
+            let (rc, d) = file_titled_from(row, "T", extra);
+            assert_eq!(rc, 2, "{extra:?}: {}", said());
+            assert!(!created(&d), "{extra:?}: {:?}", sent(&d));
         }
     }
 
@@ -7018,13 +7041,13 @@ mod tests {
         (rc, d)
     }
 
-    #[test_id(tj5djz7)]
+    #[test_id(torzm0g)]
     #[test]
-    fn a_replacement_from_an_issue_is_applied_unchecked_marked_drafted_and_read_by_the_steward() {
+    fn a_replacement_from_an_issue_is_applied_on_a_match_marked_drafted_and_read_by_the_steward() {
         rostered();
         TEST_BRIEF.with(|b| b.set(Some("brief")));
         let dir = testkit::TempDir::new("bead-issue-replacement");
-        let row = replacing_with("sp-f", "## Build\nthe thing", false);
+        let row = replacing_with("sp-f", "## Build\nthe thing", true);
         let request = row.replacen(
             "\"id\":\"sp-req\"",
             "\"id\":\"sp-req\",\"external_ref\":\"github:o/r#7\"",

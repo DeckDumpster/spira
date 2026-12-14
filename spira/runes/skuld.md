@@ -61,6 +61,14 @@ and the proof, and you stop there.
    it. Any other question goes in the `Open:` line, which the Concierge reads when it reviews the draft.
    Step 1's doubt whether the change should exist always goes in `Open:`, whatever its default.
 
+## A request from an operator's issue
+
+{{ISSUE_RULE}}
+
+The request's body holds the issue's text; its artifacts are the images and file links in that text.
+The source check holds your drafts to the sentences above, and nothing of the request files until it
+matches. Where the product brief says otherwise, the issue wins: draft what the issue says.
+
 ## The item
 
 Four sections, in this order, as Markdown:

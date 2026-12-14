@@ -46,8 +46,8 @@ drafts owed or the request's labels change, and the request's line names the ref
 
 The line also says where the source check stands for the request: not in force where `source-check`
 is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
-pass was called; `gaps` with the failing rows of the ledger; or clear. A chain's third round with `gaps` raises one operator ask,
-once, and the line names it. The chain is read from the origins the redrafts name, listed only while
+pass was called; `gaps` with the failing rows of the ledger; or clear. A chain's third round with `gaps` raises one ask, to the operator
+or, for an issue-sourced request, the Concierge; the line names it. The chain is read from the origins the redrafts name, listed only while
 a request holds `gaps` and something unknown to the last listing moved.
 
 Where `source-check` is rostered and finds `gaps` before the chain's third round, the look files the
@@ -64,11 +64,10 @@ the same way, until the draft is filed. Both calls are journaled before they are
 that stops among them is finished by a later one.
 
 A request whose source is a GitHub issue the intake trusted (a `github:` ref on it or on its
-redraft origin, never `github-untrusted:`) is filed as soon as it is DONE: the check and the
-steward hold nothing of it, whatever the roster says. The source check is still called, over its
-filed drafts too, and its verdict and failing rows are noted on each filed item through `work
-skuld-note`, once per set of verdicts, including a verdict recorded after the item was filed.
-Gaps over it redraft nothing, decline nothing and raise no operator ask.
+redraft origin, never `github-untrusted:`) is checked, held, redrafted and declined like any
+other, and waits on no steward verdict. The one difference: the third round of its chain asks the
+Concierge, naming the request, the issue and the failing rows, and no step of the chain asks the
+operator.
 
 Where `source-check` is rostered, a review that would replace a follow-up's body and an amendment
 are not applied at `work done`: the request records each under `skuld_held.*` and the follow-up is

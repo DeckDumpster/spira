@@ -516,13 +516,89 @@ fn every_ledger_row_form_the_prompt_lists_is_one_the_verdict_accepts() {
         ("<step>", "s"),
         ("passes|fails", "passes"),
         ("<text>", "x"),
+        ("<url>", "first"),
+        ("<the draft line naming it>", "first draft line"),
+        (
+            "<a draft line naming a starting point other than a file the issue links>",
+            "second draft line",
+        ),
     ]
     .iter()
     .fold(sc::LEDGER_FORMS.join("\n"), |rows, (slot, filled)| {
         rows.replace(slot, filled)
     });
     assert!(!rows.contains('<'), "an unfilled slot: {rows}");
-    say(&mut fake, &["gaps", "5"], &rows).unwrap();
+    say(&mut fake, &["gaps", "7"], &rows).unwrap();
+}
+
+/// A pass over an issue embedding one image and linking one file, draft A naming the file.
+fn issue_of_two_artifacts() -> Fake {
+    let mut fake = Fake::pass("![v](https://example.com/v.png)\n[m](https://example.com/m.html)");
+    let request = fake.rows.get_mut("sp-req").unwrap();
+    request.external_ref = "github:o/r#7".into();
+    session_notes(
+        request,
+        "### Draft: A\n\nStart from https://example.com/m.html\nUse the shared cards\n\n".into(),
+    );
+    fake
+}
+
+#[test_id(tv1h93c)]
+#[test]
+fn a_verdict_on_an_issue_walks_every_artifact_and_counts_the_unnamed_and_other_starts() {
+    let mut fake = issue_of_two_artifacts();
+    let named = [
+        "requirement: \"v\" | delivered | \"Use the shared cards\"",
+        "artifact: https://example.com/m.html | named | \"Start from https://example.com/m.html\"",
+    ];
+    let (code, why) = say(&mut fake, &["match"], &ledger(&named)).unwrap_err();
+    assert_eq!(code, REFUSED);
+    assert!(why.contains("https://example.com/v.png"), "{why}");
+    let misquoted = "artifact: https://example.com/v.png | named | \"Use the shared cards\"";
+    let (_, why) = say(
+        &mut fake,
+        &["match"],
+        &ledger(&[named[0], named[1], misquoted]),
+    )
+    .unwrap_err();
+    assert!(why.contains("does not name the artifact's URL"), "{why}");
+    assert!(recorded(&fake).is_empty());
+
+    let rows = ledger(&[
+        named[0],
+        named[1],
+        "artifact: https://example.com/v.png | unnamed",
+        "start: \"Use the shared cards\"",
+    ]);
+    say(&mut fake, &["gaps", "2"], &rows).unwrap();
+    assert_eq!(
+        sc::failing_rows(&recorded(&fake)[0].ledger),
+        [
+            "artifact unnamed: https://example.com/v.png",
+            "another starting point: Use the shared cards",
+        ]
+    );
+    let printed = recorded_on("sp-req", &fake).unwrap();
+    assert!(
+        printed.contains("FAIL artifact | unnamed | https://example.com/v.png")
+            && printed.contains("     artifact | named | https://example.com/m.html")
+            && printed.contains("FAIL start | \"Use the shared cards\""),
+        "{printed}"
+    );
+}
+
+#[test_id(t98d93u)]
+#[test]
+fn the_packet_lists_an_issues_artifacts_and_no_other_sources() {
+    let out = shown(&issue_of_two_artifacts());
+    assert!(
+        out.contains("# The issue's artifacts\n\n- https://example.com/v.png\n- https://example.com/m.html\n"),
+        "{out}"
+    );
+    let mut bare = Fake::pass("No links.");
+    bare.rows.get_mut("sp-req").unwrap().external_ref = "github:o/r#7".into();
+    assert!(shown(&bare).contains("# The issue's artifacts\n\nnone:"));
+    assert!(!shown(&designed()).contains("artifacts"));
 }
 
 #[test_id(td53wsk)]
