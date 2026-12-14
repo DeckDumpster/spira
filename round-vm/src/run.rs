@@ -607,6 +607,7 @@ macro_rules! unit_env_words {
         SCCACHE_WEBDAV_ENDPOINT="${SCCACHE_WEBDAV_ENDPOINT:-}" SCCACHE_WEBDAV_KEY_PREFIX="${SCCACHE_WEBDAV_KEY_PREFIX:-}" \
         ${SPIRA_TEST_DOCKER_HOST:+SPIRA_TEST_DOCKER_HOST="$SPIRA_TEST_DOCKER_HOST"} \
         ${SPIRA_TEST_DOCKER_BIN:+SPIRA_TEST_DOCKER_BIN="$SPIRA_TEST_DOCKER_BIN"} \
+        ${ROUND_TEST_DOCKER_LOCKED:+ROUND_TEST_DOCKER_LOCKED="$ROUND_TEST_DOCKER_LOCKED"} \
         ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR="$CARGO_TARGET_DIR"} \
         GIT_AUTHOR_NAME=round GIT_AUTHOR_EMAIL=round@spira GIT_COMMITTER_NAME=round GIT_COMMITTER_EMAIL=round@spira \
         "#)
@@ -629,16 +630,22 @@ pub(crate) use unit_env_fn;
 pub(crate) use unit_env_words;
 
 /// `test_docker_ready` returns 3 (not judged) when a tree declaring the need has no rootless
-/// daemon. `daemon_tests` runs the declaring tests, and only their process is handed it.
+/// daemon. `daemon_tests` runs the declaring tests, and only their process is handed it; it
+/// returns 75 (not judged) when another client keeps the daemon past the wait.
 macro_rules! test_docker_fn {
     () => {
         concat!(
+            spira_config::test_daemon_lock_fns!(),
             "test_docker_ready() {\n    daemon_host= daemon_bin=\n    grep -qs '^docker-rootless' round-vm/Cargo.toml || return 0\n    daemon_host=\"${ROUND_TEST_DOCKER_HOST:-",
             system_paths::round_docker_host!(),
             r#"}"
     daemon_bin="${ROUND_TEST_DOCKER_BIN:-}"
     local out client="${daemon_bin:+$daemon_bin/}docker"
+    test_daemon_lock "$daemon_host" "a round's daemon probe ${round_batch:-}" "#,
+            spira_config::test_daemon_wait_secs!(),
+            r#" || return 3
     out="$(timeout 5 "$client" -H "$daemon_host" info --format '{{.SecurityOptions}}' 2>&1)" || true
+    test_daemon_unlock
     case "$out" in
         *name=rootless*) ;;
         *) echo "round-vm: FAULT: need docker-rootless: docker at $daemon_host: ${out##*$'\n'}" >&2; return 3 ;;
@@ -647,15 +654,23 @@ macro_rules! test_docker_fn {
 daemon_tests() {
     [ -n "$daemon_host" ] || return 0
     local rc=0
+    test_daemon_lock "$daemon_host" "a round's daemon tests ${round_batch:-}" "#,
+            spira_config::test_daemon_wait_secs!(),
+            r#" || return
     SPIRA_TEST_DOCKER_HOST="$daemon_host" SPIRA_TEST_DOCKER_BIN="$daemon_bin" test_env "#,
             spira_config::unit_tier_integration!(
                 "\"$HOME/round-nextest.toml\"",
                 "unittest",
                 "$daemon_scope"
             ),
-            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" || rc=$?
+            r#" --features round-vm/docker-rootless -E 'test(~rootless_docker::)' --no-tests=fail "$@" 9<&- || rc=$?
     "${daemon_bin:+$daemon_bin/}docker" -H "$daemon_host" system prune --force --volumes >&2 || true
+    test_daemon_unlock
     return "$rc"
+}
+# A daemon never got (75) is no verdict, so it replaces no red.
+daemon_rc() {
+    if [ "$2" -eq 75 ] && [ "$1" -ne 0 ]; then echo "$1"; else echo "$2"; fi
 }
 "#
         )
@@ -1152,7 +1167,12 @@ last_binary() {
 test_phase_bound() {
     local pid="$1" secs="$2" log="$3" hung="$4" label="$5" guard="$6" end running
     end=$(( $(date +%s) + secs ))
-    while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
+    while kill -0 "$pid" 2>/dev/null; do
+        # A wait for another client of the test daemon has its own deadline and is not this phase's time.
+        [ -z "${test_daemon_waiting:-}" ] || [ ! -e "$test_daemon_waiting" ] || end=$(( $(date +%s) + secs ))
+        [ "$(date +%s)" -lt "$end" ] || break
+        sleep 2
+    done
     kill -0 "$pid" 2>/dev/null || return 0
     running="$(last_binary "$log")"
     log_line "$hung" "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed"
@@ -1519,7 +1539,8 @@ if [ -n "$only" ]; then
         test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" > ~/round-integration-tests.log 2>&1 || rc=$?
-        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$?
+        daemon_scope=--workspace daemon_tests >> ~/round-integration-tests.log 2>&1 || rc=$(daemon_rc "$rc" $?)
+        [ "$rc" -ne 75 ] || { phase_failed integration-tests 75; kill "$sampler_pid" 2>/dev/null; exit 3; }
         write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
@@ -1590,13 +1611,15 @@ else
     kill "$sampler_pid" 2>/dev/null
     exit 1
 fi
+test_daemon_waiting="$HOME/round-daemon-waiting"
+rm -f "$test_daemon_waiting"
 test_docker_ready || { kill "$sampler_pid" 2>/dev/null; exit 3; }
 integ_cargo() {
     local rc=0
     test_env "#,
     spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"),
     r#" || rc=$?
-    daemon_scope=--workspace daemon_tests || rc=$?
+    daemon_scope=--workspace daemon_tests || rc=$(daemon_rc "$rc" $?)
     return "$rc"
 }
 : > ~/round-integration-tests.log
@@ -1680,6 +1703,12 @@ fi
 if kill -0 "$integ_pid" 2>/dev/null; then echo "round-vm: INTEGRATION-TESTS: waiting (suites done, integration tests still running)" >&2; fi
 test_phase_bound "$integ_pid" "$post_guard" ~/round-integration-tests.log "$integ_hung" INTEGRATION-TESTS integration-post
 wait "$integ_pid"; integ_rc=$?
+if [ "$integ_rc" -eq 75 ] && [ "$rc" -eq 0 ]; then
+    phase_failed integration-tests 75
+    tail -n 5 ~/round-integration-tests.log >&2
+    kill "$sampler_pid" 2>/dev/null
+    exit 3
+fi
 integ_secs=$(( $(cat "$integ_end" 2>/dev/null || date +%s) - integ_t0 ))
 wait "$integ_stream_pid"
 [ ! -s "$integ_hung" ] || [ "$integ_rc" -ne 0 ] || integ_rc=1
@@ -1688,6 +1717,8 @@ write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
 if [ "$integ_rc" -eq 0 ]; then
     echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log | paste -sd+) tests)" >&2
+elif [ "$integ_rc" -eq 75 ]; then
+    echo "round-vm: INTEGRATION-TESTS: the daemon tests did not run, the daemon stayed held; the suites' red stands" >&2
 else
     phase_failed integration-tests "$integ_rc"
     echo "round-vm: INTEGRATION-TESTS: FAIL (integration run rc=$integ_rc):" >&2
@@ -6297,13 +6328,28 @@ mod tests {
                 );
                 let script = format!(
                     "set -uo pipefail\nphase() {{ :; }}\nphase_failed() {{ :; }}\nwrite_round_nextest_config() {{ :; }}\nwrite_integration_timings() {{ :; }}\ntest_env() {{ echo \"ran $* for=${{SPIRA_TEST_DOCKER_HOST:-}}\"; }}\nkill() {{ echo \"killed $*\"; }}\nonly=integration-tests sampler_pid=sampler\n{}\n{path}\n",
-                    script_fn("test_docker_ready") + &script_fn("daemon_tests"),
+                    [
+                        "test_daemon_holder",
+                        "test_daemon_lock",
+                        "test_daemon_unlock",
+                        "test_docker_ready",
+                        "daemon_tests",
+                    ]
+                    .map(script_fn)
+                    .concat(),
                 );
                 let out = std::process::Command::new("bash")
                     .args(["-c", &script])
                     .current_dir(d.path())
                     .env_clear()
                     .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
+                    // Covered: on a round VM the image's socket directory is real.
+                    .env(
+                        "ROUND_TEST_DOCKER_LOCKED",
+                        std::path::Path::new(image.trim_start_matches("unix://"))
+                            .parent()
+                            .unwrap(),
+                    )
                     .env("HOME", d.path())
                     .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
                     .output()

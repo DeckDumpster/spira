@@ -158,6 +158,8 @@ if [ -n "${SPIRA_TEST_DOCKER_HOST:-}" ]; then
     setenv SPIRA_TEST_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
     setenv SPIRA_CONTAINER_BACKEND docker
     setenv SPIRA_DOCKER_HOST "$SPIRA_TEST_DOCKER_HOST"
+    # The caller holds the daemon's lock, so nothing under it waits for it.
+    [ -z "${ROUND_TEST_DOCKER_LOCKED:-}" ] || setenv ROUND_TEST_DOCKER_LOCKED "$ROUND_TEST_DOCKER_LOCKED"
 fi
 # The client a host round names, when the system directories hold none.
 if [ -n "${SPIRA_TEST_DOCKER_BIN:-}" ]; then

@@ -227,7 +227,7 @@ integration)
     if [ -n "$run_daemon" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 100 ]; }; then
         CARGO_TARGET_DIR="$HOME/attr-target" daemon_tests $theirs 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
         drc=${PIPESTATUS[0]}
-        [ "$drc" -eq 0 ] || rc=$drc
+        [ "$drc" -eq 0 ] || rc=$(daemon_rc "$rc" "$drc")
     fi
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi

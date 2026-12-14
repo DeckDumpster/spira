@@ -58,12 +58,22 @@ fn entry_of(req: &RunRequest) -> String {
         .iter()
         .any(|(k, v)| k == "SPIRA_DOCKER_HOST" && v == image_daemon)
         .then(|| r#""PATH=${ROUND_TEST_DOCKER_BIN:+$ROUND_TEST_DOCKER_BIN:}$PATH""#.to_string());
-    std::iter::once("env".to_string())
+    let holds_daemon = host_client.is_some();
+    let entry = std::iter::once("env".to_string())
         .chain(host_client)
         .chain(env)
         .chain(req.argv.iter().map(|a| shell_word(a)))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if !holds_daemon {
+        return entry;
+    }
+    format!(
+        "{}test_daemon_lock \"${{ROUND_TEST_DOCKER_HOST:-{image_daemon}}}\" 'a testenv tier entry' {} || exit\n\
+         {entry} 9<&-\nrc=$?\ntest_daemon_unlock\nexit $rc",
+        spira_config::test_daemon_lock_fns!(),
+        spira_config::test_daemon_wait_secs!(),
+    )
 }
 
 fn round_vm_args(req: &RunRequest, repo: &str, results: &Path) -> Vec<String> {
@@ -242,6 +252,9 @@ mod tests {
         let mut req = request(dir.path());
         req.env = env_of_needs(&["docker-rootless".into()]);
         req.argv = vec!["printenv".into(), "SPIRA_DOCKER_HOST".into()];
+        let image_dir = Path::new(system_paths::round_docker_host!().trim_start_matches("unix://"))
+            .parent()
+            .unwrap();
         for (named, expected) in [
             (None, system_paths::round_docker_host!()),
             (
@@ -252,6 +265,8 @@ mod tests {
             let out = Command::new("bash")
                 .args(["-c", &entry_of(&req)])
                 .env_remove("ROUND_TEST_DOCKER_HOST")
+                // Covered: on a round VM the image's socket directory is real.
+                .env("ROUND_TEST_DOCKER_LOCKED", image_dir)
                 .envs(named.map(|h| ("ROUND_TEST_DOCKER_HOST", h)))
                 .output()
                 .unwrap();
