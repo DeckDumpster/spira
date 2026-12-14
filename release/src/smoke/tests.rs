@@ -2,6 +2,7 @@
 
 use super::local::{run_local, LocalArgs};
 use super::*;
+use crate::symbols::tests::verneed_image;
 use std::cell::{Cell, RefCell};
 use testkit::TempDir;
 
@@ -19,6 +20,23 @@ struct Fake {
     sentinel_unit: bool,
     scheduler_fires: bool,
     conf_fails: bool,
+    /// What `round-vm driver` says natively, and it and `work` say under the oldest glibc:
+    /// (exit, stdout, stderr).
+    native_driver: (i32, &'static str, &'static str),
+    floor_driver: (i32, &'static str, &'static str),
+    floor_work: (i32, &'static str, &'static str),
+}
+
+const DRIVER: (i32, &str, &str) = (0, "release=0.1.0\ncontract=abc123\n", "");
+const LOADER: &str =
+    "round-vm: libc.so.6: weak version `GLIBC_2.39' not found (required by round-vm)\n";
+
+fn said((rc, out, err): (i32, &str, &str)) -> Out {
+    Out {
+        rc,
+        text: format!("{out}{err}"),
+        out: out.into(),
+    }
 }
 
 impl Fake {
@@ -36,6 +54,9 @@ impl Fake {
             sentinel_unit: false,
             scheduler_fires: true,
             conf_fails: false,
+            native_driver: DRIVER,
+            floor_driver: DRIVER,
+            floor_work: (0, "# work\n", ""),
         }
     }
 
@@ -69,6 +90,10 @@ impl Fake {
             }
             ("systemctl", ["--user", "show", ..]) => ok("ActiveState=failed\nResult=exit-code\n"),
             ("systemctl", _) => ok(""),
+            ("podman", [.., "getconf", "GNU_LIBC_VERSION"]) => ok("glibc 2.35\n"),
+            ("podman", [.., "/spira-bin/round-vm", "driver"]) => said(self.floor_driver),
+            ("podman", [.., "/spira-bin/work", "prime"]) => said(self.floor_work),
+            (p, ["driver"]) if p.ends_with("bin/round-vm") => said(self.native_driver),
             (p, ["install-tarball", ..]) if p.ends_with("release") => {
                 self.clock.set(self.clock.get() + self.install_secs);
                 Out { rc: self.install_rc, text: "install: unit file refused\nstderr line two\n".into(), out: String::new() }
@@ -122,6 +147,11 @@ fn opts(root: &TempDir) -> Opts {
     std::fs::create_dir_all(root.join("tmp")).unwrap();
     std::fs::write(root.join("a.tar.gz"), "tb").unwrap();
     std::fs::write(root.join("managed-settings.json"), "{}").unwrap();
+    let bin = root.join("tmp/releases/current/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["round-vm", "work"] {
+        std::fs::write(bin.join(name), verneed_image(&[("GLIBC_2.35", false)])).unwrap();
+    }
     Opts {
         tarball: root.join("a.tar.gz"),
         agent: None,
@@ -226,6 +256,7 @@ fn a_failed_install_fails_with_the_commands_whole_output_and_later_checks_not_re
         "spira-install",
         "doctor",
         "world",
+        "glibc",
         "item filed",
         "claimed",
         "built",
@@ -575,6 +606,17 @@ fn smoke_local_hands_the_inner_smoke_a_tarball_install_tarball_accepts() {
     };
     local_run(&h);
     let log = h.log.borrow();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("make ") && l.ends_with("release-bins")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l.contains("build-tarball.sh")
+                && l.contains("--target x86_64-unknown-linux-gnu")),
+        "{log:?}"
+    );
     let tarball_in = |line: &str| {
         line.split_whitespace()
             .find(|w| w.ends_with(".tar.gz"))
@@ -895,4 +937,130 @@ fn smoke_annotate_reads_the_log_and_refuses_a_missing_path_or_no_path() {
     assert_eq!(annotate::main(&arg(&log)), 0);
     assert_eq!(annotate::main(&arg(&root.path().join("absent.log"))), 2);
     assert_eq!(annotate::main(&[]), 2);
+}
+
+/// The FAIL record of the glibc check, and the verdict's code.
+fn glibc_fail(f: &Fake, o: &Opts) -> (u8, String) {
+    let v = run(f, o).unwrap();
+    let t = text(&v);
+    assert!(
+        t.contains("  ok    landed"),
+        "the loop is still proven: {t}"
+    );
+    let record = t
+        .split("  FAIL  glibc: ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no glibc FAIL: {t}"))
+        .split("\n  ok    ")
+        .next()
+        .unwrap()
+        .to_string();
+    (v.code(), record)
+}
+
+#[test_id(toojia0)]
+#[test]
+fn a_loader_warning_from_the_driver_under_the_oldest_glibc_is_fail_carrying_it() {
+    let root = TempDir::new("smoke-glibc-loader");
+    let f = Fake {
+        floor_driver: (DRIVER.0, DRIVER.1, LOADER),
+        ..Fake::new()
+    };
+    let (code, record) = glibc_fail(&f, &opts(&root));
+    assert_eq!(code, 1);
+    for want in ["/spira-bin/round-vm driver", "exit 0", LOADER.trim_end()] {
+        assert!(record.contains(want), "{want}: {record}");
+    }
+}
+
+#[test_id(tq061or)]
+#[test]
+fn a_driver_contract_missing_or_different_under_the_oldest_glibc_is_fail_naming_both() {
+    for (stdout, got) in [
+        ("release=0.1.0\n", "no contract= line"),
+        ("release=0.1.0\ncontract=fff999\n", "fff999"),
+    ] {
+        let root = TempDir::new("smoke-glibc-contract");
+        let f = Fake {
+            floor_driver: (0, stdout, ""),
+            ..Fake::new()
+        };
+        let (code, record) = glibc_fail(&f, &opts(&root));
+        assert_eq!(code, 1);
+        assert!(
+            record.contains(&format!("abc123 on this host, {got} under glibc 2.35")),
+            "{record}"
+        );
+    }
+}
+
+#[test_id(tcyc2mt)]
+#[test]
+fn the_same_contract_under_a_different_release_line_passes() {
+    let root = TempDir::new("smoke-glibc-release");
+    let f = Fake {
+        floor_driver: (0, "release=9.9.9\ncontract=abc123\n", ""),
+        ..Fake::new()
+    };
+    let t = text(&run(&f, &opts(&root)).unwrap());
+    assert!(t.contains("  ok    glibc"), "{t}");
+}
+
+#[test_id(tu1y2vu)]
+#[test]
+fn a_loader_warning_from_work_under_the_oldest_glibc_is_fail() {
+    let root = TempDir::new("smoke-glibc-work");
+    let f = Fake {
+        floor_work: (0, "# work\n", LOADER),
+        ..Fake::new()
+    };
+    let (code, record) = glibc_fail(&f, &opts(&root));
+    assert_eq!(code, 1);
+    assert!(
+        record.contains("/spira-bin/work prime") && record.contains(LOADER.trim_end()),
+        "{record}"
+    );
+}
+
+#[test_id(ty18ulg)]
+#[test]
+fn every_binary_needing_a_newer_glibc_is_named_in_one_fail() {
+    let root = TempDir::new("smoke-glibc-needs");
+    let o = opts(&root);
+    let bin = o.current().join("bin");
+    std::fs::write(bin.join("weakly"), verneed_image(&[("GLIBC_2.39", true)])).unwrap();
+    std::fs::write(
+        bin.join("strongly"),
+        verneed_image(&[("GLIBC_2.35", false), ("GLIBC_2.38", false)]),
+    )
+    .unwrap();
+    std::fs::write(
+        bin.join("abi"),
+        verneed_image(&[("GLIBC_ABI_DT_RELR", false)]),
+    )
+    .unwrap();
+    std::fs::write(bin.join("script"), "#!/bin/sh\n").unwrap();
+    let (code, record) = glibc_fail(&Fake::new(), &o);
+    assert_eq!(code, 1);
+    for want in [
+        "bin/weakly needs GLIBC_2.39, above glibc 2.35",
+        "bin/strongly needs GLIBC_2.38, above glibc 2.35",
+        "bin/abi needs GLIBC_ABI_DT_RELR",
+    ] {
+        assert!(record.contains(want), "{want}: {record}");
+    }
+    assert!(
+        !record.contains("bin/work") && !record.contains("bin/script"),
+        "{record}"
+    );
+}
+
+#[test_id(t2bthbz)]
+#[test]
+fn the_readme_and_the_release_build_state_the_oldest_glibc_the_check_holds_to() {
+    let (major, minor) = glibc::MIN_GLIBC;
+    let readme = include_str!("../../README.md");
+    assert!(readme.contains(&format!("**glibc {major}.{minor}**")));
+    let makefile = include_str!("../../../Makefile");
+    assert!(makefile.contains(&format!("MIN_GLIBC := {major}.{minor}\n")));
 }

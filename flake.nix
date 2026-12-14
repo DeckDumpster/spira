@@ -83,6 +83,12 @@
             tailscale
           ]);
         };
+        # What `make release-bins` adds to cargo to link against an older glibc. zig 0.15: 0.16
+        # writes C objects (bundled SQLite) that do not link.
+        release-build-env = pkgs.buildEnv {
+          name = "release-build-env";
+          paths = [ pkgs.zig_0_15 pkgs.cargo-zigbuild ];
+        };
         # Test fixtures only: install builds spira-env, which carries no bd.
         spira-dev-env = pkgs.buildEnv {
           name = "spira-dev-env";

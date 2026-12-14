@@ -34,6 +34,20 @@ version_min = ""
 version_probe = "bd --version"
 
 [[dep]]
+name = "zig"
+tier = "dev"
+purpose = "links release binaries against the oldest supported glibc (make release-bins); pinned by flake.nix's release-build-env"
+version_min = ""
+version_probe = "zig version"
+
+[[dep]]
+name = "cargo-zigbuild"
+tier = "dev"
+purpose = "runs cargo with zig as the C compiler and linker (make release-bins); pinned by flake.nix's release-build-env"
+version_min = ""
+version_probe = "cargo-zigbuild --version"
+
+[[dep]]
 name = "git"
 tier = "runtime"
 provider = "spira-env"

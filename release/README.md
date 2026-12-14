@@ -7,6 +7,13 @@ nothing until someone activates it, and a bad activation can be undone. The land
 and the deploy scripts call this program; it calls `git` and `cargo` to build, `systemctl` to restart units,
 `spira-config` for values, and the new release's own `unit-ensure` and `spira-install --channel-plugin`.
 
+## Supported hosts
+
+A published tarball's binaries run on a Linux x86-64 host with **glibc 2.35** or newer. Every tarball
+is built with `make release-bins`, which links against that version, and `release smoke` fails a release
+that asks for more: a `bin/` program needing a newer `GLIBC_` symbol version, weak or strong, or
+`round-vm driver` or `work` not running cleanly in a glibc 2.35 container.
+
 ## Interface
 
 ### Programs
@@ -29,7 +36,7 @@ time").
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and removes the harness's retired status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
-| `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, lands one item with a stub agent, and prints PASS or FAIL. The install starts the metrics units, so the machine needs `podman` in a directory the installed release searches (not merely on the caller's `PATH`) and access to the pinned images. |
+| `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, checks it against the oldest supported glibc (see "Supported hosts"), lands one item with a stub agent, and prints PASS or FAIL. The install starts the metrics units, so the machine needs `podman` in a directory the installed release searches (not merely on the caller's `PATH`) and access to the pinned images. |
 | `smoke-local <tree>` | Builds a tree's tarball, runs `smoke` in a container, and records the `smoke` local pass. A green here does not cover the acceptance machine's own tool layout, which `.github/workflows/acceptance.yml` supplies. |
 
 `round-recert --batch <id> --repo <repo>` runs one certify-then-land pass of an open round in a transient

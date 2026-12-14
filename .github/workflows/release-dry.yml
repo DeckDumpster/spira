@@ -12,6 +12,7 @@ on:
       - '.github/actions/nix/**'
       - '.github/workflows/acceptance-daily.yml'
       - 'spira/build-tarball.sh'
+      - 'Makefile'
       - 'flake.nix'
       - 'flake.lock'
       - 'rust-toolchain.toml'
@@ -27,12 +28,13 @@ jobs:
       - uses: ./.github/actions/release-toolchain
 
       - name: Build
-        run: make build
+        run: make release-bins
 
       - name: Build tarball
         run: |
           tarball=$(bash spira/build-tarball.sh build \
             --workspace . \
+            --target x86_64-unknown-linux-gnu \
             --output /tmp/artifacts \
             --name spira-dry \
             --repo-name dry \

@@ -4,6 +4,7 @@
 
 pub use annotate::main as annotate_main;
 mod annotate;
+pub mod glibc;
 pub mod host;
 mod local;
 #[cfg(test)]
@@ -588,6 +589,7 @@ impl<'h> Smoke<'h> {
         self.command_check("spira-install", &c);
         self.command_check("doctor", &self.tool("doctor"));
         self.world();
+        self.glibc();
     }
 
     fn world(&mut self) {
@@ -856,7 +858,13 @@ pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
 
 impl Smoke<'_> {
     fn install_unreached(&mut self) {
-        for n in ["install-tarball", "spira-install", "doctor", "world"] {
+        for n in [
+            "install-tarball",
+            "spira-install",
+            "doctor",
+            "world",
+            "glibc",
+        ] {
             self.begin(n);
         }
     }
