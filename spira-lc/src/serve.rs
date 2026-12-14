@@ -433,7 +433,7 @@ fn live_task_reads() -> TaskReadsSink {
     })
 }
 
-/// Ends the items the retired persona left, once, before the first request is taken.
+/// Ends the items the retired persona left, once.
 fn retire_ops_items() {
     let Ok(run_dir) = crate::lifecycle_run_dir() else {
         return;
@@ -449,10 +449,11 @@ fn retire_ops_items() {
         })
     });
     let Some(answer) = answer else { return };
-    eprint!("{}{}", answer.stdout, answer.stderr);
     crate::callers::settle_owed_with(&answer.owed, &mut |id, reason| {
         crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason)
     });
+    // Said last: a reader of this line finds the store closes made.
+    eprintln!("{}{}", answer.stderr, answer.stdout.trim_end());
 }
 
 fn live_work() -> Work {
@@ -549,7 +550,6 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: {e}");
         return 2;
     }
-    retire_ops_items();
     let listener = match bind_socket(&socket_path) {
         Ok(l) => l,
         Err(e) => {
@@ -588,6 +588,13 @@ pub fn run(args: &[String]) -> i32 {
     }
     startup.ready(SPANS.get());
     let _serving = publish_serving();
+    // Beside the callers, never before them: a long pass must not hold the start.
+    if let Err(e) = std::thread::Builder::new()
+        .name("lc-retire".into())
+        .spawn(retire_ops_items)
+    {
+        eprintln!("spira-lc serve: the retired items are not ended this start: {e}");
+    }
     let mut seen = None;
     let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
         seen = Some(Instant::now());

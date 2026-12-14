@@ -253,20 +253,7 @@ impl Content for LiveContent {
             spira_config::process::cfg("SPIRA_SCOPE_LABEL")?,
             self.incident_label()?,
         ];
-        let runes = spira_config::runes::rune_names(&home);
-        if runes.is_empty() {
-            return Err("no persona is shipped, so no claim label can be read".into());
-        }
-        Ok(runes
-            .iter()
-            .flat_map(|r| {
-                spira_config::runes::rune_get(&home, r, "RUNE_LABELS", "")
-                    .split(',')
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|l| !l.is_empty() && !shared.contains(l))
-            .collect())
+        crate::retire_ops::claim_labels(&home, &shared)
     }
     /// This installation's map, resolved the way bdq resolves it for a bare process, from this
     /// process's own environment and configuration, and held.

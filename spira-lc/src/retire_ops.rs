@@ -50,6 +50,26 @@ pub fn run(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd, content: &dyn 
     ans
 }
 
+/// Every label a shipped persona claims by, less the `shared` ones. A persona whose labels do not
+/// resolve refuses the whole answer: an empty one would leave its items unprotected.
+pub fn claim_labels(home: &Path, shared: &[String]) -> Result<Vec<String>, String> {
+    let runes = spira_config::runes::rune_names(home);
+    if runes.is_empty() {
+        return Err("no persona is shipped, so no claim label can be read".into());
+    }
+    let mut labels = Vec::new();
+    for rune in &runes {
+        let p = spira_config::runes::rune_predicate(home, rune).map_err(|e| e.to_string())?;
+        labels.extend(
+            p.labels
+                .split(',')
+                .map(str::to_string)
+                .filter(|l| !l.is_empty() && !shared.contains(l)),
+        );
+    }
+    Ok(labels)
+}
+
 /// The live items of the retired lane, in id order.
 fn unfinished(m: &mut dyn Machine, content: &dyn Content) -> Result<Vec<String>, String> {
     let incident = content.incident_label()?;
@@ -113,6 +133,23 @@ pub fn once(run_dir: &Path, pass: impl FnOnce() -> Answer) -> Option<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tzrptgt)]
+    #[test]
+    fn a_persona_whose_claim_label_does_not_resolve_refuses_rather_than_protects_nothing() {
+        let home = testkit::TempDir::new("retire-ops-labels");
+        std::fs::create_dir(home.join("runes")).unwrap();
+        let rune = home.join("runes/mender.rune");
+        std::fs::write(&rune, "RUNE_LABELS=spira,mender-failure\n").unwrap();
+        let shared = ["spira".to_string()];
+        assert_eq!(
+            claim_labels(home.path(), &shared).unwrap(),
+            ["mender-failure"]
+        );
+        std::fs::write(&rune, "RUNE_LABELS=\"$SPIRA_NOWHERE_LABEL\"\n").unwrap();
+        let why = claim_labels(home.path(), &shared).unwrap_err();
+        assert!(why.contains("SPIRA_NOWHERE_LABEL"), "{why}");
+    }
 
     fn answered(code: i32) -> impl FnOnce() -> Answer {
         move || Answer::out(code, "x".into())

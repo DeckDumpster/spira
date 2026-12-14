@@ -66,15 +66,25 @@ fn answer_status(listener: UnixListener) {
 impl FilingStore {
     /// Served until the value drops, with `extra` config keys declared.
     pub fn serving(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
-        FilingStore::served(tag, extra, true)
+        FilingStore::served(tag, extra, true, " ready after ")
+    }
+
+    /// [`serving`](Self::serving), returning once the server's stderr holds `said`.
+    pub fn serving_until(tag: &str, said: &str) -> FilingStore {
+        FilingStore::served(tag, &[], true, said)
     }
 
     /// [`serving`](Self::serving) with no override of the landing contract, which `demo` fails.
     pub fn serving_enforcing_contract(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
-        FilingStore::served(tag, extra, false)
+        FilingStore::served(tag, extra, false, " ready after ")
     }
 
-    fn served(tag: &str, extra: &[(&str, &str)], override_contract: bool) -> FilingStore {
+    fn served(
+        tag: &str,
+        extra: &[(&str, &str)],
+        override_contract: bool,
+        said: &str,
+    ) -> FilingStore {
         let dir = TempDir::new(tag);
         let scheduler = dir.join("scheduler.sock");
         let listener = UnixListener::bind(&scheduler).expect("a socket");
@@ -92,9 +102,18 @@ impl FilingStore {
         let mut store = FilingStore::build(dir, tag, &declared);
         store.override_contract = override_contract;
         store.socket = socket;
-        store.start("serve", Some(" ready after "));
+        store.start("serve", Some(said));
         store.start("work-run", None);
         store
+    }
+
+    /// Stops the server a [`serving`](Self::serving) store started and starts another, returning
+    /// once its stderr holds `said`.
+    pub fn restart_serve(&mut self, said: &str) {
+        let mut old = self.children.remove(0);
+        let _ = old.kill();
+        let _ = old.wait();
+        self.start("serve", Some(said));
     }
 
     /// The store with nothing serving it: each `spira-lc` run opens it itself.

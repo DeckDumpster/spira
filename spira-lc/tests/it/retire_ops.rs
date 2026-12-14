@@ -69,8 +69,24 @@ fn the_unfinished_incident_items_are_dropped_once_and_another_personas_is_left_a
 
 #[test_id(tng0uml)]
 #[test]
-fn a_served_store_runs_the_pass_before_it_answers_its_first_request() {
-    let store = FilingStore::serving("retire-ops-served", &[]);
-    let marker = std::fs::read_to_string(store.dir().join("run/ops-retired")).expect("the marker");
-    assert!(marker.contains("0 item(s) dropped"), "{marker}");
+fn a_served_store_drops_the_items_its_next_start_finds() {
+    let mut store =
+        FilingStore::serving_until("retire-ops-served", "retire-ops-items: 0 item(s) dropped");
+    let one = create(&store, "A unit failed", "incident,spira,repo:demo");
+    let mender = create(
+        &store,
+        "A red suite",
+        "incident,mender-failure,spira,repo:demo",
+    );
+    let before = state(&store, &mender);
+    // The first start found nothing and marked itself done; this box has not retired anything.
+    std::fs::remove_file(store.dir().join("run/ops-retired")).expect("the marker");
+
+    store.restart_serve("retire-ops-items: 1 item(s) dropped");
+
+    assert_eq!(state(&store, &one), "DROPPED");
+    assert_eq!(close_reason(&store, &one), "Ops retired");
+    let history = store.ok(&["history", &one]);
+    assert!(history.contains("spira-lc.serve"), "{history}");
+    assert_eq!(state(&store, &mender), before);
 }
