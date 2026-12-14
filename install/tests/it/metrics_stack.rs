@@ -810,9 +810,12 @@ const ESCALATION_CONTACT: &str = "spira-escalation";
 const ESCALATE_AFTER: &str = "spira_escalate_after";
 const ALERT_PATH_RULE: &str = "spira-alert-path-alive";
 const CONCIERGE_RULE: &str = "spira-concierge-reading";
+/// The one bus rule that fires when its query cannot be evaluated: a store outage is one alarm.
+const STORE_RULE: &str = "spira-metrics-store-unreachable";
 
 /// The runbook rules, each with the labels its bus route groups by beside folder and title.
-pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 11] = [
+pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 12] = [
+    (STORE_RULE, &[]),
     ("spira-release-activate-failed", &["error_class"]),
     ("spira-release-verify-failed", &["error_class"]),
     ("spira-bead-store-error-burst", &[]),
@@ -1000,11 +1003,20 @@ fn format_faults(files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
             if (ping || liveness) && error == "KeepLast" {
                 wrong.push("must not have execErrState: KeepLast".into());
             }
+            if uid == STORE_RULE && error != "Alerting" {
+                wrong.push("must have execErrState: Alerting".into());
+            }
+            if uid != STORE_RULE && !ping && error != "OK" {
+                wrong.push("must have execErrState: OK, so a store outage is one alarm".into());
+            }
             if !wrong.is_empty() {
                 faults.push(format!("{uid} ({file}): {}", wrong.join(", ")));
             }
             uids.push(uid);
         }
+    }
+    if !uids.iter().any(|u| u == STORE_RULE) {
+        faults.push(format!("no rule {STORE_RULE}"));
     }
     for (runbook, rules) in runbooks.iter().filter(|(_, r)| r.len() > 1) {
         faults.push(format!(
@@ -1054,7 +1066,7 @@ fn the_rule_format_check_reports_each_planted_fault() {
     let rule = |uid: &str, edit: &[(&str, &str)]| {
         let mut body = format!(
             "      - uid: {uid}\n        title: t\n        condition: C\n        for: 0s\n        \
-             noDataState: OK\n        execErrState: Error\n        \
+             noDataState: OK\n        execErrState: OK\n        \
              data: [{{ refId: A, model: {{ expr: up }} }}, {{ refId: C }}]\n        \
              annotations: {{ summary: s, runbook: alarm-{uid} }}\n"
         );
@@ -1064,8 +1076,12 @@ fn the_rule_format_check_reports_each_planted_fault() {
         }
         body
     };
+    let store = rule(
+        STORE_RULE,
+        &[("execErrState: OK", "execErrState: Alerting")],
+    );
     let found = |rules: &[String]| {
-        let file = format!("groups:\n  - rules:\n{}", rules.concat());
+        let file = format!("groups:\n  - rules:\n{}{store}", rules.concat());
         format_faults(&[("planted.yaml".to_string(), file)]).1
     };
     assert_eq!(found(&[rule("whole", &[])]), Vec::<String>::new());
@@ -1084,7 +1100,7 @@ fn the_rule_format_check_reports_each_planted_fault() {
         ["b (planted.yaml): is a liveness rule and must have noDataState: Alerting"]
     );
     let ping = format!("        notification_settings: {{ receiver: {ALERT_PATH_CONTACT} }}\n");
-    let pinging = rule("c", &[("execErrState: Error", "execErrState: KeepLast")]) + &ping;
+    let pinging = rule("c", &[("execErrState: OK", "execErrState: KeepLast")]) + &ping;
     assert_eq!(
         found(&[pinging]),
         [
@@ -1095,6 +1111,22 @@ fn the_rule_format_check_reports_each_planted_fault() {
     assert_eq!(
         found(&[rule("d", &[]), rule("e", &[("alarm-e", "alarm-d")])]),
         ["runbook alarm-d is named by d and e"]
+    );
+    assert_eq!(
+        found(&[rule("f", &[("execErrState: OK", "execErrState: Error")])]),
+        ["f (planted.yaml): must have execErrState: OK, so a store outage is one alarm"]
+    );
+    let without = format!("groups:\n  - rules:\n{}", rule("g", &[]));
+    assert_eq!(
+        format_faults(&[("planted.yaml".to_string(), without)]).1,
+        [format!("no rule {STORE_RULE}")]
+    );
+    let silent = format!("groups:\n  - rules:\n{}", rule(STORE_RULE, &[]));
+    assert_eq!(
+        format_faults(&[("planted.yaml".to_string(), silent)]).1,
+        [format!(
+            "{STORE_RULE} (planted.yaml): must have execErrState: Alerting"
+        )]
     );
 }
 

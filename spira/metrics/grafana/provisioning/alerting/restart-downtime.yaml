@@ -9,7 +9,7 @@ groups:
         title: A unit's restart at activation took longer than its bound
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A
@@ -45,7 +45,7 @@ groups:
         title: A unit's restart downtime was pushed without a bound
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

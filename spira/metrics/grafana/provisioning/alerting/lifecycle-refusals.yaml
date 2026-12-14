@@ -10,7 +10,7 @@ groups:
         title: The same lifecycle transition keeps being refused
         condition: C
         noDataState: OK
-        execErrState: Error
+        execErrState: OK
         for: 0s
         data:
           - refId: A

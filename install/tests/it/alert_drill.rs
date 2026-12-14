@@ -694,6 +694,12 @@ fn config_resolve(d: &Drill) {
     set.quiet(UID, "an old failure");
 }
 
+/// The store rule fires only on an evaluation error, so a store that answers leaves it quiet.
+fn metrics_store(d: &Drill) {
+    d.set()
+        .quiet("spira-metrics-store-unreachable", "the store answers");
+}
+
 #[test_id(tefoybh)]
 #[test]
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
@@ -729,4 +735,5 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
     lifecycle_refusals(&drill);
     store_requests(&drill);
     config_resolve(&drill);
+    metrics_store(&drill);
 }
