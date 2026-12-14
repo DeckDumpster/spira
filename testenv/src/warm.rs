@@ -6,6 +6,7 @@
 use crate::fixture::Session;
 use crate::runtime::{ContainerRuntime, ExecRequest};
 use spira_config::testenv_network::Network;
+use spira_config::testenv_security::FixtureSecurity;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -119,15 +120,22 @@ pub fn drop_spare(rt: &dyn ContainerRuntime, owner_dir: &Path, scratch: &Path, i
     }
 }
 
-/// What a spare is recorded as: one booted under another network profile is not current.
+/// What a spare is recorded as: one booted under another network or security profile is not current.
 pub struct SpareTag(String);
 
 impl SpareTag {
-    pub fn new(image_tag: &str, network: Network) -> SpareTag {
-        SpareTag(match network {
-            Network::Default => image_tag.to_string(),
-            Network::Offline => format!("{image_tag}+offline"),
-        })
+    pub fn new(image_tag: &str, network: Network, security: &FixtureSecurity) -> SpareTag {
+        let mut tag = image_tag.to_string();
+        if network == Network::Offline {
+            tag.push_str("+offline");
+        }
+        if let FixtureSecurity::Site(words) = security {
+            // Length-prefixed, so no two argument lists spell one tag.
+            let spelled: String = words.iter().map(|w| format!("{}:{w}", w.len())).collect();
+            let digest = crate::verdict::sha256_hex(spelled.as_bytes());
+            tag.push_str(&format!("+security-{}", &digest[..12]));
+        }
+        SpareTag(tag)
     }
 }
 
@@ -335,7 +343,7 @@ mod tests {
     use std::sync::Arc;
 
     fn tagged(image_tag: &str) -> SpareTag {
-        SpareTag::new(image_tag, Network::Default)
+        SpareTag::new(image_tag, Network::Default, &FixtureSecurity::Builtin)
     }
 
     /// (root, run dir, scratch root, owner dir), the scratch root holding slot 0's checkout.
@@ -497,12 +505,41 @@ mod tests {
                 &owner,
                 0,
                 &slot,
-                &SpareTag::new("t", Network::Offline),
+                &SpareTag::new("t", Network::Offline, &FixtureSecurity::Builtin),
                 None
             ),
             Claim::Cold(_)
         ));
         assert!(rt.purged.lock().unwrap().contains(&name));
+    }
+
+    #[test_id(t2gkh5d)]
+    #[test]
+    fn a_spare_booted_under_another_security_value_is_never_claimed() {
+        let site =
+            |words: &[&str]| FixtureSecurity::Site(words.iter().map(|w| w.to_string()).collect());
+        for (booted, asked) in [
+            (FixtureSecurity::Builtin, site(&["--privileged"])),
+            (site(&["--privileged"]), FixtureSecurity::Builtin),
+            (
+                site(&["--cap-add", "SYS_ADMIN"]),
+                site(&["--cap-add", "NET_ADMIN"]),
+            ),
+        ] {
+            let (_root, run, scratch, owner) = world("security");
+            let slot = scratch.join(".testenv-warm-0");
+            let rt = FakeRuntime::new();
+            mounts(&rt, slot.clone());
+            let tag = |s: &FixtureSecurity| SpareTag::new("t", Network::Default, s);
+            let timeout = Duration::from_secs(5);
+            boot(&rt, &run, &scratch, &owner, 0, &tag(&booted), timeout).unwrap();
+            let name = read_spare(&paths(&scratch, 0).2).unwrap().name;
+            assert!(matches!(
+                claim(&rt, &scratch, &owner, 0, &slot, &tag(&asked), None),
+                Claim::Cold(_)
+            ));
+            assert!(rt.purged.lock().unwrap().contains(&name), "{asked:?}");
+        }
     }
 
     #[test_id(tkrmemp)]

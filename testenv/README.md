@@ -388,8 +388,8 @@ own layer. Docker has no `run --timeout`, so a watchdog process outside `testenv
 it ends or reaches its bound, first writing how it ended to `<tier>.container-backend.exit`, which `testenv`
 reads when the container is already gone. Everything `testenv` made carries the label `spira.testenv.owner=<container name>`, and a run's
 cleanup and `session-reap` remove only those. The fixture container (`testenv container …`) runs on the selected
-backend too: on Docker it starts systemd as init with `AUDIT_CONTROL`, `systempaths=unconfined` and
-`apparmor=unconfined` and nothing more, on the daemon's bridge, from the image ID the lookup resolved, and `up` refuses a
+backend too: on Docker it starts systemd as init with the arguments of
+[the fixture's security profile](#the-fixtures-security-profile), on the daemon's bridge, from the image ID the lookup resolved, and `up` refuses a
 daemon it cannot show to be rootless. `testenv container running` lists the running containers of the selected backend.
 
 ### The container driver
@@ -420,6 +420,23 @@ caller claimed it first, and `down` refuses a container whose live owner is neit
 ancestor of it, unless `--force-foreign` is given. After acquiring a new image the driver removes every
 harness image except that one, the newest other one and the one the home repository's landing ref asks
 for, and never anything a container uses.
+
+#### The fixture's security profile
+
+`SPIRA_TESTENV_FIXTURE_SECURITY` (`spira-config set spira.testenv_fixture_security '["builtin"]'`) is the list of
+security arguments every fixture container `up` starts with, the round's sandbox probe included. `["builtin"]`
+is Spira's own set: on Podman `--cap-add AUDIT_CONTROL`, `--security-opt unmask=/proc/*` and
+`--security-opt apparmor=unconfined`; on Docker `--security-opt systempaths=unconfined` and
+`--security-opt apparmor=unconfined`, with no capability added, since a rootless daemon need not offer one.
+Any other value is the site's own engine arguments, one word to an element, passed as written in place of
+that set on either backend, the first of them an option (they precede the image, where a bare word would be
+run as the image); for example `'["--privileged"]'` or
+`'["--security-opt", "seccomp=/etc/spira/fixture.json", "--cap-add", "SYS_ADMIN"]'`. An empty list, a
+leading bare word, or an option testenv sets itself (network, name, cidfile, volume, label, pids, CPU and memory limits), is refused,
+naming the key. The network, init options, limits, mounts and nested-runtime options do not change with it. A
+warm spare booted under another value is discarded. A round runs under the controller's value, never the
+tree's. A site qualifies its value by a round's probe passing: the fixture's init and user session come up and
+`bwrap` runs in it as `spirauser`.
 
 #### The fixture's network
 
