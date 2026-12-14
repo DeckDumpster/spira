@@ -2554,6 +2554,7 @@ impl Applying for LiveHeld {
             Some(&priority),
             crate::bd::Issue::Unstated,
             None,
+            contract_fix(request)?,
         )?;
         crate::bd::write(&["dep", "add", &id, dep, "--type", "blocks"]).map(|_| ())
     }
@@ -3712,6 +3713,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 f.priority.map(|p| p.to_string()).as_deref(),
                 f.issue,
                 came_from,
+                false,
             )
         };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
@@ -3739,6 +3741,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 priority.as_deref(),
                 issue.map_or(crate::bd::Issue::Absent, crate::bd::Issue::Named),
                 None,
+                false,
             )
         },
         crate::bd::add_blocker,

@@ -419,6 +419,7 @@ pub fn file_child(
     priority: Option<&str>,
     issue: Issue,
     came_from: Option<&str>,
+    contract_fix: bool,
 ) -> Result<String, String> {
     file_child_via(
         ("bead.sh", FILING_SECS),
@@ -431,6 +432,7 @@ pub fn file_child(
         priority,
         issue,
         came_from,
+        contract_fix,
     )
 }
 
@@ -463,9 +465,11 @@ fn file_child_via(
     priority: Option<&str>,
     issue: Issue,
     came_from: Option<&str>,
+    contract_fix: bool,
 ) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
     args.extend(issue.flags());
+    args.extend(contract_fix.then_some("--contract-fix"));
     if let Some(origin) = came_from {
         args.extend(["--came-from", origin]);
     }
@@ -1048,6 +1052,7 @@ mod filing_tests {
             None,
             Issue::Unstated,
             None,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -1078,6 +1083,7 @@ mod filing_tests {
             None,
             Issue::Unstated,
             None,
+            false,
         )
         .unwrap();
         assert_eq!(said, "[a defect against an unready repo]");
@@ -1092,7 +1098,8 @@ mod filing_tests {
                 None,
                 None,
                 Issue::Unstated,
-                None
+                None,
+                false
             )
             .unwrap(),
             "[unset]"
@@ -1117,6 +1124,7 @@ mod filing_tests {
             None,
             Issue::Unstated,
             Some("sp-b0"),
+            false,
         )
         .unwrap();
         assert!(said.contains("--came-from sp-b0"), "{said}");
@@ -1131,6 +1139,7 @@ mod filing_tests {
             None,
             Issue::Unstated,
             None,
+            false,
         )
         .unwrap();
         assert!(!said.contains("--came-from"), "{said}");
