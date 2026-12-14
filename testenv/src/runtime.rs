@@ -646,6 +646,11 @@ impl Podman {
     }
 }
 
+/// Whether an `inspect` answer is the daemon saying it holds no such container.
+pub(crate) fn answers_gone(o: &ExecOutcome) -> bool {
+    !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
+}
+
 pub fn engine_exec_args(req: &ExecRequest) -> Vec<String> {
     let mut a = vec!["exec".to_string()];
     if let Some(u) = &req.user {
@@ -734,8 +739,7 @@ impl ContainerRuntime for Podman {
     }
 
     fn gone(&self, id: &str) -> bool {
-        let o = self.podman_ask(&["container", "inspect", "--format", "{{.Id}}", id]);
-        !o.ok() && spira_config::pass_fixtures::says_no_such(&o.output)
+        answers_gone(&self.podman_ask(&["container", "inspect", "--format", "{{.Id}}", id]))
     }
 
     fn check_offline(&self, images: &[String], _results: &Path) -> Result<(), String> {
@@ -977,6 +981,20 @@ mod tests {
         let mut cmd = std::process::Command::new(&podman);
         cmd.args(super::engine_exec_args(&req));
         super::exec_via(cmd, &req).rc
+    }
+
+    #[test_id(tubg122)]
+    #[test]
+    fn only_the_daemons_own_no_such_container_answers_gone() {
+        let says = |rc: i32, output: &str| {
+            super::answers_gone(&super::ExecOutcome {
+                rc,
+                output: output.into(),
+            })
+        };
+        assert!(says(1, "Error: no such container abc"));
+        assert!(!says(0, "abc"), "still held");
+        assert!(!says(125, "cannot connect to podman"), "a failed call");
     }
 
     #[test_id(tnbpppa)]

@@ -23,36 +23,36 @@ impl Left {
     }
 }
 
-/// The containers on record under `home`, with the ID of each.
-pub fn held(home: &Path, reruns: bool) -> Vec<(PathBuf, String)> {
-    homes(home, reruns)
-        .iter()
-        .flat_map(|h| records::all(h).unwrap_or_default())
+/// Which rerun records a reap covers, by the pid of the testenv that made each. A live one
+/// still owns its container and removes it itself.
+pub type Ended = fn(u32) -> bool;
+
+/// The records a reap of the pass under `home` covers: all of the pass's own, and its
+/// reruns' whose testenv `ended`.
+fn found(home: &Path, ended: Ended) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = records::all(home)?;
+    let reruns = records::all(&home.join(records::RERUN_HOME))?;
+    found.extend(
+        reruns
+            .into_iter()
+            .filter(|r| records::owner(r).is_none_or(ended)),
+    );
+    Ok(found)
+}
+
+/// The containers a [`reap`] would act on, with the ID of each.
+pub fn held(home: &Path, ended: Ended) -> Vec<(PathBuf, String)> {
+    found(home, ended)
+        .unwrap_or_default()
+        .into_iter()
         .filter_map(|r| records::id(&r).ok().flatten().map(|id| (r, id)))
         .collect()
 }
 
-/// The homes a reap covers under a pass's `home`; `reruns` once no attribution rerun may be live.
-fn homes(home: &Path, reruns: bool) -> Vec<PathBuf> {
-    let mut homes = vec![home.to_path_buf()];
-    if reruns {
-        homes.push(home.join(records::RERUN_HOME));
-    }
-    homes
-}
-
-/// [`reap`] over a pass's home, and over its reruns' when `reruns`.
-pub fn reap_pass(home: &Path, reruns: bool, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
-    homes(home, reruns)
-        .iter()
-        .flat_map(|h| reap(h, client))
-        .collect()
-}
-
-/// Removes every recorded container and drops the records the daemon confirms. Only for a pass
-/// whose processes have ended: a record with no ID is one no client got as far as creating.
-pub fn reap(home: &Path, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
-    let found = match records::all(home) {
+/// Removes every covered container and drops the records the daemon confirms. Only for a pass
+/// whose script has ended: a record with no ID is one no client got as far as creating.
+pub fn reap(home: &Path, ended: Ended, client: &dyn Fn(&Backend) -> Client) -> Vec<Left> {
+    let found = match found(home, ended) {
         Ok(found) => found,
         Err(e) => {
             return vec![Left {
@@ -116,7 +116,9 @@ mod tests {
     }
 
     fn reap_with(home: &Path, runner: Runner) -> Vec<Left> {
-        reap(home, &|backend| Client::scripted(backend, runner.clone()))
+        reap(home, |_| true, &|backend| {
+            Client::scripted(backend, runner.clone())
+        })
     }
 
     fn recorded(tag: &str) -> (testkit::TempDir, PathBuf) {

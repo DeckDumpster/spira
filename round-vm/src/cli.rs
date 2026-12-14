@@ -273,7 +273,7 @@ fn reap_recorded(
 ) -> i32 {
     let mut left = crate::host::reap_entry_containers(home, client);
     left.extend(
-        crate::fixtures::reap_pass(home, true, client)
+        crate::fixtures::reap(home, |_| true, client)
             .iter()
             .map(crate::fixtures::Left::line),
     );

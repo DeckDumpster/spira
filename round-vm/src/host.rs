@@ -506,19 +506,12 @@ impl LocalRemote {
     /// ends must not kill the pass of another round-vm process. Returns, and prints, a line for
     /// each entry or fixture container that could not be removed; its record stays.
     pub fn stop_pass_of(&self, owner: Option<u32>) -> Vec<String> {
-        self.halt(owner, true, true, None)
+        self.halt(owner, true, None)
     }
 
     /// `say`: whether a check container left behind is printed here, or only in the results.
-    /// `reruns`: whether the round's attribution reruns are ending too.
     /// `within`: how long the caller can wait for their removal.
-    fn halt(
-        &self,
-        owner: Option<u32>,
-        say: bool,
-        reruns: bool,
-        within: Option<Duration>,
-    ) -> Vec<String> {
+    fn halt(&self, owner: Option<u32>, say: bool, within: Option<Duration>) -> Vec<String> {
         let text = fs::read_to_string(self.group_file()).unwrap_or_default();
         let mut words = text.split_whitespace();
         let pgid = words
@@ -539,10 +532,8 @@ impl LocalRemote {
             eprintln!("{line}");
         }
         self.remove_check_containers(say, by.map(|b| b.saturating_duration_since(Instant::now())));
-        let fixtures = self.remove_fixtures(
-            reruns,
-            by.map(|b| b.saturating_duration_since(Instant::now())),
-        );
+        let fixtures =
+            self.remove_fixtures(by.map(|b| b.saturating_duration_since(Instant::now())));
         for line in &fixtures {
             eprintln!("{line}");
         }
@@ -550,17 +541,19 @@ impl LocalRemote {
         left
     }
 
-    /// [`crate::fixtures::reap_pass`] over this home, not joined past `within`.
-    fn remove_fixtures(&self, reruns: bool, within: Option<Duration>) -> Vec<String> {
+    /// [`crate::fixtures::reap`] over this home, not joined past `within`.
+    fn remove_fixtures(&self, within: Option<Duration>) -> Vec<String> {
         let client = entry_client();
+        let ended: crate::fixtures::Ended =
+            |pid| i32::try_from(pid).ok().and_then(proc_start).is_none();
         let lines = |left: Vec<crate::fixtures::Left>| left.iter().map(|l| l.line()).collect();
         let Some(within) = within else {
-            return lines(crate::fixtures::reap_pass(&self.home, reruns, &client));
+            return lines(crate::fixtures::reap(&self.home, ended, &client));
         };
-        let held = crate::fixtures::held(&self.home, reruns);
+        let held = crate::fixtures::held(&self.home, ended);
         let home = self.home.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(crate::fixtures::reap_pass(&home, reruns, &client)));
+        std::thread::spawn(move || tx.send(crate::fixtures::reap(&home, ended, &client)));
         lines(rx.recv_timeout(within).unwrap_or_else(|_| {
             held.into_iter()
                 .map(|(record, id)| crate::fixtures::Left {
@@ -647,7 +640,7 @@ impl LocalRemote {
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
         let reap_within = deadline.saturating_duration_since(Instant::now()) * 2 / 3;
-        self.halt(Some(owner), true, true, Some(reap_within));
+        self.halt(Some(owner), true, Some(reap_within));
         if ours {
             let home = std::sync::Arc::new(LocalRemote {
                 home: self.home.clone(),
@@ -770,11 +763,11 @@ impl Remote for LocalRemote {
         loop {
             if let Some(st) = child.try_wait().map_err(|e| format!("bash: {e}"))? {
                 // The pass ended by itself: what it could not remove is in its results.
-                self.halt(None, false, false, None);
+                self.halt(None, false, None);
                 return Ok(st.code().unwrap_or(255));
             }
             if job.cancel.is_raised() {
-                self.halt(None, true, false, None);
+                self.stop_pass();
                 let _ = child.wait();
                 return Ok(255);
             }
@@ -1540,7 +1533,7 @@ mod tests {
             let _ = held.lock().unwrap().recv();
             Ok(reply(1, "", "cannot say"))
         })));
-        let left = remote.halt(None, true, true, Some(Duration::ZERO));
+        let left = remote.halt(None, true, Some(Duration::ZERO));
         SCRIPTED_ENTRY_DAEMON.set(None);
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(
@@ -1572,7 +1565,7 @@ mod tests {
             let _ = held.lock().unwrap().recv();
             Ok(reply(1, "", "cannot say"))
         })));
-        let left = remote.halt(None, true, true, Some(Duration::ZERO));
+        let left = remote.halt(None, true, Some(Duration::ZERO));
         SCRIPTED_ENTRY_DAEMON.set(None);
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(
@@ -1585,24 +1578,30 @@ mod tests {
         drop(release);
     }
 
-    #[test_id(t17l1ei)]
+    #[test_id(ty2asyf)]
     #[test]
-    fn only_a_stop_of_the_whole_pass_reaps_what_its_attribution_reruns_recorded() {
+    fn a_stop_reaps_an_attribution_reruns_fixture_only_once_its_testenv_has_ended() {
+        use spira_config::pass_fixtures as records;
         let home = dir("fixture-rerun");
         let remote = LocalRemote {
             home: home.path().to_path_buf(),
         };
-        let reruns = home.path().join(spira_config::pass_fixtures::RERUN_HOME);
-        let record = fixture_record(&reruns, "spira-batch-bb", "rr");
+        let reruns = home.path().join(records::RERUN_HOME);
+        let record = |owner: u32, id: &str| {
+            let r = records::create(&reruns, id, owner, &Backend::Podman).unwrap();
+            records::set_id(&r, id).unwrap();
+            r
+        };
+        let live = record(std::process::id(), "live");
+        // No process has a pid past the kernel's ceiling.
+        let dead = record(u32::try_from(i32::MAX).unwrap(), "dead");
         SCRIPTED_ENTRY_DAEMON.set(Some(std::sync::Arc::new(|_: &[String]| {
-            Ok(reply(1, "", "Error: No such container: rr"))
+            Ok(reply(1, "", "Error: No such container: x"))
         })));
-        let ended = remote.halt(None, false, false, None);
-        let kept = record.exists();
-        let stopped = remote.stop_pass_of(None);
+        let left = remote.stop_pass_of(None);
         SCRIPTED_ENTRY_DAEMON.set(None);
-        assert!(ended.is_empty() && kept, "{ended:?}");
-        assert!(stopped.is_empty() && !record.exists(), "{stopped:?}");
+        assert!(left.is_empty(), "{left:?}");
+        assert!(live.exists() && !dead.exists());
     }
 
     #[test_id(th4dmfh)]

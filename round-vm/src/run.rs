@@ -6268,6 +6268,14 @@ mod tests {
     }
     use super::*;
 
+    #[test_id(tra34kz)]
+    #[test]
+    fn the_round_script_puts_its_testenv_runs_on_record_before_anything_runs() {
+        let export = "export ROUND_PASS_HOME=\"$HOME\"\n";
+        let at = REMOTE_SCRIPT.find(export).expect("exported");
+        assert!(at < REMOTE_SCRIPT.find("host_addr=\"$1\"").unwrap());
+    }
+
     use crate::config::Fields;
     use crate::host::LocalRemote;
     use crate::pool::Attempt;

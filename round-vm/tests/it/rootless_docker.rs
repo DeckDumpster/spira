@@ -1118,9 +1118,11 @@ mod pass_fixture {
         let tree = home.join("round-work");
         checkout(&tree, run);
         std::fs::create_dir_all(tree.join("spira")).unwrap();
+        // The imported image cannot run testenv's setup, so the pass is held in that exec and
+        // this suite only has to be selectable.
         std::fs::write(
             tree.join("spira/test-hold.sh"),
-            "#!/usr/bin/env bash\nset -uo pipefail\nsleep 600\n",
+            "#!/usr/bin/env bash\nset -uo pipefail\n",
         )
         .unwrap();
         std::fs::write(tree.join(".gitignore"), "target/\n").unwrap();

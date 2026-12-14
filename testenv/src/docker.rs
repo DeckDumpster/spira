@@ -1123,6 +1123,24 @@ mod tests {
             .collect()
     }
 
+    #[test_id(tjcq1s7)]
+    #[test]
+    fn a_container_is_gone_only_when_the_daemon_answers_that_it_holds_none() {
+        let s = Scripted::new();
+        s.with(|d| {
+            d.containers.push(scripted::Ctr {
+                name: "held".into(),
+                owner: String::new(),
+                image_id: String::new(),
+                exit: -1,
+            })
+        });
+        assert!(!docker(&s).gone("held"));
+        assert!(docker(&s).gone("absent"));
+        s.with(|d| d.down = Some(1));
+        assert!(!docker(&s).gone("absent"), "a failed call says nothing");
+    }
+
     #[test_id(t017348)]
     #[test]
     fn every_client_call_names_the_configured_endpoint_whatever_the_environment_holds() {

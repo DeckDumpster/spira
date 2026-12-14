@@ -12,8 +12,8 @@ pub const PASS_HOME_ENV: &str = "ROUND_PASS_HOME";
 /// Under a pass's home. A directory of its own: the check records beside it are shell files.
 pub const RECORDS: &str = "round-containers/fixtures";
 
-/// Under a pass's home: the home its attribution reruns record under. They outlive the pass
-/// script, so only a stop of the whole pass may reap them.
+/// Under a pass's home: the home its attribution reruns record under. They run beside the pass
+/// script and nothing that ends it ends them.
 pub const RERUN_HOME: &str = "round-reruns";
 
 const CID: &str = "cid";
@@ -70,6 +70,11 @@ pub fn container(record: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+/// The pid of the testenv that made the record.
+pub fn owner(record: &Path) -> Option<u32> {
+    record.extension()?.to_str()?.parse().ok()
 }
 
 /// The recorded ID; `None` while no client has written one.

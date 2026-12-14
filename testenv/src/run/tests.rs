@@ -751,6 +751,15 @@ mod admission_wait {
             let (at_up, pass) = (seen.clone(), watched.to_path_buf());
             *rt.on_testenv.lock().unwrap() = Some(Box::new(move |args| {
                 if args.first().map(String::as_str) == Some("up") {
+                    // The client writes the ID, so a pass killed while `up` runs has it.
+                    use spira_config::pass_fixtures as records;
+                    let cids: Vec<String> = records::all(&pass)
+                        .unwrap()
+                        .iter()
+                        .map(|r| records::cid_file(r).display().to_string())
+                        .collect();
+                    let asked = args.windows(2).find(|w| w[0] == "--id-file");
+                    assert_eq!(asked.map(|w| &w[1]), cids.first(), "{args:?}");
                     at_up.lock().unwrap().push(on_record(&pass));
                 }
             }));
