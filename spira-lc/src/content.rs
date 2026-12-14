@@ -188,6 +188,8 @@ pub struct Guards<'a> {
     pub registry: &'a dyn Fn() -> spira_config::repos::Registry,
     /// The filing contract's policy: personas, repo lanes, identity terms and statutes.
     pub policy: &'a dyn Fn() -> Result<bead::filing::Policy, String>,
+    /// The part of it that text written onto an existing bead is judged by.
+    pub text_policy: &'a dyn Fn() -> Result<bead::filing::TextPolicy, String>,
     /// A bead's `repo:` label, for the guards on text written to an existing bead.
     pub repo_of: &'a dyn Fn(&str) -> Option<String>,
     /// A dependency target as bd shows it, for the refusals on a `blocks` edge.
@@ -274,19 +276,22 @@ pub fn guard(
     if !filed_with_contract(args) {
         return Ok(log);
     }
-    let policy = (g.policy)().map_err(|e| Answer {
+    let unreadable = |e: String| Answer {
         code: CANNOT_TELL,
         stderr: format!(
             "spira-lc content: the filing policy cannot be read: {}\n",
             e.trim_end()
         ),
         ..Default::default()
-    })?;
+    };
     let shown = if bead::bdq::is_create(args) {
+        let policy = (g.policy)().map_err(unreadable)?;
         bead::filing::create(args, body, &policy, &vars)
     } else if args.first().map(String::as_str) == Some("label") {
+        let policy = (g.policy)().map_err(unreadable)?;
         bead::filing::label_write(args, &policy).map(|()| String::new())
     } else {
+        let policy = (g.text_policy)().map_err(unreadable)?;
         bead::filing::amend_text(args, body, g.repo_of, &policy, &vars)
     }
     // Only a check still running is "cannot tell" on the wire; the contract's own refusal code would read as one.
@@ -1260,6 +1265,10 @@ mod tests {
         Ok(bead::filing::Policy::none())
     }
 
+    fn no_text_policy() -> Result<bead::filing::TextPolicy, String> {
+        Ok(bead::filing::TextPolicy::none())
+    }
+
     fn registry() -> spira_config::repos::Registry {
         let map = "# name|root|base|gate\nspira|r/spira|main|gate.sh\ndeck|r/deck|main|gate.sh\nkiln|r/kiln|main|gate.sh\nmist|r/mist|main|gate.sh\n";
         spira_config::repos::Registry::new(
@@ -1321,6 +1330,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -1553,11 +1563,19 @@ mod tests {
     ) -> (Verdict, Vec<String>, Option<String>) {
         let ask = || Ok::<_, String>(ASK.to_string());
         let policy = || Ok(filing_policy());
+        let text_policy = || {
+            let p = filing_policy();
+            Ok(bead::filing::TextPolicy {
+                identity: p.identity,
+                statutes: p.statutes,
+            })
+        };
         let g = Guards {
             caller: env,
             ask_label: &ask,
             registry: &registry,
             policy: &policy,
+            text_policy: &text_policy,
             repo_of: &|id| (id == "sp-a").then(|| "spira".to_string()),
             target_of: &|_| None,
             incident_label: &incident,
@@ -2021,6 +2039,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &shown,
             incident_label: &incident,
@@ -2067,6 +2086,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &shown,
             incident_label: &incident,
@@ -2317,6 +2337,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2394,6 +2415,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2435,6 +2457,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2463,6 +2486,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2554,6 +2578,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2579,6 +2604,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident,
@@ -2774,6 +2800,7 @@ mod tests {
             ask_label: &ask,
             registry: &registry,
             policy: &no_policy,
+            text_policy: &no_text_policy,
             repo_of: &|_| None,
             target_of: &|_| None,
             incident_label: &incident_label,

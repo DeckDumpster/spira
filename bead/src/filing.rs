@@ -445,6 +445,35 @@ pub struct Policy {
     pub contract: Contract,
 }
 
+/// What text written onto an existing bead is judged by. No persona or rune is read for it.
+#[derive(Debug, Clone)]
+pub struct TextPolicy {
+    pub identity: BTreeMap<String, Vec<String>>,
+    pub statutes: Statutes,
+}
+
+impl TextPolicy {
+    pub fn none() -> TextPolicy {
+        TextPolicy {
+            identity: BTreeMap::new(),
+            statutes: Statutes::Off,
+        }
+    }
+
+    /// The files the registered keys `SPIRA_REPO_IDENTITY` and `SPIRA_STATUTE_GUARDS` name.
+    pub fn load(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<TextPolicy, String> {
+        let identity = Some(cfg("SPIRA_REPO_IDENTITY")?)
+            .filter(|p| !p.is_empty())
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| identity::parse(&t))
+            .unwrap_or_default();
+        Ok(TextPolicy {
+            identity,
+            statutes: Statutes::at(&cfg("SPIRA_STATUTE_GUARDS")?),
+        })
+    }
+}
+
 impl Policy {
     /// No persona, so nothing is a filing.
     pub fn none() -> Policy {
@@ -464,16 +493,12 @@ impl Policy {
         cfg: &dyn Fn(&str) -> Result<String, String>,
         contract: Contract,
     ) -> Result<Policy, String> {
-        let path = |key: &str| cfg(key).map(|v| (!v.is_empty()).then_some(v));
-        let repos = path("SPIRA_REPO_MAP")?
+        let repos = Some(cfg("SPIRA_REPO_MAP")?)
+            .filter(|p| !p.is_empty())
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|t| repos_by_name(&t))
             .unwrap_or_default();
-        let identity = path("SPIRA_REPO_IDENTITY")?
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|t| identity::parse(&t))
-            .unwrap_or_default();
-        let statutes = Statutes::at(&cfg("SPIRA_STATUTE_GUARDS")?);
+        let TextPolicy { identity, statutes } = TextPolicy::load(cfg)?;
         Ok(Policy {
             personas: personas(home),
             repos,
@@ -943,7 +968,7 @@ pub fn amend_text(
     args: &mut [String],
     body: &mut Option<String>,
     repo: &dyn Fn(&str) -> Option<String>,
-    policy: &Policy,
+    policy: &TextPolicy,
     vars: &Vars,
 ) -> Result<String, Refusal> {
     let writes_description =

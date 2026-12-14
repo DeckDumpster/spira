@@ -216,3 +216,139 @@ fn a_detached_grandchild_is_still_refused_a_blocks_edge_onto_its_grandparent() {
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("not its direct parent"), "{said}");
 }
+
+/// A runes dir holding the shipped runes and one no parser accepts, so a process that reads
+/// every persona says so on stderr, naming it.
+fn runes_with_a_tripwire() -> testkit::TempDir {
+    let runes = testkit::TempDir::new("follow-up-pass-runes");
+    let shipped = testkit::manifest_dir().join("../spira/runes");
+    for rune in std::fs::read_dir(shipped).expect("the shipped runes") {
+        let rune = rune.expect("an entry").path();
+        std::fs::copy(&rune, runes.join(rune.file_name().expect("a name"))).expect("copies");
+    }
+    std::fs::write(runes.join("zz-tripwire.rune"), "RUNE_LABELS=$(true)\n").expect("writes");
+    runes
+}
+
+/// What `spira-lc <args>` printed on stderr in the process `args` ran in.
+fn stderr_of(store: &FilingStore, args: &[&str]) -> String {
+    let out = store
+        .command(&testkit::bin_exe("spira-lc"))
+        .args(args)
+        .output()
+        .expect("spira-lc runs");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{args:?}: {said}");
+    said
+}
+
+#[test_id(tgg4pch)]
+#[test]
+fn a_work_done_that_replaces_a_follow_ups_body_reads_no_persona_rune() {
+    let runes = runes_with_a_tripwire();
+    let dir = runes.path().display().to_string();
+    // With no source checker rostered a follow-up takes its draft at once, so this `work done`
+    // files nothing and replaces the body in its own process.
+    let config = [
+        ("SPIRA_RUNES", r#"["builder","skuld","steward"]"#),
+        ("SPIRA_SKULD_LABEL", "skuld"),
+        ("SPIRA_RUNES_DIR", &dir),
+    ];
+
+    // Unserved, every verb runs in the process the test starts, so its stderr is the whole story.
+    let store = FilingStore::unserved("follow-up-rune-reads", &config);
+    let filed = stderr_of(
+        &store,
+        &[
+            "content",
+            "create",
+            "One",
+            "--silent",
+            "-l",
+            "plan,repo:demo",
+            "-d",
+            "x",
+        ],
+    );
+    assert!(
+        filed.contains("zz-tripwire"),
+        "a filing reads every rune: {filed}"
+    );
+
+    let item = create(&store, "One", "plan,repo:demo");
+    store.ok(&["create-bead", &item, "--repo", "demo", "--ready"]);
+    let body = format!(
+        "Review {item} (\"One\"), a follow-up builder filed. The follow-up waits on this request.\n"
+    );
+    let out = store.ok(&[
+        "content",
+        "create",
+        "Plan the work",
+        "--silent",
+        "-l",
+        "repo:demo,skuld",
+        "-d",
+        &body,
+    ]);
+    let request = out.lines().last().expect("an id").trim().to_string();
+    store.ok(&["create-bead", &request, "--repo", "demo", "--ready"]);
+    store.ok(&["work", &request, "note", DRAFT, "--writer", "session"]);
+    store.ok(&["content", "dep", "add", &item, &request, "--type", "blocks"]);
+
+    let done = stderr_of(
+        &store,
+        &[
+            "work",
+            &request,
+            "done",
+            "--delivers",
+            "the drafts",
+            "--actor",
+            "skuld",
+        ],
+    );
+    let shown = json(&store, &["content", "show", &item, "--json"]).to_string();
+    assert!(
+        shown.contains("Drafted by Skuld"),
+        "the body was replaced: {shown}"
+    );
+    assert_eq!(done.matches("zz-tripwire").count(), 0, "{done}");
+}
+
+#[test_id(t9ajw2r)]
+#[test]
+fn text_written_onto_an_item_is_still_refused_by_the_identity_terms_and_statute_guards() {
+    let terms = testkit::TempDir::new("follow-up-identity");
+    let file = terms.join("identity");
+    std::fs::write(&file, "elsewhere | bulbasaur\n").expect("writes");
+    let file = file.display().to_string();
+    let store = FilingStore::unserved("follow-up-text-guards", &[("SPIRA_REPO_IDENTITY", &file)]);
+    let item = create(&store, "One", "plan,repo:demo");
+
+    for (text, said) in [
+        ("a forbidden phrase", "law-fixture"),
+        ("about bulbasaur", "bulbasaur"),
+    ] {
+        for args in [
+            vec![
+                "content",
+                "note",
+                item.as_str(),
+                text,
+                "--writer",
+                "concierge",
+            ],
+            vec!["content", "update", item.as_str(), "--body-file", "-"],
+        ] {
+            let mut command = store.command(&testkit::bin_exe("spira-lc"));
+            command.args(&args);
+            let body = terms.join("body");
+            std::fs::write(&body, text).expect("writes");
+            command.stdin(std::fs::File::open(&body).expect("opens"));
+            let out = command.output().expect("spira-lc runs");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{args:?} {text:?}: {stderr}");
+            assert!(stderr.contains(said), "{args:?} {text:?}: {stderr}");
+        }
+    }
+}
