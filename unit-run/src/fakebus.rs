@@ -15,6 +15,10 @@ pub struct Bus {
     pub props_ended: bool,
     pub started_us: u64,
     pub ended_us: u64,
+    /// Further units `ListUnits` reports, with no properties to read.
+    pub others: Vec<&'static str>,
+    /// The match rules armed so far.
+    pub matches: Vec<String>,
 }
 
 pub fn pad(b: &mut Vec<u8>, n: usize) {
@@ -73,15 +77,22 @@ pub fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> 
 pub fn list_units(b_: &Bus) -> Vec<u8> {
     let mut b = Vec::new();
     array(&mut b, 8, |b| {
-        let Some(state) = b_.listed else { return };
-        pad(b, 8);
-        for s in ["job-x.service", "d", "loaded", state, "running", ""] {
-            str_(b, s);
+        let mut unit = |name: &str, state: &str, path: &str| {
+            pad(b, 8);
+            for s in [name, "d", "loaded", state, "running", ""] {
+                str_(b, s);
+            }
+            str_(b, path);
+            u32_(b, 0);
+            str_(b, "");
+            str_(b, "/");
+        };
+        if let Some(state) = b_.listed {
+            unit("job-x.service", state, P);
         }
-        str_(b, P);
-        u32_(b, 0);
-        str_(b, "");
-        str_(b, "/");
+        for name in &b_.others {
+            unit(name, "active", "/org/freedesktop/systemd1/unit/other");
+        }
     });
     b
 }
@@ -123,7 +134,12 @@ pub fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle
         let mut rest = vec![0u8; total - 16];
         b.read_exact(&mut rest).unwrap();
         let m = decode(&[head.to_vec(), rest].concat()).unwrap();
-        let state = bus.lock().unwrap();
+        let mut state = bus.lock().unwrap();
+        if let (Some("AddMatch"), Some(rule)) =
+            (m.member.as_deref(), m.body.first().and_then(Val::as_str))
+        {
+            state.matches.push(rule.into());
+        }
         let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
             (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units(&state)),
             (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => {

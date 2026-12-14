@@ -125,6 +125,26 @@ impl Retained {
     }
 }
 
+/// What `filter` holds now, over a connection of its own that ends with the call; `wait` bounds
+/// each message's arrival. `client_id` as for [`Retained::on`].
+pub fn snapshot(
+    socket: &Path,
+    filter: &str,
+    client_id: &str,
+    wait: Duration,
+) -> Result<Values, String> {
+    let shared = Shared::default();
+    let ended = session(socket, filter, client_id, &shared, Some(wait));
+    let view = shared.view();
+    if !view.synced {
+        return Err(format!(
+            "the broker's retained values were not read: {}",
+            ended.why
+        ));
+    }
+    Ok(view.values.clone())
+}
+
 fn listen(socket: &Path, filter: &str, client_id: &str, shared: &Shared) {
     let mut watch = SocketWatch::new(socket);
     // Whether the broker's socket has just appeared, so a refusal is a not-yet.
@@ -134,7 +154,7 @@ fn listen(socket: &Path, filter: &str, client_id: &str, shared: &Shared) {
         let _ = watch.arm();
         watch.drain();
         let attempt = |_| {
-            let ended = session(socket, filter, client_id, shared);
+            let ended = session(socket, filter, client_id, shared, None);
             if ended.refused {
                 Err(ended)
             } else {
@@ -165,8 +185,15 @@ struct Ended {
     refused: bool,
 }
 
-/// One connection, from the attempt to its end.
-fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> Ended {
+/// One connection, from the attempt to its end: its loss, or with `once` the end of the retained
+/// burst, each message awaited that long at most.
+fn session(
+    socket: &Path,
+    filter: &str,
+    client_id: &str,
+    shared: &Shared,
+    once: Option<Duration>,
+) -> Ended {
     let ended = |why: String| Ended {
         why,
         refused: false,
@@ -205,9 +232,16 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> End
         return ended(format!("cannot subscribe to the broker: {e}"));
     }
     loop {
-        match connection.recv() {
+        let next = match once {
+            Some(wait) => connection.recv_timeout(wait).map_err(|e| format!("{e:?}")),
+            None => connection.recv().map_err(|e| format!("{e:?}")),
+        };
+        match next {
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) if p.topic == end => {
-                shared.change(|v| v.synced = true)
+                shared.change(|v| v.synced = true);
+                if once.is_some() {
+                    return ended(String::new());
+                }
             }
             Ok(Ok(Event::Incoming(Packet::Publish(p)))) => shared.change(|v| {
                 // An empty payload is a clearing.
@@ -219,7 +253,7 @@ fn session(socket: &Path, filter: &str, client_id: &str, shared: &Shared) -> End
             }),
             Ok(Ok(_)) => {}
             Ok(Err(e)) => return ended(format!("lost the broker: {e}")),
-            Err(_) => return ended("lost the broker: the client closed".into()),
+            Err(e) => return ended(format!("lost the broker: {e}")),
         }
     }
 }

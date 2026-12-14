@@ -231,6 +231,39 @@ fn a_test_claiming_the_daemon_makes_no_call_until_its_holder_lets_go() {
     });
 }
 
+/// A daemon busy with container work answers `info` later than an ordinary call is given.
+#[test_id(t92gsoj)]
+#[test]
+fn a_live_rootless_daemon_slower_than_the_call_deadline_is_fit() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("slow-daemon");
+    let docker = dir.path().join("docker");
+    let call_deadline: u64 = spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap();
+    testkit::write_exe(
+        &docker,
+        &format!(
+            "#!/bin/sh\nsleep {}\necho '[name=rootless]'\n",
+            call_deadline + 1
+        ),
+    );
+    let backend = Backend::parse("docker", ENDPOINT).unwrap();
+    let client = Client::at(&backend, docker.to_str().unwrap());
+    assert_eq!(client.fit(dir.path()), Ok(()));
+}
+
+#[test_id(tvx6n78)]
+#[test]
+fn a_daemon_that_accepts_and_never_answers_faults_at_the_probe_deadline() {
+    let _env = testkit::env_read();
+    let dir = testkit::TempDir::new("hung-daemon");
+    let docker = dir.path().join("docker");
+    testkit::write_exe(&docker, "#!/bin/sh\nexec sleep 600\n");
+    let backend = Backend::parse("docker", ENDPOINT).unwrap();
+    let client = Client::at(&backend, docker.to_str().unwrap()).fit_within("0.2");
+    let line = client.fit(dir.path()).unwrap_err();
+    assert!(line.contains("does not answer"), "{line}");
+}
+
 /// The test sandbox's own `--print-args`, the statement of the environment it hands a test.
 fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
@@ -308,14 +341,12 @@ fn the_recipe_starts_its_daemon_where_the_round_and_the_sandbox_look_for_it() {
 #[cfg(feature = "docker-rootless")]
 mod check_containers {
     use super::{need, Daemon};
-    use round_vm::policy_run::executor_entry;
+    use round_vm::policy_run::{executor_entry, recorded_containers};
     use spira_config::check_policy::{CheckPolicy, RoundRun};
     use spira_config::container_backend::{BACKEND_KEY, DOCKER_HOST_KEY};
-    use std::io::BufRead;
+    use std::io::{BufRead, Read};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-
-    const MARKER: &str = "round-vm-cut-check";
 
     fn docker(daemon: &Daemon, args: &[&str]) -> std::process::Output {
         daemon.command().args(args).output().unwrap()
@@ -351,12 +382,20 @@ mod check_containers {
         }
     }
 
+    fn on_path(program: &str) -> PathBuf {
+        spira_config::deps::which(&std::env::var("PATH").unwrap(), program)
+            .unwrap_or_else(|| panic!("FAULT: need {program} on PATH"))
+    }
+
+    fn last_line(text: &str) -> &str {
+        text.lines()
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or_default()
+    }
+
     /// An image of the host's static busybox, loaded into the daemon, under its digest.
     fn image(daemon: &Daemon, dir: &Path) -> String {
-        let busybox = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|d| d.join("busybox"))
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| panic!("FAULT: need a static busybox to make a test image from"));
+        let busybox = on_path("busybox");
         let bin = dir.join("rootfs/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(busybox, bin.join("busybox")).unwrap();
@@ -416,43 +455,43 @@ mod check_containers {
         o.status.success()
     }
 
-    /// The check's container, as the daemon reports it starting; `None` when no such start
-    /// comes within the cap, which only bounds a pass that never launched its check.
-    fn started(daemon: &Daemon, since: u64) -> Option<String> {
-        let mut events = daemon
-            .command()
-            .args(["events", "--since", &since.to_string()])
-            .args(["--filter", "event=start", "--format", "{{.Actor.ID}}"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let lines = std::io::BufReader::new(events.stdout.take().unwrap()).lines();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            for id in lines.map_while(Result::ok) {
-                if tx.send(id).is_err() {
-                    break;
+    enum Said {
+        Started(String),
+        Ended(String),
+    }
+
+    /// A pass, with every container start the daemon reports from its launch on, and its end.
+    struct Pass {
+        entry: testkit::ChildGuard,
+        said: std::sync::mpsc::Receiver<Said>,
+        _events: testkit::ChildGuard,
+    }
+
+    impl Pass {
+        /// The check's container, once the daemon reports it starting. It is known by the ID
+        /// the pass records for it, so it need not still exist when the report is read. The cap
+        /// only bounds a pass that neither starts its check nor ends.
+        fn started(&self, home: &Home) -> String {
+            loop {
+                match self.said.recv_timeout(std::time::Duration::from_secs(60)) {
+                    Ok(Said::Started(id)) => {
+                        let recorded = recorded_containers(&home.dir);
+                        if recorded.iter().any(|(_, check)| *check == id) {
+                            return id;
+                        }
+                    }
+                    Ok(Said::Ended(said)) => {
+                        home.never_started(&format!("the pass ended: {}", last_line(&said)))
+                    }
+                    Err(e) => home.never_started(&format!("no start reported: {e}")),
                 }
             }
-        });
-        let id = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(60)).ok())
-            .find(|id| {
-                let o = docker(daemon, &["inspect", "--format", "{{json .Config.Cmd}}", id]);
-                String::from_utf8_lossy(&o.stdout).contains(MARKER)
-            });
-        let _ = events.kill();
-        let _ = events.wait();
-        drop(rx);
-        let _ = reader.join();
-        id
+        }
     }
 
     fn policy(image: &str, timeout: &str) -> RoundRun {
         let pinned = format!("img@sha256:{}", "1".repeat(64));
-        let check = serde_json::to_string(&format!(
-            ": {MARKER}; trap '' TERM; while :; do sleep 1; done"
-        ))
-        .unwrap();
+        let check = serde_json::to_string("trap '' TERM; while :; do sleep 1; done").unwrap();
         let mut run = CheckPolicy::parse(
             "r",
             &format!(
@@ -475,6 +514,25 @@ mod check_containers {
             let dir = shared.join(name);
             let tree = dir.join("round-work");
             std::fs::create_dir_all(tree.join(".runtime/spira/batch-results")).unwrap();
+            // Host load must not decide when the check is cut: its `timeout -k` starts with a
+            // long backstop clock, which `expire` ends. The start is held past the policy's
+            // own duration, so a clock running from the launch would cut it first.
+            let timeout = on_path("timeout");
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            testkit::write_exe(
+                dir.join("bin/timeout"),
+                &format!(
+                    "#!/bin/sh\n[ \"$1\" = -k ] || exec {timeout} \"$@\"\necho \"$$ $1 $2 $3\" > \"$HOME/cut-clock\"\nshift 3\nexec {timeout} -k 5 600 \"$@\"\n",
+                    timeout = timeout.display()
+                ),
+            );
+            testkit::write_exe(
+                dir.join("bin/docker"),
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in *' --cidfile '*) sleep 2 ;; esac\nexec {} \"$@\"\n",
+                    on_path("docker").display()
+                ),
+            );
             testkit::git(&tree, &["init", "-q"]);
             std::fs::write(tree.join("committed"), "yes").unwrap();
             testkit::git(&tree, &["add", "committed"]);
@@ -494,23 +552,74 @@ mod check_containers {
             c
         }
 
-        fn pass(&self, run: &RoundRun) -> (testkit::ChildGuard, u64) {
+        fn pass(&self, run: &RoundRun) -> Pass {
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
+            let mut path = self.dir.join("bin").into_os_string();
+            path.push(":");
+            path.push(std::env::var_os("PATH").unwrap());
             let mut c = self.command("bash".as_ref());
             c.args(["-c", &format!("umask 022\n{}", executor_entry(run))])
+                .env("PATH", path)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            (testkit::ChildGuard::spawn(&mut c), since)
+                .stderr(Stdio::piped());
+            let mut entry = testkit::ChildGuard::spawn(&mut c);
+            let mut c = self.daemon.command();
+            c.args(["events", "--since", &since.to_string()])
+                .args(["--filter", "event=start", "--format", "{{.Actor.ID}}"])
+                .stdout(Stdio::piped());
+            let mut events = testkit::ChildGuard::spawn(&mut c);
+            let (tx, said) = std::sync::mpsc::channel();
+            let starts = std::io::BufReader::new(events.pipes().0.unwrap()).lines();
+            let started = tx.clone();
+            std::thread::spawn(move || {
+                for id in starts.map_while(Result::ok) {
+                    if started.send(Said::Started(id)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut errors = entry.pipes().1.unwrap();
+            std::thread::spawn(move || {
+                let mut all = String::new();
+                let _ = errors.read_to_string(&mut all);
+                let _ = tx.send(Said::Ended(all));
+            });
+            Pass {
+                entry,
+                said,
+                _events: events,
+            }
         }
 
-        fn never_started(&self) -> String {
+        /// The pid and words of the check's `timeout`, while its clock is still held.
+        fn clock(&self) -> Option<(i32, String)> {
+            let clock = std::fs::read_to_string(self.dir.join("cut-clock")).ok()?;
+            let (pid, words) = clock.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, words.to_string()))
+        }
+
+        /// Runs out the check's cut clock and returns the words the entry gave `timeout`.
+        fn expire(&self) -> String {
+            let (pid, words) = self.clock().expect("the check ran under `timeout -k`");
+            std::fs::remove_file(self.dir.join("cut-clock")).unwrap();
+            // SAFETY: a plain signal(2) by pid; `timeout` takes SIGALRM as its expiry.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGALRM) }, 0);
+            words
+        }
+
+        /// Two short lines, the cause first: a tail keeps few lines and clips each.
+        fn never_started(&self, why: &str) -> ! {
+            let refused = self.result("isolation.refused");
+            let cause = match last_line(&refused) {
+                "" => why,
+                line => line,
+            };
             panic!(
-                "the check never started: {} / {}",
-                self.result("check.slow.out"),
-                self.result("isolation.refused")
+                "the check never started: {cause}\nout: {}",
+                last_line(&self.result("check.slow.out"))
             )
         }
 
@@ -521,6 +630,21 @@ mod check_containers {
                     .join(file),
             )
             .unwrap_or_default()
+        }
+    }
+
+    /// A test that panics leaves no client and no check container on the daemon. `timeout`
+    /// leads its own process group, which ending the pass's group does not reach.
+    impl Drop for Home<'_> {
+        fn drop(&mut self) {
+            if let Some((pid, _)) = self.clock() {
+                // SAFETY: a plain signal(2) to a process group by its leader's pid.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            for (_, id) in recorded_containers(&self.dir) {
+                docker(self.daemon, &["kill", &id]);
+                docker(self.daemon, &["rm", "--force", &id]);
+            }
         }
     }
 
@@ -548,9 +672,10 @@ mod check_containers {
         );
 
         let cut = Home::new(&daemon, &shared.0, "cut");
-        let (mut pass, since) = cut.pass(&policy(&image, "timeout = 1\n"));
-        let id = started(&daemon, since).unwrap_or_else(|| cut.never_started());
-        pass.wait();
+        let mut pass = cut.pass(&policy(&image, "timeout = 1\n"));
+        let id = pass.started(&cut);
+        assert_eq!(cut.expire(), "-k 5 1");
+        pass.entry.wait();
         let result = cut.result("check.slow.result");
         let words: Vec<&str> = result.split_whitespace().collect();
         assert!(
@@ -567,10 +692,10 @@ mod check_containers {
         assert!(running(&daemon, &unrelated.1));
 
         let cancelled = Home::new(&daemon, &shared.0, "cancelled");
-        let (mut pass, since) = cancelled.pass(&policy(&image, ""));
-        let id = started(&daemon, since).unwrap_or_else(|| cancelled.never_started());
+        let mut pass = cancelled.pass(&policy(&image, ""));
+        let id = pass.started(&cancelled);
         // What an executor's `stop` does: end the pass's processes, then remove what they left.
-        pass.kill();
+        pass.entry.kill();
         assert!(running(&daemon, &id), "the container outlives its client");
         let reaped = cancelled
             .command(testkit::bin_exe("round-vm").as_os_str())

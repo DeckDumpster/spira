@@ -2,7 +2,7 @@
 //! under a home of its own so the build target stays warm between rounds. One host round at a
 //! time, held by a kernel lock that dies with its holder; a second round waits for it.
 
-use spira_config::bounded::Counted as _;
+use spira_config::bounded::{bounded_for, Counted as _, CALL_TIMEOUT_SECS};
 use spira_config::container_backend::Backend;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -22,11 +22,16 @@ pub fn image_ref(tag: &str) -> String {
 
 use spira_config::container_backend::CLIENT_ENV;
 
+/// The fitness probe's own deadline: a daemon builds the whole `info` reply, helper package
+/// lookups included, whatever the client's format asks for, so a busy one outlasts an ordinary call.
+const FIT_TIMEOUT_SECS: &str = "60";
+
 /// The container client of one backend. Nothing but the declared endpoint chooses the daemon.
 pub struct Client {
     program: String,
     backend: Backend,
     runner: Option<Runner>,
+    fit_secs: String,
 }
 
 /// Answers a client call from its full argv instead of starting the program.
@@ -57,6 +62,7 @@ impl Client {
             program: program.into(),
             backend: backend.clone(),
             runner: None,
+            fit_secs: FIT_TIMEOUT_SECS.into(),
         }
     }
 
@@ -65,6 +71,14 @@ impl Client {
         Client {
             runner: Some(runner),
             ..Client::of(backend)
+        }
+    }
+
+    /// This client with `secs` as its fitness probe's deadline.
+    pub fn fit_within(self, secs: &str) -> Client {
+        Client {
+            fit_secs: secs.into(),
+            ..self
         }
     }
 
@@ -81,6 +95,15 @@ impl Client {
     }
 
     fn call(&self, config_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+        self.call_within(CALL_TIMEOUT_SECS, config_dir, args)
+    }
+
+    fn call_within(
+        &self,
+        secs: &str,
+        config_dir: &Path,
+        args: &[&str],
+    ) -> Result<std::process::Output, String> {
         let not_runnable = |why: String| {
             self.fault(&format!(
                 "the {} client is not runnable: {why}",
@@ -97,7 +120,7 @@ impl Client {
                 run(&argv)
             }
             None => {
-                let mut c = spira_config::bounded::bounded(&self.program);
+                let mut c = bounded_for(&self.program, secs);
                 if let Backend::Docker { endpoint } = &self.backend {
                     c.arg("-H").arg(endpoint);
                     for k in CLIENT_ENV {
@@ -118,11 +141,12 @@ impl Client {
 
     /// `Ok` when the daemon answers and, for Docker, is rootless.
     pub fn fit(&self, config_dir: &Path) -> Result<(), String> {
-        let format = match self.backend {
-            Backend::Podman => "{{.Host.Hostname}}",
-            Backend::Docker { .. } => "{{.SecurityOptions}}",
+        // Docker reports rootlessness in `info` alone; Podman needs only to open its store.
+        let probe: &[&str] = match self.backend {
+            Backend::Podman => &["ps", "--quiet"],
+            Backend::Docker { .. } => &["info", "--format", "{{.SecurityOptions}}"],
         };
-        let o = self.call(config_dir, &["info", "--format", format])?;
+        let o = self.call_within(&self.fit_secs, config_dir, probe)?;
         if !o.status.success() {
             return Err(self.fault(&format!(
                 "the daemon does not answer ({})",
