@@ -15,7 +15,7 @@ const IMAGE: &str =
     "docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9";
 
 /// Where the release's `bin/` is inside the image.
-const MOUNT: &str = "/spira-bin";
+const MOUNT: &str = system_paths::guest::RELEASE_BIN;
 
 const LOADER_MARKS: [&str; 5] = [
     "not found (required by",

@@ -91,8 +91,8 @@ impl Fake {
             ("systemctl", ["--user", "show", ..]) => ok("ActiveState=failed\nResult=exit-code\n"),
             ("systemctl", _) => ok(""),
             ("podman", [.., "getconf", "GNU_LIBC_VERSION"]) => ok("glibc 2.35\n"),
-            ("podman", [.., "/spira-bin/round-vm", "driver"]) => said(self.floor_driver),
-            ("podman", [.., "/spira-bin/work", "prime"]) => said(self.floor_work),
+            ("podman", [.., p, "driver"]) if p.ends_with("spira-bin/round-vm") => said(self.floor_driver),
+            ("podman", [.., p, "prime"]) if p.ends_with("spira-bin/work") => said(self.floor_work),
             (p, ["driver"]) if p.ends_with("bin/round-vm") => said(self.native_driver),
             (p, ["install-tarball", ..]) if p.ends_with("release") => {
                 self.clock.set(self.clock.get() + self.install_secs);
@@ -968,7 +968,7 @@ fn a_loader_warning_from_the_driver_under_the_oldest_glibc_is_fail_carrying_it()
     };
     let (code, record) = glibc_fail(&f, &opts(&root));
     assert_eq!(code, 1);
-    for want in ["/spira-bin/round-vm driver", "exit 0", LOADER.trim_end()] {
+    for want in ["spira-bin/round-vm driver", "exit 0", LOADER.trim_end()] {
         assert!(record.contains(want), "{want}: {record}");
     }
 }
@@ -1017,7 +1017,7 @@ fn a_loader_warning_from_work_under_the_oldest_glibc_is_fail() {
     let (code, record) = glibc_fail(&f, &opts(&root));
     assert_eq!(code, 1);
     assert!(
-        record.contains("/spira-bin/work prime") && record.contains(LOADER.trim_end()),
+        record.contains("spira-bin/work prime") && record.contains(LOADER.trim_end()),
         "{record}"
     );
 }
