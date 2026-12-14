@@ -120,10 +120,14 @@ pub fn drop_spare(rt: &dyn ContainerRuntime, owner_dir: &Path, scratch: &Path, i
 }
 
 /// What a spare is recorded as: one booted under another network profile is not current.
-fn spare_tag(image_tag: &str, network: Network) -> String {
-    match network {
-        Network::Default => image_tag.to_string(),
-        Network::Offline => format!("{image_tag}+offline"),
+pub struct SpareTag(String);
+
+impl SpareTag {
+    pub fn new(image_tag: &str, network: Network) -> SpareTag {
+        SpareTag(match network {
+            Network::Default => image_tag.to_string(),
+            Network::Offline => format!("{image_tag}+offline"),
+        })
     }
 }
 
@@ -137,11 +141,10 @@ pub fn claim(
     owner_dir: &Path,
     i: usize,
     slot: &Path,
-    image_tag: &str,
-    network: Network,
+    tag: &SpareTag,
     deadline: Option<Instant>,
 ) -> Claim {
-    let image_tag = &spare_tag(image_tag, network);
+    let image_tag = &tag.0;
     let record = paths(scratch, i).2;
     let Some(spare) = read_spare(&record) else {
         let _ = fs::remove_file(&record);
@@ -286,11 +289,10 @@ pub fn boot(
     scratch: &Path,
     owner_dir: &Path,
     i: usize,
-    image_tag: &str,
-    network: Network,
+    tag: &SpareTag,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
-    let image_tag = &spare_tag(image_tag, network);
+    let image_tag = &tag.0;
     let (slot, _, record) = paths(scratch, i);
     if let Some(sp) = read_spare(&record) {
         if sp.tag == *image_tag
@@ -331,6 +333,10 @@ mod tests {
     use crate::fixture::fake::FakeRuntime;
     use crate::runtime::ExecOutcome;
     use std::sync::Arc;
+
+    fn tagged(image_tag: &str) -> SpareTag {
+        SpareTag::new(image_tag, Network::Default)
+    }
 
     /// (root, run dir, scratch root, owner dir), the scratch root holding slot 0's checkout.
     fn world(tag: &str) -> (testkit::TempDir, PathBuf, PathBuf, PathBuf) {
@@ -381,8 +387,7 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "t1",
-            Network::Default,
+            &tagged("t1"),
             Duration::from_secs(5)
         )
         .unwrap()
@@ -390,16 +395,7 @@ mod tests {
         let name = read_spare(&record).unwrap().name;
         assert!(name.starts_with("spira-warm-0-"));
         assert_eq!(
-            claim(
-                &rt,
-                &scratch,
-                &owner,
-                0,
-                &slot,
-                "t1",
-                Network::Default,
-                None
-            ),
+            claim(&rt, &scratch, &owner, 0, &slot, &tagged("t1"), None),
             Claim::Spare(name.clone())
         );
         assert!(!record.exists(), "claimed: no second trial can take it");
@@ -410,16 +406,7 @@ mod tests {
             std::process::id().to_string()
         );
         assert!(matches!(
-            claim(
-                &rt,
-                &scratch,
-                &owner,
-                0,
-                &slot,
-                "t1",
-                Network::Default,
-                None
-            ),
+            claim(&rt, &scratch, &owner, 0, &slot, &tagged("t1"), None),
             Claim::Cold(_)
         ));
     }
@@ -438,14 +425,13 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "old",
-            Network::Default,
+            &tagged("old"),
             Duration::from_secs(5),
         )
         .unwrap();
         let name = read_spare(&record).unwrap().name;
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "new", Network::Default, None), Claim::Cold(w) if w.contains("image"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("new"),  None), Claim::Cold(w) if w.contains("image"))
         );
         assert!(rt.purged.lock().unwrap().contains(&name));
         // not running
@@ -457,14 +443,13 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "t",
-            Network::Default,
+            &tagged("t"),
             Duration::from_secs(5),
         )
         .unwrap();
         rt.running_answers(&[Some("false")]);
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "t", Network::Default, None), Claim::Cold(w) if w.contains("not running"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("t"),  None), Claim::Cold(w) if w.contains("not running"))
         );
         // mounts some other checkout: the nonce does not read back
         let rt = FakeRuntime::new();
@@ -481,13 +466,12 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "t",
-            Network::Default,
+            &tagged("t"),
             Duration::from_secs(5),
         )
         .unwrap();
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "t", Network::Default, None), Claim::Cold(w) if w.contains("mount"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("t"),  None), Claim::Cold(w) if w.contains("mount"))
         );
         assert!(
             !slot.join(NONCE_FILE).exists(),
@@ -503,11 +487,19 @@ mod tests {
         let slot = scratch.join(".testenv-warm-0");
         let rt = FakeRuntime::new();
         mounts(&rt, slot.clone());
-        let (net, timeout) = (Network::Default, Duration::from_secs(5));
-        boot(&rt, &run, &scratch, &owner, 0, "t", net, timeout).unwrap();
+        let timeout = Duration::from_secs(5);
+        boot(&rt, &run, &scratch, &owner, 0, &tagged("t"), timeout).unwrap();
         let name = read_spare(&paths(&scratch, 0).2).unwrap().name;
         assert!(matches!(
-            claim(&rt, &scratch, &owner, 0, &slot, "t", Network::Offline, None),
+            claim(
+                &rt,
+                &scratch,
+                &owner,
+                0,
+                &slot,
+                &SpareTag::new("t", Network::Offline),
+                None
+            ),
             Claim::Cold(_)
         ));
         assert!(rt.purged.lock().unwrap().contains(&name));
@@ -525,8 +517,7 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "t",
-            Network::Default,
+            &tagged("t"),
             Duration::from_secs(5)
         )
         .is_err());
@@ -534,8 +525,8 @@ mod tests {
         assert!(rt.names_with_prefix(PREFIX).is_empty());
         // a slot with no checkout yet is not booted at all
         let rt = FakeRuntime::new();
-        let (net, timeout) = (Network::Default, Duration::from_secs(5));
-        assert!(boot(&rt, &run, &scratch, &owner, 1, "t", net, timeout).is_err());
+        let timeout = Duration::from_secs(5);
+        assert!(boot(&rt, &run, &scratch, &owner, 1, &tagged("t"), timeout).is_err());
         assert!(rt.testenv_calls.lock().unwrap().is_empty());
     }
 
@@ -550,8 +541,7 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "t",
-            Network::Default,
+            &tagged("t"),
             Duration::from_secs(5),
         )
         .unwrap();
