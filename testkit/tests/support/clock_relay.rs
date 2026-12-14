@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use nonwork_pure::{is_closed, is_work_type, Kind};
 use serde_json::{json, Value};
 
 use crate::Signal;
@@ -18,6 +19,9 @@ pub const CAP: Duration = Duration::from_secs(45);
 /// A client bounds each read it makes, not the whole answer: a space this often keeps it waiting.
 /// The head line is trimmed before it is parsed.
 const BEAT: Duration = Duration::from_millis(100);
+/// How often running a request again may give the same read-limit answer before it is the
+/// request's answer: a write's is recorded under its id and comes back unchanged.
+const SAME_ANSWERS: u32 = 20;
 
 /// What an answer the clock gave said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +43,6 @@ pub enum Clock {
 /// Every answer the clock gave, as `(verb, what it said)`, in the order seen.
 pub type Cuts = Arc<Signal<Vec<(String, Clock)>>>;
 
-#[derive(Clone)]
 struct Request {
     argv: Vec<String>,
     head: serde_json::Map<String, Value>,
@@ -83,6 +86,17 @@ impl Request {
             .join(" ")
     }
 
+    /// A read of the relay's own.
+    fn own(argv: &[&str]) -> Request {
+        // An object head needs a length, a caller, a task or an id.
+        let head = [("argv", json!(argv)), ("request_id", json!("relay:own"))];
+        Request {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            head: head.map(|(k, v)| (k.to_string(), v)).into_iter().collect(),
+            body: Vec::new(),
+        }
+    }
+
     /// A fresh id, for a request whose recorded answer is the clock's.
     fn renamed(&mut self, n: usize) {
         let id = self.head["request_id"].as_str().unwrap_or_default();
@@ -119,14 +133,6 @@ fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
     }
     let said = format!("{}{}", reply.out.trim(), reply.err.trim());
     let content = argv.first().is_some_and(|v| v == "content");
-    let read = matches!(
-        argv.first().map(String::as_str),
-        Some("show" | "list" | "history" | "claimable")
-    ) || (content
-        && matches!(
-            argv.get(1).map(String::as_str),
-            Some("show" | "list" | "search" | "events" | "memories" | "state")
-        ));
     if said == "cannot tell: deadline" {
         Some(Clock::DeadlineCut)
     } else if said == r#"{"cannot_tell":"deadline"}"# {
@@ -144,7 +150,7 @@ fn clock(argv: &[String], reply: &Reply) -> Option<Clock> {
     {
         Some(Clock::ContractRunning)
     } else {
-        (reply.read_ended && read).then_some(Clock::ReadEnded)
+        reply.read_ended.then_some(Clock::ReadEnded)
     }
 }
 
@@ -173,20 +179,108 @@ fn send(upstream: &Path, request: &Request, within: Duration) -> std::io::Result
     })
 }
 
-/// The id a `content create` printed, when what it filed is owed a lifecycle row.
-fn filed<'a>(argv: &[String], out: &'a str) -> Option<&'a str> {
-    let creates = argv.len() > 1 && argv[0] == "content" && argv[1] == "create";
-    let rowless = argv
-        .iter()
-        .any(|a| matches!(a.as_str(), "--type" | "-t" | "--status") || a.starts_with("--type="));
-    (creates && !rowless)
-        .then(|| out.trim().lines().last())
-        .flatten()
-        .filter(|id| !id.contains(char::is_whitespace))
+/// What a write the deadline cut still owes the store once it has replied: the server writes these
+/// after the reply.
+#[derive(Debug, PartialEq)]
+enum Owed {
+    Row(String),
+    Edge { id: String, on: String },
 }
 
-/// The answer to `request` once the code gives one. A write the deadline cut leaves its
-/// lifecycle row to be written after the reply, so that row is waited for too.
+impl Owed {
+    fn of(argv: &[String], out: &str) -> Option<Owed> {
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["content", "create" | "create-form" | "q", flags @ ..] => {
+                let value = |long: &str, short: &str| {
+                    flags.iter().enumerate().find_map(|(i, f)| {
+                        if *f == long || *f == short {
+                            flags.get(i + 1).copied()
+                        } else {
+                            f.strip_prefix(long)?.strip_prefix('=')
+                        }
+                    })
+                };
+                let rowless = !is_work_type(value("--type", "-t"))
+                    || value("--status", "--status").is_some_and(|s| is_closed(Kind::Insight, s));
+                created(out).filter(|_| !rowless).map(Owed::Row)
+            }
+            ["content", "dep", "add", id, on]
+            | ["content", "dep", "add", id, on, "--type", "blocks"] => Some(Owed::Edge {
+                id: id.to_string(),
+                on: on.to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Owed::Row(id) | Owed::Edge { id, .. } => id,
+        }
+    }
+
+    /// Whether `shown`, what `show` printed of the item, holds it.
+    fn is_in(&self, shown: &str) -> bool {
+        match self {
+            Owed::Row(_) => true,
+            Owed::Edge { on, .. } => shown.contains(&format!("\"{on}\"")),
+        }
+    }
+}
+
+/// The id a create printed, plain or as `--json`.
+fn created(out: &str) -> Option<String> {
+    let out = out.trim();
+    let id = if out.starts_with(['{', '[']) {
+        let v: Value = serde_json::from_str(out).ok()?;
+        v.get(0).unwrap_or(&v)["id"].as_str()?.to_string()
+    } else {
+        out.lines().last()?.to_string()
+    };
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+/// Waits until the store holds `owed`: each look is followed by a `watch` of the item's record,
+/// which answers when the record next changes.
+fn arrived(upstream: &Path, owed: &Owed, within: Duration) -> bool {
+    let began = Instant::now();
+    let record = format!("lifecycle/{}", owed.id());
+    let mut from = 0;
+    loop {
+        let left = within.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return false;
+        }
+        let Ok(shown) = send(upstream, &Request::own(&["show", owed.id()]), left) else {
+            return false;
+        };
+        if shown.code == 0 && owed.is_in(&shown.out) {
+            return true;
+        }
+        let wait = left.min(Duration::from_secs(30)).as_millis().to_string();
+        let watch = [
+            "watch",
+            &record,
+            "--from-rev",
+            &from.to_string(),
+            "--wait-ms",
+            &wait,
+        ];
+        let Ok(seen) = send(upstream, &Request::own(&watch), left) else {
+            return false;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&seen.out) else {
+            return false;
+        };
+        from = ["through", "progress_rev", "list_rev"]
+            .iter()
+            .find_map(|k| v[k].as_u64())
+            .unwrap_or(from);
+    }
+}
+
+/// The answer to `request` once the code gives one, with whatever a cut write owes the store.
 fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> Reply {
     let began = Instant::now();
     let verb = request.verb();
@@ -202,6 +296,7 @@ fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> 
     };
     let mut cut = false;
     let mut last = "no answer".to_string();
+    let mut same = 0;
     for n in 0.. {
         let left = cap.saturating_sub(began.elapsed());
         if left.is_zero() {
@@ -211,19 +306,23 @@ fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> 
             Ok(reply) => reply,
             Err(e) => return gave_up(&format!("{e}, after {last}")),
         };
-        let Some(kind) = clock(&request.argv, &reply) else {
+        let said = format!("{}{}", reply.out.trim(), reply.err.trim());
+        same = if said == last { same + 1 } else { 0 };
+        let kind =
+            clock(&request.argv, &reply).filter(|k| *k != Clock::ReadEnded || same < SAME_ANSWERS);
+        let Some(kind) = kind else {
             let owed = (cut && reply.code == 0)
-                .then(|| filed(&request.argv, &reply.out))
+                .then(|| Owed::of(&request.argv, &reply.out))
                 .flatten();
-            if let Some(id) = owed {
-                if !has_row(upstream, id, cap.saturating_sub(began.elapsed())) {
-                    return gave_up(&format!("the lifecycle row of {id} was never written"));
+            if let Some(owed) = owed {
+                if !arrived(upstream, &owed, cap.saturating_sub(began.elapsed())) {
+                    return gave_up(&format!("the store never held {owed:?}"));
                 }
             }
             return reply;
         };
         cut |= kind == Clock::DeadlineCut;
-        last = format!("{}{}", reply.out.trim(), reply.err.trim());
+        last = said;
         cuts.tell(|seen| seen.push((verb.clone(), kind)));
         // A guard refusal and a cut are re-run or awaited under the same id; a refused commit is
         // the recorded answer of its id.
@@ -232,26 +331,6 @@ fn answer(upstream: &Path, mut request: Request, cuts: &Cuts, cap: Duration) -> 
         }
     }
     gave_up(&last)
-}
-
-fn has_row(upstream: &Path, id: &str, within: Duration) -> bool {
-    let began = Instant::now();
-    let show = Request {
-        argv: vec!["show".into(), id.into()],
-        // An object head needs a length, a caller, a task or an id.
-        head: serde_json::Map::from_iter([
-            ("argv".to_string(), json!(["show", id])),
-            ("request_id".to_string(), json!(format!("relay:row:{id}"))),
-        ]),
-        body: Vec::new(),
-    };
-    while began.elapsed() < within {
-        if send(upstream, &show, within).is_ok_and(|r| r.code == 0) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10)); // waits-on: the server's settler writing the owed row; cap CAP
-    }
-    false
 }
 
 fn relay(client: UnixStream, upstream: PathBuf, cuts: Cuts, cap: Duration) {

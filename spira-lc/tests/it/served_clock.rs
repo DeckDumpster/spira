@@ -77,13 +77,31 @@ fn a_served_store_held_past_its_clock_bounds_answers_as_the_code_would() {
     // A write held past its deadline and the client's retry budget.
     let paused = store.pause_content();
     let out = std::thread::scope(|s| {
-        let filed = s.spawn(|| filing(&store, "written late", "x"));
+        // `--json` and a named work type, each of which still owes the row the reply left unwritten.
+        let filed = s.spawn(|| {
+            store.ok(&[
+                "content",
+                "create",
+                "written late",
+                "--json",
+                "-t",
+                "task",
+                "-l",
+                "spira,repo:demo,skuld",
+                "-d",
+                "x",
+            ])
+        });
         store.await_clock_cut("content create", Clock::DeadlineCut);
         drop(paused);
         filed.join().expect("the filing")
     });
-    assert!(out.status.success(), "{}", said(&out));
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let created: serde_json::Value =
+        serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"));
+    let id = created.get(0).unwrap_or(&created)["id"]
+        .as_str()
+        .expect("an id")
+        .to_string();
     assert_eq!(titled(&store, "written late"), 1);
     assert!(store.ok(&["show", &id]).contains(&id));
 
@@ -136,5 +154,19 @@ fn a_contract_check_still_running_is_waited_out_and_its_refusal_is_what_the_test
         said(&out).contains("demo does not meet the landing contract"),
         "{}",
         said(&out)
+    );
+
+    // The same refusal through a guard step held past its bound.
+    let out = filing_held_in_a_guard_step(&store, "unchecked again", "x");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("demo does not meet the landing contract"),
+        "{}",
+        said(&out)
+    );
+    assert!(
+        cut(&store, "content create", Clock::StepOverran),
+        "{:?}",
+        store.clock_cuts()
     );
 }

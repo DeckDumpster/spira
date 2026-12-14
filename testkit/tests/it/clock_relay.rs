@@ -9,13 +9,14 @@ use std::time::Duration;
 use testkit::clock_relay::{self, Clock, Cuts};
 use testkit::{Signal, TempDir};
 
-type Scripted = (i32, &'static str, &'static str);
+/// Exit code, stdout, stderr, `read_ended`.
+type Scripted = (i32, &'static str, &'static str, bool);
 
-/// The server's answers in order, the last repeating; `seen` holds each request's id.
+/// The server's answers in order, the last repeating; `seen` holds each request's id and argv.
 struct Server {
     _dir: TempDir,
     front: std::path::PathBuf,
-    seen: Arc<Mutex<Vec<String>>>,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
     cuts: Cuts,
 }
 
@@ -33,11 +34,13 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
                 .expect("a head");
             let head: serde_json::Value = serde_json::from_str(line.trim()).expect("json");
             let mut ids = ids.lock().unwrap();
-            ids.push(head["request_id"].as_str().expect("an id").to_string());
-            let (code, out, err) = answers[(ids.len() - 1).min(answers.len() - 1)];
+            let word = |v: &serde_json::Value| v.as_str().expect("a word").to_string();
+            let argv: Vec<String> = head["argv"].as_array().unwrap().iter().map(word).collect();
+            ids.push((word(&head["request_id"]), argv.join(" ")));
+            let (code, out, err, ended) = answers[(ids.len() - 1).min(answers.len() - 1)];
             let _ = write!(
                 &stream,
-                "{{\"exit_code\":{code},\"len\":{},\"err_len\":{}}}\n{out}{err}",
+                "{{\"exit_code\":{code},\"len\":{},\"err_len\":{},\"read_ended\":{ended}}}\n{out}{err}",
                 out.len(),
                 err.len()
             );
@@ -56,10 +59,13 @@ fn server(answers: &'static [Scripted], cap: Duration) -> Server {
 impl Server {
     /// What a client that sends a `content create` is answered: exit code, stdout, stderr.
     fn create(&self) -> (i64, String, String) {
+        self.sends(&["content", "create", "t"])
+    }
+
+    fn sends(&self, argv: &[&str]) -> (i64, String, String) {
         let stream = UnixStream::connect(&self.front).expect("the relay");
-        (&stream)
-            .write_all(b"{\"argv\":[\"content\",\"create\",\"t\"],\"request_id\":\"call:1\"}\n")
-            .unwrap();
+        let head = serde_json::json!({"argv": argv, "request_id": "call:1"});
+        (&stream).write_all(format!("{head}\n").as_bytes()).unwrap();
         let mut from = BufReader::new(&stream);
         let mut line = String::new();
         from.read_line(&mut line).expect("a head");
@@ -74,7 +80,13 @@ impl Server {
     }
 
     fn seen(&self) -> Vec<String> {
-        self.seen.lock().unwrap().clone()
+        let seen = self.seen.lock().unwrap();
+        seen.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    fn argvs(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().map(|(_, argv)| argv.clone()).collect()
     }
 
     fn clocks(&self) -> Vec<Clock> {
@@ -87,7 +99,10 @@ const BUDGET: &str = "spira-lc content: cannot tell: policy: the step did not st
 #[test_id(tgx7law)]
 #[test]
 fn a_spent_guard_budget_is_sent_again_under_the_same_id_and_the_real_answer_reaches_the_client() {
-    let s = server(&[(2, "", BUDGET), (0, "sp-a\n", "")], clock_relay::CAP);
+    let s = server(
+        &[(2, "", BUDGET, false), (0, "sp-a\n", "", false)],
+        clock_relay::CAP,
+    );
     assert_eq!(s.create(), (0, "sp-a\n".into(), String::new()));
     assert_eq!(s.seen(), ["call:1", "call:1"]);
     assert_eq!(s.clocks(), [Clock::BudgetSpent]);
@@ -97,7 +112,10 @@ fn a_spent_guard_budget_is_sent_again_under_the_same_id_and_the_real_answer_reac
 #[test]
 fn a_commit_refused_past_the_deadline_is_sent_again_under_a_new_id() {
     let s = server(
-        &[(2, r#"{"cannot_tell":"deadline"}"#, ""), (0, "done", "")],
+        &[
+            (2, r#"{"cannot_tell":"deadline"}"#, "", false),
+            (0, "done", "", false),
+        ],
         clock_relay::CAP,
     );
     assert_eq!(s.create().1, "done");
@@ -116,6 +134,7 @@ fn a_refusal_the_code_gave_reaches_the_client_after_one_send() {
             2,
             "",
             "spira-lc content: cannot tell: the filing policy cannot be read\n",
+            false,
         )],
         clock_relay::CAP,
     );
@@ -132,10 +151,75 @@ fn a_refusal_the_code_gave_reaches_the_client_after_one_send() {
 #[test_id(tsasdvd)]
 #[test]
 fn a_request_only_ever_answered_by_the_clock_fails_at_the_cap_naming_what_it_waited_for() {
-    let s = server(&[(2, "", BUDGET)], Duration::from_millis(200));
+    let s = server(&[(2, "", BUDGET, false)], Duration::from_millis(200));
     let (code, _, err) = s.create();
     assert_eq!(code, 2);
     assert!(err.starts_with("served filing store: waited "), "{err}");
     assert!(err.contains("`content create`"), "{err}");
     assert!(err.contains("guard budget"), "{err}");
+}
+
+const CUT: Scripted = (2, "cannot tell: deadline", "", false);
+
+#[test_id(twjutpd)]
+#[test]
+fn a_read_ended_at_its_limit_is_read_again() {
+    let s = server(
+        &[
+            (2, "", "cannot tell: the read ended", true),
+            (0, "[]", "", false),
+        ],
+        clock_relay::CAP,
+    );
+    assert_eq!(s.sends(&["content", "dep", "list", "sp-a"]).1, "[]");
+    assert_eq!(s.clocks(), [Clock::ReadEnded]);
+}
+
+#[test_id(ttb6frq)]
+#[test]
+fn an_answer_that_keeps_saying_a_read_ended_is_the_requests_answer() {
+    let s = server(
+        &[(2, "", "cannot tell: the write is unknown", true)],
+        clock_relay::CAP,
+    );
+    let (code, _, err) = s.create();
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "cannot tell: the write is unknown")
+    );
+    assert!(s.seen().iter().all(|id| id == "call:1"), "{:?}", s.seen());
+}
+
+#[test_id(tm4hanu)]
+#[test]
+fn a_dep_add_the_deadline_cut_is_answered_once_the_store_holds_the_edge() {
+    let s = server(
+        &[
+            CUT,
+            (0, "added", "", false),
+            (0, r#"{"bead":{"blocks":[]}}"#, "", false),
+            (0, r#"{"events":[],"through":7}"#, "", false),
+            (0, r#"{"bead":{"blocks":["sp-b"]}}"#, "", false),
+        ],
+        clock_relay::CAP,
+    );
+    assert_eq!(
+        s.sends(&["content", "dep", "add", "sp-a", "sp-b"]).1,
+        "added"
+    );
+    let argvs = s.argvs();
+    assert_eq!(argvs.len(), 5, "{argvs:?}");
+    assert!(
+        argvs[3].starts_with("watch lifecycle/sp-a --from-rev 0 "),
+        "{argvs:?}"
+    );
+}
+
+#[test_id(t0kzrp5)]
+#[test]
+fn a_cut_create_of_a_type_that_has_no_row_waits_for_none() {
+    let s = server(&[CUT, (0, "sp-a\n", "", false)], clock_relay::CAP);
+    let (_, out, _) = s.sends(&["content", "create", "t", "--type", "decision"]);
+    assert_eq!(out, "sp-a\n");
+    assert_eq!(s.seen().len(), 2);
 }
