@@ -2599,6 +2599,7 @@ version = "1.0.0"
 dependencies = [
  "regex",
  "serde_json",
+ "serde_yaml",
  "spira-config",
  "spira-otel",
  "spira-store",

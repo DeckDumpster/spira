@@ -39,6 +39,7 @@ own spira/metrics-ready.sh
 own spira/container-client.sh
 own spira/ci-spill-guard.sh
 own spira/boundary.sh
+own spira/metrics/grafana/provisioning/alerting/
 # The round machinery: a member blocked on a change to it waits until the running release carries that change.
 own batcher/
 own batcher-cut/
@@ -86,6 +87,11 @@ step bash spira/grafana-load.sh --base "$SPIRA_GATE_BASE"
 step bash spira/metrics-ready.sh --base "$SPIRA_GATE_BASE"
 # Every provisioned CI workflow spills to EC2 only; prints `fence: ci-spill-guard checked <n> provision steps`.
 step bash spira/ci-spill-guard.sh --gate .
+# A branch touching the alerting provisioning names only runbooks on the SOP shelf; prints `fence: alert-runbooks checked <n> <unit>`.
+# The store is the gate's to reach, not a round guest's (hence the gate's own SPIRA_GATE_REPO), and `own` below
+# keeps such a branch out of a round until its gate certified it. A release sop older than the verb is not run.
+bin SPIRA_SOP_BIN sop
+step { [ -z "${SPIRA_GATE_REPO:-}" ] || ! "$SPIRA_SOP_BIN" --help | grep -q 'sop alert-runbooks' || "$SPIRA_SOP_BIN" alert-runbooks --tree . --base "$SPIRA_GATE_BASE"; }
 # README is rendered from spira/boundary, so a change to what ships is checked here or lands with a
 # stale README.
 step bash spira/boundary.sh check
