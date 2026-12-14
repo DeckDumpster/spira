@@ -1,8 +1,8 @@
 [Unit]
 Description=Spira alarms — Grafana's alert notifications, published on the bus under alarm/grafana/
 Documentation=file://@SPIRA_HOME@/metrics-stack.sh
-After=spira-broker.service
-Wants=spira-broker.service
+After=spira-broker-@SPIRA_INSTANCE@.service
+Wants=spira-broker-@SPIRA_INSTANCE@.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
