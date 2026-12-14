@@ -56,6 +56,17 @@ pub const RAN_PAST_SETUP: [&str; 5] = [
     "workspace-build.out",
 ];
 
+#[macro_export]
+macro_rules! test_daemon_unready_file {
+    () => {
+        "test-daemon-unready"
+    };
+}
+
+/// A file in a pass's results whose presence says the pass was refused because its test-only
+/// Docker daemon was not ready: it holds the probe's line. No member is at fault.
+pub const TEST_DAEMON_UNREADY_FILE: &str = test_daemon_unready_file!();
+
 /// The first line of a `round-fault.out`, `ROUND-FAULT: FAULT ... phase=<name> rc=<n>: ...`.
 pub const ROUND_FAULT_PREFIX: &str = "ROUND-FAULT: ";
 
