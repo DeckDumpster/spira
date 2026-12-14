@@ -2554,6 +2554,7 @@ impl Applying for LiveHeld {
             Some(&priority),
             crate::bd::Issue::Unstated,
             None,
+            contract_fix(request)?,
         )?;
         crate::bd::write(&["dep", "add", &id, dep, "--type", "blocks"]).map(|_| ())
     }
@@ -2713,6 +2714,14 @@ fn filing_outcome(
     }
 }
 
+/// Whether `request` is labelled a contract fix, so what is filed from it says so too.
+fn contract_fix(request: &str) -> Result<bool, String> {
+    let labels = crate::bd::labels(request)?;
+    Ok(labels
+        .iter()
+        .any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL))
+}
+
 /// `work - skuld-file <request> <title> [--depends-on <id>]...`: files the request's draft as
 /// `bead.sh file --drafted-by` does, or answers with the item it already stands filed as.
 fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
@@ -2728,14 +2737,19 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
         Ok(None) => {}
         Err(e) => return cannot_tell(request, &e),
     }
-    let read = || -> Result<(String, i64, bool), String> {
+    let read = || -> Result<(String, i64, bool, bool), String> {
         let repo = crate::bd::repo_label(request)?.ok_or("it names no repository")?;
         let express = crate::plane::bead(request)
             .map_err(|e| format!("{e:?}"))?
             .is_some_and(|r| r.express);
-        Ok((repo, crate::bd::priority(request)?, express))
+        Ok((
+            repo,
+            crate::bd::priority(request)?,
+            express,
+            contract_fix(request)?,
+        ))
     };
-    let (repo, priority, express) = match read() {
+    let (repo, priority, express, contract_fix) = match read() {
         Ok(r) => r,
         Err(e) => return cannot_tell(request, &e),
     };
@@ -2755,6 +2769,7 @@ fn cmd_skuld_file(rest: &[String]) -> (i32, String) {
     .map(str::to_string)
     .to_vec();
     argv.extend(express.then(|| s("--express")));
+    argv.extend(contract_fix.then(|| s("--contract-fix")));
     argv.extend(depends.iter().cloned());
     filing_outcome(request, title, None, as_the_concierge(&argv))
 }
@@ -2881,6 +2896,7 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
         let issue = crate::bd::Issue::Redraft { request, resolves };
         argv.extend(issue.flags().iter().map(|f| f.to_string()));
         argv.extend(express.then(|| s("--express")));
+        argv.extend(contract_fix(request)?.then(|| s("--contract-fix")));
         argv.extend([s("--body-file"), s("-")]);
         Ok(Some((argv, body)))
     };
@@ -3697,6 +3713,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 f.priority.map(|p| p.to_string()).as_deref(),
                 f.issue,
                 came_from,
+                false,
             )
         };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
@@ -3724,6 +3741,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
                 priority.as_deref(),
                 issue.map_or(crate::bd::Issue::Absent, crate::bd::Issue::Named),
                 None,
+                false,
             )
         },
         crate::bd::add_blocker,

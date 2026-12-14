@@ -115,7 +115,7 @@ pub struct Req {
     /// A digest of the notes and draft records, which a refusal is remembered against.
     #[serde(default)]
     pub inputs: String,
-    /// Labelled [`CONTRACT_FIX_LABEL`], so its pass is filed with it.
+    /// Labelled [`CONTRACT_FIX_LABEL`], so its pass and hand filing say so.
     #[serde(default)]
     pub contract_fix: bool,
     /// A digest of the owed fingerprint and labels, which a refused pass is remembered against.
@@ -630,8 +630,9 @@ fn filing(r: &Req, head: &str, cx: &Context<'_>) -> String {
 fn ready(r: &Req, head: &str, note: &str) -> String {
     let (id, n) = (&r.id, r.priority);
     let note = if note.is_empty() { String::new() } else { format!(" — {note}") };
+    let fix = if r.contract_fix { format!(" {CONTRACT_FIX}") } else { String::new() };
     let file = if r.replacing.is_empty() || r.unfiled > r.replacing.len() {
-        format!("; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id} [--depends-on <id>]...")
+        format!("; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --drafted-by {id}{fix} [--depends-on <id>]...")
     } else {
         String::new()
     };
@@ -2052,6 +2053,19 @@ mod tests {
         assert_eq!(published(&d)[0].prefix, "watch/skuld-drafts");
         assert!(!unjournaled(&d));
         assert_eq!(d.carry.look, None);
+    }
+
+    #[test_id(tn4vva3)]
+    #[test]
+    fn the_hand_filing_command_of_a_contract_fix_request_says_contract_fix_and_no_other_does() {
+        for (labels, fixes) in [(&["skuld", CONTRACT_FIX_LABEL][..], true), (&["skuld"][..], false)] {
+            let shown = content(labels, &texts_of(&["A"]), serde_json::json!({}));
+            let world = World::default().with("sp-r", "DONE", Ok(shown));
+            let d = look(&at(40), 60, &["sp-r"], &world, NOW);
+            let line = &d.carry.watch.held[0].line;
+            assert_eq!(line.contains("--drafted-by sp-r --contract-fix"), fixes, "{line}");
+            assert_eq!(line.contains("--contract-fix"), fixes, "{line}");
+        }
     }
 
     #[test_id(tat6d0b)]

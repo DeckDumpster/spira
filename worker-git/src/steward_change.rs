@@ -60,6 +60,7 @@ struct Content {
     title: String,
     priority: u8,
     repo: Option<String>,
+    contract_fix: bool,
 }
 
 impl Looking<'_> {
@@ -72,15 +73,20 @@ impl Looking<'_> {
         let v: serde_json::Value =
             serde_json::from_str(&text[at..]).map_err(|e| format!("content show: {e}"))?;
         let row = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+        let labels: Vec<&str> = row["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str())
+            .collect();
         Ok(Content {
             title: row["title"].as_str().unwrap_or_default().to_string(),
             priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
-            repo: row["labels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find_map(|l| l.as_str()?.strip_prefix("repo:"))
+            repo: labels
+                .iter()
+                .find_map(|l| l.strip_prefix("repo:"))
                 .map(str::to_string),
+            contract_fix: labels.contains(&spira_config::scoped_stop::CONTRACT_FIX_LABEL),
         })
     }
 
@@ -243,7 +249,12 @@ fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
     .body();
     let short: String = item.tip.chars().take(10).collect();
     let title = format!("Steward pass: {} {short}", item.id);
-    let request = bead::steward::filing(&title, &item.repo, item.priority);
+    let mut request = bead::steward::filing(&title, &item.repo, item.priority);
+    if at.content(&item.id)?.contract_fix {
+        // The broker reads `--actor <name>` off the end, so a flag goes ahead of it.
+        let actor = request.len().saturating_sub(2);
+        request.insert(actor, "--contract-fix".into());
+    }
     let filed = at
         .lc
         .call_stdin(&request, &body)

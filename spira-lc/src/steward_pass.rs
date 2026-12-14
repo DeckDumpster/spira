@@ -25,6 +25,11 @@ impl Row {
         ::bead::Session::read(&self.notes, &self.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))
     }
 
+    fn contract_fix(&self) -> bool {
+        let fix = spira_config::scoped_stop::CONTRACT_FIX_LABEL;
+        self.labels.iter().any(|l| l == fix)
+    }
+
     fn repo(&self) -> Option<&str> {
         self.labels.iter().find_map(|l| l.strip_prefix("repo:"))
     }
@@ -70,6 +75,7 @@ pub trait World {
     fn covered(&self, _repo: &str) -> Vec<String> {
         Vec::new()
     }
+    #[allow(clippy::too_many_arguments)]
     fn file(
         &mut self,
         title: &str,
@@ -78,6 +84,7 @@ pub trait World {
         body: &str,
         priority: i64,
         issue: crate::bd::Issue,
+        contract_fix: bool,
     ) -> Result<String, String>;
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
@@ -152,6 +159,7 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
             &pass.body(),
             row.priority,
             crate::bd::Issue::Unstated,
+            row.contract_fix(),
         )
         .map_err(left)?;
     world
@@ -475,6 +483,7 @@ pub fn verdict(
                 &body,
                 row.priority,
                 crate::bd::Issue::Redraft { request, resolves },
+                row.contract_fix(),
             ),
         )?;
         cannot(&format!("{redraft} was filed (do not return it again) but the draft was not declined on {request}"), world.set_metadata(request, &draft_key(DraftMark::Declined, &title), &format!("returned by the steward; redraft requested in {redraft}")))?;
@@ -724,6 +733,7 @@ impl World for Live {
         body: &str,
         priority: i64,
         issue: crate::bd::Issue,
+        contract_fix: bool,
     ) -> Result<String, String> {
         let priority = priority.to_string();
         crate::bd::file_child(
@@ -736,6 +746,7 @@ impl World for Live {
             Some(&priority),
             issue,
             None,
+            contract_fix,
         )
     }
 
@@ -812,6 +823,7 @@ mod tests {
         issues: Vec<String>,
         counted: Vec<Counted>,
         priorities: Vec<i64>,
+        fixes: Vec<bool>,
         changed: Vec<String>,
         facts: spira_config::change_pass::Facts,
         captured: Vec<String>,
@@ -852,7 +864,9 @@ mod tests {
             body: &str,
             priority: i64,
             issue: crate::bd::Issue,
+            contract_fix: bool,
         ) -> Result<String, String> {
+            self.fixes.push(contract_fix);
             let id = format!("sp-new{}", self.filed.len());
             self.priorities.push(priority);
             self.issues.push(format!("{issue:?}"));
@@ -998,6 +1012,27 @@ mod tests {
             stdin,
             w,
         )
+    }
+
+    #[test_id(t5xfz59)]
+    #[test]
+    fn the_stewards_pass_and_redraft_of_a_contract_fix_request_are_contract_fixes_and_no_others() {
+        for fix in [true, false] {
+            let mut w = requested(true);
+            if fix {
+                let labels = &mut w.rows.get_mut("sp-req").expect("the request").labels;
+                labels.push(spira_config::scoped_stop::CONTRACT_FIX_LABEL.into());
+            }
+            let pass = dispatch("sp-req", &mut w).unwrap().expect("a pass");
+            say(
+                &mut w,
+                &pass,
+                &["A", "return", "--quote", "the A thing", "-"],
+                Some("it skips brief: \"use the helper\""),
+            )
+            .unwrap();
+            assert_eq!(w.fixes, [fix, fix]);
+        }
     }
 
     #[test_id(t8bdcc0)]

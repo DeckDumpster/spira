@@ -950,7 +950,7 @@ fn source_check_rostered() -> Result<bool, String> {
 }
 
 /// Dispatches the steward to read an express item once it lands: its pass waits on the item.
-fn file_express_pass(home: &str, item: &str, repo: &str) {
+fn file_express_pass(home: &str, item: &str, repo: &str, contract_fix: bool) {
     let pass = bead::steward::Pass {
         target: bead::steward::Target::Item(item.to_string()),
         repo: repo.to_string(),
@@ -984,13 +984,21 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
         &format!("Steward pass: {item}"),
         &pass.body(),
         Some(&marked),
+        contract_fix,
     ) {
         complain(&format!("bead: {item} is filed express, but the steward pass that reads it once it lands was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo} --depends-on {item} --body-file <Item/Repo/Ready lines>"));
     }
 }
 
 /// Dispatches the source check to read a draft filed unheld once it lands: its pass waits on the item.
-fn file_source_check_pass(home: &str, item: &str, request: &str, repo: &str, drafts: &str) {
+fn file_source_check_pass(
+    home: &str,
+    item: &str,
+    request: &str,
+    repo: &str,
+    drafts: &str,
+    contract_fix: bool,
+) {
     let pass = bead::source_check::Pass {
         request: request.to_string(),
         repo: repo.to_string(),
@@ -1007,6 +1015,7 @@ fn file_source_check_pass(home: &str, item: &str, request: &str, repo: &str, dra
         &title,
         &body,
         None,
+        contract_fix,
     ) {
         complain(&format!("bead: {item} is filed unchecked, but the source-check pass that reads it once it lands was not: {e}; file it: bead.sh file \"{title}\" --for {} --repo {repo} --depends-on {item} --body-file <Request/Repo/Ready/Drafts lines>", bead::source_check::RUNE));
     }
@@ -1022,6 +1031,7 @@ fn now_secs() -> Result<i64, String> {
 type Mark<'a> = dyn Fn(&spira_store::lc_call::LcClient) -> Result<(), String> + 'a;
 
 /// Files `rune`'s pass bead, waiting on `item`; `mark` then records it on the item.
+#[allow(clippy::too_many_arguments)]
 fn file_pass(
     home: &str,
     rune: &str,
@@ -1030,6 +1040,7 @@ fn file_pass(
     title: &str,
     body: &str,
     mark: Option<&Mark<'_>>,
+    contract_fix: bool,
 ) -> Result<(), String> {
     let labels = rune_predicate(home, rune)
         .map_err(|e| e.to_string())?
@@ -1038,7 +1049,7 @@ fn file_pass(
         "create",
         title,
         "-l",
-        &bead::work_labels(&labels, repo),
+        &bead::with_contract_fix(bead::work_labels(&labels, repo), contract_fix),
         "--body-file",
         "-",
         "--silent",
@@ -1999,14 +2010,14 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
         // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
         if express && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
-                (Ok(true), Some(item)) => file_express_pass(home, &item, &repo),
+                (Ok(true), Some(item)) => file_express_pass(home, &item, &repo, contract_fix),
                 (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass follows this express item: {e}")),
                 _ => {}
             }
         }
         if let (Some((request, fingerprint)), Some(item)) = (&unchecked, parse_created_id(&printed))
         {
-            file_source_check_pass(home, &item, request, &repo, fingerprint);
+            file_source_check_pass(home, &item, request, &repo, fingerprint, contract_fix);
         }
         if rc == 0 {
             spira_otel::metrics::process::count(
@@ -7444,6 +7455,31 @@ mod tests {
             "{pass:?}"
         );
         assert!(body.starts_with("Item: sp-new\nRepo: home\n"), "{body}");
+    }
+
+    #[test_id(t8mwhct)]
+    #[test]
+    fn the_passes_that_follow_a_contract_fix_filing_are_contract_fixes_and_no_others_are() {
+        for fix in [true, false] {
+            rostered();
+            briefed();
+            let extra: &[&str] = match fix {
+                true => &["--express", "--contract-fix"],
+                false => &["--express"],
+            };
+            let (rc, d) = file_titled_from(unchecked(None), "T", extra);
+            assert_eq!(rc, 0, "{}", said());
+            let passes: Vec<Vec<String>> = writes(&d)
+                .into_iter()
+                .map(|(a, _)| a)
+                .filter(|a| a[1] == "create" && a.iter().any(|w| w.contains(" pass")))
+                .collect();
+            assert_eq!(passes.len(), 2, "{:?}", sent(&d));
+            for pass in passes {
+                let labelled = pass.iter().any(|a| a.contains("repo-contract-fix"));
+                assert_eq!(labelled, fix, "{pass:?}");
+            }
+        }
     }
 
     #[test_id(t45lq1r)]
