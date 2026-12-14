@@ -7338,6 +7338,26 @@ mod tests {
         }
     }
 
+    #[test_id(twemyli)]
+    #[test]
+    fn a_pass_is_owed_until_one_waits_on_the_follow_up() {
+        let world = Held {
+            express: true,
+            ..Held::default()
+        };
+        let owed = || {
+            let review = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP);
+            let sorted = review.sort_reviews(true, &world).ok().expect("judged");
+            review.passes_owed(&sorted.now, &world).unwrap().len()
+        };
+        assert_eq!(owed(), 1);
+        for _ in 0..2 {
+            let review = reviewing("sp-r1", DRAFT, &world, &FOLLOWUP);
+            assert_eq!(review.on_done(true, &world), None);
+        }
+        assert_eq!((owed(), world.passes.borrow().len()), (0, 1));
+    }
+
     #[test_id(tkj3d1m)]
     #[test]
     fn with_source_check_not_rostered_done_applies_the_review_and_the_amendment_as_before() {

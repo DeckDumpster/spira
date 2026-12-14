@@ -1,5 +1,4 @@
-//! `work done` on a Skuld request that reviews a follow-up and owes no steward pass, served and
-//! direct.
+//! `work done` on a Skuld request that reviews a follow-up and owes no steward pass, served.
 
 use testkit::filing_store::FilingStore;
 
@@ -97,13 +96,4 @@ fn done_on_a_review_of_a_follow_up_that_is_not_express_holds_it_and_files_no_pas
         item["bead"]["holds"].to_string().contains("manual"),
         "{item}"
     );
-}
-
-#[test_id(ts0abmb)]
-#[test]
-fn done_without_a_service_files_the_source_check_pass_over_an_express_follow_up() {
-    let store = FilingStore::unserved("follow-up-pass-direct", CONFIG);
-    let (request, _, passes) = done_reviewing(&store, true);
-    assert_eq!(request["bead"]["state"], "DONE", "{request}");
-    assert_eq!(passes.len(), 1, "{passes:?}");
 }
