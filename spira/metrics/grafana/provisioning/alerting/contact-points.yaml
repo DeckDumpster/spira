@@ -10,3 +10,21 @@ contactPoints:
           httpMethod: POST
           authorization_scheme: Bearer
           authorization_credentials: $__file{/run/alarm-token}
+  - orgId: 1
+    name: spira-alert-path-ping
+    receivers:
+      - uid: spira-alert-path-ping-webhook
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $__env{SPIRA_METRICS_ALERT_PATH_PING_URL}
+          httpMethod: POST
+  - orgId: 1
+    name: spira-concierge-reading-ping
+    receivers:
+      - uid: spira-concierge-reading-ping-webhook
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $__env{SPIRA_METRICS_CONCIERGE_READING_PING_URL}
+          httpMethod: POST

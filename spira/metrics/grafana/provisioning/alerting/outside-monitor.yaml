@@ -1,0 +1,67 @@
+# Each rule fires while its reading is good and posts to the outside monitor, which pages on silence.
+# No data and errors are OK so that nothing is sent; a repeat under the group interval sends at every flush.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: outside-monitor
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-alert-path-alive
+        title: The alert path is alive
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: vector(1)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        annotations:
+          summary: 'the metrics store answers and Grafana evaluates'
+        notification_settings:
+          receiver: spira-alert-path-ping
+          group_wait: 10s
+          group_interval: 5m
+          repeat_interval: 1m
+      - uid: spira-concierge-reading
+        title: The Concierge is reading
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(last_over_time(spira_sub_acking_reader{subscriber="concierge"}[3m]) == 1 and on (subscriber) (last_over_time(spira_sub_oldest_unacked_sent_seconds{subscriber="concierge"}[3m]) == 0 or (time() - last_over_time(spira_sub_oldest_unacked_sent_seconds{subscriber="concierge"}[3m])) < 900)) or vector(0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        annotations:
+          summary: 'the Concierge has an acking reader and nothing has waited 15 minutes'
+        notification_settings:
+          receiver: spira-concierge-reading-ping
+          group_wait: 10s
+          group_interval: 5m
+          repeat_interval: 1m

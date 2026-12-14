@@ -178,6 +178,11 @@ fn unit_grace(part: &str) -> String {
     after.chars().take_while(char::is_ascii_digit).collect()
 }
 
+const ALERT_PATH_KEY: &str = "SPIRA_METRICS_ALERT_PATH_PING_URL";
+const CONCIERGE_KEY: &str = "SPIRA_METRICS_CONCIERGE_READING_PING_URL";
+const ALERT_PATH_URL: &str = "https://monitor.example/ping/alert-path";
+const CONCIERGE_URL: &str = "http://192.0.2.8:8000/ping/concierge";
+
 /// A scripted client of `backend` and nothing of the other one, with a `systemd-notify` that
 /// records its arguments and runs the unit's `ExecStop` against the process that called it.
 struct Unit {
@@ -266,6 +271,8 @@ exit 0
             .env("SPIRA_OTEL_KEEP_DAYS", "7")
             .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
             .env("SPIRA_METRICS_ALARM_ADDR", "192.0.2.7:9433")
+            .env(ALERT_PATH_KEY, ALERT_PATH_URL)
+            .env(CONCIERGE_KEY, CONCIERGE_URL)
             .env("XDG_RUNTIME_DIR", self.dir.join("xdg"))
             .stdin(Stdio::null());
         c
@@ -597,6 +604,40 @@ fn grafana_is_not_started_without_a_target_its_alerts_can_reach() {
     }
 }
 
+#[test_id(ttnxmbf)]
+#[test]
+fn grafana_is_not_started_without_both_outside_monitor_addresses() {
+    for key in [ALERT_PATH_KEY, CONCIERGE_KEY] {
+        for value in [None, Some(""), Some("ftp://x")] {
+            let u = Unit::new("podman", "exit 0");
+            let mut command = u.command(&["grafana"]);
+            match value {
+                Some(v) => command.env(key, v),
+                None => command.env_remove(key),
+            };
+
+            let out = command.output().unwrap();
+
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "{key}={value:?}: {}",
+                stderr(&out)
+            );
+            assert!(
+                stderr(&out).contains(key),
+                "{key}={value:?}: {}",
+                stderr(&out)
+            );
+            assert!(
+                !u.log("client.log").iter().any(|c| c.contains(" run ")),
+                "{key}={value:?}: {:?}",
+                u.log("client.log")
+            );
+        }
+    }
+}
+
 #[test_id(tbyqwk0)]
 #[test]
 fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
@@ -621,6 +662,38 @@ fn grafana_is_started_pointing_at_the_configured_receiver_with_its_token() {
     let token = std::fs::read_to_string(&credential).unwrap();
     assert!(token.len() >= 24 && !run.contains(&token), "{run}");
     assert!(!calls.iter().any(|c| c.contains(DEAD_ADDRESS)), "{calls:?}");
+}
+
+#[test_id(ts65aw3)]
+#[test]
+fn grafanas_outside_monitor_contact_points_post_to_exactly_the_configured_addresses() {
+    let u = Unit::new("podman", "echo 'HTTP Server Listen'; exit 0");
+
+    let out = u.run(&["grafana"]);
+
+    let calls = u.log("client.log");
+    let run = calls
+        .iter()
+        .find(|c| c.contains(" run "))
+        .unwrap_or_else(|| panic!("no run: {calls:?} {}", stderr(&out)));
+    let contacts = contact_points();
+    let posted: Vec<String> = [ALERT_PATH_CONTACT, CONCIERGE_CONTACT]
+        .iter()
+        .map(|name| {
+            let url = field(contact(&contacts, name), "url:");
+            let var = url
+                .strip_prefix("$__env{")
+                .and_then(|v| v.strip_suffix('}'))
+                .unwrap_or_else(|| panic!("{name} posts to {url:?}"));
+            let given: Vec<&str> = run
+                .split_whitespace()
+                .filter_map(|w| w.strip_prefix(&format!("{var}=")))
+                .collect();
+            assert_eq!(given.len(), 1, "{name}: {var} in {run}");
+            given[0].to_string()
+        })
+        .collect();
+    assert_eq!(posted, [ALERT_PATH_URL, CONCIERGE_URL]);
 }
 
 #[test_id(t27b0gv)]
@@ -673,47 +746,84 @@ fn an_auto_address_reaches_grafana_as_the_receiver_resolves_it() {
     );
 }
 
-#[test_id(tdyrur1)]
-#[test]
-fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {
-    let dir = testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting");
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-    let contact = read("contact-points.yaml");
-    let name = contact
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("name: "))
-        .expect("a contact point");
-    assert_eq!(contact.matches("name: ").count(), 1, "{contact}");
-    assert!(
-        contact.contains("url: $__env{SPIRA_ALARM_URL}"),
-        "{contact}"
-    );
-    assert!(
-        contact.contains("authorization_credentials: $__file{/run/alarm-token}"),
-        "{contact}"
-    );
+const BUS_CONTACT: &str = "spira-page";
+const ALERT_PATH_CONTACT: &str = "spira-alert-path-ping";
+const CONCIERGE_CONTACT: &str = "spira-concierge-reading-ping";
+const ALERT_PATH_RULE: &str = "spira-alert-path-alive";
+const CONCIERGE_RULE: &str = "spira-concierge-reading";
 
-    let mut uids = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
+fn alerting_dir() -> std::path::PathBuf {
+    testkit::manifest_dir().join("../spira/metrics/grafana/provisioning/alerting")
+}
+
+/// Each provisioned contact point's own block, by name.
+fn contact_points() -> Vec<(String, String)> {
+    std::fs::read_to_string(alerting_dir().join("contact-points.yaml"))
+        .unwrap()
+        .split("  - orgId: ")
+        .skip(1)
+        .map(|block| (field(block, "name:").to_string(), block.to_string()))
+        .collect()
+}
+
+fn contact<'a>(contacts: &'a [(String, String)], name: &str) -> &'a str {
+    &contacts
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no contact point {name}"))
+        .1
+}
+
+/// Every provisioned rule's own block, by uid.
+fn rules() -> std::collections::BTreeMap<String, String> {
+    let mut rules = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(alerting_dir()).unwrap() {
         let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
         if !text.contains("rules:") {
             continue;
         }
         for rule in text.split("      - uid: ").skip(1) {
             let uid = rule.lines().next().unwrap().trim();
-            let field = |key: &str| {
-                rule.lines()
-                    .find_map(|l| l.trim().strip_prefix(key))
-                    .map(str::trim)
-            };
-            assert_eq!(field("receiver:"), Some(name), "{uid}");
-            assert_eq!(field("spira_rule:"), Some(uid), "{uid}");
-            uids.push(uid.to_string());
+            rules.insert(uid.to_string(), rule.to_string());
         }
     }
-    uids.sort();
+    rules
+}
+
+/// The first value of `key` in `block`.
+fn field<'a>(block: &'a str, key: &str) -> &'a str {
+    block
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(key))
+        .map(str::trim)
+        .unwrap_or_else(|| panic!("no {key} in {block}"))
+}
+
+#[test_id(tdyrur1)]
+#[test]
+fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus() {
+    let contacts = contact_points();
+    assert_eq!(contacts.len(), 3, "{contacts:?}");
+    let bus = contact(&contacts, BUS_CONTACT);
+    assert!(bus.contains("url: $__env{SPIRA_ALARM_URL}"), "{bus}");
+    assert!(
+        bus.contains("authorization_credentials: $__file{/run/alarm-token}"),
+        "{bus}"
+    );
+
+    let mut bus_uids = Vec::new();
+    let mut pinging = Vec::new();
+    for (uid, rule) in rules() {
+        let receiver = field(&rule, "receiver:");
+        if receiver == BUS_CONTACT {
+            assert_eq!(field(&rule, "spira_rule:"), uid, "{uid}");
+            bus_uids.push(uid);
+        } else {
+            pinging.push((uid, receiver.to_string()));
+        }
+    }
     assert_eq!(
-        uids,
+        bus_uids,
         [
             "spira-forge-calls-without-a-cause",
             "spira-forge-check-delivery-over-bound",
@@ -723,4 +833,65 @@ fn every_provisioned_rule_routes_to_the_contact_point_that_publishes_to_the_bus(
             "spira-restart-downtime-without-bound",
         ]
     );
+    assert_eq!(
+        pinging,
+        [
+            (ALERT_PATH_RULE.to_string(), ALERT_PATH_CONTACT.to_string()),
+            (CONCIERGE_RULE.to_string(), CONCIERGE_CONTACT.to_string()),
+        ]
+    );
+}
+
+#[test_id(tfo43a9)]
+#[test]
+fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
+    let rules = rules();
+    let rule = |uid: &str| {
+        rules
+            .get(uid)
+            .unwrap_or_else(|| panic!("no rule {uid}"))
+            .as_str()
+    };
+    let alert_path = rule(ALERT_PATH_RULE);
+    let concierge = rule(CONCIERGE_RULE);
+
+    for (r, contact_name) in [
+        (alert_path, ALERT_PATH_CONTACT),
+        (concierge, CONCIERGE_CONTACT),
+    ] {
+        assert_eq!(field(r, "receiver:"), contact_name, "{r}");
+        assert_eq!(r.matches("receiver:").count(), 1, "{r}");
+        assert_eq!(field(r, "datasourceUid:"), "spira-vm", "{r}");
+        assert_eq!(field(r, "noDataState:"), "OK", "{r}");
+        assert_eq!(field(r, "execErrState:"), "OK", "{r}");
+        // A repeat shorter than the group's interval sends at every flush.
+        assert_eq!(field(r, "group_interval:"), "5m", "{r}");
+        assert_eq!(field(r, "repeat_interval:"), "1m", "{r}");
+        assert!(r.contains("evaluator: { type: gt, params: [0] }"), "{r}");
+        assert!(
+            !r.contains("spira_page") && !r.contains("spira-page"),
+            "{r}"
+        );
+    }
+
+    assert_eq!(field(alert_path, "expr:"), "vector(1)");
+
+    let expr = field(concierge, "expr:");
+    let acking = r#"last_over_time(spira_sub_acking_reader{subscriber="concierge"}[3m])"#;
+    let oldest =
+        r#"last_over_time(spira_sub_oldest_unacked_sent_seconds{subscriber="concierge"}[3m])"#;
+    assert_eq!(
+        expr,
+        format!(
+            "count({acking} == 1 and on (subscriber) ({oldest} == 0 or (time() - {oldest}) < 900)) or vector(0)"
+        )
+    );
+
+    let contacts = contact_points();
+    for name in [ALERT_PATH_CONTACT, CONCIERGE_CONTACT] {
+        let c = contact(&contacts, name);
+        assert_eq!(field(c, "disableResolveMessage:"), "true", "{c}");
+        assert_eq!(field(c, "httpMethod:"), "POST", "{c}");
+        assert_eq!(c.matches("type: ").count(), 1, "{c}");
+    }
 }

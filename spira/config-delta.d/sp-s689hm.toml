@@ -1,0 +1,4 @@
+# Shipped empty: the operator sets both addresses before Grafana can start.
+[spira]
+metrics_alert_path_ping_url = ""
+metrics_concierge_reading_ping_url = ""
