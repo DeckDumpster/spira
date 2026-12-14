@@ -25,6 +25,8 @@ struct Fake {
     native_driver: (i32, &'static str, &'static str),
     floor_driver: (i32, &'static str, &'static str),
     floor_work: (i32, &'static str, &'static str),
+    image_glibc: &'static str,
+    pull_rc: i32,
 }
 
 const DRIVER: (i32, &str, &str) = (0, "release=0.1.0\ncontract=abc123\n", "");
@@ -57,6 +59,8 @@ impl Fake {
             native_driver: DRIVER,
             floor_driver: DRIVER,
             floor_work: (0, "# work\n", ""),
+            image_glibc: "glibc 2.35\n",
+            pull_rc: 0,
         }
     }
 
@@ -90,7 +94,8 @@ impl Fake {
             }
             ("systemctl", ["--user", "show", ..]) => ok("ActiveState=failed\nResult=exit-code\n"),
             ("systemctl", _) => ok(""),
-            ("podman", [.., "getconf", "GNU_LIBC_VERSION"]) => ok("glibc 2.35\n"),
+            ("podman", [.., "getconf", "GNU_LIBC_VERSION"]) => ok(self.image_glibc),
+            ("podman", [_, "pull", ..]) => said((self.pull_rc, "", if self.pull_rc == 0 { "" } else { "no route to registry\n" })),
             ("podman", [.., p, "driver"]) if p.ends_with("spira-bin/round-vm") => said(self.floor_driver),
             ("podman", [.., p, "prime"]) if p.ends_with("spira-bin/work") => said(self.floor_work),
             (p, ["driver"]) if p.ends_with("bin/round-vm") => said(self.native_driver),
@@ -1063,4 +1068,93 @@ fn the_readme_and_the_release_build_state_the_oldest_glibc_the_check_holds_to() 
     assert!(readme.contains(&format!("**glibc {major}.{minor}**")));
     let makefile = include_str!("../../../Makefile");
     assert!(makefile.contains(&format!("MIN_GLIBC := {major}.{minor}\n")));
+}
+
+#[test_id(tvhs66s)]
+#[test]
+fn an_image_that_is_not_the_oldest_glibc_or_cannot_be_pulled_is_fail_not_a_run() {
+    for (fake, want) in [
+        (
+            Fake {
+                image_glibc: "glibc 2.39\n",
+                ..Fake::new()
+            },
+            ["the image is not glibc 2.35", "getconf", "glibc 2.39"],
+        ),
+        (
+            Fake {
+                pull_rc: 125,
+                ..Fake::new()
+            },
+            ["pull --quiet", "exit 125", "no route to registry"],
+        ),
+    ] {
+        let root = TempDir::new("smoke-glibc-image");
+        let (code, record) = glibc_fail(&fake, &opts(&root));
+        assert_eq!(code, 1);
+        for w in want {
+            assert!(record.contains(w), "{w}: {record}");
+        }
+        assert!(
+            !fake
+                .log
+                .borrow()
+                .iter()
+                .any(|c| c.line().ends_with("work prime")),
+            "nothing is run in an unproven image"
+        );
+    }
+}
+
+#[test_id(tk2p822)]
+#[test]
+fn a_run_that_exits_non_zero_or_says_nothing_is_fail() {
+    for (fake, want) in [
+        (
+            Fake {
+                floor_driver: (3, DRIVER.1, ""),
+                ..Fake::new()
+            },
+            "spira-bin/round-vm driver` exit 3",
+        ),
+        (
+            Fake {
+                native_driver: (4, DRIVER.1, ""),
+                ..Fake::new()
+            },
+            "bin/round-vm driver` exit 4",
+        ),
+        (
+            Fake {
+                floor_work: (5, "# work\n", ""),
+                ..Fake::new()
+            },
+            "spira-bin/work prime` exit 5",
+        ),
+        (
+            Fake {
+                floor_work: (0, "", ""),
+                ..Fake::new()
+            },
+            "spira-bin/work prime` exit 0",
+        ),
+    ] {
+        let root = TempDir::new("smoke-glibc-exit");
+        let (code, record) = glibc_fail(&fake, &opts(&root));
+        assert_eq!(code, 1);
+        assert!(record.contains(want), "{want}: {record}");
+    }
+}
+
+#[test_id(t7y2hk2)]
+#[test]
+fn a_bin_directory_holding_no_elf_binary_is_fail() {
+    let root = TempDir::new("smoke-glibc-empty");
+    let o = opts(&root);
+    for name in ["round-vm", "work"] {
+        std::fs::write(o.current().join("bin").join(name), "#!/bin/sh\n").unwrap();
+    }
+    let (code, record) = glibc_fail(&Fake::new(), &o);
+    assert_eq!(code, 1);
+    assert!(record.contains("no ELF binary in"), "{record}");
 }
