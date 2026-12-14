@@ -41,7 +41,7 @@ echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -n "$a_round" ] && echo "$verb $a_round" >> "$EX/pass-calls"
 [ -e "$EX/down-at-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 # One call, held until the test writes to the gate.
-if mv "$EX/pause-$verb-$a_round" "$EX/gate" 2>/dev/null; then touch "$EX/paused"; timeout 60 cat "$EX/gate" >/dev/null; fi
+if mv "$EX/pause-$verb-$a_round" "$EX/gate" 2>/dev/null; then exec 3<>"$EX/gate"; touch "$EX/paused"; timeout 60 head -n1 <&3 >/dev/null; exec 3<&-; fi
 case $verb in
 driver) [ -e "$EX/driver" ] || exit 1; cat "$EX/driver" ;;
 image) if [ -e "$EX/images/$a_tag" ]; then echo present; else echo absent; fi ;;
@@ -1381,7 +1381,16 @@ impl PausedSettle {
     }
 
     fn lift(mut self) {
-        std::fs::write(&self.gate, "go\n").unwrap();
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Fails with no reader: what ran meanwhile waited the held call out.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.gate)
+            .expect("the settle is no longer held")
+            .write_all(b"go\n")
+            .unwrap();
         assert_eq!(self.child.wait().code(), Some(0));
     }
 }

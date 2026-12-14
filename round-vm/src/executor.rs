@@ -13,7 +13,7 @@ use spira_config::bounded::Counted as _;
 
 use crate::procs::{command, command_within, FileLock};
 use crate::run::{BatchJob, Host, PullError, Remote};
-use crate::spool::AttrJob;
+use crate::spool::{write_atomic, AttrJob};
 
 /// An adapter verb that exits with this found the executor unreachable; any other failure is
 /// the verb's own.
@@ -643,10 +643,7 @@ fn strike(state_dir: &Path, line: &str, mut copies: usize) -> Result<(), String>
     if rest.is_empty() {
         return std::fs::remove_file(file).map_err(|e| e.to_string());
     }
-    let next = file.with_extension("next");
-    std::fs::write(&next, rest)
-        .and_then(|()| std::fs::rename(next, file))
-        .map_err(|e| e.to_string())
+    write_atomic(&file, &rest)
 }
 
 /// Non-blocking, so one settle at a time makes a given release and no other waits for it:
