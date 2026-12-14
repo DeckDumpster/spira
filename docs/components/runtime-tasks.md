@@ -87,7 +87,7 @@ The shared plumbing lives in `task-kernel`: `decide.rs` composes a decider into 
 
 - **Another task:** `Command::EmitTo` puts an event on another task's stream. Each event has one fixed destination task.
 
-- **A unit ending:** `unit.ran`, submitted by the units source, for a unit the task started. A row that declares a unit instead hears `unit/<name>/ran`, retained and published by `unit-run`, so an end made while the scheduler was stopped reaches it at start.
+- **A unit ending:** `unit.ran`, submitted by the units source, for a unit the task started. A row that declares a unit instead hears `unit/<name>/ran`, retained and published by `unit-run`, so an end made while the scheduler was stopped reaches it at start; a one-off unit's value is cleared once the unit is gone, and a clearing wakes no row.
 
 - **A topic:** A message on a topic the row's `topics` select, and each retained value at every subscribe. A message that arrives while an effect of the task is in flight runs it once the effect ends.
 

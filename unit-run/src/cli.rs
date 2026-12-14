@@ -5,7 +5,7 @@ use crate::{
     accounting_dropin_path, ensure_io_accounting, io_controller_available, own_controllers_file,
     written_ids, Backlog, Proc, Record, Triggers, FAMILY,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -86,12 +86,19 @@ fn start_fields(m: &watch::Started, instance: &str) -> Vec<(String, serde_json::
 /// How long the broker has to take the ends just published before they are offered again.
 const TAKEN_WITHIN: Duration = Duration::from_secs(2);
 
-/// Each unit's last end, published retained; `bus` of `None` publishes nothing.
+/// How many of the owed values go to the broker before it is waited on; under the publisher's
+/// queue, which a backlog of clearings would overrun.
+const BATCH: usize = 256;
+/// The most each retained value takes to arrive when they are read back.
+const READ_WITHIN: Duration = Duration::from_secs(5);
+
+/// Each unit's last end, published retained and cleared once a one-off unit is gone; `bus` of
+/// `None` publishes nothing.
 #[derive(Default)]
 struct Ends {
     bus: Option<spira_pub::Publisher>,
-    /// Ends the broker has not taken, by topic.
-    owed: BTreeMap<String, spira_pub::units::Ran>,
+    /// Ends (`None`: a clearing) the broker has not taken, by topic.
+    owed: BTreeMap<String, Option<spira_pub::units::Ran>>,
     /// The start of the newest run said of each unit, so an older run recorded late does not
     /// replace it.
     newest: HashMap<String, u64>,
@@ -133,22 +140,63 @@ impl Ends {
         let kept_us = u64::from(spira_pub::units::KEPT_SECS) * 1_000_000;
         self.newest.retain(|_, n| *n + kept_us > started_us);
         self.newest.insert(ran.unit.clone(), started_us);
-        self.owed.insert(spira_pub::units::topic(&ran.unit), ran);
+        self.owed
+            .insert(spira_pub::units::topic(&ran.unit), Some(ran));
     }
 
-    /// Publishes what is owed, keeping all of it until the broker has taken it.
+    /// Owes the clearing of a unit that is gone, if its name will never be said again.
+    fn withdraw(&mut self, unit: &str) {
+        if spira_pub::units::one_off(unit) {
+            self.owed.insert(spira_pub::units::topic(unit), None);
+        }
+    }
+
+    /// Owes the clearing of every retained end of a one-off unit that `loaded` does not list.
+    /// The values are read before the manager is asked, so a unit that ends in between is listed
+    /// or has no value yet.
+    fn sweep(
+        &mut self,
+        loaded: impl FnOnce() -> Result<Vec<watch::Loaded>, String>,
+    ) -> Result<(), String> {
+        let Some(bus) = self.bus.as_ref() else {
+            return Ok(());
+        };
+        let client_id = format!("unit-run-sweep-{}", std::process::id());
+        let held = spira_pub::snapshot(bus.socket(), "unit/+/ran", &client_id, READ_WITHIN)?;
+        let listed: BTreeSet<String> = loaded()?
+            .iter()
+            .map(|u| spira_pub::units::topic(&u.name))
+            .collect();
+        for topic in held.keys().filter(|t| !listed.contains(*t)) {
+            if let Some(unit) = spira_pub::units::unit_of(topic) {
+                self.withdraw(unit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Publishes what is owed, keeping each value until the broker has taken it.
     fn say(&mut self) {
-        let Some(bus) = self.bus.as_ref().filter(|_| !self.owed.is_empty()) else {
+        let Some(bus) = self.bus.as_ref() else {
             return;
         };
-        // A publisher logs its own failures.
-        let queued = self.owed.iter().try_for_each(|(topic, ran)| {
-            let payload = serde_json::json!(ran);
-            let kept = spira_pub::units::KEPT_SECS;
-            bus.publish_expiring(spira_pub::Class::State, topic, &payload, kept)
-        });
-        if queued.and(bus.flush(TAKEN_WITHIN)).is_ok() {
-            self.owed.clear();
+        while !self.owed.is_empty() {
+            let batch: Vec<String> = self.owed.keys().take(BATCH).cloned().collect();
+            // A publisher logs its own failures.
+            let queued = batch.iter().try_for_each(|topic| match &self.owed[topic] {
+                Some(ran) => {
+                    let payload = serde_json::json!(ran);
+                    let kept = spira_pub::units::KEPT_SECS;
+                    bus.publish_expiring(spira_pub::Class::State, topic, &payload, kept)
+                }
+                None => bus.clear(topic),
+            });
+            if queued.and(bus.flush(TAKEN_WITHIN)).is_err() {
+                return;
+            }
+            for topic in &batch {
+                self.owed.remove(topic);
+            }
         }
     }
 }
@@ -181,6 +229,8 @@ struct Watcher {
     instance: String,
     marked_at: u64,
     ends: Ends,
+    /// Whether the ends left retained for units already gone are still to be cleared.
+    sweep_due: bool,
 }
 
 impl Watcher {
@@ -218,6 +268,7 @@ impl Watcher {
             instance: instance.into(),
             marked_at: spira_config::vtime::now_epoch(),
             ends,
+            sweep_due: true,
         };
         w.ends.recall(resume);
         let caught = watch::catch_up(&mut w.conn, &mut w.tracker, now_us)?;
@@ -272,8 +323,24 @@ impl Watcher {
         }
     }
 
+    /// Clears, once per start, what nobody cleared: it follows the stored ends, so none of them
+    /// is published over a clearing.
+    fn sweep(&mut self) {
+        if !self.sweep_due || !self.ends.owed.is_empty() {
+            return;
+        }
+        match self.ends.sweep(|| watch::loaded_units(&mut self.conn)) {
+            Ok(()) => {
+                self.sweep_due = false;
+                self.ends.say();
+            }
+            Err(e) => eprintln!("unit-run watch: gone units' ends not yet cleared: {e}"),
+        }
+    }
+
     fn flush(&mut self) {
         self.ends.say();
+        self.sweep();
         for (b, family) in [
             (&mut self.marks, started_family(&self.family)),
             (&mut self.rows, self.family.clone()),
@@ -286,8 +353,11 @@ impl Watcher {
 
     fn pump(&mut self, timeout: Duration) -> Result<(), String> {
         let now_us = || spira_config::vtime::now_epoch().saturating_mul(1_000_000);
-        let ended = watch::step(&mut self.conn, &mut self.tracker, now_us, timeout)?;
-        self.record_all(ended);
+        let stepped = watch::step(&mut self.conn, &mut self.tracker, now_us, timeout)?;
+        self.record_all(stepped.ended);
+        if let Some(unit) = stepped.gone {
+            self.ends.withdraw(&unit);
+        }
         let now = spira_config::vtime::now_epoch();
         if now.saturating_sub(self.marked_at) >= MARK_REFRESH_SECS {
             self.tracker.reannounce();
@@ -546,6 +616,8 @@ mod tests {
             props_ended,
             started_us: (now - 60) * 1_000_000,
             ended_us: (now - 30) * 1_000_000,
+            others: vec![],
+            matches: vec![],
         }))
     }
 
@@ -567,6 +639,8 @@ mod tests {
             props_ended: false,
             started_us: 0,
             ended_us: 0,
+            others: vec![],
+            matches: vec![],
         };
         drop(life(&store, &manager));
         let stored = rows(&store, FAMILY);
@@ -614,6 +688,8 @@ mod tests {
             props_ended: false,
             started_us: 0,
             ended_us: 0,
+            others: vec![],
+            matches: vec![],
         };
         drop(life(&store, &manager));
         let before = (rows(&store, FAMILY), rows(&store, &started_family(FAMILY)));
@@ -777,5 +853,127 @@ mod tests {
                 })
             )]
         );
+    }
+
+    const ONE_OFF: &str = "spira-run-sentinel_2dcall-builder_2d42.service";
+    const LANDING: &str = "spira-run-landing_2dstart-landing.service";
+
+    /// A running watcher over `manager`, and the stream its signals are written to.
+    fn watching(store: &FakeStore, manager: &Arc<Mutex<Bus>>, ends: Ends) -> (Watcher, UnixStream) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let signals = b.try_clone().unwrap();
+        serve(b, manager.clone());
+        let w = Watcher::begin(
+            crate::dbus::Conn::over(a),
+            Some(store.addr()),
+            FAMILY,
+            "test-instance",
+            (&[], &[]),
+            &NO_SYSTEMCTL,
+            ends,
+        )
+        .unwrap();
+        (w, signals)
+    }
+
+    /// The manager saying it has unloaded `unit`.
+    fn report_gone(w: &mut Watcher, signals: &mut UnixStream, unit: &str) {
+        use std::io::Write;
+        let mut body = Vec::new();
+        crate::fakebus::str_(&mut body, unit);
+        crate::fakebus::str_(&mut body, crate::fakebus::P);
+        signals
+            .write_all(&crate::dbus::encode_signal(
+                6,
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "UnitRemoved",
+                "so",
+                &body,
+            ))
+            .unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+    }
+
+    fn ran_of(unit: &str, invocation: &str) -> Record {
+        Record {
+            unit: unit.into(),
+            ..ran(invocation, 5_000_000)
+        }
+    }
+
+    fn retained_units(broker: &testkit::broker::Broker) -> Vec<String> {
+        let mut units: Vec<String> = broker
+            .retained("unit/+/ran")
+            .into_iter()
+            .map(|(t, _)| spira_pub::units::unit_of(&t).unwrap().to_string())
+            .collect();
+        units.sort();
+        units
+    }
+
+    #[test_id(tpfk4w0)]
+    #[test]
+    fn a_one_off_units_end_is_cleared_once_the_manager_reports_it_gone() {
+        let broker = testkit::broker::Broker::up();
+        let store = FakeStore::start();
+        let manager = bus(None, false);
+        let (mut w, mut signals) = watching(&store, &manager, saying(&broker));
+        let armed = manager.lock().unwrap().matches.clone();
+        assert!(
+            armed.iter().any(|r| r.contains("member='UnitRemoved'")),
+            "a real bus delivers only what is matched: {armed:?}"
+        );
+        w.record_all(vec![ran_of(ONE_OFF, "one")]);
+        assert_eq!(retained_units(&broker), [ONE_OFF]);
+        report_gone(&mut w, &mut signals, ONE_OFF);
+        assert_eq!(retained_units(&broker), Vec::<String>::new());
+    }
+
+    #[test_id(tl81k8y)]
+    #[test]
+    fn a_long_lived_units_end_and_a_reused_names_outlive_the_unit() {
+        let broker = testkit::broker::Broker::up();
+        let store = FakeStore::start();
+        let (mut w, mut signals) = watching(&store, &bus(None, false), saying(&broker));
+        let kept = ["spira-broker-prod.service", LANDING];
+        w.record_all(vec![ran_of(kept[0], "a"), ran_of(kept[1], "b")]);
+        for unit in kept {
+            report_gone(&mut w, &mut signals, unit);
+        }
+        let mut late = testkit::broker::Subscriber::to_v5(broker.socket(), &["unit/+/ran"]);
+        for _ in kept {
+            let held = late.recv();
+            assert!(!held.payload.is_empty(), "{held:?}");
+            assert!(held.expires_in_s.is_some(), "{held:?}");
+        }
+    }
+
+    #[test_id(t2rcvd4)]
+    #[test]
+    fn a_start_clears_only_the_retained_ends_of_one_off_units_that_are_gone() {
+        let broker = testkit::broker::Broker::up();
+        let store = FakeStore::start();
+        let listed = "spira-run-sentinel_2dcall-skuld_2d7.service";
+        let held =
+            [ONE_OFF, listed, LANDING].map(|u| (spira_pub::units::topic(u), "an end".to_string()));
+        testkit::broker::retain(broker.socket(), &held);
+        let manager = bus(None, false);
+        manager.lock().unwrap().others = vec![listed];
+        drop(watching(&store, &manager, saying(&broker)));
+        assert_eq!(retained_units(&broker), [LANDING, listed]);
+    }
+
+    #[test_id(tf506qy)]
+    #[test]
+    fn a_start_clears_a_backlog_longer_than_the_publishers_queue() {
+        let broker = testkit::broker::Broker::up();
+        let store = FakeStore::start();
+        let held: Vec<(String, String)> = (0..1500)
+            .map(|n| (format!("unit/libpod-{n}.scope/ran"), "an end".to_string()))
+            .collect();
+        testkit::broker::retain(broker.socket(), &held);
+        drop(watching(&store, &bus(None, false), saying(&broker)));
+        assert_eq!(retained_units(&broker), Vec::<String>::new());
     }
 }

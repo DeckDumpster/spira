@@ -2933,6 +2933,7 @@ dependencies = [
  "spira-otel",
  "spira-test-id",
  "testkit",
+ "unit-model",
 ]
 
 [[package]]

@@ -2619,6 +2619,9 @@ impl Engine {
             return true;
         };
         TopicChanged::parse(&ev.kind.body).is_none_or(|change| {
+            if spira_pub::units::withdrawn(&change.topic, change.payload.as_bytes()) {
+                return false;
+            }
             t.wake
                 .topics
                 .iter()
@@ -2667,6 +2670,9 @@ impl Engine {
         let Some(change) = TopicChanged::parse(&ev.kind.body) else {
             return;
         };
+        if spira_pub::units::withdrawn(&change.topic, change.payload.as_bytes()) {
+            return;
+        }
         let now = self.clock.now_ms();
         let flying: BTreeSet<String> = self.pending.values().map(|p| p.task.clone()).collect();
         let ended = spira_pub::units::unit_of(&change.topic).map(|unit| {
@@ -5824,6 +5830,34 @@ mod tests {
             (2, 1),
             "a unit no row declared wakes none"
         );
+    }
+
+    #[test_id(t9x02f6)]
+    #[test]
+    fn a_cleared_units_end_arms_no_task_not_even_one_declaring_every_unit() {
+        let (clock, changes) = quiet();
+        let wake = crate::event::Wake {
+            units: vec!["*".into()],
+            topics: vec![spira_pub::units::filter("*")],
+            ..Default::default()
+        };
+        let reg = Registration::new(
+            "a",
+            Looker {
+                tag: "a",
+                seen: Seen::default(),
+            },
+        )
+        .with_wake(wake);
+        let mut e = started(vec![reg], &clock, &changes);
+        let before = runs(&e, "a");
+        let cleared = TopicChanged {
+            topic: "unit/x.service/ran".into(),
+            payload: String::new(),
+        };
+        e.submit("u/1", TOPIC_STREAM, cleared.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), before);
     }
 
     #[test_id(tw78ig1)]

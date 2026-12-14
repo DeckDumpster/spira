@@ -312,6 +312,10 @@ async fn follow(broker: &mut dyn Broker, filters: &[String], tx: &mpsc::Sender<S
                         Ok(m) => m,
                         Err(why) => break why,
                     };
+                    // A cleared end is no end: nothing to wake, and no unit moved.
+                    if spira_pub::units::withdrawn(&m.topic, &m.payload) {
+                        continue;
+                    }
                     if m.retain && !held.insert(m.topic.clone()) {
                         continue;
                     }
@@ -581,5 +585,14 @@ mod tests {
     fn well_formed_filters_get_a_broker() {
         let s = TopicSource::configured(&ok_cfg, vec!["a/#".into()]).unwrap();
         assert!(s.broker.is_some());
+    }
+
+    #[test_id(tvu300n)]
+    #[tokio::test(start_paused = true)]
+    async fn a_cleared_units_end_is_not_sent_on_and_moves_no_units() {
+        let before = held_inputs::units_count();
+        let (said, _) = run(vec![life(vec![msg("unit/x.service/ran", "", true)], "x")]).await;
+        assert!(said.iter().all(|s| s.0 == TOPIC_FEED), "{said:?}");
+        assert_eq!(held_inputs::units_count(), before);
     }
 }

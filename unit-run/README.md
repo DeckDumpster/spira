@@ -30,6 +30,14 @@ logs to `<run>/unit-run-dbus.log`.
 `invocation_id` of the unit's last run (`spira_pub::units`). It is what wakes the scheduler's rows that
 declare a unit, and what one that was stopped reads at start.
 
+A value is retained until a later run replaces it or for seven days, with one exception. A **one-off** unit
+(`spira_pub::units::one_off`: a transient name made from a per-run number, commit, digest, time or UUID, or
+a container scope) is
+never named again, so its value is cleared with an empty retained publish when the manager unloads it
+(`UnitRemoved`). Each start, after publishing the stored ends again, also reads `unit/+/ran` and clears those
+of one-off units the manager no longer lists. The values of long-lived units and of reused transient names are
+never cleared. Readers treat a clearing as a withdrawal, not an end.
+
 **Metrics:** `spira_unit_runs` (count) and `spira_unit_run_seconds`, labelled `unit` and `result`. Transient
 unit names of the form `run-r<hex>.service` are collapsed to `run-*.service` in the label.
 
@@ -53,8 +61,8 @@ mechanism and says hello. It can make a method call with a marshalled body and w
 signals that arrive meanwhile, and return the next signal within a timeout. Messages are decoded into a small
 value type, `Val`. Only the little-endian wire format and the types systemd uses are implemented.
 
-**Folding signals into records.** The listener adds two match rules: `PropertiesChanged` on any object under
-the manager's unit path, and `NameOwnerChanged` for the manager's bus name. It then calls the manager's
+**Folding signals into records.** The listener adds three match rules: `PropertiesChanged` on any object under
+the manager's unit path, `NameOwnerChanged` for the manager's bus name, and the manager's `UnitRemoved`. It then calls the manager's
 `Subscribe`. `watch::Tracker` keeps a property set per unit object path for `.service` and `.scope` units:
 
 1. A signal whose `ActiveState` is a live state marks the unit live and asks for a snapshot: the listener reads

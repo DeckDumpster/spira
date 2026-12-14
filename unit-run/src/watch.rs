@@ -23,6 +23,9 @@ pub const MATCH_RULES: [&str; 2] = [
     "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.systemd1'",
 ];
 
+/// The manager unloading a unit. Apart from [`MATCH_RULES`], which other listeners arm.
+const GONE_RULE: &str = "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='UnitRemoved'";
+
 /// Executions remembered as already recorded, so a daemon-reload re-announcing an idle unit
 /// cannot record it again.
 const DONE_CAP: usize = 8192;
@@ -397,6 +400,30 @@ pub(crate) fn catch_up(
     t: &mut Tracker,
     now_us: impl Fn() -> u64,
 ) -> Result<Vec<Record>, String> {
+    let mut out = Vec::new();
+    for unit in loaded_units(conn)? {
+        if !is_run(&unit.name) {
+            continue;
+        }
+        read_back(conn, t, &unit.path);
+        if unit.ended {
+            out.extend(t.finish(&unit.path, now_us()));
+        } else {
+            t.adopt(&unit.path);
+            t.announce(&unit.path);
+        }
+    }
+    Ok(out)
+}
+
+/// A unit the manager holds loaded.
+pub(crate) struct Loaded {
+    pub(crate) name: String,
+    path: String,
+    ended: bool,
+}
+
+pub(crate) fn loaded_units(conn: &mut Conn) -> Result<Vec<Loaded>, String> {
     let listed = conn.call(
         MANAGER,
         "/org/freedesktop/systemd1",
@@ -407,28 +434,17 @@ pub(crate) fn catch_up(
     let Some(Val::Arr(units)) = listed.first() else {
         return Err("ListUnits: unexpected reply".into());
     };
-    let mut out = Vec::new();
-    for u in units {
-        let Val::Struct(f) = u else { continue };
-        let (Some(name), Some(path)) = (
-            f.first().and_then(Val::as_str),
-            f.get(6).and_then(Val::as_str),
-        ) else {
-            continue;
-        };
-        if !is_run(name) {
-            continue;
-        }
-        let ended = matches!(f.get(3).and_then(Val::as_str), Some("inactive" | "failed"));
-        read_back(conn, t, path);
-        if ended {
-            out.extend(t.finish(path, now_us()));
-        } else {
-            t.adopt(path);
-            t.announce(path);
-        }
-    }
-    Ok(out)
+    Ok(units
+        .iter()
+        .filter_map(|u| {
+            let Val::Struct(f) = u else { return None };
+            Some(Loaded {
+                name: f.first()?.as_str()?.into(),
+                path: f.get(6)?.as_str()?.into(),
+                ended: matches!(f.get(3).and_then(Val::as_str), Some("inactive" | "failed")),
+            })
+        })
+        .collect())
 }
 
 fn subscribe(conn: &mut Conn) -> Result<(), String> {
@@ -443,7 +459,7 @@ fn subscribe(conn: &mut Conn) -> Result<(), String> {
 }
 
 pub(crate) fn arm(conn: &mut Conn) -> Result<(), String> {
-    for rule in MATCH_RULES {
+    for rule in MATCH_RULES.into_iter().chain([GONE_RULE]) {
         conn.call(
             "org.freedesktop.DBus",
             "/org/freedesktop/DBus",
@@ -455,15 +471,24 @@ pub(crate) fn arm(conn: &mut Conn) -> Result<(), String> {
     subscribe(conn)
 }
 
-/// Wait up to `timeout` for the next signal and fold it; the records it completes are returned.
+/// What one signal came to.
+#[derive(Default)]
+pub(crate) struct Stepped {
+    /// The runs it completed.
+    pub(crate) ended: Vec<Record>,
+    /// The unit the manager unloaded.
+    pub(crate) gone: Option<String>,
+}
+
+/// Wait up to `timeout` for the next signal and fold it.
 pub(crate) fn step(
     conn: &mut Conn,
     t: &mut Tracker,
     now_us: impl Fn() -> u64,
     timeout: Duration,
-) -> Result<Vec<Record>, String> {
+) -> Result<Stepped, String> {
     let Some(m) = conn.next_signal(timeout)? else {
-        return Ok(Vec::new());
+        return Ok(Stepped::default());
     };
     if m.member.as_deref() == Some("NameOwnerChanged") {
         if m.body
@@ -473,10 +498,16 @@ pub(crate) fn step(
         {
             subscribe(conn)?;
         }
-        return Ok(Vec::new());
+        return Ok(Stepped::default());
+    }
+    if m.member.as_deref() == Some("UnitRemoved") {
+        return Ok(Stepped {
+            gone: m.body.first().and_then(Val::as_str).map(String::from),
+            ..Stepped::default()
+        });
     }
     let Some((path, iface, changed)) = properties_changed(&m) else {
-        return Ok(Vec::new());
+        return Ok(Stepped::default());
     };
     let mut out = Vec::new();
     match t.apply(path, &iface, &changed, true) {
@@ -490,7 +521,10 @@ pub(crate) fn step(
             out.extend(t.finish(&p, now_us()));
         }
     }
-    Ok(out)
+    Ok(Stepped {
+        ended: out,
+        gone: None,
+    })
 }
 
 #[cfg(test)]
@@ -776,6 +810,8 @@ mod adoption_tests {
             props_ended: false,
             started_us: 1_000_000,
             ended_us: 4_000_000,
+            others: vec![],
+            matches: vec![],
         }));
         let peer = serve(b, bus.clone());
         let mut conn = Conn::over(a);
@@ -801,7 +837,9 @@ mod adoption_tests {
                 &body,
             ))
             .unwrap();
-        let records = step(&mut conn, &mut t, || 9, Duration::from_secs(5)).unwrap();
+        let records = step(&mut conn, &mut t, || 9, Duration::from_secs(5))
+            .unwrap()
+            .ended;
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(
             (

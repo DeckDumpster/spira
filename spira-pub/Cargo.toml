@@ -17,7 +17,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration", "round-codes/integration"]
+integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration", "round-codes/integration", "unit-model/integration"]
 
 [dependencies]
 round-codes = { path = "../round-codes" }
@@ -31,6 +31,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
+unit-model = { path = "../unit-model" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
