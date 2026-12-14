@@ -26,6 +26,7 @@ const USAGE: &str = "usage:
   release prune [--keep N]
   release status [--json]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
+  release import <tarball>   (a published tarball becomes release <sha>, for verify and activate; current does not move)
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
   release smoke-annotate <log>   (prints one ::error:: annotation per FAIL record of a smoke log)
@@ -795,6 +796,13 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             } else {
                 print!("{}", activate::status(&cfg).map_err(fail)?);
             }
+        }
+        "import" => {
+            want(1)?;
+            let got =
+                release::import::import(&cfg, &RealUnpack, Path::new(&rest[0]), &system_dirs())
+                    .map_err(fail)?;
+            println!("{}", got.sha);
         }
         "install-tarball" => {
             want(1)?;

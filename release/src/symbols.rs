@@ -144,12 +144,16 @@ fn problems_in(bin: &str, bytes: &[u8], want: &[&str], out: &mut Vec<String>) {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
+/// ELF images standing in for a release's `spira-lc`, for tests of `verify`.
+#[cfg(any(test, feature = "integration"))]
+pub mod fixture {
+    use super::SHT_SYMTAB;
+
+    // Names as they occur in a release `spira-lc` (v0 mangling; `main` itself is inlined).
+    pub const MAIN: &str = "_RNCNvCsiVYX3EDehpB_8spira_lc4mains0_0B3_";
 
     /// A minimal ELF64 LE image: a `.symtab` (or `.dynsym` when `dynamic`) plus its string table.
-    pub(crate) fn elf_image(symbols: &[&str], dynamic: bool) -> Vec<u8> {
+    pub fn elf_image(symbols: &[&str], dynamic: bool) -> Vec<u8> {
         let mut strtab = vec![0u8];
         let mut symtab = vec![0u8; 24];
         for s in symbols {
@@ -192,9 +196,13 @@ pub(crate) mod tests {
         b.extend(sec(3, stroff, strtab.len() as u64, 0, 0));
         b
     }
+}
 
-    // Names as they occur in a release `spira-lc` (v0 mangling; `main` itself is inlined).
-    const MAIN: &str = "_RNCNvCsiVYX3EDehpB_8spira_lc4mains0_0B3_";
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    use super::fixture::{elf_image, MAIN};
 
     fn run(img: &[u8]) -> Vec<String> {
         let mut out = Vec::new();
