@@ -31,6 +31,35 @@ pub const OBSERVATION_RULE: &str = "A draft's statement about another item's sta
 
 /// Opens the reason of the hold a held review places; only a hold so reasoned is lifted on apply.
 pub const HOLD_WHY: &str = "its Skuld review";
+/// The reason of the hold `request`'s review places on a follow-up.
+pub fn hold_why(request: &str) -> String {
+    format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`")
+}
+
+/// The request a review hold's reason names; `None` for a hold of any other reason.
+pub fn held_for(reason: &str) -> Option<&str> {
+    reason
+        .strip_prefix(HOLD_WHY)?
+        .strip_prefix(' ')?
+        .split_whitespace()
+        .next()
+}
+
+/// Whether a draft or replacement is neither filed nor declined, or a review is still held: what
+/// a hold naming the request still waits for.
+pub fn outstanding(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let unfiled: Vec<String> = draft_dispositions(session, metadata)
+        .into_iter()
+        .filter(|(_, d)| *d == Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    listing(session).iter().any(|l| unfiled.contains(&l.title))
+        || !crate::held(session, metadata).is_empty()
+}
+
 /// The actor the decider files a pass as.
 pub const DISPATCHER: &str = "source-check-dispatch";
 /// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.
@@ -436,6 +465,26 @@ pub fn redraft_chain<'a>(
     members.sort_by_key(|r| (r.0 != root, r.2, r.0));
     let round = members.iter().position(|r| r.0 == id)? + 1;
     Some((members.into_iter().map(|r| r.0).collect(), round))
+}
+
+/// [`redraft_chain`] of `request` over the Skuld requests `listed` as `content list
+/// --descriptions --json` prints them.
+pub fn listed_chain(listed: &str, request: &str) -> Result<Option<(Vec<String>, usize)>, String> {
+    let at = listed.find('[').ok_or("no JSON list of requests")?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&listed[at..]).map_err(|e| e.to_string())?;
+    let requests: Vec<_> = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r["id"].as_str()?,
+                redraft_of(r["description"].as_str().unwrap_or("")),
+                r["created_at"].as_str().unwrap_or(""),
+            ))
+        })
+        .collect();
+    Ok(redraft_chain(&requests, request)
+        .map(|(m, round)| (m.into_iter().map(str::to_string).collect(), round)))
 }
 
 /// The request-metadata key naming the pass called for a request ([`Called`]).

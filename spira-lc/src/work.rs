@@ -2282,8 +2282,9 @@ trait Applying {
     fn supersede(&self, dep: &str, survivor: &str) -> Result<(), String>;
     /// Sets `key=value` on the request.
     fn record(&self, request: &str, key_value: &str) -> Result<(), String>;
-    /// Keeps `dep` unclaimable until the source check lets its review apply.
-    fn hold(&self, dep: &str, request: &str) -> Result<(), String>;
+    /// The reason of `dep`'s manual hold, `Some(None)` without one; `None` once `dep` has ended.
+    fn manual_hold(&self, dep: &str) -> Result<Option<Option<String>>, String>;
+    fn set_manual_hold(&self, dep: &str, why: String) -> Result<(), String>;
     /// Lifts the source check's hold on `dep`; false where it holds none.
     fn release(&self, dep: &str) -> Result<bool, String>;
     /// Whether `id`'s notes already hold `text`.
@@ -2297,6 +2298,22 @@ trait Applying {
     fn edges(&self, id: &str) -> Result<Vec<(String, String)>, String>;
     fn unlink(&self, id: &str, on: &str) -> Result<(), String>;
     fn block(&self, id: &str, on: &str) -> Result<(), String>;
+
+    /// Keeps `dep` unclaimable until the source check lets `request`'s review apply. A review
+    /// hold naming another request is re-pointed; a hold of any other reason stands.
+    fn hold(&self, dep: &str, request: &str) -> Result<(), String> {
+        let ours = match self.manual_hold(dep)? {
+            None => false,
+            Some(None) => true,
+            Some(Some(why)) => {
+                ::bead::source_check::held_for(&why).is_some_and(|named| named != request)
+            }
+        };
+        if !ours {
+            return Ok(());
+        }
+        self.set_manual_hold(dep, ::bead::source_check::hold_why(request))
+    }
 
     /// Makes `id` wait on `on` by a `blocks` edge, once. A pair holds one edge, so any other
     /// (a child's `parent-child`) gives way to it.
@@ -2655,12 +2672,15 @@ impl Applying for LiveHeld {
             None => Err(format!("not a key=value: {key_value}")),
         }
     }
-    fn hold(&self, dep: &str, request: &str) -> Result<(), String> {
+    fn manual_hold(&self, dep: &str) -> Result<Option<Option<String>>, String> {
         let row = crate::plane::bead(dep).map_err(|e| format!("{e:?}"))?;
-        if row.is_none_or(|r| r.state.is_terminal() || r.holds.contains(&HoldKind::Manual)) {
-            return Ok(());
-        }
-        let why = format!("{} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`", ::bead::source_check::HOLD_WHY);
+        Ok(row.filter(|r| !r.state.is_terminal()).map(|r| {
+            r.holds
+                .contains(&HoldKind::Manual)
+                .then(|| r.manual_hold.and_then(|h| h.detail).unwrap_or_default())
+        }))
+    }
+    fn set_manual_hold(&self, dep: &str, why: String) -> Result<(), String> {
         match crate::plane::apply(
             dep,
             SKULD_PERSONA,
@@ -3017,21 +3037,8 @@ fn redraft_filed(request: &str) -> Result<Option<String>, String> {
     ]
     .map(str::to_string);
     let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))?;
-    let at = printed.find('[').ok_or("no JSON list of requests")?;
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(&printed[at..]).map_err(|e| e.to_string())?;
-    let requests: Vec<_> = rows
-        .iter()
-        .filter_map(|r| {
-            Some((
-                r["id"].as_str()?,
-                ::bead::source_check::redraft_of(r["description"].as_str().unwrap_or("")),
-                r["created_at"].as_str().unwrap_or(""),
-            ))
-        })
-        .collect();
-    Ok(::bead::source_check::redraft_chain(&requests, request)
-        .and_then(|(members, round)| members.get(round).map(|id| id.to_string())))
+    Ok(::bead::source_check::listed_chain(&printed, request)?
+        .and_then(|(members, round)| members.get(round).cloned()))
 }
 
 /// `work - skuld-redraft <request>`: files the redraft of a request the source check found gaps
@@ -3111,7 +3118,7 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
 }
 
 /// `work - skuld-decline <request> <title> <reason>`: declines the draft as `bead.sh
-/// decline-draft` does; one already declined is done.
+/// decline-draft` does; one already declined keeps its reason.
 fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
     let args = split_reserved(rest).args;
     let [request, title, reason] = args.as_slice() else {
@@ -3121,12 +3128,21 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
         );
     };
     match crate::bd::metadata(request) {
-        Ok(m) if drafts::declined_reason(&m, title).is_some() => {
-            return answer(drafts::Filing::Done(request.clone()))
-        }
-        Ok(_) => {}
-        Err(e) => return cannot_tell(request, &e),
+        Ok(m) => decline_as_standing(&m, request, title, reason, as_the_concierge),
+        Err(e) => cannot_tell(request, &e),
     }
+}
+
+/// Runs `decline-draft` even over a declined draft, under its standing reason, so a hold a
+/// cut-short run left is still lifted.
+fn decline_as_standing(
+    metadata: &serde_json::Map<String, serde_json::Value>,
+    request: &str,
+    title: &str,
+    reason: &str,
+    run: impl FnOnce(&[String]) -> (i32, String),
+) -> (i32, String) {
+    let reason = drafts::declined_reason(metadata, title).unwrap_or_else(|| reason.to_string());
     let argv = [
         "decline-draft",
         "--request",
@@ -3134,12 +3150,12 @@ fn cmd_skuld_decline(rest: &[String]) -> (i32, String) {
         "--title",
         title,
         "--reason",
-        reason,
+        &reason,
     ]
     .map(str::to_string);
-    let (code, out) = as_the_concierge(&argv);
+    let (code, out) = run(&argv);
     match code {
-        0 => answer(drafts::Filing::Done(request.clone())),
+        0 => answer(drafts::Filing::Done(request.to_string())),
         2 => answer(drafts::Filing::Refused(out.trim().to_string())),
         _ => cannot_tell(request, &format!("bead.sh exited {code}: {}", out.trim())),
     }
@@ -7183,6 +7199,8 @@ mod tests {
     struct Held {
         bodies: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
         held: std::cell::RefCell<std::collections::BTreeSet<String>>,
+        /// The reason of each item's manual hold.
+        reasons: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
         noted: std::cell::RefCell<Vec<(String, String)>>,
         passes: std::cell::RefCell<Vec<(String, String)>>,
         metadata: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
@@ -7274,8 +7292,12 @@ mod tests {
             }
             Ok(())
         }
-        fn hold(&self, dep: &str, _: &str) -> Result<(), String> {
+        fn manual_hold(&self, dep: &str) -> Result<Option<Option<String>>, String> {
+            Ok(Some(self.reasons.borrow().get(dep).cloned()))
+        }
+        fn set_manual_hold(&self, dep: &str, why: String) -> Result<(), String> {
             self.held.borrow_mut().insert(dep.into());
+            self.reasons.borrow_mut().insert(dep.into(), why);
             Ok(())
         }
         fn release(&self, dep: &str) -> Result<bool, String> {
@@ -7383,6 +7405,56 @@ mod tests {
                 world.metadata.borrow().clone()
             )
         );
+    }
+
+    #[test_id(tas835z)]
+    #[test]
+    fn a_later_review_re_points_the_source_check_hold_to_its_own_request() {
+        let world = Held::default();
+        reviewing("sp-r1", DRAFT, &world, &FOLLOWUP).on_done(true, &world);
+        assert_eq!(
+            ::bead::source_check::held_for(&world.reasons.borrow()["sp-f1"]),
+            Some("sp-r1")
+        );
+        assert_eq!(
+            reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
+            None
+        );
+        assert_eq!(
+            world.reasons.borrow()["sp-f1"],
+            ::bead::source_check::hold_why("sp-r2")
+        );
+    }
+
+    #[test_id(tzqwjrk)]
+    #[test]
+    fn a_review_leaves_a_manual_hold_of_another_reason_as_it_is() {
+        let world = Held::default();
+        let parked = "parked by hand".to_string();
+        world
+            .reasons
+            .borrow_mut()
+            .insert("sp-f1".into(), parked.clone());
+        assert_eq!(
+            reviewing("sp-r2", DRAFT, &world, &FOLLOWUP).on_done(true, &world),
+            None
+        );
+        assert_eq!(world.reasons.borrow()["sp-f1"], parked);
+    }
+
+    #[test_id(t25ik8x)]
+    #[test]
+    fn the_verb_declines_a_declined_draft_again_under_its_standing_reason() {
+        let mut metadata = serde_json::Map::new();
+        let key = ::bead::draft_key(::bead::DraftMark::Declined, "T");
+        metadata.insert(key, "as first said".into());
+        let mut ran = Vec::new();
+        let (code, said) = super::decline_as_standing(&metadata, "sp-r1", "T", "other", |argv| {
+            ran = argv.to_vec();
+            (1, "not released".into())
+        });
+        assert_eq!(code, super::CANNOT_TELL, "{said}");
+        assert_eq!(ran.last().map(String::as_str), Some("as first said"));
     }
 
     #[test_id(tn1ksl8)]
@@ -8424,7 +8496,10 @@ mod tests {
         fn record(&self, request: &str, _: &str) -> Result<(), String> {
             self.made("record", request)
         }
-        fn hold(&self, dep: &str, _: &str) -> Result<(), String> {
+        fn manual_hold(&self, _: &str) -> Result<Option<Option<String>>, String> {
+            Ok(Some(None))
+        }
+        fn set_manual_hold(&self, dep: &str, _: String) -> Result<(), String> {
             self.made("hold", dep)
         }
         fn release(&self, dep: &str) -> Result<bool, String> {
