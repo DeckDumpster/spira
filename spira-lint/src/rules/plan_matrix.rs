@@ -13,7 +13,7 @@ use test_plan::{
     build_matrix, load_catalogues, render_markdown, unknown_uc_violations, SuiteCoverage,
 };
 
-use crate::{is_suite, Entry, Finding, LintError, Rule, Tree};
+use crate::{suite_paths_at, Entry, Finding, LintError, Rule, Tree};
 use spira_config::suite_header::covers_of;
 
 const NAME: &str = "plan-matrix";
@@ -60,12 +60,7 @@ fn rust_coverage(path: &str, text: &str) -> Option<SuiteCoverage> {
 
 /// Every `spira/test-*.sh` as it stood at `rev`, read in one `git cat-file --batch`.
 fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
-    let names = tree.git(&["ls-tree", "-r", "--name-only", rev, "--", "spira"])?;
-    let paths: Vec<String> = String::from_utf8_lossy(&names)
-        .lines()
-        .filter(|p| is_suite(p))
-        .map(str::to_string)
-        .collect();
+    let paths = suite_paths_at(tree, rev)?;
     if paths.is_empty() {
         return Ok(Vec::new());
     }

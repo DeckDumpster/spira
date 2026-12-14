@@ -384,6 +384,7 @@ pub const BASE_RELATIVE: &[&str] = &[
     "workspace-license",
     "persona-prompt-refs",
     "published-command-refs",
+    "new-shell-suite",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -696,6 +697,16 @@ pub(crate) fn is_suite(path: &str) -> bool {
     direct_child(path, "spira").is_some_and(|b| b.starts_with("test-") && b.ends_with(".sh"))
 }
 
+/// The suites directly in spira/ as `rev` holds them.
+pub(crate) fn suite_paths_at(tree: &Tree, rev: &str) -> Result<Vec<String>, String> {
+    let names = tree.git(&["ls-tree", "--name-only", rev, "--", "spira/"])?;
+    Ok(String::from_utf8_lossy(&names)
+        .lines()
+        .filter(|p| is_suite(p))
+        .map(str::to_string)
+        .collect())
+}
+
 /// A line with its leading whitespace stripped (`sed 's/^[[:space:]]*//'`), for messages.
 pub fn trim_lead(line: &[u8]) -> String {
     let start = line
@@ -959,6 +970,11 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
         rules::loop_blocking::rules()
             .into_iter()
             .map(|r| ("spira-lint/src/rules/loop_blocking.rs", r)),
+    );
+    all.extend(
+        rules::new_shell_suite::rules()
+            .into_iter()
+            .map(|r| ("spira-lint/src/rules/new_shell_suite.rs", r)),
     );
     all.extend(
         rules::no_download_install::rules()

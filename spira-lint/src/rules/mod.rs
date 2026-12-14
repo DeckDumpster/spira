@@ -47,6 +47,7 @@ pub mod literal_lint;
 pub mod liveness_readers;
 pub mod lockfile_lint;
 pub mod loop_blocking;
+pub mod new_shell_suite;
 pub mod no_download_install;
 pub mod one_runtime;
 pub mod otel_binaries;
