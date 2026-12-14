@@ -117,5 +117,5 @@ and the metric probe) and `Clock`. Tests and the runtime task supply their own i
 
 `logic/tests.rs` drives every verb through fake `Bd`, `Proc` and `Clock` implementations. Each of
 `validate`, `match_sop`, `run_spec`, `shelf`, `ledger`, `synth` and `real` has unit tests beside it.
-`tests/commit_page.rs` (feature `integration`) runs `commit_page` in a temporary git repository. The real
+`tests/it/` (feature `integration`) runs `commit_page` and the `alert-runbooks` diff path in temporary git repositories. The real
 content door and the real metric probe are not exercised in this crate.

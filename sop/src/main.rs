@@ -166,7 +166,12 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(args: &[String]) -> ExitCode {
-    // Before the store is configured: a diff that touches no rule reads no shelf.
+    // Both answer before the store is configured: the gate step probes `--help`, and a diff that
+    // touches no rule reads no shelf.
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        print!("{USAGE}");
+        return ExitCode::from(1);
+    }
     if args.first().map(String::as_str) == Some(alert_runbooks::FENCE) {
         return print_report(&alert_runbooks::main(&args[1..], &|| {
             RealBd::configured().map(|b| Box::new(b) as Box<dyn Bd>)
