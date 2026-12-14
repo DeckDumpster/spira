@@ -35,7 +35,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-sub/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration"]
 [dependencies]
 release = { path = "../release" }
 system-paths = { path = "../system-paths" }
@@ -50,5 +50,6 @@ watchdog = { path = "../watchdog" }
 runtime = { path = "../runtime" }
 
 [dev-dependencies]
+spira-sub = { path = "../spira-sub" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

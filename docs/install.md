@@ -152,7 +152,7 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs 14 answers and derives the rest. No value stands in for one you leave out:
+`init` needs 16 answers and derives the rest. No value stands in for one you leave out:
 
 - `instance`: the installation's name, `prod` for the only one on a machine.
 - `id_prefix`: the prefix of bead ids, without the hyphen.
@@ -169,6 +169,9 @@ The commands you will use:
   `container_backend` on the machine.
 - `metrics_grafana_addr`: the `ip:port` Grafana listens on; `127.0.0.1:3000` serves this machine only, and a
   wildcard is refused.
+- `metrics_alert_path_ping_url`: the outside monitor's `http` or `https` address Grafana pings while the alert
+  path is alive. Grafana does not start without it.
+- `metrics_concierge_reading_ping_url`: the same for the check that the Concierge is reading.
 - `container_backend`: `podman` or `docker` (see the container backend above).
 
 With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
@@ -192,6 +195,8 @@ gate_target_cap_mib = 81920
 metrics_flush_minutes = 60
 metrics_data = /srv/spira/metrics
 metrics_grafana_addr = 127.0.0.1:3000
+metrics_alert_path_ping_url = https://hc-ping.com/<uuid-of-the-alert-path-check>
+metrics_concierge_reading_ping_url = https://hc-ping.com/<uuid-of-the-concierge-check>
 container_backend = podman
 ```
 
