@@ -283,7 +283,7 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Ask,
         does: "The steward's: `show` prints the request as filed, its drafts and the product brief; otherwise records one verdict against a draft of the pass's request, or against its express item. A return files a redraft request for Skuld with the return as its input. On a submitted change, `show` prints the item, the brief and the diff, the verdict is fits or return and binds the tip, and a return sends the item to REWORK.",
         when: "Steward persona only, once for each draft or submitted tip.",
-        args: &["show", "\"<draft title>\" fits|fits-with|return [-]   (fits-with and return read their text on stdin)", "[--quote \"<the draft's words objected to>\"]   (return)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
+        args: &["show", "\"<draft title>\" fits|fits-with|return [-]   (fits-with and return read their text on stdin, or from --body-file)", "[--quote \"<the draft's words objected to>\"]   (return)", "[--adds-mechanism yes|no] [--existing <name|nothing>] [--unused-because \"<why>\"]   (the home repository)"],
         checks: &[
             "each citation resolves: brief: \"<a whole line of the brief>\" (one to a line), path: `<path at the landing ref>`, mechanism: `<a name steward machinery prints>`",
             "each `- ` item of a fits-with cites a brief line; a return cites at least one of the three and quotes the draft, never words that are the request's own",
@@ -297,7 +297,7 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Ask,
         does: "`show <request>`, for anyone, with or without a bound bead: every verdict recorded on the request, with the drafts it judged and each row of its ledger. The rest is the source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref, in numbered parts that each name the next when it is too large for one answer, the last ending `# End of packet`; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
         when: "`show <request>` to read what the check recorded; otherwise source-check persona only, once for the pass's request.",
-        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin: requirement:, adds:, identity:, premise:, observation:, acceptance:, default: and finding: rows, one a line)"],
+        args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default: and finding: rows, one a line)"],
         checks: &[
             "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step or a finding; gaps <n> is refused unless n is the count of those",
             "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",

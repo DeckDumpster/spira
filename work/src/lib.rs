@@ -1099,8 +1099,9 @@ pub fn collect_mender_body(
     Ok((rest, Some(body)))
 }
 
-/// The body and arguments for `verb`: the one entry `main` calls. `mender` and
-/// `source-verdict match|gaps` always carry stdin as the body, with or without a `-`.
+/// The body and arguments for `verb`: the one entry `main` calls. `mender` always carries stdin
+/// as the body, and so does `source-verdict match|gaps` unless a file flag names it. The store's
+/// parsers for [`DASH_VERBS`] take a `-` where the body goes and no file flag.
 pub fn gather_body(
     verb: &str,
     args: &[String],
@@ -1110,15 +1111,28 @@ pub fn gather_body(
     match verb {
         "mender" => collect_mender_body(args, read_stdin),
         "source-verdict" if matches!(args.first().map(String::as_str), Some("match" | "gaps")) => {
-            let rest: Vec<String> = args.iter().filter(|a| a.as_str() != "-").cloned().collect();
-            let body = read_stdin().map_err(|e| {
-                refusal(R::BodyRead, "", &[("err", &format!("reading stdin: {e}"))])
-            })?;
-            Ok((rest, Some(body)))
+            let mut args = args.to_vec();
+            if !args.iter().any(|a| FILE_FLAGS.contains(&a.as_str())) {
+                args.retain(|a| a != "-");
+                args.push("-".into());
+            }
+            let (mut args, body) = collect_body(&args, read_file, read_stdin)?;
+            args.retain(|a| a != "-" && !FILE_FLAGS.contains(&a.as_str()));
+            Ok((args, body))
         }
-        _ => collect_body(args, read_file, read_stdin),
+        _ => {
+            let (mut args, body) = collect_body(args, read_file, read_stdin)?;
+            if body.is_some() && DASH_VERBS.contains(&verb) {
+                if let Some(at) = args.iter().position(|a| FILE_FLAGS.contains(&a.as_str())) {
+                    args.remove(at);
+                }
+            }
+            Ok((args, body))
+        }
     }
 }
+
+const DASH_VERBS: &[&str] = &["note", "verdict"];
 
 /// Builds the argv `work.rs` on the server expects: `[bound, verb, ...]`. Evidence the
 /// dwarf's own environment must supply (git's HEAD for `submit`, the actor) is threaded in
@@ -1442,6 +1456,29 @@ mod tests {
         let (req, read) = wire("source-verdict", &["show"], None);
         assert!(!read);
         assert!(!req.iter().any(|a| a == "--stdin"), "{req:?}");
+    }
+
+    #[test_id(tu4k1xg)]
+    #[test]
+    fn a_body_file_reaches_the_store_as_the_argv_stdin_does() {
+        for (verb, args, want) in [
+            ("note", &["--body-file", "f"][..], &["-"][..]),
+            ("note", &["--body-file", "-"][..], &["-"][..]),
+            (
+                "verdict",
+                &["T", "return", "--quote", "q", "--body-file", "f"][..],
+                &["T", "return", "--quote", "q", "-"][..],
+            ),
+            (
+                "source-verdict",
+                &["gaps", "2", "--body-file", "f"][..],
+                &["gaps", "2"][..],
+            ),
+        ] {
+            let (args, body) =
+                gather_body(verb, &argv(args), |_| Ok("B\n".into()), || Ok("B\n".into())).unwrap();
+            assert_eq!((args, body.as_deref()), (argv(want), Some("B\n")), "{verb}");
+        }
     }
 
     #[test_id(t0ledg3)]
