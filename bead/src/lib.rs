@@ -987,6 +987,7 @@ pub struct ShowRow {
     pub notes: String,
     pub parent: Option<String>,
     pub external_ref: String,
+    pub created_at: String,
     pub metadata: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -1017,6 +1018,11 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .and_then(|s| s.as_str())
         .unwrap_or("")
         .to_string();
+    let created_at = obj
+        .get("created_at")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
     let description = obj
         .get("description")
         .and_then(|s| s.as_str())
@@ -1038,6 +1044,7 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .unwrap_or("")
         .to_string();
     Some(ShowRow {
+        created_at,
         external_ref,
         metadata,
         labels,
@@ -1281,21 +1288,32 @@ fn row_drafter(row: &serde_json::Value) -> Option<&str> {
     row.get("metadata")?.get(drafts::DRAFTED_BY_KEY)?.as_str()
 }
 
-/// Whether `row` can be the bead this filing writes: shaped as the create sends it, and, for a
-/// drafted filing, recording the same request. A title is not an identity.
+/// Whether `row` was created after `floor`, a creation time compared to the second.
+fn created_after(row: &serde_json::Value, floor: &str) -> bool {
+    let at = row.get("created_at").and_then(|t| t.as_str()).unwrap_or("");
+    matches!((at.get(..19), floor.get(..19)), (Some(at), Some(floor)) if at > floor)
+}
+
+/// Whether `row` can be the bead this filing writes: shaped as the create sends it, for a drafted
+/// filing recording the same request, and for a redraft created after the request it redrafts
+/// (every earlier round of the chain is older; a `newer_than` that is no time admits nothing).
+/// A title is not an identity.
 fn own(
     row: &serde_json::Value,
     labels: &[&str],
     issue_type: Option<&str>,
     drafted_by: Option<&str>,
+    newer_than: Option<&str>,
 ) -> bool {
-    shaped_as(row, labels, issue_type) && drafted_by.is_none_or(|r| row_drafter(row) == Some(r))
+    shaped_as(row, labels, issue_type)
+        && drafted_by.is_none_or(|r| row_drafter(row) == Some(r))
+        && newer_than.is_none_or(|floor| created_after(row, floor))
 }
 
 /// Reads a `bd list --json` answer for the bead a lost create may have written: the one
 /// non-event bead titled `title`, created at or after `since`, that carries every one of
 /// `labels`, has the `issue_type` the create names and, when `drafted_by` names a request,
-/// records it. A title is not an identity: any other bead is another filing's, as is an older one. A listing that failed or is not JSON is
+/// records it, and was created after `newer_than` when that is given. A title is not an identity: any other bead is another filing's, as is an older one. A listing that failed or is not JSON is
 /// `Unreadable`, never `Absent`: only a readable listing without the bead proves nothing was
 /// written. See [`titled_since`] for `since`; `drafted_by` is also its `except`.
 pub fn readback(
@@ -1306,12 +1324,13 @@ pub fn readback(
     drafted_by: Option<&str>,
     labels: &[&str],
     issue_type: Option<&str>,
+    newer_than: Option<&str>,
 ) -> Readback {
     let Some(rows) = listed_rows(list_code, listing) else {
         return Readback::Unreadable;
     };
     let mut hits = titled_since(&rows, title, since, drafted_by)
-        .filter(|d| own(d, labels, issue_type, drafted_by));
+        .filter(|d| own(d, labels, issue_type, drafted_by, newer_than));
     let Some(first) = hits.next() else {
         return Readback::Absent;
     };
@@ -1331,10 +1350,11 @@ pub fn passed_over(
     drafted_by: Option<&str>,
     labels: &[&str],
     issue_type: Option<&str>,
+    newer_than: Option<&str>,
 ) -> Vec<(String, String)> {
     let rows = listed_rows(list_code, listing).unwrap_or_default();
     titled_since(&rows, title, since, drafted_by)
-        .filter(|d| !own(d, labels, issue_type, drafted_by))
+        .filter(|d| !own(d, labels, issue_type, drafted_by, newer_than))
         .filter_map(|d| {
             let mut held = format!(
                 "labels {}; type {}",
@@ -3021,21 +3041,40 @@ mod tests {
                 since,
                 None,
                 &["l"],
+                None,
                 None
             ),
             Readback::Found("sp-a".into())
         );
         assert_eq!(
-            readback(0, &format!("[{old},{new}]"), "t", since, None, &["l"], None),
+            readback(
+                0,
+                &format!("[{old},{new}]"),
+                "t",
+                since,
+                None,
+                &["l"],
+                None,
+                None
+            ),
             Readback::Found("sp-a".into()),
             "an older bead of the same title is not this create"
         );
         assert_eq!(
-            readback(0, &format!("[{old}]"), "t", since, None, &["l"], None),
+            readback(0, &format!("[{old}]"), "t", since, None, &["l"], None, None),
             Readback::Absent
         );
         assert_eq!(
-            readback(0, &format!("[{new}]"), "gone", since, None, &["l"], None),
+            readback(
+                0,
+                &format!("[{new}]"),
+                "gone",
+                since,
+                None,
+                &["l"],
+                None,
+                None
+            ),
             Readback::Absent
         );
         assert_eq!(
@@ -3046,6 +3085,7 @@ mod tests {
                 since,
                 None,
                 &["l"],
+                None,
                 None
             ),
             Readback::Ambiguous
@@ -3058,21 +3098,22 @@ mod tests {
                 since,
                 None,
                 &["l"],
+                None,
                 None
             ),
             Readback::Absent,
             "a zone it cannot compare is not proof"
         );
         assert_eq!(
-            readback(2, "", "t", since, None, &["l"], None),
+            readback(2, "", "t", since, None, &["l"], None, None),
             Readback::Unreadable
         );
         assert_eq!(
-            readback(2, "[]", "t", since, None, &["l"], None),
+            readback(2, "[]", "t", since, None, &["l"], None, None),
             Readback::Unreadable
         );
         assert_eq!(
-            readback(0, "{}", "t", since, None, &["l"], None),
+            readback(0, "{}", "t", since, None, &["l"], None, None),
             Readback::Unreadable
         );
         let drafted = |id: &str, at: &str| {
@@ -3091,6 +3132,7 @@ mod tests {
                 since,
                 Some("sp-req"),
                 &["l"],
+                None,
                 None
             ),
             Readback::Absent
@@ -3103,6 +3145,7 @@ mod tests {
                 since,
                 Some("sp-req"),
                 &["l"],
+                None,
                 None
             ),
             Readback::Found("sp-item".into())
@@ -3115,12 +3158,13 @@ mod tests {
                 since,
                 Some("sp-req"),
                 &["l"],
+                None,
                 None
             ),
             Readback::Ambiguous
         );
         assert_eq!(
-            readback(2, "[]", "t", since, Some("sp-req"), &["l"], None),
+            readback(2, "[]", "t", since, Some("sp-req"), &["l"], None, None),
             Readback::Unreadable
         );
     }
@@ -3137,7 +3181,7 @@ mod tests {
         let incident = row("sp-inc", r#""incident""#);
         let own = row("sp-own", r#""express-not","repo:spira","builder-lane""#);
         let want = ["builder-lane", "repo:spira"];
-        let read = |rows: &str| readback(0, rows, "t", since, None, &want, None);
+        let read = |rows: &str| readback(0, rows, "t", since, None, &want, None, None);
         assert_eq!(read(&format!("[{incident}]")), Readback::Absent);
         assert_eq!(
             read(&format!("[{}]", row("sp-half", r#""repo:spira""#))),
@@ -3159,7 +3203,8 @@ mod tests {
                 since,
                 None,
                 &["spira"],
-                Some("escalation")
+                Some("escalation"),
+                None
             ),
             Readback::Absent,
             "a record's labels may all sit on a work bead"
@@ -3172,7 +3217,8 @@ mod tests {
                 since,
                 None,
                 &["spira"],
-                Some("task")
+                Some("task"),
+                None
             ),
             Readback::Found("sp-task".into())
         );
@@ -3184,6 +3230,7 @@ mod tests {
                 since,
                 None,
                 &want,
+                None,
                 None
             ),
             [(
@@ -3199,13 +3246,24 @@ mod tests {
                 since,
                 Some("sp-inc"),
                 &want,
+                None,
                 None
             )
             .is_empty(),
             "the drafting request is not named"
         );
         assert!(
-            passed_over(2, &format!("[{incident}]"), "t", since, None, &want, None).is_empty(),
+            passed_over(
+                2,
+                &format!("[{incident}]"),
+                "t",
+                since,
+                None,
+                &want,
+                None,
+                None
+            )
+            .is_empty(),
             "a failed listing names nothing"
         );
     }
@@ -3299,6 +3357,7 @@ mod tests {
             notes: String::new(),
             parent: None,
             external_ref: String::new(),
+            created_at: String::new(),
             metadata: Default::default(),
         };
         assert_eq!(
@@ -3345,6 +3404,7 @@ mod tests {
                 notes: String::new(),
                 parent: None,
                 external_ref: String::new(),
+                created_at: String::new(),
                 metadata: Default::default(),
             };
             self.beads.push((id.into(), row));

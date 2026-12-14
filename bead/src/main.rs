@@ -285,6 +285,7 @@ fn door_create(
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
     drafted_by: Option<&str>,
+    newer_than: Option<&str>,
     through_bead: bool,
 ) -> i32 {
     if incident.is_none() && blockers.is_empty() && lookup_title.is_none() && !express {
@@ -303,6 +304,7 @@ fn door_create(
         submitted,
         repo,
         drafted_by,
+        newer_than,
         through_bead,
     );
     if let Some(text) = id_text {
@@ -326,6 +328,7 @@ fn door_create_writes(
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
     drafted_by: Option<&str>,
+    newer_than: Option<&str>,
     through_bead: bool,
 ) -> i32 {
     let submitted_tip = submitted.map(|(tip, _)| tip);
@@ -381,6 +384,7 @@ fn door_create_writes(
             drafted_by,
             &labels,
             issue_type,
+            newer_than,
         );
         bead::readback(
             list_code,
@@ -390,6 +394,7 @@ fn door_create_writes(
             drafted_by,
             &labels,
             issue_type,
+            newer_than,
         )
     };
     let mut wait = || {
@@ -1050,6 +1055,7 @@ fn file_pass(
         None,
         Some(repo),
         None,
+        None,
         false,
     ) {
         0 => mark.map_or(Ok(()), |m| m(&lc()?)),
@@ -1487,6 +1493,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
 
     let is_skuld_request = for_rune.as_deref() == Some(SKULD_RUNE);
     let mut resolved_redraft: Option<String> = None;
+    let mut redrafted_at: Option<String> = None;
     if let Some(named) = &redraft_of {
         if !is_skuld_request {
             complain(&format!(
@@ -1501,6 +1508,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             ));
             return 2;
         };
+        redrafted_at = Some(row.created_at.clone());
         let origin = bead::steward::redraft_of(&row.description).unwrap_or(named);
         resolved_redraft = github_ref_of(&row).map(str::to_string).or_else(|| {
             let first = bead::steward::redraft_of(&row.description)?;
@@ -1967,6 +1975,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             tip.as_deref().zip(checkout.as_deref()),
             Some(repo.as_str()),
             request_id.as_deref(),
+            redrafted_at.as_deref(),
             is_skuld_request,
         );
         let printed = String::from_utf8_lossy(&printed);
@@ -2078,6 +2087,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             None,
             Some(&title_for_lookup),
             express,
+            None,
             None,
             None,
             None,
@@ -4010,7 +4020,8 @@ mod tests {
                 None,
                 Some("r"),
                 None,
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4162,7 +4173,8 @@ mod tests {
                 None,
                 Some("r"),
                 None,
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4196,7 +4208,8 @@ mod tests {
                 None,
                 Some("r"),
                 None,
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4239,6 +4252,7 @@ mod tests {
             false,
             None,
             Some("r"),
+            None,
             None,
             false,
         );
@@ -4322,7 +4336,8 @@ mod tests {
                 None,
                 Some("r"),
                 Some("sp-req"),
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4354,7 +4369,8 @@ mod tests {
                 None,
                 Some("r"),
                 Some("sp-req"),
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4384,7 +4400,8 @@ mod tests {
                 None,
                 Some("r"),
                 Some("sp-b"),
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4484,7 +4501,8 @@ mod tests {
                     None,
                     Some("r"),
                     None,
-                    false,
+                    None,
+                    false
                 ),
                 0
             );
@@ -4533,7 +4551,8 @@ mod tests {
                 None,
                 Some("r"),
                 None,
-                false,
+                None,
+                false
             ),
             0
         );
@@ -4620,6 +4639,7 @@ mod tests {
             false,
             Some((TIP, "co")),
             Some("r"),
+            None,
             None,
             false,
         );
@@ -5065,6 +5085,90 @@ mod tests {
             .position(|a| a == "--external-ref")
             .expect("ref");
         assert_eq!(create[at + 1], "github:o/r#7");
+    }
+
+    /// The rounds of one redraft chain, oldest first: all with the filing's title, labels and
+    /// type, inside the retry window.
+    fn redraft_rounds(ids: &[&str]) -> &'static str {
+        let rows: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| {
+                serde_json::json!({
+                    "id": id,
+                    "title": "T",
+                    "issue_type": "task",
+                    "labels": ["spira", "draft", "repo:home"],
+                    "description": if n == 0 { "" } else { "Redraft of: sp-orig\n" },
+                    "created_at": format!("2999-01-01T00:00:0{n}Z"),
+                })
+            })
+            .collect();
+        Box::leak(serde_json::Value::from(rows).to_string().into_boxed_str())
+    }
+
+    /// Files a redraft of the last of `named`, over a listing of `listed`; the create answers
+    /// `sp-re`.
+    fn redraft_over(named: &[&str], listed: &[&str]) -> Arc<Door> {
+        let dir = testkit::TempDir::new("bead-redraft-rounds");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(redraft_rounds(named)).unwrap();
+        let shown = rows.last().unwrap().to_string();
+        let request = *named.last().unwrap();
+        let d = install(vec![
+            ("content show", 0, Box::leak(shown.into_boxed_str())),
+            ("content list", 0, redraft_rounds(listed)),
+            ("content create", 0, "sp-re\n"),
+        ]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", request, "--no-issue"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        d
+    }
+
+    /// The bead the filing went on to write to: the id it filed.
+    fn filed_as(d: &Door) -> Vec<String> {
+        sent(d)
+            .into_iter()
+            .filter(|a| a[1] == "update")
+            .map(|a| a[2].clone())
+            .collect()
+    }
+
+    #[test_id(toaf8vu)]
+    #[test]
+    fn a_redraft_inside_the_window_is_not_answered_with_the_request_it_redrafts() {
+        let d = redraft_over(&["sp-orig"], &["sp-orig"]);
+        assert_eq!(creates(&d).len(), 1);
+        assert_eq!(filed_as(&d), ["sp-re"]);
+    }
+
+    #[test_id(tt443us)]
+    #[test]
+    fn a_third_round_passes_over_every_earlier_round_of_its_chain_and_names_them() {
+        let chain = ["sp-orig", "sp-mid", "sp-new"];
+        let d = redraft_over(&chain, &chain);
+        assert_eq!(creates(&d).len(), 1);
+        assert_eq!(filed_as(&d), ["sp-re"]);
+        for id in chain {
+            assert!(
+                said().contains(&format!("{id} shares the title")),
+                "{}",
+                said()
+            );
+        }
+    }
+
+    #[test_id(tl60rvn)]
+    #[test]
+    fn a_retry_of_a_redraft_already_filed_finds_it_and_not_an_earlier_round() {
+        let chain = ["sp-orig", "sp-mid", "sp-new"];
+        let d = redraft_over(&chain, &["sp-orig", "sp-mid", "sp-new", "sp-lost"]);
+        assert!(creates(&d).is_empty());
+        assert_eq!(filed_as(&d), ["sp-lost"]);
     }
 
     #[test_id(trbxlxb)]
