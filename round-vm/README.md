@@ -102,6 +102,11 @@ The test sandbox hands in only a socket named `spira-test-docker.sock`, never th
 `SPIRA_DOCKER_HOST`. A pass whose daemon does not answer, or is not rootless, ends with exit 3, not judged,
 naming the need and the endpoint; the test itself faults the same way when run without one.
 
+One client at a time uses that daemon: a round's daemon tests (through the closing prune), its probe,
+a `testenv` tier entry and a test run by hand each hold an exclusive `flock` on the socket's directory.
+A second client prints who holds it and waits, up to 20 minutes, then fails; a pass that fails that
+way is not judged.
+
 A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
 verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
 blamed. It is never read as an absent image and a round never falls to the other backend.

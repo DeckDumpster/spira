@@ -89,6 +89,7 @@ pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
 pub mod mark;
+mod test_daemon;
 pub use nonwork_pure as nonwork;
 pub mod kept_suspects;
 pub mod launch;

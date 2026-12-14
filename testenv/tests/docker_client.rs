@@ -7,6 +7,8 @@ use testenv::docker::{DockerCli, ProcDocker};
 
 #[path = "docker_client/access_probe.rs"]
 mod access_probe;
+#[path = "docker_client/daemon_lock.rs"]
+mod daemon_lock;
 #[path = "docker_client/verbs.rs"]
 mod verbs;
 

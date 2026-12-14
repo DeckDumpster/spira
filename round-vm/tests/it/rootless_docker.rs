@@ -11,6 +11,45 @@ const NEED: &str = "docker-rootless";
 #[derive(Debug)]
 pub struct Daemon {
     pub endpoint: String,
+    /// No other client uses the daemon while this lives.
+    _held: Option<Held>,
+}
+
+/// A shell that holds the daemon's lock until its stdin closes.
+#[derive(Debug)]
+struct Held(std::process::Child);
+
+impl Held {
+    #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
+    fn take(endpoint: &str) -> Held {
+        let script = concat!(
+            spira_config::test_daemon_lock_fns!(),
+            "test_daemon_lock \"$1\" 'a docker-rootless test' ",
+            spira_config::test_daemon_wait_secs!(),
+            " || exit\necho held\nread -r _\ntest_daemon_unlock\n"
+        );
+        let mut child = Command::new("bash")
+            .args(["-c", script, "test-daemon-lock", endpoint])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut said,
+        )
+        .unwrap();
+        assert_eq!(said, "held\n", "FAULT: need {NEED}: {endpoint} is not ours");
+        Held(child)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
 }
 
 impl Daemon {
@@ -49,14 +88,19 @@ pub fn find(
     client(&declared).fit(scratch.path()).map_err(fault)?;
     Ok(Daemon {
         endpoint: endpoint.clone(),
+        _held: None,
     })
 }
 
 #[cfg_attr(not(feature = "docker-rootless"), allow(dead_code))]
 pub fn need() -> Daemon {
     let var = |k| std::env::var(k).unwrap_or_default();
-    find(&var(BACKEND_KEY), &var(DOCKER_HOST_KEY), Client::of)
-        .unwrap_or_else(|line| panic!("{line}"))
+    let endpoint = var(DOCKER_HOST_KEY);
+    let held = Held::take(&endpoint);
+    let mut daemon =
+        find(&var(BACKEND_KEY), &endpoint, Client::of).unwrap_or_else(|line| panic!("{line}"));
+    daemon._held = Some(held);
+    daemon
 }
 
 #[cfg(feature = "docker-rootless")]
@@ -137,6 +181,7 @@ fn sandboxed(vars: &[(&str, &str)]) -> std::process::Output {
         .arg(runner)
         .args(["--print-args", "--around", "bash"])
         .env_remove("SPIRA_TEST_DOCKER_HOST")
+        .env_remove("ROUND_TEST_DOCKER_LOCKED")
         .env_remove(DOCKER_HOST_KEY)
         .envs(vars.iter().copied())
         .output()
@@ -163,6 +208,15 @@ fn the_sandbox_hands_in_a_test_only_daemon_and_refuses_any_other() {
         assert!(args.contains(&format!("--setenv\n{k}\n{v}\n")), "{given:?}");
     }
     let bound = socket_dir.display();
+    let covered = sandboxed(&[
+        ("SPIRA_TEST_DOCKER_HOST", &daemon),
+        ("ROUND_TEST_DOCKER_LOCKED", &bound.to_string()),
+    ]);
+    let covered = String::from_utf8_lossy(&covered.stdout).into_owned();
+    assert!(
+        covered.contains(&format!("--setenv\nROUND_TEST_DOCKER_LOCKED\n{bound}\n")),
+        "a test under the holder would wait on it: {covered}"
+    );
     assert!(
         args.contains(&format!("--ro-bind\n{bound}\n{bound}\n")),
         "{args}"
