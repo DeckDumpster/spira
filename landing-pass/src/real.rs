@@ -659,12 +659,11 @@ impl<'a> Lib for RealLib<'a> {
         }
     }
     fn file_incident(&self, f: &IncidentFiling) -> Result<String, String> {
-        match incident::intake::file_payload_with_id(&f.title, f.body.as_bytes(), |e| {
+        incident::intake::file_payload_with_id(&f.title, f.body.as_bytes(), |e| {
             incident_tune(f, e)
-        })? {
-            Some(id) => Ok(id),
-            None => Err("the intake filed nothing".into()),
-        }
+        })?
+        .named()
+        .ok_or_else(|| "the intake filed nothing".into())
     }
     fn ask_retire_reviewer(
         &self,
@@ -697,7 +696,7 @@ impl<'a> Lib for RealLib<'a> {
             format!("{},repo:{repo}", self.s.scope_label)
         };
         let reference = format!("test-review-retire:{subject}");
-        match incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
+        let settled = incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
             e.reference = Some(reference.clone());
             e.cause = "test-review-retire".into();
             e.repo = Some(repo.clone());
@@ -706,14 +705,19 @@ impl<'a> Lib for RealLib<'a> {
             e.priority = "2".into();
             e.labels = labels.clone();
             e.clear = incident::clear::no_clear();
-        })? {
-            Some(id) => Ok(id),
-            None => Err("the intake filed nothing".into()),
-        }
+        })?;
+        settled
+            .named()
+            .ok_or_else(|| "the intake filed nothing".into())
     }
-    fn close_incident(&self, id: &str, evidence: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::close_cleared(id, evidence, "landing")
-            .map_err(|e| e.to_string())
+    fn close_incident(&self, reference: &str, evidence: &str) -> Result<(), String> {
+        let env = incident::intake::Env::load()?;
+        let reporter = spira_pub::report::Reporter::new("incident");
+        incident::alarm::clear_held(&env, &reporter, reference)?;
+        self.seam
+            .out
+            .log(&format!("cleared {reference}: {evidence}"));
+        Ok(())
     }
     fn start_death_diagnosis(
         &self,
@@ -723,7 +727,7 @@ impl<'a> Lib for RealLib<'a> {
         let (title, body) = death_call(case, case_path);
         let labels = death_labels(&self.s, &case.repo);
         let reference = format!("gate-death:{}:{}", case.repo, case.tip);
-        match incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
+        let settled = incident::intake::file_payload_with_id(&title, body.as_bytes(), |e| {
             e.reference = Some(reference.clone());
             e.cause = "gate-death".into();
             e.repo = Some(case.repo.clone());
@@ -732,10 +736,10 @@ impl<'a> Lib for RealLib<'a> {
             e.priority = "1".into();
             e.labels = labels.clone();
             e.clear = incident::clear::no_clear();
-        })? {
-            Some(id) => Ok(id),
-            None => Err("the intake filed nothing".into()),
-        }
+        })?;
+        settled
+            .named()
+            .ok_or_else(|| "the intake filed nothing".into())
     }
     /// lib.sh `spira_ask_rebase_loop` — ported natively (sp-31hjr; was the S7 seam). Mail
     /// send **concierge**, kind note — every call, never deduped: the repetition is

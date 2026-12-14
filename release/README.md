@@ -25,6 +25,7 @@ time").
 | `status [--json]` | Prints the current and previous release and any standing hotfix. |
 | `activating` | Prints `none`, or as JSON the sha of the activation or rollback running now and the units it waits on (none yet, early or late in the run). A crashed or killed activation answers `none`; an activation whose record cannot be read is an error. |
 | `prune [--keep N]` | Deletes old releases. |
+| `import <tarball>` | Makes `<releases>/<sha>` from a published tarball and prints the sha; `current` does not move (see "Tarballs and hooks"). |
 | `install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]` | Unpacks a published tarball as a release and makes it current. |
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and removes the harness's retired status line. |
@@ -382,7 +383,15 @@ hotfix, and any release a git hook or a live process still refers to.
 
 ### Tarballs and hooks
 
-`install-tarball` is the path for a machine with no checkout. It unpacks a tarball named `spira-<timestamp>`
+`import` is how a host with a deployment adapter takes a published tarball through `verify` and `activate`
+without a checkout. It makes `<releases>/<sha>` for the commit the tarball's MANIFEST names: the tree `build
+--bin-dir` would make from the tarball's files and programs, with a full `MANIFEST`, the tarball's `repo` and
+`release-repo` headers, read-only and recorded `cut`. It moves nothing else; an existing `<releases>/<sha>` is
+left as it is. Before anything is named by the sha, every `bin/` and `model-bin/` line of the tarball's
+MANIFEST is checked against the extracted file, and every program the workspace declares must have one. All
+problems are reported together and nothing is left behind.
+
+`install-tarball` is the path for a machine with no checkout and no adapter. It unpacks a tarball named `spira-<timestamp>`
 beside the other releases, swaps `current`, restarts active harness services and prunes. On a fresh machine
 it first produces `spira.toml` from `--answers` or by asking; over an existing release it moves the keys
 nobody set to the new release's defaults (see "Shipped defaults").

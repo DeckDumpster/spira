@@ -560,6 +560,7 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
         .toml
         .as_ref()
         .ok_or("repo add: no spira.toml located to carry [repo.<name>]")?;
+    let choice = a.existing_issues.unwrap_or(crate::ExistingIssues::File);
     let doc = crate::load(toml).ok();
     let path_s = a.path.display().to_string();
     if let Some(have) = doc.as_ref().and_then(|d| row_of(d, &a.name)) {
@@ -578,10 +579,7 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
                 have.format
             ));
         }
-        if let Some(choice) = a
-            .existing_issues
-            .filter(|_| stored_existing_issues(&a.name, toml).is_none())
-        {
+        if stored_existing_issues(&a.name, toml).is_none() {
             let key = format!("repo.{}.existing_issues", a.name);
             crate::set_paths_in_file(
                 &write_layer(toml, "repo", &a.name),
@@ -593,12 +591,9 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
         return Ok(());
     }
     let n = &a.name;
-    let mut table = serde_json::json!({"mode": a.queue.mode(), "path": path_s, "base": land_ref, "lanes": ["plan"]});
+    let mut table = serde_json::json!({"mode": a.queue.mode(), "path": path_s, "base": land_ref, "lanes": ["plan"], "existing_issues": choice.as_str()});
     if !a.format.is_empty() {
         table["format"] = serde_json::Value::String(a.format.clone());
-    }
-    if let Some(choice) = a.existing_issues {
-        table["existing_issues"] = serde_json::Value::String(choice.as_str().to_string());
     }
     crate::set_paths_in_file(
         &write_layer(toml, "repo", n),
@@ -606,7 +601,7 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
         crate::writers::Writer::Operator,
     )?;
     did.push(format!("wrote [repo.{n}] to {}", toml.display()));
-    did.extend(a.existing_issues.map(existing_issues_line));
+    did.push(existing_issues_line(choice));
     Ok(())
 }
 
@@ -2107,6 +2102,11 @@ mod tests {
         crate::load(&f.toml).unwrap().repo["fixture"].existing_issues
     }
 
+    fn remove_choice(f: &Fx) {
+        crate::unset_paths_in_file(&f.toml, &["repo.fixture.existing_issues"]).unwrap();
+        assert_eq!(choice(f), None);
+    }
+
     #[test_id(te2n99e)]
     #[test]
     fn add_writes_the_existing_issues_choice_and_says_what_it_means() {
@@ -2132,6 +2132,55 @@ mod tests {
         );
     }
 
+    #[test_id(t0ef7cg)]
+    #[test]
+    fn add_without_a_flag_records_file_and_says_what_it_means() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let a = add_args(&repo, Some("none"));
+        let did = add(&a, &both(&f)).unwrap();
+        assert!(
+            std::fs::read_to_string(&f.toml)
+                .unwrap()
+                .contains("existing_issues = \"file\""),
+            "{}",
+            std::fs::read_to_string(&f.toml).unwrap()
+        );
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
+        assert!(did.iter().any(|d| d == "existing issues: file — intake files the open issues it finds on its first read"), "{did:?}");
+        assert!(
+            add(&a, &both(&f)).unwrap().is_empty(),
+            "a rerun changes nothing"
+        );
+    }
+
+    #[test_id(thx7ccu)]
+    #[test]
+    fn readd_without_a_flag_keeps_a_stored_choice_and_fills_a_missing_one() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let plain = add_args(&repo, Some("none"));
+        add(
+            &AddArgs {
+                existing_issues: Some(crate::ExistingIssues::FromNow),
+                ..plain.clone()
+            },
+            &both(&f),
+        )
+        .unwrap();
+        assert!(add(&plain, &both(&f)).unwrap().is_empty());
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::FromNow));
+
+        remove_choice(&f);
+        let did = add(&plain, &both(&f)).unwrap();
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
+        assert!(
+            did.iter()
+                .any(|d| d.starts_with("existing issues: file — ")),
+            "{did:?}"
+        );
+    }
+
     #[test_id(t2h3a8w)]
     #[test]
     fn add_gives_a_registered_repository_its_first_choice_and_refuses_a_different_one() {
@@ -2139,7 +2188,7 @@ mod tests {
         let repo = local_checkout(f._d.path(), false);
         let plain = add_args(&repo, Some("none"));
         add(&plain, &both(&f)).unwrap();
-        assert_eq!(choice(&f), None);
+        remove_choice(&f);
         let chosen = AddArgs {
             existing_issues: Some(crate::ExistingIssues::FromNow),
             ..plain.clone()
@@ -2174,6 +2223,7 @@ mod tests {
         let repo = local_checkout(f._d.path(), false);
         let a = add_args(&repo, Some("none"));
         add(&a, &both(&f)).unwrap();
+        remove_choice(&f);
         assert_eq!(
             existing_issues_notice("fixture", &both(&f)),
             None,

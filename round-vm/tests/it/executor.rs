@@ -227,6 +227,15 @@ impl Fixture {
         std::fs::write(self.executor().join("driver"), report).unwrap();
     }
 
+    fn declare_toolchain(&self, components: &str) {
+        std::fs::write(
+            self.tree().join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel = \"1.2.3\"\n{components}"),
+        )
+        .unwrap();
+        testkit::git(&self.tree(), &["commit", "-qam", "toolchain"]);
+    }
+
     fn tree(&self) -> PathBuf {
         self.dir.path().join("tree")
     }
@@ -866,6 +875,54 @@ fn ready(name: &str) -> Fixture {
     let f = Fixture::new(name);
     put(&f.executor().join("images"), &f.tag());
     f
+}
+
+fn components_of(job: &Path) -> serde_json::Value {
+    let body = std::fs::read_to_string(job).unwrap();
+    let job: serde_json::Value = serde_json::from_str(&body).unwrap();
+    job.get("components")
+        .unwrap_or_else(|| panic!("the job has no components key: {body}"))
+        .clone()
+}
+
+fn components_on_a_run(tag: &str, declared: &str) -> serde_json::Value {
+    let f = Fixture::new(tag);
+    f.declare_toolchain(declared);
+    f.present_image();
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    components_of(&f.executor().join("job.json"))
+}
+
+#[test_id(tdsf8tk)]
+#[test]
+fn the_run_job_names_the_toolchain_components_the_tree_declares() {
+    let got = components_on_a_run(
+        "exec-components",
+        "components = [\"clippy\", \"rustfmt\"]\n",
+    );
+    assert_eq!(got, serde_json::json!(["clippy", "rustfmt"]));
+}
+
+#[test_id(tzetmrk)]
+#[test]
+fn the_run_job_of_a_tree_that_declares_no_components_names_an_empty_list() {
+    let got = components_on_a_run("exec-no-components", "");
+    assert_eq!(got, serde_json::json!([]));
+}
+
+#[test_id(t101exg)]
+#[test]
+fn the_job_an_executor_holds_for_a_recoverable_pass_names_the_components() {
+    let f = Fixture::new("exec-held-components");
+    f.declare_toolchain("components = [\"clippy\", \"rustfmt\"]\n");
+    f.present_image();
+    f.dispatched_then_controller_killed(PASS);
+    let held = f.executor().join("passes").join(PASS).join("job.json");
+    assert_eq!(
+        components_of(&held),
+        serde_json::json!(["clippy", "rustfmt"])
+    );
 }
 
 #[test_id(t5kvc3a)]

@@ -55,7 +55,7 @@ The standing conditions are `release-currency`, `failing-units`, `oom-restarts`,
 `cold-overlap`, `release-store`, `rowless-beads` and `content-drift`.
 
 Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, `cfg`), `incident`
-(the seam to the incident library: `Finding`, `alarm`, `alarm_if_due`, `clear`, `clear_ended`),
+(the seam to the incident library: `Finding`, `alarm`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `io_writers`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
 

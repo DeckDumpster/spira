@@ -8,7 +8,13 @@ use std::process::{Command, Stdio};
 
 use runtime::programs::{Request, Response};
 
-fn ask(to: &mut UnixStream, from: &mut impl BufRead, id: u64, fact: &str, input: &str) -> Response {
+pub fn ask(
+    to: &mut UnixStream,
+    from: &mut impl BufRead,
+    id: u64,
+    fact: &str,
+    input: &str,
+) -> Response {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

@@ -73,7 +73,7 @@ pub enum Alarm {
         priority: u32,
         reference: String,
         cause: String,
-        /// Ask the intake only when its own state file says the reference is due.
+        /// The raiser repeats this every pass a condition stands. The intake counts each raise.
         #[serde(default)]
         if_due: bool,
         /// Not exempt from fenrir: a finding nobody acts on escalates.
@@ -98,7 +98,7 @@ impl Alarm {
         }
     }
 
-    /// Raises only when the intake's state says the reference is due.
+    /// Marks a raise that is repeated while its condition stands.
     pub fn if_due(mut self) -> Alarm {
         if let Alarm::Raise { if_due, .. } = &mut self {
             *if_due = true;

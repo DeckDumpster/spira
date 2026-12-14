@@ -25,6 +25,10 @@ use std::time::Duration;
 pub trait Unpack {
     /// Extract `tarball` into the existing, empty directory `into`.
     fn extract(&self, tarball: &Path, into: &Path) -> Result<(), String>;
+
+    /// The archive's `<top>/MANIFEST` text without unpacking anything; `None` when it cannot
+    /// be read.
+    fn peek_manifest(&self, tarball: &Path) -> Option<String>;
 }
 
 pub struct RealUnpack;
@@ -44,6 +48,20 @@ impl Unpack for RealUnpack {
             return Err(format!("tar -xzf {} failed ({st})", tarball.display()));
         }
         Ok(())
+    }
+
+    fn peek_manifest(&self, tarball: &Path) -> Option<String> {
+        // batch-job: tar reads one member, as long as the archive takes
+        let out = Command::new("tar")
+            .arg("-xzOf")
+            .arg(tarball)
+            .args(["--wildcards", "--no-wildcards-match-slash", "*/MANIFEST"])
+            .counted()
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 

@@ -250,8 +250,9 @@ spira-config repo add <name> --path <checkout> --queue local|forge \
 
 `--existing-issues` says what issue intake does with the issues already open on a repository with a
 GitHub remote when it first reads it: `file` triages them like any new issue, `from-now` records them
-as seen and never files them. With no choice recorded, intake reads nothing from that repository and
-says so until one is set.
+as seen and never files them. The default is `file`; re-running `repo add` without the flag keeps a
+stored choice. With no choice recorded, which only a registration older than this default has, intake
+reads nothing from that repository and says so until one is set.
 
 `--publish` is required with `--queue local` (`--publish none` registers a repository that publishes
 nowhere) and refused with `--queue forge`, which deploys from the forge. For `push`, `pr` and `hold`, write

@@ -3,6 +3,7 @@
 //! reason, refused when illegal (naming the state). `release status --json` reads the record
 //! back and nothing else, so no operator tool reads the history or hotfix files.
 
+use crate::config::Config;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -373,6 +374,15 @@ fn already_passed(from: ReleaseState, to: ReleaseState) -> bool {
         RolledBack => false,
         Published if from == RolledBack => false,
         _ => rank(to) < rank(from),
+    }
+}
+
+/// [`enter`] for a verb. A configuration with no run directory has nowhere to record, and that
+/// is not an error for the steps that run without one.
+pub fn record(cfg: &Config, sha: &str, to: ReleaseState, why: &str) -> Result<(), String> {
+    match cfg.state_dir() {
+        Ok(state) => enter(&state, sha, to, why),
+        Err(_) => Ok(()),
     }
 }
 

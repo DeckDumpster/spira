@@ -4,7 +4,10 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "incident — turn a production event into a bead Ops can claim, deduplicated on external_ref, through one control-store row per unfiled reference. Rust port of spira/incident.sh (sp-0ekp7); contract, scar and scope: DESIGN.md."
+description = "incident — turn a production event into a held alarm or a bead, deduplicated on its reference, through one control-store row per unfiled reference. Rust port of spira/incident.sh (sp-0ekp7); contract, scar and scope: DESIGN.md."
+
+[package.metadata.spira]
+test-bins = ["bead", "incident", "spira-config", "spira-lc", "testenv"]
 
 [[test]]
 name = "alarm_topics"
