@@ -1193,6 +1193,7 @@ mod fixture_network {
             testenv_limits: "testenv_pids_limit = \"256\"".into(),
             pids_limit: 256,
             testenv_network: Network::Offline,
+            testenv_security: spira_config::testenv_security::FixtureSecurity::Builtin,
             tailscale: false,
             post_guard_secs: 0,
             ctr_fit_secs: 5,
@@ -1321,6 +1322,254 @@ mod fixture_network {
         );
         let _ = Command::new(shim.join("podman")).arg("control").status();
         assert!(asked.exists(), "positive control: the recorder records");
+    }
+
+    /// Packages whose files make a userland that boots systemd, a user session and bubblewrap.
+    /// The libraries named are those systemd opens at run time, which no linker lists.
+    const PACKAGES: &[&str] = &[
+        "systemd",
+        "libpam-systemd",
+        "dbus",
+        "dbus-bin",
+        "dbus-daemon",
+        "dbus-user-session",
+        "dbus-system-bus-common",
+        "dbus-session-bus-common",
+        "bash",
+        "coreutils",
+        "coreutils-from-uutils",
+        "rust-coreutils",
+        "gnu-coreutils",
+        "bubblewrap",
+        "git",
+        "libpam-modules",
+        "libpam0g",
+        "libc-bin",
+        "libmount1",
+        "libblkid1",
+        "libseccomp2",
+        "libapparmor1",
+        "libaudit1",
+        "libkmod2",
+        "libcap2",
+        "libacl1",
+    ];
+
+    /// The words a system program prints; a package or file it does not know adds none.
+    fn system(program: &str, args: &[&str]) -> Vec<String> {
+        let out = Command::new(program)
+            .args(args)
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .output()
+            .unwrap_or_else(|e| panic!("FAULT: need {program} on the system path: {e}"));
+        String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `path` with the merged-/usr links above it resolved, so it lands inside the copy.
+    fn real_place(path: &Path) -> Option<std::path::PathBuf> {
+        let parent = path.parent()?.canonicalize().ok()?;
+        Some(parent.join(path.file_name()?))
+    }
+
+    /// Imports this machine's own systemd userland as `name`: a test builds no image.
+    fn import_systemd(daemon: &Daemon, name: &str) {
+        let top = Path::new(std::path::Component::RootDir.as_os_str());
+        let scratch = testkit::TempDir::new("systemd-rootfs");
+        // What the machine's files do not carry: the merged-/usr links and a few files of /etc.
+        let root = scratch.path().join("overlay");
+        let mut wanted = std::collections::BTreeSet::new();
+        for package in PACKAGES {
+            for file in system("dpkg", &["-L", package]) {
+                wanted.insert(std::path::PathBuf::from(file));
+            }
+        }
+        assert!(!wanted.is_empty(), "FAULT: need dpkg's file lists");
+        // Of the shared data only the bus's own configuration is read while booting.
+        let share = top.join("usr").join("share");
+        wanted.retain(|p| {
+            (p.is_symlink() || p.is_file())
+                && (!p.starts_with(&share) || p.starts_with(share.join("dbus-1")))
+        });
+        let targets: Vec<_> = wanted
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect();
+        wanted.extend(targets);
+        let elf = |p: &std::path::PathBuf| {
+            let mut magic = [0; 4];
+            std::fs::File::open(p)
+                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+                .is_ok()
+                && magic == *b"\x7fELF"
+        };
+        let elves: Vec<String> = wanted
+            .iter()
+            .filter(|p| elf(p))
+            .map(|p| p.display().to_string())
+            .collect();
+        for chunk in elves.chunks(200) {
+            let args: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            for word in system("ldd", &args) {
+                let library = std::path::PathBuf::from(word.trim_end_matches(':'));
+                if library.is_absolute() && library.is_file() {
+                    wanted.extend(library.canonicalize().ok());
+                    wanted.insert(library);
+                }
+            }
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        for link in ["bin", "sbin", "lib", "lib64"] {
+            if let Ok(to) = std::fs::read_link(top.join(link)) {
+                std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+            }
+        }
+        let listed: std::collections::BTreeSet<String> = wanted
+            .iter()
+            .filter_map(|p| real_place(p))
+            .filter(|p| p.is_symlink() || p.is_file())
+            .map(|p| p.strip_prefix(top).unwrap().display().to_string())
+            .collect();
+        let list = scratch.path().join("files");
+        std::fs::write(&list, listed.into_iter().collect::<Vec<_>>().join("\n")).unwrap();
+        for made in [
+            "etc/pam.d",
+            "etc/systemd/system",
+            "proc",
+            "sys",
+            "dev",
+            "run",
+            "tmp",
+            "var/lib",
+            "var/log",
+            "root",
+            "home/spirauser",
+            "workspace",
+        ] {
+            std::fs::create_dir_all(root.join(made)).unwrap();
+        }
+        let pam = "account required pam_permit.so\nsession required pam_permit.so\nsession optional pam_systemd.so\n";
+        for (file, text) in [
+            ("etc/passwd", "root:x:0:0:root:/root:/usr/bin/bash\nspirauser:x:1001:1001::/home/spirauser:/usr/bin/bash\nmessagebus:x:101:101::/nonexistent:/usr/sbin/nologin\n"),
+            ("etc/group", "root:x:0:\nspirauser:x:1001:\nmessagebus:x:101:\ntty:x:5:\nutmp:x:43:\nshadow:x:42:\n"),
+            ("etc/shadow", "root:*:1::::::\nspirauser:*:1::::::\nmessagebus:*:1::::::\n"),
+            ("etc/nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\n"),
+            ("etc/pam.d/systemd-user", pam),
+            ("etc/pam.d/other", pam),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let tar = scratch.path().join("rootfs.tar");
+        let tar_as_root = |args: &[&std::ffi::OsStr]| {
+            let packed = Command::new("tar")
+                .args(["--owner=0", "--group=0", "--numeric-owner"])
+                .arg("-f")
+                .arg(&tar)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(packed.success(), "tar {args:?}");
+        };
+        tar_as_root(&[
+            "-c".as_ref(),
+            "-C".as_ref(),
+            top.as_os_str(),
+            "--no-recursion".as_ref(),
+            "-T".as_ref(),
+            list.as_os_str(),
+        ]);
+        tar_as_root(&["-r".as_ref(), "-C".as_ref(), root.as_os_str(), ".".as_ref()]);
+        let init = r#"CMD ["/usr/lib/systemd/systemd"]"#;
+        let path = "ENV PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+        let tar = tar.to_str().unwrap();
+        // systemd ignores SIGTERM: without its own signal a removal waits out the stop timeout.
+        let stop = "STOPSIGNAL SIGRTMIN+3";
+        done(
+            daemon,
+            &[
+                "import", "--change", init, "--change", path, "--change", stop, tar, name,
+            ],
+        );
+    }
+
+    #[test_id(tyxodln)]
+    #[test]
+    fn a_fixture_under_a_privileged_site_value_boots_a_user_session_in_which_bwrap_runs() {
+        let _env = testkit::env_read();
+        let daemon = need();
+        let run = run_name();
+        let shared = Shared::new(&run);
+        let tree = shared.0.join("tree");
+        checkout(&tree, &run);
+        let home = shared.0.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let at = |leaf: &str| home.join(leaf).display().to_string();
+        let Backend::Docker { endpoint } =
+            Backend::parse("docker", &daemon.endpoint).expect("the daemon's own endpoint")
+        else {
+            unreachable!()
+        };
+        let config = testkit::config_fixture::fixture(
+            &testkit::manifest_dir().join("../spira"),
+            &home,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", "docker"),
+                ("SPIRA_DOCKER_HOST", &endpoint),
+                ("SPIRA_TESTENV_FIXTURE_SECURITY", r#"["--privileged"]"#),
+                ("SPIRA_TESTENV_PIDS_LIMIT", "4096"),
+                ("SPIRA_TESTENV_SCRATCH_ROOT", &at("scratch")),
+                ("SPIRA_RUN", &at("run")),
+            ],
+        );
+        let fixture = Fixture {
+            daemon: &daemon,
+            config,
+            dir: home.clone(),
+            name: run.clone(),
+        };
+        let tagged = fixture.testenv(&["tag", "--tree", tree.to_str().unwrap()]);
+        assert!(tagged.status.success(), "{tagged:?}");
+        let tag = String::from_utf8_lossy(&tagged.stdout).trim().to_string();
+        let image = Tag(&daemon, format!("localhost/spira-testenv:{tag}"));
+        import_systemd(&daemon, &image.1);
+
+        let up = fixture.testenv(&[
+            "up",
+            "--no-build",
+            "--name",
+            &fixture.name,
+            "--checkout",
+            tree.to_str().unwrap(),
+        ]);
+        assert!(up.status.success(), "{up:?}");
+        let privileged = done(
+            &daemon,
+            &["inspect", "--format", "{{.HostConfig.Privileged}}", &run],
+        );
+        assert_eq!(privileged, "true");
+        let inside = |argv: &[&str]| {
+            let mut args = vec!["exec", "--name", &fixture.name, "--user", "spirauser"];
+            args.extend_from_slice(argv);
+            fixture.testenv(&args)
+        };
+        let session = inside(&["systemctl", "--user", "is-system-running", "--wait"]);
+        let state = String::from_utf8_lossy(&session.stdout).trim().to_string();
+        assert!(["running", "degraded"].contains(&&*state), "{session:?}");
+        let bwrap = inside(&[
+            "bwrap",
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            system_paths::PROC,
+            "true",
+        ]);
+        assert!(bwrap.status.success(), "{bwrap:?}");
     }
 
     /// The interfaces and the default routes a fixture brought up under `profile` sees.

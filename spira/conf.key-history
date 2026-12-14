@@ -931,6 +931,7 @@ container_cleanup
 test_docker_socket
 metrics_alarm_addr
 testenv_network
+testenv_fixture_security
 metrics_alert_path_ping_url
 metrics_concierge_reading_ping_url
 metrics_escalation_url

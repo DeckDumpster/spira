@@ -1,0 +1,7 @@
+TYPE=list
+GROUP=testenv
+DOC=THE SECURITY ARGUMENTS OF EACH FIXTURE CONTAINER testenv starts, the round's sandbox probe included: `["builtin"]` (Spira's own per-backend set) or the site's own engine arguments, one word to an element, used as written. An empty list, a first word that is not an option, or an option testenv sets itself (network, name, cidfile, volume, label, pids, CPU and memory limits), is refused naming this key. A site qualifies its own value by a round's probe passing.
+SCHEMA=REQUIRED: The fixture containers' security arguments: `["builtin"]`, or the engine's own arguments one to an element. spira-config init writes it on a fresh install and activation's config delta declares it on an upgrade; a reader never defaults it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TESTENV_FIXTURE_SECURITY:=builtin}"
+SPIRA_CONF_DEFAULT_EOF
