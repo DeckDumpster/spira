@@ -128,6 +128,8 @@ gate_target_cap_mib   = <MiB>
 metrics_flush_minutes = <minutes>
 metrics_data          = /abs/path/metrics
 metrics_grafana_addr  = <ip:port, never a wildcard>
+metrics_alert_path_ping_url        = <outside monitor's http(s) address>
+metrics_concierge_reading_ping_url = <outside monitor's http(s) address>
 container_backend     = <podman or docker; docker also needs docker_host>
 ```
 
