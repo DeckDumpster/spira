@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
-use crate::run::{copy_tree, results_leaf, shell_quote, Host, Remote, REMOTE_BINS};
+use crate::run::{copy_tree, results_leaf, shell_quote, Host, PullError, Remote, REMOTE_BINS};
 
 /// How a job's tree gets its binaries on the VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,7 @@ set +e
     crate::run::round_copy_fn!(),
     crate::run::unit_env_fn!(),
     crate::run::test_docker_fn!(),
+    crate::run::stage_bins_fn!(),
     r#"# suites= names packages, or package=test for a failing test: the run is then those tests alone,
 # unless a package is named bare, which keeps every test of the packages named.
 scope_of() {
@@ -150,8 +151,7 @@ round)
     cargo build -j "$(nproc)" -q --profile release -p testenv --bin testenv || exit 4
     "$tenv" --mode parallel --profile release --suites "$suites" --repeat-reason "$reason" HEAD
     rc=$?
-    rm -rf "$HOME/round-bins"; mkdir -p "$HOME/round-bins"
-    find target/release -maxdepth 1 -type f -executable -exec cp {} "$HOME/round-bins/" \; 2>/dev/null
+    stage_bins || echo "round-vm: staging the binaries failed" >&2
     exit "$rc" ;;
 workspace)
     d="$HOME/attr/$job"
@@ -549,8 +549,22 @@ fn run_job(
         }
         None => {}
     }
-    if req.build == Build::Round {
-        let _ = remote.pull(addr, REMOTE_BINS, &out.join("bins"));
+    // A verdict's binaries are only ever installed from a rerun that passed or went red.
+    if req.build == Build::Round && matches!(rc, 0 | 1) {
+        let bins = out.join("bins");
+        let _ = fs::remove_dir_all(&bins);
+        let collected = remote
+            .pull(addr, REMOTE_BINS, &bins)
+            .map_err(|e| match e {
+                PullError::Missing(said) => format!("{REMOTE_BINS} is missing {said}"),
+                PullError::Failed(said) => format!("the fetch of {REMOTE_BINS} failed: {said}"),
+            })
+            .and_then(|()| crate::bins::verify(&bins, &tree_sha).map(drop));
+        if let Err(why) = collected {
+            eprintln!("round-vm run: job {}: {why}", req.job);
+            let _ = fs::remove_dir_all(&bins);
+            rc = 2;
+        }
     }
     let _ = fs::remove_dir_all(scratch);
     rc
