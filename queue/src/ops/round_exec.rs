@@ -299,7 +299,7 @@ mod tests {
             driver: "release=1;contract=c".into(),
             policy: "none".into(),
             network: "default".into(),
-            executor: "/exec/one".into(),
+            executor: "exec/one".into(),
         }
     }
 

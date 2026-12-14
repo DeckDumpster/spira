@@ -136,7 +136,7 @@ fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config()
     let adapter = dir.join("adapter");
     testkit::write_exe(&adapter, "#!/bin/sh\n");
     let map = dir.join("repos.map");
-    std::fs::write(&map, "r|/r|push|main||\n").unwrap();
+    std::fs::write(&map, "r|r|push|main||\n").unwrap();
     let toml = testkit::config_fixture::fixture(
         &harness,
         dir.path(),
@@ -149,7 +149,7 @@ fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config()
         &toml,
         &[(
             "repo.r",
-            &format!(r#"{{"path":"/r","mode":"push","round_executor":{adapter:?}}}"#),
+            &format!(r#"{{"path":"r","mode":"push","round_executor":{adapter:?}}}"#),
         )],
         spira_config::writers::Writer::Program,
     )
@@ -172,14 +172,14 @@ fn the_round_executor_context_and_the_end_of_a_pass_follow_the_declared_config()
     assert_eq!(context.executor, adapter.display().to_string());
 
     scripts
-        .end_executor_pass("r", "round-9.p1", Some("/exec/one"), false)
+        .end_executor_pass("r", "round-9.p1", Some("exec/one"), false)
         .unwrap();
     scripts
         .end_executor_pass("r", "round-9.p2", None, true)
         .unwrap();
     assert_eq!(
         std::fs::read_to_string(&asked).unwrap(),
-        "end-pass --repo r --pass round-9.p1 --executor /exec/one\n\
+        "end-pass --repo r --pass round-9.p1 --executor exec/one\n\
          end-pass --repo r --pass round-9.p2 --ack\n"
     );
 }

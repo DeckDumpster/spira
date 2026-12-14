@@ -14,7 +14,7 @@ fn executor_world() -> (T, String) {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
-        executor: "/exec/one".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok".into())];
@@ -161,7 +161,7 @@ fn a_changed_driver_contract_names_the_driver_and_runs_a_new_pass() {
         driver: "release=1;contract=c2".into(),
         policy: "none".into(),
         network: "default".into(),
-        executor: "/exec/one".into(),
+        executor: "exec/one".into(),
     });
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert!(
@@ -302,7 +302,7 @@ fn a_profiled_pass_whose_start_reply_was_lost_is_recovered_as_the_same_pass() {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
-        executor: "/exec/one".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     let batch = open(&t, "sp-a:ta,sp-b:tb");
@@ -369,7 +369,7 @@ fn policy_executor_world() -> (T, Doc, String) {
         driver: "release=1;contract=c1".into(),
         policy: "none".into(),
         network: "default".into(),
-        executor: "/exec/one".into(),
+        executor: "exec/one".into(),
     });
     *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
     let batch = open(&t, "sp-a:ta,sp-b:tb");
@@ -600,16 +600,16 @@ fn a_pass_started_under_another_network_profile_is_not_collected() {
 #[test]
 fn a_pass_on_a_replaced_executor_is_not_collected_and_is_stopped_on_the_one_that_holds_it() {
     let (t, batch) = controller_lost_after_the_pass();
-    reconfigure(&t, |c| c.executor = "/exec/two".into());
+    reconfigure(&t, |c| c.executor = "exec/two".into());
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    assert_superseded(&t, &batch, "executor (/exec/one then, /exec/two now)");
+    assert_superseded(&t, &batch, "executor (exec/one then, exec/two now)");
     assert_eq!(
         *t.scripts.ended_on.borrow(),
-        [Some("/exec/one".to_string()), Some("/exec/two".to_string())]
+        [Some("exec/one".to_string()), Some("exec/two".to_string())]
     );
     assert_eq!(
         kv_of(&t, "round").get(&format!("exec-prior.{batch}.p1.executor")),
-        Some(&"/exec/one".to_string())
+        Some(&"exec/one".to_string())
     );
 }
 
@@ -648,10 +648,7 @@ fn a_pass_under_an_unchanged_profile_and_executor_is_collected_once() {
     let started = events_of(&t, &batch).len();
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_same_pass_recovered(&t, &batch, started);
-    assert_eq!(
-        *t.scripts.ended_on.borrow(),
-        [Some("/exec/one".to_string())]
-    );
+    assert_eq!(*t.scripts.ended_on.borrow(), [Some("exec/one".to_string())]);
 }
 
 #[test_id(tl8gmv5)]
@@ -662,7 +659,7 @@ fn an_unregistered_executor_has_its_pass_refused_and_stopped_and_the_round_run_w
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
     assert!(
-        t.out().contains("executor (/exec/one then, none now)"),
+        t.out().contains("executor (exec/one then, none now)"),
         "{}",
         t.out()
     );
@@ -670,10 +667,7 @@ fn an_unregistered_executor_has_its_pass_refused_and_stopped_and_the_round_run_w
         *t.scripts.ended_passes.borrow(),
         [format!("{batch}.p1 stop")]
     );
-    assert_eq!(
-        *t.scripts.ended_on.borrow(),
-        [Some("/exec/one".to_string())]
-    );
+    assert_eq!(*t.scripts.ended_on.borrow(), [Some("exec/one".to_string())]);
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
 }
 
@@ -685,7 +679,7 @@ fn a_green_round_whose_executor_was_unregistered_is_refused_on_re_certify() {
     *t.scripts.executor.borrow_mut() = None;
     assert_ne!(t.run(&["round", "certify", &batch]), 0, "{}", t.out());
     assert!(
-        t.err().contains("executor (/exec/one then, none now)"),
+        t.err().contains("executor (exec/one then, none now)"),
         "{}",
         t.err()
     );
