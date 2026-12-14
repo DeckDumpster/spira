@@ -752,13 +752,15 @@ pub mod scripted {
     }
 
     pub const ENDPOINT: &str = "unix:///run/user/1000/docker.sock";
-    pub const IDENTITY: &str = "name=host root=/store endpoint=unix:///run/user/1000/docker.sock";
+    pub fn identity() -> String {
+        format!("name=host root=store endpoint={ENDPOINT}")
+    }
 
     pub fn fit_info(id: &str) -> serde_json::Value {
         json!({
             "ID": id,
             "Name": "host",
-            "DockerRootDir": "/store",
+            "DockerRootDir": "store",
             "SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless", "name=cgroupns"],
             "CpuCfsQuota": true,
             "PidsLimit": true,
@@ -1144,7 +1146,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(root.join(CHECK_RECORD)).unwrap()).unwrap();
         assert_eq!(rec["backend"], "docker");
         assert_eq!(rec["endpoint"], scripted::ENDPOINT);
-        assert_eq!(rec["daemon_id"], scripted::IDENTITY);
+        assert_eq!(rec["daemon_id"], scripted::identity());
         assert_eq!(rec["images"]["i"], "sha256:aaaa");
     }
 
@@ -1375,7 +1377,7 @@ mod tests {
                 d.create_reports_image = Some("sha256:cccc".into())
             }),
             ("daemon", |d: &mut scripted::Daemon| {
-                d.info["DockerRootDir"] = json!("/other-store")
+                d.info["DockerRootDir"] = json!("other-store")
             }),
             ("daemon", |d: &mut scripted::Daemon| {
                 d.info["Name"] = json!("other-host")
@@ -1429,7 +1431,7 @@ mod tests {
             (
                 Some("docker"),
                 Some(scripted::ENDPOINT),
-                Some(scripted::IDENTITY),
+                Some(scripted::identity().as_str()),
                 Some("sha256:aaaa")
             )
         );

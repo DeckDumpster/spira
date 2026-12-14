@@ -1309,7 +1309,7 @@ mod admission_wait {
         for rec in [&check, &tier] {
             assert_eq!(rec["backend"], "docker");
             assert_eq!(rec["endpoint"], scripted::ENDPOINT);
-            assert_eq!(rec["daemon_id"], scripted::IDENTITY);
+            assert_eq!(rec["daemon_id"], scripted::identity());
         }
         assert_eq!(check["images"]["i"], "sha256:aaaa");
         assert_eq!(tier["image_id"], "sha256:aaaa");

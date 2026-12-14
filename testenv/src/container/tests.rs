@@ -2551,7 +2551,7 @@ fn docker_fake() -> Fake {
     f.when(
         &["info", "--format", "{{json .}}"],
         0,
-        &docker_info("daemon-1", "/store"),
+        &docker_info("daemon-1", "store"),
     );
     f.when(
         &["info", "--format", "{{.SecurityOptions}}"],
@@ -2685,7 +2685,7 @@ fn up_on_docker_records_the_backend_endpoint_daemon_and_image_at_the_check_and_a
     for r in &rows {
         assert_eq!(r["backend"], "docker");
         assert_eq!(r["endpoint"], DOCKER_ENDPOINT);
-        assert_eq!(r["daemon_id"], identity("/store"));
+        assert_eq!(r["daemon_id"], identity("store"));
         assert_eq!(r["image_id"], IMAGE_ID);
     }
     assert_eq!(down(&f, &["--name", "n1"]), 0);
@@ -2699,25 +2699,25 @@ fn up_on_docker_records_the_backend_endpoint_daemon_and_image_at_the_check_and_a
 #[test]
 fn up_on_docker_starts_a_daemon_that_answers_a_new_id_on_every_info_call() {
     let f = docker_fake();
-    info_by_call(&f, |_| "/store");
+    info_by_call(&f, |_| "store");
     assert_eq!(docker_up(&f, &[]), 0, "{}", f.errs());
     let text =
         String::from_utf8(f.read(Path::new("tmp/n1.container-backend.json")).unwrap()).unwrap();
     let up: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert_eq!(up["stage"], "up");
-    assert_eq!(up["daemon_id"], identity("/store"));
+    assert_eq!(up["daemon_id"], identity("store"));
 }
 
 #[test_id(tow47ma)]
 #[test]
 fn up_on_docker_refuses_when_another_daemon_answers_at_the_start() {
     let f = docker_fake();
-    info_by_call(&f, |n| if n == 0 { "/store" } else { "/other-store" });
+    info_by_call(&f, |n| if n == 0 { "store" } else { "other-store" });
     assert_eq!(docker_up(&f, &[]), 1);
     let want = format!(
         "the docker daemon is {}, not {} the check found",
-        identity("/other-store"),
-        identity("/store")
+        identity("other-store"),
+        identity("store")
     );
     assert!(f.errs().contains(&want), "{}", f.errs());
     assert!(f.called(&["rm", "-f", "n1"]));
