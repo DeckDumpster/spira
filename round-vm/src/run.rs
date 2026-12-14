@@ -1180,15 +1180,18 @@ test_phase_bound() {
     return 0
 }
 # In each nextest reader, a "[" at column 18, 22, … is a log some test quoted (nextest's own is at 14).
-# "<STATUS> <test>" per red test of a nextest log, once each: the summary repeats them, so it is not read.
+# A log may hold several runs: each is read from its "Starting" line (4 spaces; a quoted one has more)
+# to its summary, which repeats the reds.
+# "<STATUS> <test>" per red test of a nextest log.
 nextest_reds() {
     awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
-         /^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
+         /^    Starting [0-9]+ tests? / { summed = 0 } /^ *Summary \[/ { summed = 1 } summed { next }
+         match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
 }
 # "<STATUS> <binary> <test>" per red test of a nextest log, a timed-out test's stall-capture lines under its own.
 nextest_red_lines() {
     awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { next }
-         /^ *Summary \[/ { exit }
+         /^    Starting [0-9]+ tests? / { summed = 0; cap = 0 } /^ *Summary \[/ { summed = 1 } summed { next }
          match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, head[n], substr($0, RLENGTH + 1); cap = ($1 == "TIMEOUT"); next }
          /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { cap = 0 }
          cap && /^ *stall-capture:/ { sub(/^ */, ""); print "    " $0 }' "$1"
@@ -1196,7 +1199,7 @@ nextest_red_lines() {
 # Each red test's block of a nextest log: its status line and the output nextest printed under it.
 nextest_fail_blocks() {
     awk '/^ *[A-Z][A-Za-z0-9 +-]*\[/ && index($0, "[") > 14 && index($0, "[") % 4 == 2 { if (keep) print; next }
-         /^ *Summary \[/ || /^-+$/ { exit }
+         /^    Starting [0-9]+ tests? / { summed = 0; keep = 0 } /^ *Summary \[/ || /^-+$/ { summed = 1 } summed { next }
          /^ *(TRY [0-9]+ )?[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { keep = ($0 ~ /^ *(TRY [0-9]+ )?(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[/) }
          keep' "$1"
 }
@@ -6719,6 +6722,45 @@ mod tests {
                 && !said.contains("t::hangs")
                 && !said.contains("t::other"),
             "{said}"
+        );
+    }
+
+    const DAEMON_RED: &str = "rootless_docker::check_containers::a_cut_or_cancelled_check_leaves_no_container_on_the_daemon_and_keeps_any_other::tfoktvy";
+
+    // A green main run, then `daemon_tests`' red one appended to the same log.
+    fn two_run_log() -> String {
+        let fail = format!("        FAIL [  65.258s] (6/6) round-vm::it {DAEMON_RED}\n");
+        let rule = "\u{2500}\u{2500}\u{2500}";
+        format!(
+            "    Starting 2 tests across 1 binary\n        PASS [   0.007s] (1/2) fx t::quick\n        PASS [   0.011s] (2/2) fx t::fine\n{rule}\n     Summary [  76.100s] 2 tests run: 2 passed, 0 skipped\n\
+             {rule}\n    Starting 6 tests across 3 binaries (1261 tests skipped)\n        PASS [   1.813s] (5/6) round-vm::it rootless_docker::the_daemon_the_round_provides_is_rootless::tgb89b8\n{fail}  stderr {rule}\n\n    thread '{DAEMON_RED}' (1163) panicked at round-vm/tests/it/rootless_docker.rs:399:13:\n    the check never started:  / \n\n{rule}\n     Summary [  65.283s] 6 tests run: 5 passed, 1 failed, 1261 skipped\n{fail}error: test run failed\nDeleted Images:\ndeleted: sha256:00\n\nError response from daemon: Not Found\n"
+        )
+    }
+
+    #[test_id(tzy1tps)]
+    #[test]
+    fn a_red_in_the_second_nextest_run_of_a_log_is_named_in_the_red_record() {
+        let (out, json) = red_phase_files(&two_run_log(), "");
+        let line = format!("FAIL round-vm::it {DAEMON_RED}");
+        assert!(out.contains("failures=1\n"), "{out}");
+        assert!(out.lines().any(|l| l == line), "{out}");
+        assert_eq!(batcher::unitattr::failing_lines(&out), [line], "{out}");
+        assert!(
+            json.contains(&format!(r#""failed":["{DAEMON_RED}"]"#)),
+            "{json}"
+        );
+    }
+
+    #[test_id(trq5twm)]
+    #[test]
+    fn the_kept_failures_hold_the_block_of_a_red_in_the_second_nextest_run() {
+        let kept = red_phase_failures(&two_run_log()).expect("the second run is red");
+        assert!(
+            kept.starts_with("        FAIL [  65.258s] (6/6) round-vm::it ")
+                && kept.contains("panicked at round-vm/tests/it/rootless_docker.rs:399:13:")
+                && !kept.contains("Summary")
+                && !kept.contains("Deleted Images"),
+            "{kept}"
         );
     }
 
