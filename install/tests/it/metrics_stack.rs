@@ -1118,3 +1118,226 @@ fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {
         assert_eq!(c.matches("type: ").count(), 1, "{c}");
     }
 }
+
+const KNOWN_SERIES: &str = "spira_gh_api_calls";
+const KNOWN_EMITTER: &str = "forge/src/spend.rs";
+const PLANTED_SERIES: &str = "spira_planted_series_nothing_emits";
+
+/// Where the series the rules read are emitted. The gate selects this crate for a change to a
+/// path its sources are seen to read, so each emitter is named here as a literal.
+fn emitter_reads() -> [std::path::PathBuf; 6] {
+    [
+        testkit::manifest_dir().join("../forge/src"),
+        testkit::manifest_dir().join("../gate/src"),
+        testkit::manifest_dir().join("../release/src"),
+        testkit::manifest_dir().join("../runtime-host/src"),
+        testkit::manifest_dir().join("../spira-sub/src"),
+        testkit::manifest_dir().join("../worker-github/src"),
+    ]
+}
+
+/// Every string literal of program code, with the files that hold it.
+fn program_literals(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    use spira_lint::{lex, rust_test};
+
+    let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut dirs = workspace_members::disk_members(root, &manifest).unwrap();
+    dirs.retain(|d| !["testkit", "sim", "spira/sim"].contains(&d.as_str()));
+    dirs.push("spira".to_string());
+    let mut paths = std::collections::BTreeSet::new();
+    let mut left = dirs.clone();
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(root.join(&dir)).unwrap() {
+            let e = e.unwrap();
+            let path = format!("{dir}/{}", e.file_name().to_str().unwrap());
+            if ["spira/sim", "spira/testlib"].contains(&path.as_str()) {
+                continue;
+            }
+            match e.file_type().unwrap() {
+                t if t.is_dir() => left.push(path),
+                t if t.is_file() => {
+                    paths.insert(path);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let tree = spira_lint::Tree::from_paths(root, paths, Vec::<String>::new());
+    let rust: Vec<_> = tree
+        .entries
+        .iter()
+        .filter(|e| e.path.ends_with(".rs"))
+        .map(|e| (e, rust_test::shape(tree.content(e).unwrap())))
+        .collect();
+    let whole_tests = rust_test::whole_test_files(&tree, &rust);
+
+    let mut out = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    let mut add = |literal: &str, path: &str| {
+        out.entry(literal.to_string())
+            .or_default()
+            .insert(path.to_string());
+    };
+    for (e, shape) in &rust {
+        if whole_tests.contains(&e.path) {
+            continue;
+        }
+        let classified = lex::rust::classify(tree.content(e).unwrap());
+        let literal = |i: usize| classified.class[i] == lex::rust::Class::Literal;
+        let mut i = 0;
+        while i < classified.src.len() {
+            let end = (i..classified.src.len())
+                .find(|&j| !literal(j))
+                .unwrap_or(classified.src.len());
+            if end > i && !shape.covers(i) {
+                let run = String::from_utf8_lossy(&classified.src[i..end]);
+                if let (Some(a), Some(z)) = (run.find('"'), run.rfind('"')) {
+                    if a < z {
+                        add(&run[a + 1..z], &e.path);
+                    }
+                }
+            }
+            i = end + 1;
+        }
+    }
+    for e in &tree.entries {
+        let content = tree.content(e).unwrap_or_default();
+        if e.path.starts_with("spira/") && (e.path.ends_with(".sh") || content.starts_with(b"#!")) {
+            for word in lex::shell::parse(content).iter().flat_map(|c| &c.words) {
+                add(&word.unquoted(), &e.path);
+            }
+        }
+    }
+    out
+}
+
+/// The `spira_` metric names a PromQL query reads: no label name and no label value.
+fn series_read(expr: &str) -> std::collections::BTreeSet<String> {
+    let find = |pattern: &str, text: &str| -> Vec<String> {
+        regex::Regex::new(pattern)
+            .unwrap()
+            .captures_iter(text)
+            .map(|c| c[c.len() - 1].to_string())
+            .collect()
+    };
+    let by_name = find(r#"__name__\s*=\s*"(spira_[A-Za-z0-9_]+)""#, expr);
+    let bare = regex::Regex::new(concat!(
+        r#""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`"#,
+        r"|\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)",
+    ))
+    .unwrap()
+    .replace_all(expr, " ");
+    let bare = regex::Regex::new(r"\{[^}]*\}")
+        .unwrap()
+        .replace_all(&bare, " ");
+    find(r"\bspira_[A-Za-z0-9_]+", &bare)
+        .into_iter()
+        .chain(by_name)
+        .collect()
+}
+
+/// The files that emit `series`, under its own name or the instrument's name before the store
+/// added an OTLP suffix.
+fn emitters(
+    literals: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    series: &str,
+) -> std::collections::BTreeSet<String> {
+    ["", "_total", "_bucket", "_count", "_sum"]
+        .iter()
+        .filter_map(|suffix| series.strip_suffix(suffix))
+        .filter_map(|name| literals.get(name))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+fn exprs(v: &serde_yaml::Value, out: &mut Vec<String>) {
+    match v {
+        serde_yaml::Value::Mapping(m) => {
+            for (k, v) in m {
+                match (k.as_str(), v.as_str()) {
+                    (Some("expr"), Some(expr)) => out.push(expr.to_string()),
+                    _ => exprs(v, out),
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(s) => s.iter().for_each(|v| exprs(v, out)),
+        _ => {}
+    }
+}
+
+/// Each `uid: series` a rule reads that nothing emits, or whose emitter the gate would not
+/// bring this test to.
+fn unbacked(
+    rules: &std::collections::BTreeMap<String, serde_yaml::Value>,
+    literals: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    gate_reads: &source_reads::Reads,
+) -> Vec<String> {
+    let mut red = Vec::new();
+    for (uid, rule) in rules {
+        let mut queries = Vec::new();
+        exprs(rule, &mut queries);
+        assert!(!queries.is_empty(), "{uid}: no expr was read");
+        let series: std::collections::BTreeSet<String> =
+            queries.iter().flat_map(|q| series_read(q)).collect();
+        for name in series {
+            let files = emitters(literals, &name);
+            if files.is_empty() {
+                red.push(format!("{uid}: {name} is emitted by no program code"));
+            }
+            for file in files {
+                if !gate_reads.readers_of(&file).contains(&"install") {
+                    red.push(format!(
+                        "{uid}: {name} is emitted by {file}: add its directory to emitter_reads()"
+                    ));
+                }
+            }
+        }
+    }
+    red
+}
+
+#[test_id(tzo0trt)]
+#[test]
+fn every_series_a_provisioned_alert_rule_reads_is_emitted_by_program_code() {
+    let root = testkit::manifest_dir().join("..");
+    let literals = program_literals(&root);
+    assert!(
+        emitters(&literals, KNOWN_SERIES).contains(KNOWN_EMITTER),
+        "positive control: {KNOWN_SERIES} in {KNOWN_EMITTER} was not seen under {}",
+        root.display()
+    );
+    let gate_reads = source_reads::Reads::scan(
+        &root,
+        &[source_reads::Crate {
+            name: "install".into(),
+            dir: "install".into(),
+        }],
+    );
+    assert!(emitter_reads().iter().all(|d| d.is_dir()));
+
+    let planted = serde_yaml::from_str(&format!(
+        "data: [{{model: {{expr: 'sum by (spira_label) ({PLANTED_SERIES}{{a=\"spira_value\"}})'}}}}]"
+    ))
+    .unwrap();
+    assert_eq!(
+        unbacked(
+            &[("planted".to_string(), planted)].into(),
+            &literals,
+            &gate_reads
+        ),
+        [format!(
+            "planted: {PLANTED_SERIES} is emitted by no program code"
+        )]
+    );
+
+    let rules = provisioned_rules();
+    assert!(rules.contains_key("spira-forge-calls-without-a-cause"));
+    let red = unbacked(&rules, &literals, &gate_reads);
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
