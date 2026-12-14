@@ -505,6 +505,8 @@ error.
 An ordinary pass's testenv records each fixture container the same way, under `round-containers/fixtures/`,
 before it starts it, and drops the record once its own teardown has the daemon's word that the container is
 gone. `reap-checks` and a host pass's stop remove whatever is still recorded, by ID on the recorded daemon.
+An attribution rerun records under `round-reruns/` in the same home. `reap-checks` removes all of those; a
+host pass's stop, which does not end reruns, leaves the record of one whose testenv is still running.
 
 Under the policy's `isolation = "offline"` the pass first proves the runtime its client reaches is rootless
 and that it holds every check's image under its digest; otherwise it runs no check, leaves `isolation.refused`
