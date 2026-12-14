@@ -668,7 +668,14 @@ fn limiter_problem(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-const STORE_SERVERS: [&str; 2] = ["lc-serve.service", "spira-lc.service"];
+const NEVER_GIVE_UP: [&str; 6] = [
+    "lc-serve.service",
+    "spira-lc.service",
+    "spira-runtime.service",
+    "spira-broker.service",
+    "spira-metrics-grafana.service",
+    "spira-metrics-alarms.service",
+];
 
 /// `Err` names why systemd could still refuse this unit a start for starting too often.
 fn unlimited_problem(text: &str) -> Result<(), String> {
@@ -767,24 +774,29 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
         !restarting.is_empty(),
         "positive control: a restarting unit exists"
     );
-    for store in STORE_SERVERS {
+    for unit in NEVER_GIVE_UP {
         assert!(
-            restarting.iter().any(|(n, _)| n == store),
-            "{store} has no Restart=: nothing would redrive it"
+            restarting.iter().any(|(n, _)| n == unit),
+            "{unit} has no Restart=: nothing would redrive it"
         );
     }
-    // The store server alone has no limiter: every caller needs it, and a tripped limiter leaves it
-    // failed with nothing to start it, so it is redriven at RestartSec for as long as it fails.
-    for (n, text) in restarting {
-        if STORE_SERVERS.contains(&n.as_str()) {
-            assert_eq!(unlimited_problem(text), Ok(()), "{n}");
-        } else {
-            assert_eq!(limiter_problem(text), Ok(()), "{n}");
-        }
-    }
+    // A tripped limiter leaves a unit failed with nothing to start it, and the loop, the store and
+    // the alarm path cannot do without these.
+    let problems: Vec<(&String, String)> = restarting
+        .into_iter()
+        .filter_map(|(n, text)| {
+            let check = if NEVER_GIVE_UP.contains(&n.as_str()) {
+                unlimited_problem(text)
+            } else {
+                limiter_problem(text)
+            };
+            check.err().map(|e| (n, e))
+        })
+        .collect();
+    assert_eq!(problems, Vec::new());
     assert!(
         unlimited_problem("[Unit]\nStartLimitIntervalSec=60\n").is_err(),
-        "positive control: a limited store server is caught"
+        "positive control: a limited unit is caught"
     );
     assert!(
         unlimited_problem("[Service]\nStartLimitIntervalSec=0\n").is_err(),
