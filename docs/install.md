@@ -152,7 +152,7 @@ The commands you will use:
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-`init` needs 16 answers and derives the rest. No value stands in for one you leave out:
+`init` needs 17 answers and derives the rest. No value stands in for one you leave out:
 
 - `instance`: the installation's name, `prod` for the only one on a machine.
 - `id_prefix`: the prefix of bead ids, without the hyphen.
@@ -172,6 +172,8 @@ The commands you will use:
 - `metrics_alert_path_ping_url`: the outside monitor's `http` or `https` address Grafana pings while the alert
   path is alive. Grafana does not start without it.
 - `metrics_concierge_reading_ping_url`: the same for the check that the Concierge is reading.
+- `metrics_escalation_url`: the outside monitor's address a post to which pages you. Grafana posts to it
+  once when an alarm is still firing, unsilenced, past its escalation time.
 - `container_backend`: `podman` or `docker` (see the container backend above).
 
 With `container_backend = docker` there is one more, `docker_host`: the rootless daemon's `unix://` URL.
@@ -197,6 +199,7 @@ metrics_data = /srv/spira/metrics
 metrics_grafana_addr = 127.0.0.1:3000
 metrics_alert_path_ping_url = https://hc-ping.com/<uuid-of-the-alert-path-check>
 metrics_concierge_reading_ping_url = https://hc-ping.com/<uuid-of-the-concierge-check>
+metrics_escalation_url = https://hc-ping.com/<uuid-of-the-escalation-check>/fail
 container_backend = podman
 ```
 

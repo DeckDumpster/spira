@@ -50,6 +50,7 @@ watchdog = { path = "../watchdog" }
 runtime = { path = "../runtime" }
 
 [dev-dependencies]
+serde_yaml = "0.9"
 spira-sub = { path = "../spira-sub" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

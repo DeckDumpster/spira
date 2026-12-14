@@ -973,6 +973,7 @@ pub fn parse_list_ids(json: &str) -> Vec<String> {
 /// A bead's `bd show --json` row, the fields `_bead_lint`'s sweep reads.
 #[derive(Debug, Clone, Default)]
 pub struct ShowRow {
+    pub title: String,
     pub labels: Vec<String>,
     pub status: String,
     pub issue_type: String,
@@ -1036,7 +1037,13 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .and_then(|s| s.as_str())
         .unwrap_or("")
         .to_string();
+    let title = obj
+        .get("title")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
     Some(ShowRow {
+        title,
         created_at,
         external_ref,
         metadata,
@@ -3345,6 +3352,7 @@ mod tests {
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
         let row = |ty: &str, st: &str, l: &str| ShowRow {
+            title: String::new(),
             labels: vec![l.into()],
             status: st.into(),
             issue_type: ty.into(),
@@ -3392,6 +3400,7 @@ mod tests {
     impl Rows {
         fn bead(mut self, id: &str, ty: &str, labels: &[&str], desc: &str) -> Self {
             let row = ShowRow {
+                title: String::new(),
                 labels: labels.iter().map(|l| l.to_string()).collect(),
                 status: "open".into(),
                 issue_type: ty.into(),

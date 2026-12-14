@@ -536,6 +536,33 @@ impl Filer {
     }
 }
 
+impl Filer {
+    /// Every draft of `request` declined against a redraft is named by it, and so is every draft
+    /// declined against any of its other redrafts.
+    fn assert_declined_drafts_are_named(&self, request: &str, titles: &[&str]) {
+        let redrafts = self.redrafts_of(request);
+        for title in titles {
+            let why = self.declined(request, title);
+            let against: Vec<&String> = redrafts.iter().filter(|r| why.contains(r.as_str())).collect();
+            assert_eq!(against.len(), 1, "{title}: {why}");
+            let body = self.issue(against[0])["description"].as_str().expect("a body").to_string();
+            assert!(drafts::source_check::drafts_named(&body).iter().any(|n| n == title), "{title}: {why}\n{body}");
+        }
+    }
+
+    /// The steward's return of `title`: its own redraft request, then the draft declined.
+    fn returned(&self, request: &str, title: &str) -> String {
+        self.concierge(&[
+            "file", &format!("Redraft: {title}"), "--for", "skuld", "--repo", "demo", "--priority", "1",
+            "--redraft-of", request, "--no-issue",
+        ]);
+        let filed = self.redrafts_of(request).pop().expect("a redraft");
+        let mark = format!("{}=returned by the steward; redraft requested in {filed}", draft_key(DraftMark::Declined, title));
+        self.ok(&["content", "update", request, "--set-metadata", &mark]);
+        filed
+    }
+}
+
 const BRIEF: &str = "## Build\nThe lantern must be trimmed before dusk.";
 
 /// Failing rows too long to all fit on a line.
@@ -643,6 +670,7 @@ impl Filing {
 
 const ONE: &str = "### Draft: One\n\n## Build\nthe first thing\nDepends: none";
 const BY_HAND: &str = "### Draft: By hand\n\n## Build\nthe third thing\nDepends: none";
+const THREE: &str = "### Draft: Three\n\n## Build\nthe third part\nDepends: none";
 const TWO: &str = "### Draft: Two\n\n## Build\nthe second thing\nDepends: draft 1";
 
 fn blocks(issue: &serde_json::Value) -> Vec<String> {
@@ -1015,6 +1043,43 @@ fn a_filing_whose_answer_was_lost_before_a_restart_is_still_announced() {
     let said = f.said();
     assert!(said.len() == 1 && said[0].contains(&id), "{said:?}");
     assert_eq!(filer.items().len(), 1);
+}
+
+#[test_id(tjpglxe)]
+#[test]
+fn a_steward_return_does_not_stand_as_the_redraft_of_the_drafts_the_source_check_sends_back() {
+    let filer = Filer::new("skuld-drafts-redraft-returned");
+    let (request, carried) = filer.gapped(&[ONE, TWO, THREE], false);
+    let one = filer.returned(&request, "One");
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    let redrafts = filer.redrafts_of(&request);
+    assert_eq!(redrafts.len(), 2, "{redrafts:?} {:?}", f.w.published());
+    let all = redrafts.iter().find(|r| **r != one).expect("a second redraft");
+    let issue = filer.issue(all);
+    assert_eq!(issue["title"], "Plan the work", "{issue}");
+    let body = issue["description"].as_str().expect("a body").to_string();
+    assert_eq!(drafts::source_check::drafts_named(&body), ["Two", "Three"], "{body}");
+    filer.assert_declined_drafts_are_named(&request, &["One", "Two", "Three"]);
+    assert_eq!(f.line(&request), None);
+    f.again();
+    assert_eq!(filer.redrafts_of(&request).len(), 2);
+}
+
+#[test_id(t6x42et)]
+#[test]
+fn a_claimed_redraft_is_not_answered_as_covering_the_drafts_it_does_not_name() {
+    let filer = Filer::new("skuld-drafts-redraft-claimed");
+    let (request, carried) = filer.gapped(&[ONE, TWO, THREE], false);
+    let one = filer.returned(&request, "One");
+    filer.ok(&["create-bead", &one, "--repo", "demo", "--ready"]);
+    filer.event(&one, r#"{"Claim":{"holder":"skuld-1","lease_until":4102444800,"persona":"skuld"}}"#);
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    for title in ["Two", "Three"] {
+        assert!(!filer.declined(&request, title).contains(&one), "{title}: {:?}", f.w.published());
+    }
+    filer.assert_declined_drafts_are_named(&request, &["One", "Two", "Three"]);
 }
 
 #[test_id(t9llllf)]

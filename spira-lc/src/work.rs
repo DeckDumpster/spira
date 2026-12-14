@@ -3036,8 +3036,14 @@ fn cmd_skuld_amend(rest: &[String]) -> (i32, String) {
     filing_outcome(request, title, Some(item), ran)
 }
 
-/// The request that redrafts `request`: the next of its chain, whoever filed it.
-fn redraft_filed(request: &str) -> Result<Option<String>, String> {
+/// What `request` still owes a redraft: its unfiled drafts no redraft made from it names, or
+/// the redraft that already stands for them.
+enum Owing {
+    Stands(String),
+    Unnamed(Vec<String>),
+}
+
+fn redraft_owing(request: &str) -> Result<Owing, String> {
     let label = spira_config::process::cfg("SPIRA_SKULD_LABEL")?;
     let list = [
         "list",
@@ -3051,13 +3057,34 @@ fn redraft_filed(request: &str) -> Result<Option<String>, String> {
     ]
     .map(str::to_string);
     let printed = crate::bd::store(|sql, db| crate::content_sql::answer(sql, db, &list))?;
-    Ok(::bead::source_check::listed_chain(&printed, request)?
-        .and_then(|(members, round)| members.get(round).cloned()))
+    let made = ::bead::source_check::listed_redrafts(&printed, request)?;
+    let metadata = crate::bd::metadata(request)?;
+    let session = ::bead::Session::read(&crate::bd::notes(request)?, &metadata)
+        .map_err(|e| e.why(request))?;
+    let unfiled: Vec<String> = ::bead::draft_dispositions(&session, &metadata)
+        .into_iter()
+        .filter(|(_, d)| *d == ::bead::Disposition::Unfiled)
+        .map(|(t, _)| t)
+        .collect();
+    Ok(owing(made, unfiled))
 }
 
-/// `work - skuld-redraft <request>`: files the redraft of a request the source check found gaps
-/// in, as `bead.sh file --redraft-of` does, or answers with the one it already has. `Waiting`
-/// once no gaps stand.
+fn owing(made: Vec<(String, Vec<String>)>, unfiled: Vec<String>) -> Owing {
+    let named = |t: &String| made.iter().any(|(_, names)| names.contains(t));
+    let unnamed: Vec<String> = unfiled.iter().filter(|t| !named(t)).cloned().collect();
+    let newest = made
+        .iter()
+        .rfind(|(_, names)| unfiled.iter().any(|t| names.contains(t)))
+        .or_else(|| made.last());
+    match newest {
+        Some((id, _)) if unnamed.is_empty() => Owing::Stands(id.clone()),
+        _ => Owing::Unnamed(unnamed),
+    }
+}
+
+/// `work - skuld-redraft <request>`: files a redraft of the drafts no redraft of the request
+/// names, as `bead.sh file --redraft-of` does, or answers with one that stands when every unfiled
+/// draft is named. `Waiting` once no gaps stand.
 fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
     let args = split_reserved(rest).args;
     let [request] = args.as_slice() else {
@@ -3072,11 +3099,11 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
         Ok(true) => return answer(drafts::Filing::Waiting),
         Err(e) => return cannot_tell(request, &e),
     }
-    match redraft_filed(request) {
-        Ok(Some(id)) => return stands_filed(request, &id),
-        Ok(None) => {}
+    let unnamed = match redraft_owing(request) {
+        Ok(Owing::Stands(id)) => return stands_filed(request, &id),
+        Ok(Owing::Unnamed(titles)) => titles,
         Err(e) => return cannot_tell(request, &e),
-    }
+    };
     let read = || -> Result<Option<(Vec<String>, String)>, String> {
         let metadata = crate::bd::metadata(request)?;
         let notes = crate::bd::notes(request)?;
@@ -3097,10 +3124,12 @@ fn cmd_skuld_redraft(rest: &[String]) -> (i32, String) {
             .iter()
             .map(|row| format!("- {row}\n"))
             .collect();
+        let carried = ::bead::steward::without_redraft_line(&description);
         let body = format!(
-            "{}\n\n## Source-check gaps ({request})\n\n{rows}\nThe whole ledger: `{}`\n",
-            ::bead::steward::without_redraft_line(&description).trim_end(),
+            "{}\n\n## Source-check gaps ({request})\n\n{rows}\nThe whole ledger: `{}`\n\n{}",
+            ::bead::steward::without_drafts_section(&carried).trim_end(),
             ::bead::source_check::ledger_command(request),
+            ::bead::steward::drafts_section(&unnamed),
         );
         let mut argv: Vec<String> = [
             "file",

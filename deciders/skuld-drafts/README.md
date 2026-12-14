@@ -53,9 +53,11 @@ a request holds `gaps` and something unknown to the last listing moved.
 Where `source-check` is rostered and finds `gaps` before the chain's third round, the look files the
 redraft through `work skuld-redraft`: `bead.sh file --for skuld --redraft-of`, with the request's
 title, repository, priority and express mark, its brief followed by every failing row of the ledger.
-It then declines each draft of the request neither filed nor declined, through `work
-skuld-decline`, and says both on `watch/skuld-drafts/event`. A request whose redraft exists,
-whoever filed it, is released: none is filed again, and its unfiled drafts are still declined. A
+Each redraft names, under `## Drafts to redraft`, the drafts it redrafts, and records the request
+it was made from. A draft neither filed nor declined is declined, through `work skuld-decline`,
+only against a redraft made from its request that names it; another redraft is filed for the drafts
+none names. The request is released once each is named, and both are said on
+`watch/skuld-drafts/event`. Redrafts made from one request are one round of the chain. A
 refused redraft keeps the request held, its line naming the refusal, and is tried again only once
 the request's notes or records change. A refused decline is said once on the event topic and stays owed
 the same way, until the draft is filed. Both calls are journaled before they are made, so a look

@@ -429,10 +429,11 @@ fn redraft_body(
         )
     });
     format!(
-        "The steward returned the draft \"{title}\" of {request}. {again}, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
+        "The steward returned the draft \"{title}\" of {request}. {again}, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n\n{}",
         verdict.text,
         filed.trim(),
-        quoted(draft)
+        quoted(draft),
+        steward::drafts_section(&[title])
     )
 }
 
@@ -1291,6 +1292,20 @@ file it as is
             &w.rows["sp-req"].metadata
         )
         .is_err());
+    }
+
+    #[test_id(tda8lyl)]
+    #[test]
+    fn a_returned_drafts_redraft_is_titled_for_it_and_names_it_in_its_body() {
+        let (mut w, pass) = dispatched();
+        let ret = ["A", "return", "--quote", "the A thing", "-"];
+        say(&mut w, &pass, &ret, Some("brief: \"use the helper\"")).unwrap();
+        let (title, _, _, body) = &w.filed[1];
+        assert_eq!(title, "Redraft: A");
+        let section = body
+            .split_once("## Drafts to redraft\n")
+            .map(|(_, s)| s.trim());
+        assert_eq!(section, Some("- A"), "{body}");
     }
 
     #[test_id(thelfi9)]
