@@ -1069,16 +1069,27 @@ fn a_redraft_bead_sh_refuses_keeps_the_request_held_naming_the_refusal() {
 
 #[test_id(tcnl7m0)]
 #[test]
-fn a_contract_fix_requests_redraft_is_filed_as_one() {
-    let filer = Filer::enforcing_contract("skuld-drafts-redraft-fix");
-    let id = filer.create_with("Plan the work", "repo:demo,repo-contract-fix,skuld", "1", BRIEF);
-    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
-    let mut f = filing_world(&filer, carried);
-    f.w.woken();
-    let filed = filer.redrafts_of(&id);
-    assert_eq!(filed.len(), 1, "{filed:?} {:?}", f.w.published());
-    let labels = filer.issue(&filed[0])["labels"].to_string();
-    assert!(labels.contains("repo-contract-fix"), "{labels}");
+fn a_contract_fix_requests_redraft_is_filed_as_one_and_no_other_is_admitted() {
+    for (tag, labels, fixes) in [
+        ("skuld-drafts-redraft-fix", "repo:demo,repo-contract-fix,skuld", true),
+        ("skuld-drafts-redraft-nofix", "repo:demo,skuld", false),
+    ] {
+        let filer = Filer::enforcing_contract(tag);
+        let id = filer.create_with("Plan the work", labels, "1", BRIEF);
+        let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Gaps(2), ledger());
+        let mut f = filing_world(&filer, carried);
+        f.w.woken();
+        let filed = filer.redrafts_of(&id);
+        if fixes {
+            assert_eq!(filed.len(), 1, "{filed:?} {:?}", f.w.published());
+            let labels = filer.issue(&filed[0])["labels"].to_string();
+            assert!(labels.contains("repo-contract-fix"), "{labels}");
+        } else {
+            let line = f.line(&id).expect("held");
+            assert!(line.contains("demo does not meet the landing contract"), "{line}");
+            assert!(filed.is_empty(), "{filed:?}");
+        }
+    }
 }
 
 /// What `content show` prints for a request labelled `extra` too, its draft not yet judged.
