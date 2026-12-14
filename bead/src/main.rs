@@ -719,7 +719,7 @@ fn steward_fence() -> Result<(), i32> {
         return Ok(());
     }
     spira_otel::metrics::process::count("spira_steward_filing_refusals", 1, &[]);
-    complain("bead: refusing: a steward session cannot file work; record a verdict with `work verdict`, or put the question to the operator with `work ask`");
+    complain("bead: refusing: a steward session cannot file work; record a verdict with `work verdict`, or note it with `work note`");
     Err(2)
 }
 

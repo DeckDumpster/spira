@@ -142,7 +142,7 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
 | No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
 | No steward verdict | `"<title>" has no steward verdict, and its repository has a product brief; …` | 2 | Wait for the steward's verdict, or the operator overrules. |
-| Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work ask`. |
+| Filing by a steward | `bead: refusing: a steward session cannot file work; …` | 2 | `work verdict`, or `work note`. |
 | Declined draft | `bead: refusing: <request> records draft "<title>" declined: <why>; …` | 2 | A new Skuld request, or `withdraw-decline`. |
 | Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |
 | `Depends:` line disagrees with flags | `bead: refusing: <why>` | 2 | Make the two agree. |
