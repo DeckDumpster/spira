@@ -1355,7 +1355,7 @@ fn serve_received(
     ] {
         called.step_ended(step, end);
     }
-    record_served(spans, &called, size, started, received, answered);
+    record_served(spans, &called, size, received, answered);
 }
 
 pub(crate) fn record_unread(
@@ -1783,7 +1783,6 @@ pub(crate) fn record_served(
     spans: Option<&spira_otel::Sink>,
     called: &Called,
     size: usize,
-    started: SystemTime,
     received: Instant,
     answered: Duration,
 ) {
@@ -1843,14 +1842,17 @@ pub(crate) fn record_served(
             .copied()
             .chain([("record_prep", before_span)]),
     );
+    // One clock for the span and its stages: it starts at receipt, so the stages fit inside it.
+    let end = SystemTime::now();
+    let start = end - received.elapsed();
     let call = spira_otel::Call {
         method: measured,
         caller,
         request_size: size as u64,
         response_size: (ans.stdout.len() + ans.stderr.len()) as u64,
         exit_code: ans.code,
-        start: started,
-        end: SystemTime::now(),
+        start,
+        end,
         queue_wait: waited,
         before_work: handed.saturating_duration_since(received),
         answer_wait: returned.saturating_duration_since(handed),
