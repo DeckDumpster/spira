@@ -419,6 +419,17 @@ ancestor of it, unless `--force-foreign` is given. After acquiring a new image t
 harness image except that one, the newest other one and the one the home repository's landing ref asks
 for, and never anything a container uses.
 
+#### The fixture's network
+
+`SPIRA_TESTENV_NETWORK` (`spira-config set spira.testenv_network`) sets the network of every fixture container
+`up` starts. `default` is the backend's isolated network: `bridge` on rootless Docker and rootful Podman,
+`pasta` without loopback forwarding on rootless Podman. `offline` is loopback alone, with no other interface
+and no default route. Any other value refuses, naming the key. The rootless checks are the same under both.
+A warm spare booted under the other profile is discarded. A round runs under the controller's value, never the
+tree's, and its bubblewrap probe runs on the same network. Under `offline`, anything inside the fixture that
+needs the network, such as fetching crates or a networked compiler cache, fails as that test's own failure.
+This is separate from a check policy's `isolation = "offline"`, above, which covers registered checks only.
+
 ### Test databases
 
 `testenv testdb` gives a test that needs a real database a private Dolt SQL server, started from a

@@ -12,6 +12,7 @@ use spira_config::bounded::Counted as _;
 use spira_config::container_backend::Backend;
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::recipe::HAND_BUILD;
+use spira_config::testenv_network::{Network, OFFLINE_NETWORK};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -166,6 +167,7 @@ pub struct Conf {
     pub max_concurrent: i64,
     pub cpus: Option<String>,
     pub pids_limit: u64,
+    pub network: Network,
     pub queue_timeout: u64,
     pub queue_poll: u64,
     pub heartbeat: u64,
@@ -196,6 +198,7 @@ impl Conf {
             max_concurrent: cfg_parse("SPIRA_TESTENV_MAX_CONCURRENT")?,
             cpus: valid_cpus(&cfg("SPIRA_TESTENV_CPUS")?),
             pids_limit: cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,
+            network: Network::declared()?,
             queue_timeout: cfg_parse::<i64>("SPIRA_TESTENV_QUEUE_TIMEOUT")?.max(0) as u64,
             queue_poll: cfg_parse::<i64>("SPIRA_TESTENV_QUEUE_POLL")?.max(1) as u64,
             heartbeat: num("SPIRA_TESTENV_BUILD_HEARTBEAT").unwrap_or(60).max(1) as u64,
@@ -462,6 +465,16 @@ impl Driver<'_> {
 
     fn pq(&self, args: &[&str]) -> bool {
         self.host.engine(&sv(args), Io::Quiet).0 == 0
+    }
+
+    /// The fixture's `--network`: the engine's isolated mode, or none at all under the offline
+    /// profile. The engine is asked either way, so offline refuses whatever default refuses.
+    fn fixture_network(&self) -> Result<&'static str, String> {
+        let isolated = self.isolated_network()?;
+        Ok(match self.conf.network {
+            Network::Default => isolated,
+            Network::Offline => OFFLINE_NETWORK,
+        })
     }
 
     /// The network mode that keeps a container off the host's loopback, chosen by what the
@@ -1262,7 +1275,7 @@ impl Driver<'_> {
                     .flat_map(|p| [s("--volume"), format!("{}:{}:ro", p.display(), p.display())]),
             )
             .collect();
-        let network = match self.isolated_network() {
+        let network = match self.fixture_network() {
             Ok(n) => n,
             Err(why) => {
                 self.err(&format!("testenv: {why}"));

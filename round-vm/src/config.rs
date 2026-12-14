@@ -5,6 +5,7 @@
 //! A handful of round-vm's own knobs are not declared in `spira/conf.d` at all — those are
 //! still read straight from the environment, with their existing defaults, on every call.
 
+use spira_config::testenv_network::Network;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -73,6 +74,8 @@ pub struct Config {
     /// The operator's resolved testenv limits as `key = value` lines for the VM's `round-config.toml`.
     pub testenv_limits: String,
     pub pids_limit: u64,
+    /// The fixture network profile every pass's testenv and bubblewrap probe run under.
+    pub testenv_network: Network,
     /// How long the VM waits for the unit-test job after the cap clock stops before killing it.
     pub post_guard_secs: u64,
     /// A progress phase with no change for this long reports itself stalled.
@@ -123,6 +126,7 @@ pub(crate) struct Fields {
     pub cap_secs: u64,
     pub testenv_limits: String,
     pub pids_limit: u64,
+    pub testenv_network: Network,
     pub post_guard_secs: u64,
     pub vm_budget_secs: u64,
     pub build_budget_secs: u64,
@@ -305,6 +309,7 @@ impl Config {
             cap_secs: must_cfg_parse("SPIRA_ROUND_CERTIFY_WALL_SECS")?,
             testenv_limits: testenv_limits()?,
             pids_limit: must_cfg_parse("SPIRA_TESTENV_PIDS_LIMIT")?,
+            testenv_network: Network::declared().map_err(|e| format!("round-vm: {e}"))?,
             post_guard_secs: num_env("SPIRA_ROUND_VM_POST_GUARD_SECS", 600)?,
             vm_budget_secs: num_env("SPIRA_ROUND_VM_PHASE_VM_SECS", 300)?,
             build_budget_secs: num_env("SPIRA_ROUND_VM_PHASE_BUILD_SECS", 600)?,
@@ -351,6 +356,7 @@ impl Config {
             cap_secs: f.cap_secs,
             testenv_limits: f.testenv_limits,
             pids_limit: f.pids_limit,
+            testenv_network: f.testenv_network,
             post_guard_secs: f.post_guard_secs,
             vm_budget_secs: f.vm_budget_secs,
             build_budget_secs: f.build_budget_secs,
@@ -511,6 +517,7 @@ mod tests {
             cap_secs: 900,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
             pids_limit: 4096,
+            testenv_network: Network::Default,
             post_guard_secs: 600,
             vm_budget_secs: 300,
             build_budget_secs: 600,

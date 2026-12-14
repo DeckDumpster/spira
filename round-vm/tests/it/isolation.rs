@@ -199,6 +199,7 @@ fn host_job(p: &Pass, backend: &str, entry: &str, commit: String) -> BatchJob {
         cap_secs: 600,
         testenv_limits: String::new(),
         pids_limit: 100,
+        testenv_network: spira_config::testenv_network::Network::Default,
         post_guard_secs: 0,
         ctr_fit_secs: 5,
         lint: false,

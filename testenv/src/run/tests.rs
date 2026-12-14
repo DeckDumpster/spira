@@ -271,6 +271,9 @@ mod admission_wait {
             unit_runner: get("SPIRA_TESTENV_UNIT_RUNNER")
                 .map(|v| crate::sandbox::Runner::parse(&v).unwrap())
                 .unwrap_or(crate::sandbox::Runner::Container),
+            testenv_network: get("SPIRA_TESTENV_NETWORK")
+                .map(|v| spira_config::testenv_network::Network::parse(&v).unwrap())
+                .unwrap_or(spira_config::testenv_network::Network::Default),
             sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
             sandbox_target_keep: num!("SPIRA_TESTENV_SANDBOX_TARGET_KEEP").unwrap_or(24),
             results_retention: spira_config::results_retention::Retention {
@@ -547,6 +550,43 @@ mod admission_wait {
             .collect();
         let all = lines.lock().unwrap().clone();
         (last, left, sleeps.load(Ordering::SeqCst), all)
+    }
+
+    #[test_id(tlctjz5)]
+    #[test]
+    fn an_offline_run_never_takes_a_spare_booted_with_a_network() {
+        let _env = testkit::env_read();
+        for (network, taken) in [("default", true), ("offline", false)] {
+            let setup = |rt: &FakeRuntime, root: &Path| {
+                let scratch = root.join("run/scratch");
+                fs::create_dir_all(&scratch).unwrap();
+                let spare = crate::warm::Spare {
+                    name: "spira-warm-0-1-2".into(),
+                    tag: "tag123".into(),
+                    booted: 1,
+                };
+                crate::warm::write_spare(&crate::warm::paths(&scratch, 0).2, &spare).unwrap();
+                rt.running_answers(&[Some("true")]);
+            };
+            let (_, _, _, lines) = run_flags_rt(
+                "none",
+                "a.sh",
+                None,
+                None,
+                &["--suites", "a.sh", "--deadline", "600"],
+                "",
+                &[
+                    ("SPIRA_TESTENV_WARM_SLOTS", "1"),
+                    ("SPIRA_TESTENV_NETWORK", network),
+                ],
+                &setup,
+                &|| {},
+            );
+            let seen = lines.join("\n");
+            let refused = seen.contains("the image is now tag123+offline");
+            assert_eq!(refused, !taken, "{network}: {seen}");
+            assert!(seen.contains("warm slot 0"), "{network}: {seen}");
+        }
     }
 
     pub(super) fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {

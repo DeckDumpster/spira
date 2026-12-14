@@ -260,6 +260,19 @@ fn wrong_type_names_its_path() {
     assert!(err.starts_with("spira.max_dwarves"), "{err}");
 }
 
+#[test_id(tdzo6ss)]
+#[test]
+fn validate_refuses_a_network_profile_other_than_default_or_offline() {
+    for good in ["default", "offline"] {
+        validate(&format!(
+            "[spira]\nid_prefix = \"sp\"\ntestenv_network = \"{good}\"\n"
+        ))
+        .unwrap();
+    }
+    let err = validate("[spira]\nid_prefix = \"sp\"\ntestenv_network = \"bogus\"\n").unwrap_err();
+    assert!(err.contains(testenv_network::NETWORK_KEY), "{err}");
+}
+
 #[test_id(t4ufhih)]
 #[test]
 fn a_wrongly_typed_enum_names_its_path() {

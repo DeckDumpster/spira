@@ -304,6 +304,7 @@ fn conf(root: &str) -> Conf {
         max_concurrent: 8,
         cpus: None,
         pids_limit: 32768,
+        network: Network::Default,
         queue_timeout: 900,
         queue_poll: 5,
         heartbeat: 60,
@@ -1356,7 +1357,14 @@ fn up_grants_nested_containers_their_device_and_syscalls_and_only_when_asked() {
 }
 
 fn network_of_run(f: &Fake) -> String {
-    let c = conf("h");
+    network_under(f, Network::Default)
+}
+
+fn network_under(f: &Fake, network: Network) -> String {
+    let c = Conf {
+        network,
+        ..conf("h")
+    };
     assert_eq!(
         Driver { host: f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"])),
         0
@@ -1364,6 +1372,57 @@ fn network_of_run(f: &Fake) -> String {
     let run = &f.calls_with("run")[0];
     let i = run.iter().position(|a| a == "--network").unwrap();
     run[i + 1].clone()
+}
+
+fn up_of_each_backend(network: Network) -> Vec<String> {
+    let podman = |rootless: &str| {
+        let f = Fake::new();
+        booting(&f);
+        f.when(&["info", "--format"], 0, rootless);
+        network_under(&f, network)
+    };
+    vec![
+        network_under(&docker_fake(), network),
+        podman("true\n"),
+        podman("false\n"),
+    ]
+}
+
+#[test_id(towsk13)]
+#[test]
+fn an_offline_fixture_gets_no_network_but_loopback_on_every_backend() {
+    assert_eq!(
+        up_of_each_backend(Network::Offline),
+        ["none", "none", "none"]
+    );
+}
+
+#[test_id(tm2v0l0)]
+#[test]
+fn the_default_profile_keeps_each_backends_isolated_network() {
+    assert_eq!(
+        up_of_each_backend(Network::Default),
+        ["bridge", "pasta:-T,none,--no-map-gw", "bridge"]
+    );
+}
+
+#[test_id(thl8uo8)]
+#[test]
+fn offline_still_refuses_a_docker_daemon_that_is_not_rootless() {
+    let f = docker_fake();
+    f.when(
+        &["info", "--format", "{{.SecurityOptions}}"],
+        0,
+        "[name=seccomp,profile=builtin]\n",
+    );
+    let c = Conf {
+        network: Network::Offline,
+        ..conf("h")
+    };
+    let rc = Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"]));
+    assert_eq!(rc, 1);
+    assert!(f.errs().contains("the docker daemon is not rootless"));
+    assert!(f.calls_with("run").is_empty());
 }
 
 #[test_id(t5swlse)]

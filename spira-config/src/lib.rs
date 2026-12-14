@@ -137,6 +137,7 @@ pub mod sub;
 pub mod suite_header;
 pub mod target;
 pub mod test_review_ledger;
+pub mod testenv_network;
 pub mod ticked;
 pub mod unit;
 pub mod unit_tier;
@@ -1436,6 +1437,15 @@ pub fn validate_with_warnings(text: &str) -> Result<(SpiraToml, Vec<String>), St
 
 /// The checks and the typed deserialize, on an already-parsed document — one parse per layer,
 /// never a text round trip after a merge.
+/// The registry types the key as a string, so its two words are checked here, at `set`.
+fn require_known_network_profile(root: &toml::Value) -> Result<(), String> {
+    let declared = root
+        .get("spira")
+        .and_then(|s| s.get(registry::field_of(testenv_network::NETWORK_KEY)))
+        .and_then(|v| v.as_str());
+    declared.map_or(Ok(()), |v| testenv_network::Network::parse(v).map(drop))
+}
+
 fn validate_value(
     mut root: toml::Value,
     reg: &registry::Registry,
@@ -1445,6 +1455,7 @@ fn validate_value(
     require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
     launch::require_policies_resolve(&root)?;
+    require_known_network_profile(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).

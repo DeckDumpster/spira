@@ -5,6 +5,7 @@
 
 use crate::fixture::Session;
 use crate::runtime::{ContainerRuntime, ExecRequest};
+use spira_config::testenv_network::Network;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -118,6 +119,18 @@ pub fn drop_spare(rt: &dyn ContainerRuntime, owner_dir: &Path, scratch: &Path, i
     }
 }
 
+/// What a spare is recorded as: one booted under another network profile is not current.
+pub struct SpareTag(String);
+
+impl SpareTag {
+    pub fn new(image_tag: &str, network: Network) -> SpareTag {
+        SpareTag(match network {
+            Network::Default => image_tag.to_string(),
+            Network::Offline => format!("{image_tag}+offline"),
+        })
+    }
+}
+
 /// Claim slot `i`'s spare for this trial (the caller holds the slot lock and has checked
 /// the tree out into `slot`). The owner file is rewritten to this process **before** the
 /// record is removed, so a concurrent warm sweep never sees the spare both unrecorded and
@@ -128,9 +141,10 @@ pub fn claim(
     owner_dir: &Path,
     i: usize,
     slot: &Path,
-    image_tag: &str,
+    tag: &SpareTag,
     deadline: Option<Instant>,
 ) -> Claim {
+    let image_tag = &tag.0;
     let record = paths(scratch, i).2;
     let Some(spare) = read_spare(&record) else {
         let _ = fs::remove_file(&record);
@@ -148,7 +162,7 @@ pub fn claim(
     if rt.inspect(&spare.name, "{{.State.Running}}").as_deref() != Some("true") {
         return cold("not running".into());
     }
-    if spare.tag != image_tag {
+    if spare.tag != *image_tag {
         return cold(format!(
             "booted from image {}, the image is now {image_tag}",
             spare.tag
@@ -275,12 +289,13 @@ pub fn boot(
     scratch: &Path,
     owner_dir: &Path,
     i: usize,
-    image_tag: &str,
+    tag: &SpareTag,
     timeout: Duration,
 ) -> Result<Option<String>, String> {
+    let image_tag = &tag.0;
     let (slot, _, record) = paths(scratch, i);
     if let Some(sp) = read_spare(&record) {
-        if sp.tag == image_tag
+        if sp.tag == *image_tag
             && rt.inspect(&sp.name, "{{.State.Running}}").as_deref() == Some("true")
         {
             return Ok(None);
@@ -318,6 +333,10 @@ mod tests {
     use crate::fixture::fake::FakeRuntime;
     use crate::runtime::ExecOutcome;
     use std::sync::Arc;
+
+    fn tagged(image_tag: &str) -> SpareTag {
+        SpareTag::new(image_tag, Network::Default)
+    }
 
     /// (root, run dir, scratch root, owner dir), the scratch root holding slot 0's checkout.
     fn world(tag: &str) -> (testkit::TempDir, PathBuf, PathBuf, PathBuf) {
@@ -362,15 +381,21 @@ mod tests {
         let rt = FakeRuntime::new();
         let (slot, _, record) = paths(&scratch, 0);
         mounts(&rt, slot.clone());
-        assert!(
-            boot(&rt, &run, &scratch, &owner, 0, "t1", Duration::from_secs(5))
-                .unwrap()
-                .is_some()
-        );
+        assert!(boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            &tagged("t1"),
+            Duration::from_secs(5)
+        )
+        .unwrap()
+        .is_some());
         let name = read_spare(&record).unwrap().name;
         assert!(name.starts_with("spira-warm-0-"));
         assert_eq!(
-            claim(&rt, &scratch, &owner, 0, &slot, "t1", None),
+            claim(&rt, &scratch, &owner, 0, &slot, &tagged("t1"), None),
             Claim::Spare(name.clone())
         );
         assert!(!record.exists(), "claimed: no second trial can take it");
@@ -381,7 +406,7 @@ mod tests {
             std::process::id().to_string()
         );
         assert!(matches!(
-            claim(&rt, &scratch, &owner, 0, &slot, "t1", None),
+            claim(&rt, &scratch, &owner, 0, &slot, &tagged("t1"), None),
             Claim::Cold(_)
         ));
     }
@@ -400,22 +425,31 @@ mod tests {
             &scratch,
             &owner,
             0,
-            "old",
+            &tagged("old"),
             Duration::from_secs(5),
         )
         .unwrap();
         let name = read_spare(&record).unwrap().name;
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "new", None), Claim::Cold(w) if w.contains("image"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("new"),  None), Claim::Cold(w) if w.contains("image"))
         );
         assert!(rt.purged.lock().unwrap().contains(&name));
         // not running
         let rt = FakeRuntime::new();
         mounts(&rt, slot.clone());
-        boot(&rt, &run, &scratch, &owner, 0, "t", Duration::from_secs(5)).unwrap();
+        boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            &tagged("t"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         rt.running_answers(&[Some("false")]);
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "t", None), Claim::Cold(w) if w.contains("not running"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("t"),  None), Claim::Cold(w) if w.contains("not running"))
         );
         // mounts some other checkout: the nonce does not read back
         let rt = FakeRuntime::new();
@@ -426,14 +460,49 @@ mod tests {
                 output: "someone-else".into(),
             },
         );
-        boot(&rt, &run, &scratch, &owner, 0, "t", Duration::from_secs(5)).unwrap();
+        boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            &tagged("t"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         assert!(
-            matches!(claim(&rt, &scratch, &owner, 0, &slot, "t", None), Claim::Cold(w) if w.contains("mount"))
+            matches!(claim(&rt, &scratch, &owner, 0, &slot, &tagged("t"),  None), Claim::Cold(w) if w.contains("mount"))
         );
         assert!(
             !slot.join(NONCE_FILE).exists(),
             "the nonce never outlives the claim"
         );
+    }
+
+    #[test_id(td4aqxx)]
+    #[test]
+    fn a_spare_booted_under_another_network_profile_is_never_claimed() {
+        let (root, run, scratch, owner) = world("profile");
+        let _keep = root;
+        let slot = scratch.join(".testenv-warm-0");
+        let rt = FakeRuntime::new();
+        mounts(&rt, slot.clone());
+        let timeout = Duration::from_secs(5);
+        boot(&rt, &run, &scratch, &owner, 0, &tagged("t"), timeout).unwrap();
+        let name = read_spare(&paths(&scratch, 0).2).unwrap().name;
+        assert!(matches!(
+            claim(
+                &rt,
+                &scratch,
+                &owner,
+                0,
+                &slot,
+                &SpareTag::new("t", Network::Offline),
+                None
+            ),
+            Claim::Cold(_)
+        ));
+        assert!(rt.purged.lock().unwrap().contains(&name));
     }
 
     #[test_id(tkrmemp)]
@@ -442,12 +511,22 @@ mod tests {
         let (_root, run, scratch, owner) = world("fail");
         let rt = FakeRuntime::new();
         rt.testenv_rc.lock().unwrap().insert("probe".into(), 1);
-        assert!(boot(&rt, &run, &scratch, &owner, 0, "t", Duration::from_secs(5)).is_err());
+        assert!(boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            &tagged("t"),
+            Duration::from_secs(5)
+        )
+        .is_err());
         assert!(read_spare(&paths(&scratch, 0).2).is_none());
         assert!(rt.names_with_prefix(PREFIX).is_empty());
         // a slot with no checkout yet is not booted at all
         let rt = FakeRuntime::new();
-        assert!(boot(&rt, &run, &scratch, &owner, 1, "t", Duration::from_secs(5)).is_err());
+        let timeout = Duration::from_secs(5);
+        assert!(boot(&rt, &run, &scratch, &owner, 1, &tagged("t"), timeout).is_err());
         assert!(rt.testenv_calls.lock().unwrap().is_empty());
     }
 
@@ -456,7 +535,16 @@ mod tests {
     fn the_warm_sweep_keeps_recorded_and_owned_spares_and_takes_orphans() {
         let (_root, run, scratch, owner) = world("sweep");
         let rt = FakeRuntime::new();
-        boot(&rt, &run, &scratch, &owner, 0, "t", Duration::from_secs(5)).unwrap();
+        boot(
+            &rt,
+            &run,
+            &scratch,
+            &owner,
+            0,
+            &tagged("t"),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         let recorded = read_spare(&paths(&scratch, 0).2).unwrap().name;
         for n in ["spira-warm-5-1-1", "spira-warm-6-1-1", "spira-warm-7-1-1"] {
             rt.containers.lock().unwrap().push(n.into());
