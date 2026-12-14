@@ -272,8 +272,9 @@ abandoned, a member ejected beside the pass, or the pass superseded by one on ot
 finds the executor unreachable is listed in `executor-owed` in the state directory, and made the next time
 `round-vm` reaches that executor.
 
-An executor that cannot be reached ends the run with exit 2, no verdict, and the file `runner.unavailable` in
-the results. The pass is still open under the same identifier: the next `run --pass-id ID` asks for it.
+An executor that cannot be reached ends any run with exit 2, no verdict, and the file `runner.unavailable` in
+the results. A pass run with `--pass-id` is still open under that identifier: the next `run --pass-id ID` asks
+for it.
 
 ### A pass on the host
 

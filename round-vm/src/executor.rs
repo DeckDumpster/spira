@@ -47,8 +47,8 @@ pub enum PassState {
     Finished(i32),
 }
 
-/// The file beside a pass's results that says the executor could not be reached: no verdict,
-/// and the pass is still open under its identifier.
+/// The file beside a pass's results that says the executor could not be reached: no verdict.
+/// A pass run under `--pass-id` is still open under that identifier.
 pub const UNAVAILABLE_FILE: &str = "runner.unavailable";
 
 /// How long a poll of a pass's status waits between asks.
@@ -428,7 +428,10 @@ impl Remote for ExecutorRemote {
         loop {
             if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
                 return match st.code() {
-                    Some(UNREACHABLE) => Err(ex.unreachable()),
+                    Some(UNREACHABLE) => {
+                        ex.unreachable_seen.store(true, Ordering::SeqCst);
+                        Err(ex.unreachable())
+                    }
                     Some(255) | None => Err(ex.said(
                         "run",
                         Fail::Exited(st.code().unwrap_or(-1), "not a pass's exit code".into()),

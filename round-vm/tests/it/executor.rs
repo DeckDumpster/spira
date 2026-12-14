@@ -605,6 +605,11 @@ fn a_pass_the_executor_cannot_reach_ends_with_no_verdict_and_takes_no_slot_or_vm
         said(&out)
     );
     assert!(
+        f.results().join("runner.unavailable").is_file(),
+        "{}",
+        said(&out)
+    );
+    assert!(
         !f.state().join("host-round.lock").exists(),
         "a host slot was taken"
     );

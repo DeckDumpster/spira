@@ -1327,6 +1327,8 @@ impl VmRunner<'_> {
         a.extend(["--results-dir".into(), self.results.clone().into()]);
         a.extend(["--attr-spool".into(), self.spool.clone().into()]);
         a.extend(["--base".into(), self.repo.base.clone().into()]);
+        // Without it round-vm cannot find the repository's `round_executor`.
+        a.extend(["--round-repo".into(), self.repo.name.clone().into()]);
         a.extend(self.deny_args());
         // The lint's members and the progress topic only: this runner records the pass on the
         // batch itself.
