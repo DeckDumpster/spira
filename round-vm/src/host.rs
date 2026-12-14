@@ -1448,6 +1448,30 @@ mod tests {
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
+    #[test_id(tleq8oa)]
+    #[test]
+    fn a_removal_already_under_way_is_waited_for_before_the_record_is_dropped() {
+        let inspected = std::sync::atomic::AtomicUsize::new(0);
+        let runner: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            Ok(if argv.iter().any(|a| a == "inspect") {
+                // Held before the removal and on the first look after it.
+                if inspected.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                    reply(0, "id", "")
+                } else {
+                    reply(1, "", "Error: No such container: id")
+                }
+            } else if argv.iter().any(|a| a == "rm") {
+                reply(1, "", "removal of container id is already in progress")
+            } else {
+                reply(0, "", "")
+            })
+        });
+        assert_eq!(
+            remove_confirmed(&Client::scripted(&docker(), runner), "id"),
+            Ok(())
+        );
+    }
+
     #[test_id(tm5uqk9)]
     #[test]
     fn an_entry_record_that_names_no_daemon_is_kept_and_asks_none() {

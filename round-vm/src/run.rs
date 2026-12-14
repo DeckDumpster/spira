@@ -11941,6 +11941,35 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         }
     }
 
+    #[test_id(tojnj25)]
+    #[test]
+    fn a_foreign_entry_cut_at_the_cap_removes_the_container_it_recorded() {
+        let from = FOREIGN_SCRIPT.find("round_copy() (").unwrap();
+        let to = FOREIGN_SCRIPT.find("exec 2> >(round_copy").unwrap();
+        let entry = &FOREIGN_SCRIPT[FOREIGN_SCRIPT.find("\nphase entry\n").unwrap()..];
+        let home = TempDir::new();
+        let bin = TempDir::new();
+        testkit::write_exe(
+            bin.path().join("docker"),
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = --cidfile ] && printf cut-id > \"$2\"; shift; done\n",
+        );
+        let path = format!("{}:{}", bin.path().display(), system_paths::SYSTEM_PATH_MIN);
+        // The entry's `timeout -k` answers as a cut one does; a cap of 0 has already passed.
+        let script = format!(
+            "set -euo pipefail\n{}phase() {{ :; }}\ntimeout() {{ if [ \"$1\" = -k ]; then shift 3; \"$@\"; return 124; fi; shift; \"$@\"; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"\nctr_backend=docker ctr_endpoint=unix:///d.sock\nset -- 1 2 3 4 5 6 7 8 0\nimage=img workdir=/work pids_limit=64 on_host=- entry=true cache=() deny=()\nctr_init\n{entry}",
+            &FOREIGN_SCRIPT[from..to],
+        );
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, &path, &script);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(124), "{err}");
+        let calls = fs::read_to_string(home.path().join("calls")).unwrap();
+        assert!(
+            calls.contains("-H unix:///d.sock rm --force --volumes cut-id"),
+            "{calls} / {err}"
+        );
+    }
+
     #[test_id(t7hlvaj)]
     #[test]
     fn the_disk_lines_reach_the_results_and_stderr_when_tee_dies() {
