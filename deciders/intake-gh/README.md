@@ -16,7 +16,8 @@ is the turn around it.
 - **The first ask after the observe's process starts**: any other wake asks offline, and the
   observe then reads whole each target it has not read since it started, and the rest from the
   held pages. A target whose read failed is asked again, unless the decider is retrying it.
-- **A reopened issue whose beads have just all settled**: its reopen is read on any wake.
+- **A reopened issue whose beads have just all settled**: its reopen is read by the first wake
+  that finds them so, and after that only on a delivery or a due.
 
 Nothing else does: a store change, `store:*`, a sweep and a failed store write decide from the
 store and the held pages.

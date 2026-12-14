@@ -152,7 +152,12 @@ pub struct ReadRecord {
     read: BTreeSet<String>,
     /// The last read met the rate limit, so none is made without a cause.
     limited: bool,
+    /// The settled reopens asked about: a store wake asks each once.
+    reopens: BTreeSet<Asked>,
 }
+
+/// A reopened issue's (slug, number, last write of its beads).
+type Asked = (String, u64, u64);
 
 /// What `intake.gh.observe` reads through: the run directory and store, the repositories under
 /// the home, GitHub, and the clock.
@@ -235,10 +240,12 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
     )?;
     // Recorded only once the whole answer is made, so a read that did not finish is asked again.
     let (answered, limited) = (probed.answered.clone(), probed.limited());
+    let reopens = probed.asked.clone();
     let said = serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
         .map_err(|e| e.to_string())?;
     record.limited = limited || (record.limited && input.offline);
     record.read.extend(answered);
+    record.reopens.extend(reopens);
     Ok(said)
 }
 
@@ -339,6 +346,8 @@ struct Probed {
     read: BTreeSet<String>,
     /// The slugs whose whole read answered.
     answered: Vec<String>,
+    /// The settled reopens asked about.
+    asked: Vec<Asked>,
 }
 
 impl Probed {
@@ -412,7 +421,27 @@ fn probe(
                         &mut lookups,
                     ));
                 }
-                let read = read_slug(http, api, &t.slug, issues, input, whole, by_ref)?;
+                let settled: Vec<Settled> = input
+                    .settled
+                    .iter()
+                    .filter(|s| {
+                        s.slug == t.slug
+                            && issues.iter().any(|i| i.reopened && i.number == s.number)
+                    })
+                    .filter(|s| {
+                        whole
+                            || !record
+                                .reopens
+                                .contains(&(s.slug.clone(), s.number, s.last_write))
+                    })
+                    .cloned()
+                    .collect();
+                out.asked.extend(
+                    settled
+                        .iter()
+                        .map(|s| (s.slug.clone(), s.number, s.last_write)),
+                );
+                let read = read_slug(http, api, &t.slug, issues, input, &settled, whole, by_ref)?;
                 if whole {
                     out.answered.push(t.slug.clone());
                 }
@@ -608,18 +637,20 @@ struct SlugRead {
     reopens: Vec<Reopened>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_slug(
     http: &dyn gh_intake::ports::Http,
     api: &str,
     slug: &str,
     issues: Vec<gh_intake::model::GhIssue>,
     input: &ObserveIn,
+    settled: &[Settled],
     whole: bool,
     by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
 ) -> Result<SlugRead, String> {
     let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
     let store = known_for(slug, &issues, seen, untrusted, by_ref)?;
-    let reopens = reopen_answers(http, api, slug, &issues, &input.settled)?;
+    let reopens = reopen_answers(http, api, slug, &issues, settled)?;
     let (accept, contributor_hidden) = if !whole {
         (vec![], vec![])
     } else {

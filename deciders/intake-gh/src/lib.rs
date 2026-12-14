@@ -40,10 +40,6 @@ pub const EFFECTS: &[&str] = &[
     decider::PUBLISH,
 ];
 
-/// The wait before the first retry of a failed read; each later one doubles it.
-pub const RETRY_MS: u64 = 60_000;
-/// The dues one failing read arms before it waits for a delivery.
-pub const RETRIES: u32 = 5;
 /// The key a failing observe is carried under; a failing page's is its slug.
 pub const OBSERVE_FAILING: &str = "observe";
 /// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::resend;
-use decider::{Asked, Decision, Effect, Input, Outcome, Request};
+use decider::{retry_at_ms, Asked, Decision, Effect, Input, Outcome, Request};
 
 use super::judge::{
     given_up, keeping_the_end, limit_after_ms, publication, standing, unclaimable, Topics, UNREAD,
@@ -13,7 +13,7 @@ use super::text::{in_flight, BeadFact};
 use super::{
     not_created, Act, Carry, Close, Config, DoorRefused, Failing, Filing, Note, ObserveIn, Pages,
     Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NOTE_SEEN,
-    NO_IDS, OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH, REFS, RETRIES, RETRY_MS,
+    NO_IDS, OBSERVE, OBSERVE_DEADLINE_MS, OBSERVE_FAILING, PUBLISH, REFS,
 };
 
 type In<'a> = Input<'a, Carry, Config>;
@@ -129,7 +129,7 @@ fn record_failure(
         ..Failing::default()
     });
     held.count = held.count.saturating_add(1);
-    held.due = (held.count <= RETRIES).then(|| now_ms + (RETRY_MS << (held.count - 1)));
+    held.due = retry_at_ms(held.count, now_ms);
 }
 
 /// The earliest due still ahead that the rate limit or a failed read waits on.
@@ -264,6 +264,10 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
     next.failing
         .retain(|k, _| !k.contains('/') || snap.targets.iter().any(|t| t.slug == *k));
     next.failing.remove(OBSERVE_FAILING);
+    let reset_ahead = snap
+        .pages
+        .values()
+        .any(|p| matches!(p, Pages::RateLimited { reset } if *reset > snap.now));
     for t in snap.targets.iter().filter(|t| snap.was_read(&t.slug)) {
         let why = match snap.pages.get(&t.slug) {
             Some(Pages::Issues(page)) => {
@@ -284,6 +288,12 @@ fn retries(next: &mut Carry, snap: &Snapshot, alarmed: bool, now_ms: u64) {
             Some(Pages::Error(why)) => why.clone(),
             Some(Pages::RateLimited { reset }) if *reset <= snap.now => {
                 "rate limited, naming no reset still ahead".to_string()
+            }
+            // The read stopped before a slug whose due is spent: without a new one it has none.
+            None if !reset_ahead
+                && next.failing.get(&t.slug).is_some_and(|f| f.due.is_some_and(|d| d <= now_ms)) =>
+            {
+                "not reached: the read stopped at another repository's rate limit".to_string()
             }
             _ => continue,
         };

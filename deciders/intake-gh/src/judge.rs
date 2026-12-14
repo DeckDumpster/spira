@@ -8,7 +8,7 @@ use super::text;
 use super::{
     Act, Carry, Close, Digest, ExistingIssues, Filing, GhIssue, KnownRef, Note,
     Pages, Refusal, ReopenNote, Snapshot, Target, Unverifiable, CLOSE_PROMOTED, DIGEST, FILE_UNTRUSTED,
-    FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH, RETRIES, STORE_DEADLINE_MS,
+    FILE_WORK, HOUR_S, NAME, NOTE_DEADLINE_MS, NOTE_SEEN, PUBLISH, STORE_DEADLINE_MS,
     UNVERIFIABLE,
 };
 use super::Failing;
@@ -545,7 +545,7 @@ pub(crate) const UNREAD: &str = "unread/";
 pub(crate) fn given_up(watch: &Watching, failing: &BTreeMap<String, Failing>) -> Vec<Standing> {
     failing
         .iter()
-        .filter(|(_, f)| f.count > RETRIES)
+        .filter(|(_, f)| f.count > decider::RETRIES)
         .map(|(key, f)| {
             let subject = Some(f.bead_repo.as_str()).filter(|r| !r.is_empty()).unwrap_or("all");
             watch.kept(&format!("{UNREAD}{key}"), subject, || {
