@@ -719,12 +719,12 @@ impl drive::RoundOps for LiveOps<'_> {
             kind,
         ) {
             Ok(id) => println!(
-                "batcher {}: {what} ({}) — filed {id} for Ops",
+                "batcher {}: {what} ({}) — raised {id}",
                 self.repo.name,
                 suites.join(",")
             ),
             Err(e) => println!(
-                "batcher {}: {what} ({}) — could not file for Ops: {e}",
+                "batcher {}: {what} ({}) — could not raise it: {e}",
                 self.repo.name,
                 suites.join(",")
             ),
@@ -1098,7 +1098,7 @@ enum Stabilized {
 /// own corpus is never sent on. The corpus runs on the round VM with concurrent attribution
 /// (DESIGN.md §4): each red is attributed while the corpus still runs; every owner is ejected
 /// with its suites; only those suites re-run on the survivors' release build. Flaky and base
-/// reds do not block (a base red is filed for Ops); an unattributed red or a workspace that
+/// reds do not block (a base red is raised as an incident); an unattributed red or a workspace that
 /// does not build does. Returns `Blocked` or `Emptied` for a round that cannot land — the caller opens
 /// no PR and changes no open-batch record, as if the round had never been cut.
 fn append_round(env_: &Env, deny: Option<&vm::DenySnapshot>, fields: &[(&str, String)]) {
@@ -1528,14 +1528,14 @@ fn finish_local_round(
     };
     if let Some(detail) = alarm {
         match io::file_land_unverified_incident(env_, repo, &head, &detail) {
-            Ok(id) => println!("batcher {}: round head {head} did not land ({detail}) — filed {id}", repo.name),
+            Ok(id) => println!("batcher {}: round head {head} did not land ({detail}) — raised {id}", repo.name),
             Err(e) => println!("batcher {}: round head {head} did not land ({detail}) — could not file the alarm: {e}", repo.name),
         }
     }
     if landed == io::LandOutcome::DeployFault {
         match io::file_deploy_fault_incident(env_, repo, &head) {
-            Ok(id) => println!("batcher {}: landed {head} but its release was not activated — filed {id} for Ops", repo.name),
-            Err(e) => println!("batcher {}: landed {head} but its release was not activated — could not file for Ops: {e}", repo.name),
+            Ok(id) => println!("batcher {}: landed {head} but its release was not activated — raised {id}", repo.name),
+            Err(e) => println!("batcher {}: landed {head} but its release was not activated — could not raise it: {e}", repo.name),
         }
     }
     if landed == io::LandOutcome::Refused {

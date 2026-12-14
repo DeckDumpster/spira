@@ -195,6 +195,12 @@ pub fn collect(
         out.failed_units = failed_units;
         out.failed_invocations = failed_runs.unwrap_or_default().into_iter().collect();
     }
+    let mut unheard = vec![];
+    if takes(&[Part::FailedUnits]) {
+        let ended = watchtower::incident::ended(run, now, &*cfg.units);
+        out.ended = ended.references;
+        unheard = ended.next;
+    }
     if takes(&[]) {
         let cpu_cfg = cpu_throttle::Cfg {
             units: cfg.cpu_throttle_units.clone(),
@@ -476,6 +482,11 @@ pub fn collect(
         },
         noverdict_window_s: cfg.noverdict_window_s,
     });
+    out.due_at
+        .extend(unheard.into_iter().map(|at| tower_readings::Due {
+            at,
+            reading: "a held alarm's end".into(),
+        }));
     out.env = tower_readings::Env::from_pairs(env.pairs());
     out.slow_probes = watchtower::deadline::slow_probes();
     out

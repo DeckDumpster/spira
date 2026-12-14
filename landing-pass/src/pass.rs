@@ -2508,7 +2508,7 @@ fn names_bead(subject: &str, id: &str) -> bool {
     })
 }
 
-pub(crate) fn base_red_filing(
+pub fn base_red_filing(
     name: &str,
     key: &str,
     title: &str,

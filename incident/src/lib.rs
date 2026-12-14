@@ -1,5 +1,5 @@
-//! incident — turn a production event into a bead Ops can claim, deduplicated on
-//! `external_ref`, through one control-store row per unfiled reference. DESIGN.md has the
+//! incident — turn a production event into a held alarm or a bead, deduplicated on its
+//! reference, through one control-store row per unfiled reference. DESIGN.md has the
 //! contract, the scar and what was retired.
 
 #[cfg(test)]
@@ -16,8 +16,7 @@ pub mod intake;
 pub mod page;
 pub mod ports;
 pub mod real;
+pub mod recovery;
 pub mod run;
-pub mod settle;
-pub mod settle_real;
 pub mod stub_bd;
 pub mod supersede;

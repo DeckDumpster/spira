@@ -27,7 +27,6 @@ pub mod hold_sweep;
 pub mod incident_alarms;
 pub mod incident_file;
 pub mod incident_probe;
-pub mod incident_settle;
 pub mod off_box;
 pub mod overrides;
 pub mod persona_ops;

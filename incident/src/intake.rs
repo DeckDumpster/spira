@@ -7,8 +7,10 @@
 use std::io::Read;
 use std::process::ExitCode;
 
+use spira_pub::report::{Bus, Reporter};
 use spira_store::incident::{Clear, Payload, Recorded, Row, State};
 
+use crate::alarm;
 use crate::decide;
 use crate::ports::{Bd, Clock, Mailer, Rows};
 use crate::run::{self, FileConfig, FileOutcome};
@@ -144,6 +146,10 @@ pub struct Env {
     pub home_repo: String,
     pub known_repos: Vec<String>,
     pub ask_label: String,
+    /// `SPIRA_INCIDENT_LABEL`: an event filing a bead with it is held as an alarm.
+    pub incident_label: String,
+    /// The broker alarms are retained on.
+    pub bus: Bus,
     pub express: bool,
     pub reference: Option<String>,
     pub unit: String,
@@ -203,6 +209,8 @@ impl Env {
             home_repo: env_or("SPIRA_HOME_REPO", "spira"),
             known_repos: repo_names(),
             ask_label,
+            incident_label: incident_label.clone(),
+            bus: Bus::Configured,
             express: env("SPIRA_INCIDENT_EXPRESS").as_deref() == Some("1"),
             reference: env("SPIRA_INCIDENT_REF"),
             unit: env_or("SPIRA_INCIDENT_UNIT", &unit_from_cgroup()),
@@ -257,6 +265,7 @@ impl Env {
             home_repo: &self.home_repo,
             known_repos: &self.known_repos,
             ask_label: &self.ask_label,
+            incident_label: &self.incident_label,
             express: self.express,
             provenance,
             retired_keys: &self.retired_keys,
@@ -355,26 +364,24 @@ pub fn note_of(title: &str, body: &[u8]) -> tsd::alarm::Message {
     }
 }
 
-/// File the incident that owns an alarm, when its reference has a bead nobody is working. It
-/// is raised like any event, so a filing that does not land is held on its row.
-pub fn own_alarm(
-    env: &Env,
-    bd: &dyn Bd,
-    mailer: &dyn Mailer,
-    clock: &dyn Clock,
-    title: &str,
-    reference: &str,
-    body: &[u8],
-) {
-    let provenance = decide::provenance(&env.unit, &hostname(), &env.path);
-    let cfg = env.file_config(&provenance);
-    if !run::alarm_wants_filing(bd, clock, &cfg, reference) {
-        return;
-    }
-    let mut payload = payload_of(env, reference, title, body, &env.unit, &env.path);
-    payload.lookback_days = Some(run::alarm_lookback(env.dedup_lookback_days));
-    if let Err(why) = raise_and_file(env, bd, mailer, clock, payload) {
-        ilog(&why);
+/// How one raised event ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    Bead(String),
+    /// Held on `alarm/<reference>`: a success with no bead.
+    Held(String),
+    /// Activation skew: nothing filed.
+    Skew,
+}
+
+impl Settled {
+    /// The bead, or the reference of the held alarm; none for a skew.
+    pub fn named(self) -> Option<String> {
+        match self {
+            Settled::Bead(id) => Some(id),
+            Settled::Held(reference) => Some(reference),
+            Settled::Skew => None,
+        }
     }
 }
 
@@ -473,8 +480,66 @@ fn with_alarm_label(mut payload: Payload) -> Payload {
     payload
 }
 
-/// Files a claimed row and records how it ended on it. `Err` is why it is still unfiled;
-/// `Ok(None)` is an event that rightly files nothing.
+/// Holds an event of the home incident lane on its alarm and pages at the Fenrir threshold.
+fn hold_event(
+    env: &Env,
+    mailer: &dyn Mailer,
+    clock: &dyn Clock,
+    cfg: &FileConfig,
+    p: &Payload,
+    body: &[u8],
+    log: &mut Vec<String>,
+) -> FileOutcome {
+    let text = String::from_utf8_lossy(body);
+    if let Some(key) = decide::activation_skew(&p.title, &text, cfg.retired_keys) {
+        log.push(format!("{}: activation skew — {key} is retired by the running release's config-delta and an older process still resolved it; nothing raised", p.reference));
+        return FileOutcome::Skew;
+    }
+    let state_path = env.spira_run_path(alarm::STATE_FILE);
+    let ends = p.clear.as_ref().map(|c| match c {
+        Clear::By(detector) => detector.as_str(),
+        Clear::NoClear => alarm::ENDS_WHEN_QUIET,
+    });
+    let reporter = Reporter {
+        bus: env.bus.clone(),
+        name: "incident".into(),
+    };
+    let now = clock.now();
+    let held = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
+        let tally = alarm::hold(&reporter, &state_path, &p.reference, &p.title, ends, now)?;
+        let paging = alarm::Paging {
+            fenrir_at: cfg.fenrir_at,
+            exempt: cfg.fenrir_exempt,
+            cause: cfg.cause,
+            provenance: cfg.provenance,
+            payload: body,
+        };
+        match alarm::page(mailer, &state_path, &p.reference, &tally, &paging, now) {
+            Ok(true) => log.push(format!(
+                "{} is a FENRIR at {} recurrences — escalated once",
+                p.reference, tally.count
+            )),
+            Ok(false) => {}
+            Err(e) => log.push(format!("{}: the page was not recorded: {e}", p.reference)),
+        }
+        Ok::<_, String>(tally)
+    });
+    match held {
+        Some(Ok(tally)) => {
+            log.push(format!(
+                "held {} on {} ({} recurrences); no bead",
+                p.reference,
+                alarm::topic(&p.reference),
+                tally.count
+            ));
+            FileOutcome::Held
+        }
+        Some(Err(why)) => FileOutcome::Unread(why),
+        None => FileOutcome::Unread("another intake held the lock".into()),
+    }
+}
+
+/// Files a claimed row and records how it ended on it. `Err` is why it is still unfiled.
 #[allow(clippy::too_many_arguments)]
 fn file_claimed(
     env: &Env,
@@ -486,7 +551,7 @@ fn file_claimed(
     key: &str,
     row: &Row,
     now: i64,
-) -> Result<Option<String>, String> {
+) -> Result<Settled, String> {
     let p = &row.payload;
     let provenance = decide::provenance(&p.unit, &hostname(), &p.path);
     let cause = decide::sanitize_cause(&p.cause);
@@ -518,17 +583,21 @@ fn file_claimed(
         );
     }
     let mut log = Vec::new();
-    let outcome = run::file_one(
-        bd,
-        mailer,
-        clock,
-        &cfg,
-        &p.reference,
-        &p.title,
-        body.as_bytes(),
-        &p.labels,
-        &mut log,
-    );
+    let outcome = if run::held_as_alarm(&cfg, &p.reference, &p.labels) {
+        hold_event(env, mailer, clock, &cfg, p, body.as_bytes(), &mut log)
+    } else {
+        run::file_one(
+            bd,
+            mailer,
+            clock,
+            &cfg,
+            &p.reference,
+            &p.title,
+            body.as_bytes(),
+            &p.labels,
+            &mut log,
+        )
+    };
     for l in &log {
         ilog(l);
     }
@@ -538,9 +607,13 @@ fn file_claimed(
             Recorded::Filed {
                 bead: Some(id.clone()),
             },
-            Ok(Some(id)),
+            Ok(Settled::Bead(id)),
         ),
-        FileOutcome::Skew => (Recorded::Filed { bead: None }, Ok(None)),
+        FileOutcome::Held => (
+            Recorded::Filed { bead: None },
+            Ok(Settled::Held(p.reference.clone())),
+        ),
+        FileOutcome::Skew => (Recorded::Filed { bead: None }, Ok(Settled::Skew)),
         FileOutcome::LaneRefused(reason) => (
             Recorded::Refused {
                 reason: reason.clone(),
@@ -584,7 +657,7 @@ fn claimant() -> String {
     format!("{}:{}", hostname(), std::process::id())
 }
 
-/// Raises the payload onto its reference's row, claims the row and files it. `Err` names the
+/// Raises the payload onto its reference's row, claims the row and settles it. `Err` names the
 /// row's state and reason, or the store error when the event could not be raised at all: there
 /// is no other place it is kept.
 fn raise_and_file(
@@ -593,7 +666,7 @@ fn raise_and_file(
     mailer: &dyn Mailer,
     clock: &dyn Clock,
     payload: Payload,
-) -> Result<Option<String>, String> {
+) -> Result<Settled, String> {
     let rows = bd.incident_rows();
     let reference = payload.reference.clone();
     let key = rows
@@ -823,8 +896,8 @@ pub fn cmd_file(
         }
     }
     match file_body_id(env, bd, mailer, clock, title, body) {
-        Ok(id) => {
-            println!("{}", filed_answer(id.as_deref()));
+        Ok(settled) => {
+            println!("{}", filed_answer(&settled));
             ExitCode::SUCCESS
         }
         Err(()) => ExitCode::FAILURE,
@@ -832,10 +905,17 @@ pub fn cmd_file(
 }
 
 /// What `incident file` says on stdout once the event is settled: the bead it filed or bumped,
-/// or null when nothing was filed (activation skew).
+/// or the alarm it is held on; both null when nothing was filed (activation skew).
 /// Callers deserialise it.
-pub fn filed_answer(id: Option<&str>) -> String {
-    serde_json::json!({ "id": id }).to_string()
+pub fn filed_answer(settled: &Settled) -> String {
+    match settled {
+        Settled::Bead(id) => serde_json::json!({ "id": id }),
+        Settled::Held(reference) => {
+            serde_json::json!({ "id": null, "held": alarm::topic(reference) })
+        }
+        Settled::Skew => serde_json::json!({ "id": null }),
+    }
+    .to_string()
 }
 
 /// `incident file <title>` with its payload in hand: raised, then filed. `false` when it was
@@ -851,8 +931,7 @@ pub fn file_body(
     file_body_id(env, bd, mailer, clock, title, body).is_ok()
 }
 
-/// `file_body`, naming the bead the event landed on: `Ok(None)` is a skew with nothing filed,
-/// `Err` is an event not filed, whose why is on stderr.
+/// `file_body`, saying where the event settled: `Err` is an event not filed, whose why is on stderr.
 #[allow(clippy::result_unit_err)]
 pub fn file_body_id(
     env: &Env,
@@ -861,7 +940,7 @@ pub fn file_body_id(
     clock: &dyn Clock,
     title: &str,
     body: Vec<u8>,
-) -> Result<Option<String>, ()> {
+) -> Result<Settled, ()> {
     file_event(env, bd, mailer, clock, title, &body).map_err(|why| ilog(&why))
 }
 
@@ -874,7 +953,7 @@ pub fn file_event(
     clock: &dyn Clock,
     title: &str,
     body: &[u8],
-) -> Result<Option<String>, String> {
+) -> Result<Settled, String> {
     let reference = env
         .repo_override_ref()
         .unwrap_or_else(|| title_reference(title));
@@ -925,12 +1004,12 @@ pub fn file_payload_with(
     file_payload_with_id(title, body, tune).map(|_| ())
 }
 
-/// `file_payload_with`, naming the bead the event landed on (`None` is a skew with nothing filed).
+/// `file_payload_with`, saying where the event settled.
 pub fn file_payload_with_id(
     title: &str,
     body: &[u8],
     tune: impl FnOnce(&mut Env),
-) -> Result<Option<String>, String> {
+) -> Result<Settled, String> {
     let mut env = Env::load().map_err(|why| format!("incident file {title:?}: {why}"))?;
     tune(&mut env);
     if env.clear.is_none() {
@@ -962,8 +1041,8 @@ impl Env {
 mod tests {
     use super::{
         cmd_systemd, eligible, file_body, file_body_id, file_event, file_payload_with_id,
-        file_pending, filed_answer, own_alarm, parse_batch, priority_of, retry_delay,
-        with_incident_lock, Env, FileReport,
+        file_pending, filed_answer, parse_batch, priority_of, retry_delay, with_incident_lock, Env,
+        FileReport, Settled,
     };
     use crate::fake::{FakeBd, FakeMailer, FixedClock};
     use crate::ports::Rows as _;
@@ -1014,7 +1093,7 @@ mod tests {
             dedup_lookback_days: 7,
             watcher_interval_s: 1800,
             cause: "unrecorded".into(),
-            labels: "spira,incident".into(),
+            labels: "spira,mender".into(),
             plan_labels: None,
             repo: Some("spira".into()),
             kind: "bug".into(),
@@ -1026,6 +1105,8 @@ mod tests {
             home_repo: "spira".into(),
             known_repos: vec!["spira".into()],
             ask_label: "needs-operator".into(), // literal-ok: test fixture
+            incident_label: "incident".into(),
+            bus: spira_pub::report::Bus::Off,
             express: false,
             reference: None,
             unit: "u.service".into(),
@@ -1056,7 +1137,7 @@ mod tests {
             repo: Some("spira".into()),
             kind: "bug".into(),
             priority: "3".into(),
-            labels: "spira,incident".into(),
+            labels: "spira,mender".into(),
             ..Payload::default()
         }
     }
@@ -1086,7 +1167,7 @@ mod tests {
         env.clear = clear;
         env.repo = repo.map(str::to_string);
         let bd = FakeBd::new();
-        file_event(
+        let settled = file_event(
             &env,
             &bd,
             &FakeMailer::default(),
@@ -1094,8 +1175,8 @@ mod tests {
             "t",
             b"p",
         )
-        .unwrap()
-        .expect("filed");
+        .unwrap();
+        assert!(matches!(settled, Settled::Bead(_)), "{settled:?}");
         let labels = bd.create_labels.borrow().values().next().cloned().unwrap();
         labels.split(',').map(str::to_string).collect()
     }
@@ -1554,106 +1635,18 @@ mod tests {
         );
     }
 
-    fn closed_owner(bd: &FakeBd) {
-        bd.rows.borrow_mut().push(crate::decide::BeadRow {
-            id: "sp-old".into(),
-            status: crate::decide::BeadStatus::Terminal,
-            external_ref: Some("incident:unit-drift".into()),
-            labels: vec![format!(
-                "ref:{}",
-                crate::decide::ref_hash("incident:unit-drift")
-            )],
-            closed_at: Some("2026-10-08T00:00:00Z".into()),
-        });
-    }
-
-    #[test_id(t3o7ntf)]
-    #[test]
-    fn an_alarm_whose_owner_is_refused_is_held_on_its_row_with_the_finding() {
-        let dir = testkit::TempDir::new("own-alarm-refused");
-        let env = env_in(&dir);
-        let bd = bd_refusing("bead: repo:spira does not admit lane incident — refused by its admitted lanes (plan,groom,spike)");
-        closed_owner(&bd);
-        own_alarm(
-            &env,
-            &bd,
-            &FakeMailer::default(),
-            &FixedClock(NOW),
-            "UNIT DRIFT: x",
-            "incident:unit-drift",
-            b"UNSHIPPED /u/x.service (unit file this install does not ship)\n",
-        );
-        let row = bd.incidents.only();
-        assert_eq!(row.state, State::Refused);
-        assert!(
-            row.reason.as_deref().unwrap().contains("repo:spira"),
-            "{row:?}"
-        );
-        assert!(row.payload.body.contains("UNSHIPPED /u/x.service"));
-        assert_eq!(written(&dir), Vec::<String>::new(), "no tsd row, no log");
-    }
-
-    #[test_id(tr3bymw)]
-    #[test]
-    fn an_alarm_with_no_bead_history_raises_no_row() {
-        let dir = testkit::TempDir::new("own-alarm-none");
-        let env = env_in(&dir);
-        let bd = FakeBd::new();
-        own_alarm(
-            &env,
-            &bd,
-            &FakeMailer::default(),
-            &FixedClock(NOW),
-            "t",
-            "incident:never-filed",
-            b"p",
-        );
-        assert!(bd.incidents.held.borrow().is_empty());
-        assert_eq!(written(&dir), Vec::<String>::new());
-    }
-
-    // covers: UC-ops-detection-remediation-10
-    #[test_id(tidlcpb)]
-    #[test]
-    fn an_alarm_owner_whose_create_fails_holds_the_create_error_and_its_wider_lookback() {
-        let dir = testkit::TempDir::new("own-alarm-create-failed");
-        let env = env_in(&dir);
-        let mut bd = bd_refusing("boom: disk full");
-        closed_owner(&bd);
-        bd.incidents.now.set(NOW);
-        own_alarm(
-            &env,
-            &bd,
-            &FakeMailer::default(),
-            &FixedClock(NOW),
-            "UNIT DRIFT: x",
-            "incident:unit-drift",
-            b"body",
-        );
-        let row = bd.incidents.only();
-        assert_eq!(row.state, State::Unread);
-        assert!(
-            row.reason
-                .as_deref()
-                .unwrap()
-                .contains("create failed (boom: disk full)"),
-            "{row:?}"
-        );
-
-        bd.create_error = None;
-        assert_eq!(pass(&env, &bd, "", NOW + 60, BATCH).filed, 1);
-        let new = bd.bodies.borrow().values().next().cloned().unwrap();
-        assert!(
-            new.contains("sp-old"),
-            "the owner outside the filing window is still cited: {new}"
-        );
-    }
-
     #[test_id(t34c4aj)]
     #[test]
     fn the_filed_answer_is_one_json_object_naming_the_bead_or_null() {
-        assert_eq!(filed_answer(Some("sp-abc")), r#"{"id":"sp-abc"}"#);
-        assert_eq!(filed_answer(None), r#"{"id":null}"#);
+        assert_eq!(
+            filed_answer(&Settled::Bead("sp-abc".into())),
+            r#"{"id":"sp-abc"}"#
+        );
+        assert_eq!(
+            filed_answer(&Settled::Held("incident:x".into())),
+            r#"{"id":null,"held":"alarm/incident:x"}"#
+        );
+        assert_eq!(filed_answer(&Settled::Skew), r#"{"id":null}"#);
     }
 
     #[test_id(tjtd9er)]
@@ -1890,84 +1883,61 @@ mod tests {
         );
     }
 
-    // covers: UC-ops-detection-remediation-05
-    #[test_id(tit421s)]
-    #[test]
-    fn a_harness_ref_that_declares_no_repo_files_against_the_home_repo_in_the_incident_lane() {
-        let bd = file_one_event(
-            "route-undeclared",
-            "incident:refused-ContentOnBase-from-LANDED--Terminal--by-landing-pass",
-            None,
-        );
-        let (labels, _) = only_create(&bd);
-        assert!(
-            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
-            "{labels:?}"
-        );
-        assert!(
-            !bd.rows.borrow()[0]
-                .labels
-                .iter()
-                .any(|l| l == "needs-repo-triage"),
-            "{:?}",
-            bd.rows.borrow()[0].labels
-        );
+    /// Raises one event of `repo` with `labels` through the same door; the home incident lane
+    /// holds it, so no bead is asked for and the alarm names it.
+    fn held_event(tag: &str, reference: &str, repo: Option<&str>, labels: &str) {
+        let dir = testkit::TempDir::new(tag);
+        let mut env = env_in(&dir);
+        env.known_repos = vec!["spira".into(), "dumpstar".into()];
+        env.plan_labels = Some("spira,plan".into());
+        env.repo = repo.map(str::to_string);
+        env.reference = Some(reference.into());
+        env.labels = labels.into();
+        let bd = FakeBd::new();
+        let why = file_event(
+            &env,
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(NOW),
+            "t",
+            b"payload",
+        )
+        .unwrap_err();
+        assert!(why.contains(&format!("alarm/{reference}")), "{why}");
+        assert_eq!(*bd.create_calls.borrow(), 0, "{reference}");
     }
 
     // covers: UC-ops-detection-remediation-05
-    #[test_id(teiezgo)]
+    #[test_id(tgfeo5n)]
     #[test]
-    fn a_harness_fault_naming_a_product_repo_files_on_the_home_repo_and_keeps_the_repo_it_concerns()
-    {
-        let bd = file_one_event(
-            "route-concerns",
-            "land-deploy-fault:dumpstar:abc123",
-            Some("dumpstar"),
-        );
-        let (labels, body) = only_create(&bd);
-        assert!(
-            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
-            "{labels:?}"
-        );
-        assert!(
-            body.starts_with("Concerns repository: dumpstar\n\n"),
-            "{body}"
-        );
-    }
-
-    // covers: UC-ops-detection-remediation-05
-    #[test_id(t0vhkmq)]
-    #[test]
-    fn a_home_repo_stall_naming_a_product_in_its_ref_stays_in_the_incident_lane() {
-        let bd = file_one_event(
-            "route-stall",
-            "incident:throughput-stall:dumpstar:1795797689",
-            Some("spira"),
-        );
-        let (labels, _) = only_create(&bd);
-        assert!(
-            labels.contains(&"repo:spira".to_string()) && labels.contains(&"incident".to_string()),
-            "{labels:?}"
-        );
-    }
-
-    // covers: UC-ops-detection-remediation-05
-    #[test_id(t8d805j)]
-    #[test]
-    fn a_plan_request_that_is_not_a_product_red_files_on_the_home_repo_in_the_incident_lane() {
-        for (tag, repo) in [
-            ("route-plan-undeclared", None),
-            ("route-plan-home", Some("spira")),
-            ("route-plan-unmapped", Some("nope")),
+    fn a_harness_ref_is_held_on_its_alarm_whatever_repo_it_declares() {
+        for (tag, reference, repo) in [
+            ("held-undeclared", "incident:refused-by-landing-pass", None),
+            (
+                "held-concerns",
+                "land-deploy-fault:dumpstar:abc123",
+                Some("dumpstar"),
+            ),
+            (
+                "held-stall",
+                "incident:throughput-stall:dumpstar:1795797689",
+                Some("spira"),
+            ),
         ] {
-            let bd = file_labelled(tag, "incident:base-red:gh-budget", repo, "spira,plan");
-            let (labels, _) = only_create(&bd);
-            assert!(
-                labels.contains(&"repo:spira".to_string())
-                    && labels.contains(&"incident".to_string()),
-                "{labels:?}"
-            );
-            assert!(!labels.contains(&"plan".to_string()), "{labels:?}");
+            held_event(tag, reference, repo, "spira,incident");
+        }
+    }
+
+    // covers: UC-ops-detection-remediation-05
+    #[test_id(t8gzmnl)]
+    #[test]
+    fn a_plan_request_that_is_not_a_product_red_is_held_on_its_alarm() {
+        for (tag, repo) in [
+            ("held-plan-undeclared", None),
+            ("held-plan-home", Some("spira")),
+            ("held-plan-unmapped", Some("nope")),
+        ] {
+            held_event(tag, "incident:base-red:gh-budget", repo, "spira,plan");
         }
     }
 }

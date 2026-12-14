@@ -27,6 +27,8 @@ pub struct FileConfig<'a> {
     pub home_repo: &'a str,
     pub known_repos: &'a [String],
     pub ask_label: &'a str,
+    /// The label whose beads are held as alarms.
+    pub incident_label: &'a str,
     pub express: bool,
     pub provenance: &'a str,
     pub retired_keys: &'a [String],
@@ -49,6 +51,19 @@ pub enum FileOutcome {
     LaneRefused(String),
     /// The event was activation skew on a key the running release retired: logged, nothing filed.
     Skew,
+    /// Held on its alarm: no bead.
+    Held,
+}
+
+/// Whether the event would be a bead of the home repository's incident lane, which is held as an
+/// alarm instead. A label of another persona keeps it a bead.
+pub(crate) fn held_as_alarm(cfg: &FileConfig, reference: &str, labels: &str) -> bool {
+    let route = destination(cfg, reference, labels);
+    route.lane == Lane::Incident
+        && route.repo == cfg.home_repo
+        && decide::in_incident_lane(labels, plan_label(cfg))
+            .split(',')
+            .any(|l| l.trim() == cfg.incident_label)
 }
 
 fn since_date(now: i64, lookback_days: i64) -> String {
@@ -228,35 +243,6 @@ pub fn file_one(
     }
 }
 
-/// Whether a due alarm's firing is filed: its reference has a bead nobody is working (closed,
-/// landed), so the recurrence needs an open owner carrying its evidence. A reference with no
-/// bead, or an open one, stays an alarm topic only, and so does one the dedup cannot read.
-pub fn alarm_wants_filing(
-    bd: &dyn Bd,
-    clock: &dyn Clock,
-    cfg: &FileConfig,
-    reference: &str,
-) -> bool {
-    let bounded = decide::bound_ref(reference);
-    !matches!(
-        dedup_incident(
-            bd,
-            cfg.db,
-            &bounded,
-            alarm_lookback(cfg.dedup_lookback_days),
-            clock.now()
-        ),
-        Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(_)
-    )
-}
-
-/// How far back an alarm's owner is looked for: an alarm outlives the week a bead's dedup covers.
-pub fn alarm_lookback(configured_days: i64) -> i64 {
-    ALARM_LOOKBACK_DAYS.max(configured_days)
-}
-
-const ALARM_LOOKBACK_DAYS: i64 = 3650;
-
 /// The terminal incident a fresh filing recurs (sp-nmlna).
 struct Predecessor<'a> {
     id: &'a str,
@@ -363,7 +349,7 @@ fn bump_and_note(
         } else {
             format!("Filed by {}\n", cfg.provenance)
         };
-        let default = format!("mute this alert and leave {id} open for Ops to work unpaged; keep paging only if you want a decision on every recurrence");
+        let default = format!("mute this alert and leave {id} open to be worked unpaged; keep paging only if you want a decision on every recurrence");
         let evidence: Vec<u8> = payload.iter().take(2000).copied().collect();
         let body = format!(
             "{id} is \"{title}\". It has fired {n} times{age} and each recurrence pages you while filing nothing new. Its current vital signs are below — if they show nothing you must act on, muting is the right answer.\n{filed_by}Last run: recurrence {n} at {}\n\n{}",
@@ -656,33 +642,40 @@ pub fn collapse(bd: &dyn Bd, db: &str, dup: &str, survivor: &str) -> Result<(), 
 mod tests {
     use super::*;
 
-    /// What `intake::own_alarm` does with the predicate, without its row.
-    #[allow(clippy::too_many_arguments)]
-    fn alarm_owner(
-        bd: &dyn Bd,
-        mailer: &dyn Mailer,
-        clock: &dyn Clock,
-        cfg: &FileConfig,
-        reference: &str,
-        title: &str,
-        payload: &[u8],
-        labels: &str,
-        log: &mut Vec<String>,
-    ) -> Option<FileOutcome> {
-        let wide = FileConfig {
-            dedup_lookback_days: alarm_lookback(cfg.dedup_lookback_days),
-            ..*cfg
-        };
-        alarm_wants_filing(bd, clock, cfg, reference).then(|| {
-            file_one(
-                bd, mailer, clock, &wide, reference, title, payload, labels, log,
-            )
-        })
-    }
     use crate::decide::BeadRow;
     use crate::decide::BeadStatus;
     use crate::fake::{cfg, FakeBd, FakeMailer, FixedClock};
     use std::cell::RefCell;
+
+    struct Retained;
+
+    impl crate::alarm::Retain for Retained {
+        fn retain(&self, _: &str, _: Option<&serde_json::Value>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// One raise of `reference` onto its alarm at `now`, then the page the threshold owes.
+    fn raise_held(
+        state: &std::path::Path,
+        mailer: &dyn Mailer,
+        c: &FileConfig,
+        reference: &str,
+        title: &str,
+        payload: &[u8],
+        now: i64,
+    ) -> crate::alarm::Tally {
+        let tally = crate::alarm::hold(&Retained, state, reference, title, None, now).unwrap();
+        let paging = crate::alarm::Paging {
+            fenrir_at: c.fenrir_at,
+            exempt: c.fenrir_exempt,
+            cause: c.cause,
+            provenance: c.provenance,
+            payload,
+        };
+        crate::alarm::page(mailer, state, reference, &tally, &paging, now).unwrap();
+        tally
+    }
 
     #[test_id(tji7unx)]
     #[test]
@@ -1326,61 +1319,6 @@ mod tests {
         assert_eq!(bd.created.borrow().len(), 1);
     }
 
-    #[test_id(tlgm4yp)]
-    #[test]
-    fn an_alarm_whose_reference_resolves_to_a_closed_bead_files_a_fresh_owner_with_the_evidence() {
-        let bd = FakeBd::new();
-        let mailer = FakeMailer::default();
-        let clock = FixedClock(1_792_800_000); // 2026-10-23, well past the 7-day filing window
-        let known = vec!["spira".to_string()];
-        let c = cfg(&known);
-        bd.rows.borrow_mut().push(BeadRow {
-            id: "sp-old".into(),
-            status: BeadStatus::Terminal,
-            external_ref: Some("incident:slow-query".into()),
-            labels: vec![format!("ref:{}", decide::ref_hash("incident:slow-query"))],
-            closed_at: Some("2026-10-08T00:00:00Z".into()),
-        });
-        let mut log = vec![];
-        let out = alarm_owner(
-            &bd,
-            &mailer,
-            &clock,
-            &c,
-            "incident:slow-query",
-            "SLOW STORE",
-            b"max: 4100ms",
-            "spira,incident",
-            &mut log,
-        );
-        let Some(FileOutcome::Filed(id)) = out else {
-            panic!("expected a fresh owner, log: {log:?}")
-        };
-        assert_ne!(id, "sp-old");
-        assert!(bd
-            .bodies
-            .borrow()
-            .get(&id)
-            .is_some_and(|b| b.contains("max: 4100ms")));
-
-        let again = alarm_owner(
-            &bd,
-            &mailer,
-            &clock,
-            &c,
-            "incident:slow-query",
-            "SLOW STORE",
-            b"max: 4100ms",
-            "spira,incident",
-            &mut log,
-        );
-        assert!(
-            again.is_none(),
-            "an open owner exists: the alarm files nothing more"
-        );
-        assert_eq!(bd.created.borrow().len(), 1);
-    }
-
     fn created_repo_of(bd: &FakeBd, id: &str) -> Option<String> {
         let args: Vec<String> = [
             "create",
@@ -1391,41 +1329,6 @@ mod tests {
         .map(String::from)
         .to_vec();
         bead::bdq::created_repo(&args)
-    }
-
-    #[test_id(tbdfwzk)]
-    #[test]
-    fn an_alarm_recurrence_of_a_terminal_incident_is_created_carrying_its_repo() {
-        let bd = FakeBd::new();
-        let mailer = FakeMailer::default();
-        let clock = FixedClock(1_792_800_000);
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        c.repo_declared = Some("spira");
-        bd.rows.borrow_mut().push(BeadRow {
-            id: "sp-old".into(),
-            status: BeadStatus::Terminal,
-            external_ref: Some("incident:slow-query".into()),
-            labels: vec![format!("ref:{}", decide::ref_hash("incident:slow-query"))],
-            closed_at: Some("2026-10-08T00:00:00Z".into()),
-        });
-        let mut log = vec![];
-        let out = alarm_owner(
-            &bd,
-            &mailer,
-            &clock,
-            &c,
-            "incident:slow-query",
-            "SLOW STORE",
-            b"p",
-            "spira,incident",
-            &mut log,
-        );
-        let Some(FileOutcome::Filed(id)) = out else {
-            panic!("{log:?}")
-        };
-        assert!(bd.create_labels.borrow()[&id].contains("repo:spira"));
-        assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("spira"));
     }
 
     #[test_id(t145q7z)]
@@ -1489,29 +1392,6 @@ mod tests {
         };
         assert_eq!(bd.create_labels.borrow()[&id].matches("repo:").count(), 1);
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("other"));
-    }
-
-    #[test_id(tanf5d3)]
-    #[test]
-    fn an_alarm_with_no_bead_history_stays_a_topic_only() {
-        let bd = FakeBd::new();
-        let mailer = FakeMailer::default();
-        let clock = FixedClock(1_792_800_000);
-        let known = vec!["spira".to_string()];
-        let mut log = vec![];
-        let out = alarm_owner(
-            &bd,
-            &mailer,
-            &clock,
-            &cfg(&known),
-            "incident:never-filed",
-            "t",
-            b"p",
-            "spira,incident",
-            &mut log,
-        );
-        assert!(out.is_none());
-        assert_eq!(bd.created.borrow().len(), 0);
     }
 
     /// A terminal incident superseded by a live bead has its fix in flight: the recurrence
@@ -1623,7 +1503,8 @@ mod tests {
     #[test_id(tmryrh7)]
     #[test]
     fn a_fenrir_page_names_the_incident_not_the_filing_process() {
-        let bd = FakeBd::new();
+        let dir = testkit::TempDir::new("fenrir-names");
+        let state = dir.join("alarms.tsv");
         let mailer = FakeMailer::default();
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
@@ -1635,38 +1516,30 @@ mod tests {
         c.provenance = &prov;
         c.cause = "gate-unjudged";
         c.fenrir_at = 5;
-        let mut log = vec![];
-        let mut id = String::new();
-        for _ in 0..6 {
-            let FileOutcome::Filed(i) = file_one(
-                &bd,
+        let reference = "gate-unjudged:remarkable-pipeline:phase-cap";
+        for i in 0..7 {
+            raise_held(
+                &state,
                 &mailer,
-                &FixedClock(1_000_000),
                 &c,
-                "gate-unjudged:remarkable-pipeline:phase-cap",
+                reference,
                 "remarkable-pipeline's gate cannot judge: phase-cap",
                 b"p",
-                "spira,incident",
-                &mut log,
-            ) else {
-                panic!()
-            };
-            id = i;
+                1_000_000 + i * 600,
+            );
         }
         let sent = mailer.sent.borrow();
         assert_eq!(sent.len(), 1);
         let s = &sent[0];
         assert!(
-            s.contains(&id) && s.contains("phase-cap") && s.contains("gate-unjudged"),
+            s.contains(reference)
+                && s.contains("phase-cap")
+                && s.contains("recurred 5 times over 0h 50m"),
             "{s}"
         );
         assert!(
             !s.contains("spira-run-sentinel") && !s.contains(": ?"),
             "{s}"
-        );
-        assert!(
-            !s.starts_with(&id),
-            "mail lint refuses a subject that leads with a bead id: {s}"
         );
         let body = &mailer.bodies.borrow()[0];
         assert!(
@@ -1677,6 +1550,10 @@ mod tests {
         );
         assert!(body.contains("Last run: recurrence 5 at "), "{body}");
         let default = mailer.defaults.borrow()[0].clone();
+        assert!(
+            !default.contains("Ops") && !default.contains("sp-"),
+            "{default}"
+        );
         let (args, wire) = crate::real::question(s, &default, body);
         let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
         let input = mail::lint::LintInput {
@@ -1694,26 +1571,16 @@ mod tests {
     #[test_id(tuyihe3)]
     #[test]
     fn a_fenrir_body_omits_filed_by_when_no_unit_is_known() {
-        let bd = FakeBd::new();
+        let dir = testkit::TempDir::new("fenrir-no-unit");
+        let state = dir.join("alarms.tsv");
         let mailer = FakeMailer::default();
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
         let prov = decide::provenance("?", "h", "?");
         c.provenance = &prov;
         c.fenrir_at = 1;
-        let mut log = vec![];
-        for _ in 0..2 {
-            file_one(
-                &bd,
-                &mailer,
-                &FixedClock(1_000_000),
-                &c,
-                "incident:z",
-                "z",
-                b"p",
-                "spira,incident",
-                &mut log,
-            );
+        for _ in 0..3 {
+            raise_held(&state, &mailer, &c, "incident:z", "z", b"p", 1_000_000);
         }
         let body = &mailer.bodies.borrow()[0];
         assert!(!body.contains("Filed by"), "{body}");
@@ -1723,7 +1590,8 @@ mod tests {
     #[test_id(tb084tk)]
     #[test]
     fn a_failed_unit_fenrir_carries_its_run_and_exit_status() {
-        let bd = FakeBd::new();
+        let dir = testkit::TempDir::new("fenrir-unit");
+        let state = dir.join("alarms.tsv");
         let mailer = FakeMailer::default();
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
@@ -1732,20 +1600,17 @@ mod tests {
             "x.service",
             "h",
             "2026-11-17T00:00:00Z",
-            "Result=exit-code\nExecMainStatus=3\nInvocationID=abc\n",
+            "Result=exit-code\nExecMainStatus=3\nInvocationtb084tk=abc\n",
         );
-        let mut log = vec![];
-        for _ in 0..2 {
-            file_one(
-                &bd,
+        for _ in 0..3 {
+            raise_held(
+                &state,
                 &mailer,
-                &FixedClock(1_000_000),
                 &c,
                 "incident:x.service",
                 "incident: x.service failed",
                 payload.as_bytes(),
-                "spira,incident",
-                &mut log,
+                1_000_000,
             );
         }
         let sent = mailer.sent.borrow();
@@ -1753,64 +1618,42 @@ mod tests {
         assert!(sent[0].contains("x.service"), "{}", sent[0]);
         let body = &mailer.bodies.borrow()[0];
         assert!(
-            body.contains("ExecMainStatus=3") && body.contains("InvocationID=abc"),
+            body.contains("ExecMainStatus=3") && body.contains("Invocationtb084tk=abc"),
             "{body}"
         );
     }
 
-    // covers: UC-ops-detection-remediation-07
     #[test_id(tst681j)]
     #[test]
     fn fenrir_threshold_escalates_exactly_once() {
-        let bd = FakeBd::new();
-        let mailer = FakeMailer::default();
-        let clock = FixedClock(1_000_000);
+        let dir = testkit::TempDir::new("fenrir-once");
+        let state = dir.join("alarms.tsv");
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
-        bd.rows.borrow_mut().push(BeadRow {
-            id: "sp-existing".into(),
-            status: BeadStatus::Open,
-            external_ref: Some("incident:y".into()),
-            labels: vec![],
-            closed_at: None,
-        });
-        c.fenrir_at = 1;
-        let mut log = vec![];
-        let out = file_one(
-            &bd,
-            &mailer,
-            &clock,
-            &c,
-            "incident:y",
-            "y failed",
-            b"payload",
-            "spira,incident",
-            &mut log,
-        );
-        assert!(matches!(out, FileOutcome::Filed(_)));
-        assert_eq!(
-            mailer.sent.borrow().len(),
-            1,
-            "first crossing escalates once"
-        );
+        c.fenrir_at = 2;
+        let mailer = FakeMailer::default();
+        let paged_after: Vec<usize> = (0..5)
+            .map(|_| {
+                raise_held(
+                    &state,
+                    &mailer,
+                    &c,
+                    "incident:y",
+                    "y failed",
+                    b"p",
+                    1_000_000,
+                );
+                mailer.sent.borrow().len()
+            })
+            .collect();
+        assert_eq!(paged_after, [0, 0, 1, 1, 1]);
 
-        let out2 = file_one(
-            &bd,
-            &mailer,
-            &clock,
-            &c,
-            "incident:y",
-            "y failed",
-            b"payload",
-            "spira,incident",
-            &mut log,
-        );
-        assert!(matches!(out2, FileOutcome::Filed(_)));
-        assert_eq!(
-            mailer.sent.borrow().len(),
-            1,
-            "a bead already labelled fenrir is never paged twice"
-        );
+        c.fenrir_exempt = true;
+        let exempt = FakeMailer::default();
+        for _ in 0..5 {
+            raise_held(&state, &exempt, &c, "incident:exempt", "e", b"p", 1_000_000);
+        }
+        assert!(exempt.sent.borrow().is_empty());
     }
 
     struct NoStore;
@@ -2248,53 +2091,18 @@ mod tests {
         );
     }
 
-    // covers: UC-ops-detection-remediation-03
-    #[test_id(trhfhux)]
+    #[test_id(twez19t)]
     #[test]
-    fn a_recurrence_inside_the_lookback_reopens_the_closed_bead_and_one_outside_files_a_new_one() {
+    fn a_raise_of_a_held_reference_counts_one_and_a_raise_after_its_clear_starts_over() {
+        let dir = testkit::TempDir::new("fenrir-recount");
+        let state = dir.join("alarms.tsv");
         let known = vec!["spira".to_string()];
-        let c = cfg(&known); // lookback: 7 days
-        let clock = FixedClock(1_790_812_800); // 2026-10-01
-        for (closed_at, reopened) in [
-            ("2026-09-28T00:00:00Z", true),
-            ("2026-09-01T00:00:00Z", false),
-        ] {
-            let bd = FakeBd::new();
-            let mailer = FakeMailer::default();
-            bd.rows.borrow_mut().push(row(
-                "sp-closed",
-                BeadStatus::Closed,
-                "incident:lb",
-                vec![],
-                Some(closed_at),
-            ));
-            let mut log = vec![];
-            let out = file_one(
-                &bd,
-                &mailer,
-                &clock,
-                &c,
-                "incident:lb",
-                "t",
-                b"p",
-                "spira,incident",
-                &mut log,
-            );
-            let FileOutcome::Filed(id) = out else {
-                panic!("expected Filed")
-            };
-            assert_eq!(
-                *bd.reopened.borrow() == vec!["sp-closed".to_string()],
-                reopened,
-                "closed {closed_at}: {log:?}"
-            );
-            assert_eq!(id == "sp-closed", reopened, "closed {closed_at}");
-            assert_eq!(
-                bd.created.borrow().len(),
-                usize::from(!reopened),
-                "closed {closed_at}"
-            );
-        }
+        let c = cfg(&known);
+        let mailer = FakeMailer::default();
+        let count = |now| raise_held(&state, &mailer, &c, "incident:lb", "t", b"p", now).count;
+        assert_eq!([count(10), count(20), count(30)], [0, 1, 2]);
+        crate::alarm::clear(&Retained, &state, "incident:lb").unwrap();
+        assert_eq!(count(40), 0);
     }
 
     // covers: UC-ops-detection-remediation-04

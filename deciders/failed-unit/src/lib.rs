@@ -1,5 +1,6 @@
 //! FAILED UNIT: a unit whose failed run has stood past the warning age, alarmed once for the run
-//! and again once in the reminder window while it stands.
+//! and again once in the reminder window while it stands. It also clears the held alarms that have
+//! ended with no detector to say so.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,7 +51,11 @@ impl Decide {
         let who = config.who();
         let mut findings = vec![];
         let mut effects: Vec<Effect> = vec![];
-        for reference in d.held.iter().filter(|r| failed_unit_ended(d, r)) {
+        for reference in d
+            .held
+            .iter()
+            .filter(|r| failed_unit_ended(d, r) || d.ended.contains(r))
+        {
             effects.push(alarm::request(
                 tower_readings::request::CLEAR,
                 format!("{NAME}:clear:{reference}:{now_ms}"),
@@ -114,7 +119,12 @@ impl Decider for Decide {
     type Config = Config;
 
     const UNITS: &'static [&'static str] = &["*"];
-    const WATCHES: &'static [decider::Watch] = &alarm::WORLD;
+    /// The alarm state file too, so a newly held alarm arms the wake that judges its end.
+    const WATCHES: &'static [decider::Watch] = &[
+        alarm::WORLD[0],
+        alarm::WORLD[1],
+        decider::Watch::File(decider::Root::Run, "incident-alarms.tsv"),
+    ];
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS
@@ -183,6 +193,19 @@ mod tests {
         assert_eq!(found.len(), 1, "{:?}", due.effects);
         assert_eq!(found[0].reference.as_deref(), Some("incident:failed-unit-u.service"));
         assert_eq!(found[0].cause.as_deref(), Some("failed-unit"));
+    }
+
+    #[test_id(tzfd4ky)]
+    #[test]
+    fn a_held_alarm_the_sweep_found_ended_is_cleared_and_no_other() {
+        let mut d = SweepData {
+            failed_units: Some(vec![]),
+            ..readings(T0)
+        };
+        d.held = vec!["incident:u.service".into(), "incident:other".into()];
+        d.ended = vec!["incident:u.service".into()];
+        let got = wake_at(&d, &Carry::default(), at(0));
+        assert_eq!(clears(&got), ["incident:u.service"]);
     }
 
     #[test_id(tkifx7e)]

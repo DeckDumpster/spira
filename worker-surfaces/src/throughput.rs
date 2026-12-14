@@ -2,15 +2,16 @@
 
 use deciders::watch_throughput::{Closing, Filing, CLOSE, FILE};
 
-/// Closes the incident of an ended episode, cause `cleared`.
+/// Clears the alarm of an ended episode.
 pub fn close(input: &str) -> Result<String, String> {
     let c: Closing = serde_json::from_str(input).map_err(|e| format!("{CLOSE}: {e}"))?;
-    let bd = incident::real::RealBd::from_env()?;
-    incident::clear::close_cleared(&incident::clear::Real(bd), &c.reference, &c.evidence)
+    let env = incident::intake::Env::load()?;
+    let reporter = spira_pub::report::Reporter::new("incident");
+    incident::alarm::clear_held(&env, &reporter, &c.reference)?;
+    Ok(format!("cleared {}: {}", c.reference, c.evidence))
 }
 
-/// The incident for one stall episode, filed express at P0 against the home repo, keyed so a
-/// refiling of the same episode bumps the existing bead rather than opening another.
+/// The incident for one stall episode, keyed so a raise of the same episode counts on its alarm.
 pub fn file(input: &str) -> Result<String, String> {
     let f: Filing = serde_json::from_str(input).map_err(|e| format!("{FILE}: {e}"))?;
     let reference = f.reference();
