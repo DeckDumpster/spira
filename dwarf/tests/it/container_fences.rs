@@ -596,6 +596,7 @@ fn metrics_ready_replays_the_podman_arguments_the_launcher_passes() {
         "SPIRA_ALARM_URL=http://192.0.2.1:9433/grafana",
         "SPIRA_METRICS_ALERT_PATH_PING_URL=http://192.0.2.1:9",
         "SPIRA_METRICS_CONCIERGE_READING_PING_URL=http://192.0.2.1:9",
+        "SPIRA_METRICS_ESCALATION_URL=http://192.0.2.1:9",
     ]
     .map(|e| format!("-e {e}"))
     .join(" ");

@@ -28,3 +28,12 @@ contactPoints:
         settings:
           url: $__env{SPIRA_METRICS_CONCIERGE_READING_PING_URL}
           httpMethod: POST
+  - orgId: 1
+    name: spira-escalation
+    receivers:
+      - uid: spira-escalation-webhook
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $__env{SPIRA_METRICS_ESCALATION_URL}
+          httpMethod: POST

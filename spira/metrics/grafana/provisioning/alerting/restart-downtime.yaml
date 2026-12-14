@@ -37,13 +37,9 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-restart-downtime-over-bound
+          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.B.Value }}s to answer after its restart, {{ printf "%.0f" $values.A.Value }}s over its bound (restart downtime dashboard)'
-        notification_settings:
-          receiver: spira-page
-          group_by: [unit]
-          group_wait: 30s
-          repeat_interval: 8760h
       - uid: spira-restart-downtime-without-bound
         title: A unit's restart downtime was pushed without a bound
         condition: C
@@ -69,10 +65,6 @@ groups:
         labels:
           spira_page: "true"
           spira_rule: spira-restart-downtime-without-bound
+          spira_escalate_after: 1h
         annotations:
           summary: '{{ $labels.unit }} took {{ printf "%.0f" $values.A.Value }}s to answer after its restart and no bound was pushed with it: SPIRA_RESTART_DOWNTIME_BOUND_S or SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S did not resolve'
-        notification_settings:
-          receiver: spira-page
-          group_by: [unit]
-          group_wait: 30s
-          repeat_interval: 8760h

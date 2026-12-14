@@ -1,0 +1,58 @@
+# Grafana gives a rule's own notification_settings one contact point, so alarms are routed here:
+# to the bus, and again to the operator once still firing at their spira_escalate_after label. A new
+# alarm needs a bus route, and an escalation time no route below waits for needs one of its own.
+apiVersion: 1
+policies:
+  - orgId: 1
+    receiver: spira-page
+    group_by: [grafana_folder, alertname]
+    routes:
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-forge-calls-without-a-cause]]
+        continue: true
+        group_by: [grafana_folder, alertname, task]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 1h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-forge-issue-delivery-over-bound]]
+        continue: true
+        group_by: [grafana_folder, alertname]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 1h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-forge-check-delivery-over-bound]]
+        continue: true
+        group_by: [grafana_folder, alertname]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 1h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-gate-unit-test-recompiled]]
+        continue: true
+        group_by: [grafana_folder, alertname, repo]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-restart-downtime-over-bound]]
+        continue: true
+        group_by: [grafana_folder, alertname, unit]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-restart-downtime-without-bound]]
+        continue: true
+        group_by: [grafana_folder, alertname, unit]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
+      # One group per label set, so each waits its own time and is posted once.
+      - receiver: spira-escalation
+        object_matchers: [[spira_escalate_after, "=", 1h]]
+        group_by: ["..."]
+        group_wait: 1h
+        group_interval: 5m
+        repeat_interval: 8760h
