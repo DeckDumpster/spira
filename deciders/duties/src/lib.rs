@@ -24,7 +24,7 @@ pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
 pub const ITEM_WINDOW: usize = 5_000;
 
 /// What the facts' `list`, `list --batches` and `list --ids` read besides the state they decide from.
-pub const LOOKS: &[&str] = &["ask-duty-owed/", "deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
+pub const LOOKS: &[&str] = &["ask-duty-owed/", "ask-note-owed/", "deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
 
 /// The store's key a changed row is delivered as, and the one that says the window was exceeded.
 pub const STORE_KEY_PREFIX: &str = "store:";
@@ -38,6 +38,9 @@ pub const ASKS: &str = "asks";
 pub const OWED: &str = "ask_duties_owed";
 /// The verb that opens the follow-through duty an answered ask is owed.
 pub const OPEN_ASK_DUTY: &str = "open-ask-duty";
+pub const NOTES_OWED: &str = "ask_notes_owed";
+/// The verb that writes an answered ask's words on the item it names.
+pub const NOTE_ASK_ANSWER: &str = "note-ask-answer";
 /// How long after a turn that saw a duty still owed the next one asks again.
 pub const REDRIVE_MS: u64 = 60_000;
 /// What the states or asks read is asked with while nothing is waited on.
@@ -317,6 +320,7 @@ impl Default for Decide {
                     ],
                 ),
                 read(OWED, &["list-ask-duties-owed"]),
+                read(NOTES_OWED, &["list-ask-notes-owed"]),
                 Ask::read(
                     STATES,
                     vec![
@@ -344,8 +348,8 @@ fn open_duties(facts: &Facts) -> Result<(Vec<Duty>, Option<String>), String> {
 }
 
 /// The answered asks still owed their follow-through duty.
-fn owed_asks(facts: &Facts) -> Result<Vec<String>, String> {
-    serde_json::from_str(facts.read(OWED)?).map_err(|e| format!("{OWED}: {e}"))
+fn owed_asks(facts: &Facts, fact: &str) -> Result<Vec<String>, String> {
+    serde_json::from_str(facts.read(fact)?).map_err(|e| format!("{fact}: {e}"))
 }
 
 /// How many batches stand open in each repository.
@@ -478,7 +482,7 @@ impl Decide {
         ) else {
             return quiet(carry);
         };
-        let Ok(owed) = owed_asks(facts) else {
+        let (Ok(owed), Ok(unnoted)) = (owed_asks(facts, OWED), owed_asks(facts, NOTES_OWED)) else {
             return quiet(carry);
         };
         let (now_ms, now_s) = (input.now_ms, (input.now_ms / 1000) as i64);
@@ -575,12 +579,14 @@ impl Decide {
         for d in passed.into_iter().take(OVERDUE_BATCH) {
             plan.effects.push(mark(d, "overdue"));
         }
-        for ask in owed.iter().take(OWED_BATCH) {
-            plan.effects.push(Effect::Request(Request::store_call(
-                &format!("{NAME}/{ask}/{OPEN_ASK_DUTY}"),
-                &[OPEN_ASK_DUTY, ask],
-                ACT_DEADLINE_MS,
-            )));
+        for (verb, asks) in [(OPEN_ASK_DUTY, &owed), (NOTE_ASK_ANSWER, &unnoted)] {
+            for ask in asks.iter().take(OWED_BATCH) {
+                plan.effects.push(Effect::Request(Request::store_call(
+                    &format!("{NAME}/{ask}/{verb}"),
+                    &[verb, ask],
+                    ACT_DEADLINE_MS,
+                )));
+            }
         }
         if !judge.is_empty() {
             plan.effects.push(request(
@@ -596,7 +602,7 @@ impl Decide {
             ));
         }
         let timer = deadline.map(|next| (next.max(0) as u64 * 1000).max(now_ms + STEP_MS));
-        let redrive = (!owed.is_empty()).then_some(now_ms + REDRIVE_MS);
+        let redrive = (!owed.is_empty() || !unnoted.is_empty()).then_some(now_ms + REDRIVE_MS);
         let timer = timer.into_iter().chain(redrive).min();
         Decision {
             effects: plan.effects,

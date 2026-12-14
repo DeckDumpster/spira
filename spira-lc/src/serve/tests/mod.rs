@@ -1,5 +1,6 @@
 use super::*;
 
+mod ask_notes;
 mod cert_log;
 mod closes;
 mod composition;

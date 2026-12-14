@@ -1,6 +1,7 @@
 //! The ask machine's verbs on the control store, answering as their dolt paths do:
 //! `create-ask`, `show-ask`, `list-asks`, `close-ask`, and the follow-through duty an answer is
-//! owed, `list-ask-duties-owed` and `open-ask-duty`. An ask's bead is the planning
+//! owed, `list-ask-duties-owed` and `open-ask-duty`, and the note it owes its item,
+//! `list-ask-notes-owed` and `settle-ask-note`. An ask's bead is the planning
 //! plane's: closing the ask writes its state here, and the bead's status is written from it.
 
 use lifecycle::ask::AskEventKind;
@@ -20,6 +21,8 @@ pub const VERBS: &[&str] = &[
     "close-ask",
     "list-ask-duties-owed",
     "open-ask-duty",
+    "list-ask-notes-owed",
+    "settle-ask-note",
 ];
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
@@ -31,6 +34,8 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("close-ask") => close(store, rest, call),
         Some("list-ask-duties-owed") => owed(store),
         Some("open-ask-duty") => open_duty(store, rest, call),
+        Some("list-ask-notes-owed") => notes_owed(store),
+        Some("settle-ask-note") => settle_note(store, rest, call),
         other => (
             CANNOT_TELL,
             format!("{other:?} is not a control-store verb"),
@@ -213,6 +218,26 @@ fn open_owed<B: Backend>(
 fn owed<B: Backend>(store: &Store<B>) -> (i32, String) {
     match store.ask_duties_owed() {
         Ok(ids) => (0, json!(ids).to_string()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// `list-ask-notes-owed`: the answered asks whose item does not yet hold the answer.
+fn notes_owed<B: Backend>(store: &Store<B>) -> (i32, String) {
+    match store.ask_notes_owed() {
+        Ok(ids) => (0, json!(ids).to_string()),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// `settle-ask-note <ask-id>`: said by `note-ask-answer` once the note is written.
+fn settle_note<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let Some(id) = args.first() else {
+        return (CANNOT_TELL, "settle-ask-note: missing <ask-id>".into());
+    };
+    let req = Request::new(call.request, "ask-note", "lc.settle-ask-note");
+    match store.settle_ask_note(id, &req) {
+        Ok(()) => (0, String::new()),
         Err(e) => cannot_tell(e),
     }
 }

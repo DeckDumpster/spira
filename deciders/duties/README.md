@@ -12,4 +12,5 @@ duty that moved is published on its topic when the topic held by the carry diffe
 operator is mailed once (`duties.mail`) for a duty that moved to overdue. One wake is armed for the
 nearest deadline; there is no period. An answered ask whose follow-through duty is not yet open
 (`list-ask-duties-owed`) is asked to open (`open-ask-duty`) on every turn, with a wake in a minute while
-any is owed. `src/lib.rs` is the decision.
+any is owed. An answered ask whose item does not yet hold the answer (`list-ask-notes-owed`) is
+noted the same way (`note-ask-answer`). `src/lib.rs` is the decision.

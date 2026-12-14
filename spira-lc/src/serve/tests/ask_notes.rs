@@ -1,0 +1,181 @@
+use super::*;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+/// The content plane's notes, readable as `show --json` gives them.
+#[derive(Default)]
+struct Planning {
+    notes: RefCell<BTreeMap<String, String>>,
+    /// Writes to refuse before the next one is applied.
+    refuse: Cell<u32>,
+    /// Writes to apply and then answer as failed.
+    lose_answer: Cell<u32>,
+}
+
+impl Planning {
+    fn notes(&self, id: &str) -> String {
+        self.notes.borrow().get(id).cloned().unwrap_or_default()
+    }
+}
+
+impl crate::composed::Content for Planning {
+    fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
+        match args {
+            [verb, id, json] if verb == "show" && json == "--json" => {
+                Ok(serde_json::json!([{ "id": id, "notes": self.notes(id) }]).to_string())
+            }
+            other => panic!("unexpected read {other:?}"),
+        }
+    }
+    fn write(&self, args: &[&str]) -> Result<String, String> {
+        let ["note", id, text, ..] = args else {
+            panic!("unexpected write {args:?}")
+        };
+        if self.refuse.get() > 0 {
+            self.refuse.set(self.refuse.get() - 1);
+            return Err("the content store is down".into());
+        }
+        let mut notes = self.notes.borrow_mut();
+        let held = notes.entry(id.to_string()).or_default();
+        if !held.is_empty() {
+            held.push('\n');
+        }
+        held.push_str(text);
+        if self.lose_answer.get() > 0 {
+            self.lose_answer.set(self.lose_answer.get() - 1);
+            return Err("the answer was lost".into());
+        }
+        Ok(String::new())
+    }
+    fn write_stdin(
+        &self,
+        args: &[String],
+        _: Option<&str>,
+    ) -> Result<String, crate::content_sql::Failure> {
+        panic!("unexpected write {args:?}")
+    }
+    fn delete(&self, _: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+    fn row_prefix(&self) -> Result<String, String> {
+        Ok("sp".into())
+    }
+    fn ask_label(&self) -> Result<String, String> {
+        // literal-ok: test fixture label
+        Ok("needs-ryan".into())
+    }
+    fn registry(&self) -> spira_config::repos::Registry {
+        Default::default()
+    }
+}
+
+const WORDS: &str = "record it as a departure,\nand say why";
+
+fn asked(work: Option<&str>) -> (World, Planning) {
+    let w = World::new();
+    filed(&w, "sp-w");
+    w.file("sp-q", "decision", None, &[]);
+    let mut argv = vec!["create-ask", "sp-q"];
+    if let Some(work) = work {
+        argv.extend(["--work-bead", work]);
+    }
+    w.ok(&argv);
+    (w, Planning::default())
+}
+
+fn close(w: &World, c: &Planning, exit: &str, more: &[&str]) -> i32 {
+    let mut argv = vec![
+        "close-ask",
+        "sp-q",
+        "--exit",
+        exit,
+        "--quote",
+        WORDS,
+        "--actor",
+        "operator",
+    ];
+    argv.extend(more);
+    over(w, c, &argv, None).0
+}
+
+/// What one reconcile pass does: every owed note, one call each.
+fn pass(w: &World, c: &Planning) -> Vec<String> {
+    let owed: Vec<String> =
+        serde_json::from_str(&w.lc(&["list-ask-notes-owed"]).1).expect("the owed list");
+    for id in &owed {
+        over(w, c, &["note-ask-answer", id], None);
+    }
+    owed
+}
+
+fn answers(c: &Planning) -> usize {
+    c.notes("sp-w").matches("Answer to ask sp-q ").count()
+}
+
+#[test_id(t1en63r)]
+#[test]
+fn a_chat_answer_is_on_the_items_notes_with_the_ask_id_and_the_words() {
+    let (w, c) = asked(Some("sp-w"));
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    let notes = c.notes("sp-w");
+    for said in ["sp-q", WORDS, "operator", "chat"] {
+        assert!(notes.contains(said), "{said}: {notes:?}");
+    }
+}
+
+#[test_id(tbdohj1)]
+#[test]
+fn a_mail_answer_is_on_the_items_notes_with_the_ask_id_and_the_words() {
+    let (w, c) = asked(Some("sp-w"));
+    let more = ["--channel", "mail", "--message-id", "m-1@spira"];
+    assert_eq!(close(&w, &c, "answered", &more), 0);
+    let notes = c.notes("sp-w");
+    for said in ["sp-q", WORDS, "operator", "mail"] {
+        assert!(notes.contains(said), "{said}: {notes:?}");
+    }
+}
+
+#[test_id(tagju6y)]
+#[test]
+fn a_note_whose_write_failed_is_written_by_the_next_pass_and_only_once() {
+    let (w, c) = asked(Some("sp-w"));
+    c.refuse.set(1);
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    assert_eq!(c.notes("sp-w"), "");
+
+    assert_eq!(pass(&w, &c), ["sp-q"]);
+    assert!(c.notes("sp-w").contains(WORDS));
+    assert!(pass(&w, &c).is_empty());
+    assert_ne!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    over(&w, &c, &["note-ask-answer", "sp-q"], None);
+    assert_eq!(answers(&c), 1, "{}", c.notes("sp-w"));
+}
+
+#[test_id(tf23cvs)]
+#[test]
+fn a_note_written_but_never_settled_is_not_written_again() {
+    let (w, c) = asked(Some("sp-w"));
+    c.lose_answer.set(1);
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+
+    assert_eq!(pass(&w, &c), ["sp-q"]);
+    assert!(pass(&w, &c).is_empty());
+    assert_eq!(answers(&c), 1, "{}", c.notes("sp-w"));
+}
+
+#[test_id(tibu4lb)]
+#[test]
+fn an_ask_closed_without_an_answer_or_naming_no_item_writes_no_note() {
+    for (work, exit, more) in [
+        (Some("sp-w"), "default", &[][..]),
+        (Some("sp-w"), "withdrawn", &[]),
+        (None, "answered", &["--channel", "chat"]),
+    ] {
+        let (w, c) = asked(work);
+        assert_eq!(close(&w, &c, exit, more), 0, "{exit}");
+        assert!(pass(&w, &c).is_empty(), "{exit}");
+        over(&w, &c, &["note-ask-answer", "sp-q"], None);
+        assert!(c.notes.borrow().is_empty(), "{exit}: {:?}", c.notes);
+    }
+}
