@@ -207,6 +207,28 @@ impl FilingStore {
         store
     }
 
+    /// Commits `brief` as `demo`'s product brief on its landing ref.
+    pub fn write_brief(&self, brief: &str) {
+        let repo = self.dir.join("repo");
+        std::fs::create_dir_all(repo.join(".spira")).expect("the brief's directory");
+        std::fs::write(repo.join(".spira/product.md"), brief).expect("the brief is written");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "brief"],
+            &["update-ref", "refs/remotes/local/main", "HEAD"],
+        ] {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(done.success(), "git {args:?}");
+        }
+    }
+
     /// The fixture's own directory: `repo`, `repos`, `release`, `home` and `run` are under it.
     pub fn dir(&self) -> &TempDir {
         &self.dir

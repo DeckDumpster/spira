@@ -686,24 +686,7 @@ fn blocks(issue: &serde_json::Value) -> Vec<String> {
 #[test]
 fn a_done_request_in_a_briefed_repository_is_filed_although_a_steward_pass_was_recorded_on_it() {
     let filer = Filer::new("skuld-drafts-no-steward-hold");
-    let repo = filer.dir().join("repo");
-    std::fs::create_dir_all(repo.join(".spira")).unwrap();
-    std::fs::write(repo.join(".spira/product.md"), "## Conventions\n- use the helper\n").unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "brief"],
-        &["update-ref", "refs/remotes/local/main", "HEAD"],
-    ] {
-        let done = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(done.success(), "git {args:?}");
-    }
+    filer.write_brief("## Conventions\n- use the helper\n");
     let id = filer.create("Plan the work", "repo:demo,skuld", "1");
     filer.ok(&["content", "update", &id, "--set-metadata", "steward_pass=sp-pass@1@drafts"]);
     let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Match, serde_json::json!({}));
