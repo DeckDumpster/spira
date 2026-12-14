@@ -33,6 +33,7 @@ fn the_landed_pass_of_a_contract_fix_item_is_a_contract_fix_and_no_other_is_admi
             base: "b".repeat(40),
             repo: "demo".into(),
             title: "A change".into(),
+            external_ref: String::new(),
             priority: 1,
             ready_ms: 1_000,
             due_ms: 2_000,

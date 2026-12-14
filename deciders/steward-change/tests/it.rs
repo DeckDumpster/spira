@@ -143,7 +143,10 @@ fn the_directory_alone_declares_the_two_requests_the_wakes_the_reads_and_no_peri
     assert_eq!(declared.wakes, ["lifecycle/", "planning/", "facts/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/"]);
     assert_eq!(declared.keys, [sc::DEADLINE_KEY, GRACE]);
-    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(
+        declared.period, None,
+        "a task runs on a cause, not on a period"
+    );
 }
 
 /// A store in memory whose states read answers one landed row, whichever ids it was asked for.
@@ -158,9 +161,7 @@ impl FactSource for Landing {
             };
             let printed = match fact.as_str() {
                 "head" | "moved" => r#"{"seq":5,"keys":[]}"#.to_string(),
-                "states" => format!(
-                    r#"[{{"bead_id":"sp-owed","state":"LANDED","tip":"{TIP}"}}]"#
-                ),
+                "states" => format!(r#"[{{"bead_id":"sp-owed","state":"LANDED","tip":"{TIP}"}}]"#),
                 _ => "[]".to_string(),
             };
             facts.reads.insert(fact.clone(), printed);
@@ -348,7 +349,11 @@ fn a_tip_refused_on_every_observe_for_the_grace_is_published_once_on_the_wake_at
     assert_eq!(row.published(), []);
     assert_eq!(row.observes(), 3);
     row.until(GRACE_MS);
-    assert_eq!(row.observes(), 4, "nothing moved: the grace's end woke the row");
+    assert_eq!(
+        row.observes(),
+        4,
+        "nothing moved: the grace's end woke the row"
+    );
     row.woken(2 * GRACE_MS, false);
     row.assert_published_once_at(GRACE_MS);
 }
@@ -393,9 +398,7 @@ impl FactSource for Issue {
             };
             let printed = match fact.as_str() {
                 "head" | "moved" => r#"{"seq":5,"keys":[]}"#.to_string(),
-                "flying" => format!(
-                    r#"[{{"bead_id":"sp-a","state":"SUBMITTED","tip":"{TIP}"}}]"#
-                ),
+                "flying" => format!(r#"[{{"bead_id":"sp-a","state":"SUBMITTED","tip":"{TIP}"}}]"#),
                 _ => "[]".to_string(),
             };
             facts.reads.insert(fact.clone(), printed);
@@ -419,7 +422,9 @@ fn an_operator_filed_issues_item_is_never_said_to_stay_out_of_landing_and_is_rea
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
         .with_facts(Arc::new(Issue))
-        .double(sc::OBSERVE, move |_| Ok(issue_item(now.load(Ordering::SeqCst))))
+        .double(sc::OBSERVE, move |_| {
+            Ok(issue_item(now.load(Ordering::SeqCst)))
+        })
         .double(sc::ACT, |_| Ok("done".into()))
         .double("watch.publish", |_| Ok(String::new()));
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);

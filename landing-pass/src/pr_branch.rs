@@ -122,6 +122,7 @@ pub fn run(
             id,
             tip,
             express,
+            beads: c.beads,
         };
         crate::steward::admit(c.git, c.lc, &ask, c.log)
     };

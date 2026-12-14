@@ -5,7 +5,7 @@ use std::path::Path;
 use spira_config::change_pass::{self, Passed};
 
 use crate::lifecycle::Lc;
-use crate::ports::Git;
+use crate::ports::{Beads, Git};
 
 /// The branch tip being asked about.
 pub struct Ask<'a> {
@@ -14,6 +14,8 @@ pub struct Ask<'a> {
     pub id: &'a str,
     pub tip: &'a str,
     pub express: bool,
+    /// Where the item's external reference is read, when a tip is held.
+    pub beads: &'a dyn Beads,
 }
 
 fn forked(git: &dyn Git, repo: &Path, base: &str, tip: &str) -> String {
@@ -38,6 +40,7 @@ pub fn admit(git: &dyn Git, lc: &dyn Lc, ask: &Ask, log: &dyn Fn(&str)) -> Resul
         id,
         tip,
         express,
+        beads,
     } = *ask;
     let from = forked(git, repo, base, tip);
     let admission = change_pass::admit(
@@ -53,8 +56,20 @@ pub fn admit(git: &dyn Git, lc: &dyn Lc, ask: &Ask, log: &dyn Fn(&str)) -> Resul
     .map_err(|e| {
         format!("{id}: cannot tell whether {tip} owes the steward a verdict: {e} — not landed")
     })?;
-    let (passed, record) =
-        change_pass::settle(id, tip, &from, admission, || express.then_some("express"));
+    let (passed, record) = change_pass::settle(
+        id,
+        tip,
+        &from,
+        admission,
+        || express.then_some("express"),
+        || {
+            let rows = beads.show(&[id.to_string()])?;
+            Ok(rows
+                .into_iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.external_ref))
+        },
+    );
     if let Some((kind, cause)) = record {
         if let Err(e) = lc.fact(id, kind, &cause) {
             log(&format!("{id}: {kind} was not recorded: {e}"));

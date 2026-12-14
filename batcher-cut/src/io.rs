@@ -850,7 +850,7 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
 }
 
 /// Leaves out each member the steward has not read at its tip, as `queue round open` would
-/// refuse the whole cut for it. Express is never held.
+/// refuse the whole cut for it. Express and an operator's issue are never held.
 fn steward_check(
     env: &Env,
     repo: &Repo,
@@ -884,7 +884,9 @@ fn steward_check(
             &change_pass::covered(&repo.path),
         );
         let unread = match admission {
-            Ok(change_pass::Admission::Held { .. }) => Some(None),
+            Ok(held @ change_pass::Admission::Held { .. }) => {
+                settle_held(env, repo, &base_sha, id, tip, held)
+            }
             Ok(_) => None,
             Err(e) => Some(Some(e)),
         };
@@ -898,6 +900,71 @@ fn steward_check(
         }
     }
     Ok((kept, left))
+}
+
+/// Records the skipped pass of a held member an operator's issue admits. `Some` leaves it out,
+/// with why it could not be read where that is the reason.
+fn settle_held(
+    env: &Env,
+    repo: &Repo,
+    base_sha: &str,
+    id: &str,
+    tip: &str,
+    held: change_pass::Admission,
+) -> Option<Option<String>> {
+    let forked = run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["merge-base", base_sha, tip]),
+        "git merge-base",
+    );
+    let from = match forked {
+        Ok(from) => from.trim().to_string(),
+        Err(e) => return Some(Some(e)),
+    };
+    let mut unread = None;
+    let (passed, record) = change_pass::settle(
+        id,
+        tip,
+        &from,
+        held,
+        || None,
+        || {
+            let shown =
+                bd_show(env, &[id.to_string()]).inspect_err(|e| unread = Some(e.clone()))?;
+            Ok(shown
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|it| it["id"] == id)
+                .and_then(|it| it["external_ref"].as_str())
+                .map(str::to_string))
+        },
+    );
+    if passed.is_err() {
+        return Some(unread);
+    }
+    if let Some((kind, cause)) = record {
+        let said = lcq(
+            env,
+            &[
+                "fact",
+                "add",
+                id,
+                "--kind",
+                kind.as_str(),
+                "--actor",
+                "batcher",
+                "--cause",
+                &cause,
+            ],
+        );
+        if let Err(e) = said {
+            eprintln!("batcher: {id}: {kind} was not recorded: {e}");
+        }
+    }
+    None
 }
 
 /// Beads that carry their commits into whatever stacks on them yet may not be batched
@@ -7074,8 +7141,11 @@ mod steward_pool_tests {
         let heads = dir.path().join("repo/.git/refs/heads/spira");
         fs::create_dir_all(&heads).unwrap();
         fs::write(heads.join("sp-a"), format!("{tip}\n")).unwrap();
-        fs::write(dir.path().join("repo/.git/refs/heads/main"), format!("{}\n", "b".repeat(40)))
-            .unwrap();
+        fs::write(
+            dir.path().join("repo/.git/refs/heads/main"),
+            format!("{}\n", "b".repeat(40)),
+        )
+        .unwrap();
         let row = serde_json::json!({"bead_id": "sp-a", "repo": "r", "state": "CERTIFIED",
             "tip": tip, "express": false});
         let added = Rc::new(RefCell::new(Vec::new()));
@@ -7125,7 +7195,9 @@ mod steward_pool_tests {
         let (kept, left, wrote) = pool("github:o/r#7");
         assert_eq!(kept, ["sp-a"], "{left:?}");
         assert!(
-            wrote.iter().any(|f| f.contains("steward-skipped") && f.contains("github:o/r#7")),
+            wrote
+                .iter()
+                .any(|f| f.contains("steward-skipped") && f.contains("github:o/r#7")),
             "{wrote:?}"
         );
     }
