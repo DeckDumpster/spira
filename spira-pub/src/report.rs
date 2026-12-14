@@ -116,11 +116,21 @@ pub fn retain_on(
     topic: &str,
     value: Option<&serde_json::Value>,
 ) -> Result<(), PubError> {
+    retain_within(publisher, topic, value, FLUSH)
+}
+
+/// [`retain_on`] giving the broker `flush` to take the value.
+pub fn retain_within(
+    publisher: &Publisher,
+    topic: &str,
+    value: Option<&serde_json::Value>,
+    flush: Duration,
+) -> Result<(), PubError> {
     match value {
         Some(value) => publisher.publish(Class::State, topic, value)?,
         None => publisher.clear(topic)?,
     }
-    publisher.flush(FLUSH)
+    publisher.flush(flush)
 }
 
 #[cfg(test)]
