@@ -12,8 +12,11 @@ build:
 	$(CARGO) build --release --workspace
 
 # What every release tarball packs. zig carries the older glibc's stubs and headers, so the
-# binaries ask nothing newer of a host, whatever glibc built them.
+# binaries ask nothing newer of a host, whatever glibc built them. zig's linker would drop the
+# symbol table `release verify` reads, so cargo strips nothing and strip takes the debug info.
 release-bins:
 	@env="$$($(NIX) --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths '.#release-build-env')" && \
-	CARGO_ZIGBUILD_ZIG_PATH="$$env/bin/zig" PATH="$$env/bin:$$PATH" \
-	    $(CARGO) zigbuild --release --workspace --target $(RELEASE_TARGET).$(MIN_GLIBC)
+	CARGO_PROFILE_RELEASE_STRIP=none CARGO_ZIGBUILD_ZIG_PATH="$$env/bin/zig" PATH="$$env/bin:$$PATH" \
+	    $(CARGO) zigbuild --release --workspace --target $(RELEASE_TARGET).$(MIN_GLIBC) && \
+	dir="$$($(CARGO) metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')" && \
+	find "$$dir/$(RELEASE_TARGET)/release" -maxdepth 1 -type f -executable -exec "$$env/bin/strip" --strip-debug {} +

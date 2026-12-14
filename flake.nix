@@ -25,6 +25,11 @@
         mkdir -p $out/bin
         ln -s ${pkgs.binutils-unwrapped}/bin/readelf $out/bin/readelf
       '';
+      # For `make release-bins`: zig's linker takes --strip-debug to mean strip everything.
+      strip = pkgs.runCommand "strip" { } ''
+        mkdir -p $out/bin
+        ln -s ${pkgs.binutils-unwrapped}/bin/strip $out/bin/strip
+      '';
       terraformVersion = "1.16.6";
       # nixpkgs' terraform is source-built under the BSL; this is HashiCorp's own release zip,
       # pinned by version and checksum (hashes from terraform_<version>_SHA256SUMS).
@@ -87,7 +92,7 @@
         # writes C objects (bundled SQLite) that do not link.
         release-build-env = pkgs.buildEnv {
           name = "release-build-env";
-          paths = [ pkgs.zig_0_15 pkgs.cargo-zigbuild ];
+          paths = [ pkgs.zig_0_15 pkgs.cargo-zigbuild strip ];
         };
         # Test fixtures only: install builds spira-env, which carries no bd.
         spira-dev-env = pkgs.buildEnv {
