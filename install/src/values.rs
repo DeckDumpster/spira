@@ -207,15 +207,31 @@ mod tests {
 
     #[test_id(tny01wh)]
     #[test]
-    fn the_test_daemon_serves_its_configured_socket_over_a_store_of_its_own() {
+    fn the_test_daemon_starts_from_the_release_and_hands_podman_its_own_store_and_socket() {
+        let host = HostValues {
+            prod: "rel/current/spira".into(),
+            ..hv()
+        };
         let template = include_str!("../../systemd/spira-test-docker.service");
-        let unit = render("spira-test-docker.service", template, &hv(), None).unwrap();
-        assert!(
-            unit.contains(
-                "ExecStart=/usr/bin/podman --root run/test-docker-store --runroot %t/spira-test-docker \
-                 system service --time=0 unix://run/test-docker/spira-test-docker.sock\n"
-            ),
+        let unit = render("spira-test-docker.service", template, &host, None).unwrap();
+        assert_eq!(
+            directives(&unit)
+                .into_iter()
+                .filter(|l| l.starts_with("ExecStart="))
+                .collect::<Vec<_>>(),
+            [
+                "ExecStart=rel/current/spira/docker-test-daemon.sh --root run/test-docker-store \
+              --runroot %t/spira-test-docker system service --time=0 \
+              unix://run/test-docker/spira-test-docker.sock"
+            ],
             "{unit}"
+        );
+        // The launcher becomes the host's podman with those words, so systemd's main process is podman.
+        let launcher = include_str!("../../spira/docker-test-daemon.sh");
+        assert_eq!(
+            directives(launcher),
+            [r#"exec /usr/bin/podman "$@""#],
+            "{launcher}"
         );
     }
 
