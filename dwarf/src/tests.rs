@@ -6149,6 +6149,11 @@ pub(crate) mod verdict_run {
     ]"#;
 
     fn skuld_task(bd: &'static Requests, id: &str, description: &str) -> String {
+        let row = serde_json::json!({"id": id, "description": description});
+        skuld_task_of(bd, id, row.to_string())
+    }
+
+    fn skuld_task_of(bd: &'static Requests, id: &str, claimed_raw: String) -> String {
         let vars = [("RUNE_PERMISSIONS".to_string(), "enforced".to_string())];
         let rune = Rune::from_vars("skuld", &vars.into_iter().collect());
         rendered_task(&BlockedLc("sp-dep"), "spira", rune, |r| {
@@ -6159,7 +6164,7 @@ pub(crate) mod verdict_run {
             .unwrap();
             r.d.bd = bd;
             r.s.bead = id.into();
-            r.s.claimed_raw = serde_json::json!({"id": id, "description": description}).to_string();
+            r.s.claimed_raw = claimed_raw;
             r.write_prompt(Path::new("w"), 0, "", "", "", &[])
         })
     }
@@ -6187,6 +6192,17 @@ pub(crate) mod verdict_run {
             "{task}"
         );
         assert!(task.contains("fixes the gaps"), "{task}");
+    }
+
+    #[test_id(tq5mhgi)]
+    #[test]
+    fn an_unreadable_request_is_not_briefed_as_one_with_no_chain() {
+        static BD: Requests = Requests(Ok(CHAIN));
+        let task = skuld_task_of(&BD, "sp-third", String::new());
+        assert!(
+            task.contains("cannot be listed: sp-third's body could not be read"),
+            "{task}"
+        );
     }
 
     #[test_id(td6w1wf)]

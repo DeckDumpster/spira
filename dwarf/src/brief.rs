@@ -1797,6 +1797,7 @@ mod tests {
         }
         for barred in [
             "work source-verdict show",
+            "work source-verdict show --part 1 --packet p-1",
             "work source-verdict match",
             "work source-verdict gaps 2",
             "git log -1 --oneline local/main",
