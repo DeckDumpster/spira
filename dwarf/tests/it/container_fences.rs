@@ -78,8 +78,13 @@ const DRILL_GRAFANA: &str = r#"#!/bin/bash
 store="$1"
 mkdir -p "$STUB_DRILL"
 touch "$STUB_DRILL/$store.samples"
+unreachable=""
+! tr '\0' '\n' < "$STUB_RUNS/$store.args" | grep -qx -- -httpListenAddr=:8429 || unreachable=1
 while read -r uid address metric threshold; do
-    if [ "$metric" != - ]; then
+    name="$uid"
+    if [ -n "$unreachable" ]; then
+        name=DatasourceError
+    elif [ "$metric" != - ]; then
         over=""
         while read -r series value _; do
             case "$series" in "$metric"|"$metric{"*) [ "$value" -le "$threshold" ] || over=1 ;; esac
@@ -87,14 +92,13 @@ while read -r uid address metric threshold; do
         [ -n "$over" ] || continue
     fi
     printf '/%s {"alerts":[{"status":"firing","labels":{"alertname":"%s"},"generatorURL":"http://g/alerting/grafana/%s/view?orgId=1"}]}\n' \
-        "$address" "$uid" "$uid" >> "$STUB_DRILL/$store.heard"
+        "$address" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
 done < "$STUB_RULES"
 if [ -p "$STUB_READING" ]; then exec 9>"$STUB_READING"; echo "$$" >&9; fi
 "#;
 const RULES: &str = "\
 spira-forge-calls-without-a-cause SPIRA_ALARM_URL spira_gh_api_calls 0
-spira-forge-issue-delivery-over-bound SPIRA_ALARM_URL spira_runtime_forge_delivery_to_act_seconds 10
-spira-forge-check-delivery-over-bound SPIRA_ALARM_URL spira_runtime_forge_delivery_to_act_seconds 10
+spira-forge-delivery-over-bound SPIRA_ALARM_URL spira_runtime_forge_delivery_to_act_seconds 10
 spira-gate-unit-test-recompiled SPIRA_ALARM_URL spira_gate_unit_test_recompiled_total 0
 spira-restart-downtime-over-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
 spira-restart-downtime-without-bound SPIRA_ALARM_URL spira_release_restart_downtime_seconds 0
@@ -1765,5 +1769,34 @@ fn the_sweep_removes_an_orphaned_drills_containers_and_keeps_a_live_drills() {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(rig.state(), vec![live]);
         rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tl1gk82)]
+#[test]
+fn an_unreachable_store_drill_starts_the_store_elsewhere_writes_nothing_and_passes_on_the_error() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        let file = "spira/metrics/alert-drills/spira-gate-unit-test-recompiled.toml";
+        write(rig.tree.join(file), "store = \"unreachable\"\n");
+        rig.commit(file);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            drilled(&out).contains("spira-gate-unit-test-recompiled "),
+            "{out}"
+        );
+        let calls = rig.calls();
+        let store = calls
+            .iter()
+            .find(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("-v0 "))
+            .unwrap_or_else(|| panic!("no store: {calls:?}"));
+        assert!(store.contains("-httpListenAddr=:8429"), "{store}");
+        assert!(
+            !calls.iter().any(|c| c.contains("/tmp/samples")),
+            "{calls:?}"
+        );
+        rig.assert_nothing_left();
     }
 }
