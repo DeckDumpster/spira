@@ -2604,6 +2604,49 @@ fn config_for_a_tree_has_its_delta_applied_and_a_key_without_an_entry_stays_abse
     );
 }
 
+#[test_id(t5kf912)]
+#[test]
+fn a_key_a_tree_adds_reaches_a_config_that_lacks_it_only_through_its_delta() {
+    let w = World::with_git(delta_git(""));
+    let spec = w.cfg.toml_spec().unwrap();
+    let releases = w.cfg.releases.display().to_string();
+    let base = format!("[spira]\nid_prefix = \"sp\"\nreleases = \"{releases}\"\n");
+    file(Path::new(&spec), &base);
+    let tree = w.cfg.releases.join("head-tree");
+    file(
+        &tree.join("spira/conf.d/SPIRA_NEW_PING_URL"),
+        "TYPE=string\nDOC=a key with no default\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT.\nSPIRA_CONF_DEFAULT_EOF\n",
+    );
+    fs::create_dir_all(tree.join("spira/conf.toml.d")).unwrap();
+    let registry = spira_config::registry::Registry::from_dirs(&tree.join("spira")).unwrap();
+    // The head's own registry, as the head's release resolves: this binary's does not know the key.
+    let refusals = |spec: &str| {
+        let text = fs::read_to_string(spec).unwrap();
+        let (doc, _) = spira_config::validate_with(&text, &registry).unwrap();
+        spira_config::resolve::undeclared_refusals(&doc, &registry.keys).unwrap()
+    };
+    let entry = tree.join("spira/config-delta.d/a.toml");
+    file(&entry, "[spira]\nnew_ping_url = \"\"\n");
+    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree)
+        .unwrap()
+        .expect("the tree has a delta");
+    let left = refusals(&staged);
+    let _ = fs::remove_dir_all(dir);
+    assert!(left.is_empty(), "{left:?}");
+
+    fs::remove_file(&entry).unwrap();
+    let staged = config_delta::staged_for_tree(&spec, &tree).unwrap();
+    let left = refusals(staged.as_ref().map_or(&spec, |(_, s)| s));
+    if let Some((dir, _)) = staged {
+        let _ = fs::remove_dir_all(dir);
+    }
+    assert!(
+        left.iter()
+            .any(|l| l.contains("SPIRA_NEW_PING_URL is not declared")),
+        "{left:?}"
+    );
+}
+
 #[test_id(tfxagql)]
 #[test]
 fn a_key_the_delta_removes_still_resolves_under_the_registry_that_requires_it() {

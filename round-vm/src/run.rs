@@ -1296,11 +1296,13 @@ test_phase_red() {
     } > "$json"
 }
 phase release
-# The round's one source of config: the tree's complete fixture, with this VM's own paths
-# declared over it. Nothing here is searched for or defaulted: a tree's binaries build every
-# child PATH from the declared release and `path`, never from this script's own PATH, so the
-# VM's dolt and cargo (outside the release) are declared here.
+# The round's one source of config: the round base's complete fixture, with this VM's own paths
+# declared over it. Not the merged tree's: a key the round adds must reach config only through
+# the head's delta, as it reaches production. Nothing here is searched for or defaulted: a
+# tree's binaries build every child PATH from the declared release and `path`, never from this
+# script's own PATH, so the VM's dolt and cargo (outside the release) are declared here.
 mkdir -p "$HOME/round-work/.runtime/spira" "$HOME/round-scratch"
+git -C "$HOME/round-work" show origin/base:spira/testlib/complete.toml > "$HOME/round-base-complete.toml" || { echo "round-vm: cannot read spira/testlib/complete.toml from the round's base" >&2; exit 2; }
 cat > "$HOME/round-config.toml" <<ROUNDCFG
 [spira]
 run = "$HOME/round-work/.runtime/spira"   # where REMOTE_RESULTS pulls batch-results from
@@ -1320,7 +1322,7 @@ $testenv_limits
 path = "$HOME/round-work"
 base = "origin/base"
 ROUNDCFG
-export SPIRA_TOML="$HOME/round-work/spira/testlib/complete.toml:$HOME/round-config.toml"
+export SPIRA_TOML="$HOME/round-base-complete.toml:$HOME/round-config.toml"
 SPIRA_TOML="$(target/release/release config-stage "$HOME/round-work")" || { echo "round-vm: CONFIG-DELTA: RED — the head's config delta does not apply on the merged tree" >&2; exit 4; }
 # A layer can name a file in round-work, which an attribution rerun checks out over; the legs read a copy.
 frozen="$HOME/round-config.d"; rm -rf "$frozen"; mkdir -p "$frozen"
@@ -7837,6 +7839,50 @@ mod tests {
         }
     }
 
+    #[test_id(t8leb4a)]
+    #[test]
+    fn the_delta_is_staged_over_the_round_bases_fixture_not_the_merged_trees() {
+        let read_base = REMOTE_SCRIPT
+            .lines()
+            .find(|l| l.starts_with("git -C \"$HOME/round-work\" show origin/base:"))
+            .expect("the fixture is read from the base tree");
+        let from = REMOTE_SCRIPT.find("export SPIRA_TOML=").unwrap();
+        let to = REMOTE_SCRIPT.find("# A layer can name a file").unwrap();
+        let d = crate::testutil::TempDir::new();
+        let fixture = d.path().join("round-work/spira/testlib");
+        std::fs::create_dir_all(&fixture).unwrap();
+        std::fs::write(fixture.join("complete.toml"), "merged\n").unwrap();
+        let bin = d.path().join("round-work/target/release");
+        std::fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(
+            bin.join("release"),
+            "#!/bin/sh\ncat \"${SPIRA_TOML%%:*}\" >&2\nprintf %s \"$SPIRA_TOML\"\n",
+        );
+        testkit::write_exe(
+            d.path().join("git"),
+            "#!/bin/sh\n[ \"$3 $4\" = 'show origin/base:spira/testlib/complete.toml' ] && echo base\n",
+        );
+        let out = std::process::Command::new("bash")
+            .args([
+                "-c",
+                &format!(
+                    "set -euo pipefail\ncd \"$HOME/round-work\"\n{read_base}\n{}",
+                    &REMOTE_SCRIPT[from..to]
+                ),
+            ])
+            .env_clear()
+            .env("HOME", d.path())
+            .env(
+                "PATH",
+                format!("{}:{}", d.path().display(), system_paths::SYSTEM_PATH_MIN),
+            )
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(err, "base\n", "the first layer config-stage is handed");
+    }
+
     #[test_id(tl3wm54)]
     #[test]
     fn a_config_delta_that_does_not_apply_ends_the_pass_red_not_as_a_harness_fault() {
@@ -7860,7 +7906,7 @@ mod tests {
             .collect();
         for used in [
             format!("bash {}", round_reads::CONF_GEN),
-            format!("$HOME/round-work/{}:", round_reads::FIXTURE),
+            format!("show origin/base:{}", round_reads::FIXTURE),
             format!("{} --around cargo", round_reads::SANDBOX_RUNNER),
         ] {
             assert!(
@@ -7874,7 +7920,7 @@ mod tests {
     #[test]
     fn the_heads_config_delta_is_staged_before_the_release_build_reads_config() {
         let export = REMOTE_SCRIPT
-            .find("export SPIRA_TOML=\"$HOME/round-work/spira/testlib/complete.toml:")
+            .find("export SPIRA_TOML=\"$HOME/round-base-complete.toml:")
             .unwrap();
         let stage = REMOTE_SCRIPT
             .find("release config-stage \"$HOME/round-work\"")
@@ -9845,12 +9891,10 @@ mod tests {
     #[test]
     fn the_rounds_config_layers_survive_a_later_checkout_of_the_survivors_tree() {
         let from = REMOTE_SCRIPT
-            .find("export SPIRA_TOML=\"$HOME/round-work/spira/testlib/complete.toml:")
+            .find("export SPIRA_TOML=\"$HOME/round-base-complete.toml:")
             .unwrap();
         let to = REMOTE_SCRIPT.find("SPIRA_HOME=\"$HOME/round-work/spira\" SPIRA_TOML=\"$SPIRA_TOML\" target/release/spira-config validate").unwrap();
         let d = crate::testutil::TempDir::new();
-        let fixture = d.path().join("round-work/spira/testlib");
-        std::fs::create_dir_all(&fixture).unwrap();
         std::fs::create_dir_all(d.path().join("round-work/target/release")).unwrap();
         let complete = std::fs::read_to_string(
             spira_config::resolve::locate_home_for_process()
@@ -9858,7 +9902,8 @@ mod tests {
                 .join("testlib/complete.toml"),
         )
         .unwrap();
-        std::fs::write(fixture.join("complete.toml"), &complete).unwrap();
+        let base_fixture = d.path().join("round-base-complete.toml");
+        std::fs::write(&base_fixture, &complete).unwrap();
         std::fs::write(
             d.path().join("round-config.toml"),
             "[spira]\nrun = \"/vm/run\"\n",
@@ -9890,7 +9935,7 @@ mod tests {
             .filter(|l| !l.starts_with("lc_ship_secs"))
             .map(|l| format!("{l}\n"))
             .collect();
-        std::fs::write(fixture.join("complete.toml"), without_key).unwrap();
+        std::fs::write(&base_fixture, without_key).unwrap();
         let declared = spira_config::load(std::path::Path::new(&spec))
             .unwrap()
             .spira
