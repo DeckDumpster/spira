@@ -31,6 +31,10 @@ after it stops, and allows 900 seconds for the start because a restore copies th
 `dolt-persist.service` runs `store-persist run` and is installed only when
 `SPIRA_DOLT_DURABLE` is set.
 
+The unit's two serve steps need no persist config: `serve-prepare` derives the config Dolt is given and clears
+a stale socket, and `await-socket` holds the start until Dolt binds that socket. It fails as soon as the process
+systemd names in `MAINPID` exits, and refuses to wait when it is named none.
+
 | Config key | Meaning |
 |---|---|
 | `SPIRA_DOLT_DATA` | The data directory the server serves. |

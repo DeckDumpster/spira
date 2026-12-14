@@ -1304,7 +1304,10 @@ fn the_daemon_pushes_a_lag_that_grows_while_its_passes_fail() {
 }
 
 mod ready {
-    use crate::ready::{prepare, socket_of, verdict, watched_socket, Outcome, SocketWatch};
+    use crate::ready::{
+        await_ready, main_pid, prepare, socket_of, verdict, watched_socket, Outcome, ProcessWatch,
+        SocketWatch,
+    };
     use std::fs;
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixListener;
@@ -1332,6 +1335,90 @@ mod ready {
         );
     }
 
+    /// A forked child that stays until `release` is called; it execs nothing.
+    struct Child {
+        pid: libc::pid_t,
+        hold: Option<std::os::fd::OwnedFd>,
+    }
+
+    impl Child {
+        fn spawn() -> Child {
+            use std::os::fd::AsRawFd;
+            let (rd, wr) = pipe();
+            // SAFETY: the child calls only close, read and _exit, all async-signal-safe.
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "fork");
+            if pid == 0 {
+                let mut b = 0u8;
+                // SAFETY: as above; both descriptors are the child's copies.
+                unsafe {
+                    libc::close(wr.as_raw_fd());
+                    libc::read(rd.as_raw_fd(), std::ptr::addr_of_mut!(b).cast(), 1);
+                    libc::_exit(1);
+                }
+            }
+            Child {
+                pid,
+                hold: Some(wr),
+            }
+        }
+
+        fn release(&mut self) {
+            if let Some(hold) = self.hold.take() {
+                stop_now(&hold);
+            }
+        }
+
+        fn reap(&mut self) {
+            self.release();
+            // SAFETY: a null status pointer is allowed; the pid is this test's own child.
+            assert_eq!(
+                unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) },
+                self.pid
+            );
+        }
+    }
+
+    /// Runs `wait` with a stop that fires after one second, so a wait that misses its event ends.
+    fn within_a_second<T>(wait: impl FnOnce(std::os::fd::BorrowedFd<'_>) -> T) -> T {
+        let (rd, wr) = pipe();
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let deadline = std::time::Duration::from_secs(1);
+                if over.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    stop_now(&wr);
+                }
+            });
+            let outcome = wait(rd.as_fd());
+            drop(done);
+            outcome
+        })
+    }
+
+    fn wait_within_a_second(watch: &mut SocketWatch, main: &ProcessWatch) -> Outcome {
+        within_a_second(|stop| watch.wait(stop, main).unwrap())
+    }
+
+    /// The step as the unit runs it, over a served config naming `dir`'s socket.
+    fn step_within_a_second(dir: &TempDir, mainpid: Option<libc::pid_t>) -> Result<(), String> {
+        let served = dir.path().join("served.yaml");
+        let sock = dir.path().join("dolt.sock");
+        fs::write(
+            &served,
+            format!("listener:\n  socket: {}\n", sock.display()),
+        )
+        .unwrap();
+        let mainpid = mainpid.map(|p| p.to_string());
+        within_a_second(|stop| await_ready(mainpid.as_deref(), &served, stop))
+    }
+
+    /// Waits on a main process that outlives the wait: this test's own.
+    fn wait_alive(watch: &mut SocketWatch, stop: std::os::fd::BorrowedFd<'_>) -> Outcome {
+        let main = ProcessWatch::arm(std::process::id() as libc::pid_t).unwrap();
+        watch.wait(stop, &main).unwrap()
+    }
+
     #[test_id(tx7q2m4)]
     #[test]
     fn the_store_is_ready_when_the_socket_is_created_after_the_watch_is_armed() {
@@ -1340,7 +1427,7 @@ mod ready {
         let (rd, _wr) = pipe();
         let mut watch = SocketWatch::arm(&sock).unwrap();
         let _bound = UnixListener::bind(&sock).unwrap();
-        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Ready);
+        assert_eq!(wait_alive(&mut watch, rd.as_fd()), Outcome::Ready);
     }
 
     #[test_id(tn3v8k1)]
@@ -1351,7 +1438,7 @@ mod ready {
         let _bound = UnixListener::bind(&sock).unwrap();
         let (rd, _wr) = pipe();
         let mut watch = SocketWatch::arm(&sock).unwrap();
-        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Ready);
+        assert_eq!(wait_alive(&mut watch, rd.as_fd()), Outcome::Ready);
     }
 
     #[test_id(tw5d9b6)]
@@ -1364,7 +1451,94 @@ mod ready {
         fs::write(dir.path().join("dolt.sock.lock"), "").unwrap();
         fs::write(dir.path().join("other.sock"), "").unwrap();
         stop_now(&wr);
-        assert_eq!(watch.wait(rd.as_fd()).unwrap(), Outcome::Stopped);
+        assert_eq!(wait_alive(&mut watch, rd.as_fd()), Outcome::Stopped);
+    }
+
+    #[test_id(tuid54l)]
+    #[test]
+    fn a_server_that_exits_before_binding_ends_the_wait_and_fails_the_start_naming_the_exit() {
+        let dir = TempDir::new("ready-exit");
+        let mut server = Child::spawn();
+        let main = ProcessWatch::arm(server.pid).unwrap();
+        let mut watch = SocketWatch::arm(&dir.path().join("dolt.sock")).unwrap();
+        server.release();
+        let outcome = wait_within_a_second(&mut watch, &main);
+        server.reap();
+        assert_eq!(outcome, Outcome::Exited);
+        assert!(verdict(Ok(outcome))
+            .unwrap_err()
+            .contains("exited before it bound its listeners"));
+    }
+
+    #[test_id(theao3a)]
+    #[test]
+    fn a_server_already_exited_when_the_watch_is_armed_counts_as_an_exit() {
+        let dir = TempDir::new("ready-gone");
+        let mut server = Child::spawn();
+        server.reap();
+        let main = ProcessWatch::arm(server.pid).unwrap();
+        let mut watch = SocketWatch::arm(&dir.path().join("dolt.sock")).unwrap();
+        assert_eq!(wait_within_a_second(&mut watch, &main), Outcome::Exited);
+    }
+
+    #[test_id(t8anbb1)]
+    #[test]
+    fn a_server_that_stays_up_and_binds_is_ready() {
+        let dir = TempDir::new("ready-alive");
+        let sock = dir.path().join("dolt.sock");
+        let mut server = Child::spawn();
+        let main = ProcessWatch::arm(server.pid).unwrap();
+        let mut watch = SocketWatch::arm(&sock).unwrap();
+        let _bound = UnixListener::bind(&sock).unwrap();
+        let outcome = wait_within_a_second(&mut watch, &main);
+        server.reap();
+        assert_eq!(outcome, Outcome::Ready);
+    }
+
+    #[test_id(ttz4kbd)]
+    #[test]
+    fn the_start_step_fails_on_the_exit_of_the_process_it_is_named() {
+        let dir = TempDir::new("step-exit");
+        let mut server = Child::spawn();
+        server.release();
+        let result = step_within_a_second(&dir, Some(server.pid));
+        server.reap();
+        assert!(result
+            .unwrap_err()
+            .contains("exited before it bound its listeners"));
+    }
+
+    #[test_id(t358xpp)]
+    #[test]
+    fn the_start_step_is_ready_when_the_named_process_is_up_and_the_served_socket_bound() {
+        let dir = TempDir::new("step-ready");
+        let _bound = UnixListener::bind(dir.path().join("dolt.sock")).unwrap();
+        let mut server = Child::spawn();
+        let result = step_within_a_second(&dir, Some(server.pid));
+        server.reap();
+        result.unwrap();
+    }
+
+    #[test_id(tp7nnkk)]
+    #[test]
+    fn the_start_step_named_no_process_refuses_though_the_socket_is_bound() {
+        let dir = TempDir::new("step-unnamed");
+        let _bound = UnixListener::bind(dir.path().join("dolt.sock")).unwrap();
+        assert!(step_within_a_second(&dir, None)
+            .unwrap_err()
+            .contains("MAINPID"));
+    }
+
+    #[test_id(t564n0l)]
+    #[test]
+    fn a_step_that_is_given_no_main_process_refuses() {
+        assert_eq!(main_pid(Some("42")).unwrap(), 42);
+        for unusable in [None, Some(""), Some("0"), Some("-1"), Some("dolt")] {
+            assert!(
+                main_pid(unusable).unwrap_err().contains("MAINPID"),
+                "{unusable:?}"
+            );
+        }
     }
 
     #[test_id(tj2h6p0)]
