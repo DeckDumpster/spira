@@ -416,5 +416,6 @@ mod tests {
         assert_eq!((job.round_sha.as_str(), job.ctr_fit_secs), ("abc", 5));
         assert_eq!(job.components, ["clippy"]);
         assert_eq!(job.members, ["m"]);
+        assert!(!job.tailscale);
     }
 }
