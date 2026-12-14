@@ -2423,6 +2423,40 @@ pub(crate) fn git(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// The bare repository a pass's scripts clone from.
+pub(crate) struct BareMirror(pub PathBuf);
+
+impl BareMirror {
+    pub fn init(&self) -> Result<(), String> {
+        if !self.0.is_dir() {
+            git(&["init", "--quiet", "--bare", &self.0.to_string_lossy()])?;
+        }
+        Ok(())
+    }
+
+    /// Points the mirror's `to` at `from` in the checkout `tree`.
+    pub fn fetch(&self, tree: &Path, from: &str, to: &str) -> Result<(), String> {
+        self.git(&[
+            "fetch",
+            "--quiet",
+            &tree.to_string_lossy(),
+            &format!("+{from}:{to}"),
+        ])
+        .map(drop)
+    }
+
+    pub fn drop_ref(&self, name: &str) -> Result<(), String> {
+        self.git(&["update-ref", "-d", name]).map(drop)
+    }
+
+    pub fn git(&self, args: &[&str]) -> Result<String, String> {
+        let dir = self.0.to_string_lossy();
+        let mut all = vec!["--git-dir", &dir];
+        all.extend_from_slice(args);
+        git(&all)
+    }
+}
+
 /// The addresses on each line of `ip -br addr`, prefix lengths stripped.
 fn host_addresses(ip_br_addr: &str) -> Vec<String> {
     ip_br_addr
@@ -2676,19 +2710,9 @@ impl Host for GitHost {
             ));
         }
         fs::create_dir_all(&self.state_dir).map_err(|e| e.to_string())?;
-        let mirror = self.state_dir.join("mirror.git");
-        let m = mirror.to_string_lossy().to_string();
-        if !mirror.is_dir() {
-            git(&["init", "--quiet", "--bare", &m])?;
-        }
-        git(&[
-            "--git-dir",
-            &m,
-            "fetch",
-            "--quiet",
-            &tree.to_string_lossy(),
-            &format!("+HEAD:{round_ref}"),
-        ])?;
+        let mirror = BareMirror(self.state_dir.join("mirror.git"));
+        mirror.init()?;
+        mirror.fetch(tree, "HEAD", round_ref)?;
 
         let pidfile = self.state_dir.join("git-daemon.pid");
         let pid = fs::read_to_string(&pidfile)
@@ -2776,34 +2800,14 @@ impl Host for GitHost {
     }
 
     fn drop_round_ref(&self, round_ref: &str) {
-        let m = self
-            .state_dir
-            .join("mirror.git")
-            .to_string_lossy()
-            .to_string();
-        let _ = git(&["--git-dir", &m, "update-ref", "-d", round_ref]);
+        let _ = BareMirror(self.state_dir.join("mirror.git")).drop_ref(round_ref);
     }
 
     fn mirror_ref(&self, tree: &Path, branch: &str, as_ref: &str) -> Result<String, String> {
-        let m = self
-            .state_dir
-            .join("mirror.git")
-            .to_string_lossy()
-            .to_string();
-        git(&[
-            "--git-dir",
-            &m,
-            "fetch",
-            "--quiet",
-            &tree.to_string_lossy(),
-            &format!("+{branch}:refs/heads/{as_ref}"),
-        ])?;
-        git(&[
-            "--git-dir",
-            &m,
-            "rev-parse",
-            &format!("refs/heads/{as_ref}^{{tree}}"),
-        ])
+        let mirror = BareMirror(self.state_dir.join("mirror.git"));
+        let to = format!("refs/heads/{as_ref}");
+        mirror.fetch(tree, branch, &to)?;
+        mirror.git(&["rev-parse", &format!("{to}^{{tree}}")])
     }
 }
 

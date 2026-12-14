@@ -62,6 +62,27 @@ echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -e "$EX/down-at-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 # One call, held until the test writes to the gate.
 if mv "$EX/pause-$verb-$a_round" "$EX/gate" 2>/dev/null; then exec 3<>"$EX/gate"; touch "$EX/paused"; timeout 60 head -n1 <&3 >/dev/null; exec 3<&-; fi
+# The adapter that delegates to the stock worker: the site places the checkouts and names them.
+if [ -e "$EX/worker" ]; then
+  worker() { @ROUND_VM_DIR@/round-vm worker "$@"; }
+  job() { if [ -e "$EX/foreign-contract" ]; then jq -c '.contract="0ld"'; else cat; fi; }
+  batch() {
+    base=; [ -d "$EX/trees/base" ] && base="--base $EX/trees/base"
+    mkdir -p "$EX/cargo"
+    job | worker batch --checkout "$EX/trees/round" $base --home "$EX/work" --cargo-home "$EX/cargo"
+  }
+  case $verb in
+  image) PATH="$EX/imagebin:/usr/bin:/bin" worker image --tag "$a_tag"; exit $? ;;
+  prepare) rm -rf "$EX/trees/$a_name"; mkdir -p "$EX/trees"
+    git clone -q "$a_tree" "$EX/trees/$a_name" && git -C "$EX/trees/$a_name" checkout -q --detach "$a_commit" || exit 1
+    [ ! -e "$EX/wrong-commit" ] || git -C "$EX/trees/$a_name" -c user.name=t -c user.email=t@example commit -q --allow-empty -m other
+    exit 0 ;;
+  run) batch; exit $? ;;
+  start) p="$EX/passes/$a_round"; mkdir -p "$p"; touch "$p/started"
+    batch > "$EX/work/round-pass.log" 2>&1; echo "finished $?" > "$p/state"; exit 0 ;;
+  attr) job | worker attr --checkout "$EX/trees/$a_name" --home "$EX/work" 2>"$EX/attr.err"; exit $? ;;
+  esac
+fi
 case $verb in
 driver) [ -e "$EX/driver" ] || exit 1; cat "$EX/driver" ;;
 image) if [ -e "$EX/images/$a_tag" ]; then echo present; else echo absent; fi ;;
@@ -230,6 +251,7 @@ impl Fixture {
                 ("SPIRA_RUN", run.to_str().unwrap()),
                 ("SPIRA_ROUND_VM_STATE_DIR", state.to_str().unwrap()),
                 ("SPIRA_TESTENV_NETWORK", "offline"),
+                ("SPIRA_ROUND_VM_HOST_ADDR", "127.0.0.1"),
                 (
                     "SPIRA_REPO_MAP",
                     f.dir.path().join("repos").to_str().unwrap(),
@@ -1831,4 +1853,374 @@ fn a_pass_that_produces_no_release_passes_without_binaries() {
     let spec = f.policy_spec("registered bytes");
     run(&["--policy-run", spec.to_str().unwrap()]);
     assert!(!f.executor().join("work/round-bins").exists());
+}
+
+/// An executor whose adapter hands `run`, `start`, `attr` and `image` to the built worker.
+fn delegating(name: &str) -> Fixture {
+    let f = Fixture::new(name);
+    put(&f.executor(), "worker");
+    std::fs::create_dir_all(f.executor().join("imagebin")).unwrap();
+    testkit::write_exe(
+        f.executor().join("imagebin/podman"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = image ] || exit 0\nfor ref; do :; done\n[ -e {:?}/\"${{ref##*:}}\" ] && exit 0\necho \"Error: $ref: image not known\" >&2; exit 125\n",
+            f.executor().join("images")
+        ),
+    );
+    f
+}
+
+fn assert_contract_refusal(f: &Fixture, out: &Output) {
+    let text = said(out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    for part in [
+        "0ld",
+        &contract_of(&installed_driver()),
+        "install a round driver",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(
+        !f.executor().join("work/round-script.log").exists(),
+        "{text}"
+    );
+    assert!(!f.executor().join("work/mirror.git").exists(), "{text}");
+}
+
+#[test_id(tmxqfzv)]
+#[test]
+fn the_worker_refuses_a_run_or_start_job_of_another_contract_before_any_stage() {
+    for (name, pass) in [
+        ("exec-worker-old-run", None),
+        ("exec-worker-old-start", Some(PASS)),
+    ] {
+        let f = delegating(name);
+        f.present_image();
+        put(&f.executor(), "foreign-contract");
+        let args: Vec<&str> = pass.iter().flat_map(|p| ["--pass-id", p]).collect();
+        let out = f.run(&args);
+        assert_contract_refusal(&f, &out);
+    }
+}
+
+/// Runs the controller's attribution spool for one job and returns its `.done` and the output.
+fn attribute(f: &Fixture, build: &str) -> (String, String) {
+    let spool = f.dir.path().join("spool");
+    for d in ["req", "res"] {
+        std::fs::create_dir_all(spool.join(d)).unwrap();
+    }
+    let branch = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    std::fs::write(
+        spool.join("req/j1.req"),
+        format!("branch={branch}\nsuites=a\nbuild={build}\n"),
+    )
+    .unwrap();
+    let (tree, results, log) = (f.tree(), f.results(), f.dir.path().join("attr.log"));
+    let mut command = f.command(&[
+        "run",
+        tree.to_str().unwrap(),
+        "--round-repo",
+        REPO,
+        "--results-dir",
+        results.to_str().unwrap(),
+        "--attr-spool",
+        spool.to_str().unwrap(),
+        "--no-corpus",
+    ]);
+    command.stderr(std::fs::File::create(&log).unwrap());
+    let mut child = testkit::ChildGuard::spawn(&mut command);
+    let done = testkit::await_file(&spool.join("res/j1.done"), CAP, |p| {
+        std::fs::read_to_string(p).ok()
+    });
+    put(&spool, "close");
+    child.kill();
+    (done, std::fs::read_to_string(log).unwrap_or_default())
+}
+
+#[test_id(tppuqhw)]
+#[test]
+fn the_worker_refuses_an_attribution_job_of_another_contract_before_any_stage() {
+    let f = delegating("exec-worker-old-attr");
+    f.present_image();
+    put(&f.executor(), "foreign-contract");
+    let (done, log) = attribute(&f, "artifacts");
+    assert_eq!(done.trim(), "rc=2", "{log}");
+    // The controller keeps an attribution rerun's stderr to itself; the executor's copy has it.
+    let err = std::fs::read_to_string(f.executor().join("attr.err")).unwrap();
+    for part in [
+        "0ld",
+        &contract_of(&installed_driver()),
+        "install a round driver",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert!(!f.executor().join("work/mirror.git").exists(), "{log}");
+}
+
+#[test_id(tnl6m9t)]
+#[test]
+fn an_attribution_job_run_by_the_worker_leaves_its_results_under_attr_results() {
+    let f = delegating("exec-worker-attr");
+    f.present_image();
+    // What the batch pass leaves in the home for a rerun: its clone, its testenv and launcher.
+    let home = f.executor().join("work");
+    testkit::git(
+        &home,
+        &["clone", "-q", f.tree().to_str().unwrap(), "round-work"],
+    );
+    std::fs::create_dir_all(home.join("round-work/target/release")).unwrap();
+    testkit::write_exe(
+        home.join("round-work/target/release/testenv"),
+        "#!/bin/sh\necho ok > \"$SPIRA_BATCH_RESULTS/a.result\"\n",
+    );
+    put(&home, "round-launcher.env");
+    let (done, log) = attribute(&f, "artifacts");
+    assert_eq!(done.trim(), "rc=0", "{log}");
+    assert!(home.join("attr-results/j1/a.result").is_file(), "{log}");
+    let refs = testkit::git(&home.join("mirror.git"), &["for-each-ref"]);
+    assert!(!refs.contains("attr-j1"), "{refs}");
+    assert!(
+        f.dir.path().join("spool/res/j1/a.result").is_file(),
+        "{log}"
+    );
+}
+
+#[test_id(tj9ma49)]
+#[test]
+fn a_policy_pass_run_by_the_worker_leaves_ci_result_where_fetch_reads_it() {
+    for (name, pass) in [
+        ("exec-worker-policy", None),
+        ("exec-worker-policy-start", Some(PASS)),
+    ] {
+        let f = delegating(name);
+        f.present_image();
+        let policy = spira_config::check_policy::CheckPolicy::parse(
+            REPO,
+            "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"i\"\n[[round_check]]\nname = \"slow\"\nargv = [\"sh\", \"-c\", \"echo ran in $PWD\"]\nimage = \"img:1\"\nneeds = [\"sh\"]\n",
+        )
+        .unwrap();
+        let spec = f.dir.path().join("policy-run.json");
+        std::fs::write(&spec, serde_json::to_string(&policy.round_run()).unwrap()).unwrap();
+        let args: Vec<&str> = pass.iter().flat_map(|p| ["--pass-id", p]).collect();
+        let out = f.policy_run(&spec, &args);
+        assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+        let results = f
+            .executor()
+            .join("work/round-work/.runtime/spira/batch-results");
+        let ci = std::fs::read_to_string(results.join("ci.result")).unwrap();
+        assert!(ci.starts_with("ok "), "{ci}");
+        assert!(
+            f.results().join("check.slow.result").is_file(),
+            "{}",
+            said(&out)
+        );
+        assert!(f.executor().join("work/round-script.sh").is_file());
+    }
+}
+
+#[test_id(t2w5x9e)]
+#[test]
+fn the_worker_answers_image_as_the_adapter_verb_must() {
+    let f = delegating("exec-worker-image");
+    let out = f.image_check(REPO);
+    let line = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(line.starts_with("absent "), "{}", said(&out));
+    put(
+        &f.executor().join("images"),
+        line.split_whitespace().nth(1).unwrap(),
+    );
+    let out = f.image_check(REPO);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "present",
+        "{}",
+        said(&out)
+    );
+}
+
+#[test_id(tu2jynu)]
+#[test]
+fn a_checkout_at_another_commit_than_the_jobs_is_refused_before_any_stage() {
+    let f = delegating("exec-worker-head");
+    f.present_image();
+    put(&f.executor(), "wrong-commit");
+    let out = f.run(&[]);
+    let text = said(&out);
+    let sent = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    let held = testkit::git(&f.executor().join("trees/round"), &["rev-parse", "HEAD"]);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains(&sent) && text.contains(&held), "{text}");
+    assert!(
+        !f.executor().join("work/round-script.log").exists(),
+        "{text}"
+    );
+}
+
+#[test_id(t8z5dba)]
+#[test]
+fn a_signal_to_the_worker_ends_the_pass_it_started() {
+    let f = ready("exec-worker-signal");
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let sent = std::fs::read_to_string(f.executor().join("job.json")).unwrap();
+    let mut job: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    job["ci_entry"] =
+        "echo $$ > \"$HOME/entry.pid\"; touch \"$HOME/started\"; exec sleep 300".into();
+    job["ci_image"] = "-".into();
+    let (home, cargo) = (f.dir.path().join("pass"), f.dir.path().join("cargo"));
+    for d in [&home, &cargo] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let tree = f.tree();
+    let mut command = f.command(&[
+        "worker",
+        "batch",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+        "--cargo-home",
+        cargo.to_str().unwrap(),
+    ]);
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut worker = command.spawn().unwrap();
+    std::io::Write::write_all(
+        &mut worker.stdin.take().unwrap(),
+        job.to_string().as_bytes(),
+    )
+    .unwrap();
+    wait_for(&home.join("started"));
+    let entry: i32 = std::fs::read_to_string(home.join("entry.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signals a child this test spawned
+    unsafe { libc::kill(worker.id() as i32, libc::SIGTERM) };
+    assert_eq!(worker.wait().unwrap().code(), Some(128 + libc::SIGTERM));
+    assert!(!home.join("round-pass.group").exists());
+    // SAFETY: signal 0 sends nothing
+    let alive = unsafe { libc::kill(entry, 0) } == 0;
+    let stat = std::fs::read_to_string(
+        Path::new(system_paths::PROC)
+            .join(entry.to_string())
+            .join("stat"),
+    )
+    .unwrap_or_default();
+    assert!(
+        !alive || stat.contains(") Z "),
+        "the entry outlived the worker: {stat}"
+    );
+}
+
+/// The job the controller sends, as a delegating adapter's `run` would hand it on.
+fn sent_job(f: &Fixture) -> serde_json::Value {
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let sent = std::fs::read_to_string(f.executor().join("job.json")).unwrap();
+    serde_json::from_str(&sent).unwrap()
+}
+
+#[test_id(tjiohz7)]
+#[test]
+fn a_harness_job_checks_out_its_commit_and_the_base_in_the_pass_home() {
+    let f = ready("exec-worker-harness");
+    let mut job = sent_job(&f);
+    job["image_tag"] = serde_json::Value::Null;
+    let commit = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    let base = f.dir.path().join("base");
+    testkit::git(
+        f.dir.path(),
+        &["clone", "-q", f.tree().to_str().unwrap(), "base"],
+    );
+    testkit::git(&base, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let (home, cargo) = (f.dir.path().join("pass"), f.dir.path().join("cargo"));
+    std::fs::create_dir_all(cargo.join("bin")).unwrap();
+    // The preflight asks only that there is a cargo; the pass ends before it would run one.
+    testkit::write_exe(cargo.join("bin/cargo"), "#!/bin/sh\nexit 1\n");
+    let tree = f.tree();
+    let args = [
+        "worker",
+        "batch",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+        "--cargo-home",
+        cargo.to_str().unwrap(),
+    ];
+    let run = |extra: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend_from_slice(extra);
+        let mut command = f.command(&all);
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), job.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("--base is missing"), "{}", said(&out));
+    assert!(!home.exists(), "{}", said(&out));
+
+    let out = run(&["--base", base.to_str().unwrap()]);
+    // The fixture tree declares no flake, so the harness round stops once it has checked out.
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert!(said(&out).contains("flake.nix"), "{}", said(&out));
+    let at = |dir: &Path, rev: &str| testkit::git(dir, &["rev-parse", rev]);
+    assert_eq!(at(&home.join("round-work"), "HEAD"), commit);
+    assert_eq!(
+        at(&home.join("round-work"), "origin/base"),
+        at(&base, "HEAD")
+    );
+}
+
+#[test_id(tfxw75h)]
+#[test]
+fn a_host_setting_the_executors_config_lacks_is_refused_by_name() {
+    let f = ready("exec-worker-config");
+    let job = sent_job(&f);
+    let config = std::fs::read_to_string(f.dir.path().join("config.toml")).unwrap();
+    let without: String = config
+        .lines()
+        .filter(|l| !l.starts_with("round_vm_host_addr "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without.lines().count(), config.lines().count());
+    let lacking = f.dir.path().join("lacking.toml");
+    std::fs::write(&lacking, without).unwrap();
+    let (tree, home) = (f.tree(), f.dir.path().join("pass"));
+    let mut command = f.command(&[
+        "worker",
+        "attr",
+        "--checkout",
+        tree.to_str().unwrap(),
+        "--home",
+        home.to_str().unwrap(),
+    ]);
+    command
+        .env("SPIRA_TOML", &lacking)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let attr = serde_json::json!({"job": "j1", "name": "attr-j1", "suites": "a",
+        "build": "unit", "toolchain": null, "contract": job["contract"]});
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        attr.to_string().as_bytes(),
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.to_lowercase().contains("round_vm_host_addr"), "{text}");
+    assert!(!home.exists(), "{text}");
 }
