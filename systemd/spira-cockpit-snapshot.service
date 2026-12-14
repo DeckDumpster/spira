@@ -1,6 +1,6 @@
 [Unit]
 Description=Spira cockpit snapshot — publishes cockpit/snapshot, the ops document and the slots rows
-After=lc-serve.service spira-broker.service
+After=lc-serve.service spira-broker-@SPIRA_INSTANCE@.service
 Wants=lc-serve.service
 StartLimitIntervalSec=300
 StartLimitBurst=13
