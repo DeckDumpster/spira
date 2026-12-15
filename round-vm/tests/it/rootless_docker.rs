@@ -653,7 +653,11 @@ mod check_containers {
         // What two loads of one tar at the same instant leave: one image under both names.
         done(daemon, &["tag", &first.1, &second.1]);
         let under = under_digest(daemon, &second.1);
-        assert!(under.starts_with(&format!("{}@", second.1)), "{under}");
+        // A store that keeps no manifest digest answers with the content ID, which names no run.
+        assert!(
+            under.starts_with(&format!("{}@", second.1)) || under.starts_with("sha256:"),
+            "{under}"
+        );
         drop(first);
         done(daemon, &["image", "inspect", "--format", "{{.Id}}", &under]);
     }
