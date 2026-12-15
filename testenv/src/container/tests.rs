@@ -326,6 +326,7 @@ fn conf(root: &str) -> Conf {
         target_cap: 0,
         scratch_root: PathBuf::from("s"),
         keep_log: None,
+        retain: Vec::new(),
         pass_home: None,
         record_up: false,
     }
@@ -3306,4 +3307,215 @@ fn a_build_that_ends_red_leaves_no_working_container_and_no_stage() {
     let at = |want: &str| calls.iter().position(|c| c[0] == want);
     assert!(at("build") < at("rm"), "{calls:?}");
     assert_eq!(f.subdirs(Path::new("s")), ["image-build-901-2"]);
+}
+
+const CANDIDATE_REGISTRY: &str = "ghcr.io/org";
+
+fn tagged(tag: &str) -> String {
+    format!("localhost/spira-testenv:{tag}")
+}
+
+/// The store lists `rows` (tag, day created); the image id is `sha256:<tag>`.
+fn script_store(f: &Fake, docker: bool, rows: &[(String, u32)]) {
+    if docker {
+        let ids: Vec<String> = rows.iter().map(|(t, _)| format!("sha256:{t}")).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        let body: Vec<String> = rows
+            .iter()
+            .map(|(t, d)| {
+                format!("{{\"Id\":\"sha256:{t}\",\"RepoTags\":[\"{}\"],\"Size\":1,\"Created\":\"2026-12-{d:02}T00:00:00Z\"}}", tagged(t))
+            })
+            .collect();
+        f.when(&["image", "inspect"], 1, "");
+        f.when(&["ps", "-a", "-q", "--no-trunc"], 0, "");
+        f.when(
+            &[
+                "image",
+                "ls",
+                "-q",
+                "--no-trunc",
+                "--filter",
+                "reference=localhost/spira-testenv",
+            ],
+            0,
+            &format!("{}\n", ids.join("\n")),
+        );
+        f.when(
+            &[
+                "image",
+                "ls",
+                "-q",
+                "--no-trunc",
+                "--filter",
+                "dangling=true",
+            ],
+            0,
+            "",
+        );
+        let mut inspect = vec!["image", "inspect"];
+        inspect.extend(sorted.iter().map(String::as_str));
+        f.when(&inspect, 0, &format!("[{}]", body.join(",")));
+    } else {
+        let rows: Vec<(String, String, i64)> = rows
+            .iter()
+            .map(|(t, d)| (format!("sha256:{t}"), t.clone(), i64::from(*d) * 86400))
+            .collect();
+        let refs: Vec<(&str, &str, i64)> = rows
+            .iter()
+            .map(|(i, t, c)| (i.as_str(), t.as_str(), *c))
+            .collect();
+        f.when(&["image", "exists"], 1, "");
+        store_with(f, &refs);
+    }
+}
+
+fn rmi_names(f: &Fake) -> Vec<String> {
+    f.calls
+        .borrow()
+        .iter()
+        .filter(|c| c[0] == "rmi" || c[0] == "untag")
+        .flat_map(|c| c[1..].to_vec())
+        .collect()
+}
+
+/// Whether a removal call names the image tagged `tag`, by ref or by id.
+fn removes(f: &Fake, tag: &str) -> bool {
+    rmi_names(f)
+        .iter()
+        .any(|n| *n == tagged(tag) || *n == format!("sha256:{tag}"))
+}
+
+fn stage_two_candidates(docker: bool, registry: &str) {
+    let f = if docker { docker_fake() } else { Fake::new() };
+    harness(&f, "h");
+    f.with_spira_config_sibling("build/target/release/testenv");
+    let c = Conf {
+        registry: registry.into(),
+        ..conf("h")
+    };
+    let retain: Vec<String> = [
+        "--retain",
+        &tagged("active"),
+        "--retain",
+        &tagged("rollback"),
+    ]
+    .map(String::from)
+    .into();
+    let mut rows: Vec<(String, u32)> = [("active", 1), ("rollback", 2), ("c0", 5), ("c1", 6)]
+        .map(|(t, d)| (t.to_string(), d))
+        .into();
+    let mut previous = "c1".to_string();
+    let mut stale = vec!["c0".to_string()];
+    for (n, day) in [(1, 7), (2, 8)] {
+        f.file(
+            "h/spira/testenv/Containerfile",
+            &format!("FROM ubuntu:24.04\nRUN echo {n}\n"),
+        );
+        let tag = tag_of(&f, &c).unwrap();
+        rows.push((tag.clone(), day));
+        script_store(&f, docker, &rows);
+        f.calls.borrow_mut().clear();
+        let mut argv = args(&["image", "--tree", "h", "--keep-log", "kept/p.log"]);
+        argv.extend(retain.clone());
+        assert_eq!(
+            Driver { host: &f, conf: &c }.dispatch(&argv),
+            0,
+            "{:?}",
+            f.errs()
+        );
+        assert_eq!(registry.is_empty(), !f.calls_with("build").is_empty());
+        for pinned in ["active", "rollback", previous.as_str(), tag.as_str()] {
+            assert!(
+                !removes(&f, pinned),
+                "{pinned} stays: {:?}",
+                f.calls.borrow()
+            );
+        }
+        for gone in &stale {
+            assert!(
+                removes(&f, gone.as_str()),
+                "{gone} goes: {:?}",
+                f.calls.borrow()
+            );
+        }
+        rows.retain(|(t, _)| !stale.contains(t));
+        stale = vec![std::mem::replace(&mut previous, tag)];
+    }
+}
+
+#[test_id(tf5awf6)]
+#[test]
+fn staging_candidates_on_docker_by_build_keeps_the_retained_pins() {
+    stage_two_candidates(true, "");
+}
+
+#[test_id(ticzurr)]
+#[test]
+fn staging_candidates_on_docker_by_pull_keeps_the_retained_pins() {
+    stage_two_candidates(true, CANDIDATE_REGISTRY);
+}
+
+#[test_id(tp53adk)]
+#[test]
+fn staging_candidates_on_podman_by_build_keeps_the_retained_pins() {
+    stage_two_candidates(false, "");
+}
+
+#[test_id(t541g13)]
+#[test]
+fn a_retained_ref_the_store_lacks_removes_no_tagged_image_and_is_logged() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.with_spira_config_sibling("build/target/release/testenv");
+    let c = conf("h");
+    let tag = tag_of(&f, &c).unwrap();
+    script_store(
+        &f,
+        false,
+        &[("old".into(), 1), ("older".into(), 2), (tag, 7)],
+    );
+    let argv = args(&["image", "--tree", "h", "--retain", &tagged("missing")]);
+    assert_eq!(Driver { host: &f, conf: &c }.dispatch(&argv), 0);
+    assert!(rmi_names(&f).is_empty(), "{:?}", f.calls.borrow());
+    assert!(f.errs().contains(&tagged("missing")), "{}", f.errs());
+}
+
+#[test_id(tpg5kr4)]
+#[test]
+fn bare_image_acquires_the_home_trees_image() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.with_spira_config_sibling("build/target/release/testenv");
+    let c = conf("h");
+    let tag = tag_of(&f, &c).unwrap();
+    script_store(&f, false, &[("old".into(), 1), (tag.clone(), 7)]);
+    assert_eq!(Driver { host: &f, conf: &c }.dispatch(&args(&["image"])), 0);
+    assert!(!f.calls_with("build").is_empty());
+    assert!(
+        f.out.borrow().contains(&tagged(&tag)),
+        "{:?}",
+        f.out.borrow()
+    );
+}
+
+#[test_id(tgqmnjj)]
+#[test]
+fn a_malformed_retain_is_usage() {
+    for bad in [
+        &["image", "--tree", "t", "--retain"][..],
+        &["image", "--tree", "t", "--retain", ""],
+        &["image", "--retain", "r"],
+        &["tag", "--tree", "t", "--retain", "r"],
+    ] {
+        let f = Fake::new();
+        harness(&f, "h");
+        let c = conf("h");
+        assert_eq!(
+            Driver { host: &f, conf: &c }.dispatch(&args(bad)),
+            1,
+            "{bad:?}"
+        );
+        assert!(f.calls_with("build").is_empty());
+    }
 }

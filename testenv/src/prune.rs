@@ -290,6 +290,18 @@ impl Store<'_> {
     /// dangling image), skipping anything a container uses. The `landing` image is kept
     /// besides those two. Returns the bytes removed.
     pub fn prune_images(&self, current: &str, landing: &Landing, since: Option<i64>) -> u64 {
+        self.prune_images_retaining(current, landing, &[], since)
+    }
+
+    /// As [`Self::prune_images`], and every image named by one of `retain` is kept besides,
+    /// outside the predecessor choice; a `retain` ref the store lacks removes no tagged image.
+    pub fn prune_images_retaining(
+        &self,
+        current: &str,
+        landing: &Landing,
+        retain: &[String],
+        since: Option<i64>,
+    ) -> u64 {
         let Some(used) = self.images_in_use() else {
             (self.log)("testenv: prune: podman cannot list containers — removing no image");
             return 0;
@@ -331,10 +343,33 @@ impl Store<'_> {
                 }
             },
         };
+        let mut retained = BTreeSet::new();
+        for r in retain {
+            match tagged.iter().find(|i| names(i).iter().any(|n| n == r)) {
+                Some(i) => {
+                    retained.insert(i.id.clone());
+                }
+                None if r == current => {}
+                None => {
+                    (self.log)(&format!(
+                        "testenv: prune: the retained image {r} is not in the store — removing no tagged image"
+                    ));
+                    tagged.clear();
+                    break;
+                }
+            }
+        }
         let mut freed = 0;
         let mut older = 0;
         for img in tagged.iter() {
             let label = names(img).join(",");
+            if retained.contains(&img.id) {
+                (self.log)(&format!(
+                    "testenv: prune: kept {label} ({}) — retained",
+                    short(&img.id)
+                ));
+                continue;
+            }
             if landing_id.as_deref() == Some(img.id.as_str()) {
                 (self.log)(&format!(
                     "testenv: prune: kept {label} ({}) — the image the landing ref asks for",
