@@ -324,6 +324,33 @@ fn pingable(url: &str) -> bool {
         .any(|s| url.strip_prefix(s).is_some_and(|rest| !rest.is_empty()))
 }
 
+/// Refuses, at install, the metrics answers `metrics-stack.sh` would refuse at unit start.
+fn check_metrics_stack(a: &BTreeMap<String, String>) -> Result<(), String> {
+    let data = &a[METRICS_STACK[0]];
+    if !Path::new(data).is_absolute() {
+        return Err(format!(
+            "answer {} = {data:?}: must be an absolute directory",
+            METRICS_STACK[0]
+        ));
+    }
+    let addr = &a[METRICS_STACK[1]];
+    if !listenable(addr) {
+        return Err(format!(
+            "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
+            METRICS_STACK[1]
+        ));
+    }
+    for key in &METRICS_STACK[2..] {
+        let url = &a[*key];
+        if !pingable(url) {
+            return Err(format!(
+                "answer {key} = {url:?}: must be an http or https URL"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The installed release's own tree, where every release-relative default points.
 fn home_of(a: &BTreeMap<String, String>) -> PathBuf {
     PathBuf::from(a.get("releases").map_or("", String::as_str)).join("current/spira")
@@ -366,28 +393,7 @@ pub fn render(
         &a[BACKEND.0],
         a.get(DOCKER_HOST.0).map_or("", String::as_str),
     )?;
-    let data = &a[METRICS_STACK[0]];
-    if !Path::new(data).is_absolute() {
-        return Err(format!(
-            "answer {} = {data:?}: must be an absolute directory",
-            METRICS_STACK[0]
-        ));
-    }
-    let addr = &a[METRICS_STACK[1]];
-    if !listenable(addr) {
-        return Err(format!(
-            "answer {} = {addr:?}: must be ip:port with a numeric port, never a wildcard",
-            METRICS_STACK[1]
-        ));
-    }
-    for key in &METRICS_STACK[2..] {
-        let url = &a[*key];
-        if !pingable(url) {
-            return Err(format!(
-                "answer {key} = {url:?}: must be an http or https URL"
-            ));
-        }
-    }
+    check_metrics_stack(&a)?;
     let home = home_of(&a);
     let repo = home.parent().unwrap_or(Path::new("/")).to_path_buf();
 
@@ -1128,9 +1134,13 @@ mod tests {
         ] {
             let mut a = full();
             a.insert("metrics_grafana_addr".into(), addr.into());
-            let e = refusal(a);
+            let e = check_metrics_stack(&a).unwrap_err();
             assert!(e.contains("metrics_grafana_addr"), "{addr}: {e}");
         }
+        let mut a = full();
+        a.insert("metrics_grafana_addr".into(), "0.0.0.0:3000".into());
+        let e = refusal(a);
+        assert!(e.contains("metrics_grafana_addr"), "{e}");
     }
 
     #[test_id(ttavt7n)]
@@ -1144,10 +1154,14 @@ mod tests {
             for url in ["ftp://x", "monitor.example/a", "http://"] {
                 let mut a = full();
                 a.insert(key.into(), url.into());
-                let e = refusal(a);
+                let e = check_metrics_stack(&a).unwrap_err();
                 assert!(e.contains(key), "{key}={url}: {e}");
             }
         }
+        let mut a = full();
+        a.insert("metrics_escalation_url".into(), "ftp://x".into());
+        let e = refusal(a);
+        assert!(e.contains("metrics_escalation_url"), "{e}");
     }
 
     #[test_id(t8lsizc)]
