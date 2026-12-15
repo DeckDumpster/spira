@@ -1030,8 +1030,8 @@ impl Engine {
         match (row.task.as_str(), row.skey.as_str()) {
             (SCHEDULER_TASK, HALTED_KEY) => self.halted = row.value == "1",
             (SCHEDULER_TASK, HALT_NOTE_KEY) => {
-                self.halt_note =
-                    Some(serde_json::from_str(&row.value).map_err(|e| bad(HALT_NOTE_KEY, e))?)
+                self.halt_note = serde_json::from_str::<Option<HaltNote>>(&row.value)
+                    .map_err(|e| bad(HALT_NOTE_KEY, e))?
             }
             (SCHEDULER_TASK, HELD_KEY) => {
                 self.held = serde_json::from_str(&row.value).map_err(|e| bad(HELD_KEY, e))?;
@@ -4267,6 +4267,176 @@ mod tests {
             .unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(e.status().halt, None);
+    }
+
+    struct Writes;
+
+    impl Handler for Writes {
+        fn interests(&self) -> &[EventKindTag] {
+            &["write"]
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            vec![Command::Effect(EffectSpec::keyed(
+                "w.land",
+                &ev.kind.body,
+                &ev.kind.body,
+                10_000,
+            ))]
+        }
+    }
+
+    fn open_writes(journal: &Arc<MemJournal>) -> Result<Engine> {
+        Engine::open(
+            journal.clone(),
+            Arc::new(VirtualClock::new(0)),
+            vec![Registration::new("w", Writes)],
+            1,
+        )
+    }
+
+    fn seed_scheduler(journal: &MemJournal, rows: &[(&str, &str)]) {
+        let state = rows
+            .iter()
+            .map(|(k, v)| StateRow {
+                task: SCHEDULER_TASK.into(),
+                skey: (*k).into(),
+                value: (*v).into(),
+                at: 0,
+            })
+            .collect();
+        journal
+            .commit(&Turn {
+                state,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn held_event(n: u32) -> Event {
+        let body = serde_json::to_string(&HeldBody {
+            stream: StreamKey("s".into()),
+            task: "w".into(),
+            spec: EffectSpec::keyed("w.land", format!("k{n}"), "", 10_000),
+        })
+        .unwrap();
+        Event {
+            id: EventId(derive_id(format!("held{n}"))),
+            stream: StreamKey(HALT_STREAM.into()),
+            kind: EventKind::new(EFFECT_HELD, &body),
+            at: 5,
+            cause: None,
+            correlation: CorrelationId(format!("held{n}")),
+        }
+    }
+
+    fn stored_halt_note(journal: &MemJournal) -> Option<String> {
+        journal
+            .state_row(&(SCHEDULER_TASK.into(), HALT_NOTE_KEY.into()))
+            .map(|r| r.value)
+    }
+
+    fn requested_keys(journal: &MemJournal) -> Vec<String> {
+        journal
+            .log()
+            .iter()
+            .filter(|e| e.kind.tag == EFFECT_REQUESTED)
+            .map(|e| {
+                serde_json::from_str::<RequestBody>(&e.kind.body)
+                    .unwrap()
+                    .spec
+                    .key
+            })
+            .collect()
+    }
+
+    #[test_id(tqcwdwm)]
+    #[test]
+    fn a_resume_from_an_inherited_halt_restarts_not_halted_with_no_note() {
+        let journal = MemJournal::new();
+        seed_scheduler(&journal, &[(HALTED_KEY, "1")]);
+        let mut e = open_writes(&journal).unwrap();
+        assert!(e.status().halted);
+        e.submit("r", HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, ""))
+            .unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(stored_halt_note(&journal).as_deref(), Some("null"));
+        drop(e);
+        let e = open_writes(&journal).unwrap();
+        assert!(!e.status().halted);
+        assert_eq!(e.status().halt, None);
+    }
+
+    #[test_id(tvol67l)]
+    #[test]
+    fn effects_held_under_an_inherited_halt_survive_a_restart_and_resume_in_order() {
+        let journal = MemJournal::new();
+        seed_scheduler(&journal, &[(HALTED_KEY, "1")]);
+        let mut e = open_writes(&journal).unwrap();
+        for k in ["a", "b", "c"] {
+            e.submit(k, "s", EventKind::new("write", k)).unwrap();
+            e.run_until_idle().unwrap();
+        }
+        assert_eq!(e.status().held, 3);
+        assert_eq!(stored_halt_note(&journal).as_deref(), Some("null"));
+        drop(e);
+        let mut e = open_writes(&journal).unwrap();
+        let st = e.status();
+        assert!(st.halted);
+        assert_eq!((st.halt, st.held), (None, 3));
+        e.submit("r", HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, ""))
+            .unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(requested_keys(&journal), ["a", "b", "c"]);
+        assert_eq!(e.status().held, 0);
+    }
+
+    #[test_id(t0tk0mk)]
+    #[test]
+    fn a_null_halt_note_row_restores_halted_with_its_held_effects_and_no_note() {
+        let held = serde_json::to_string(&[held_event(1), held_event(2)]).unwrap();
+        for note in [Some("null"), None] {
+            let journal = MemJournal::new();
+            let mut rows = vec![(HALTED_KEY, "1"), (HELD_KEY, held.as_str())];
+            rows.extend(note.map(|n| (HALT_NOTE_KEY, n)));
+            seed_scheduler(&journal, &rows);
+            let st = open_writes(&journal).unwrap().status();
+            assert!(st.halted, "{note:?}");
+            assert_eq!((st.halt, st.held), (None, 2), "{note:?}");
+        }
+    }
+
+    #[test_id(tx27ag2)]
+    #[test]
+    fn a_populated_halt_note_row_restores_its_reason_and_time_with_the_held_effects() {
+        let held = serde_json::to_string(&[held_event(1)]).unwrap();
+        let journal = MemJournal::new();
+        seed_scheduler(
+            &journal,
+            &[
+                (HALTED_KEY, "1"),
+                (HELD_KEY, &held),
+                (HALT_NOTE_KEY, r#"{"reason":"drain","at":9}"#),
+            ],
+        );
+        let st = open_writes(&journal).unwrap().status();
+        assert!(st.halted);
+        assert_eq!(
+            st.halt,
+            Some(HaltNote {
+                reason: "drain".into(),
+                at: 9
+            })
+        );
+        assert_eq!(st.held, 1);
+    }
+
+    #[test_id(tetpai8)]
+    #[test]
+    fn a_halt_note_row_that_is_neither_null_nor_a_note_refuses_the_open() {
+        let journal = MemJournal::new();
+        seed_scheduler(&journal, &[(HALTED_KEY, "1"), (HALT_NOTE_KEY, "\"oops\"")]);
+        let err = open_writes(&journal).err().expect("refused").to_string();
+        assert!(err.contains("halt-note"), "{err}");
     }
 
     struct Waker(std::sync::atomic::AtomicBool);
