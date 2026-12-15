@@ -1844,7 +1844,7 @@ const INIT_HELP: &str =
 /// `spira-config init`: a fresh box's spira.toml from the operator's answers
 /// (`spira_config::init`) — validated and used when one is already there, never overwritten.
 fn cmd_init(args: &[String]) -> ExitCode {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.first().is_some_and(|a| a == "-h" || a == "--help") {
         println!("{INIT_HELP}");
         return ExitCode::SUCCESS;
     }

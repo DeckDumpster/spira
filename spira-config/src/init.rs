@@ -40,9 +40,7 @@ const METRICS_STACK: [&str; 5] = [
     "metrics_concierge_reading_ping_url",
     "metrics_escalation_url",
 ];
-/// What a fresh config is for. `Worker` is a stateless model workspace on a registered executor:
-/// it never starts the metrics stack, so the outside-monitor URLs `metrics-stack.sh` pings are
-/// declared empty rather than asked for.
+/// `Worker`: a stateless model workspace; the outside-monitor URLs are declared empty, not asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
     #[default]
@@ -181,7 +179,6 @@ pub fn missing(
     missing_as(Profile::Home, answers, reg)
 }
 
-/// [`missing`] for `profile`.
 pub fn missing_as(
     profile: Profile,
     answers: &BTreeMap<String, String>,
@@ -426,7 +423,6 @@ pub fn render(
     render_as(Profile::Home, answers, out, reg)
 }
 
-/// [`render`] for `profile`.
 pub fn render_as(
     profile: Profile,
     answers: &BTreeMap<String, String>,
@@ -570,7 +566,6 @@ pub fn ensure(
     ensure_as(Profile::Home, out, answers, ask, reg)
 }
 
-/// [`ensure`] for `profile`.
 pub fn ensure_as(
     profile: Profile,
     out: &Path,
