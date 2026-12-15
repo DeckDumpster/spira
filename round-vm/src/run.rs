@@ -854,7 +854,7 @@ drop_probe_fixture() {
     testenv container down --name "$probe_fixture" --volumes --no-grace --force-foreign >&2 || echo "round-vm: the sandbox probe's fixture $probe_fixture was not removed" >&2
     probe_fixture=""
 }
-# A round that is red because its own tree does not build still has trees to attribute: the launcher carries the toolchain alone, and `round-unbuilt` tells the reruns that need the round's own binaries to answer no verdict.
+# A round tree that does not build leaves the toolchain-only launcher; `round-unbuilt` makes reruns needing its binaries answer rc=2.
 setup_unbuilt() {
     printf 'phase=%s\n' "$1" > ~/round-unbuilt || return 1
     printf '%s' "$deny_list" > ~/round-deny-list || return 1
