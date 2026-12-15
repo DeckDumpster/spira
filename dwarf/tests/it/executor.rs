@@ -926,6 +926,11 @@ fn a_submit_whose_sync_cannot_reach_home_is_recorded_as_an_ask_and_reads_exit_3_
     let stop = Stop::default();
     let (_, log) = rig.run(Where::Registered, "work", &stop);
     assert!(called(&rig, "ask-attempt"), "{:?}", rig.calls());
+    assert!(
+        called(&rig, "hold"),
+        "the ask holds the claim: {:?}",
+        rig.calls()
+    );
     let said = &log[log.find("submit:").expect("the session submitted")..];
     assert!(said.contains("\"exit_code\":3"), "{said}");
     assert!(
@@ -946,7 +951,16 @@ fn a_submit_whose_sync_states_invalid_output_disowns_the_attempt_and_relays_noth
     let stop = Stop::default();
     let (_, log) = rig.run(Where::Registered, "work", &stop);
     assert!(called(&rig, "ask-attempt"), "{:?}", rig.calls());
-    assert!(called(&rig, "disown-attempt"), "{:?}", rig.calls());
+    assert!(
+        called(&rig, "hold"),
+        "the ask holds the claim: {:?}",
+        rig.calls()
+    );
+    assert!(
+        called(&rig, "disown-attempt") && called(&rig, "unhold"),
+        "{:?}",
+        rig.calls()
+    );
     let said = &log[log.find("submit:").expect("the session submitted")..];
     assert!(said.contains("\"exit_code\":3"), "{said}");
     assert!(said.contains("`sync` failed"), "{said}");

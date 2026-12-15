@@ -760,6 +760,29 @@ mod tests {
         assert!(repeats(&disowned, &AttemptEvent::Disown));
     }
 
+    #[test_id(ts57927)]
+    #[test]
+    fn an_attempt_with_an_unapplied_ask_pends_until_the_ask_is_applied_or_refused() {
+        let asked = apply(&owed_and_ended(), &ask("submit")).unwrap();
+        let answer = |applied| AttemptEvent::Answer {
+            ask: "ask-1".into(),
+            applied,
+        };
+        assert!(apply(&asked, &AttemptEvent::Pend).is_ok(), "sync unknown");
+        let synced = apply(&asked, &AttemptEvent::Synced).unwrap();
+        assert!(
+            apply(&synced, &AttemptEvent::Pend).is_ok(),
+            "synced, unapplied"
+        );
+        for applied in [true, false] {
+            let done = apply(&synced, &answer(applied)).unwrap();
+            assert_eq!(
+                apply(&done, &AttemptEvent::Pend),
+                Err(AttemptRefusal::NotPendable)
+            );
+        }
+    }
+
     #[test_id(tq59aj9)]
     #[test]
     fn the_tip_is_recorded_once_and_a_different_one_is_refused_never_replaced() {

@@ -580,7 +580,7 @@ fn run_request(rig: &Rig, id: &str, code: &str, answer: &str) {
 }
 
 fn requests(rig: &Rig) -> usize {
-    (1..=6)
+    (1..=20)
         .filter(|n| rig.lc(&["work-request", "show", &format!("wr-{n}")]).0 == 0)
         .count()
 }
@@ -674,4 +674,28 @@ fn a_cancelled_attempts_queued_ask_changes_nothing_when_the_scheduler_takes_it()
     assert!(said.contains("stale"), "{said}");
     assert_eq!(rig.pass(), Reconciled::default());
     assert_eq!(requests(&rig), 1, "a cancelled attempt sends no ask again");
+}
+
+#[test_id(tm5c9ub)]
+#[test]
+fn a_second_submit_after_a_refused_ask_is_sent_once_by_the_redrive() {
+    let (rig, id, _scheduler) = asking_rig();
+    let r = repos(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    run_request(&rig, "wr-1", "3", "refused");
+    assert_eq!(rig.ok(&["send-ask", &id])["state"], "refused");
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    assert_eq!(rig.show(&id)["asks"].as_array().unwrap().len(), 2);
+    for _ in 0..3 {
+        rig.pass();
+    }
+    assert_eq!(requests(&rig), 2, "one request for each ask");
+    assert_eq!(rig.show(&id)["asks"][1]["receipt"], "wr-2");
+    run_request(&rig, "wr-2", "0", "applied");
+    let done = rig.pass();
+    assert_eq!(done.steps.len(), 1, "{done:?}");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(requests(&rig), 2);
 }
