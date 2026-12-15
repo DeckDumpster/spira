@@ -2872,6 +2872,7 @@ impl T {
             git_email: "spira@spira.invalid".into(),
             mailbox: "concierge".into(),
             round_wall_secs: 900,
+            preflight_limit_secs: 1234,
             results_retention: spira_config::results_retention::Retention {
                 keep_days: 7,
                 max: 50,

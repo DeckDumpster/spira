@@ -5,6 +5,17 @@
 /// unbounded rest (pulls, post-processing).
 pub(crate) const ROUND_HANG_GUARD_FACTOR: u64 = 2;
 
+/// The outer bound on a `round-vm run`: the suites' cap times the factor, plus what the image
+/// preflight fence is allowed on top of it, because round-vm runs that fence outside the cap.
+pub(crate) fn hang_guard_secs(cap: u64, preflight_limit: u64) -> u64 {
+    cap.saturating_mul(ROUND_HANG_GUARD_FACTOR)
+        .saturating_add(preflight_limit)
+        .saturating_add(HANG_GUARD_FENCE_CLEANUP_SECS)
+}
+
+/// A fence killed at its own limit still removes its container before it exits.
+const HANG_GUARD_FENCE_CLEANUP_SECS: u64 = 30;
+
 use spira_config::bounded::Counted as _;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
@@ -913,6 +924,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "SPIRA_GIT_EMAIL",
     "SPIRA_MAIL_SESSION_MAILBOX",
     "SPIRA_ROUND_CERTIFY_WALL_SECS",
+    "SPIRA_PREFLIGHT_TIMEOUT",
     "SPIRA_QUEUE_ROUNDS_MAX",
     "SPIRA_QUEUE_TEXT_ONLY",
     "SPIRA_PUBLISH_RED_PRIORITY",
@@ -1019,6 +1031,8 @@ impl Lib for RealLib {
         let mailbox = spira_config::process::cfg("SPIRA_MAIL_SESSION_MAILBOX")?;
         let round_wall_secs =
             spira_config::process::cfg_parse::<u64>("SPIRA_ROUND_CERTIFY_WALL_SECS")?;
+        let preflight_limit_secs =
+            spira_config::process::cfg_parse::<u64>("SPIRA_PREFLIGHT_TIMEOUT")?;
         let results_retention = spira_config::results_retention::Retention::from_config()?;
         let rounds_max = spira_config::process::cfg_parse::<usize>("SPIRA_QUEUE_ROUNDS_MAX")?;
         let text_only =
@@ -1067,6 +1081,7 @@ impl Lib for RealLib {
             git_email,
             mailbox,
             round_wall_secs,
+            preflight_limit_secs,
             results_retention,
             rounds_max,
             text_only,
@@ -2269,6 +2284,16 @@ fn run_round_vm(
     only: Option<&str>,
     pass: Option<&str>,
 ) -> RunOut {
+    let preflight_limit = match spira_config::process::cfg_parse::<u64>("SPIRA_PREFLIGHT_TIMEOUT") {
+        Ok(n) => n,
+        Err(e) => {
+            return RunOut {
+                rc: 127,
+                out: String::new(),
+                err: format!("cannot run round-vm: {e}"),
+            }
+        }
+    };
     // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
     let mut cmd = Command::new("timeout");
@@ -2276,9 +2301,7 @@ fn run_round_vm(
         .args([
             "-k",
             "5",
-            &wall_secs
-                .saturating_mul(ROUND_HANG_GUARD_FACTOR)
-                .to_string(),
+            &hang_guard_secs(wall_secs, preflight_limit).to_string(),
             "round-vm",
             "run",
         ])

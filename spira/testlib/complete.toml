@@ -610,6 +610,7 @@ container_cleanup = "spira"
 test_docker_socket = ""
 docker_host = ""
 preflight_cache_root = "/tmp/spira-preflight-cache"
+preflight_timeout = 1500
 testenv_foreign_target_max_gib = 40
 testenv_foreign_target_idle_hours = 48
 test_par = 4

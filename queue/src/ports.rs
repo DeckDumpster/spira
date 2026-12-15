@@ -50,6 +50,9 @@ pub struct Settings {
     /// `SPIRA_ROUND_CERTIFY_WALL_SECS` (declared value): the wall `round certify` allows the
     /// round VM's corpus.
     pub round_wall_secs: u64,
+    /// `SPIRA_PREFLIGHT_TIMEOUT` (declared value): what the round's image preflight fence is
+    /// allowed, which the hang guard on a pass adds to the suites' cap.
+    pub preflight_limit_secs: u64,
     /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX` (declared values): how a round's
     /// results write prunes `<run>/rounds`.
     pub results_retention: spira_config::results_retention::Retention,

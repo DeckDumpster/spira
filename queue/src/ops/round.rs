@@ -3407,7 +3407,13 @@ fn batch_over_cap(results: &Path, rc: i32) -> bool {
 
 /// Why a `ci_entry` pass was cut: the kind its VM recorded, else the outer guard, named with the
 /// last phase the VM stamped. A foreign round has no `run.events` to name its own cut.
-fn ci_entry_cut(results: &Path, rc: i32, elapsed: u64, cap: u64) -> Option<String> {
+pub(crate) fn ci_entry_cut(
+    results: &Path,
+    rc: i32,
+    elapsed: u64,
+    cap: u64,
+    preflight_limit: u64,
+) -> Option<String> {
     if rc == 0 {
         return None;
     }
@@ -3423,7 +3429,7 @@ fn ci_entry_cut(results: &Path, rc: i32, elapsed: u64, cap: u64) -> Option<Strin
         .rev()
         .find_map(|l| l.split_whitespace().next())
         .unwrap_or("lease");
-    let guard = cap.saturating_mul(crate::real::ROUND_HANG_GUARD_FACTOR);
+    let guard = crate::real::hang_guard_secs(cap, preflight_limit);
     Some(format!(
         "FAULT over-cap guard=hang-guard phase={phase} elapsed={elapsed}s guard={guard}s cap={cap}s"
     ))
@@ -4924,7 +4930,13 @@ fn native_round_pass(
     if let Some(why) = refused_where_it_ran(&results) {
         return Err(no_verdict_pass(w, label, c, batch, &why));
     }
-    if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
+    if let Some(why) = ci_entry_cut(
+        &results,
+        out.rc,
+        wall,
+        c.s.round_wall_secs,
+        c.s.preflight_limit_secs,
+    ) {
         warn_unrecorded(
             w,
             label,
@@ -5554,7 +5566,13 @@ fn certify_pass_run(
         if ci_result_ok(&results) && out.rc == 2 {
             out.rc = 0;
         }
-        if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
+        if let Some(why) = ci_entry_cut(
+            &results,
+            out.rc,
+            wall,
+            c.s.round_wall_secs,
+            c.s.preflight_limit_secs,
+        ) {
             warn_unrecorded(
                 w,
                 label,

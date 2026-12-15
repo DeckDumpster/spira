@@ -40,7 +40,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 IMAGE="${SPIRA_PREFLIGHT_BASE_IMAGE:-docker.io/library/ubuntu:26.04}"
-LIMIT="${SPIRA_PREFLIGHT_TIMEOUT:-1500}"
+LIMIT=""
+. "$HERE/container-client.sh"
+stage_config() {   # the tree's config, staged once; sets LIMIT from its SPIRA_PREFLIGHT_TIMEOUT
+    [ -z "$stage" ] || return 0
+    stage="$(mktemp -d)" || exit 75
+    local hint=""
+    [ "$FORCE" = 1 ] || hint="; rebase onto $BASE and rerun"
+    ctr_stage_config round-image-preflight "$HERE/.." "$stage" "$hint" || exit 75
+    LIMIT="$SPIRA_PREFLIGHT_TIMEOUT"
+}
 
 plan="" npaths="" hit="" apt_line="" apt_same=0
 if [ "$FORCE" = 1 ]; then
@@ -50,7 +59,7 @@ else
     plan_args=(--tree "$TREE" --base "$BASE" --head "$HEAD_REF")
 fi
 if round-vm preflight-plan --force >/dev/null 2>&1; then plan_cmd=(round-vm)
-else plan_cmd=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
+else stage_config; plan_cmd=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
 plan_out="$("${plan_cmd[@]}" preflight-plan "${plan_args[@]}")" || exit 2
 while IFS='=' read -r k v; do
     case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; inputs) inputs="$v" ;; apt_line) apt_line="$v" ;; apt_same) apt_same="$v" ;; esac
@@ -66,11 +75,7 @@ fi
 # Below the skip exit: staging is refused on a tree the box's live config is ahead of.
 # conf.sh resolves this tree's keys, and the box declares a new one only once activation applies the tree's delta.
 # Staging gets a scratch of its own, so cleanup cannot remove layers the caller staged.
-stage="$(mktemp -d)" || exit 75
-hint=""
-[ "$FORCE" = 1 ] || hint="; rebase onto $BASE and rerun"
-. "$HERE/container-client.sh"
-ctr_stage_config round-image-preflight "$HERE/.." "$stage" "$hint" || exit 75
+stage_config
 
 _disk_leaves() {   # _disk_leaves <sysfs-device-dir> -> "<disk> <rotational>" per backing disk; 2 when one cannot be read
     local dir="$1" slave rc=0
