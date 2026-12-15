@@ -123,6 +123,7 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_GH",
     "SPIRA_RUN",
     "SPIRA_QUEUE_DIR",
+    "SPIRA_HOME_REPO_SHIPS_RELEASE",
 ];
 
 pub struct Real {

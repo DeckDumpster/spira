@@ -138,6 +138,8 @@ and `fresh=`.
 with the reviewer prompt compiled into the binary and the session persona's configured model. It parses the
 stream-JSON transcript for the final result and prints it.
 
+With `spira.home_repo_ships_release` `false`, a submit to the Home repository is not judged against the active release's commit, so a release that is not a commit of the repository does not refuse it; the submit's other checks are unchanged.
+
 ## How it fails
 
 | Trigger | Printed | Exit | Clears with |

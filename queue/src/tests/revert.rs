@@ -622,3 +622,39 @@ fn a_reapplication_that_cannot_be_built_keeps_the_landing_and_leaves_the_row_lan
         Some("LANDED")
     );
 }
+
+#[test_id(tjrw9q7)]
+#[test]
+fn revert_of_the_home_repository_whose_runtime_is_managed_apart_builds_no_release() {
+    let (mut t, _rel) = harness_world();
+    t.lib.s.home_ships_release = Some(false);
+    t.git
+        .trees
+        .borrow_mut()
+        .insert(REVERT.into(), "other".into());
+    assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    let builds = t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("build_release "))
+        .count();
+    assert_eq!(builds, 0);
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+    assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
+}
+
+#[test_id(t1e6bqy)]
+#[test]
+fn revert_of_the_home_repository_with_the_key_unregistered_is_refused_naming_it() {
+    let (mut t, _rel) = harness_world();
+    t.lib.s.home_ships_release = None;
+    assert_ne!(revert(&t, &["--round", "subvert"]), 0);
+    assert!(
+        t.err().contains("SPIRA_HOME_REPO_SHIPS_RELEASE"),
+        "{}",
+        t.err()
+    );
+    assert_ne!(t.landed_ref().as_deref(), Some(REVERT));
+}

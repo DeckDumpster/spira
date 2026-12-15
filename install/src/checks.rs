@@ -52,6 +52,7 @@ pub fn check_landref(host: &HostValues) -> Result<(), String> {
         exe.as_deref(),
         &crate::bootstrap::unit_dir(),
         std::cell::LazyCell::new(|| registry_of(host)),
+        !runs_from_release(exe.as_deref()) || spira_config::process::home_repo_ships_release()?,
     )?;
     if let Some(line) = unmeasured {
         println!("{line}");
@@ -65,7 +66,11 @@ fn currency(
     exe: Option<&Path>,
     unit_dir: &Path,
     registry: impl std::ops::Deref<Target = spira_config::repos::Registry>,
+    ships_release: bool,
 ) -> Result<Option<String>, String> {
+    if !ships_release && runs_from_release(exe) {
+        return Ok(Some("install: the home repository ships no Spira release — release currency not measured here".into()));
+    }
     if let Some(built_from) = exe.and_then(release_of).and_then(built_from) {
         let home = registry.home_repo();
         if built_from != home {
@@ -149,6 +154,10 @@ fn registry_of(host: &HostValues) -> spira_config::repos::Registry {
 /// The directory holding `bin/<exe>`.
 fn release_of(exe: &Path) -> Option<&Path> {
     exe.parent()?.parent()
+}
+
+fn runs_from_release(exe: Option<&Path>) -> bool {
+    exe.and_then(release_of).and_then(release_commit).is_some()
 }
 
 /// The commit a release directory records in its `MANIFEST`; `None` for anything that is not one.
@@ -439,8 +448,21 @@ mod tests {
     }
 
     fn currency_of_a_release(manifest_tail: &str, home: &str) -> Result<Option<String>, String> {
-        let (d, _) = repo_with_commits(1);
-        let unknown = "0".repeat(40);
+        currency_with(manifest_tail, home, true, false)
+    }
+
+    fn currency_with(
+        manifest_tail: &str,
+        home: &str,
+        ships_release: bool,
+        known: bool,
+    ) -> Result<Option<String>, String> {
+        let (d, shas) = repo_with_commits(if known { 3 } else { 1 });
+        let unknown = if known {
+            shas[0].clone()
+        } else {
+            "0".repeat(40)
+        };
         let rel = release_dir_at(&format!("{unknown}\n{manifest_tail}"));
         let units = testkit::TempDir::new("units");
         std::fs::write(units.path().join("spira-watchdog-x.timer"), "").unwrap();
@@ -455,7 +477,24 @@ mod tests {
             Some(&rel.path().join("bin/units-install")),
             units.path(),
             &registry,
+            ships_release,
         )
+    }
+
+    #[test_id(tjrw9r4)]
+    #[test]
+    fn a_release_is_not_measured_against_a_home_repository_that_ships_no_release() {
+        for tail in ["repo spira\n", ""] {
+            for known in [false, true] {
+                let line = currency_with(tail, "spira", false, known)
+                    .expect("admitted")
+                    .expect("says why");
+                assert!(
+                    line.contains("not measured") && !line.contains('\n'),
+                    "{line}"
+                );
+            }
+        }
     }
 
     #[test_id(tz7weuv)]

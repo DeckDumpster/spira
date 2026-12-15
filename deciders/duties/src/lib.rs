@@ -19,7 +19,7 @@ pub const RELEASE: &str = "duties.release";
 pub const MAIL: &str = "duties.mail";
 pub const EFFECTS: &[&str] = &[RELEASE, STORE_CALL, MAIL, PUBLISH];
 pub const READS: &[&str] = &["lifecycle/", "duties/", "batches/", "asks/"];
-pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
+pub const KEYS: &[&str] = &["SPIRA_RELEASES", "SPIRA_HOME_REPO_SHIPS_RELEASE"];
 /// The most recent commits of the active release read for the items it names: one `git log`.
 pub const ITEM_WINDOW: usize = 5_000;
 
@@ -287,6 +287,9 @@ impl Default for Carry {
 pub struct Config {
     /// The releases root whose `current` link names the active release.
     pub releases: String,
+    /// Whether a landing puts an item into the active release; when it does not, an item is live
+    /// once it is LANDED.
+    pub ships_release: bool,
 }
 
 pub struct Decide {
@@ -512,6 +515,15 @@ impl Decide {
                 continue;
             }
             let Some(fact) = d.fact() else { continue };
+            if let (Fact::ItemLive(item), false) = (&fact, input.config.ships_release) {
+                wanted.insert(*item);
+                if read.contains(item) {
+                    plan.due(d, states.get(*item).map(String::as_str) == Some("LANDED"));
+                } else {
+                    unread = true;
+                }
+                continue;
+            }
             let alone = moved.duties.contains(&d.duty_id) && !catch_up;
             if fact.needs_release() {
                 if release_moved || alone {
@@ -706,6 +718,11 @@ impl Decider for Decide {
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             releases: values.get("SPIRA_RELEASES")?.to_string(),
+            ships_release: match values.get("SPIRA_HOME_REPO_SHIPS_RELEASE")?.trim() {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                o => return Err(format!("SPIRA_HOME_REPO_SHIPS_RELEASE = {o:?} is not a boolean")),
+            },
         })
     }
 

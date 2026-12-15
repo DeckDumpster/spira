@@ -37,6 +37,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_GH",
     "SPIRA_RUN",
     "SPIRA_QUEUE_DIR",
+    "SPIRA_HOME_REPO_SHIPS_RELEASE",
 ];
 /// Every ref of any repository.
 pub const ALL_REF_TOPICS: &str = "ref/#";
@@ -55,6 +56,7 @@ pub struct Config {
     pub gh: String,
     pub run: String,
     pub queue_dir: String,
+    pub ships_release: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +97,9 @@ pub struct Snapshot {
     /// Each release tag's commit, for the MANIFEST-MISMATCH check in release mode.
     #[serde(default)]
     pub tag_commits: BTreeMap<String, String>,
+    /// The checkout's own commit: what a Home repository that ships no release is judged by.
+    #[serde(default)]
+    pub head: Option<String>,
 }
 
 /// `{ escalated: {cksum(key)→condition}, declined: {repo→n} }`.
@@ -308,6 +313,7 @@ impl World for SnapWorld<'_> {
             "SPIRA_GH" => Some(self.cfg.gh.clone()),
             "SPIRA_RUN" => Some(self.cfg.run.clone()),
             "SPIRA_QUEUE_DIR" => Some(self.cfg.queue_dir.clone()),
+            skew_core::SHIPS_RELEASE_KEY => Some(u8::from(self.cfg.ships_release).to_string()),
             "SPIRA_REPO" => Some(self.snap.repo.clone()),
             _ => None,
         })
@@ -420,7 +426,14 @@ pub fn decide(
         Mode::Local => {
             skew_core::refresh(&w, None, false);
         }
-        Mode::Release | Mode::Checkout => match (w.running(), snap.tip.as_ref()) {
+        Mode::Release | Mode::Checkout => match (
+            if cfg.ships_release {
+                w.running()
+            } else {
+                snap.head.as_ref()
+            },
+            snap.tip.as_ref(),
+        ) {
             (Some(running), Some(tip)) if running != tip => {
                 if snap.queue_lock_held {
                     bump_by_time(
@@ -518,6 +531,11 @@ impl Decider for Decide {
             gh: values.get("SPIRA_GH")?.into(),
             run: values.get("SPIRA_RUN")?.into(),
             queue_dir: values.get("SPIRA_QUEUE_DIR")?.into(),
+            ships_release: match values.get("SPIRA_HOME_REPO_SHIPS_RELEASE")? {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                o => return Err(format!("SPIRA_HOME_REPO_SHIPS_RELEASE is {o:?}, not a boolean")),
+            },
         })
     }
 

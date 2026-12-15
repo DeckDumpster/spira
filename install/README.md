@@ -62,6 +62,8 @@ drift checks `unit_drift`, `checkout_drift` and `bdi_drift`.
 `SPIRA_DOCTOR_INSTALLING=1` is set for the preflight so `doctor` tolerates what the installer is about to
 create.
 
+With `spira.home_repo_ships_release` `false`, a unit preflight run from a release measures no release currency (it neither refuses a release behind the landing ref nor one whose commit the repository does not know) and prints one line saying so.
+
 ## State it owns
 
 - Unit files in the user's systemd directory (`$XDG_CONFIG_HOME/systemd/user`, else

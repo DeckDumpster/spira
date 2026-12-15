@@ -136,6 +136,9 @@ impl<'a> InForce<'a> {
         member_id: &str,
         blockers_in_round: &[(String, String)],
     ) -> Result<Vec<Carried>, Held> {
+        if self.c.r.name == self.c.s.home_repo && self.c.s.home_ships_release == Some(false) {
+            return Ok(Vec::new());
+        }
         let unread = |dep: &str, error: String| Held::Unread {
             dep: dep.to_string(),
             error,

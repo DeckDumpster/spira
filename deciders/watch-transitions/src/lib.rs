@@ -107,6 +107,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_ACTIVATION_STORE_BOUND",
     "SPIRA_RUN",
     GRACE_KEY,
+    "SPIRA_HOME_REPO_SHIPS_RELEASE",
 ];
 /// The period when the key does not resolve; the handler then refuses, so this only sizes the
 /// row's declared cadence.
@@ -152,6 +153,7 @@ pub struct Config {
     pub activate_bound_s: u64,
     pub ask_bound_s: u64,
     pub release_repo: String,
+    pub ships_release: bool,
     pub heartbeat_bound_s: u64,
     pub task_bound_s: u64,
     pub round_max_open: u64,
@@ -190,6 +192,11 @@ impl Config {
             activate_bound_s: number("SPIRA_TRANSITIONS_ACTIVATE_BOUND")?,
             ask_bound_s: number("SPIRA_TRANSITIONS_ASK_BOUND")?,
             release_repo: text("SPIRA_TRANSITIONS_RELEASE_REPO")?,
+            ships_release: match text("SPIRA_HOME_REPO_SHIPS_RELEASE")?.trim() {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                o => return Err(format!("SPIRA_HOME_REPO_SHIPS_RELEASE = {o:?} is not a boolean")),
+            },
             heartbeat_bound_s: number("SPIRA_TRANSITIONS_HEARTBEAT_BOUND")?,
             task_bound_s: number("SPIRA_TRANSITIONS_TASK_BOUND")?,
             round_max_open: number("SPIRA_ROUND_MAX_OPEN")?,
@@ -1139,7 +1146,7 @@ pub fn stalls(snap: &Snapshot, now: u64, cfg: &Config) -> Vec<Stall> {
                 }
                 PR_EDGE => Some(pr_waits(snap, &scope, now, cfg)).filter(|w| !w.is_empty()).map(|w| format!("{} submitted pull request(s) not landed: {}", w.len(), w.join(", "))),
                 DELIVERY_EDGE => (t["IN_DELIVERY"].oldest >= bound && quiet(snap, &scope, "Delivered", now, bound)).then(|| evidence(snap, &scope, now, &["IN_DELIVERY"], &format!("no Delivered for {}", ago(since_last(snap, &scope, "Delivered", now), snap, now)), bound)),
-                "LANDED→ACTIVATED" if scope == cfg.release_repo => snap.landed_after.get(&scope).copied().filter(|l| now.saturating_sub(*l) >= bound).map(|landed| {
+                "LANDED→ACTIVATED" if scope == cfg.release_repo && cfg.ships_release => snap.landed_after.get(&scope).copied().filter(|l| now.saturating_sub(*l) >= bound).map(|landed| {
                     let act = snap.activated_at.map_or("never".into(), iso8601);
                     format!("oldest landing not yet active {} ago at {} (bound {}); last activation {act}; last Delivered {}", dur(now.saturating_sub(landed)), iso8601(landed), dur(bound), last_at(snap, &scope, "Delivered"))
                 }),
@@ -1254,6 +1261,7 @@ pub fn due(next: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u
         at.extend(
             snap.landed_after
                 .get(scope)
+                .filter(|_| cfg.ships_release || scope != cfg.release_repo)
                 .map(|landed| landed + cfg.activate_bound_s),
         );
         at.extend(oldest("ASK").map(|since| since + cfg.ask_bound_s));
@@ -1738,7 +1746,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         .collect();
     let mut keys: BTreeSet<String> = found.iter().map(Stall::key).collect();
     let activation = format!("LANDED→ACTIVATED {}", cfg.release_repo);
-    let held = snap.landings_unread.is_some() && carry.stalled.contains(&activation);
+    let held = cfg.ships_release && snap.landings_unread.is_some() && carry.stalled.contains(&activation);
     if held {
         keys.insert(activation.clone());
     }

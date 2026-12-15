@@ -51,6 +51,21 @@ const fn same(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// A submit to the home repository: judged against the release in force unless that release is of
+/// another repository, or the home repository ships no release.
+pub fn submit_gate(
+    root: &Path,
+    land: &str,
+    release: Option<&str>,
+    home_repo: &str,
+    ships_release: bool,
+) -> Result<(), String> {
+    if !ships_release || release_of_another_repository(release, home_repo) {
+        return Ok(());
+    }
+    gate(root, land, &release_commit(root, release)?)
+}
+
 /// Judges the branch at `root` against `land` for the active release at commit `release`.
 pub fn gate(root: &Path, land: &str, release: &str) -> Result<(), String> {
     let out = spira_config::bounded::bounded("git")

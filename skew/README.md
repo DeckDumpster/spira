@@ -86,6 +86,8 @@ unit on every run.
 machine and there are no tags. `check` runs `release verify <name> --no-pre-activate` and compares the
 `MANIFEST` commit with the tip of the landing ref.
 
+With `spira.home_repo_ships_release` `false`, `queue.local` `check` only verifies the release (`LOCAL-TAMPERED` still fires) and compares the `MANIFEST` commit with nothing: no `LOCAL-BEHIND`, `LOCAL-SKEW` or `CANNOT-VERIFY`. In any other land mode `refresh` of the Home repository brings the checkout to its landing ref like any other repository and calls no `release`.
+
 | Finding | Meaning | Result |
 |---|---|---|
 | `LOCAL-TAMPERED` | The release fails verification. | Exit 1. |

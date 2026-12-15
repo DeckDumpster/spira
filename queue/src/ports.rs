@@ -74,6 +74,8 @@ pub struct Settings {
     /// `SPIRA_PUBLISH_NO_RUN_SECS` (declared value): seconds a publish PR's branch may go
     /// without a gate run. `None` when the key does not resolve; only a no-run settle refuses.
     pub publish_no_run_secs: Option<u64>,
+    /// `SPIRA_HOME_REPO_SHIPS_RELEASE`: `None` when the key does not resolve; a landing of the Home repository then refuses.
+    pub home_ships_release: Option<bool>,
     /// `SPIRA_GATE_TIMEOUT`: `None` when the key does not resolve; a gate-running verb then refuses.
     pub gate_timeout: Option<u64>,
     /// `SPIRA_GATE_LOCK_WAIT` as configured; it may only raise the wait handed to gate.sh.
