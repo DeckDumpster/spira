@@ -3,7 +3,7 @@
 //! thing: no tip passed. `differences` moves the row to REWORK.
 
 use super::rebase::waiting_world;
-use super::round::round_world;
+use super::round::{round_world, staged_behind_green};
 use super::*;
 
 /// `id` is an item held for a match, its last `none` given for `passed`.
@@ -208,6 +208,28 @@ fn the_forge_batch_and_open_batch_admit_no_held_row() {
         t.run(verb);
         assert!(!cut_a_batch(&t), "{verb:?}: {}", said(&t));
         assert!(said(&t).contains("held (issue-match)"), "{}", said(&t));
+
+        let t = world(Vec::new());
+        matched(&t, "sp-s", Some("ts"));
+        t.run(verb);
+        assert!(cut_a_batch(&t), "{verb:?}: {}", said(&t));
+    }
+}
+
+#[test_id(t6x5sdj)]
+#[test]
+fn a_staged_member_is_promoted_only_while_its_tip_is_matched() {
+    for (passed, promoted) in [(Some("an-earlier-tip"), false), (Some("tb"), true)] {
+        let (t, running, staged) = staged_behind_green();
+        matched(&t, "sp-b", passed);
+        assert_eq!(t.run(&["round", "land", &running]), 0, "{}", t.err());
+        for (batch, state) in [(&running, "LANDED"), (&staged, "CI_RUNNING")] {
+            t.lc.batch_states
+                .borrow_mut()
+                .insert(batch.clone(), (state.into(), "9".into()));
+        }
+        t.run(&["round", "promote"]);
+        assert_eq!(t.lc.has("promote "), promoted, "{passed:?}: {}", said(&t));
     }
 }
 
