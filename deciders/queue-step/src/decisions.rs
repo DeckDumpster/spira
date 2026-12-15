@@ -89,6 +89,17 @@ impl World {
         self
     }
 
+    /// The pending check lists run `id` (started, last active at those seconds); `None` leaves them unread.
+    fn run(mut self, started: Option<u64>, last_activity: Option<u64>) -> World {
+        self.forge.run = Some(RunRead {
+            id: "run1".into(),
+            started,
+            last_activity,
+            timeout_sec: 0,
+        });
+        self
+    }
+
     fn base_moved(mut self) -> World {
         self.repo_mut().sealed_base = Some("older".into());
         self
@@ -1261,4 +1272,206 @@ fn an_observe_that_saw_no_repository_asks_for_nothing() {
     let d = w.turn(observed(&Snapshot::default()), &Carry::default(), NOW);
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry, Carry::default());
+}
+
+const BOUND: u64 = 120_000;
+const T0: u64 = 1_000_000;
+
+/// A batcher-owned batch whose check is pending and the forge listed no run.
+fn no_run() -> World {
+    World::new("queue.local").said("OPEN", Some("pending\nno-run: Gate"))
+}
+
+/// A batcher-owned batch whose check is pending and whose run listing failed.
+fn list_failed() -> World {
+    World::new("queue.local").said("OPEN", Some("pending"))
+}
+
+fn kind(c: &Carry) -> Option<WaitKind> {
+    waiting(c).kind
+}
+
+#[test_id(tjdh101)]
+#[test]
+fn a_batch_with_no_run_has_ci_started_once_when_its_wait_passes_the_bound_with_no_event_between() {
+    let w = no_run();
+    let first = w.look(&Carry::default(), T0);
+    assert!(names(&first).is_empty(), "{:?}", first.effects);
+    assert_eq!(kind(&first.carry), Some(WaitKind::CiNotStarted));
+    assert_eq!(first.next_wake_ms, Some(T0 + BOUND), "the bound arms a look");
+    let early = w.look(&first.carry, T0 + BOUND - 1);
+    assert!(names(&early).is_empty(), "{:?}", early.effects);
+    let due = w.look(&first.carry, T0 + BOUND);
+    let dispatch = only(&due, DISPATCH);
+    assert_eq!(step_in(dispatch).branch, "queue/b1");
+    assert_eq!(waiting(&due.carry).since_ms, T0);
+    assert_eq!(
+        due.next_wake_ms,
+        Some(T0 + 2 * BOUND),
+        "the look after the dispatch is armed from it"
+    );
+}
+
+#[test_id(tg1h2ge)]
+#[test]
+fn the_look_after_a_dispatch_that_lists_a_run_makes_a_new_ci_run_wait_bounded_from_the_runs_start()
+{
+    let due = no_run().look(&no_run().look(&Carry::default(), T0).carry, T0 + BOUND);
+    let look_at = T0 + 2 * BOUND;
+    let run_started = (look_at / 1000) - 5;
+    let ran = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(Some(run_started), None)
+        .look(&due.carry, look_at);
+    assert!(names(&ran).is_empty(), "{:?}", ran.effects);
+    assert_eq!(kind(&ran.carry), Some(WaitKind::CiRun));
+    assert!(waiting(&ran.carry).since_ms > T0);
+    assert_eq!(
+        ran.next_wake_ms,
+        Some((run_started + 3600) * 1000),
+        "a dispatched run that hangs is bounded from its start"
+    );
+}
+
+#[test_id(t7varrl)]
+#[test]
+fn a_dispatched_run_that_never_concludes_is_cancelled_once_the_stuck_bound_passes_from_its_start()
+{
+    let (started, bound) = (1_000, 3_600);
+    let w = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(Some(started), None);
+    let before = w.look(&Carry::default(), (started + bound - 1) * 1000);
+    assert!(names(&before).is_empty(), "{:?}", before.effects);
+    let due = w.look(&before.carry, (started + bound) * 1000);
+    assert_eq!(step_in(only(&due, CANCEL_RUNS)).branch, "queue/b1");
+    let again = w.look(&due.carry, (started + bound + 600) * 1000);
+    assert!(
+        names(&again).is_empty(),
+        "one cancel for one run: {:?}",
+        again.effects
+    );
+}
+
+#[test_id(t4jo1e4)]
+#[test]
+fn a_dispatch_that_starts_no_run_is_not_repeated_and_the_wait_keeps_its_start() {
+    let w = no_run();
+    let first = w.look(&Carry::default(), T0);
+    let due = w.look(&first.carry, T0 + BOUND);
+    let look = w.look(&due.carry, T0 + 2 * BOUND);
+    assert!(names(&look).is_empty(), "{:?}", look.effects);
+    assert_eq!(kind(&look.carry), Some(WaitKind::CiNotStarted));
+    assert_eq!(waiting(&look.carry).since_ms, T0);
+    assert_eq!(look.next_wake_ms, None, "no look is armed with no new fact");
+}
+
+#[test_id(t4mi9xd)]
+#[test]
+fn a_failed_run_listing_never_has_ci_started_and_is_read_again_spaced_by_the_failed_read_backoff()
+{
+    let w = list_failed();
+    let first = w.look(&Carry::default(), T0);
+    assert_eq!(kind(&first.carry), Some(WaitKind::CiNotStarted));
+    assert_eq!(first.next_wake_ms, Some(T0 + BOUND));
+    let due = w.look(&first.carry, T0 + BOUND);
+    assert!(names(&due).is_empty(), "{:?}", due.effects);
+    assert_eq!(
+        due.next_wake_ms,
+        Some(T0 + BOUND + decider::RETRY_BASE_MS),
+        "the re-read is spaced by the backoff"
+    );
+    let again = w.look(&due.carry, T0 + BOUND + decider::RETRY_BASE_MS);
+    assert!(names(&again).is_empty(), "{:?}", again.effects);
+    assert_eq!(
+        again.next_wake_ms,
+        Some(T0 + BOUND + decider::RETRY_BASE_MS * 3),
+        "and doubles"
+    );
+    let listed = no_run().look(&again.carry, T0 + 400_000);
+    assert_eq!(names(&listed), [DISPATCH], "a re-read that lists no run starts CI");
+    assert_eq!(waiting(&listed.carry).since_ms, T0);
+}
+
+#[test_id(tci3ajz)]
+#[test]
+fn a_run_whose_age_cannot_be_read_is_cancelled_once_the_batch_has_been_open_the_stuck_bound() {
+    let w = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(None, None);
+    let opened_s = 100;
+    let first = w.look(&Carry::default(), 3_000_000);
+    assert!(names(&first).is_empty(), "{:?}", first.effects);
+    let due = w.look(&first.carry, (opened_s + 3_600) * 1000);
+    assert_eq!(names(&due), [CANCEL_RUNS]);
+}
+
+#[test_id(tjjznx3)]
+#[test]
+fn a_run_past_the_stuck_bound_that_is_still_progressing_is_left_alone_until_its_idle_allowance_ends()
+{
+    let (started, last) = (1_000, 4_550);
+    let now = 4_600 * 1000;
+    let w = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(Some(started), Some(last));
+    let d = w.look(&Carry::default(), now);
+    assert!(names(&d).is_empty(), "{:?}", d.effects);
+    assert_eq!(d.next_wake_ms, Some((last + 600) * 1000));
+    let idle = w.look(&d.carry, (last + 600) * 1000);
+    assert_eq!(names(&idle), [CANCEL_RUNS]);
+}
+
+#[test_id(t161xsz)]
+#[test]
+fn a_green_batch_armed_for_auto_merge_is_settled_by_the_queue_when_its_wait_passes_the_bound() {
+    let armed = green().round(&[("forge.phase", "armed")]);
+    let first = armed.look(&Carry::default(), T0);
+    assert!(names(&first).is_empty(), "{:?}", first.effects);
+    assert_eq!(kind(&first.carry), Some(WaitKind::AutoMerge));
+    assert_eq!(first.next_wake_ms, Some(T0 + BOUND));
+    let early = armed.look(&first.carry, T0 + BOUND - 1);
+    assert!(names(&early).is_empty(), "{:?}", early.effects);
+    let due = armed.look(&first.carry, T0 + BOUND);
+    assert_eq!(names(&due), [PUSH]);
+    assert_eq!(waiting(&due.carry).since_ms, T0);
+    let moved = armed.clone().base_moved();
+    let first = moved.look(&Carry::default(), T0);
+    assert!(names(&first).is_empty(), "a moved base waits the bound too");
+    assert_eq!(names(&moved.look(&first.carry, T0 + BOUND)), [SWEEP]);
+}
+
+#[test_id(tysxeoy)]
+#[test]
+fn an_action_that_fails_leaves_the_wait_start_unchanged_is_not_repeated_and_sends_no_mail() {
+    let armed = green().round(&[("forge.phase", "armed")]);
+    let first = armed.look(&Carry::default(), T0);
+    let due = armed.look(&first.carry, T0 + BOUND);
+    let push = only(&due, PUSH).clone();
+    let failed = armed.answer(&push, Answer::Failed("refused".into()), &due.carry, T0 + BOUND + 1);
+    assert!(!names(&failed).contains(&NOTIFY), "{:?}", failed.effects);
+    let later = armed.look(&failed.carry, T0 + 2 * BOUND);
+    assert!(names(&later).is_empty(), "{:?}", later.effects);
+    assert_eq!(waiting(&later.carry).since_ms, T0);
+
+    let w = no_run();
+    let first = w.look(&Carry::default(), T0);
+    let due = w.look(&first.carry, T0 + BOUND);
+    let dispatch = only(&due, DISPATCH).clone();
+    let failed = w.answer(&dispatch, Answer::Failed("no".into()), &due.carry, T0 + BOUND + 1);
+    assert!(!names(&failed).contains(&NOTIFY), "{:?}", failed.effects);
+    let later = w.look(&failed.carry, T0 + 3 * BOUND);
+    assert!(names(&later).is_empty(), "{:?}", later.effects);
+    assert_eq!(waiting(&later.carry).since_ms, T0);
+
+    let stuck = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(Some(1_000), None);
+    let due = stuck.look(&Carry::default(), 4_700_000);
+    let cancel = only(&due, CANCEL_RUNS).clone();
+    let failed = stuck.answer(&cancel, Answer::Failed("no".into()), &due.carry, 4_700_001);
+    assert!(!names(&failed).contains(&NOTIFY), "{:?}", failed.effects);
+    let later = stuck.look(&failed.carry, 5_700_000);
+    assert!(names(&later).is_empty(), "{:?}", later.effects);
+    assert_eq!(waiting(&later.carry).since_ms, 4_700_000);
 }

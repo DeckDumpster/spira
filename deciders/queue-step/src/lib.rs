@@ -42,6 +42,8 @@ pub const CLOSE_BEAD: &str = "queue.step.close_bead";
 pub const PR_CLOSE: &str = "queue.step.pr_close";
 pub const CANCEL_RUNS: &str = "queue.step.cancel_runs";
 pub const RERUN: &str = "queue.step.rerun";
+/// Starts CI on a batch branch whose forge listed no run.
+pub const DISPATCH: &str = "queue.step.dispatch";
 pub const JUDGEMENT: &str = "queue.step.judgement";
 pub const EJECT: &str = "queue.step.eject";
 pub const RECONCILE: &str = "queue.step.reconcile";
@@ -70,6 +72,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (PR_CLOSE, 30_000),
     (CANCEL_RUNS, 30_000),
     (RERUN, 30_000),
+    (DISPATCH, 30_000),
     (JUDGEMENT, 10_000),
     (EJECT, 10_000),
     (RECONCILE, 10_000),
@@ -92,6 +95,7 @@ pub const EFFECTS: &[&str] = &[
     PR_CLOSE,
     CANCEL_RUNS,
     RERUN,
+    DISPATCH,
     JUDGEMENT,
     EJECT,
     RECONCILE,
@@ -109,6 +113,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_LOCK_STARVE_MAX",
     "SPIRA_QUEUE_CAPACITY_BACKOFF_MIN",
     "SPIRA_QUEUE_CAPACITY_BACKOFF_MAX",
+    "SPIRA_QUEUE_WAIT_ACT_SEC",
     "SPIRA_BATCHER_ENABLE",
     "SPIRA_FORGE",
     "SPIRA_QUEUE_DIR",
@@ -139,6 +144,9 @@ pub struct OpenBatch {
     #[serde(default)]
     pub armed: bool,
     pub owner: String,
+    /// When the batch was opened, in seconds; 0 when its record names none.
+    #[serde(default)]
+    pub opened_s: u64,
     #[serde(default)]
     pub flip: Flip,
     /// The record carries `judgement`, in either mode.
@@ -221,6 +229,58 @@ pub enum PrState {
     Merged,
 }
 
+/// What a pending check's answer and its run say of whether CI has started.
+pub fn pending_of(status: Option<&str>, run: Option<RunRead>) -> Pending {
+    let no_run = status.is_some_and(|s| s.lines().any(|l| l.starts_with("no-run: ")));
+    match run {
+        Some(run) if !no_run => Pending::Run(run),
+        _ if no_run => Pending::NoRun,
+        _ => Pending::ListFailed,
+    }
+}
+
+/// What the forge said of a pending check's CI run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pending {
+    /// The run listing failed, so the check says nothing of whether a run exists.
+    #[default]
+    ListFailed,
+    /// The run listing succeeded and was empty.
+    NoRun,
+    Run(RunRead),
+}
+
+/// A CI run that has not concluded, as the forge reports it; times are seconds since the epoch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRead {
+    pub id: String,
+    pub started: Option<u64>,
+    pub last_activity: Option<u64>,
+    /// The workflow's own declared timeout, seconds; 0 when it declares none.
+    #[serde(default)]
+    pub timeout_sec: u64,
+}
+
+/// The forge-batch waits the queue acts on and the series `spira_forge_batch_wait_since` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    CiNotStarted,
+    CiRun,
+    AutoMerge,
+}
+
+impl WaitKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            WaitKind::CiNotStarted => "ci_not_started",
+            WaitKind::CiRun => "ci_run",
+            WaitKind::AutoMerge => "auto_merge",
+        }
+    }
+}
+
 impl Repo {
     /// The observe read the judgement the batch's record names as ended.
     fn judgement_ended_for(&self, b: &OpenBatch) -> bool {
@@ -239,6 +299,9 @@ pub struct Repo {
     pub publish_check: Check,
     pub pr_state: PrState,
     pub check: Check,
+    /// What a pending check leaves of its run: none listed, the listing failed, or the run.
+    #[serde(default)]
+    pub pending: Pending,
     pub base_sha: String,
     /// The base the batch was sealed on; differing from `base_sha` is a moved base.
     pub sealed_base: Option<String>,
@@ -414,6 +477,21 @@ pub struct RepoCarry {
     /// A batch held for its owner, as `id:version`, and the check it answered: read once, then only its PR's state.
     #[serde(default)]
     pub held_check: Option<(String, Check)>,
+    /// The actions taken on the batch's waits, so one is not repeated on unchanged inputs.
+    #[serde(default)]
+    pub acted: Vec<Acted>,
+}
+
+/// An action the queue took on a wait of a batch, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Acted {
+    /// The batch, as `id:version`.
+    pub batch: String,
+    pub kind: WaitKind,
+    /// The run the action was taken on; empty for a wait that has none.
+    #[serde(default)]
+    pub run: String,
+    pub at_ms: u64,
 }
 
 /// A verdict leg driven because a batch's judgement ended: the identity it ran under and its result.
@@ -441,11 +519,26 @@ pub struct Waiting {
     pub owner: String,
     pub since_ms: u64,
     pub ends_by: String,
+    /// Which forge-batch wait this is; none for any other.
+    #[serde(default)]
+    pub kind: Option<WaitKind>,
+    /// The run a `ci_run` wait is on.
+    #[serde(default)]
+    pub run: String,
+    /// The next look this wait arms, from a fact of the wait.
+    #[serde(default)]
+    pub look_ms: Option<u64>,
+    /// Re-reads of a failed run listing so far, and the last one's time.
+    #[serde(default)]
+    pub reads: u32,
+    #[serde(default)]
+    pub read_at_ms: u64,
 }
 
 impl Waiting {
     fn same_wait(&self, o: &Waiting) -> bool {
-        (&self.on, &self.id, self.pr, &self.ends_by) == (&o.on, &o.id, o.pr, &o.ends_by)
+        (&self.on, &self.id, self.pr, &self.ends_by, self.kind, &self.run)
+            == (&o.on, &o.id, o.pr, &o.ends_by, o.kind, &o.run)
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +580,9 @@ pub struct Step {
     pub body: String,
     #[serde(default)]
     pub unit: String,
+    /// The act is the queue settling a green batch the forge was asked to merge: it sends no mail.
+    #[serde(default)]
+    pub armed: bool,
 }
 
 impl Step {
@@ -513,22 +609,41 @@ pub fn verdict_leg_argv(bin: String, repo: &str) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub infra_retries: u64,
+    /// `SPIRA_QUEUE_CI_MAXSEC`, seconds.
+    pub ci_maxsec: u64,
+    /// `SPIRA_QUEUE_CI_IDLE_SEC`, seconds.
+    pub ci_idle_sec: u64,
+    /// `SPIRA_QUEUE_WAIT_ACT_SEC`, in milliseconds.
+    pub wait_act_ms: u64,
 }
 
 impl Default for Policy {
-    /// The registered default (`spira/conf.d/SPIRA_QUEUE_INFRA_RETRIES`).
+    /// The registered defaults (`spira/conf.d`).
     fn default() -> Self {
-        Policy { infra_retries: 2 }
+        Policy {
+            infra_retries: 2,
+            ci_maxsec: 3600,
+            ci_idle_sec: 600,
+            wait_act_ms: 120_000,
+        }
     }
 }
 
 impl Policy {
     pub fn pinned(pinned: &BTreeMap<String, String>) -> Policy {
-        Policy {
-            infra_retries: pinned
-                .get("SPIRA_QUEUE_INFRA_RETRIES")
+        let number = |key: &str, default: u64| {
+            pinned
+                .get(key)
                 .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(Policy::default().infra_retries),
+                .unwrap_or(default)
+        };
+        let default = Policy::default();
+        Policy {
+            infra_retries: number("SPIRA_QUEUE_INFRA_RETRIES", default.infra_retries),
+            ci_maxsec: number("SPIRA_QUEUE_CI_MAXSEC", default.ci_maxsec),
+            ci_idle_sec: number("SPIRA_QUEUE_CI_IDLE_SEC", default.ci_idle_sec),
+            wait_act_ms: number("SPIRA_QUEUE_WAIT_ACT_SEC", default.wait_act_ms / 1000)
+                .saturating_mul(1000),
         }
     }
 }
@@ -752,7 +867,10 @@ impl Machine<'_> {
             ))
         });
         self.rc.waiting = wait.map(|w| match prior {
-            Some(p) if p.same_wait(&w) => p,
+            Some(p) if p.same_wait(&w) => Waiting {
+                since_ms: p.since_ms,
+                ..w
+            },
             _ => w,
         });
     }
@@ -773,6 +891,11 @@ impl Machine<'_> {
             owner: owner.into(),
             since_ms,
             ends_by: ends_by.into(),
+            kind: None,
+            run: String::new(),
+            look_ms: None,
+            reads: 0,
+            read_at_ms: 0,
         }
     }
 
@@ -799,9 +922,11 @@ impl Machine<'_> {
                 self.go(Trigger::EmittedForge);
             }
             self.rc.last_check = Check::None;
+            self.rc.acted.clear();
             return;
         };
         let id = id_of(b);
+        self.rc.acted.retain(|a| a.batch == id);
         let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
         // A settled batch is done with; a Concierge-claimed one with a live PR is its owner's.
         let settled = self.rc.settled.as_deref() == Some(id.as_str());
@@ -825,6 +950,7 @@ impl Machine<'_> {
             branch: b.branch.clone(),
             head: b.sealed_head.clone(),
             members: b.members.clone(),
+            armed: b.armed,
             ..self.step_of()
         };
         if b.flip == Flip::VerdictPass && (b.batcher_owned || repo.pr_state == PrState::Merged) {
@@ -904,31 +1030,10 @@ impl Machine<'_> {
                 self.go(Trigger::Nothing);
             }
             Check::Pending => {
-                self.wait = Some(self.waiting(
-                    "check",
-                    id_of(b),
-                    b.pr,
-                    &b.owner,
-                    "CI check conclusion",
-                    self.now_ms,
-                ));
+                self.pending(policy, repo, b, &at);
                 self.go(Trigger::CheckPending);
             }
-            Check::Green
-                if b.armed
-                    && repo
-                        .sealed_base
-                        .as_deref()
-                        .is_none_or(|s| s == repo.base_sha) =>
-            {
-                self.wait = Some(self.waiting(
-                    "check",
-                    id_of(b),
-                    b.pr,
-                    &b.owner,
-                    "forge auto-merge",
-                    self.now_ms,
-                ));
+            Check::Green if b.armed && self.auto_merge_waits(policy, b) => {
                 self.go(Trigger::CheckPending);
             }
             Check::Green
@@ -1014,6 +1119,134 @@ impl Machine<'_> {
         self.rc.last_check = repo.check;
     }
 
+    /// `w` with the start (and the count of re-reads) of the wait it continues.
+    fn standing(&self, mut w: Waiting) -> Waiting {
+        if let Some(p) = self.rc.waiting.as_ref().filter(|p| p.same_wait(&w)) {
+            (w.since_ms, w.reads, w.read_at_ms) = (p.since_ms, p.reads, p.read_at_ms);
+        }
+        w
+    }
+
+    fn acted_at(&self, batch: &str, kind: WaitKind, run: &str) -> Option<u64> {
+        self.rc
+            .acted
+            .iter()
+            .find(|a| a.batch == batch && a.kind == kind && a.run == run)
+            .map(|a| a.at_ms)
+    }
+
+    fn acted(&mut self, batch: &str, kind: WaitKind, run: &str) {
+        self.rc.acted.push(Acted {
+            batch: batch.into(),
+            kind,
+            run: run.into(),
+            at_ms: self.now_ms,
+        });
+    }
+
+    /// A batcher-owned batch whose check has not concluded: the wait it is, and what its bound asks.
+    fn pending(&mut self, policy: &Policy, repo: &Repo, b: &OpenBatch, at: &Step) {
+        let id = id_of(b);
+        let (now, bound) = (self.now_ms, policy.wait_act_ms);
+        let mut w = self.waiting("check", id.clone(), b.pr, &b.owner, "CI run to start", now);
+        match &repo.pending {
+            Pending::Run(run) => {
+                w.kind = Some(WaitKind::CiRun);
+                w.run = run.id.clone();
+                w.ends_by = "CI check conclusion".into();
+                w = self.standing(w);
+                self.watch_run(policy, b, run, at, &mut w);
+            }
+            Pending::NoRun => {
+                w.kind = Some(WaitKind::CiNotStarted);
+                w = self.standing(w);
+                let first = w.since_ms + bound;
+                w.look_ms = match self.acted_at(&id, WaitKind::CiNotStarted, "") {
+                    Some(dispatched) => Some(dispatched + bound),
+                    None if now >= first => {
+                        self.acts.push(
+                            Step {
+                                key: format!("{}/{}/dispatch", self.repo, b.branch),
+                                ..at.clone()
+                            }
+                            .act(DISPATCH),
+                        );
+                        self.acted(&id, WaitKind::CiNotStarted, "");
+                        Some(now + bound)
+                    }
+                    None => Some(first),
+                };
+            }
+            Pending::ListFailed => {
+                w.kind = Some(WaitKind::CiNotStarted);
+                w = self.standing(w);
+                let due = match w.reads {
+                    0 => Some(w.since_ms + bound),
+                    n => decider::retry_at_ms(n, w.read_at_ms),
+                };
+                w.look_ms = match due {
+                    Some(due) if now >= due => {
+                        w.reads += 1;
+                        w.read_at_ms = now;
+                        decider::retry_at_ms(w.reads, now)
+                    }
+                    due => due,
+                };
+            }
+        }
+        self.wait = Some(w);
+    }
+
+    /// The stuck-run rule for a run in progress: when to look again, or cancel it once.
+    fn watch_run(&mut self, policy: &Policy, b: &OpenBatch, run: &RunRead, at: &Step, w: &mut Waiting) {
+        let start = run.started.or((b.opened_s > 0).then_some(b.opened_s));
+        let Some(start) = start else { return };
+        let now_s = self.now_ms / 1000;
+        let maxsec = policy.ci_maxsec.max(run.timeout_sec);
+        let idle_max = policy.ci_idle_sec;
+        let progressing = run
+            .last_activity
+            .filter(|last| now_s.saturating_sub(*last) < idle_max);
+        w.look_ms = match progressing {
+            _ if now_s.saturating_sub(start) < maxsec => Some((start + maxsec) * 1000),
+            Some(last) => Some((last + idle_max) * 1000),
+            None => {
+                let id = id_of(b);
+                if self.acted_at(&id, WaitKind::CiRun, &run.id).is_none() {
+                    self.acts.push(
+                        Step {
+                            key: format!("{}/{}/cancel/{}", self.repo, b.branch, run.id),
+                            ..at.clone()
+                        }
+                        .act(CANCEL_RUNS),
+                    );
+                    self.acted(&id, WaitKind::CiRun, &run.id);
+                }
+                None
+            }
+        };
+    }
+
+    /// Whether a green batch the forge was asked to merge still waits for it. Past the bound the
+    /// queue settles it as it settles any green batch, once.
+    fn auto_merge_waits(&mut self, policy: &Policy, b: &OpenBatch) -> bool {
+        let id = id_of(b);
+        let mut w = self.waiting("check", id.clone(), b.pr, &b.owner, "forge auto-merge", self.now_ms);
+        w.kind = Some(WaitKind::AutoMerge);
+        let mut w = self.standing(w);
+        let due = w.since_ms + policy.wait_act_ms;
+        let tried = self.acted_at(&id, WaitKind::AutoMerge, "").is_some();
+        let waits = tried || self.now_ms < due;
+        if !tried {
+            w.look_ms = Some(due);
+            if !waits {
+                self.acted(&id, WaitKind::AutoMerge, "");
+            }
+        }
+        self.wait = Some(w);
+        waits
+    }
+
     /// The verdict leg for a red batch; `ended` is the batch's identity when it is driven because its judgement ended.
     fn start_judgement(&mut self, repo: &Repo, b: &OpenBatch, at: Step, ended: Option<&str>) {
         let inputs = inputs_of(repo);
@@ -1075,14 +1308,16 @@ impl Machine<'_> {
             }
             (State::Pushing, PUSH) => {
                 self.go(Trigger::EffectFailed);
-                self.notify(
-                    format!(
-                        "batch {} not landed — the fast-forward was refused",
-                        s.batch
-                    ),
-                    body.trim().to_string(),
-                    &s.head,
-                );
+                if !s.armed {
+                    self.notify(
+                        format!(
+                            "batch {} not landed — the fast-forward was refused",
+                            s.batch
+                        ),
+                        body.trim().to_string(),
+                        &s.head,
+                    );
+                }
                 self.rc.batch = None;
             }
             (State::Landing, LAND) if ok => {
@@ -1105,11 +1340,13 @@ impl Machine<'_> {
             }
             (State::Landing, LAND) => {
                 self.go(Trigger::EffectFailed);
-                self.notify(
-                    format!("batch {} pushed but not landed on the store", s.batch),
-                    body.trim().to_string(),
-                    &s.head,
-                );
+                if !s.armed {
+                    self.notify(
+                        format!("batch {} pushed but not landed on the store", s.batch),
+                        body.trim().to_string(),
+                        &s.head,
+                    );
+                }
                 self.rc.batch = None;
             }
             (State::Judging, JUDGEMENT) if !ok => {
@@ -1253,7 +1490,8 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
             let spaced = |last: &Option<String>, at: u64| {
                 (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS)
             };
-            [judging, spaced(&rc.fault_batch, rc.fault_at_ms)]
+            let waiting = rc.waiting.as_ref().and_then(|w| w.look_ms);
+            [judging, spaced(&rc.fault_batch, rc.fault_at_ms), waiting]
         })
         .flatten()
         .filter(|at| *at > now_ms)
@@ -1440,6 +1678,8 @@ pub struct RepoAnswer {
     /// The check's failures are named tests the flip rerun takes.
     pub candidate: bool,
     pub publish_status: Option<String>,
+    /// The run of a pending check, when one is listed.
+    pub run: Option<RunRead>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1545,6 +1785,7 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
         batcher_owned: get("owner") == Some("batcher"),
         armed: get(FORGE_PHASE) == Some("armed"),
         owner: get("owner").unwrap_or_default().to_string(),
+        opened_s: get("opened").and_then(|o| o.parse().ok()).unwrap_or(0),
         flip: Flip::No,
         judged: flip.judged,
         judgement: get("judgement").unwrap_or_default().to_string(),
@@ -1823,6 +2064,7 @@ impl Decide {
                         pr_state,
                         said.status.as_deref(),
                     );
+                    repo.pending = pending_of(said.status.as_deref(), said.run);
                 }
                 _ => {}
             }
