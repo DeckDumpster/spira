@@ -1009,7 +1009,6 @@ jobs:
       PR: ${{ needs.cut.outputs.pr }}
       BRANCH: ${{ needs.cut.outputs.branch }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
       # A RELEASE TAG IS ANNOTATED, AND AN ANNOTATED TAG NEEDS AN IDENTITY. The domain is
       # the harness's own synthetic one: this tag was made by a machine and should say so.
       GIT_AUTHOR_NAME: Spira Gate
@@ -1057,6 +1056,8 @@ jobs:
         # --tag refuses when the number is no longer the next one. The leftover of an earlier
         # failed cut under this number is removed before the push: this run holds the cut lock
         # and release.sh just found no published release under it.
+        env:
+          SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
         run: |
           set -uo pipefail
           _args=""
@@ -1070,6 +1071,7 @@ jobs:
 
       - name: Publish the release
         env:
+          SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
           PREV_TAG: ${{ needs.cut.outputs.prev-tag }}
           TESTENV_IMAGE: ${{ needs.release.outputs.image }}
           TESTENV_DIGEST: ${{ needs.release.outputs.digest }}

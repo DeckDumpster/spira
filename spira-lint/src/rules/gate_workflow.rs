@@ -315,9 +315,31 @@ fn writes_to_forge(code: &str) -> bool {
 
 /// The release cut's order: the tag and the release come last, from the file acceptance
 /// tested, one cut at a time, and a ref other than main writes nothing.
+/// Job-level `env:` lines that read the runner context, which GitHub accepts only inside steps.
+fn job_env_runner_context(body: &str) -> bool {
+    let mut in_env = false;
+    for l in body.lines() {
+        let indent = l.len() - l.trim_start().len();
+        if l.trim().is_empty() {
+            continue;
+        }
+        if indent == 4 {
+            in_env = l.trim_end() == "    env:";
+        } else if in_env && indent > 4 && l.contains("runner.") {
+            return true;
+        }
+    }
+    false
+}
+
 fn release_order(j: &mut Judge, w: &Workflows) {
     let Some(g) = w.gate.as_deref() else { return };
     let jobs = jobs_of(g);
+    for (name, body) in &jobs {
+        if job_env_runner_context(body) {
+            j.fail(GATE, format!("job '{name}' reads the runner context in its job-level env: GitHub refuses the workflow; set it in a step's env"));
+        }
+    }
     other_files_make_nothing(j, w);
     let acceptance_job = jobs
         .iter()
@@ -2211,6 +2233,20 @@ mod tests {
                 &got,
                 "outside the concurrency group that admits one cut at a time"
             ),
+            "{got:?}"
+        );
+    }
+
+    #[test_id(thllmpl)]
+    #[test]
+    fn a_job_level_env_reading_the_runner_context_is_reported() {
+        let got = planted(
+            gate,
+            "      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n      # A RELEASE TAG",
+            "      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n      SPIRA_TOML: ${{ runner.temp }}/ci-config.toml\n      # A RELEASE TAG",
+        );
+        assert!(
+            has(&got, "reads the runner context in its job-level env"),
             "{got:?}"
         );
     }
