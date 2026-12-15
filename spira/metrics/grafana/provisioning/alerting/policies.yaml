@@ -171,6 +171,13 @@ policies:
         group_wait: 30s
         group_interval: 5m
         repeat_interval: 8760h
+      - receiver: spira-page
+        object_matchers: [[spira_rule, "=", spira-queue-lock-held-long]]
+        continue: true
+        group_by: [grafana_folder, alertname, repo, verb]
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 8760h
       # One group per label set, so each waits its own time and is posted once.
       - receiver: spira-escalation
         object_matchers: [[spira_escalate_after, "=", 1h]]

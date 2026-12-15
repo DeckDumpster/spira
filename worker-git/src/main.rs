@@ -33,6 +33,8 @@ fn main() {
         "serve",
     );
     let served = serve();
+    // Effects are served on this thread; a released queue lock may still be pushing its 0.
+    queue::lock::settle();
     if let Err(e) = &served {
         eprintln!("worker-git: {e}"); // loop-safe: no event loop here
     }
