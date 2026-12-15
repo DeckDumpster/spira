@@ -268,20 +268,6 @@ esac
     }
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> String {
-    let o = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8(o.stdout).unwrap()
-}
-
 /// `release.sh cut` of a scratch repository's HEAD, against the forge.
 fn cut(forge: &Forge, repo: &Path, extra: &[&str]) -> Output {
     let config_dir = forge.dir.path().join("config-bin");
@@ -317,15 +303,15 @@ fn cut(forge: &Forge, repo: &Path, extra: &[&str]) -> Output {
 fn scratch_repo(tag: &str, released: &[&str]) -> (TempDir, PathBuf) {
     let dir = TempDir::new(tag);
     let repo = dir.mkdir("spira");
-    git_in(&repo, &["init", "-q", "-b", "main"]);
-    git_in(
+    testkit::git(&repo, &["init", "-q", "-b", "main"]);
+    testkit::git(
         &repo,
         &["commit", "-q", "--allow-empty", "-m", "sp-aaaaaa first"],
     );
     for t in released {
-        git_in(&repo, &["tag", t]);
+        testkit::git(&repo, &["tag", t]);
     }
-    git_in(
+    testkit::git(
         &repo,
         &["commit", "-q", "--allow-empty", "-m", "sp-bbbbbb second"],
     );
@@ -344,11 +330,12 @@ fn the_next_number_is_one_past_the_highest_published_release_whatever_failed_cut
     // spira-0.1.31 and spira-0.1.32 are known only from failed cuts.
     let forge = Forge::new(&refs, &["spira-0.1.32"], &[]);
     let (_keep, repo) = scratch_repo("release-next", &refs);
-    git_in(&repo, &["tag", "spira-0.1.31"]);
+    testkit::git(&repo, &["tag", "spira-0.1.31"]);
     let o = cut(&forge, &repo, &["--plan"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("tag=spira-0.1.31\n"), "{out}\n{}", stderr(&o));
+    assert!(out.contains("prev=spira-0.1.30\n"), "{out}");
 }
 
 #[test_id(tlft4w2)]
@@ -356,11 +343,11 @@ fn the_next_number_is_one_past_the_highest_published_release_whatever_failed_cut
 fn a_tag_with_no_published_release_does_not_block_a_cut_of_the_same_commit() {
     let forge = Forge::new(&["spira-0.1.30"], &[], &["spira-0.1.31"]);
     let (_keep, repo) = scratch_repo("release-leftover", &["spira-0.1.30"]);
-    git_in(&repo, &["tag", "-a", "-m", "leftover", "spira-0.1.31"]);
+    testkit::git(&repo, &["tag", "-a", "-m", "leftover", "spira-0.1.31"]);
     let o = cut(&forge, &repo, &[]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "spira-0.1.31");
-    let msg = git_in(
+    let msg = testkit::git(
         &repo,
         &["tag", "-l", "--format=%(contents)", "spira-0.1.31"],
     );
@@ -376,7 +363,7 @@ fn a_cut_whose_number_moved_since_the_tarball_was_named_is_refused() {
     let o = cut(&forge, &repo, &["--tag", "spira-0.1.31"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("spira-0.1.32"), "{}", stderr(&o));
-    assert!(git_in(&repo, &["tag", "-l", "spira-0.1.32"]).is_empty());
+    assert!(testkit::git(&repo, &["tag", "-l", "spira-0.1.32"]).is_empty());
 }
 
 #[test_id(tnrd5x3)]
@@ -441,4 +428,25 @@ fn a_forge_that_does_not_answer_makes_the_retraction_delete_nothing_and_fail_nam
     assert!(stderr(&o).contains("spira-0.1.31"), "{}", stderr(&o));
     assert_eq!(forge.file("log"), "");
     assert_eq!(forge.file("tags"), "spira-0.1.31\n");
+}
+
+#[test_id(trh9f4a)]
+#[test]
+fn a_rehearsal_names_a_candidate_for_a_commit_off_the_base_branch_and_a_real_cut_refuses_it() {
+    let forge = Forge::new(&["spira-0.1.30"], &[], &[]);
+    let (_keep, repo) = scratch_repo("release-rehearsal", &["spira-0.1.30"]);
+    testkit::git(&repo, &["checkout", "-q", "-b", "side"]);
+    testkit::git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "sp-cccccc side"],
+    );
+    testkit::git(&repo, &["checkout", "-q", "main"]);
+    let o = cut(&forge, &repo, &["--at", "side", "--plan", "--rehearsal"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("tag=spira-0.1.31\n"));
+    assert!(!cut(&forge, &repo, &["--at", "side", "--plan"])
+        .status
+        .success());
+    assert!(!cut(&forge, &repo, &["--at", "side"]).status.success());
+    assert!(testkit::git(&repo, &["tag", "-l", "spira-0.1.31"]).is_empty());
 }

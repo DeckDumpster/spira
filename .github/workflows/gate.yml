@@ -118,7 +118,8 @@ on:
 # workflow_dispatch on main and cancel a release cut (sp-i09tf9).
 #
 # A release cut on main takes the group release-cut: one cut at a time between choosing its
-# number and publishing it. A cut that arrives while another runs waits; the running one is never cancelled by it.
+# number and publishing it. A cut that arrives while another runs waits and never cancels it; a newer
+# arrival replaces a waiting one, which had chosen no number.
 #
 # merge_group behaves like push: each entry has a unique SHA, so keying on the SHA
 # prevents cancellation between distinct queue entries. A re-run of the same entry
