@@ -2,6 +2,8 @@
 //! and `work source-verdict match|gaps <n>` records one verdict with its ledger on the request.
 //! `work source-verdict show <request>` reads the recorded verdicts back, for anyone.
 
+use std::collections::BTreeMap;
+
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
 
@@ -164,14 +166,19 @@ impl Source {
     }
 
     /// The packet's own section for them; only an issue has one.
-    fn printed_artifacts(&self) -> String {
+    fn printed_artifacts(&self, elsewhere: &BTreeMap<String, String>) -> String {
         if !matches!(self, Source::Issue { .. }) {
             return String::new();
         }
         let listed: String = self
             .artifacts()
             .iter()
-            .map(|url| format!("- {url}\n"))
+            .map(|url| match elsewhere.get(url) {
+                Some(title) => format!(
+                    "- {url} (named by \"{title}\", which this pass does not judge: it takes no row)\n"
+                ),
+                None => format!("- {url}\n"),
+            })
             .collect();
         let listed = match listed.is_empty() {
             true => "none: the issue embeds no image and links no file\n".to_string(),
@@ -219,6 +226,30 @@ fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
     let lacking = sc::uncovered(all.iter().map(|(j, _)| j.clone()).collect(), &row.metadata);
     all.retain(|(j, _)| lacking.contains(j));
     Ok(all)
+}
+
+/// The artifacts a draft this pass does not judge names, each with that draft's title.
+fn named_elsewhere(
+    id: &str,
+    row: &Row,
+    judging: &[(Judged, String)],
+    artifacts: &[String],
+) -> Result<BTreeMap<String, String>, (i32, String)> {
+    let session =
+        ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
+    let others: Vec<(String, String)> = sc::standing_texts(&session, &row.metadata)
+        .into_iter()
+        .filter(|(title, _)| !judging.iter().any(|(j, _)| j.title == *title))
+        .collect();
+    Ok(artifacts
+        .iter()
+        .filter_map(|url| {
+            let (title, _) = others
+                .iter()
+                .find(|(_, body)| drafts::issue::names(body, url))?;
+            Some((url.clone(), title.clone()))
+        })
+        .collect())
 }
 
 /// Writes onto each draft of a follow-up's review the `Depends:` it will be applied with, so
@@ -307,6 +338,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
     }
     let landing = cannot("reading the landing ref", world.landing_ref(&pass.repo))?;
     let source = source_of(&pass.request, &row, world)?;
+    let elsewhere = named_elsewhere(&pass.request, &row, &owed, &source.artifacts())?;
     name_filer(&mut owed, &pass.request, &row, world)?;
     let mut out = format!(
         "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
@@ -314,7 +346,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
         row.title,
         pass.repo,
         source.printed(),
-        source.printed_artifacts(),
+        source.printed_artifacts(&elsewhere),
         row.description.trim()
     );
     let session = ::bead::Session::read(&row.notes, &row.metadata)
@@ -501,7 +533,9 @@ pub fn verdict(
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
         .map_err(refused)?;
-    let artifacts = source.artifacts();
+    let mut artifacts = source.artifacts();
+    let elsewhere = named_elsewhere(&pass.request, &row, &items, &artifacts)?;
+    artifacts.retain(|url| !elsewhere.contains_key(url));
     let unwalked = ledger.unwalked(&artifacts);
     if !unwalked.is_empty() {
         return Err(refused(format!(

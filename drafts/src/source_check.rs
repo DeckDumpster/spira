@@ -36,7 +36,7 @@ pub const OBSERVATION_RULE: &str = "A draft's statement about another item's sta
 pub const HOLD_WHY: &str = "its Skuld review";
 /// The reason of the hold `request`'s review places on a follow-up.
 pub fn hold_why(request: &str) -> String {
-    format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the operator runs `steward overrule {request} \"<why>\"`")
+    format!("{HOLD_WHY} {request} is applied when the source check matches it; if it does not, the line on `watch/skuld-drafts/{request}` says who decides")
 }
 
 /// The request a review hold's reason names; `None` for a hold of any other reason.
@@ -122,6 +122,23 @@ pub fn judgeable_texts(
             };
             Some((judged, note.body))
         })
+        .collect()
+}
+
+/// Every draft, replacement and amendment not declined, filed ones included, by title and text.
+pub fn standing_texts(
+    session: &Session,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, String)> {
+    let declined: Vec<String> = draft_dispositions(session, metadata)
+        .into_iter()
+        .filter(|(_, d)| matches!(d, Disposition::Declined(_)))
+        .map(|(t, _)| t)
+        .collect();
+    listing(session)
+        .into_iter()
+        .filter(|l| !declined.contains(&l.title))
+        .filter_map(|l| Some((l.title.clone(), body_of(session, &l.title)?)))
         .collect()
 }
 

@@ -76,6 +76,12 @@ pub fn artifacts(body: &str) -> Vec<String> {
     listed
 }
 
+/// Whether `body` names `url` whole, not as the head of a longer one.
+pub fn names(body: &str, url: &str) -> bool {
+    body.match_indices(url)
+        .any(|(at, _)| url_at(&body[at..]) == url)
+}
+
 /// The URL that opens `text`: up to white space, a quote or a bracket it did not open, less any
 /// punctuation that closes the sentence around it.
 fn url_at(text: &str) -> &str {

@@ -221,6 +221,16 @@ impl Req {
         self.filed.insert(title.to_string(), id.to_string());
         self.unfiled = self.unfiled.saturating_sub(1);
     }
+
+    /// `offer` of the operator's overrule of this request; nothing over an operator's issue,
+    /// which is never put back to the operator as a command to run.
+    fn operators(&self, offer: &str) -> String {
+        if !self.issue_ref.is_empty() {
+            return String::new();
+        }
+        let gap = if offer.starts_with(':') { "" } else { ", " };
+        format!("{gap}{offer} {} \"<why>\"", self.id)
+    }
 }
 
 /// Whether the source check has no objection to `r`, so what it holds unfiled is Spira's to file.
@@ -515,7 +525,8 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
     let (id, title, n) = (&r.id, plain(&r.title), r.priority);
     let head = format!("Skuld request {id} \"{title}\" P{n} —");
     if !r.held.is_empty() && matches!(r.check, Check::Clear) {
-        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}, or the operator admits them: steward overrule {id} \"<why>\"", r.held.join(" "));
+        let admit = r.operators("or the operator admits them: steward overrule");
+        return format!("{head} the source check allows its held reviews and amendments, and they are not applied: {}; apply them with spira-lc skuld-apply {id}{admit}", r.held.join(" "));
     }
     if cx.rostered == Some(true) {
         match &r.check {
@@ -530,7 +541,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                     None => "its pass is being filed".to_string(),
                 };
                 return match due_ms {
-                    Some(due) if now_ms >= *due => format!("{head} OVERDUE: no source-check verdict on the drafts by the pass's deadline ({named}); they stay unfileable; the persona's pass records one, or the operator overrules: steward overrule {id} \"<why>\"{}", holding(r)),
+                    Some(due) if now_ms >= *due => format!("{head} OVERDUE: no source-check verdict on the drafts by the pass's deadline ({named}); they stay unfileable; the persona's pass records one{}{}", r.operators("or the operator overrules: steward overrule"), holding(r)),
                     _ => format!("{head} the drafts await the source check ({named}); file after it{}", holding(r)),
                 };
             }
@@ -539,9 +550,12 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
                 let ledger = ledger_command(id);
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
-                    let who = if r.issue_ref.is_empty() { "operator" } else { "Concierge" };
+                    let (who, then) = match r.issue_ref.is_empty() {
+                        true => ("operator", "the operator decides whether to cut it differently or overrule"),
+                        false => ("Concierge", "the Concierge corrects it against the issue and files it this turn"),
+                    };
                     let ask = cx.ask.map_or_else(|| format!("the {who} ask is being raised"), |a| format!("{who} ask: {a}"));
-                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, the {who} decides whether to cut it differently or overrule ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
+                    return format!("{head} source check: gaps {gaps} in round {} of a chain of redrafts ({chain}); do not redraft again, {then} ({ask}); failing: {failing} (whole ledger: {ledger}); nothing of this request is filed{}", p.round, holding(r));
                 }
                 let redraft = match refusal(cx.refused, r, REDRAFT) {
                     Some(x) => {
@@ -788,26 +802,29 @@ fn file(r: &Req, now_ms: u64) -> (Effect, Filing) {
 }
 
 /// The ask for the round of a chain that still has gaps: its subject, and the call. An operator's
-/// issue is never put back to the operator, so its chain asks the Concierge.
+/// issue is never put back to the operator, so its chain asks the Concierge to correct it.
 fn last_round_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effect) {
     let id = &r.id;
     let chain = p.members.join(", ");
     let issue = &r.issue_ref;
-    let named = if issue.is_empty() { String::new() } else { format!(" for the issue {issue}") };
-    let subject = format!("Cut Skuld request {id}{named} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round);
     let ledger: String = rows.iter().map(|row| format!("- {row}\n")).collect();
-    let question = format!(
-        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}{named}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `{}`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n",
-        p.round,
-        ledger_command(id)
-    );
-    let body = if issue.is_empty() {
-        format!("{question}\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n")
+    let failing = format!("Failing rows of the ledger (whole: `{}`):\n{ledger}", ledger_command(id));
+    let came_back = format!("The chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}");
+    let (subject, default, body) = if issue.is_empty() {
+        (
+            format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round),
+            "Cut it differently",
+            format!("## Question\n{came_back}, its round {}. Cut it differently, or overrule the check?\n\n{failing}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n", p.round),
+        )
     } else {
-        question
+        (
+            format!("Correct Skuld request {id} for the issue {issue} this turn: round {} of its redrafts still has gaps", p.round),
+            "Correct it and file it this turn",
+            format!("## Question\n{came_back} for the issue {issue}, its round {}. Correct it against the issue and file it this turn.\n\n{failing}\n## Default\nCorrect it: file a new Skuld request with `--issue {issue}` whose body holds the issue's text verbatim and, under it, what each failing row needs. Its drafts are source-checked and Spira files them on a match. No fourth redraft of this chain is filed.\n", p.round),
+        )
     };
     let mut asking = vec![
-        "work", "-", "ask", "--subject", &subject, "--kind", "question", "--default", "Cut it differently",
+        "work", "-", "ask", "--subject", &subject, "--kind", "question", "--default", default,
     ];
     asking.extend(if issue.is_empty() { ["--class", "policy"] } else { ["--to", "concierge"] });
     asking.extend(["--bead", id, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER]);
@@ -835,9 +852,9 @@ fn holding(r: &Req) -> String {
         return String::new();
     }
     format!(
-        "; it holds {} unapplied until the source check allows them, and each follow-up among them waits: the operator admits them as they stand with steward overrule {} \"<why>\"",
+        "; it holds {} unapplied until the source check allows them, and each follow-up among them waits{}",
         r.held.join(" "),
-        r.id
+        r.operators(": the operator admits them as they stand with steward overrule")
     )
 }
 
@@ -3069,6 +3086,9 @@ mod tests {
             "{body}"
         );
         assert!(line_of(&d, "sp-r").contains("Concierge ask:"), "{}", line_of(&d, "sp-r"));
+        assert!(body.contains("file a new Skuld request with `--issue github:o/r#7`"), "{body}");
+        let said = format!("{} {}", ask.join(" "), line_of(&d, "sp-r"));
+        assert!(!said.contains("overrule"), "{said}");
     }
 
     #[test_id(tuwpj5l)]

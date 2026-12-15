@@ -587,6 +587,32 @@ fn a_verdict_on_an_issue_walks_every_artifact_and_counts_the_unnamed_and_other_s
     );
 }
 
+#[test_id(t0ggf5t)]
+#[test]
+fn an_artifact_a_draft_outside_the_pass_names_takes_no_row() {
+    let mut fake = issue_of_two_artifacts();
+    let request = fake.rows.get_mut("sp-req").unwrap();
+    session_notes(
+        request,
+        "### Draft: A\n\nStart from https://example.com/m.html\n\n### Draft: B\n\nMatch https://example.com/v.png\n\n"
+            .into(),
+    );
+    request.metadata.insert(
+        drafts::draft_key(drafts::DraftMark::Filed, "A"),
+        "sp-a".into(),
+    );
+    let out = shown(&fake);
+    assert!(
+        out.contains("- https://example.com/m.html (named by \"A\", which this pass does not judge: it takes no row)\n"),
+        "{out}"
+    );
+    let rows = ledger(&[
+        "requirement: \"v\" | delivered | \"Match https://example.com/v.png\"",
+        "artifact: https://example.com/v.png | named | \"Match https://example.com/v.png\"",
+    ]);
+    say(&mut fake, &["match"], &rows).unwrap();
+}
+
 #[test_id(t98d93u)]
 #[test]
 fn the_packet_lists_an_issues_artifacts_and_no_other_sources() {

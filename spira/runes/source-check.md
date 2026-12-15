@@ -63,7 +63,7 @@ earned by walking every requirement to a line of a draft, never by the drafts re
 {{ISSUE_RULE}}
 
 Where the source is a GitHub issue, `show` lists those artifacts under `# The issue's artifacts`.
-Give each one an `artifact:` row: `named` quotes the draft line that holds its URL, and one that no
+Give each one an `artifact:` row, unless the packet says a draft it does not judge names it: `named` quotes the draft line that holds its URL, and one that no
 draft names is `unnamed`. A draft line naming any other starting point is a `start:` row. Both are
 counted. A line of the issue's text that a draft leaves out or changes is a `requirement:` or
 `acceptance:` row, as for any source. A departure from the product brief is not a finding.

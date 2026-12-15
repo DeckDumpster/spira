@@ -924,7 +924,14 @@ fn skuld_gate(
                         None if bead::source_check::records(&row.metadata).is_empty() => "no source-check verdict".to_string(),
                         None => "a source-check verdict over other text, none over this draft as it stands".to_string(),
                     };
-                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>), or the operator overrules: steward overrule {id} \"<why>\""));
+                    // An operator's issue is never put back to him as a command to run.
+                    let overrule = match from_issue {
+                        true => String::new(),
+                        false => {
+                            format!(", or the operator overrules: steward overrule {id} \"<why>\"")
+                        }
+                    };
+                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>){overrule}"));
                 }
             }
         }
@@ -6690,7 +6697,7 @@ mod tests {
             assert_eq!(rc, 2, "{held}{origin}: {}", said());
             assert!(!created(&d), "{:?}", sent(&d));
             assert!(
-                said().contains("holds gaps 2 over this draft"),
+                said().contains("holds gaps 2 over this draft") && !said().contains("overrule"),
                 "{}",
                 said()
             );

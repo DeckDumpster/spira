@@ -300,7 +300,7 @@ pub static ENTRIES: &[Entry] = &[
         args: &["show <request>", "show", "show --part <k> --packet <name>   (the call an earlier part named)", "match | gaps <n>   (the ledger on stdin or from --body-file <file>: requirement:, adds:, identity:, premise:, observation:, acceptance:, default:, artifact:, start: and finding: rows, one a line)"],
         checks: &[
             "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step, an unnamed artifact, another starting point or a finding; gaps <n> is refused unless n is the count of those",
-            "a verdict on an issue-sourced request holds an `artifact:` row for each artifact the packet lists",
+            "a verdict on an issue-sourced request holds an `artifact:` row for each artifact the packet lists and does not say another draft names",
             "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
             "a request that names no source, or one that does not resolve, is never a match",
             "a draft or amendment takes one verdict over its title and digest",
