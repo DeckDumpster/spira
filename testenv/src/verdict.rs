@@ -48,6 +48,24 @@ pub struct KeyInputs {
     /// leaves tests out never answers for one that does not; None leaves every other key as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny: Option<String>,
+    #[serde(default)]
+    pub execution: Execution,
+}
+
+/// What a run executes under besides its tree and image, and what a resume record is also bound
+/// to; none of it is in the batch key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Execution {
+    /// The fixture network profile.
+    pub network: String,
+    /// The fixture security arguments, as the config file spells them.
+    pub security: Vec<String>,
+    /// The container daemon the fixtures run on.
+    pub backend: String,
+    /// A round pass builds its executables itself from the tree: the compiler's own version
+    /// report. Set, the tree and this stand for the executables and the runner; None leaves
+    /// them identified by their bytes.
+    pub built_with: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,20 +84,27 @@ impl KeyInputs {
     }
 
     /// The test environment a suite's pass is reusable under: the key without the repo, the
-    /// tree and the selection.
+    /// tree and the selection, and with what the batch key leaves out.
     pub fn resume_env_key(&self) -> String {
-        let prebuilt = self
-            .artifacts_id
-            .as_deref()
-            .map(|id| format!(" prebuilt={id}"))
-            .unwrap_or_default();
+        let x = &self.execution;
+        let built = match &x.built_with {
+            Some(toolchain) => format!("built-with={}", sha256_hex(toolchain.as_bytes())),
+            None => format!(
+                "{} prebuilt={}",
+                self.harness_hash,
+                self.artifacts_id.as_deref().unwrap_or("")
+            ),
+        };
         let line = format!(
-            "resume {} {} {} {} {}{prebuilt}\n",
+            "resume-v3 {} {built} {} {} {} network={} security={} backend={}{}\n",
             self.image_tag,
-            self.harness_hash,
             self.mode.as_str(),
             self.producer.as_str(),
-            self.profile
+            self.profile,
+            x.network,
+            sha256_hex(x.security.join("\n").as_bytes()),
+            x.backend,
+            self.tests_suffix()
         );
         sha256_hex(line.as_bytes())
     }
@@ -325,6 +350,7 @@ mod tests {
             unit: None,
             runner: None,
             deny: None,
+            execution: Execution::default(),
         }
     }
 
@@ -359,6 +385,71 @@ mod tests {
             denied.key(),
             KeyInputs {
                 deny: Some("a::u".into()),
+                ..inputs()
+            }
+            .key()
+        );
+    }
+
+    #[test_id(tgxomef)]
+    #[test]
+    fn a_unit_tier_pass_is_not_reused_for_another_selection_runner_or_left_out_tests() {
+        let unit = |base: &str, crates: &[&str]| KeyInputs {
+            unit: Some(UnitSelection {
+                base: base.into(),
+                crates: crates.iter().map(|c| c.to_string()).collect(),
+            }),
+            ..inputs()
+        };
+        let own = unit("b1", &["a", "b"]).resume_env_key();
+        assert_eq!(own, unit("b1", &["b", "a"]).resume_env_key());
+        assert_ne!(own, unit("b2", &["a", "b"]).resume_env_key());
+        assert_ne!(own, unit("b1", &["a"]).resume_env_key());
+        let other = |f: fn(&mut KeyInputs)| {
+            let mut k = unit("b1", &["a", "b"]);
+            f(&mut k);
+            k.resume_env_key()
+        };
+        assert_ne!(own, other(|k| k.runner = Some("sandbox".into())));
+        assert_ne!(own, other(|k| k.deny = Some("a::t".into())));
+    }
+
+    #[test_id(tkcas8k)]
+    #[test]
+    fn a_resume_key_moves_with_the_profile_the_daemon_and_the_executables_identity() {
+        let moved = |f: fn(&mut KeyInputs)| {
+            let mut k = inputs();
+            f(&mut k);
+            k.resume_env_key()
+        };
+        let own = inputs().resume_env_key();
+        assert_ne!(own, moved(|k| k.execution.network = "offline".into()));
+        assert_ne!(own, moved(|k| k.execution.security = vec!["--x".into()]));
+        assert_ne!(own, moved(|k| k.execution.backend = "podman".into()));
+        let round = |hash: &str, tool: &str| KeyInputs {
+            harness_hash: hash.into(),
+            artifacts_id: Some(hash.into()),
+            execution: Execution {
+                built_with: Some(tool.into()),
+                ..Execution::default()
+            },
+            ..inputs()
+        };
+        assert_eq!(
+            round("a", "t").resume_env_key(),
+            round("b", "t").resume_env_key()
+        );
+        assert_ne!(
+            round("a", "t").resume_env_key(),
+            round("a", "u").resume_env_key()
+        );
+        assert_eq!(
+            inputs().key(),
+            KeyInputs {
+                execution: Execution {
+                    network: "x".into(),
+                    ..Execution::default()
+                },
                 ..inputs()
             }
             .key()
