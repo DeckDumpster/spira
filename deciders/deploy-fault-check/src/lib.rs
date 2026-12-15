@@ -17,9 +17,11 @@ pub const READ: &str = "source-disk.deploy.faults";
 const PREFIX: &str = "incident:deploy-fault:";
 
 /// The deploy faults as the source read them, and the limits the retries run under.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub repos: Vec<Repo>,
+    /// The host pressure band a `manager_timed_out` redrive waits on.
+    pub band: BandRead,
     pub retry_secs: i64,
     pub build_timeout_secs: u64,
     pub release_bin: String,
@@ -51,11 +53,56 @@ pub enum Marker {
 pub enum Cause {
     /// A read through the new release could not reach the store.
     StoreCannotTell,
+    /// The user manager's daemon-reload hit its call limit.
+    ManagerTimedOut,
 }
 
 impl Cause {
     pub fn parse(s: &str) -> Option<Cause> {
-        (s == "store_cannot_tell").then_some(Cause::StoreCannotTell)
+        match s {
+            "store_cannot_tell" => Some(Cause::StoreCannotTell),
+            "manager_timed_out" => Some(Cause::ManagerTimedOut),
+            _ => None,
+        }
+    }
+}
+
+/// The host pressure band as the runtime recorded it, or why it could not be read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BandRead {
+    Band(Band),
+    Unreadable(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Band {
+    pub cpu: f64,
+    pub io: f64,
+    pub cpu_over: bool,
+    pub io_over: bool,
+}
+
+impl Band {
+    fn clear(&self) -> bool {
+        !self.cpu_over && !self.io_over
+    }
+}
+
+/// Why a `manager_timed_out` redrive is not asked on this pass; none when the band reads clear.
+fn band_wait(band: &BandRead) -> Option<String> {
+    match band {
+        BandRead::Band(b) if b.clear() => None,
+        BandRead::Band(b) => Some(format!(
+            "not activated: the redrive waits for host pressure to clear (cpu {} avg300{}, io {} avg300{})",
+            b.cpu,
+            if b.cpu_over { " over its line" } else { "" },
+            b.io,
+            if b.io_over { " over its line" } else { "" },
+        )),
+        BandRead::Unreadable(why) => Some(format!(
+            "not activated: the redrive waits for the host pressure band, which could not be read: {why}"
+        )),
     }
 }
 
@@ -305,6 +352,12 @@ impl Act {
     }
 }
 
+fn band_wait_of(cause: Option<Cause>, band: &BandRead) -> Option<String> {
+    (cause == Some(Cause::ManagerTimedOut))
+        .then(|| band_wait(band))
+        .flatten()
+}
+
 /// What one fault asks for this turn; whether it still stands.
 fn fault(
     seen: &Seen,
@@ -369,6 +422,8 @@ fn fault(
         format!("not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's")
     } else if let Some(sha) = busy {
         format!("not activated: another activation is running; retrying next pass (an activation of {sha} is running)")
+    } else if let Some(wait) = band_wait_of(cause, &seen.band) {
+        wait
     } else if due {
         let retry = Retry {
             name: name.clone(),
@@ -498,6 +553,7 @@ impl Decider for Decide {
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::EachRepo(decider::Root::Queue, ""),
         decider::Watch::ReleaseDirs,
+        decider::Watch::File(decider::Root::Run, "conditions/pressure-band.json"),
     ];
 
     fn min_gap_ms(_: &()) -> u64 {
@@ -610,12 +666,89 @@ mod tests {
                 dir: "queue/alpha".into(),
                 marker,
             }],
+            band: band(false, false),
             retry_secs: 1800,
             build_timeout_secs: 600,
             release_bin: "bin/release".into(),
             releases: Some("store".into()),
             noted: noted.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    fn band(cpu_over: bool, io_over: bool) -> BandRead {
+        BandRead::Band(Band {
+            cpu: if cpu_over { 71.5 } else { 3.0 },
+            io: if io_over { 66.5 } else { 2.0 },
+            cpu_over,
+            io_over,
+        })
+    }
+
+    fn timed_out(band: BandRead) -> Seen {
+        let mut f = fault(behind("rolled_back"), &format!("{HEAD} {}", NOW_S - 10));
+        f.cause = Some(Cause::ManagerTimedOut);
+        let mut s = seen(Marker::Fault(Box::new(f)), &[]);
+        s.band = band;
+        s
+    }
+
+    #[test_id(tm7q2xa)]
+    #[test]
+    fn a_manager_timeout_is_redriven_at_once_when_the_band_reads_clear() {
+        let d = turn(&reading(&timed_out(band(false, false))), &State::default());
+        let (retry, _, _) = the_retry(&d);
+        assert!(retry.redrive());
+        assert_eq!(retry.cause, Some(Cause::ManagerTimedOut));
+    }
+
+    #[test_id(tm7q2xb)]
+    #[test]
+    fn a_manager_timeout_waits_for_host_pressure_and_says_what_the_band_reads() {
+        let d = turn(&reading(&timed_out(band(true, false))), &State::default());
+        assert!(deploys(&d).is_empty());
+        let [alarm] = &alarms(&d)[..] else { panic!() };
+        let text = body(alarm);
+        assert!(text.contains("redrive waits for host pressure to clear"), "{text}");
+        assert!(text.contains("cpu 71.5"), "{text}");
+        assert!(!text.contains("retry not yet due"), "{text}");
+    }
+
+    #[test_id(tm7q2xc)]
+    #[test]
+    fn a_manager_timeout_with_an_unreadable_band_asks_nothing_and_says_why() {
+        let s = timed_out(BandRead::Unreadable("band.json: gone".into()));
+        let d = turn(&reading(&s), &State::default());
+        assert!(deploys(&d).is_empty());
+        assert!(body(&alarms(&d)[0]).contains("could not be read: band.json: gone"));
+    }
+
+    #[test_id(tm7q2xd)]
+    #[test]
+    fn the_band_clearing_wakes_the_check_into_a_redrive_with_no_other_change() {
+        let run = std::path::Path::new("run");
+        assert!(Decide::WATCHES.iter().any(|w| matches!(
+            w,
+            decider::Watch::File(decider::Root::Run, p)
+                if run.join(p) == spira_config::holds::band_path(run)
+        )));
+        let over = turn(&reading(&timed_out(band(false, true))), &State::default());
+        assert!(deploys(&over).is_empty());
+        assert_eq!(over.next_wake_ms, Some((NOW_S as u64 - 10 + 1800) * 1000));
+        let woke = turn(&Event::Woke, &over.carry);
+        assert!(matches!(&woke.effects[..], [Effect::Probe(_)]));
+        let clear = turn(&reading(&timed_out(band(false, false))), &woke.carry);
+        assert!(the_retry(&clear).0.redrive());
+    }
+
+    #[test_id(tm7q2xe)]
+    #[test]
+    fn a_failed_manager_timeout_redrive_is_not_repeated_when_the_band_is_clear() {
+        let mut s = timed_out(band(false, false));
+        let Marker::Fault(f) = &mut s.repos[0].marker else { panic!() };
+        f.stamp = format!("{HEAD} {}\nid-1\nmanager did not answer", NOW_S - 10);
+        let d = turn(&reading(&s), &State::default());
+        assert!(deploys(&d).is_empty());
+        assert!(body(&alarms(&d)[0]).contains("refused"));
     }
 
     fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
