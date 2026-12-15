@@ -904,7 +904,7 @@ drop_probe_fixture() {
 setup_unbuilt() {
     printf 'phase=%s\n' "$1" > ~/round-unbuilt || return 1
     printf '%s' "$deny_list" > ~/round-deny-list || return 1
-    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-4226}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
+    printf 'export PATH=%q\nexport CARGO_HOME=%q\nexport RUSTC_WRAPPER=%q\nexport SCCACHE_SERVER_PORT=%q\nexport SCCACHE_WEBDAV_ENDPOINT=%q\nexport SCCACHE_WEBDAV_KEY_PREFIX=%q\nexport SPIRA_TEST_DENY_LIST=%q\nexport SPIRA_ROUND_MEMBERS=%q\n' "$HOME/spira-env/bin:${CARGO_HOME:-}/bin:$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "${CARGO_HOME:-}" "${RUSTC_WRAPPER:-}" "${SCCACHE_SERVER_PORT:-}" "${SCCACHE_WEBDAV_ENDPOINT:-}" "${SCCACHE_WEBDAV_KEY_PREFIX:-}" "$HOME/round-deny-list" "$members" > "$HOME/round-launcher.env"
 }
 round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
