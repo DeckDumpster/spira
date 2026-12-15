@@ -340,6 +340,38 @@ mod tests {
         }
     }
 
+    #[test_id(tm7q2xg)]
+    #[test]
+    fn a_read_carries_the_band_the_run_directory_records() {
+        let dir = testkit::TempDir::new("source-deploy-read");
+        let run = dir.path().join("run");
+        let queue = dir.path().join("queue");
+        std::fs::create_dir_all(run.join("conditions")).unwrap();
+        std::fs::create_dir(&queue).unwrap();
+        std::fs::write(
+            spira_config::holds::band_path(&run),
+            r#"{"cpu":1.0,"io":80.0,"cpu_over":false,"io_over":true,"at":5}"#,
+        )
+        .unwrap();
+        let cfg = |key: &str| match key {
+            "SPIRA_QUEUE_DIR" => Ok(queue.display().to_string()),
+            "SPIRA_RUN" => Ok(run.display().to_string()),
+            other => Err(format!("{other} is not set")),
+        };
+        let getenv = |k: &str| (k == "SPIRA_RELEASE_BIN").then(|| "release".to_string());
+        let env = Env {
+            cfg: &cfg,
+            getenv: &getenv,
+            repos: &crate::Real,
+            git: &crate::Real,
+        };
+        let seen: Seen = serde_json::from_str(&read(&env).unwrap()).unwrap();
+        let BandRead::Band(b) = seen.band else {
+            panic!("{:?}", seen.band)
+        };
+        assert!(b.io_over && !b.cpu_over && b.io == 80.0);
+    }
+
     #[test_id(tp5eq8m)]
     #[test]
     fn a_fault_behind_the_release_in_force_names_the_activation_that_is_running() {

@@ -725,9 +725,11 @@ mod tests {
     #[test_id(tm7q2xd)]
     #[test]
     fn the_band_clearing_wakes_the_check_into_a_redrive_with_no_other_change() {
+        let run = std::path::Path::new("/run");
         assert!(Decide::WATCHES.iter().any(|w| matches!(
             w,
-            decider::Watch::File(decider::Root::Run, "conditions/pressure-band.json")
+            decider::Watch::File(decider::Root::Run, p)
+                if run.join(p) == spira_config::holds::band_path(run)
         )));
         let over = turn(&reading(&timed_out(band(false, true))), &State::default());
         assert!(deploys(&over).is_empty());
