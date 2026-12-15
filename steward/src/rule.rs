@@ -39,10 +39,6 @@ pub struct ItemRecord {
     pub held_by: Option<String>,
     /// Lifecycle holds (ask, wait, manual, poison): the queue certifies no held row.
     pub holds: Vec<String>,
-    /// The tip its work was submitted at.
-    pub tip: Option<String>,
-    /// Why it is in its state.
-    pub reason: Option<String>,
 }
 
 /// The item's row in `spira-lc list --ids`'s JSON.
@@ -61,8 +57,6 @@ pub fn parse_item(json: &str, id: &str, now: i64) -> Result<Option<ItemRecord>, 
         state: row.state,
         held_by: v["takeover"]["by"].as_str().map(String::from).or(leased),
         holds: row.holds,
-        tip: row.tip,
-        reason: row.reason,
     }))
 }
 
@@ -186,8 +180,8 @@ impl fmt::Display for Refused {
                 f,
                 "refused: ask {ask} was closed by {by:?}, not by the operator {operator:?}; only his answer is a ruling. Exit: ask him in a new ask and rule on that one"
             ),
-            Refused::NoSuchItem { item, repo } => write!(f, "refused: {item} is not an item of {repo}, and only an item's branch can be certified and landed. Exit: on `steward overrule`, name an open item of {repo} with `--ruling-item <item-id>`, or omit it to have one filed"),
-            Refused::ItemNotOpen { item, state } => write!(f, "refused: {item} is {state}, not READY or REWORK. Exit: run the same command again once it is open; on `steward overrule`, omit `--ruling-item` to have a new one filed"),
+            Refused::NoSuchItem { item, repo } => write!(f, "refused: {item} is not an item of {repo}, and only an item's branch can be certified and landed. Exit: run `spira-lc create-bead {item} --ready --repo {repo}`, then the same command again"),
+            Refused::ItemNotOpen { item, state } => write!(f, "refused: {item} is {state}, not READY or REWORK. Exit: run the same command again once it is open"),
             Refused::ItemHeld { item, by } => write!(f, "refused: {item} is held by a live session ({by}). Exit: run the same command again once that session has ended or released it"),
             Refused::ItemOnHold { item, holds } => write!(f, "refused: {item} carries a hold ({}), and the queue certifies no held item. Exit: clear the hold where it was raised (answer its ask, or `spira-lc unhold`), then run the same command again", holds.join(", ")),
             Refused::BranchCheckedOut { item, worktree } => write!(f, "refused: {BRANCH_PREFIX}{item} is checked out at {worktree}, and moving it would leave that tree showing the ruling undone. Exit: run `git -C {worktree} switch --detach` (its uncommitted changes stay), then run the same command again"),
@@ -562,8 +556,6 @@ mod tests {
                     state: "READY".into(),
                     held_by: None,
                     holds: Vec::new(),
-                    tip: None,
-                    reason: None,
                 }),
                 foreign: 0,
                 queue_fails: false,
@@ -678,7 +670,7 @@ mod tests {
         run(f, "demo", "sp-a", brief)
     }
 
-    /// The door `overrule` and `depart` commit through, onto an item someone filed.
+    /// The door `depart` commits through, onto the item it filed to carry the entry.
     fn on_item(f: &Fake) -> Result<String, Failure> {
         commit(f, "demo", "sp-i", BRIEF, "steward: a ruling")
     }

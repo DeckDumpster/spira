@@ -2,7 +2,7 @@
 //! and beside the gate. The steward advises: nothing waits on the verdict, and a missing one is no
 //! condition. Every selected landing is recorded with whether it had captures. A tip that could not
 //! be read is said on `watch/steward-change/<item>` only once every read of it has failed for the
-//! reconciler grace and its deadline has passed.
+//! reconciler grace.
 //!
 //! A woken turn is given the in-flight rows, what moved in the store since the revision it read
 //! through, and the states of the ids it carried from its last turn. It asks the observe
@@ -27,7 +27,6 @@ pub const TICK: &str = "steward-change.tick";
 pub const STATE: &str = "steward-change.state";
 pub const OBSERVE: &str = "steward-change.observe";
 pub const ACT: &str = "steward-change.act";
-pub const DEADLINE_KEY: &str = "SPIRA_STEWARD_DEADLINE_SECS";
 /// The shortest gap between passes.
 pub const CADENCE_MS: u64 = 60_000;
 /// The states whose tip the steward is owed on.
@@ -42,8 +41,6 @@ const MOVED: &str = "moved";
 const FLYING: &str = "flying";
 const STATES: &str = "states";
 
-/// `SPIRA_STEWARD_DEADLINE_SECS` is read by the observe, which dates when an unreadable tip may
-/// first be said.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     /// How long every read of a tip must have failed before the row says so.
@@ -143,7 +140,7 @@ pub struct Snapshot {
     pub unselected: Vec<String>,
     /// Candidates whose read failed.
     pub unreadable: Vec<String>,
-    /// The in-flight ones among them, whose deadline still runs: a verdict may be owed.
+    /// The in-flight ones among them: a verdict may be owed.
     pub blind: Vec<Blind>,
 }
 
@@ -152,7 +149,6 @@ pub struct Snapshot {
 pub struct Blind {
     pub id: String,
     pub tip: String,
-    pub due_ms: u64,
     /// Why the read failed.
     pub error: String,
 }
@@ -162,11 +158,11 @@ impl Blind {
         format!("{} {}", self.id, self.tip)
     }
 
-    /// When the failing read may first be said: its deadline passed and its grace run out.
-    fn say_ms(&self, unread_since: &BTreeMap<String, u64>, grace_ms: u64) -> u64 {
-        unread_since.get(&self.pair()).map_or(self.due_ms, |since| {
-            self.due_ms.max(since.saturating_add(grace_ms))
-        })
+    /// When the failing read may first be said: its grace run out.
+    fn say_ms(&self, unread_since: &BTreeMap<String, u64>, grace_ms: u64) -> Option<u64> {
+        unread_since
+            .get(&self.pair())
+            .map(|since| since.saturating_add(grace_ms))
     }
 }
 
@@ -244,7 +240,7 @@ fn judged(
         .filter_map(|id| {
             carry.watch.find(id, id).cloned().or_else(|| {
                 let b = snap.blind.iter().find(|b| &b.id == id)?;
-                (now_ms >= b.say_ms(&next.unread_since, grace_ms)).then(|| Standing {
+                b.say_ms(&next.unread_since, grace_ms).filter(|due| now_ms >= *due).map(|_| Standing {
                     id: id.clone(),
                     subject: id.clone(),
                     line: unread(b),
@@ -450,7 +446,7 @@ impl Decide {
         let due = snap
             .blind
             .iter()
-            .map(|b| b.say_ms(&next.unread_since, grace_ms))
+            .filter_map(|b| b.say_ms(&next.unread_since, grace_ms))
             .filter(|due| *due > now)
             .chain((!next.moved.is_empty()).then_some(now))
             .min();

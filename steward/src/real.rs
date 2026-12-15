@@ -162,7 +162,7 @@ impl Ports for Real {
 
 impl rule::OwnItem for Real {
     fn current_brief(&self) -> Result<Option<String>, String> {
-        overrule::Ports::landing_brief(self)
+        departure::Ports::landing_brief(self)
     }
 
     fn filed_as(&self, repo: &str, title: &str) -> Result<Option<String>, String> {
@@ -220,28 +220,11 @@ impl rule::OwnItem for Real {
 
 impl overrule::Ports for Real {
     fn content(&self, id: &str) -> Result<overrule::Content, String> {
-        let (row, priority) = shown(id)?;
+        let (row, _) = shown(id)?;
         Ok(overrule::Content {
             notes: row.notes,
             metadata: row.metadata,
-            priority,
         })
-    }
-
-    fn facts(&self, id: &str) -> Result<Facts, String> {
-        let kinds = change_pass::KINDS.map(FactKind::as_str).join(",");
-        change_pass::facts_from_list(&store(
-            &["fact", "list", "--ids", id, "--kinds", &kinds],
-            None,
-        )?)
-    }
-
-    fn branch_tip(&self, item: &str) -> Result<Option<String>, String> {
-        self.git.tip(&format!("{}{item}", crate::BRANCH_PREFIX))
-    }
-
-    fn landing_brief(&self) -> Result<Option<String>, String> {
-        bead::steward::brief_in(&self.git.dir, &self.git.land_ref)
     }
 
     fn own_act(&self) -> bool {
@@ -257,25 +240,6 @@ impl overrule::Ports for Real {
             .unwrap_or_else(|| "unknown".into())
     }
 
-    fn today(&self) -> String {
-        spira_otel::utc_date(std::time::SystemTime::now())
-    }
-
-    fn fact(&self, id: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), String> {
-        let argv = [
-            "fact",
-            "add",
-            id,
-            "--kind",
-            kind.as_str(),
-            "--actor",
-            actor,
-            "--cause",
-            cause,
-        ];
-        store(&argv, None).map(drop)
-    }
-
     fn set_metadata(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
         let pair = format!("{key}={value}");
         store(&["content", "update", id, "--set-metadata", &pair], None).map(drop)
@@ -289,35 +253,11 @@ impl overrule::Ports for Real {
                 id,
                 "--stdin",
                 "--writer",
-                "steward-overrule",
+                bead::steward::OVERRULER,
             ],
             Some(text),
         )
         .map(drop)
-    }
-
-    fn absolve(
-        &self,
-        id: &str,
-        tip: &str,
-        actor: &str,
-        reason: &str,
-        evidence: &str,
-    ) -> Result<(), String> {
-        store(&["absolve", id, tip, actor, reason, evidence, tip], None).map(drop)
-    }
-
-    fn file_ruling_item(
-        &self,
-        repo: &str,
-        title: &str,
-        body: &str,
-        priority: u8,
-    ) -> Result<String, String> {
-        file(
-            &ruling_filing(title, repo, priority, bead::steward::OVERRULER),
-            body,
-        )
     }
 
     fn holder(&self, item: &str) -> Result<Option<String>, String> {
@@ -336,10 +276,6 @@ impl overrule::Ports for Real {
 
     fn apply_held(&self, request: &str) -> Result<(), String> {
         store(&["skuld-apply", request], None).map(drop)
-    }
-
-    fn count(&self, product: &str) {
-        spira_otel::metrics::process::count("spira_steward_overrules", 1, &[("product", product)]);
     }
 }
 
@@ -370,11 +306,22 @@ impl departure::Ports for Real {
     }
 
     fn landing_brief(&self) -> Result<Option<String>, String> {
-        overrule::Ports::landing_brief(self)
+        bead::steward::brief_in(&self.git.dir, &self.git.land_ref)
     }
 
     fn record(&self, item: &str, kind: FactKind, cause: &str) -> Result<(), String> {
-        overrule::Ports::fact(self, item, kind, bead::steward::OVERRULER, cause)
+        let argv = [
+            "fact",
+            "add",
+            item,
+            "--kind",
+            kind.as_str(),
+            "--actor",
+            bead::steward::OVERRULER,
+            "--cause",
+            cause,
+        ];
+        store(&argv, None).map(drop)
     }
 
     fn file_entry_item(
@@ -384,7 +331,10 @@ impl departure::Ports for Real {
         body: &str,
         priority: u8,
     ) -> Result<String, String> {
-        overrule::Ports::file_ruling_item(self, repo, title, body, priority)
+        file(
+            &ruling_filing(title, repo, priority, bead::steward::OVERRULER),
+            body,
+        )
     }
 
     fn withdraw(&self, item: &str) -> Result<(), String> {

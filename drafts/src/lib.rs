@@ -350,8 +350,6 @@ pub enum DraftMark {
     Declined,
     /// The steward's verdict on the draft.
     Verdict,
-    /// The operator's overrule of the steward's return of it.
-    Overrule,
     /// The item a review or an amendment waits to be applied to, until the source check allows it.
     Held,
 }
@@ -365,7 +363,6 @@ pub fn draft_key(kind: DraftMark, title: &str) -> String {
         DraftMark::Filed => "skuld_filed",
         DraftMark::Declined => "skuld_declined",
         DraftMark::Verdict => "steward_verdict",
-        DraftMark::Overrule => "steward_overrule",
         DraftMark::Held => "skuld_held",
     };
     format!("{prefix}.{h}")
@@ -573,41 +570,6 @@ pub fn recorded(
         .get(&draft_key(DraftMark::Verdict, title))
         .and_then(|v| v.as_str())
         .and_then(Verdict::decode)
-}
-
-/// The operator's overrule of a return, kept on the request beside the verdict it overrules.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Overrule {
-    /// The digest of the returned text: a redraft is not overruled.
-    pub draft: String,
-    pub why: String,
-    pub by: String,
-    pub authority: String,
-    /// The item whose branch carries the brief ruling.
-    pub ruling: String,
-}
-
-impl Overrule {
-    pub fn encode(&self) -> String {
-        serde_json::json!({ "draft": self.draft, "verdict": Call::Return.as_str(), "why": self.why, "by": self.by, "authority": self.authority, "ruling": self.ruling })
-            .to_string()
-    }
-
-    pub fn recorded(
-        metadata: &serde_json::Map<String, serde_json::Value>,
-        title: &str,
-    ) -> Option<Overrule> {
-        let text = metadata.get(&draft_key(DraftMark::Overrule, title))?;
-        let v: serde_json::Value = serde_json::from_str(text.as_str()?).ok()?;
-        let field = |k: &str| v[k].as_str().map(str::to_string);
-        Some(Overrule {
-            draft: field("draft")?,
-            why: field("why")?,
-            by: field("by")?,
-            authority: field("authority")?,
-            ruling: field("ruling")?,
-        })
-    }
 }
 
 /// A draft's own text: what comes before its `Open:` line.

@@ -89,47 +89,6 @@
       ]
     },
     {
-      "id": 4,
-      "type": "timeseries",
-      "title": "returns overruled",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 9,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (product) (sum_over_time(spira_steward_overrules{product=~\"$product\"}[$__interval]))",
-          "legendFormat": "{{product}} overruled",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (product) (sum_over_time(spira_steward_verdicts{verdict=\"return\",product=~\"$product\"}[$__interval]))",
-          "legendFormat": "{{product}} returns",
-          "refId": "B"
-        }
-      ]
-    },
-    {
       "id": 5,
       "type": "timeseries",
       "title": "landed user-facing changes with and without captures",
@@ -138,7 +97,7 @@
         "uid": "${DS_VM}"
       },
       "gridPos": {
-        "x": 12,
+        "x": 0,
         "y": 9,
         "w": 12,
         "h": 8

@@ -11926,9 +11926,9 @@ mod tests {
 
     #[test_id(trs342w)]
     #[test]
-    fn the_overrule_may_file_the_item_its_ruling_lands_on() {
+    fn the_departure_may_file_the_item_its_entry_lands_on() {
         let sent = [
-            "Steward ruling: overrule of sp-x",
+            "Steward departure: sp-x",
             "--for",
             "builder",
             "--repo",

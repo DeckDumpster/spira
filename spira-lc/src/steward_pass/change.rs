@@ -121,11 +121,6 @@ pub(super) fn verdict(
         return Err(refused("a built change is fits or departs"));
     }
     let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
-    if change_pass::at(&facts, spira_config::fact_kind::STEWARD_OVERRULE, tip).is_some() {
-        return Err(refused(format!(
-            "the operator overruled the return of {item} at {tip}; it takes no further verdict"
-        )));
-    }
     if change_pass::verdict_at(&facts, tip).is_some() {
         return Err(refused(format!(
             "{item} at {tip} already has a verdict; a tip takes one"

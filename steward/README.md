@@ -60,19 +60,14 @@ check). Exit 2: could not tell. The `steward-departure` task runs it; nothing ho
 
 `work submit` refuses any branch that changes `.spira/product.md`; `rule` is its exit.
 
-`steward overrule <item> "<why>" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>]` admits what
-the steward returned: `<item>` is a submitted item whose tip was returned, or the Skuld request holding a
-returned draft (`--draft` picks one of several). The authority is the operator's own act (a terminal on stdin
-and no agent session's mark in the environment) or `--ask` of an ask they answered, under the same rule as
-`rule`, whose answer says the why. It records the overrule (a `steward-overrule` fact binding the tip, or
-metadata on the request binding the draft's text), after which the change pass takes an overruled tip as
-a fits and the tip goes back from REWORK to SUBMITTED; for a draft an old return declined, the overrule only
-clears the decline, since no draft takes a verdict. The why becomes a dated entry under
-Rulings, committed and landed exactly as `rule` does it, on `--ruling-item` or else on a builder item it
-files for the purpose. It counts `spira_steward_overrules` by product. Exit 3: refused, naming the exit
-(no standing return, an empty why, no authority, a tip or draft that has moved, a held item, a red that is
-not the steward's, a brief that would fail the check). Exit 2: could not tell; if the overrule was already
-recorded, running it again finishes it without recording or counting twice.
+`steward overrule <item> "<why>" [--ask <ask-id>]` admits past the source check what the operator will not
+have redrafted: `<item>` is the Skuld request whose drafts or amendments have no `match`, or a follow-up it
+holds. The authority is the operator's own act (a terminal on stdin and no agent session's mark in the
+environment) or `--ask` of an ask they answered, under the same rule as `rule`, whose answer says the why. It
+records the overrule over those drafts' text in the request's metadata, notes it, and applies the reviews and
+amendments that were held. It writes nothing to the brief, and no verdict of the steward's takes an overrule.
+Exit 3: refused, naming the exit (nothing held by the source check, an empty why, no authority). Exit 2: could
+not tell; if the overrule was already recorded, running it again finishes it.
 
 ## Drafts
 
@@ -92,12 +87,7 @@ the diff and cites the brief line; it is noted on the item and recorded as a `st
 `steward depart` enters. `return` is refused, and no verdict moves the item's state. A pass that fails, stalls
 or is never claimed leaves only a missing note, and a pass whose tip the item has moved off may end with none.
 
-## Overruled returns
-
-No new return is recorded. A return already on record is a `steward-verdict` fact on a submitted tip,
-beginning with the tip; `steward overrule` applies only to those, and a `steward-overrule` fact beginning
-with the same word overrules it. The
-"Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
+The "Product stewards" Grafana row charts the passes, pass minutes, captures and mechanism answers.
 
 ## Keeping the brief current
 

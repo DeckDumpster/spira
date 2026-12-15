@@ -46,7 +46,6 @@ fn the_landed_pass_of_a_contract_fix_item_is_a_contract_fix_and_no_other_is_admi
             run: Path::new("."),
             repo_of: &|_| Ok(None),
             git: &|_, _| Err("no git is read to file a pass".into()),
-            allowed_secs: 600,
             now_secs: 1,
         };
         let filed = act(&Action::Dispatch(item), &looking, &|_, _| {});
@@ -150,7 +149,6 @@ fn a_selected_tip_that_landed_before_any_pass_is_measured_from_where_the_items_c
             run: Path::new("."),
             repo_of: &repo_of,
             git: &git,
-            allowed_secs: 600,
             now_secs: 1,
         };
         let asked = Asked {
@@ -213,7 +211,6 @@ fn a_later_tip_that_landed_after_a_pass_on_an_earlier_one_is_still_owed_its_own(
         run: Path::new("."),
         repo_of: &repo_of,
         git: &git,
-        allowed_secs: 600,
         now_secs: 1,
     };
     let asked = Asked {
