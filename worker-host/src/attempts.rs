@@ -52,6 +52,21 @@ pub struct Attempt {
     pub ask_unapplied: bool,
 }
 
+/// What sending an attempt's unapplied ask found: `state` is `unapplied`, `applied` or `refused`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AskSent {
+    pub ask: String,
+    pub state: String,
+    #[serde(default)]
+    pub receipt: Option<String>,
+}
+
+impl AskSent {
+    pub fn answered(&self) -> bool {
+        matches!(self.state.as_str(), "applied" | "refused")
+    }
+}
+
 const RESULT_OWED_HOLD: &str = "result-owed";
 const NOT_SUPPORTED: &str = "this store holds no items";
 
@@ -90,6 +105,14 @@ pub trait Attempts: Send + Sync {
     }
     /// Hands the item back with no attempt charged.
     fn release_item(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Sends the attempt's latest unapplied ask once, or reads the answer its request finished with.
+    fn send_ask(&self, _id: &str) -> Result<AskSent, String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// The result is no longer owed: each unapplied ask closes refused.
+    fn disown(&self, _id: &str) -> Result<(), String> {
         Err(NOT_SUPPORTED.into())
     }
     /// Records that the item's claim ended with no verdict on the work, so it is not charged.
@@ -204,6 +227,15 @@ impl Attempts for LcAttempts {
             0 | 3 => Ok(()),
             c => Err(format!("spira-lc unhold exited {c}: {}", r.why())),
         }
+    }
+
+    fn send_ask(&self, id: &str) -> Result<AskSent, String> {
+        let out = self.ask(&["send-ask", id])?;
+        serde_json::from_str(&out).map_err(|e| format!("send-ask {id}: {e}"))
+    }
+
+    fn disown(&self, id: &str) -> Result<(), String> {
+        self.ask(&["disown-attempt", id]).map(|_| ())
     }
 
     fn unjudged(&self, bead: &str) -> Result<(), String> {
@@ -388,7 +420,6 @@ fn pass(
                     exit_record::forget(&adapters.run_dir, &a.attempt_id);
                     done.steps.push((a.attempt_id, what.into()));
                 }
-                Redriven::Held(why) => done.unanswered.push((a.attempt_id, why)),
                 Redriven::Waiting(mut why) => {
                     if a.awaiting_why.as_deref() != Some(&why) {
                         if let Err(e) = attempts.awaiting(&a.attempt_id, &why) {
@@ -492,8 +523,6 @@ fn pass(
 enum Redriven {
     Settled(&'static str),
     Waiting(String),
-    /// Synced, and left pending for the submit still to be applied.
-    Held(String),
 }
 
 /// Lifts the result-owed hold of an attempt that owed a result, while the attempt's own claim still
@@ -589,14 +618,25 @@ fn redrive(
         }
     }
     if a.ask_unapplied {
-        if a.state != "PENDING" && a.synced {
+        if a.state != "PENDING" {
             if let Err(e) = attempts.pend(id) {
                 return Redriven::Waiting(format!("attempt {id} not recorded pending: {e}"));
             }
         }
-        return Redriven::Held(format!(
-            "attempt {id}'s result is synced and its submit is not yet applied; it stays pending"
-        ));
+        match attempts.send_ask(id) {
+            Ok(sent) if sent.answered() => {}
+            Ok(sent) => {
+                return Redriven::Waiting(format!(
+                    "attempt {id}'s result is synced and its submit {} is not yet applied{}; it stays pending",
+                    sent.ask,
+                    sent.receipt
+                        .map_or(String::new(), |r| format!(" (request {r})"))
+                ))
+            }
+            Err(e) => {
+                return Redriven::Waiting(format!("attempt {id}'s submit not sent: {e}"));
+            }
+        }
     }
     if let Err(e) = attempts.unhold_item(bead) {
         return Redriven::Waiting(format!("{bead} still held for its result: {e}"));
@@ -641,7 +681,8 @@ fn fail_invalid(
             format!("; its stop was not confirmed: {e}")
         });
     if let Err(e) = attempts
-        .unhold_item(bead)
+        .disown(id)
+        .and_then(|()| attempts.unhold_item(bead))
         .and_then(|()| attempts.release_item(bead))
     {
         return Redriven::Waiting(format!("{bead} not released: {e}"));

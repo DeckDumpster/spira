@@ -3207,6 +3207,7 @@ impl<'a> Run<'a> {
                     e,
                     request.to_path_buf(),
                     self.attempt_link().map_err(refuse)?,
+                    bead.to_string(),
                 )),
                 None => None,
             },

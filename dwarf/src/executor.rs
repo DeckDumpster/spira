@@ -160,6 +160,15 @@ impl AttemptLink {
     /// sync starts. Refused for an attempt being cancelled, which is owed nothing.
     pub fn owed(&self, bead: &str) -> Result<(), String> {
         self.move_to("owed-attempt", &[])?;
+        if let Err(e) = self.hold_for_result(bead) {
+            let _ = self.move_to("disown-attempt", &[]);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Holds the item's claim for the result its attempt owes (idempotent).
+    pub fn hold_for_result(&self, bead: &str) -> Result<(), String> {
         let held = self
             .lc
             .call(&[
@@ -173,7 +182,6 @@ impl AttemptLink {
         if held.code == 0 {
             return Ok(());
         }
-        let _ = self.move_to("disown-attempt", &[]);
         Err(format!(
             "{bead} not held for its result: spira-lc exited {}: {}",
             held.code,
@@ -407,17 +415,21 @@ impl Registered {
         if out.status.success() {
             return Ok(());
         }
+        Err(self.step_failure(verb, &out))
+    }
+
+    fn step_failure(&self, verb: &str, out: &std::process::Output) -> String {
         let said = String::from_utf8_lossy(&out.stderr);
         let said = said.trim();
         let code = out
             .status
             .code()
             .map_or("a signal".to_string(), |c| format!("exit {c}"));
-        Err(format!(
+        format!(
             "executor {} `{verb}` failed ({code}){}{said}",
             self.name,
             if said.is_empty() { "" } else { ": " }
-        ))
+        )
     }
 
     /// The processes under the agent, as the adapter reports them.
@@ -530,14 +542,24 @@ impl Registered {
 
     /// Runs `sync` with `request`, cut at the step deadline.
     pub fn sync_answer(&self, request: &Path) -> SyncAnswer {
+        self.sync_step(request).0
+    }
+
+    /// [`sync_answer`](Self::sync_answer) with the failure of the `sync` step as a plain step reports it.
+    fn sync_step(&self, request: &Path) -> (SyncAnswer, Option<String>) {
         let out = match self.verb("sync", request, STEP_DEADLINE_SECS) {
             Ok(o) => o,
-            Err(e) => return SyncAnswer::Unknown(e),
+            Err(e) => return (SyncAnswer::Unknown(e.clone()), Some(e)),
         };
         if out.status.success() {
             let stated = String::from_utf8_lossy(&out.stdout);
-            return SyncAnswer::Synced(commit_id(stated.trim()));
+            return (SyncAnswer::Synced(commit_id(stated.trim())), None);
         }
+        let failure = self.step_failure("sync", &out);
+        (self.failed_sync(&out), Some(failure))
+    }
+
+    fn failed_sync(&self, out: &std::process::Output) -> SyncAnswer {
         let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let tail = if said.is_empty() {
             String::new()
@@ -980,6 +1002,7 @@ pub fn sync_before_submit(
     exec: Registered,
     request: PathBuf,
     attempt: Option<AttemptLink>,
+    bead: String,
 ) -> spira_store::session_door::BeforeSubmit {
     use spira_store::session_door::{AskIdentity, SubmitStep};
     Box::new(move |argv| {
@@ -993,12 +1016,30 @@ pub fn sync_before_submit(
             },
             None => None,
         };
-        match (exec.step("sync", &request), ask) {
-            (Ok(()), ask) => SubmitStep::Relay(ask),
-            (Err(why), Some(_)) => SubmitStep::Recorded(format!(
-                "your submit is recorded on its attempt and is not yet applied: its result could not reach Home ({why}). It is sent once the result is synced; nothing was applied, and the attempt keeps it until it is."
+        let held = match (&attempt, &ask) {
+            (Some(a), Some(_)) => a.hold_for_result(&bead),
+            _ => Ok(()),
+        };
+        let (answer, failure) = exec.sync_step(&request);
+        let failure = failure.unwrap_or_default();
+        match (answer, ask, held) {
+            (SyncAnswer::Invalid(_), ask, _) => {
+                if let (Some(a), Some(_)) = (&attempt, ask) {
+                    a.disowned(&bead);
+                }
+                SubmitStep::Refused(failure)
+            }
+            (_, None, _) => match failure.as_str() {
+                "" => SubmitStep::Relay(None),
+                _ => SubmitStep::Refused(failure),
+            },
+            (_, Some(_), Err(why)) => SubmitStep::Recorded(format!(
+                "your submit is recorded on its attempt and is not yet applied: its claim could not be held for it ({why}). Nothing was applied."
             )),
-            (Err(why), None) => SubmitStep::Refused(why),
+            (SyncAnswer::Synced(_), ask, Ok(())) => SubmitStep::Relay(ask),
+            (SyncAnswer::Unknown(_), Some(_), Ok(())) => SubmitStep::Recorded(format!(
+                "your submit is recorded on its attempt and is not yet applied: its result could not reach Home ({failure}). It is sent once the result is synced; nothing was applied, and the attempt keeps it until it is."
+            )),
         }
     })
 }

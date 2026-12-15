@@ -3,7 +3,7 @@
 //! request; `work-request-index/<state>/<id>` lists those a runner still owes, so a poll reads
 //! the open ones and never the finished.
 
-use lifecycle::attempt::FenceToken;
+use lifecycle::attempt::{AttemptState, FenceToken};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use state_store::{Backend, Compare, Object, Request, Result, Selector, Txn};
@@ -409,13 +409,28 @@ fn stale_fence<B: Backend>(
     let request = store.work_request(id).ok().flatten()?;
     let ask = request.ask.as_ref().filter(|_| request.state == state)?;
     let claimed = store.claim_rev(&request.bead).ok().flatten()?;
-    if claimed <= ask.fence.main {
-        return None;
-    }
-    let why = format!(
-        "refused: stale: {} was asked under claim fence {}.{}, and a later claim ({claimed}) now holds {}; the submit changed nothing",
-        ask.ask, ask.fence.main, ask.fence.sub, request.bead
-    );
+    let ended = store
+        .attempt(&ask.attempt)
+        .ok()
+        .flatten()
+        .map(|a| a.row.state)
+        .filter(|s| {
+            matches!(
+                s,
+                AttemptState::Cancelling | AttemptState::Cancelled | AttemptState::Superseded
+            )
+        });
+    let why = match ended {
+        Some(state) => format!(
+            "refused: stale: {} belongs to attempt {} which is {state:?}; the submit changed nothing",
+            ask.ask, ask.attempt
+        ),
+        None if claimed > ask.fence.main => format!(
+            "refused: stale: {} was asked under claim fence {}.{}, and a later claim ({claimed}) now holds {}; the submit changed nothing",
+            ask.ask, ask.fence.main, ask.fence.sub, request.bead
+        ),
+        None => return None,
+    };
     let finished =
         store.finish_work_request_as(id, REFUSED, &why, Some(Answer::Refused), now, base);
     Some(match finished {

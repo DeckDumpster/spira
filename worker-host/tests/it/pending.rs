@@ -557,3 +557,145 @@ fn a_request_the_scheduler_finishes_applied_settles_the_ask_and_a_refused_one_se
         assert_eq!(rig.show(&id)["ask_unapplied"], false);
     }
 }
+
+fn gone(rig: &Rig, r: &Repos) {
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+}
+
+fn run_request(rig: &Rig, id: &str, code: &str, answer: &str) {
+    rig.ok(&["work-request", "take", id, "--actor", "spira-runtime"]);
+    rig.ok(&[
+        "work-request",
+        "finish",
+        id,
+        "--code",
+        code,
+        "--answer",
+        answer,
+        "--stdin",
+        "judged",
+    ]);
+}
+
+fn requests(rig: &Rig) -> usize {
+    (1..=20)
+        .filter(|n| rig.lc(&["work-request", "show", &format!("wr-{n}")]).0 == 0)
+        .count()
+}
+
+#[test_id(tv4m2qk)]
+#[test]
+fn the_reconciler_sends_a_synced_attempts_ask_once_and_a_later_pass_settles_it_on_the_applied_answer(
+) {
+    let (rig, id, _scheduler) = asking_rig();
+    let r = repos(&rig);
+    gone(&rig, &r);
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    assert!(unanswered_why(&done, &id).contains("wr-1"), "{done:?}");
+    assert_eq!(rig.show(&id)["asks"][0]["receipt"], "wr-1");
+    for _ in 0..2 {
+        rig.pass();
+        assert_eq!(requests(&rig), 1, "a receipt is not an answer");
+        assert_eq!(rig.show(&id)["state"], "PENDING");
+        assert_eq!(row(&rig)["state"], "WORKING");
+        assert!(holds(&rig).contains(&"result-owed".to_string()));
+    }
+    run_request(&rig, "wr-1", "0", "applied");
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "completed".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(rig.show(&id)["asks"][0]["state"], "Applied");
+    assert!(!holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(requests(&rig), 1);
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tg6r1pz)]
+#[test]
+fn a_refused_ask_settles_the_attempt_and_is_never_sent_again() {
+    let (rig, id, _scheduler) = asking_rig();
+    let r = repos(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    run_request(&rig, "wr-1", "3", "refused");
+    let done = rig.pass();
+    assert_eq!(done.steps.len(), 1, "{done:?}");
+    assert_eq!(rig.show(&id)["asks"][0]["state"], "Refused");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(requests(&rig), 1);
+}
+
+#[test_id(tj2d8wc)]
+#[test]
+fn a_known_invalid_sync_in_the_redrive_closes_the_unapplied_ask_refused_and_releases_the_item() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    gone(&rig, &r);
+    rig.answer("sync-answer", "invalid");
+    let done = rig.pass();
+    assert_eq!(done.steps, [(id.clone(), "failed".to_string())], "{done:?}");
+    let shown = rig.show(&id);
+    assert_eq!(shown["asks"][0]["state"], "Refused", "{shown}");
+    assert_eq!(shown["ask_unapplied"], false);
+    assert_eq!(shown["state"], "FAILED");
+    assert_eq!(row(&rig)["state"], "READY");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(requests(&rig), 0);
+}
+
+#[test_id(tq8s5ny)]
+#[test]
+fn a_cancelled_attempts_queued_ask_changes_nothing_when_the_scheduler_takes_it() {
+    let (rig, id, _scheduler) = asking_rig();
+    let r = repos(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    assert_eq!(requests(&rig), 1);
+    rig.ok(&["cancel-attempt", &id]);
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "cancelled".to_string())],
+        "{done:?}"
+    );
+    let (code, said) = rig.lc(&["work-request", "take", "wr-1", "--actor", "spira-runtime"]);
+    assert_ne!(code, 0, "{said}");
+    assert!(said.contains("stale"), "{said}");
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(requests(&rig), 1, "a cancelled attempt sends no ask again");
+}
+
+#[test_id(tm5c9ub)]
+#[test]
+fn a_second_submit_after_a_refused_ask_is_sent_once_by_the_redrive() {
+    let (rig, id, _scheduler) = asking_rig();
+    let r = repos(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    run_request(&rig, "wr-1", "3", "refused");
+    assert_eq!(rig.ok(&["send-ask", &id])["state"], "refused");
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    assert_eq!(rig.show(&id)["asks"].as_array().unwrap().len(), 2);
+    for _ in 0..3 {
+        rig.pass();
+    }
+    assert_eq!(requests(&rig), 2, "one request for each ask");
+    assert_eq!(rig.show(&id)["asks"][1]["receipt"], "wr-2");
+    run_request(&rig, "wr-2", "0", "applied");
+    let done = rig.pass();
+    assert_eq!(done.steps.len(), 1, "{done:?}");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(requests(&rig), 2);
+}
