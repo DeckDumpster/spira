@@ -18,7 +18,7 @@ use crate::metrics_stack::provisioned_rules;
 
 const IMAGE: &str = "docker.io/victoriametrics/victoria-metrics:v1.102.1";
 /// The group interval every drilled rule is provisioned with.
-const EVERY: u64 = 300;
+pub(crate) const EVERY: u64 = 300;
 /// Far enough apart that no sample set is inside another's longest window.
 const SLOT: u64 = 3 * 86400;
 

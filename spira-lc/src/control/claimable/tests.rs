@@ -397,6 +397,29 @@ fn a_no_loop_labelled_record_is_out_of_scope_and_a_missing_scope_label_is_too() 
     assert_eq!(verdict(&plain, &[], &c).verdict, Verdict::OutOfScope);
 }
 
+#[test_id(tkcjhso)]
+#[test]
+fn an_unscoped_record_says_whether_its_labels_are_all_that_keeps_it_from_a_claim() {
+    let c = Ctx {
+        scope_label: "mine".into(),
+        ..ctx()
+    };
+    let mut r = rec("A", BeadState::Ready);
+    let free = verdict(&r, &[], &c);
+    assert_eq!(
+        (free.verdict, free.ready_but_for_scope),
+        (Verdict::OutOfScope, true)
+    );
+    r.row.holds.insert(HoldKind::Wait);
+    r.claim.as_mut().unwrap().blocks.push("B".into());
+    let b = rec("B", BeadState::Ready);
+    let held = verdict(&r, &[&b], &c);
+    assert_eq!(
+        (held.verdict, held.ready_but_for_scope),
+        (Verdict::OutOfScope, false)
+    );
+}
+
 #[test_id(ttdcz21)]
 #[test]
 fn a_reserved_id_or_a_stopped_repo_is_stopped_but_a_blocked_record_there_stays_blocked() {

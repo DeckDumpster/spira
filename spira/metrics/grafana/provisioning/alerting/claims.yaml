@@ -1,0 +1,67 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: claims
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-ready-unclaimable
+        title: Ready items no rune can claim
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 30m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(max by (reason, rune) (spira_claim_unclaimable{reason="scope-label"}), "runbook", "sop-unclaimable-missing-scope-label", "", "")
+                or label_replace(max by (reason, rune) (spira_claim_unclaimable{reason="rune-preference"}), "runbook", "sop-unclaimable-partition-label", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-ready-unclaimable
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} ready items no rune has been able to claim for 30 minutes, reason {{ $labels.reason }}, preferred rune {{ $labels.rune }}{{ if eq $labels.reason "rune-preference" }} (see also sop-partition-label-no-match){{ end }}'
+          runbook: '{{ $labels.runbook }}'
+      - uid: spira-idle-while-ready
+        title: A rune sits idle with ready work
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 30m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max by (rune) (spira_rune_idle_ready)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-idle-while-ready
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.rune }} has been idle for 30 minutes with {{ printf "%.0f" $values.A.Value }} ready items, so compare the ids of bulk-ready-by-rune with what the claim of {{ $labels.rune }} selects'
+          runbook: sop-idle-while-ready-unclaimable-count
