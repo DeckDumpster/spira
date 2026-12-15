@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use deciders::drift_check::{Probed, Seen};
+use deciders::drift_check::{unit_files, Probed, Seen};
 use install::checkout_drift::Probe;
 use install::unit_drift::UnitDrift;
 use spira_otel::metrics::{MetricsSink, Point};
@@ -17,10 +17,12 @@ const UNSHIPPED_SERIES: &str = "spira_unit_drift_unshipped";
 
 /// Distinct files the report calls `UNSHIPPED`: a count of things, not of lines.
 fn unshipped(report: &str) -> usize {
-    report
+    let lines: Vec<&str> = report
         .lines()
-        .filter_map(|l| l.strip_prefix("UNSHIPPED "))
-        .map(|l| l.split_once(" (").map_or(l, |(path, _)| path))
+        .filter(|l| l.starts_with("UNSHIPPED "))
+        .collect();
+    unit_files(&lines.join("\n"))
+        .into_iter()
         .collect::<BTreeSet<_>>()
         .len()
 }
@@ -106,6 +108,10 @@ fn units(sink: &MetricsSink) -> Probed {
 }
 
 pub fn read(env: &Env) -> Result<String, String> {
+    read_with(env, units)
+}
+
+fn read_with(env: &Env, units: impl FnOnce(&MetricsSink) -> Probed) -> Result<String, String> {
     let target = checkout_target((env.getenv)("SPIRA_REPO"), (env.getenv)("SPIRA_RELEASE"))
         .unwrap_or_default();
     let retired = !target.is_empty() && is_retired_release(Path::new(&target));
@@ -209,6 +215,7 @@ mod tests {
         assert_eq!(judge(&outgoing_ships, "a", "b"), Probed::Outgoing);
     }
 
+    /// The series a whole read over `dir` pushes to the endpoint its configuration names.
     fn pushed(
         own: &str,
         shipped: Result<&[&str], &str>,
@@ -221,12 +228,28 @@ mod tests {
         let local = "[[unit]]\npath = \"mine.service\"\npermanent = true\n\
                      [[unit]]\npath = \"over.service\"\nbead = \"gone\"\n";
         let capture = spira_otel::metrics::fixture::Capture::start();
-        let sink = MetricsSink::new(Some(&capture.addr), "t", std::time::Duration::from_secs(5));
-        units_read(&sink, Some(own), Some("b"), || {
-            units_drift_with(dir, shipped, local, "", &|_| true)
-        });
+        let run = dir.display().to_string();
+        let cfg = |key: &str| {
+            Ok(match key {
+                "SPIRA_METRICS_ENDPOINT" => capture.addr.clone(),
+                "SPIRA_RUN" => run.clone(),
+                _ => String::new(),
+            })
+        };
+        let env = Env {
+            cfg: &cfg,
+            getenv: &|_| None,
+            repos: &crate::Real,
+            git: &crate::Real,
+        };
+        read_with(&env, |sink| {
+            units_read(sink, Some(own), Some("b"), || {
+                units_drift_with(dir, shipped, local, "", &|_| true)
+            })
+        })
+        .unwrap();
         // Each push is answered once recorded, so the control's arrival ends the read's too.
-        sink.push(
+        MetricsSink::new(Some(&capture.addr), "t", std::time::Duration::from_secs(5)).push(
             &[Point::Gauge {
                 name: "control",
                 value: 1.0,
