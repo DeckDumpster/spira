@@ -3,6 +3,7 @@
 //! request; `work-request-index/<state>/<id>` lists those a runner still owes, so a poll reads
 //! the open ones and never the finished.
 
+use lifecycle::attempt::FenceToken;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use state_store::{Backend, Compare, Object, Request, Result, Selector, Txn};
@@ -24,6 +25,35 @@ pub const QUEUED: &str = "queued";
 pub const RUNNING: &str = "running";
 pub const DONE: &str = "done";
 
+/// What a finished submit ask's request settled, said in its own field: only `Applied` and
+/// `Refused` answer the ask; `Undecided` covers every end that ran no judgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Answer {
+    Applied,
+    Refused,
+    Undecided,
+}
+
+impl Answer {
+    pub fn parse(s: &str) -> Option<Answer> {
+        Some(match s {
+            "applied" => Answer::Applied,
+            "refused" => Answer::Refused,
+            "undecided" => Answer::Undecided,
+            _ => return None,
+        })
+    }
+}
+
+/// The submit ask a request was recorded for, and the claim fence of the ask's attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskRef {
+    pub attempt: String,
+    pub ask: String,
+    pub fence: FenceToken,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkRequest {
     pub id: String,
@@ -43,6 +73,12 @@ pub struct WorkRequest {
     pub queued_at: i64,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+    /// The ask this request carries out; `None` for every other request.
+    #[serde(default)]
+    pub ask: Option<AskRef>,
+    /// What a finished ask's request settled; `None` for a request that is not an ask's.
+    #[serde(default)]
+    pub answer: Option<Answer>,
 }
 
 impl WorkRequest {
@@ -100,12 +136,67 @@ pub struct NewRequest<'a> {
     pub stdin: Option<&'a str>,
     pub bound_ms: u64,
     pub wait_ms: u64,
+    pub ask: Option<AskRef>,
+}
+
+/// What recording a submit ask's request found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Put {
+    Recorded(String),
+    /// The ask's request was no longer the one the caller read: this one is.
+    Raced(String),
 }
 
 impl<B: Backend> Store<B> {
     /// Records a request as queued at `at` and returns the id the store allocated for it.
     pub fn put_work_request(&self, new: &NewRequest, at: i64, base: &str) -> Result<String> {
+        match self.put_request(new, None, at, base)? {
+            Put::Recorded(id) | Put::Raced(id) => Ok(id),
+        }
+    }
+
+    /// The id of the request recorded for ask `ask` of `attempt`, if any.
+    pub fn ask_request_id(&self, attempt: &str, ask: &str) -> Result<Option<String>> {
+        Ok(self
+            .contract()
+            .get(&keys::work_request_ask(attempt, ask))?
+            .and_then(|i| i.value.data["id"].as_str().map(str::to_string)))
+    }
+
+    /// Records the request of a submit ask, and only when the ask still names `expected` (the
+    /// request the caller read, none for a first send): the two writes are one transaction.
+    pub fn put_ask_request(
+        &self,
+        new: &NewRequest,
+        expected: Option<&str>,
+        at: i64,
+        base: &str,
+    ) -> Result<Put> {
+        self.put_request(new, Some(expected), at, base)
+    }
+
+    fn put_request(
+        &self,
+        new: &NewRequest,
+        guard: Option<Option<&str>>,
+        at: i64,
+        base: &str,
+    ) -> Result<Put> {
         for attempt in 0..ATTEMPTS {
+            let ask_key = new
+                .ask
+                .as_ref()
+                .map(|a| keys::work_request_ask(&a.attempt, &a.ask));
+            let ask_item = match &ask_key {
+                Some(k) => self.contract().get(k)?,
+                None => None,
+            };
+            if let Some(expected) = guard {
+                let held = ask_item.as_ref().and_then(|i| i.value.data["id"].as_str());
+                if held != expected {
+                    return Ok(Put::Raced(held.unwrap_or_default().to_string()));
+                }
+            }
             let seq = self.contract().get(keys::WORK_REQUEST_SEQ)?;
             let n = seq
                 .as_ref()
@@ -128,8 +219,10 @@ impl<B: Backend> Store<B> {
                 queued_at: at,
                 started_at: None,
                 finished_at: None,
+                ask: new.ask.clone(),
+                answer: None,
             };
-            let t = Txn::new()
+            let mut t = Txn::new()
                 .when(Compare::ModRev(
                     keys::WORK_REQUEST_SEQ.into(),
                     seq.map(|i| i.mod_rev),
@@ -143,12 +236,20 @@ impl<B: Backend> Store<B> {
                     &format!("{}{id}", keys::work_request_index(QUEUED)),
                     Object::new(Value::Null),
                 );
+            if let Some(k) = &ask_key {
+                t = t
+                    .when(Compare::ModRev(
+                        k.clone(),
+                        ask_item.as_ref().map(|i| i.mod_rev),
+                    ))
+                    .put(k, Object::new(serde_json::json!({ "id": id })));
+            }
             if self
                 .contract()
                 .txn(&t, &request(base, "put", attempt))?
                 .succeeded
             {
-                return Ok(id);
+                return Ok(Put::Recorded(id));
             }
         }
         Err(state_store::Error::Backend(format!(
@@ -205,6 +306,7 @@ impl<B: Backend> Store<B> {
                     spira_store::lc_call::utc_stamp(r.queued_at),
                 );
                 r.finished_at = Some(at);
+                r.answer = r.ask.as_ref().map(|_| Answer::Undecided);
                 return Ok(());
             }
             r.state = RUNNING.into();
@@ -227,6 +329,20 @@ impl<B: Backend> Store<B> {
         at: i64,
         base: &str,
     ) -> Result<Take> {
+        self.finish_work_request_as(id, code, output, None, at, base)
+    }
+
+    /// [`finish_work_request`](Self::finish_work_request), saying what a submit ask's request
+    /// settled in its typed field. An ask's request finished with no answer reads undecided.
+    pub fn finish_work_request_as(
+        &self,
+        id: &str,
+        code: i32,
+        output: &str,
+        answer: Option<Answer>,
+        at: i64,
+        base: &str,
+    ) -> Result<Take> {
         let (output, truncated) = capped(output);
         self.move_work_request(id, base, "finish", move |r| {
             if r.state == DONE {
@@ -237,6 +353,7 @@ impl<B: Backend> Store<B> {
             r.output = output.clone();
             r.truncated = truncated;
             r.finished_at = Some(at);
+            r.answer = r.ask.as_ref().map(|_| answer.unwrap_or(Answer::Undecided));
             Ok(())
         })
     }
@@ -280,11 +397,38 @@ impl<B: Backend> Store<B> {
     }
 }
 
+/// A submit ask's request in `state` whose claim a later one has taken over is finished refused
+/// as stale, and the caller told, so the scheduler never starts or goes on with it. `None` when the request may be taken.
+fn stale_fence<B: Backend>(
+    store: &Store<B>,
+    id: &str,
+    state: &str,
+    base: &str,
+    now: i64,
+) -> Option<(i32, String)> {
+    let request = store.work_request(id).ok().flatten()?;
+    let ask = request.ask.as_ref().filter(|_| request.state == state)?;
+    let claimed = store.claim_rev(&request.bead).ok().flatten()?;
+    if claimed <= ask.fence.main {
+        return None;
+    }
+    let why = format!(
+        "refused: stale: {} was asked under claim fence {}.{}, and a later claim ({claimed}) now holds {}; the submit changed nothing",
+        ask.ask, ask.fence.main, ask.fence.sub, request.bead
+    );
+    let finished =
+        store.finish_work_request_as(id, REFUSED, &why, Some(Answer::Refused), now, base);
+    Some(match finished {
+        Ok(_) => (REFUSED, why),
+        Err(e) => (CANNOT_TELL, format!("cannot tell: {VERB} {id}: {e}")),
+    })
+}
+
 fn shown(r: &WorkRequest) -> String {
     serde_json::to_string(r).unwrap_or_default()
 }
 
-/// `work-request put|take|finish|show|list`: JSON on every path; exit 2 ("cannot tell") with the
+/// `work-request put|take|fence|finish|show|list`: JSON on every path; exit 2 ("cannot tell") with the
 /// reason, 3 for a take or finish the request's state refuses.
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) -> (i32, String) {
     let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: {VERB}: {e}"));
@@ -321,6 +465,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                     stdin: flag(rest, "--stdin").as_deref(),
                     bound_ms,
                     wait_ms,
+                    ask: None,
                 },
                 now,
                 base,
@@ -334,6 +479,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                 Ok(i) => i,
                 Err(e) => return cannot(e),
             };
+            if let Some(stale) = stale_fence(store, &id, QUEUED, base, now) {
+                return stale;
+            }
             match store.take_work_request(&id, now, base) {
                 Ok(Take::Taken(r)) => (0, shown(&r)),
                 Ok(Take::Abandoned(r)) => (REFUSED, r.output),
@@ -345,6 +493,14 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                 Err(e) => cannot(e.to_string()),
             }
         }
+        Some("fence") => {
+            let id = match id() {
+                Ok(i) => i,
+                Err(e) => return cannot(e),
+            };
+            stale_fence(store, &id, RUNNING, base, now)
+                .unwrap_or((0, format!("{VERB} {id}: its claim fence holds")))
+        }
         Some("finish") => {
             let id = match id() {
                 Ok(i) => i,
@@ -353,10 +509,11 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             let Some(code) = flag(rest, "--code").and_then(|c| c.parse::<i32>().ok()) else {
                 return cannot("finish needs --code N".into());
             };
-            match store.finish_work_request(
+            match store.finish_work_request_as(
                 &id,
                 code,
                 &flag(rest, "--stdin").unwrap_or_default(),
+                flag(rest, "--answer").and_then(|a| Answer::parse(&a)),
                 now,
                 base,
             ) {
@@ -387,7 +544,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             },
             _ => cannot("list needs --state queued|running".into()),
         },
-        other => cannot(format!("{other:?} is not put, take, finish, show or list")),
+        other => cannot(format!(
+            "{other:?} is not put, take, fence, finish, show or list"
+        )),
     }
 }
 
@@ -418,6 +577,7 @@ mod tests {
                 stdin: Some("body"),
                 bound_ms: 300_000,
                 wait_ms: 0,
+                ask: None,
             },
             10,
             tag,
@@ -434,6 +594,7 @@ mod tests {
                 stdin: None,
                 bound_ms: 300_000,
                 wait_ms,
+                ask: None,
             },
             10,
             "w1",
@@ -462,6 +623,76 @@ mod tests {
         assert!(s.work_requests_in(QUEUED).unwrap().is_empty());
         assert!(s.work_requests_in(RUNNING).unwrap().is_empty());
         assert_eq!(s.work_request(&id).unwrap().unwrap().state, DONE);
+    }
+
+    fn put_ask(s: &Store<MemBackend>, wait_ms: u64) -> String {
+        let ask = AskRef {
+            attempt: "at-1".into(),
+            ask: "ask-1".into(),
+            fence: FenceToken { main: 4, sub: 0 },
+        };
+        let new = NewRequest {
+            bead: "sp-a",
+            actor: "builder",
+            argv: &["work".into(), "sp-a".into(), "submit".into()],
+            stdin: None,
+            bound_ms: 300_000,
+            wait_ms,
+            ask: Some(ask),
+        };
+        match s.put_ask_request(&new, None, 10, "a1").unwrap() {
+            Put::Recorded(id) => id,
+            Put::Raced(id) => panic!("raced for {id}"),
+        }
+    }
+
+    #[test_id(tf07zgy)]
+    #[test]
+    fn an_ask_names_one_request_and_a_second_put_that_read_none_is_told_which() {
+        let s = store();
+        let id = put_ask(&s, 5_000);
+        assert_eq!(s.ask_request_id("at-1", "ask-1").unwrap(), Some(id.clone()));
+        let new = NewRequest {
+            bead: "sp-a",
+            actor: "builder",
+            argv: &[],
+            stdin: None,
+            bound_ms: 1,
+            wait_ms: 0,
+            ask: Some(AskRef {
+                attempt: "at-1".into(),
+                ask: "ask-1".into(),
+                fence: FenceToken { main: 4, sub: 0 },
+            }),
+        };
+        assert_eq!(
+            s.put_ask_request(&new, None, 11, "a2").unwrap(),
+            Put::Raced(id.clone())
+        );
+        assert_eq!(s.work_requests_in(QUEUED).unwrap().len(), 1);
+        let Put::Recorded(next) = s.put_ask_request(&new, Some(&id), 12, "a3").unwrap() else {
+            panic!("a resend that read the request it replaces is recorded");
+        };
+        assert_eq!(s.ask_request_id("at-1", "ask-1").unwrap(), Some(next));
+    }
+
+    #[test_id(tj7v5og)]
+    #[test]
+    fn an_ask_whose_caller_stopped_waiting_finishes_undecided_never_refused() {
+        let s = store();
+        let id = put_ask(&s, 5_000);
+        let Take::Abandoned(r) = s.take_work_request(&id, 15, "t1").unwrap() else {
+            panic!("a request past its caller's wait must not be taken");
+        };
+        assert_eq!((r.code, r.answer), (Some(REFUSED), Some(Answer::Undecided)));
+        let plain = put_waiting(&s, 5_000);
+        let Take::Abandoned(p) = s.take_work_request(&plain, 15, "t2").unwrap() else {
+            panic!("abandoned");
+        };
+        assert_eq!(
+            p.answer, None,
+            "a request that is no ask's carries no answer"
+        );
     }
 
     #[test_id(t7zfznw)]

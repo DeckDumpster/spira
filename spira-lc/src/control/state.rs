@@ -24,6 +24,7 @@ const GROUPS: &[&[&str]] = &[
     asks::VERBS,
     duties::VERBS,
     attempts::VERBS,
+    submit_asks::VERBS,
     mending::VERBS,
     conditions::VERBS,
     incidents::VERBS,
@@ -67,6 +68,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if asks::VERBS.contains(&v) => asks::run(store, args, call),
         Some(v) if duties::VERBS.contains(&v) => duties::run(store, args, call),
         Some(v) if attempts::VERBS.contains(&v) => attempts::run(store, args, call),
+        Some(v) if submit_asks::VERBS.contains(&v) => submit_asks::run(store, args, call),
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
@@ -884,6 +886,7 @@ mod incidents;
 mod incoming;
 mod mending;
 mod rounds;
+pub(crate) mod submit_asks;
 mod submits;
 
 /// `promote-filed <id> [--actor A]`: filing has finished, so the OPEN record becomes READY. A record

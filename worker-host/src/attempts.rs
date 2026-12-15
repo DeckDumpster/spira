@@ -47,6 +47,9 @@ pub struct Attempt {
     /// A later claim than this attempt's own holds its item.
     #[serde(default)]
     pub claim_passed: bool,
+    /// Its latest submit ask is not yet answered applied or refused.
+    #[serde(default)]
+    pub ask_unapplied: bool,
 }
 
 const RESULT_OWED_HOLD: &str = "result-owed";
@@ -385,6 +388,7 @@ fn pass(
                     exit_record::forget(&adapters.run_dir, &a.attempt_id);
                     done.steps.push((a.attempt_id, what.into()));
                 }
+                Redriven::Held(why) => done.unanswered.push((a.attempt_id, why)),
                 Redriven::Waiting(mut why) => {
                     if a.awaiting_why.as_deref() != Some(&why) {
                         if let Err(e) = attempts.awaiting(&a.attempt_id, &why) {
@@ -488,6 +492,8 @@ fn pass(
 enum Redriven {
     Settled(&'static str),
     Waiting(String),
+    /// Synced, and left pending for the submit still to be applied.
+    Held(String),
 }
 
 /// Lifts the result-owed hold of an attempt that owed a result, while the attempt's own claim still
@@ -581,6 +587,16 @@ fn redrive(
             }
             Ok(SyncAnswer::Unknown(why)) | Err(why) => return Redriven::Waiting(why),
         }
+    }
+    if a.ask_unapplied {
+        if a.state != "PENDING" && a.synced {
+            if let Err(e) = attempts.pend(id) {
+                return Redriven::Waiting(format!("attempt {id} not recorded pending: {e}"));
+            }
+        }
+        return Redriven::Held(format!(
+            "attempt {id}'s result is synced and its submit is not yet applied; it stays pending"
+        ));
     }
     if let Err(e) = attempts.unhold_item(bead) {
         return Redriven::Waiting(format!("{bead} still held for its result: {e}"));

@@ -3166,6 +3166,7 @@ impl<'a> Run<'a> {
             id: id.clone(),
             lc: spira_store::lc_call::LcClient::socket(socket)
                 .within(std::time::Duration::from_secs(2)),
+            ask_wait: spira_store::lc_call::RECORD_WAIT,
         }))
     }
 
@@ -3201,10 +3202,14 @@ impl<'a> Run<'a> {
                 persona: self.rune.name.clone(),
                 is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
             },
-            self.s
-                .executor
-                .clone()
-                .map(|e| crate::executor::sync_before_submit(e, request.to_path_buf())),
+            match self.s.executor.clone() {
+                Some(e) => Some(crate::executor::sync_before_submit(
+                    e,
+                    request.to_path_buf(),
+                    self.attempt_link().map_err(refuse)?,
+                )),
+                None => None,
+            },
         )
         .map_err(refuse)
     }

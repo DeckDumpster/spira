@@ -75,6 +75,19 @@ allows; the server's ledger answers the resend with the first send's result.
 The client then polls `work-request show <id>` every 500 ms for up to 330 s and returns the recorded exit code
 and output; past that it returns "cannot tell" naming the request.
 
+A registered session's `work submit` is a submit ask: the session door records it on the session's attempt
+(`ask-attempt`) before the before-submit sync, and adds the ask's identity to the request it relays. The recorded
+request carries that identity and the claim fence of the ask's attempt, written in the same commit that records
+it, and is found again by the identity, not by `request_id`: `send-ask` on an ask whose request is queued, running
+or finished applied or refused records nothing and answers that request's own `wr-<n>`, after a service restart,
+past `lc_request_ledger_secs` and past the request TTL. A finished ask request carries a typed `answer` field,
+`applied`, `refused` or `undecided`, and the ask is read from it, never from the exit code or the words. A request
+that was never started, was cut or lost, or could not tell reads `undecided`; so does the immediate answer of a
+service that recorded nothing (scheduler not answering, world halted, `broker.exec` observing). An undecided
+request is settled from the item's history first (an applied Submit of the ask's tip under the attempt's claim
+makes the ask applied) and is otherwise recorded again. The scheduler refuses a submit whose fence a later claim
+has passed, finishing it `refused` as stale with nothing changed on the item.
+
 **Thread scopes.** `as_task(name, f)` names every store call made on the thread inside `f`; `as_request(id, f)`
 sets the request id. `ThreadReads::begin(answerer)` offers every bodiless call on the thread to an in-memory
 answerer first, so reads made deep inside libraries are served from memory.

@@ -21,6 +21,7 @@ mod serve;
 mod served_clock;
 mod store_outage;
 mod submit;
+mod submit_asks;
 mod verbs;
 
 use std::path::PathBuf;

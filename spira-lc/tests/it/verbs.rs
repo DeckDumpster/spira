@@ -2,7 +2,7 @@ const DISPATCHED: &str = "\
     abandon-batch absolve admin-archive-put admin-close-root admin-create-beads \
     admin-create-store admin-dolt-assemble admin-dolt-ship admin-drill admin-ensure-indexes \
     admin-provision-reader admin-provision-writer admin-restore admin-store \
-    admin-store-compact admin-store-gc attempt-audit attempt-output audits await-attempt \
+    admin-store-compact admin-store-gc ask-attempt attempt-audit attempt-output audits await-attempt \
     backfill-claim-inputs backfill-history-audits backfill-repo batch-progress batches-of \
     bd-note bd-supersede bias bind-attempt cancel-attempt certify change-duty check-config \
     cite-check claim-attempts claimable close close-ask close-duty close-epic close-on-land \
@@ -17,7 +17,7 @@ const DISPATCHED: &str = "\
     publish-readiness publish-section rc reconcile-asks reconcile-closed reconcile-content \
     reconcile-epics reject-attempt release release-attempt renew reopen reply \
     republish-dependents republish-state requeue-orphans reserve-attempt resubmit \
-    resubmit-submitted retip rostered run-attempt section serve set-carrier set-claim-inputs \
+    resubmit-submitted retip rostered run-attempt section send-ask serve set-carrier set-claim-inputs \
     set-repo settle-attempt ship-status show show-ask show-attempt show-batch show-duty \
     skew-check skuld-apply stage start-attempt state stats store-usage submit-apply \
     submit-attempt submit-observe submit-prepare submit-prepared supersede supersede-attempt sync-claim-inputs synced-attempt \

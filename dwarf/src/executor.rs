@@ -83,9 +83,32 @@ pub struct Placement {
 }
 
 /// The attempt the dwarf was started under, with the store address that holds it.
+#[derive(Clone)]
 pub struct AttemptLink {
     pub id: String,
     pub lc: spira_store::lc_call::LcClient,
+    /// How long dwarf waits for its submit ask's request to finish.
+    pub ask_wait: std::time::Duration,
+}
+
+/// How a session's submit ask ended for the dwarf that sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskEnd {
+    /// The attempt holds no unapplied ask.
+    None,
+    Applied,
+    Refused(String),
+    /// No answer, or one that decided nothing: the ask stays unapplied on the attempt.
+    Undecided(String),
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SentAsk {
+    state: String,
+    receipt: Option<String>,
+    answer: Option<String>,
+    #[serde(default)]
+    text: String,
 }
 
 /// The hold that keeps an item's claim live while its attempt owes a completed result.
@@ -162,6 +185,111 @@ impl AttemptLink {
     pub fn disowned(&self, bead: &str) {
         let _ = self.move_to("disown-attempt", &[]);
         let _ = self.lc.call(&["unhold", bead, RESULT_OWED_HOLD, "dwarf"]);
+    }
+
+    /// Records the submit the session asked for, as the request it made; the ask's id.
+    pub fn record_ask(&self, argv: &[String]) -> Result<String, String> {
+        let json = serde_json::to_string(argv).map_err(|e| e.to_string())?;
+        let r = self
+            .lc
+            .call(&["ask-attempt", &self.id, "--argv-json", &json])
+            .map_err(|e| e.to_string())?;
+        if r.code != 0 {
+            return Err(format!(
+                "attempt {} could not record the submit: spira-lc exited {}: {}",
+                self.id,
+                r.code,
+                r.why()
+            ));
+        }
+        let shown: serde_json::Value = serde_json::from_str(&r.out).map_err(|e| e.to_string())?;
+        shown["ask"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("attempt {} answered no ask id", self.id))
+    }
+
+    fn sent_ask(&self) -> Result<SentAsk, String> {
+        let r = self
+            .lc
+            .call(&["send-ask", &self.id])
+            .map_err(|e| e.to_string())?;
+        if r.code != 0 {
+            return Err(format!("send-ask exited {}: {}", r.code, r.why()));
+        }
+        serde_json::from_str(&r.out).map_err(|e| format!("send-ask answered {}: {e}", r.out))
+    }
+
+    fn has_unapplied_ask(&self) -> Result<bool, String> {
+        let r = self
+            .lc
+            .call(&["show-attempt", &self.id])
+            .map_err(|e| e.to_string())?;
+        if r.code != 0 {
+            return Err(format!("show-attempt exited {}: {}", r.code, r.why()));
+        }
+        let shown: serde_json::Value = serde_json::from_str(&r.out).map_err(|e| e.to_string())?;
+        Ok(shown["ask_unapplied"].as_bool() == Some(true))
+    }
+
+    /// The typed answer of recorded request `id`, once it has finished.
+    fn request_answer(&self, id: &str) -> Result<Option<Option<String>>, String> {
+        let r = self
+            .lc
+            .call(&["work-request", "show", id])
+            .map_err(|e| e.to_string())?;
+        if r.code != 0 {
+            return Err(format!("work-request show exited {}: {}", r.code, r.why()));
+        }
+        let shown: serde_json::Value = serde_json::from_str(&r.out).map_err(|e| e.to_string())?;
+        Ok((shown["state"] == "done").then(|| shown["answer"].as_str().map(str::to_string)))
+    }
+
+    /// Sends the attempt's unapplied ask and waits for its request to finish, up to `ask_wait`.
+    /// A request that is queued or running when the wait ends stays the ask's own.
+    pub fn settle_ask(&self) -> AskEnd {
+        let undecided = |why: String| AskEnd::Undecided(why);
+        match self.has_unapplied_ask() {
+            Ok(false) => return AskEnd::None,
+            Ok(true) => {}
+            Err(e) => return undecided(e),
+        }
+        let began = std::time::Instant::now();
+        let mut sent = match self.sent_ask() {
+            Ok(s) => s,
+            Err(e) => return undecided(e),
+        };
+        loop {
+            match sent.state.as_str() {
+                "applied" => return AskEnd::Applied,
+                "refused" => return AskEnd::Refused(sent.text),
+                _ => {}
+            }
+            let Some(receipt) = sent.receipt.clone().filter(|_| sent.answer.is_none()) else {
+                return undecided(sent.text);
+            };
+            match self.request_answer(&receipt) {
+                Err(e) => return undecided(e),
+                Ok(Some(Some(a))) if a == "applied" || a == "refused" => match self.sent_ask() {
+                    Ok(s) => {
+                        sent = s;
+                        continue;
+                    }
+                    Err(e) => return undecided(e),
+                },
+                Ok(Some(_)) => {
+                    return undecided(format!("request {receipt} finished with no decision"))
+                }
+                Ok(None) => {}
+            }
+            if began.elapsed() >= self.ask_wait {
+                return undecided(format!(
+                    "request {receipt} had not finished after {}s",
+                    self.ask_wait.as_secs()
+                ));
+            }
+            std::thread::sleep(spira_store::lc_call::RECORD_POLL); // waits-on: the scheduler finishing the ask's request; cap ask_wait
+        }
     }
 
     pub fn pending(&self) -> Result<(), String> {
@@ -801,6 +929,10 @@ impl AdapterLauncher {
                     if let Ok(tip) = self.exec.tip(&attempt_request(&self.exec, &self.place)) {
                         let _ = a.tip(&tip);
                     }
+                    if let AskEnd::Undecided(why) = a.settle_ask() {
+                        let _ = a.pending();
+                        stop.hold_submit_pending(&why);
+                    }
                 }
                 rc
             }
@@ -847,8 +979,28 @@ fn failure_text(file: &Path) -> Option<String> {
 pub fn sync_before_submit(
     exec: Registered,
     request: PathBuf,
+    attempt: Option<AttemptLink>,
 ) -> spira_store::session_door::BeforeSubmit {
-    Box::new(move || exec.step("sync", &request))
+    use spira_store::session_door::{AskIdentity, SubmitStep};
+    Box::new(move |argv| {
+        let ask = match &attempt {
+            Some(a) => match a.record_ask(argv) {
+                Ok(ask) => Some(AskIdentity {
+                    attempt: a.id.clone(),
+                    ask,
+                }),
+                Err(why) => return SubmitStep::Refused(format!("{why}; nothing was recorded")),
+            },
+            None => None,
+        };
+        match (exec.step("sync", &request), ask) {
+            (Ok(()), ask) => SubmitStep::Relay(ask),
+            (Err(why), Some(_)) => SubmitStep::Recorded(format!(
+                "your submit is recorded on its attempt and is not yet applied: its result could not reach Home ({why}). It is sent once the result is synced; nothing was applied, and the attempt keeps it until it is."
+            )),
+            (Err(why), None) => SubmitStep::Refused(why),
+        }
+    })
 }
 
 #[cfg(test)]

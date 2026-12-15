@@ -102,7 +102,7 @@ pub fn fence_text(f: FenceToken) -> String {
     format!("{}.{}", f.main, f.sub)
 }
 
-fn view(a: &AttemptRecord) -> Value {
+pub(super) fn view(a: &AttemptRecord) -> Value {
     let row = &a.row;
     json!({
         "attempt_id": row.attempt_id,
@@ -117,6 +117,8 @@ fn view(a: &AttemptRecord) -> Value {
         "owed": row.owed,
         "synced": row.synced,
         "tip": row.tip,
+        "asks": row.asks,
+        "ask_unapplied": row.unapplied_ask().is_some(),
         "placement": row.placement,
         "awaiting_since": if row.state.is_terminal() { None } else { row.awaiting_since },
         "awaiting_why": if row.state.is_terminal() { None } else { row.awaiting_why.clone() },
@@ -125,7 +127,7 @@ fn view(a: &AttemptRecord) -> Value {
     })
 }
 
-fn usage(verb: &str, why: &str) -> (i32, String) {
+pub(super) fn usage(verb: &str, why: &str) -> (i32, String) {
     (CANNOT_TELL, format!("{verb}: {why}"))
 }
 
@@ -136,7 +138,7 @@ fn with_id(args: &[String], verb: &str, then: impl FnOnce(&str) -> (i32, String)
     }
 }
 
-fn no_attempt(id: &str) -> (i32, String) {
+pub(super) fn no_attempt(id: &str) -> (i32, String) {
     (1, format!("no attempt {id}"))
 }
 
@@ -270,8 +272,24 @@ fn moved<B: Backend>(
     }
 }
 
+/// [`moved`] for a caller that wants the move's answer and refusal as `(code, text)`.
+pub(super) fn moved_record<B: Backend>(
+    store: &Store<B>,
+    id: &str,
+    ev: AttemptEvent,
+    call: &Call,
+) -> (i32, String) {
+    moved(store, id, ev, None, call)
+}
+
 fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
     match r {
+        AttemptRefusal::NoAsk { ask } => {
+            format!("refused: {verb}: attempt {id} holds no {ask}")
+        }
+        AttemptRefusal::AskAnswered { ask, state } => format!(
+            "refused: {verb}: {ask} of attempt {id} was already answered {state:?}; an answer is never reversed"
+        ),
         AttemptRefusal::StaleFence { given, held_by } => format!(
             "refused: {verb}: attempt {id} carries fence {} but its slot is held by {}; recorded under {id}",
             given.map_or("none".into(), fence_text),

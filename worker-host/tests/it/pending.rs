@@ -375,3 +375,185 @@ fn an_owed_attempt_cancelled_while_its_session_ran_settles_cancelled_on_ended_an
         "a cancelled attempt asks nothing of the adapter's result"
     );
 }
+
+const SUBMIT: &str = r#"["work","sp-p1","submit","--tip","1111111111111111111111111111111111111111","--actor","builder"]"#;
+
+#[test_id(t6d2xhr)]
+#[test]
+fn a_pass_leaves_a_synced_attempt_with_an_unapplied_ask_pending_and_never_lifts_its_hold() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.ok(&["synced-attempt", &id]);
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    for _ in 0..2 {
+        let done = rig.pass();
+        assert!(done.steps.is_empty(), "{done:?}");
+        assert!(unanswered_why(&done, &id).contains("not yet applied"));
+        let shown = rig.show(&id);
+        assert_eq!(
+            (shown["state"].as_str(), shown["synced"].as_bool()),
+            (Some("PENDING"), Some(true)),
+            "{shown}"
+        );
+        assert_eq!(shown["ask_unapplied"], true);
+        assert_eq!(shown["holds_slot"], true);
+        assert_eq!(row(&rig)["state"], "WORKING");
+        assert!(holds(&rig).contains(&"result-owed".to_string()));
+        assert_eq!(releases(&rig, &id), 0);
+    }
+}
+
+#[test_id(tk7y3bn)]
+#[test]
+fn a_pass_that_syncs_a_result_with_an_unapplied_ask_imports_it_and_still_leaves_it_pending() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    assert_eq!(branch_tip(&r), r.tip, "the recorded tip is imported");
+    let shown = rig.show(&id);
+    assert_eq!(
+        (shown["state"].as_str(), shown["synced"].as_bool()),
+        (Some("PENDING"), Some(true)),
+        "{shown}"
+    );
+    assert!(holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(releases(&rig, &id), 0);
+}
+
+fn link(rig: &Rig, id: &str, wait_ms: u64) -> dwarf::executor::AttemptLink {
+    dwarf::executor::AttemptLink {
+        id: id.into(),
+        lc: spira_store::lc_call::LcClient::socket(rig.store.socket())
+            .within(std::time::Duration::from_secs(5)),
+        ask_wait: std::time::Duration::from_millis(wait_ms),
+    }
+}
+
+/// A scheduler's control socket that says every request would be run.
+fn scheduler_running(dir: &Path) -> String {
+    use std::io::{BufRead, Write};
+    let path = dir.join("runtime.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+            let doc = r#"{"halted":false,"tasks":[{"name":"broker.exec","mode":"act"}]}"#;
+            let _ = (&stream)
+                .write_all(format!("{{\"exit_code\":0,\"len\":{}}}\n{doc}", doc.len()).as_bytes());
+        }
+    });
+    path.display().to_string()
+}
+
+fn asking_rig() -> (Rig, String, testkit::TempDir) {
+    let dir = testkit::TempDir::new("pending-scheduler");
+    let socket = scheduler_running(&dir);
+    let rig = crate::attempts::rig_with(&[("SPIRA_RUNTIME_SOCKET", &socket)]);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.ok(&["synced-attempt", &id]);
+    (rig, id, dir)
+}
+
+#[test_id(tf3a9ys)]
+#[test]
+fn an_ask_with_no_scheduler_answering_is_undecided_and_the_attempt_then_pends_with_the_ask_unapplied(
+) {
+    let rig = rig();
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.ok(&["synced-attempt", &id]);
+    let a = link(&rig, &id, 300);
+    let end = a.settle_ask();
+    assert!(
+        matches!(&end, dwarf::executor::AskEnd::Undecided(why) if why.contains("not answering")),
+        "{end:?}"
+    );
+    a.pending()
+        .expect("a synced attempt with an unapplied ask pends");
+    let shown = rig.show(&id);
+    assert_eq!(
+        (
+            shown["state"].as_str(),
+            shown["synced"].as_bool(),
+            shown["ask_unapplied"].as_bool()
+        ),
+        (Some("PENDING"), Some(true), Some(true)),
+        "{shown}"
+    );
+    assert_eq!(row(&rig)["state"], "WORKING");
+    assert!(holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(shown["holds_slot"], true);
+}
+
+#[test_id(tn1c6ow)]
+#[test]
+fn a_request_nobody_runs_leaves_the_ask_queued_once_when_the_wait_ends() {
+    let (rig, id, _scheduler) = asking_rig();
+    let a = link(&rig, &id, 600);
+    for _ in 0..2 {
+        let end = a.settle_ask();
+        assert!(
+            matches!(&end, dwarf::executor::AskEnd::Undecided(why) if why.contains("wr-1")),
+            "{end:?}"
+        );
+    }
+    let queued = rig.ok(&["work-request", "list", "--state", "queued"]);
+    assert_eq!(
+        queued.as_array().unwrap().len(),
+        1,
+        "one request for the ask"
+    );
+    assert_eq!(rig.show(&id)["asks"][0]["receipt"], "wr-1");
+}
+
+#[test_id(tx8e4ju)]
+#[test]
+fn a_request_the_scheduler_finishes_applied_settles_the_ask_and_a_refused_one_settles_it_refused() {
+    for (code, answer) in [("0", "applied"), ("3", "refused")] {
+        let (rig, id, _scheduler) = asking_rig();
+        let a = link(&rig, &id, 20_000);
+        let end = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| a.settle_ask());
+            let mut polls = 0;
+            while rig
+                .ok(&["work-request", "list", "--state", "queued"])
+                .as_array()
+                .is_none_or(|q| q.is_empty())
+            {
+                polls += 1;
+                assert!(polls < 750, "the ask was never recorded");
+                std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the ask's request appearing in the queue; cap 750 polls
+            }
+            rig.ok(&["work-request", "take", "wr-1", "--actor", "spira-runtime"]);
+            rig.ok(&[
+                "work-request",
+                "finish",
+                "wr-1",
+                "--code",
+                code,
+                "--answer",
+                answer,
+                "--stdin",
+                "judged",
+            ]);
+            waiting.join().unwrap()
+        });
+        match answer {
+            "applied" => assert_eq!(end, dwarf::executor::AskEnd::Applied),
+            _ => assert!(matches!(end, dwarf::executor::AskEnd::Refused(t) if t == "judged")),
+        }
+        assert_eq!(rig.show(&id)["ask_unapplied"], false);
+    }
+}

@@ -34,6 +34,7 @@ pub struct Stop {
     sent_back: std::sync::Mutex<Option<String>>,
     executor_failure: std::sync::Mutex<Option<String>>,
     result_pending: std::sync::Mutex<Option<String>>,
+    result_synced: AtomicBool,
     signaller: Signaller,
 }
 
@@ -87,6 +88,16 @@ impl Stop {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| why.to_string());
+    }
+    /// The session's result reached Home and its submit is not yet applied: the attempt waits as
+    /// pending with the ask still unapplied.
+    pub fn hold_submit_pending(&self, why: &str) {
+        self.result_synced.store(true, Ordering::SeqCst);
+        self.hold_result_pending(why);
+    }
+    /// Whether the result pending is one that reached Home, only its submit unapplied.
+    pub fn result_synced(&self) -> bool {
+        self.result_synced.load(Ordering::SeqCst)
     }
     pub fn result_pending(&self) -> Option<String> {
         self.result_pending
