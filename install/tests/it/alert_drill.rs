@@ -947,6 +947,28 @@ fn metrics_store(d: &Drill) {
         .quiet("spira-metrics-store-unreachable", "the store answers");
 }
 
+const LOCK_HELD: &str = "spira-queue-lock-held-long";
+
+fn queue_lock(d: &Drill) {
+    const SERIES: &str = "spira_queue_lock_taken_at";
+    let labels = [("repo", "spira"), ("verb", "land-local")];
+    // `(seconds before the evaluation, seconds before it the lock was taken or None for a 0)`
+    let pushed = |pushes: &[(u64, Option<u64>)]| {
+        let set = d.set();
+        for &(back, taken) in pushes {
+            let value = taken.map_or(0, |t| set.at - t);
+            set.sample(back, SERIES, value as f64, &labels);
+        }
+        set
+    };
+
+    let set = pushed(&[(30, Some(660)), (10, Some(660))]);
+    set.fires(LOCK_HELD, &labels, "sop-sp-hsxk8");
+    pushed(&[(30, Some(540)), (10, Some(540))]).quiet(LOCK_HELD, "a hold of nine minutes");
+    pushed(&[(30, Some(660)), (10, None)]).quiet(LOCK_HELD, "a lock given back");
+    pushed(&[(150, Some(900)), (130, Some(900))]).quiet(LOCK_HELD, "a holder that stopped beating");
+}
+
 /// A drill over `rules` on a store of its own, or `None` where no container test was asked for.
 fn drill(rules: BTreeMap<String, Rule>) -> Option<(Vm, Drill)> {
     let Some((vm, addr)) = start() else {
@@ -1150,8 +1172,10 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
     metrics_store(&drill);
     unit_drift(&drill);
     timer_unarmed(&drill);
+    queue_lock(&drill);
     // Last: every case above needs the store.
     drop(vm);
     assert!(!drill.fires_store_down("spira-unit-drift"));
     assert!(!drill.fires_store_down("spira-timer-unarmed"));
+    assert!(!drill.fires_store_down(LOCK_HELD), "a stopped store");
 }

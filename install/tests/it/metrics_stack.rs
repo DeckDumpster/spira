@@ -836,6 +836,7 @@ pub(crate) const RUNBOOK_RULES: [(&str, &[&str]); 15] = [
     ),
     ("spira-config-resolve-failed", &["component", "operation"]),
     ("spira-unit-drift", &[]),
+    ("spira-queue-lock-held-long", &["repo", "verb"]),
 ];
 
 fn alerting_dir() -> std::path::PathBuf {
@@ -1429,6 +1430,7 @@ fn emitter_reads() -> [std::path::PathBuf; 13] {
     [
         testkit::manifest_dir().join("../forge/src"),
         testkit::manifest_dir().join("../gate/src"),
+        testkit::manifest_dir().join("../queue/src"),
         testkit::manifest_dir().join("../release/src"),
         testkit::manifest_dir().join("../runtime-host/src"),
         testkit::manifest_dir().join("../sccache-dav/src"),
