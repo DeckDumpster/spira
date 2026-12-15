@@ -82,13 +82,20 @@ name="spira-grafana-load-$$"
 log="" scratch="" started=0 follow="" reader="" drilling="" drill_started=0
 drill_name="spira-alert-drill-$$"
 cleanup() {
-    local out rc=$?
+    local rc=$? leftovers="" c kind pids own=""
     [ -z "$follow$reader" ] || kill $follow $reader 2>/dev/null
-    # the drill removes its own containers when signalled; what it left is removed after it
+    [ "$started" != 1 ] || { ctr_remove "$name" & own=$!; }
     [ -z "$drilling" ] || { kill "$drilling" 2>/dev/null; wait "$drilling"; }
-    [ "$drill_started" = 1 ] && timeout 5 "${CTR[@]}" ps -a --filter "name=^$drill_name-" --format '{{.Names}}' 2>/dev/null | sort | while IFS= read -r c; do timeout 90 "${CTR[@]}" "${CTR_RM[@]}" "$c" >/dev/null 2>&1; done
+    if [ "$drill_started" = 1 ]; then
+        leftovers="$(ctr_names "^$drill_name-")" || echo "grafana-load: could not list the $drill_name- containers" >&2
+        for kind in g v; do   # a store goes after the Grafana in its network namespace: podman refuses it before
+            pids=""
+            for c in $(grep -E -- "-$kind[0-9]+\$" <<<"$leftovers"); do ctr_remove "$c" & pids="$pids $!"; done
+            [ -z "$pids" ] || wait $pids
+        done
+    fi
+    [ -z "$own" ] || wait "$own"
     [ "$rc" = 75 ] && [ "$FORCE" != 1 ] && ctr_report_inputs grafana-load "${INPUTS[@]}" spira/metrics/alert-drills/ gate/src/alert_drill.rs
-    [ "$started" = 1 ] && { out="$(timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$name" 2>&1)" || ! timeout 5 "${CTR[@]}" inspect "$name" >/dev/null 2>&1 || echo "grafana-load: could not remove $name: ${out:-no answer from $CTR_BACKEND}" >&2; }
     rm -rf ${scratch:+"$scratch"} ${log:+"$log"}
 }
 trap cleanup EXIT

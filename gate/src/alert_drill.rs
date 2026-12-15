@@ -28,6 +28,8 @@ const PROBES: u32 = 30;
 const REMOVE_SECS: u64 = 90;
 /// Reading the log of a stack that ran its whole cutoff, on a host busy with other work.
 const LOG_SECS: u64 = 120;
+const REMOVE_ATTEMPTS: u32 = 3;
+const LIST_SECS: u64 = 30;
 /// Past its stack's cutoff each container ends and removes itself, for a kill that runs no cleanup.
 /// The store holds Grafana's network namespace, so it is the one that lasts longer.
 const GRAFANA_OUTLIVES_SECS: u64 = 150;
@@ -656,6 +658,17 @@ impl Client<'_> {
         c
     }
 
+    /// True only when the backend lists no container of that name; a listing that fails is not "gone".
+    fn is_gone(&self, name: &str) -> bool {
+        let filter = format!("name=^{name}$");
+        self.call(
+            LIST_SECS,
+            &["ps", "-a", "--filter", &filter, "--format", "{{.Names}}"],
+            "",
+        )
+        .is_ok_and(|listed| listed.trim().is_empty())
+    }
+
     /// Stdout on success; the last line of stderr otherwise.
     fn call(&self, secs: u64, args: &[&str], stdin: &str) -> Result<String, String> {
         let mut c = self.command(secs, args);
@@ -693,10 +706,19 @@ impl Drop for Containers<'_> {
         for name in self.names.iter().rev() {
             let mut args: Vec<&str> = self.remove.iter().map(String::as_str).collect();
             args.push(name);
-            if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
-                if self.client.call(5, &["inspect", name], "").is_ok() {
-                    eprintln!("alert-drill: could not remove {name}: {e}");
+            let mut said = String::new();
+            let until = Instant::now() + Duration::from_secs(2 * REMOVE_SECS);
+            let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
+                if attempt > 0 && Instant::now() >= until {
+                    return false;
                 }
+                if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
+                    said = e;
+                }
+                self.client.is_gone(name)
+            });
+            if !gone {
+                eprintln!("alert-drill: could not remove {name}: {said}");
             }
         }
     }
