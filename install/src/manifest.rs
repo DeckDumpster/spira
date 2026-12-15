@@ -3,9 +3,9 @@
 //! filesystem — callers resolve the presence flags themselves and hand them in.
 
 use crate::test_daemon::DockerTest;
-use release::units::{
-    subscriber_unit, PODMAN_TEST_DAEMON as TEST_DAEMON_UNIT, SUBSCRIBERS, SUB_TEMPLATE,
-};
+use release::units::{subscriber_unit, SUBSCRIBERS, SUB_TEMPLATE};
+
+const TEST_DAEMON_UNIT: &str = "spira-test-docker.service";
 
 /// One template this box installs. `enable` is the template-level default; a template that
 /// should never be auto-enabled (the `.service` half of a timer pair) carries `enable: false`
