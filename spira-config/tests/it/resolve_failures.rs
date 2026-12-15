@@ -29,12 +29,22 @@ impl Run {
     fn counted_for(&self, operation: &str) -> usize {
         self.counted
             .iter()
-            .filter(|b| contains(b, operation.as_bytes()))
+            .filter(|b| labelled(b, operation))
             .count()
     }
     fn stderr(&self) -> String {
         String::from_utf8_lossy(&self.out.stderr).into_owned()
     }
+}
+
+/// The protobuf encoding of the attribute `operation = <value>`.
+fn labelled(body: &[u8], value: &str) -> bool {
+    let key = b"operation";
+    let mut needle = vec![0x0a, key.len() as u8];
+    needle.extend_from_slice(key);
+    needle.extend_from_slice(&[0x12, value.len() as u8 + 2, 0x0a, value.len() as u8]);
+    needle.extend_from_slice(value.as_bytes());
+    contains(body, &needle)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -229,4 +239,15 @@ fn a_get_running_with_no_scheduler_and_a_get_with_no_path_are_counted() {
     assert!(!bare.out.status.success());
     assert_eq!(bare.counted_for("get"), 1);
     assert_eq!(bare.counted.len(), 1);
+}
+
+#[test_id(tp0k3x7)]
+#[test]
+fn the_operation_matcher_tells_one_verb_from_another() {
+    let d = testkit::TempDir::new("rf-matcher");
+    let file = write(&d, "spira.toml", BASIC_STRING_BREAK);
+    let r = run(&["get", "spira.instance", &file], &[]);
+    assert_eq!(r.counted_for("get"), 1);
+    assert_eq!(r.counted_for("resolve"), 0);
+    assert_eq!(r.counted_for("validate"), 0);
 }
