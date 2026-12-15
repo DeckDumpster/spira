@@ -825,6 +825,7 @@ pub trait Lc {
     ) -> Result<(), (i32, String)> {
         self.abandon_batch(batch_id, state, version, actor, reason)
     }
+    #[allow(clippy::too_many_arguments)]
     fn eject_member(
         &self,
         batch_id: &str,
