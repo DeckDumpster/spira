@@ -2343,7 +2343,7 @@ fn landed_under_holder(row: &LifecycleRow, merge_sha: &str) -> Outcome<Lifecycle
 fn tip_stands(state: BeadState) -> bool {
     matches!(
         state,
-        BeadState::Submitted | BeadState::Certified | BeadState::InDelivery | BeadState::Landed
+        BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
     )
 }
 
@@ -2359,7 +2359,8 @@ pub struct StaleStackEntry {
 }
 
 /// Every entry of `stack` whose tip no longer matches the named prerequisite's own row —
-/// empty means the proposed stack is entirely fresh. Pure and multi-row (unlike `apply`,
+/// empty means the proposed stack is entirely fresh. A LANDED prerequisite is on the landing
+/// ref, so it is never stale whatever tip the entry names. Pure and multi-row (unlike `apply`,
 /// which sees only the one row being transitioned): the caller already read every
 /// prerequisite's row to build `stack` in the first place, so passing them back in adds no
 /// I/O this crate would otherwise have to perform itself.
@@ -2367,9 +2368,11 @@ pub fn stale_stack_entries(stack: &Stack, prereqs: &[LifecycleRow]) -> Vec<Stale
     stack
         .iter()
         .filter_map(|(prereq, given_tip)| {
-            let current_tip = prereqs
-                .iter()
-                .find(|r| &r.bead_id == prereq)
+            let row = prereqs.iter().find(|r| &r.bead_id == prereq);
+            if row.is_some_and(|r| r.state == BeadState::Landed) {
+                return None;
+            }
+            let current_tip = row
                 .filter(|r| tip_stands(r.state))
                 .and_then(|r| r.tip.clone());
             if current_tip.as_deref() == Some(given_tip.as_str()) {
@@ -7135,6 +7138,32 @@ mod tests {
             None,
             "a fresh stack must not block submit"
         );
+    }
+
+    #[test_id(tawm10r)]
+    #[test]
+    fn a_landed_prerequisite_is_never_stale_but_a_sent_back_one_is() {
+        let stack = Stack::from([("sp-a".to_string(), "4".repeat(40))]);
+        let mut prereq = row(BeadState::Landed);
+        prereq.bead_id = "sp-a".into();
+        prereq.tip = Some("3".repeat(40));
+        let r = claimed_row(BeadState::Working, "sp-a", &"4".repeat(40));
+        assert_eq!(
+            claim_refusal_for_stale_stack(&stack, &[prereq.clone()]),
+            None
+        );
+        assert_eq!(submit_refusal_for_stale_stack(&r, &[prereq.clone()]), None);
+        for state in [BeadState::Rework, BeadState::Superseded, BeadState::Dropped] {
+            prereq.state = state;
+            assert!(matches!(
+                claim_refusal_for_stale_stack(&stack, &[prereq.clone()]),
+                Some(Refusal::StackStale { .. })
+            ));
+            assert!(matches!(
+                submit_refusal_for_stale_stack(&r, &[prereq.clone()]),
+                Some(Refusal::StackStale { .. })
+            ));
+        }
     }
 
     #[test_id(tzk2413)]

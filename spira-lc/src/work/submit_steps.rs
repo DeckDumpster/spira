@@ -285,7 +285,8 @@ pub(super) fn prepare(
         .map_err(|e| Outcome::unavailable(format!("cannot tell: submit-observe: {e}")))?;
     let row = &observed.row;
     let git = ports.checkout.as_ref().map(|c| c.git.as_ref());
-    let judged = held_stack(row, tip, git, ports.read).map_err(Outcome::of_refusal)?;
+    let landref = ports.checkout.as_ref().map_or("", |c| c.base_fq.as_str());
+    let judged = held_stack(row, tip, git, landref, ports.read).map_err(Outcome::of_refusal)?;
     let tips = stack_evidence(bead_id, &judged, ports.read).map_err(Outcome::of_refusal)?;
     if let Some(refusal) = ports.checkout.as_ref().and_then(|c| {
         let ids: Vec<String> = judged.stack.keys().cloned().collect();

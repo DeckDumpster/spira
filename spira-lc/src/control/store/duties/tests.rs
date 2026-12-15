@@ -893,3 +893,46 @@ fn an_ask_sent_again_posts_him_nothing_and_a_post_that_fails_leaves_nothing_open
     assert_eq!(m.closed(), ["col3"]);
     assert_eq!(r.json(&["show-duty", &third])["pending"], Value::Null);
 }
+
+#[test_id(tdn0001)]
+#[test]
+fn a_done_on_the_duty_a_design_approval_opens_records_a_request_and_leaves_it_open() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let id = r.json(&[
+        "create-duty",
+        "--owner",
+        "concierge",
+        "--deadline",
+        "2000",
+        "--text",
+        "Land every item of wiki/d.md (approved 1970-01-01)",
+        "--owed-to",
+        "operator",
+        "--done-on-grant",
+    ])["duty_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rc, out) = r.lc(&["close-duty", &id, "--exit", "done", "--text", "all landed"]);
+    assert_eq!(rc, 3, "{out}");
+    let (rc, out) = r.read_by(
+        &m,
+        &[
+            "close-duty",
+            &id,
+            "--exit",
+            "done",
+            "--text",
+            "all landed",
+            "--why",
+            "stage 2 is the last",
+        ],
+    );
+    assert_eq!(rc, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["asked"], true, "{out}");
+    let shown = r.json(&["show-duty", &id]);
+    assert_eq!(shown["state"], "WAITING", "{shown}");
+    assert_eq!(shown["pending"]["id"], format!("{id}.r1"));
+    assert_eq!(m.comments_posted().len(), 1);
+}
