@@ -10,6 +10,11 @@
 #     verdict is recorded in refs/notes/acceptance on that tag; the release and the tag are
 #     left as they are, whatever the verdict.
 #
+# The packages and the record of the release (a run artifact for a cut, the release's own files for
+# a manual run) are checked against the record, and an independent executor is built and tested
+# from them in a directory that holds nothing else of Spira; the smoke then lands an item through
+# that executor, and the previous release's executor is built against the same packages.
+#
 # The candidate's own bin/release is taken out of the tarball and runs the smoke against
 # that tarball: the command `release smoke-local` runs locally. Nothing is compiled on the
 # machine under test. Every FAIL line of the smoke is an ::error:: annotation on the failed
@@ -39,6 +44,16 @@ on:
         description: The artifact holding the tarball
         required: true
         type: string
+      files-artifact:
+        description: The artifact holding the packages and the record
+        required: false
+        type: string
+        default: ''
+      prev-tag:
+        description: The previous release's tag, empty when there is none
+        required: false
+        type: string
+        default: ''
     outputs:
       verdict:
         description: PASS or FAIL
@@ -233,6 +248,61 @@ jobs:
           }
           chmod +x "$HOME/.local/bin/release"
 
+      - name: Fetch the candidate's packages and record
+        if: inputs.files-artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.files-artifact }}
+          path: ${{ runner.temp }}/files-download
+
+      - name: Fetch the release files
+        # A cut takes the packages and the record from the run's artifact; a manual run takes them
+        # from the release's own files. A release that shipped none has no executor to prove.
+        id: files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          _files="$RUNNER_TEMP/release-files"
+          mkdir -p "$_files"
+          if [ -n "${{ inputs.files-artifact }}" ]; then
+            cp "$RUNNER_TEMP"/files-download/* "$_files"/
+          else
+            gh release download "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" \
+              --pattern '*.crate' --pattern release-record.json --dir "$_files" 2>/dev/null || true
+          fi
+          if [ ! -f "$_files/release-record.json" ]; then
+            [ -z "${{ inputs.files-artifact }}" ] || { printf 'acceptance: the cut has no release record\n' >&2; exit 1; }
+            printf 'acceptance: %s shipped no packages or record, so there is no executor to prove\n' "${{ inputs.tag }}"
+            printf 'present=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cp "$HOME"/candidate/spira-*.tar.gz "$_files"/
+          bash spira/release-files.sh verify --dir "$_files"
+          printf 'present=true\ndir=%s\n' "$_files" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/release-toolchain
+        if: steps.files.outputs.present == 'true'
+
+      - name: Build the independent executor from the packages
+        # In a directory that holds the executor's source and the package files and nothing of
+        # the workspace: the pins are the record's, the build and its tests run there.
+        id: executor
+        if: steps.files.outputs.present == 'true'
+        run: |
+          set -uo pipefail
+          _out="$(bash spira/release-files.sh executor --from examples/linux-executor \
+            --files "${{ steps.files.outputs.dir }}" --work "$RUNNER_TEMP/independent")" || exit 1
+          printf '%s\n' "$_out"
+          printf 'path=%s\n' "$(printf '%s\n' "$_out" | sed -n 's/^executor: //p')" >> "$GITHUB_OUTPUT"
+
+      - name: Build the previous release's executor against these packages
+        if: steps.files.outputs.present == 'true'
+        run: |
+          set -uo pipefail
+          bash spira/release-files.sh prev-executor --prev "${{ inputs.prev-tag }}" --tree . \
+            --files "${{ steps.files.outputs.dir }}" --work "$RUNNER_TEMP/previous"
+
       - name: Give the installer a client and the settings that admit its channel
         # The installer registers the channel plugin through `claude`, and doctor (which
         # deploy.sh runs before every upgrade) wants the root-owned managed settings.
@@ -245,7 +315,9 @@ jobs:
       - name: Run release smoke
         run: |
           set -uo pipefail
-          "$HOME/.local/bin/release" smoke --tarball "$(ls "$HOME"/candidate/spira-*.tar.gz)" \
+          _exec=()
+          [ -z "${{ steps.executor.outputs.path }}" ] || _exec=(--executor "${{ steps.executor.outputs.path }}")
+          "$HOME/.local/bin/release" smoke --tarball "$(ls "$HOME"/candidate/spira-*.tar.gz)" "${_exec[@]}" \
             2>&1 | tee "$HOME/acceptance-smoke.log"
           exit "${PIPESTATUS[0]}"
 

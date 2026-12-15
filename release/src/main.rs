@@ -31,7 +31,7 @@ const USAGE: &str = "usage:
   release bind create|update <release> <commit> <tarball> [--repo R]   (record that <release> was packed from <commit>: the tarball's source tree must be exactly that commit's)
   release bind read <release> | list | delete <release>
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
-  release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
+  release smoke --tarball <path> [--agent <path>] [--executor <path>]   install fresh, land one item (and one through the executor), PASS|FAIL
   release smoke-annotate <log>   (prints one ::error:: annotation per FAIL record of a smoke log)
   release smoke-local <tree>   build <tree>'s tarball, run smoke in a container, record the pass
   release session-hook install|status|uninstall|prune <substring>

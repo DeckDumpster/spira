@@ -27,8 +27,13 @@ struct Fake {
     floor_work: (i32, &'static str, &'static str),
     image_glibc: &'static str,
     pull_rc: i32,
+    /// Whether the item filed second, which runs through the registered executor, gets as far
+    /// as its commit on origin; and how many items were filed.
+    executor_lands: bool,
+    filed: Cell<u32>,
 }
 
+const EXECUTOR_ITEM: &str = "sp-exec456";
 const DRIVER: (i32, &str, &str) = (0, "release=0.1.0\ncontract=abc123\n", "");
 const LOADER: &str =
     "round-vm: libc.so.6: weak version `GLIBC_2.39' not found (required by round-vm)\n";
@@ -61,15 +66,30 @@ impl Fake {
             floor_work: (0, "# work\n", ""),
             image_glibc: "glibc 2.35\n",
             pull_rc: 0,
+            executor_lands: true,
+            filed: Cell::new(0),
         }
     }
 
-    fn history(&self) -> String {
+    fn lands(&self, id: &str) -> bool {
+        if id == EXECUTOR_ITEM {
+            self.executor_lands
+        } else {
+            self.commit_on_origin
+        }
+    }
+
+    fn history(&self, id: &str) -> String {
         if self.unclaimed {
             return "[]".into();
         }
         let chain = ["WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
-        let upto = chain.iter().position(|s| *s == self.reaches).unwrap();
+        let reaches = if self.lands(id) {
+            self.reaches
+        } else {
+            "WORKING"
+        };
+        let upto = chain.iter().position(|s| *s == reaches).unwrap();
         let mut prev = "READY";
         let mut ev = vec![];
         for s in &chain[..=upto] {
@@ -111,12 +131,20 @@ impl Fake {
             ("bash", ["-c", _, ..]) if self.conf_fails => Out { rc: 1, text: "conf.sh: line 3: boom".into(), out: String::new() },
             ("bash", ["-c", script, ..]) => ok(if script.contains("SPIRA_PLAN_LABEL") { "plan-x" } else { "scope-y" }),
             ("bash", _) => ok(""),
-            ("spira-lc", ["content", "create", ..]) => ok("Created issue: sp-abc123 — smoke\n"),
-            ("spira-lc", ["history", _]) => ok(&self.history()),
+            ("spira-lc", ["content", "create", ..]) => {
+                self.filed.set(self.filed.get() + 1);
+                ok(&format!("Created issue: {} — smoke\n", if self.filed.get() == 1 { "sp-abc123" } else { EXECUTOR_ITEM }))
+            }
+            ("spira-lc", ["history", id]) => ok(&self.history(id)),
             ("spira-lc", ["show", _]) if self.unclaimed => ok(r#"{"bead":{"id":"sp-abc123","state":"READY","holder":null,"holds":[]},"claim_view":{"verdict":"blocked","blockers":["sp-zzz"]}}"#),
             ("git", ["-C", _, "rev-parse", "origin/main"]) => ok("sha0\n"),
-            ("git", ["-C", _, "log", "--oneline", _]) => ok("abc sp-abc123: probe\n"),
-            ("git", ["-C", _, "log", "--format=%s", _]) => ok(if self.commit_on_origin { "sp-abc123: probe\n" } else { "" }),
+            ("git", ["-C", _, "log", "--oneline", b]) => ok(&format!("abc {}: probe\n", b.trim_start_matches("spira/"))),
+            ("git", ["-C", _, "log", "--format=%s", _]) => ok(&format!(
+                "{}{}",
+                if self.commit_on_origin { "sp-abc123: probe\n" } else { "" },
+                if self.executor_lands { format!("{EXECUTOR_ITEM}: probe\n") } else { String::new() }
+            )),
+            ("find", [dir, ..]) if dir.ends_with("executor-state/attempts") => ok(if self.executor_lands { "x/ended\n" } else { "" }),
             _ => ok(""),
         }
     }
@@ -160,12 +188,20 @@ fn opts(root: &TempDir) -> Opts {
     Opts {
         tarball: root.join("a.tar.gz"),
         agent: None,
+        executor: None,
         home: root.join("home"),
         xdg_config: root.join("config"),
         tmp: root.join("tmp"),
         release_bin: PathBuf::from("opt/release"),
         base_path: "usr/bin".into(),
         managed_settings: root.join("managed-settings.json"),
+    }
+}
+
+fn with_executor(root: &TempDir) -> Opts {
+    Opts {
+        executor: Some(PathBuf::from("/built/linux-executor")),
+        ..opts(root)
     }
 }
 
@@ -882,6 +918,7 @@ fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
         blocked: None,
         item: None,
         kicks: RefCell::new(Vec::new()),
+        prefix: "",
     };
     let answers = spira_config::init::parse_answers(&s.answers_text()).unwrap();
     let conf_d = spira_config::process::fixture_home().join("conf.d");
@@ -1157,4 +1194,71 @@ fn a_bin_directory_holding_no_elf_binary_is_fail() {
     let (code, record) = glibc_fail(&Fake::new(), &o);
     assert_eq!(code, 1);
     assert!(record.contains("no ELF binary in"), "{record}");
+}
+
+#[test_id(tuwoqh2)]
+#[test]
+fn a_second_item_lands_through_the_registered_executor_and_both_items_pass() {
+    let root = TempDir::new("smoke-executor-lands");
+    let f = Fake::new();
+    let v = run(&f, &with_executor(&root)).unwrap();
+    assert_eq!(v.fail, 0, "{}", text(&v));
+    for name in [
+        "executor registered",
+        "executor landed",
+        "executor session recorded",
+    ] {
+        assert!(
+            text(&v).contains(&format!("ok    {name}")),
+            "{name}: {}",
+            text(&v)
+        );
+    }
+    let log = f.log.borrow();
+    let register = log
+        .iter()
+        .find(|c| c.prog == "spira-config" && c.line().contains("executor.independent.command"))
+        .expect("the executor is registered through spira-config");
+    assert!(
+        register.line().contains("/built/linux-executor"),
+        "{}",
+        register.line()
+    );
+    assert!(register.line().contains("--state"), "{}", register.line());
+    assert!(log
+        .iter()
+        .any(|c| c.line().contains("persona.builder.executor independent")));
+}
+
+#[test_id(txmaivj)]
+#[test]
+fn an_executor_item_that_does_not_land_fails_the_smoke_naming_the_executor() {
+    let root = TempDir::new("smoke-executor-fails");
+    let mut f = Fake::new();
+    f.executor_lands = false;
+    let v = run(&f, &with_executor(&root)).unwrap();
+    assert_eq!(v.code(), 1);
+    assert!(
+        text(&v)
+            .lines()
+            .any(|l| l.contains("FAIL") && l.contains("executor landed")),
+        "{}",
+        text(&v)
+    );
+    assert!(
+        text(&v).contains("ok    landed"),
+        "the item on local still landed: {}",
+        text(&v)
+    );
+}
+
+#[test_id(t9rbg0v)]
+#[test]
+fn without_an_executor_the_smoke_files_one_item_and_registers_nothing() {
+    let root = TempDir::new("smoke-no-executor");
+    let f = Fake::new();
+    let v = run(&f, &opts(&root)).unwrap();
+    assert_eq!(v.fail, 0, "{}", text(&v));
+    assert!(!f.log.borrow().iter().any(|c| c.prog == "spira-config"));
+    assert!(!text(&v).contains("executor"));
 }
