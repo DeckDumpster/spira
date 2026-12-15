@@ -2229,3 +2229,150 @@ fn a_host_setting_the_executors_config_lacks_is_refused_by_name() {
     assert!(text.to_lowercase().contains("round_vm_host_addr"), "{text}");
     assert!(!home.exists(), "{text}");
 }
+
+/// One pass's cache stanza as the round script runs it: its own `sccache_begin` and `sccache_end`,
+/// then it holds until the test says `go` in its home.
+fn cache_pass(home: &Path, wrapper: &Path) -> std::process::Child {
+    std::fs::create_dir_all(home.join("round-scratch/tmp")).unwrap();
+    let script = format!(
+        r#"set -Eeuo pipefail
+export HOME="$1" RUSTC_WRAPPER="$2" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+export TMPDIR="$HOME/round-scratch/tmp" SCCACHE_DIR="$HOME/sccache-dir" SCCACHE_ERROR_LOG="$HOME/sccache-error.log"
+{functions}
+trap sccache_end EXIT
+if sccache_begin; then mode=with; else mode=without; echo "round-vm: sccache server would not start; building WITHOUT sccache (cold, slower)" >&2; fi
+echo "$mode" > "$HOME/mode"
+echo "${{SCCACHE_SERVER_PORT:-}}" > "$HOME/port"
+touch "$HOME/up"
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+"#,
+        functions = round_vm::run::SCCACHE_SERVER_FNS
+    );
+    let file = home.with_extension("sh");
+    std::fs::write(&file, script).unwrap();
+    Command::new("bash")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .arg(&file)
+        .arg(home)
+        .arg(wrapper)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(home.with_extension("log")).unwrap())
+        .spawn()
+        .unwrap()
+}
+
+fn log_of(home: &Path) -> String {
+    std::fs::read_to_string(home.with_extension("log")).unwrap_or_default()
+}
+
+fn assert_caching(home: &Path) {
+    wait_for(&home.join("up"));
+    let mode = std::fs::read_to_string(home.join("mode")).unwrap();
+    assert_eq!(mode.trim(), "with", "{}", log_of(home));
+}
+
+fn sccache_on_path() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("sccache"))
+        .find(|p| p.is_file())
+        .expect("a sccache on PATH")
+}
+
+fn port_of(home: &Path) -> u16 {
+    std::fs::read_to_string(home.join("port"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+fn finish(home: &Path, mut pass: std::process::Child) -> String {
+    put(home, "go");
+    assert!(pass.wait().unwrap().success(), "{}", log_of(home));
+    log_of(home)
+}
+
+#[test_id(tcs1dp1)]
+#[test]
+fn a_pass_with_a_home_longer_than_a_socket_path_starts_its_cache_server() {
+    let dir = testkit::TempDir::new("cache-deep");
+    let home = dir.path().join("h".repeat(220));
+    let pass = cache_pass(&home, &sccache_on_path());
+    assert_caching(&home);
+    assert!(listening(port_of(&home)));
+    let out = finish(&home, pass);
+    assert!(out.contains("round-vm: sccache server started"), "{out}");
+    assert!(!out.contains("WITHOUT sccache"), "{out}");
+    assert!(!listening(port_of(&home)));
+}
+
+fn two_passes_on_one_host(tag: &str, home_name_len: usize) {
+    let dir = testkit::TempDir::new(tag);
+    let wrapper = sccache_on_path();
+    let homes: Vec<PathBuf> = ["a", "b"]
+        .iter()
+        .map(|n| dir.path().join(format!("{n}{}", "h".repeat(home_name_len))))
+        .collect();
+    let mut passes: Vec<_> = homes.iter().map(|h| cache_pass(h, &wrapper)).collect();
+    for h in &homes {
+        assert_caching(h);
+    }
+    let (pa, pb) = (port_of(&homes[0]), port_of(&homes[1]));
+    assert_ne!(pa, pb);
+    assert!(listening(pa) && listening(pb));
+    let second = passes.pop().unwrap();
+    let first = passes.pop().unwrap();
+    let out = finish(&homes[0], first);
+    assert!(out.contains("round-vm: sccache server started"), "{out}");
+    assert!(!listening(pa), "the first pass stops its own server");
+    assert!(
+        listening(pb),
+        "the second pass's server outlives the first pass"
+    );
+    let out = finish(&homes[1], second);
+    assert!(!out.contains("WITHOUT sccache"), "{out}");
+    assert!(!listening(pb));
+}
+
+#[test_id(tcs2sh2)]
+#[test]
+fn two_passes_on_one_host_each_run_their_own_cache_server_and_stop_only_it() {
+    two_passes_on_one_host("cache-two-short", 3);
+}
+
+#[test_id(tcs3dp3)]
+#[test]
+fn two_passes_with_deep_homes_each_run_their_own_cache_server_and_stop_only_it() {
+    two_passes_on_one_host("cache-two-deep", 220);
+}
+
+#[test_id(tcs4fb4)]
+#[test]
+fn a_cache_server_that_cannot_start_is_tried_twice_then_the_pass_builds_without_it() {
+    let dir = testkit::TempDir::new("cache-refused");
+    let home = dir.path().join("pass");
+    let wrapper = dir.path().join("sccache");
+    testkit::write_exe(&wrapper, "#!/bin/sh\necho \"refused $1\" >&2\nexit 1\n");
+    let pass = cache_pass(&home, &wrapper);
+    wait_for(&home.join("up"));
+    let out = finish(&home, pass);
+    assert!(
+        out.contains("sccache server start failed (attempt 1)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("sccache server start failed (attempt 2)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("building WITHOUT sccache (cold, slower)"),
+        "{out}"
+    );
+    assert!(!out.contains("server started"), "{out}");
+}
