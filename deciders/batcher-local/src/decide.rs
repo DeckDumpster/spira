@@ -194,8 +194,12 @@ fn deadline_of(effect: &str) -> u64 {
 
 fn effect(act: Act) -> Vec<Effect> {
     if EMITS.contains(&act.effect.as_str()) {
+        let stream = match act.effect.as_str() {
+            task_names::ROUND_LAND_REFUSED => task_names::WATCH_THROUGHPUT_STREAM,
+            _ => PUBLISH_STREAM,
+        };
         return vec![Effect::Emit {
-            stream: PUBLISH_STREAM.into(),
+            stream: stream.into(),
             tag: act.effect,
             body: act.input,
         }];

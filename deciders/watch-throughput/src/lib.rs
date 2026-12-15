@@ -14,7 +14,8 @@
 //! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
 //! One per-repo condition pages and stops nothing: a round that passed and
-//! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds. Round record files naming a round
+//! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds, or at once, halt grace or no,
+//! when a batcher's carry records that its land was refused; it then carries the refusal's line. Round record files naming a round
 //! the store has ended, or never held, are removed each tick (`CLEAR`); a file naming a round the
 //! store holds open, or cannot answer for, is refused clearing and held by name. A bare
 //! `forge-state` file (`pending`, naming no round) is live while the store holds an open batch for
@@ -61,6 +62,8 @@ pub use watcher_pure::activation::{restart_overrun, Activation};
 use watcher_pure::iso8601::stamp;
 
 pub use watcher_pure::dependency;
+
+use crate::batcher_local::{LandAttempt, LandVerdict};
 
 pub mod rows;
 
@@ -169,7 +172,13 @@ pub struct Unlanded {
     pub repo: String,
     pub batch: String,
     pub state: String,
+    /// The head the store holds the round at.
+    #[serde(default)]
+    pub head: String,
     pub age_s: u64,
+    /// The line `queue round land` refused it with, from the batcher's carry.
+    #[serde(default)]
+    pub refusal: Option<String>,
 }
 
 /// What the queue's round record files stand at: the paths nothing live names, and the files
@@ -508,10 +517,17 @@ fn unlanded_id(batch: &str) -> String {
 }
 
 fn unlanded_line(u: &Unlanded) -> String {
-    format!(
-        "P0 {}: round {} passed {}s ago and has not landed (still {})",
-        u.repo, u.batch, u.age_s, u.state
-    )
+    match &u.refusal {
+        // No age: the line holds still while the refusal does.
+        Some(refusal) => format!(
+            "P0 {}: round {} has not landed (still {}), its land was refused: {refusal}",
+            u.repo, u.batch, u.state
+        ),
+        None => format!(
+            "P0 {}: round {} passed {}s ago and has not landed (still {})",
+            u.repo, u.batch, u.age_s, u.state
+        ),
+    }
 }
 
 fn undated_line(l: &RepoLanding) -> String {
@@ -654,17 +670,18 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     }
 
     // The grace after a halt holds back a new page, never one already standing.
-    let stuck: Vec<&Unlanded> = snap
-        .unlanded
-        .iter()
-        .filter(|u| u.age_s >= cfg.passed_grace_s)
-        .filter(|u| {
-            past_halt(carry, now_ms, cfg.passed_grace_s)
+    let overdue = |u: &Unlanded| {
+        u.age_s >= cfg.passed_grace_s
+            && (past_halt(carry, now_ms, cfg.passed_grace_s)
                 || carry
                     .conditions
                     .iter()
-                    .any(|c| c.id == unlanded_id(&u.batch))
-        })
+                    .any(|c| c.id == unlanded_id(&u.batch)))
+    };
+    let stuck: Vec<&Unlanded> = snap
+        .unlanded
+        .iter()
+        .filter(|u| u.refusal.is_some() || overdue(u))
         .collect();
 
     if !snap.records.clear.is_empty() {
@@ -707,7 +724,15 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
         subject: "all".into(),
         line: format!("P0 round record refused clearing: {h}"),
     }));
-    next.conditions = conditions::bounded(conditions::keep(&carry.conditions, standing));
+    let mut held = conditions::keep(&carry.conditions, standing);
+    // A refusal is news on a page already standing, so it takes the kept words' place.
+    for u in stuck.iter().filter(|u| u.refusal.is_some()) {
+        let id = unlanded_id(&u.batch);
+        for c in held.iter_mut().filter(|c| c.id == id) {
+            c.line = unlanded_line(u);
+        }
+    }
+    next.conditions = conditions::bounded(held);
     for stall in fresh {
         next.conditions.retain(|c| c.id != stall.id);
         conditions::lead(&mut next.conditions, stall);
@@ -719,6 +744,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
 #[serde(default)]
 struct BatcherRepo {
     blocked: BTreeMap<String, String>,
+    land_attempts: Vec<LandAttempt>,
 }
 
 #[derive(Default, Deserialize)]
@@ -727,10 +753,10 @@ struct Batcher {
     repos: BTreeMap<String, BatcherRepo>,
 }
 
-/// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
-pub fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
+/// Every repo's entry in either batcher's carry.
+fn batcher_repos(facts: Result<&Facts, &str>) -> Vec<BatcherRepo> {
     let Ok(facts) = facts else {
-        return BTreeMap::new();
+        return Vec::new();
     };
     BATCHERS
         .iter()
@@ -743,6 +769,29 @@ pub fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
                 .repos
                 .into_values()
         })
+        .collect()
+}
+
+/// The line `u`'s head was last refused a landing with. A lost outcome says nothing either way,
+/// and a refusal of a head the round has since left says nothing of this one.
+fn land_refusal(repos: &[BatcherRepo], u: &Unlanded) -> Option<String> {
+    let last = repos
+        .iter()
+        .flat_map(|r| &r.land_attempts)
+        .filter(|a| a.batch == u.batch && a.verdict != LandVerdict::Lost)
+        .max_by_key(|a| a.at_ms)?;
+    let same_head = last.head.is_empty() || u.head.is_empty() || last.head == u.head;
+    if !(last.verdict.refused() && same_head) {
+        return None;
+    }
+    let line = last.cause.lines().rev().find(|l| !l.trim().is_empty());
+    Some(line.unwrap_or("(no stderr)").trim().to_string())
+}
+
+/// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
+pub fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
+    batcher_repos(facts)
+        .into_iter()
         .flat_map(|r| r.blocked)
         .collect()
 }
@@ -851,11 +900,10 @@ fn complete(
         }
         dated.insert(bead);
     }
-    let at_of = |b: &serde_json::Value| b["last_at"].as_i64().map(|t| t.max(0) as u64);
     Completion::Whole(Box::new(Snapshot {
         repos: rows::round_counts(&batches),
         unlanded: rows::unlanded_rounds(&batches, now),
-        oldest_round: batches.iter().filter_map(at_of).min(),
+        oldest_round: batches.iter().filter_map(rows::last_at).min(),
         landings,
         states,
         blocked,
@@ -926,6 +974,8 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const HEARS: &'static [&'static str] = &[task_names::ROUND_LAND_REFUSED];
+
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::File(decider::Root::Run, "release/machine"),
         decider::Watch::File(decider::Root::Run, "store-maintenance.json"),
@@ -980,7 +1030,7 @@ impl Decider for Decide {
         };
         let unchanged = || decided((was.clone(), vec![]));
         let Event::Answered { asked, outcome } = input.event else {
-            if let Event::Woke = input.event {
+            if matches!(input.event, Event::Woke | Event::Heard { .. }) {
                 let input = observe_input(now_ms, &[], &was.published);
                 return decided((was.clone(), vec![probe(input)]));
             }
@@ -1016,6 +1066,10 @@ impl Decider for Decide {
                     };
                 }
                 snap.blocked.extend(batcher_blocks(input.facts));
+                let repos = batcher_repos(input.facts);
+                for u in &mut snap.unlanded {
+                    u.refusal = land_refusal(&repos, u);
+                }
                 judged(was, &snap, now_ms, cfg)
             }
             (CLOSE, Outcome::Succeeded(_)) => match input_of::<Closing>(asked) {

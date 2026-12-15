@@ -178,7 +178,10 @@ impl Looking<'_> {
             .filter_map(|r| {
                 Some((
                     r["ask_id"].as_str()?.to_string(),
-                    r["opened_at"].as_i64().unwrap_or(self.now_secs),
+                    r["opened_at"]
+                        .as_str()
+                        .and_then(|t| t.parse().ok())
+                        .unwrap_or(self.now_secs),
                 ))
             })
             .collect())
@@ -558,7 +561,7 @@ mod tests {
             let words: Vec<&str> = argv.iter().map(String::as_str).collect();
             let out = match words[..] {
                 ["content", "show", ..] => r#"[{"title":"t","labels":["repo:app"]}]"#.to_string(),
-                ["list-asks"] => r#"[{"ask_id":"sp-ask1","opened_at":100}]"#.to_string(),
+                ["list-asks"] => r#"[{"ask_id":"sp-ask1","opened_at":"100"}]"#.to_string(),
                 ["fact", "list", "--kinds", "steward-amendment"] => {
                     serde_json::to_string(&self.facts.lock().unwrap().iter().map(|c| {
                         serde_json::json!({"bead_id": "sp-x", "event_type": "steward-amendment", "new_value": c})
@@ -651,6 +654,30 @@ mod tests {
         let text = pointer[0].text.as_deref().unwrap();
         assert!(text.contains("`web/cards_page.rs`"));
         assert!(pass.covers.contains(&"web/cards.rs".to_string()));
+    }
+
+    #[test_id(t6zhdl3)]
+    #[test]
+    fn an_open_amendments_age_counts_from_when_its_ask_was_opened() {
+        let dir = before();
+        let base = testkit::git(&dir, &["rev-parse", "HEAD"]);
+        testkit::git(&dir, &["commit", "-q", "--allow-empty", "-m", "land"]);
+        let asked = Asked {
+            landed: vec![Row {
+                bead_id: "sp-one".into(),
+                tip: None,
+            }],
+            seen: [("app".to_string(), base)].into_iter().collect(),
+        };
+        let store = store();
+        store
+            .facts
+            .lock()
+            .unwrap()
+            .push("sp-ask1 app a-key -".into());
+        let said = looking(&dir, &store, &Arc::default(), |at| observe(&asked, at)).unwrap();
+        let snap: Snapshot = serde_json::from_str(&said).unwrap();
+        assert_eq!(snap.passes[0].open[0].age_secs, 900);
     }
 
     #[test_id(t0nm5ye)]

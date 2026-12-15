@@ -115,7 +115,8 @@ pub const ACTS: &[(&str, u64)] = &[
     (PAUSE_CLEAR, 15_000),
     (KEEP_CERTIFY_OUTPUT, 5_000),
 ];
-pub const EMITS: &[EventKindTag] = &[task_names::PUBLISH_WANTED];
+pub const EMITS: &[EventKindTag] =
+    &[task_names::PUBLISH_WANTED, task_names::ROUND_LAND_REFUSED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[task_names::WORK_SUBMITTED, task_names::CUT_WANTED];
 
@@ -957,6 +958,16 @@ pub enum LandVerdict {
     Unanswered,
     /// Any other refusal.
     Refused,
+}
+
+impl LandVerdict {
+    /// `round land` refused the head it was asked for. A moved base is redriven, not refused.
+    pub fn refused(self) -> bool {
+        match self {
+            LandVerdict::ReleaseRefused | LandVerdict::Unanswered | LandVerdict::Refused => true,
+            LandVerdict::Landed | LandVerdict::BaseMoved | LandVerdict::Lost => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -4711,6 +4722,17 @@ impl Machine<'_> {
             .len()
             .saturating_sub(RELEASE_REFUSED_KEPT);
         self.rc.land_attempts.drain(..excess);
+        if verdict.refused() {
+            self.wake_watch();
+        }
+    }
+
+    /// `watch.throughput` pages a refused round, and a carry's change wakes nothing by itself.
+    pub fn wake_watch(&mut self) {
+        let key = format!("{}/land-refused/{}", self.repo, self.now_ms);
+        let input = serde_json::json!({ "repo": self.repo }).to_string();
+        self.acts
+            .push(Act::new(task_names::ROUND_LAND_REFUSED, key).with_input(input));
     }
 
     /// The release got no verdict: the round stays green and `Landing`, and [`Self::land_now`]

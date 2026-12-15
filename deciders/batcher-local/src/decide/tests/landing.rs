@@ -260,3 +260,33 @@ fn a_waiting_round_landed_by_hand_is_forgotten() {
     assert!(asks(&next, SUPERSEDE_REDS), "{:?}", names(&next));
     assert_eq!(state_of(&next.carry), State::Idle);
 }
+
+fn woke_the_watch(d: &Decision<Kept>) -> bool {
+    d.effects.iter().any(|e| {
+        matches!(e, Effect::Emit { stream, tag, .. }
+            if stream == task_names::WATCH_THROUGHPUT_STREAM
+                && tag == task_names::ROUND_LAND_REFUSED)
+    })
+}
+
+#[test_id(t5m9tyo)]
+#[test]
+fn every_refused_land_wakes_the_watch() {
+    for outcome in [
+        failed("refused: dirty"),
+        unanswered(),
+        ok(&serde_json::json!({"release_refused": {"line": "release failed", "implicated": []}})),
+    ] {
+        let d = land_at_h1(outcome);
+        assert!(woke_the_watch(&d), "{:?}", d.effects);
+    }
+}
+
+#[test_id(tvu8ivc)]
+#[test]
+fn a_land_that_was_not_refused_does_not_wake_the_watch() {
+    for outcome in [ok(&Landed::default()), lost()] {
+        let d = land_at_h1(outcome);
+        assert!(!woke_the_watch(&d), "{:?}", d.effects);
+    }
+}

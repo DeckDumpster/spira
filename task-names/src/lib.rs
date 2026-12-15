@@ -50,4 +50,7 @@ pub struct Shape {
 pub const WORK_SUBMITTED: EventKindTag = "work.submitted";
 pub const CUT_WANTED: EventKindTag = "queue.step.cut_wanted";
 pub const PUBLISH_WANTED: EventKindTag = "queue.step.publish_wanted";
+/// A batcher recorded that `queue round land` refused a green round, so `watch.throughput` looks now.
+pub const ROUND_LAND_REFUSED: EventKindTag = "batcher.local.land_refused";
+pub const WATCH_THROUGHPUT_STREAM: &str = "watch.throughput";
 pub const BATCHER_LOCAL_STREAM: &str = "task.batcher.local";

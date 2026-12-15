@@ -6,6 +6,6 @@ waiting beads, the day's rounds and the round record files; the answer is decide
 carry, with the batchers' carries (declared facts) naming the members they refused for an
 unlanded prerequisite. A stall raises one express P0 incident keyed by its episode, held on
 `watch/throughput/<repo>` as soon as it is seen and closed when the next landing ends it;
-a stall whose every bead waits on a live prerequisite is reported once instead. A passed round left unlanded, an undated waiting bead, BLIND and a round
+a stall whose every bead waits on a live prerequisite is reported once instead. A passed round left unlanded (at once, with the refusal's line, when a batcher carries that its land was refused and says so with `batcher.local.land_refused`), an undated waiting bead, BLIND and a round
 record refused clearing are held as conditions; record files nothing live names are cleared. It
 wakes again at the first moment something it is waiting on lapses.
