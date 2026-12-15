@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_rowless_open_items', value = 1, age = 60 },
+]
