@@ -40,7 +40,7 @@ fn batch_in_delivery(store: &LcStore, id: &str) {
     let pass = format!(r#"{{"GatePass":{{"tip":"{TIP}","gate_key":"k1"}}}}"#);
     bead_event(store, id, "SUBMITTED", &version, &pass);
     let round = serde_json::json!({
-        "forge.phase": "armed", "owner": "batcher", "branch": "queue/b-1", "head": HEAD,
+        "forge.phase": "open", "owner": "batcher", "branch": "queue/b-1", "head": HEAD,
         "members": format!("{id}:{TIP}"), "pr": "41", "opened": "100",
     })
     .to_string();
