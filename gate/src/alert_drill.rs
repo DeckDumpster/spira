@@ -707,7 +707,11 @@ impl Drop for Containers<'_> {
             let mut args: Vec<&str> = self.remove.iter().map(String::as_str).collect();
             args.push(name);
             let mut said = String::new();
-            let gone = (0..REMOVE_ATTEMPTS).any(|_| {
+            let until = Instant::now() + Duration::from_secs(2 * REMOVE_SECS);
+            let gone = (0..REMOVE_ATTEMPTS).any(|attempt| {
+                if attempt > 0 && Instant::now() >= until {
+                    return false;
+                }
                 if let Err(e) = self.client.call(REMOVE_SECS, &args, "") {
                     said = e;
                 }

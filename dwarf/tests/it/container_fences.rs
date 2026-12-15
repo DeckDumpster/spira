@@ -2317,14 +2317,63 @@ fn drill_and_load_inputs_changed(rig: &Rig) {
     rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
 }
 
+/// What the backend lists under the names a drill run starts: the listing the session leftover
+/// check reads, not the scripted client's state directory.
+fn drill_and_load_containers(rig: &Rig) -> Vec<String> {
+    let name = if rig.backend == Backend::Docker {
+        "docker"
+    } else {
+        "podman"
+    };
+    let client = rig.dir.join("bin").join(name).display().to_string();
+    let mut args = Vec::new();
+    if rig.backend == Backend::Docker {
+        args.extend(["-H", rig.endpoint.as_str()]);
+    }
+    args.extend([
+        "ps",
+        "-a",
+        "--filter",
+        "name=^spira-(grafana-load|alert-drill)-",
+        "--format",
+        "{{.Names}}",
+    ]);
+    let o = rig
+        .command(&client, &args)
+        .env_remove("DOCKER_HOST")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 fn assert_no_drill_or_load_container(rig: &Rig) {
-    let left: Vec<String> = rig
-        .state()
-        .into_iter()
-        .filter(|n| n.starts_with("spira-alert-drill-") || n.starts_with("spira-grafana-load-"))
-        .collect();
+    let left = drill_and_load_containers(rig);
     assert!(left.is_empty(), "container left: {left:?}");
     rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tizrq2y)]
+#[test]
+fn the_listing_that_shows_no_leak_does_show_a_planted_one() {
+    for b in BOTH {
+        let rig = drill_rig(b);
+        for n in [
+            "spira-grafana-load-5",
+            "spira-alert-drill-5-v3",
+            "unrelated-1",
+        ] {
+            write(rig.dir.join("state").join(n), "running\n");
+        }
+        assert_eq!(
+            drill_and_load_containers(&rig),
+            ["spira-alert-drill-5-v3", "spira-grafana-load-5"]
+        );
+    }
 }
 
 // covers: UC-safety-fences-36
@@ -2407,6 +2456,77 @@ fn a_load_that_hits_its_time_limit_leaves_no_container_when_removals_are_refused
         let (rc, out) = rig.grafana(&["--force", "--timeout", "600"]);
         assert_eq!(rc, 75, "{out}");
         assert!(out.contains("still starting after 600s"), "{out}");
+        assert_no_drill_or_load_container(&rig);
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(towtonv)]
+#[test]
+fn the_gates_own_drop_removes_what_a_refused_removal_left_when_nothing_follows_it() {
+    for b in BOTH {
+        let rig = refusing_rig(b);
+        amend(
+            &rig,
+            &format!("spira/metrics/alert-drills/{DRILLED_RULE}.toml"),
+            "value = 3,",
+            "value = 0,",
+        );
+        drill_and_load_inputs_changed(&rig);
+        write(
+            rig.dir.join("bin/gate-direct"),
+            "#!/bin/bash\nexec \"$STUB_REAL_GATE\" alert-drill \"$@\"\n",
+        );
+        let direct = rig.dir.join("bin/gate-direct").display().to_string();
+        let (tree, work) = (rig.tree.display().to_string(), rig.dir.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        write(rig.dir.join("token"), "t\n");
+        let (token, work) = (
+            rig.dir.join("token").display().to_string(),
+            work.display().to_string(),
+        );
+        let client: Vec<&str> = match b {
+            Backend::Docker => vec!["docker", "-H", &rig.endpoint],
+            Backend::Podman => vec!["podman"],
+        };
+        let remove = if b == Backend::Docker {
+            "rm -f -v"
+        } else {
+            "rm -f -t 0 -v"
+        };
+        let mut args = vec![
+            "--tree",
+            &tree,
+            "--work",
+            &work,
+            "--base",
+            "HEAD~1",
+            "--name",
+            "spira-alert-drill-7",
+            "--vm-image",
+            "victoria-metrics",
+            "--grafana-image",
+            "grafana",
+            "--token",
+            &token,
+            "--remove",
+            remove,
+            "--limit",
+            "3",
+            "--quiet",
+            "1",
+            "--",
+        ];
+        args.extend(client);
+        let o = rig
+            .command(&direct, &args)
+            .env_remove("DOCKER_HOST")
+            .output()
+            .unwrap();
+        let out =
+            String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        assert!(out.contains("did not fire within 3s"), "{out}");
         assert_no_drill_or_load_container(&rig);
     }
 }
