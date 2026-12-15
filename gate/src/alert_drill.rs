@@ -26,6 +26,8 @@ const FAULT: &str = "stand-in:";
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
+/// Reading the log of a stack that ran its whole cutoff, on a host busy with other work.
+const LOG_SECS: u64 = 120;
 /// Past its stack's cutoff each container ends and removes itself, for a kill that runs no cleanup.
 /// The store holds Grafana's network namespace, so it is the one that lasts longer.
 const GRAFANA_OUTLIVES_SECS: u64 = 150;
@@ -710,13 +712,15 @@ fn entrypoint(client: &Client, image: &str) -> Result<String, String> {
     }
 }
 
-fn grafana_log(client: &Client, grafana: &str) -> String {
-    let mut logs = client.command(10, &["logs", grafana]);
-    let Ok(out) = logs.output() else {
-        return String::new();
-    };
+/// Grafana's log; an unreadable one is an error, since a rule is only called silent by what the log does not say.
+fn grafana_log(client: &Client, grafana: &str) -> Result<String, String> {
+    let mut logs = client.command(LOG_SECS, &["logs", grafana]);
+    let out = logs.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("{:?}", out.status));
+    }
     let text = [out.stdout, out.stderr].concat();
-    String::from_utf8_lossy(&text).into_owned()
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// The end of the Grafana log's warnings and errors about rules and notifications.
@@ -1061,7 +1065,21 @@ fn drill_stack(
         ));
     }
     listening(&client, &store, &receiving.lines)?;
-    let log = grafana_log(&client, &grafana);
+    let log = match grafana_log(&client, &grafana) {
+        Ok(log) => log,
+        Err(why) => {
+            for (rule, _) in waiting {
+                results.push((
+                    rule.uid.clone(),
+                    Outcome::CouldNotRun(format!(
+                        "no notification reached ${} and Grafana's log could not be read to tell a silent rule from a lost post: {why}",
+                        rule.route
+                    )),
+                ));
+            }
+            return Ok(());
+        }
+    };
     let failed = failed_posts(&log);
     for (rule, _) in waiting {
         eprintln!(

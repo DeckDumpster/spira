@@ -204,7 +204,8 @@ logs)
         : > "$STUB_READING.sent"; exec 9>"$STUB_READING"; echo "$$" >&9
     fi
     if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
-    cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null ;;
+    case "$last" in spira-alert-drill-*-g*) [ -z "${STUB_DRILL_LOG_FAILS:-}" ] || { echo "stub: logs of $last: no such container" >&2; exit 125; } ;; esac
+    cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null; true ;;
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
@@ -1930,6 +1931,31 @@ fn a_silent_rule_beside_one_whose_post_the_stand_in_lost_is_still_red_by_name() 
             && !line.contains("spira-alert-path-alive red")
             && line.ends_with(", spira-concierge-reading red"),
         "{line}"
+    );
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tl0g9ok)]
+#[test]
+fn a_silent_rule_whose_grafana_log_cannot_be_read_could_not_run_and_is_not_called_silent() {
+    let mut rig = drill_rig(Backend::Podman);
+    amend(
+        &rig,
+        "spira/metrics/alert-drills/spira-concierge-reading.toml",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+    );
+    rig.set("STUB_DRILL_LOG_FAILS", "1");
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("could not run: spira-concierge-reading:")
+            && out.contains("Grafana's log could not be read")
+            && !out.contains("did not fire")
+            && !out.contains("red:"),
+        "{out}"
     );
     rig.assert_nothing_left();
 }
