@@ -571,24 +571,22 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     if let Some(runes) = &req.recheck {
         return recheck(e, runes);
     }
-    if let Some(units) = e.units.as_deref() {
+    if let Some(units) = &e.units {
         let attempts = crate::attempts::LcAttempts::socket(e.lc_socket.as_path());
         let adapters = crate::attempts::Adapters {
             spec: spira_config::process::spec().unwrap_or_default(),
             run_dir: e.run_dir.clone(),
         };
-        match crate::attempts::reconcile(&attempts, units, &adapters, (now_ms() / 1000) as i64) {
-            Ok(done) if done.unanswered.is_empty() => {}
-            Ok(done) => eprintln!(
-                "{NAME}: attempts not answered this pass: {}",
-                done.unanswered
-                    .iter()
-                    .map(|(id, why)| format!("{id} ({why})"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Err(e) => eprintln!("{NAME}: attempt reconciliation: {e}"),
-        }
+        let now_s = (now_ms() / 1000) as i64;
+        crate::attempts::say(crate::attempts::reconcile_local(
+            &attempts, &**units, &adapters, now_s,
+        ));
+        crate::attempts::reconcile_apart(
+            std::sync::Arc::new(attempts),
+            units.clone(),
+            adapters,
+            now_s,
+        );
     }
     let pinned = &req.pinned;
     let Gathered {
