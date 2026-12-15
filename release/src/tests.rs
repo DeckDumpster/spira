@@ -11268,6 +11268,109 @@ fn an_import_refuses_every_program_that_differs_from_its_manifest_line() {
     assert!(why.contains("fetch the published tarball again"), "{why}");
 }
 
+/// The `release` crate reads no `home_repo_ships_release` setting, so an upgrade under
+/// `false` must behave as it does with none: it takes only an imported, verified, exact
+/// artifact, and each failure leaves `releases/current` on the prior release.
+#[test_id(tvfy8nc)]
+#[test]
+fn an_upgrade_without_a_shipped_release_takes_a_verified_exact_artifact_and_a_failure_leaves_the_prior_release_active(
+) {
+    const R1: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let p = Planned::new();
+    file(
+        Path::new(&p.w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\nhome_repo_ships_release = false\n",
+    );
+    let mut sc = p.sc();
+    sc.poison = Some("poisoned".into());
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter
+        .plan(A, vec![unit_entry(&p.unit("web.service"), &svc("a"), true)]);
+    p.activate(&sc, A).unwrap();
+    assert_eq!(current_of(&p.w), A);
+    let web_restarts = || {
+        sc.restarts
+            .borrow()
+            .iter()
+            .filter(|u| *u == "web.service")
+            .count()
+    };
+    let nix = FakeNix::default();
+    let opts = || crate::verify::VerifyOpts {
+        pre_activate: false,
+        system_dirs: Vec::new(),
+        clean_worker: None,
+        nix: &nix,
+    };
+    let activate_r1 = || {
+        p.run(&sc, &FakeNix::default(), |ctx| {
+            crate::prune::activate_and_prune(ctx, R1, None).map(drop)
+        })
+    };
+
+    let mut tampered = FakeTarball::of(R1);
+    tampered.bins[0].shipped = Some(b"#!/bin/sh\n# tampered\n".to_vec());
+    let why = import_into(&p.w.cfg, &tampered).unwrap_err();
+    assert!(why.contains("bin/tool: sha256"), "{why}");
+    assert!(!p.w.cfg.releases.join(R1).exists());
+    assert_eq!(current_of(&p.w), A);
+
+    import_into(&p.w.cfg, &FakeTarball::of(R1)).unwrap();
+    let restarts = web_restarts();
+    let refused = activate_r1().unwrap_err();
+    assert!(
+        refused.message.contains(&format!("release verify {R1}")),
+        "{}",
+        refused.message
+    );
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(web_restarts(), restarts);
+
+    let dir = p.w.cfg.releases.join(R1);
+    fsutil::make_writable(&dir);
+    fs::write(dir.join("bin/tool"), "#!/bin/sh\n# changed after import\n").unwrap();
+    fsutil::set_readonly(&dir).unwrap();
+    let (status, said) = crate::verify::verdict(&p.w.cfg, R1, &opts()).unwrap_err();
+    assert_ne!(status, 0);
+    assert!(
+        said.contains("FAILS verify") && said.contains("bin/tool"),
+        "{said}"
+    );
+    let refused = activate_r1().unwrap_err();
+    assert!(refused.message.contains("verify"), "{}", refused.message);
+    assert_eq!(current_of(&p.w), A);
+    fsutil::make_writable(&dir);
+    fs::write(dir.join("bin/tool"), PUBLISHED).unwrap();
+    fsutil::set_readonly(&dir).unwrap();
+
+    crate::verify::verdict(&p.w.cfg, R1, &opts()).unwrap();
+    p.adapter.plan(
+        R1,
+        vec![unit_entry(&p.unit("web.service"), &svc("poisoned"), true)],
+    );
+    let restarts = web_restarts();
+    let failed = activate_r1().unwrap_err();
+    assert!(
+        failed.message.contains("web.service")
+            && failed.message.contains(&format!("rolled back to {A}")),
+        "{}",
+        failed.message
+    );
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("a"));
+    assert_eq!(web_restarts(), restarts + 2, "R1's restart, then R0's back");
+    assert_eq!(sc.state("web.service").unwrap().active, "active");
+
+    p.adapter.plan(
+        R1,
+        vec![unit_entry(&p.unit("web.service"), &svc("c"), true)],
+    );
+    activate_r1().unwrap();
+    assert_eq!(current_of(&p.w), R1);
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("c"));
+}
+
 #[test_id(ts79gwb)]
 #[test]
 fn an_import_refuses_a_listed_program_the_tarball_does_not_hold() {
