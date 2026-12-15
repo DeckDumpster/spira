@@ -595,6 +595,9 @@ fn switch(
             retiring.push(m);
             continue;
         }
+        if units::left_to_unit_ensure(&m.template, &host) {
+            continue;
+        }
         let tp = rel.join("systemd").join(&m.template);
         let text =
             fs::read_to_string(&tp).map_err(|e| format!("cannot read {}: {e}", tp.display()))?;
@@ -1883,6 +1886,7 @@ fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent,
     let managed = units::installed(&cfg.unit_dir, rel, &instance)?
         .into_iter()
         .filter(|m| units::gate_open(&m.template, &host))
+        .filter(|m| !units::left_to_unit_ensure(&m.template, &host))
         .map(|m| m.installed)
         .collect();
     let rules = deploy::Rules {

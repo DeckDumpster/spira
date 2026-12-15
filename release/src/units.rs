@@ -224,6 +224,18 @@ pub fn gate_open(template_name: &str, host: &BTreeMap<String, String>) -> bool {
     }
 }
 
+/// The unit podman serves for host rounds. Under the Docker backend the operator's own daemon
+/// stands in for it, and `unit-ensure --retire` alone retires it once that daemon has been checked.
+pub const PODMAN_TEST_DAEMON: &str = "spira-test-docker.service";
+
+/// Whether the switch leaves `template_name` alone, neither re-rendering nor retiring it.
+pub fn left_to_unit_ensure(template_name: &str, host: &BTreeMap<String, String>) -> bool {
+    template_name == PODMAN_TEST_DAEMON
+        && host
+            .get(spira_config::container_backend::BACKEND_KEY)
+            .is_some_and(|b| b.trim() == "docker")
+}
+
 /// Placeholders an empty value fills rather than refuses: `SPIRA_PATH_TAIL` ("nothing
 /// configured" is its ordinary case) and `SPIRA_REPO_MAP` (conf.sh falls back to its own
 /// candidate search on an empty value, and the pass refuses to run when that finds nothing),

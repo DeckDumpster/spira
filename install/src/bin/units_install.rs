@@ -115,6 +115,7 @@ fn run_main() -> ExitCode {
                             dolt_data_set: dolt,
                             dolt_durable_set: dolt,
                             sccache_dav_addr_set: sccache,
+                            docker_test: None,
                             repo_is_git_checkout: repo_git,
                             lc_system_mode: lc_system,
                         });
@@ -142,6 +143,7 @@ fn run_main() -> ExitCode {
                         dolt_data_set: dolt,
                         dolt_durable_set: dolt,
                         sccache_dav_addr_set: sccache,
+                        docker_test: None,
                         repo_is_git_checkout: repo_git,
                         lc_system_mode: lc_system,
                     });
@@ -260,6 +262,7 @@ fn run_main() -> ExitCode {
             systemctl: &systemctl,
             suspended: &suspended_fn,
             world_halted,
+            probe: &install::test_daemon::Unprobed,
         };
         match install_units::render_all(&ctx) {
             Ok(rendered) => {
@@ -285,6 +288,7 @@ fn run_main() -> ExitCode {
             systemctl: &systemctl,
             suspended: &suspended_fn,
             world_halted,
+            probe: &install::test_daemon::Unprobed,
         };
         match install_units::diff(&ctx) {
             Ok(lines) => {
@@ -360,6 +364,7 @@ fn run_main() -> ExitCode {
         systemctl: &systemctl,
         suspended: &suspended_fn,
         world_halted,
+        probe: &install::test_daemon::DockerCli,
     };
     let report = install_units::run(&ctx);
     for e in &report.errors {

@@ -52,6 +52,12 @@ pub fn run_under(
 
 pub fn run(ctx: &Ctx, retire: bool) -> Report {
     let mut r = Report::default();
+    if retire {
+        if let Err(e) = crate::install_units::check_test_daemon(ctx) {
+            r.errors.push(e);
+            return r;
+        }
+    }
     let rendered = match render_all(ctx) {
         Ok(v) => v,
         Err(e) => {
@@ -218,6 +224,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
 
         let r = run(&ctx, false);
@@ -280,6 +287,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx, retire);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -332,6 +340,7 @@ pub(crate) mod tests {
             dolt_data_set: true,
             dolt_durable_set: true,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -350,6 +359,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx, true);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -428,6 +438,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
 
         let first = run(&ctx, false);
@@ -467,6 +478,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
@@ -516,6 +528,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let listed =
             || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
@@ -556,6 +569,7 @@ pub(crate) mod tests {
                 systemctl: &sc,
                 suspended: &no_suspend,
                 world_halted: false,
+                probe: &crate::test_daemon::Unprobed,
             },
             false,
         );
@@ -577,6 +591,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
@@ -684,6 +699,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let before = o.listing();
 
@@ -723,6 +739,7 @@ pub(crate) mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let runes = o.tmpl_dir.with_file_name("operator-runes");
         std::fs::create_dir_all(&runes).unwrap();
@@ -775,6 +792,7 @@ pub(crate) mod tests {
                 &sc,
                 &no_suspend,
                 false,
+                &crate::test_daemon::Unprobed,
                 adapter,
             )
         };
@@ -793,5 +811,265 @@ pub(crate) mod tests {
             !r.written.is_empty(),
             "control: with no adapter it installs"
         );
+    }
+    mod docker_backend {
+        use super::*;
+        use crate::install_units;
+        use crate::test_daemon::tests::{declared, healthy, info, Stub, FIXTURE, TEST_SOCK};
+        use crate::test_daemon::DockerTest;
+
+        const UNIT: &str = "spira-test-docker-prod.service";
+
+        struct Box {
+            base: testkit::TempDir,
+            unit_dir: std::path::PathBuf,
+            tmpl_dir: std::path::PathBuf,
+            h: HostValues,
+            sc: FakeSystemctl,
+        }
+
+        fn host_box(with_old_unit: bool) -> Box {
+            let base = td();
+            let unit_dir = base.join("units");
+            std::fs::create_dir_all(&unit_dir).unwrap();
+            if with_old_unit {
+                std::fs::write(unit_dir.join(UNIT), "[Service]\nExecStart=/bin/true\n").unwrap();
+            }
+            let h = HostValues {
+                run: base.join("run").display().to_string(),
+                ..host()
+            };
+            let tmpl_dir = spira_config::resolve::checkout_root_for_process()
+                .unwrap()
+                .join("systemd");
+            Box {
+                base,
+                unit_dir,
+                tmpl_dir,
+                h,
+                sc: FakeSystemctl::default(),
+            }
+        }
+
+        fn manifest(docker: Option<DockerTest>) -> crate::manifest::Manifest {
+            build(&Inputs {
+                instance: "prod".into(),
+                dolt_data_set: true,
+                dolt_durable_set: true,
+                sccache_dav_addr_set: false,
+                docker_test: docker,
+                repo_is_git_checkout: true,
+                lc_system_mode: false,
+            })
+        }
+
+        fn ctx<'a>(
+            b: &'a Box,
+            m: &'a crate::manifest::Manifest,
+            probe: &'a dyn crate::test_daemon::DaemonProbe,
+            suspended: &'a dyn Fn(&str) -> bool,
+        ) -> Ctx<'a> {
+            Ctx {
+                unit_dir: &b.unit_dir,
+                templates_dir: &b.tmpl_dir,
+                host: &b.h,
+                manifest: m,
+                systemctl: &b.sc,
+                suspended,
+                world_halted: false,
+                probe,
+            }
+        }
+
+        fn failing() -> Stub {
+            Stub::default()
+        }
+
+        #[test_id(tci0xog)]
+        #[test]
+        fn the_landing_passs_ensure_installs_no_test_daemon_and_never_probes_on_a_bare_host() {
+            let b = host_box(false);
+            let (m, probe, sus) = (manifest(Some(declared(""))), failing(), |_: &str| false);
+            let r = run(&ctx(&b, &m, &probe, &sus), false);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(probe.calls.borrow().is_empty());
+            assert!(!b.unit_dir.join(UNIT).exists());
+            assert!(b.unit_dir.join("spira-runtime-prod.service").exists());
+            assert!(!b.sc.enabled_now.borrow().iter().any(|u| u == UNIT));
+            assert!(b
+                .sc
+                .enabled_now
+                .borrow()
+                .iter()
+                .any(|u| u == "spira-runtime-prod.service"));
+        }
+
+        #[test_id(te517ey)]
+        #[test]
+        fn the_landing_passs_ensure_leaves_an_installed_test_daemon_as_it_is() {
+            let b = host_box(true);
+            let (m, probe, sus) = (manifest(Some(declared(""))), failing(), |_: &str| false);
+            let r = run(&ctx(&b, &m, &probe, &sus), false);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(probe.calls.borrow().is_empty());
+            assert_eq!(
+                std::fs::read_to_string(b.unit_dir.join(UNIT)).unwrap(),
+                "[Service]\nExecStart=/bin/true\n"
+            );
+            assert!(b.sc.disabled_now.borrow().is_empty());
+        }
+
+        #[test_id(touj8ne)]
+        #[test]
+        fn an_activations_ensure_refuses_a_bad_endpoint_before_writing_or_retiring_anything() {
+            let b = host_box(true);
+            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| false);
+            let mut same = healthy();
+            same.answers.insert(
+                format!("unix://{TEST_SOCK}"),
+                Ok(info("F", "/data/test", "[name=rootless]")),
+            );
+            let r = run(&ctx(&b, &m, &same, &sus), true);
+            assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+            assert!(
+                r.errors[0].contains("SPIRA_TEST_DOCKER_SOCKET"),
+                "{:?}",
+                r.errors
+            );
+            assert!(b.unit_dir.join(UNIT).exists());
+            assert!(!b.unit_dir.join("spira-runtime-prod.service").exists());
+            assert!(b.sc.disabled_now.borrow().is_empty());
+        }
+
+        #[test_id(tq377en)]
+        #[test]
+        fn an_activations_ensure_retires_the_test_daemon_once_the_endpoint_passes() {
+            let b = host_box(true);
+            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| false);
+            let ok = healthy();
+            let r = run(&ctx(&b, &m, &ok, &sus), true);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(!b.unit_dir.join(UNIT).exists());
+            assert!(b.sc.disabled_now.borrow().iter().any(|u| u == UNIT));
+        }
+
+        #[test_id(tb7pamz)]
+        #[test]
+        fn units_install_refuses_each_bad_endpoint_naming_its_key_and_writes_nothing() {
+            let mut same_root = healthy();
+            same_root.answers.insert(
+                format!("unix://{TEST_SOCK}"),
+                Ok(info("T", "/data/fixture", "[name=rootless]")),
+            );
+            let mut not_rootless = healthy();
+            not_rootless.answers.insert(
+                format!("unix://{TEST_SOCK}"),
+                Ok(info("T", "/data/test", "[name=seccomp]")),
+            );
+            let mut same_id = healthy();
+            same_id.answers.insert(
+                format!("unix://{TEST_SOCK}"),
+                Ok(info("F", "/data/test", "[name=rootless]")),
+            );
+            let mut own = declared(TEST_SOCK);
+            own.fixture_endpoint = format!("unix://{TEST_SOCK}");
+            let cases: Vec<(DockerTest, Stub, &str)> = vec![
+                (declared(""), healthy(), "SPIRA_TEST_DOCKER_SOCKET"),
+                (
+                    declared("/x/podman.sock"),
+                    healthy(),
+                    "SPIRA_TEST_DOCKER_SOCKET",
+                ),
+                (own, healthy(), "SPIRA_DOCKER_HOST"),
+                (declared(TEST_SOCK), failing(), "SPIRA_TEST_DOCKER_SOCKET"),
+                (declared(TEST_SOCK), not_rootless, "name=seccomp"),
+                (declared(TEST_SOCK), same_id, "SPIRA_DOCKER_HOST"),
+                (declared(TEST_SOCK), same_root, "SPIRA_DOCKER_HOST"),
+            ];
+            for (t, probe, names) in cases {
+                let b = host_box(true);
+                let (m, sus) = (manifest(Some(t.clone())), |_: &str| true);
+                let r = install_units::run(&ctx(&b, &m, &probe, &sus));
+                assert_eq!(r.errors.len(), 1, "{t:?}: {:?}", r.errors);
+                assert!(r.errors[0].contains(names), "{t:?}: {:?}", r.errors);
+                assert!(r.written.is_empty() && r.retired.is_empty(), "{t:?}");
+                assert!(b.unit_dir.join(UNIT).exists(), "{t:?}");
+            }
+        }
+
+        #[test_id(t7hn50e)]
+        #[test]
+        fn units_install_with_a_passing_endpoint_removes_the_earlier_releases_test_daemon() {
+            let b = host_box(true);
+            let (m, sus) = (manifest(Some(declared(TEST_SOCK))), |_: &str| true);
+            let ok = healthy();
+            let r = install_units::run(&ctx(&b, &m, &ok, &sus));
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(!b.unit_dir.join(UNIT).exists());
+            assert!(b.sc.disabled_now.borrow().iter().any(|u| u == UNIT));
+            assert!(!b.sc.enabled_now.borrow().iter().any(|u| u == UNIT));
+            assert!(!r.written.iter().any(|u| u == UNIT));
+        }
+
+        #[test_id(tw5l343)]
+        #[test]
+        fn phase_4_refuses_an_empty_declaration_and_passes_a_good_endpoint_without_the_unit() {
+            let b = host_box(false);
+            let sus = |_: &str| true;
+            let bad = manifest(Some(declared("")));
+            let Ok(crate::orchestrate::Phase4::Installed(r)) = crate::orchestrate::phase_4_units(
+                &b.unit_dir,
+                &b.tmpl_dir,
+                &b.h,
+                &bad,
+                &b.sc,
+                &sus,
+                false,
+                &healthy(),
+                "",
+            ) else {
+                panic!("phase 4 did not run");
+            };
+            assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+            assert!(r.errors[0].contains("SPIRA_TEST_DOCKER_SOCKET"));
+            assert!(std::fs::read_dir(&b.unit_dir).unwrap().next().is_none());
+
+            let good = manifest(Some(declared(TEST_SOCK)));
+            let Ok(crate::orchestrate::Phase4::Installed(r)) = crate::orchestrate::phase_4_units(
+                &b.unit_dir,
+                &b.tmpl_dir,
+                &b.h,
+                &good,
+                &b.sc,
+                &sus,
+                false,
+                &healthy(),
+                "",
+            ) else {
+                panic!("phase 4 did not run");
+            };
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(!b.unit_dir.join(UNIT).exists());
+            assert!(!b.sc.enabled_now.borrow().iter().any(|u| u == UNIT));
+            assert!(good.enable("prod").iter().all(|u| u != UNIT));
+        }
+
+        #[test_id(tyhl2ua)]
+        #[test]
+        fn a_podman_host_still_installs_enables_and_rerenders_the_unit_without_probing() {
+            let b = host_box(false);
+            let (m, probe, sus) = (manifest(None), failing(), |_: &str| true);
+            let r = run(&ctx(&b, &m, &probe, &sus), false);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(b.unit_dir.join(UNIT).exists());
+            assert!(m.enable("prod").iter().any(|u| u == UNIT));
+            let r = run(&ctx(&b, &m, &probe, &sus), true);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            let r = install_units::run(&ctx(&b, &m, &probe, &sus));
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(b.unit_dir.join(UNIT).exists());
+            assert!(probe.calls.borrow().is_empty());
+            let _ = (&b.base, FIXTURE);
+        }
     }
 }

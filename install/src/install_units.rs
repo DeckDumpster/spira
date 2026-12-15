@@ -24,6 +24,7 @@ pub struct Ctx<'a> {
     pub systemctl: &'a dyn Systemctl,
     pub suspended: &'a dyn Fn(&str) -> bool,
     pub world_halted: bool,
+    pub probe: &'a dyn crate::test_daemon::DaemonProbe,
 }
 
 #[derive(Debug, Default)]
@@ -307,6 +308,10 @@ fn unified_diff(rendered: &str, installed_path: &Path) -> Vec<String> {
 /// called here unconditionally on every run.
 pub fn run(ctx: &Ctx) -> Report {
     let mut r = Report::default();
+    if let Err(e) = check_test_daemon(ctx) {
+        r.errors.push(e);
+        return r;
+    }
     let rendered = match render_all(ctx) {
         Ok(v) => v,
         Err(e) => {
@@ -646,6 +651,15 @@ pub(crate) fn write_deferred(
         return Ok(());
     }
     fs::write(&path, body)
+}
+
+/// Under the Docker backend, the dedicated test daemon is proved before any unit is written,
+/// enabled or retired; `SPIRA_INSTALL_FORCE` does not reach it.
+pub(crate) fn check_test_daemon(ctx: &Ctx) -> Result<(), String> {
+    match &ctx.manifest.docker_test {
+        Some(t) => crate::test_daemon::validate(t, ctx.probe),
+        None => Ok(()),
+    }
 }
 
 /// Units a previous run installed and this release no longer ships. The ledger, not a name
@@ -989,6 +1003,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
 
         let r = run(&ctx);
@@ -1026,6 +1041,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let svc = "spira-sentinel-prod.service".to_string();
         let _env = testkit::env(&[("SPIRA_DRAIN_INTERVAL", Some("0"))]);
@@ -1141,6 +1157,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = crate::ensure::run(&ctx, false);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1166,6 +1183,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1283,6 +1301,7 @@ mod tests {
                 systemctl: &sc,
                 suspended: &no_suspend,
                 world_halted: false,
+                probe: &crate::test_daemon::Unprobed,
             };
             let r = run(&ctx);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1307,6 +1326,7 @@ mod tests {
                 systemctl: sc,
                 suspended: &no_suspend,
                 world_halted: false,
+                probe: &crate::test_daemon::Unprobed,
             });
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(
@@ -1403,6 +1423,7 @@ mod tests {
                 systemctl: &sc,
                 suspended: &no_suspend,
                 world_halted: false,
+                probe: &crate::test_daemon::Unprobed,
             };
             crate::ensure::run(&ctx, false);
             sc.set(
@@ -1473,6 +1494,7 @@ mod tests {
             dolt_data_set: false,
             dolt_durable_set: false,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         };
@@ -1517,6 +1539,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
 
         let r = run(&ctx);
@@ -1570,6 +1593,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         });
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         (sc, r)
@@ -1642,6 +1666,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1702,6 +1727,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(
@@ -1758,6 +1784,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1804,6 +1831,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1844,6 +1872,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(!unit_dir.join("concierge.timer").exists());
@@ -1880,6 +1909,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
 
         let r1 = run(&ctx);
@@ -1926,6 +1956,7 @@ mod tests {
             dolt_data_set: false,
             dolt_durable_set: false,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -1942,6 +1973,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         assert!(run(&ctx).errors.is_empty());
 
@@ -2021,6 +2053,7 @@ mod tests {
             dolt_data_set: true,
             dolt_durable_set: true,
             sccache_dav_addr_set: true,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -2079,6 +2112,7 @@ mod tests {
             dolt_data_set: false,
             dolt_durable_set: false,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -2122,6 +2156,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -2171,6 +2206,7 @@ mod tests {
             dolt_data_set: true,
             dolt_durable_set: true,
             sccache_dav_addr_set: true,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -2185,6 +2221,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let rendered = render_all(&ctx).unwrap();
         assert!(
@@ -2242,6 +2279,7 @@ mod tests {
             dolt_data_set: false,
             dolt_durable_set: false,
             sccache_dav_addr_set: false,
+            docker_test: None,
             repo_is_git_checkout: true,
             lc_system_mode: false,
         });
@@ -2305,6 +2343,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -2363,6 +2402,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(
@@ -2408,6 +2448,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty());
@@ -2465,6 +2506,7 @@ mod tests {
             systemctl: &sc,
             suspended: &no_suspend,
             world_halted: false,
+            probe: &crate::test_daemon::Unprobed,
         };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
