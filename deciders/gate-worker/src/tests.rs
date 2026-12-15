@@ -1425,7 +1425,7 @@ fn a_spira_job_behind_a_gate_owned_stream_is_claimed_within_the_count_in_a_gap_b
         let mut host = Host::new();
         let mut next = 0;
         let mut ahead_at_arrival = None;
-        for now in (0..arrives + 8 * cycle).step_by(CADENCE_MS as usize) {
+        for now in (0..arrives + 6 * cycle).step_by(CADENCE_MS as usize) {
             host.now = now;
             host.round_open = now % cycle >= GAP;
             feed_gate_owned(&mut host, &mut next);
@@ -1503,4 +1503,30 @@ fn each_claim_counts_against_the_jobs_left_waiting_and_the_count_is_kept_as_its_
     );
     let gone = observed(&d.carry, &snapshot(vec![], 0));
     assert!(gone.carry.passed.is_empty());
+}
+
+#[test_id(ta5k86y)]
+#[test]
+fn a_gate_owned_job_arriving_behind_overdue_jobs_a_round_holds_back_waits_for_them_and_is_claimed() {
+    let cycle = GAP + ROUND;
+    let arrives = 2 * cycle + GAP + MIN;
+    let mut host = Host::new();
+    host.inbox = (0..8).map(|n| queued_job(&format!("plain-{n}"), false, 3, n)).collect();
+    let mut claims_at_arrival = 0;
+    for now in (0..arrives + 8 * cycle).step_by(CADENCE_MS as usize) {
+        host.now = now;
+        host.round_open = now % cycle >= GAP;
+        if now == arrives {
+            host.inbox.push(queued_job("owned", true, 1, arrives));
+            claims_at_arrival = host.claims.len();
+        }
+        host.step();
+    }
+    let ahead = claims_ahead_of(&host, "owned").map(|at| at - claims_at_arrival);
+    assert!(
+        ahead.is_some_and(|n| n > 0 && n <= 8 + MAX_CLAIMS_AHEAD as usize),
+        "claims ahead: {ahead:?} in {:?}",
+        host.claims
+    );
+    assert!(host.filed.contains_key("owned"), "{:?}", host.filed);
 }

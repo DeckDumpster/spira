@@ -21,7 +21,8 @@ cancels it.
 A gate-owned job is one whose tip changes the gate's own files (the landing
 pass marks it each time it queues it, and leaves a manually held item unmarked): the batcher leaves such a change out of every cut until this gate
 passes it, so it is gated while rounds run back to back instead of waiting for a gap that may
-never be long enough for a leg. While a host round is open every job that is neither express,
+never be long enough for a leg. The exception is an overdue job a round holds back: the
+gate-owned job then waits for the gaps with it, until its own count puts it first. While a host round is open every job that is neither express,
 gate-owned nor off-host gives up the host: a claim whose leg has not been asked for goes back to the inbox, and a gating one has `gate.worker.cancel` asked of it on each pass until its leg ends. The cancelled run ends `NO_VERDICT reason=host-round`, records nothing in the lifecycle, and filing it puts the job back in the inbox as it was. A leg that ended is filed: a verdict that is not PASS keeps its output first.
 A leg whose start was refused is filed as not started. A slot waiting on an answer for two
 minutes is recovered, and a request that fails or times out (not one lost at a restart) wakes it

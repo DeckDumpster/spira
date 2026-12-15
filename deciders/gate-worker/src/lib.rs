@@ -26,8 +26,7 @@ pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const UNIT_START_DEADLINE_MS: u64 = 10_000;
 /// A slot that has waited this long on an answer it will not get is recovered.
 pub const STUCK_MS: u64 = 120_000;
-/// How many claims may go ahead of a waiting job before it goes ahead of all but fix, express
-/// and off-host jobs.
+/// How many claims may go ahead of a waiting job before it is overdue: see [`pick`].
 pub const MAX_CLAIMS_AHEAD: u32 = 4;
 
 pub const KEYS: &[&str] = &[
