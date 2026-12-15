@@ -822,6 +822,20 @@ mod tests {
         );
     }
 
+    #[test_id(tpwf1z3)]
+    #[test]
+    fn the_timers_the_unit_run_listener_reads_are_the_ones_the_manifest_ships() {
+        let mut shipped: Vec<String> = union_template_names()
+            .iter()
+            .filter(|n| n.ends_with(".timer"))
+            .map(|n| inst_name(n, "test"))
+            .collect();
+        shipped.sort();
+        let mut read = spira_config::unit::shipped_timers("test").to_vec();
+        read.sort();
+        assert_eq!(read, shipped);
+    }
+
     #[test_id(t1jipyy)]
     #[test]
     fn unlisted_finds_a_forgotten_unit_file_but_not_a_declined_one() {
