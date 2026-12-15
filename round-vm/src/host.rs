@@ -449,6 +449,11 @@ pub struct LocalRemote {
     pub home: PathBuf,
 }
 
+/// What of the time left a signalled pass gives to container removal; the rest is the copy's.
+fn reap_share(left: Duration) -> Duration {
+    left * 2 / 3
+}
+
 impl LocalRemote {
     pub(crate) fn script(job: &BatchJob) -> &'static str {
         if job.ci_entry.is_some() {
@@ -605,16 +610,29 @@ impl LocalRemote {
         scratch: &Path,
         deadline: Instant,
     ) {
+        let reap_within = reap_share(deadline.saturating_duration_since(Instant::now()));
+        self.end_signalled_pass_within(owner, results_dir, scratch, reap_within, deadline);
+    }
+
+    /// [`Self::end_signalled_pass`] with the two bounds given apart: `reap_within` for the
+    /// containers' removal, `copy_by` for the results, whose copy returns as soon as it is done.
+    pub fn end_signalled_pass_within(
+        &self,
+        owner: u32,
+        results_dir: &Path,
+        scratch: &Path,
+        reap_within: Duration,
+        copy_by: Instant,
+    ) {
         let ours = self.pass_owner() == Some(owner);
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
-        let reap_within = deadline.saturating_duration_since(Instant::now()) * 2 / 3;
         self.halt(Some(owner), true, Some(reap_within));
         if ours {
             let home = std::sync::Arc::new(LocalRemote {
                 home: self.home.clone(),
             });
-            match crate::run::salvage_results(home, "", results_dir, scratch, deadline.saturating_duration_since(Instant::now())) {
+            match crate::run::salvage_results(home, "", results_dir, scratch, copy_by.saturating_duration_since(Instant::now())) {
                 Some(n) => eprintln!("round-vm run: salvaged {n} suite result(s) from the host pass before stopping it"),
                 None => eprintln!("round-vm run: the host pass's results could not be copied; they stay under {}", self.home.display()),
             }
@@ -1867,6 +1885,13 @@ mod tests {
             "round-vm: PHASE entry\n"
         );
         assert!(!home.join(PASS_GROUP_FILE).exists(), "the pass is stopped");
+    }
+
+    #[test_id(tvdo1ps)]
+    #[test]
+    fn a_hung_removal_leaves_the_copy_a_third_of_the_time_left() {
+        let left = Duration::from_secs(30);
+        assert_eq!(left - reap_share(left), Duration::from_secs(10));
     }
 
     #[test_id(tpj36ml)]
