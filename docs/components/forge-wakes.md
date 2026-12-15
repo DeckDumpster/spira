@@ -183,11 +183,30 @@ Rows outside the six that make a GitHub read from the clock. `reconciler` declar
 
 ## The one read that publishes
 
-A `workflow_run` completed delivery for a run whose event is `workflow_dispatch` wakes no task. The
-`forge.changed` source reads `GET /repos/{slug}/actions/runs/{id}` and retains the answer on
-`run/<repo>/<workflow>`, for whoever subscribes (`spira-sub add 'run/<repo>/+'`). A run that cannot
-be read or published stays owed and is tried again on the next delivery, a Funnel return or a start;
-each failure counts as `run_unread`. The App must subscribe to the **Workflow run** event.
+A `workflow_run` completed delivery for a run whose event is `workflow_dispatch` or `push` wakes no
+task. The `forge.changed` source reads `GET /repos/{slug}/actions/runs/{id}`. A dispatched run's
+answer is retained on `run/<repo>/<workflow>`, for whoever subscribes (`spira-sub add 'run/<repo>/+'`).
+
+A run that is a release run is also retained, with what went wrong, on `release-run/<repo>/<workflow>`,
+which the Concierge holds a standing subscription to. A release run is:
+
+- a run started by pushing a tag (`git/ref/tags/<head_branch>` answers), whose version is that tag;
+- a dispatched run whose jobs carry a `notice` annotation titled `spira-release`. Its message is a JSON
+  object the workflow states: `version`, `kind`, `done` (what a green run did, such as "drafted"), and
+  `idle` (why a green run did no work, and so is no pass). Any repository's workflow states it the same
+  way; a later annotation's keys replace an earlier one's.
+
+A branch push, a pull request, a scheduled run and a dispatched run with no such annotation publish
+nothing there. The event carries the version (null when the run ended before it had one) and the
+conclusion; for any run that did not succeed it adds the first job and step that did not succeed and the
+job's last `failure` annotation but the runner's exit line, or else, read from the job's log, the last
+line printed before the runner's exit line or the post steps (the job's last line when neither is
+there). A
+read the forge does not answer is named in `unread`; the event still goes out.
+
+A run that cannot be read or published stays owed and is tried again on the next delivery, a Funnel
+return or a start; each failure counts as `run_unread`. The App must subscribe to the **Workflow run**
+event.
 
 ## Reads of the forge crate no task of the six calls
 

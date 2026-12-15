@@ -144,6 +144,11 @@ jobs:
     outputs:
       suites: ${{ steps.sel.outputs.suites }}
     steps:
+      - name: State the release run
+        # First, so a cut whose checkout fails still carries it; the release-run event reads
+        # this typed notice (forge-wakes.md).
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cut }}
+        run: echo '::notice title=spira-release::{"kind":"cut"}'
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -935,6 +940,7 @@ jobs:
             printf 'cut: land ref did not move since last tag — nothing to tag\n'
             printf 'tag=\n' >> "$GITHUB_OUTPUT"
             printf 'prev-tag=\n' >> "$GITHUB_OUTPUT"
+            printf '::notice title=spira-release::{"idle":"nothing landed since the last tag"}\n'
             exit 0
           fi
           printf 'cut: %s (prev: %s)\n' "$tag" "${_prev:-none}"
@@ -956,6 +962,7 @@ jobs:
           }
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
           printf 'prev-tag=%s\n' "${_prev:-}" >> "$GITHUB_OUTPUT"
+          printf '::notice title=spira-release::{"version":"%s","done":"drafted"}\n' "$tag"
 
   # ---------------------------------------------------------------------------
   # Publish. The only path to a release: release.yml has no push trigger, so the

@@ -86,7 +86,7 @@ Signals reach the Concierge as broker topics, each published by the component th
 arrive in the session as channel events from the [`spira-sub`](../../spira-sub/README.md) plugin; no file
 or pane carries them. The session-start hook (`spira/hooks/session.sh`) tells a Concierge session which
 filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `session/+/age/#`,
-`test/+/red`, `duty/concierge/#`, `review/#` and `rework/#` delivered at once, and `pr/#` and `issue/#` in
+`test/+/red`, `duty/concierge/#`, `review/#`, `rework/#` and `release-run/#` delivered at once, and `pr/#` and `issue/#` in
 ten-minute batches.
 
 ## What feeds the panes

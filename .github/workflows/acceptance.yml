@@ -41,6 +41,13 @@ permissions:
   contents: read
 
 jobs:
+  # The release run's own statement for the Concierge's release-run event (forge-wakes.md):
+  # a typed notice, stated first so a run that fails or is cancelled early still carries it.
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - run: printf '::notice title=spira-release::{"kind":"acceptance","version":"%s"}\n' "${{ inputs.tag || github.ref_name }}"
+
   # ---------------------------------------------------------------------------
   # Refuse to spend a machine re-running acceptance against a tag whose release
   # has already been published. Correcting a tag by hand (moving it to the
@@ -71,12 +78,14 @@ jobs:
           if [ "${_earlier:-0}" -gt 0 ]; then
             printf 'guard: an earlier acceptance run exists for %s — one run per tag, skipping\n' "$_tag"
             printf 'already-published=true\nreason=earlier-run\n' >> "$GITHUB_OUTPUT"
+            printf '::notice title=spira-release::{"idle":"an earlier acceptance run exists for this tag"}\n'
             exit 0
           fi
           _draft="$(gh release view "$_tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo true)"
           if [ "$_draft" = "false" ]; then
             printf 'guard: %s is already published — skipping acceptance re-run\n' "$_tag"
             printf 'already-published=true\n' >> "$GITHUB_OUTPUT"
+            printf '::notice title=spira-release::{"idle":"the release is already published"}\n'
           else
             printf 'already-published=false\n' >> "$GITHUB_OUTPUT"
           fi
@@ -350,6 +359,7 @@ jobs:
           _tag="${{ inputs.tag || github.ref_name }}"
           gh release edit "$_tag" --draft=false --repo "$GITHUB_REPOSITORY"
           printf 'acceptance: published %s\n' "$_tag"
+          printf '::notice title=spira-release::{"done":"passed and published"}\n'
 
   # ---------------------------------------------------------------------------
   # Retract the draft of a cut that did not publish. A job of its own, not a step of

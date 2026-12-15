@@ -98,6 +98,7 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `bead/<id>/state` | store bridge in `spira-lc` | yes | `state`, `from`, `actor`, `at` |
 | `bead/<id>/sessions` | store bridge | yes | `sessions`, `holder`, `at` |
 | `rework/<repo>/<item>` | store bridge | no | `from`, `event`, `reason`, `actor`, `tip`, `at` |
+| `release-run/<repo>/<workflow>` | `forge.changed` | yes | `repository`, `workflow`, `run`, `url`, `conclusion`, `version` (null before a tag was made), `outcome` (`passed`, `did-nothing`, `failed`), `kind`, `done`, `idle`, `job`, `step`, `error`, `unread`, `summary`, `at` |
 | `incident/<ref>` | store bridge | yes | `reference`, `title`, `repo`, `state`, `reason`, `events`, `first_at`, `last_at`, `bead` |
 | `ask/<id>` | store bridge | yes, cleared after closing | open: `state`, `subject`, `class`, `work_bead`, `default`, `at`; closed: `state`, `work_bead`, `closed_by`, `quote`, `channel`, `at` |
 | `session/<bead>/state` | `dwarf` | yes, cleared at end | `state` (`started`, `lingering`, `ended`) with `bead`, `rune`, `started_at`, `sessions`, or `rc`, `wall_s`, `at` |

@@ -23,7 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::forge_catchup::{CatchUp, GithubLog, Handles, Problem, Scan, Step, MAX_PAGES};
-use super::forge_runs::{GithubRuns, Owed, Runs, DELIVERY, DISPATCH};
+use super::forge_runs::{GithubRuns, Owed, Runs, DELIVERY, DISPATCH, PUSH};
 use crate::dial::Dial;
 
 pub const NAME: &str = "forge.changed";
@@ -251,7 +251,9 @@ pub fn reduce(event: &str, body: &[u8]) -> Result<Reduced, Reason> {
             .ok_or(Reason::Malformed)
     };
     if event == DELIVERY {
-        if v["action"] != "completed" || v["workflow_run"]["event"] != DISPATCH {
+        if v["action"] != "completed"
+            || ![DISPATCH, PUSH].contains(&v["workflow_run"]["event"].as_str().unwrap_or_default())
+        {
             return Ok(Reduced::Dropped(Reason::Kind));
         }
         return Ok(Reduced::Run {

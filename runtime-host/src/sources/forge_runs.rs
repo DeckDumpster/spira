@@ -13,20 +13,30 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::forge_hook::{Counts, Reason, NAME};
+use super::forge_release;
 use crate::dial::Dial;
 use crate::resident_topics::ResidentTopics;
 
 /// The GitHub event announcing a run, and the run's own triggering event that is published.
 pub const DELIVERY: &str = "workflow_run";
 pub const DISPATCH: &str = "workflow_dispatch";
+pub const PUSH: &str = "push";
 
 /// Finished runs owed to the broker that are kept; the oldest goes first.
 const OWED_CAP: usize = 32;
 const DEADLINE: Duration = Duration::from_secs(5);
 
-/// One run of a repository, as the forge's REST API answers it. Blocking.
+/// What the forge answers about one run of a repository. Blocking.
 pub trait RunReader: Send + Sync {
     fn run(&self, slug: &str, run: u64) -> Result<Value, String>;
+    /// The run's jobs, as `{jobs: [...]}`.
+    fn jobs(&self, slug: &str, run: u64) -> Result<Value, String>;
+    /// The annotations of one job, an array.
+    fn annotations(&self, slug: &str, job: u64) -> Result<Value, String>;
+    /// The printed log of one job.
+    fn log(&self, slug: &str, job: u64) -> Result<String, String>;
+    /// Whether `name` is a tag of the repository.
+    fn is_tag(&self, slug: &str, name: &str) -> Result<bool, String>;
 }
 
 /// The forge's REST API under the App installation token.
@@ -34,19 +44,58 @@ pub struct GithubRuns {
     pub api: String,
 }
 
+impl GithubRuns {
+    fn get(&self, route: &str) -> Result<(u16, Vec<u8>), String> {
+        use gh_intake::ports::Http;
+        let url = format!("{}/{route}", self.api.trim_end_matches('/'));
+        gh_intake::real::RealHttp::from_broker()
+            .get(&url, DEADLINE.as_secs())
+            .map_err(|e| format!("{url}: {e}"))
+    }
+
+    fn json(&self, route: &str) -> Result<Value, String> {
+        let (status, body) = self.get(route)?;
+        if status != 200 {
+            return Err(format!("{route}: status code {status}"));
+        }
+        serde_json::from_slice(&body).map_err(|e| format!("{route}: {e}"))
+    }
+}
+
 impl RunReader for GithubRuns {
     fn run(&self, slug: &str, run: u64) -> Result<Value, String> {
-        use gh_intake::ports::Http;
-        let url = format!(
-            "{}/repos/{slug}/actions/runs/{run}", // not a path: a GitHub API route
-            self.api.trim_end_matches('/')
-        );
-        let (status, body) =
-            gh_intake::real::RealHttp::from_broker().get(&url, DEADLINE.as_secs())?;
+        self.json(&format!("repos/{slug}/actions/runs/{run}")) // not a path: a GitHub API route
+    }
+
+    fn jobs(&self, slug: &str, run: u64) -> Result<Value, String> {
+        self.json(&format!(
+            // not a path: a GitHub API route
+            "repos/{slug}/actions/runs/{run}/jobs?filter=latest&per_page=100"
+        ))
+    }
+
+    fn annotations(&self, slug: &str, job: u64) -> Result<Value, String> {
+        self.json(&format!(
+            "repos/{slug}/check-runs/{job}/annotations?per_page=100"
+        )) // not a path: a GitHub API route
+    }
+
+    fn log(&self, slug: &str, job: u64) -> Result<String, String> {
+        let route = format!("repos/{slug}/actions/jobs/{job}/logs"); // not a path: a GitHub API route
+        let (status, body) = self.get(&route)?;
         if status != 200 {
-            return Err(format!("{url}: status code {status}"));
+            return Err(format!("{route}: status code {status}"));
         }
-        serde_json::from_slice(&body).map_err(|e| format!("{url}: {e}"))
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn is_tag(&self, slug: &str, name: &str) -> Result<bool, String> {
+        let route = format!("repos/{slug}/git/ref/tags/{name}"); // not a path: a GitHub API route
+        match self.get(&route)?.0 {
+            200 => Ok(true),
+            404 => Ok(false),
+            other => Err(format!("{route}: status code {other}")),
+        }
     }
 }
 
@@ -78,10 +127,12 @@ struct Finish {
     at: u64,
     run: u64,
     value: Value,
+    dispatched: bool,
+    branch: String,
 }
 
-/// `run`'s finish, `None` when it was not dispatched, and an error when the answer does not show a
-/// finished run whole.
+/// `run`'s finish, `None` when it was neither dispatched nor pushed, and an error when the answer
+/// does not show a finished run whole.
 fn finish(run: &Value) -> Result<Option<Finish>, String> {
     let text = |v: &Value, what: &str| {
         v.as_str()
@@ -89,7 +140,8 @@ fn finish(run: &Value) -> Result<Option<Finish>, String> {
             .map(str::to_string)
             .ok_or_else(|| format!("the run has no {what}"))
     };
-    if text(&run["event"], "event")? != DISPATCH {
+    let event = text(&run["event"], "event")?;
+    if event != DISPATCH && event != PUSH {
         return Ok(None);
     }
     if run["status"] != "completed" {
@@ -116,6 +168,8 @@ fn finish(run: &Value) -> Result<Option<Finish>, String> {
         at,
         run: id,
         value,
+        dispatched: event == DISPATCH,
+        branch: run["head_branch"].as_str().unwrap_or_default().to_string(),
     }))
 }
 
@@ -237,16 +291,11 @@ impl Runs {
         Ok(())
     }
 
-    /// Retains `finish` on its topic unless that topic already holds one as late. Blocking.
-    fn publish(&self, name: &str, finish: &Finish) -> Result<(), String> {
+    /// Retains `value` on `topic` unless that topic already holds a finish as late. Blocking.
+    fn publish(&self, topic: String, finish: &Finish, value: &Value) -> Result<(), String> {
         let Some(dial) = &self.dial else {
             return Ok(());
         };
-        let topic = format!(
-            "run/{}/{}",
-            spira_pub::segment(name),
-            spira_pub::segment(&finish.workflow)
-        );
         let later = {
             let _held = self.held();
             let ledger = self.read_ledger().map_err(|e| e.to_string())?;
@@ -258,16 +307,59 @@ impl Runs {
         if later {
             return Ok(());
         }
-        self.on_publisher(dial, |t| t.publish_one(&topic, &finish.value))?;
+        self.on_publisher(dial, |t| t.publish_one(&topic, value))?;
         let kept = Kept {
             at: finish.at,
             run: finish.run,
-            value: finish.value.clone(),
+            value: value.clone(),
         };
         self.edit_ledger(|l| {
             l.latest.insert(topic, kept);
         })
         .map_err(|e| e.to_string())
+    }
+
+    /// Publishes what `run`, read from the forge, finished as: its latest value when it was
+    /// dispatched, and its release event when it is a release run. The reason it was dropped,
+    /// when it was neither. Blocking.
+    fn publish_finish(
+        &self,
+        slug: &str,
+        name: &str,
+        finish: &Finish,
+        run: &Value,
+    ) -> Result<Option<Reason>, String> {
+        let topic = |family: &str| {
+            format!(
+                "{family}/{}/{}",
+                spira_pub::segment(name),
+                spira_pub::segment(&finish.workflow)
+            )
+        };
+        let mut dropped = Some(Reason::Kind);
+        if finish.dispatched {
+            self.publish(topic("run"), finish, &finish.value)?;
+            dropped = None;
+        }
+        let tag = if finish.dispatched {
+            None
+        } else {
+            self.reader
+                .is_tag(slug, &finish.branch)?
+                .then_some(finish.branch.as_str())
+        };
+        if !finish.dispatched && tag.is_none() {
+            return Ok(dropped);
+        }
+        if let Some(mut event) = forge_release::evaluate(self.reader.as_ref(), slug, run, tag)? {
+            event["repository"] = json!(name);
+            event["workflow"] = json!(finish.workflow);
+            event["at"] = json!(finish.at);
+            event["summary"] = json!(forge_release::summary(&event, name, &finish.workflow));
+            self.publish(topic("release-run"), finish, &event)?;
+            dropped = None;
+        }
+        Ok(dropped)
     }
 
     /// Tries each owed run once. What cannot be read or published stays owed and is counted.
@@ -308,13 +400,13 @@ impl Runs {
                     None => Some(Reason::Kind),
                     Some(f) => {
                         let (runs, name, f) = (self.clone(), name.clone(), Arc::new(f));
+                        let (slug, run) = (owed.repository.clone(), Arc::new(run));
                         on_pool(
                             "forge run publish",
-                            Arc::new(move || runs.publish(&name, &f)),
+                            Arc::new(move || runs.publish_finish(&slug, &name, &f, &run)),
                         )
                         .await
-                        .map_err(|e| e.to_string())??;
-                        None
+                        .map_err(|e| e.to_string())??
                     }
                 }
             }
@@ -376,8 +468,13 @@ mod tests {
 
     #[test_id(tvv4tia)]
     #[test]
-    fn a_run_not_dispatched_is_not_a_finish_and_one_read_in_part_is_an_error() {
-        for event in ["pull_request", "push", "schedule"] {
+    fn a_run_neither_dispatched_nor_pushed_is_not_a_finish_and_one_read_in_part_is_an_error() {
+        let pushed = finish(&run(|v| v["event"] = json!("push")))
+            .unwrap()
+            .unwrap();
+        assert!(!pushed.dispatched);
+        assert_eq!(pushed.branch, "main");
+        for event in ["pull_request", "schedule"] {
             assert!(finish(&run(|v| v["event"] = json!(event)))
                 .unwrap()
                 .is_none());
