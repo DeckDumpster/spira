@@ -1968,10 +1968,6 @@ fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
     }
 }
 
-fn issue_sourced(request: &str) -> Result<bool, String> {
-    crate::steward_pass::issue_sourced(request, &crate::steward_pass::Live)
-}
-
 /// What a Done owes: a source-check or steward pass ends only with its verdicts recorded.
 fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
     let read = crate::bd::labels(bead_id).and_then(|l| {
