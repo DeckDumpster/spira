@@ -658,7 +658,7 @@ pub fn run(p: &dyn Ports, repo: &str, request: Request) -> Result<String, Failur
 mod tests {
     use super::*;
     use crate::real::at_own_terminal;
-    use crate::rule::{AskRecord, Ports as _, Prepared};
+    use crate::rule::{AskRecord, Draft, Ports as _};
     use std::cell::{Cell, RefCell};
 
     const BRIEF: &str = "## Purpose\nA tool.\n## Surfaces\n- a: `src/a.rs`\n## Conventions\n- r: example: `src/a.rs`; code: `src/a.rs`\n## How to run it\nrun\n## Rulings\nnone\n## Known departures\nnone\n";
@@ -738,17 +738,18 @@ mod tests {
         fn checked_out(&self, _: &str) -> Result<Option<String>, String> {
             Ok(None)
         }
-        fn prepare(&self, item: &str, _: &str, message: &str) -> Result<Prepared, String> {
+        fn draft(&self, _: &str, message: &str) -> Result<Draft, String> {
             self.did(format!("prepare {message}"));
-            self.branch_written.set(true);
-            Ok(Prepared {
-                branch: format!("spira/{item}"),
+            Ok(Draft {
                 commit: "c1".into(),
-                previous: None,
+                base: "b0".into(),
                 changed: vec![BRIEF_PATH.into()],
             })
         }
-        fn discard(&self, _: &Prepared) {}
+        fn publish(&self, item: &str, _: &Draft) -> Result<String, String> {
+            self.branch_written.set(true);
+            Ok(format!("spira/{item}"))
+        }
         fn land(&self, branch: &str) -> Result<(), String> {
             if self.queue_fails.get() {
                 return Err("the queue is down".into());

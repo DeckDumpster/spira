@@ -11,6 +11,8 @@ pub const RUNE: &str = "steward";
 pub const DISPATCHER: &str = "steward-change";
 /// `steward overrule`, which files the item its brief ruling lands on.
 pub const OVERRULER: &str = "steward-overrule";
+/// Who `steward rule` files its item as.
+pub const RULER: &str = "steward-rule";
 const FITS_HEADING: &str = "## Fits with";
 
 pub fn with_section(body: &str, section: &str) -> String {

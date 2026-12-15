@@ -5182,6 +5182,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "strand",
             ::bead::steward::DISPATCHER,
             ::bead::steward::OVERRULER,
+            ::bead::steward::RULER,
             ::bead::source_check::DISPATCHER,
         ],
     ),
@@ -12038,6 +12039,22 @@ mod tests {
             "deck",
             "--actor",
             ::bead::steward::OVERRULER,
+        ]
+        .map(String::from);
+        assert_eq!(gate("file", &sent), Ok(()));
+    }
+
+    #[test_id(tj4zvm2)]
+    #[test]
+    fn a_ruling_may_file_the_item_it_lands_on() {
+        let sent = [
+            "Steward ruling: product brief of deck on ask sp-a",
+            "--for",
+            "builder",
+            "--repo",
+            "deck",
+            "--actor",
+            ::bead::steward::RULER,
         ]
         .map(String::from);
         assert_eq!(gate("file", &sent), Ok(()));
