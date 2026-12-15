@@ -1579,10 +1579,36 @@ fn the_gate_command_gets_the_launcher_path_set_outright_from_spira_release() {
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.env_of(0, "PATH"),
-        format!("rel/bin:rel/spira:{}:{}", system_paths::SYSTEM_PATH, ctx().var("SPIRA_PATH")),
-        "the release's bin/ and spira/, the system dirs, then the box's own tool tail — nothing inherited"
+        format!(
+            "rel/bin:rel/spira:{}:{}:{}",
+            spira_config::spira_env_bin("fixture-home"),
+            system_paths::SYSTEM_PATH,
+            ctx().var("SPIRA_PATH")
+        ),
+        "the release's bin/ and spira/, the pinned env bin, the system dirs, then the box's own tool tail — nothing inherited"
     );
     assert_eq!(f.env_of(0, "SPIRA_RELEASE"), "rel");
+}
+
+#[test_id(tqgayck)]
+#[test]
+fn a_step_command_path_holds_the_spira_env_bin_after_the_release_and_before_the_system_dirs() {
+    let f = Fake::new();
+    f.ancestor.set(true);
+    assert_eq!(f.run(), PASS);
+    let path = f.env_of(0, "PATH");
+    let env_bin = spira_config::spira_env_bin("fixture-home");
+    let dirs: Vec<&str> = path.split(':').collect();
+    let at = |d: &str| {
+        dirs.iter()
+            .position(|x| *x == d)
+            .unwrap_or_else(|| panic!("{d} not in {path}"))
+    };
+    assert!(at("rel/spira") < at(&env_bin), "{path}");
+    assert!(
+        at(&env_bin) < at(system_paths::SYSTEM_PATH.split(':').next().unwrap()),
+        "{path}"
+    );
 }
 
 #[test_id(tdfo29g)]
@@ -1669,6 +1695,22 @@ fn an_unset_spira_release_is_no_verdict_naming_it_and_nothing_runs() {
         f.verdict_line()
     );
     assert!(f.stderr().contains("SPIRA_RELEASE is not set"));
+    assert!(f.ran.borrow().is_empty(), "no gate command ran");
+}
+
+#[test_id(thmxdhb)]
+#[test]
+fn an_empty_home_is_no_verdict_naming_it_and_nothing_runs() {
+    let f = Fake::new();
+    f.ancestor.set(true);
+    f.put_var("HOME", "");
+    assert_eq!(f.run(), NOVERDICT);
+    assert!(
+        f.verdict_line().contains("reason=release-unset"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.stderr().contains("HOME is not set"), "{}", f.stderr());
     assert!(f.ran.borrow().is_empty(), "no gate command ran");
 }
 

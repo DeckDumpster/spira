@@ -548,16 +548,6 @@ fn append_tail(base: String, tail: &str) -> Result<String, String> {
     Ok(format!("{base}:{tail}"))
 }
 
-/// [`release_path_with_tail`] of `$SPIRA_RELEASE`, or the refusal naming it — the tail-aware
-/// counterpart to [`release_path_from_env`], for a launcher that resets its environment
-/// (`env -i`) and so cannot lean on an inherited PATH for either half.
-pub fn release_path_from_env_with_tail(
-    release: Option<&str>,
-    tail: &str,
-) -> Result<String, String> {
-    append_tail(release_path_from_env(release)?, tail)
-}
-
 /// The retired lifecycle switch (sp-v62vn): the lifecycle machine is the only mode, so
 /// neither this environment variable nor `spira.lifecycle_enforce` selects anything. Both are
 /// still READ, for one purpose — a value saying off is refused by name rather than silently

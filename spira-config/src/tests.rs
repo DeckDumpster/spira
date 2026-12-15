@@ -149,23 +149,6 @@ fn release_path_with_tail_refuses_a_tail_entry_inside_a_checkout() {
     assert!(e.contains(".git"), "{e}");
 }
 
-#[test_id(tpzephb)]
-#[test]
-fn release_path_from_env_with_tail_composes_both_refusals() {
-    assert_eq!(
-        release_path_from_env_with_tail(Some("h/"), "x/y").unwrap(),
-        "h/bin:h/spira:/usr/local/bin:/usr/bin:/bin:x/y"
-    );
-    assert!(release_path_from_env_with_tail(None, "x/y")
-        .unwrap_err()
-        .contains("SPIRA_RELEASE is not set"));
-    assert!(
-        release_path_from_env_with_tail(Some("h/"), "r/spira-releases/def")
-            .unwrap_err()
-            .contains("spira-releases")
-    );
-}
-
 #[test_id(tgs3rwo)]
 #[test]
 fn a_retired_key_the_registry_in_force_declares_is_kept() {
