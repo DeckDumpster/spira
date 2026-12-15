@@ -272,6 +272,7 @@ runes = [
     "skuld",
     "steward",
     "source-check",
+    "issue-match",
     "root-cause",
 ]
 flow_baseline_hours = "24"
@@ -438,6 +439,8 @@ skuld_label = "draft"
 steward_label = "steward"
 steward_deadline_secs = 1800
 source_check_label = "source-check"
+issue_match_label = "issue-match"
+issue_match_deadline_secs = 3600
 root_cause_label = "root-cause"
 source_check_deadline_secs = 900
 plan_label = "plan"
@@ -884,6 +887,22 @@ labels = ["source-check"]
 system_prompt = "replace"
 
 [persona.source-check.lease]
+minutes = 35
+heartbeat_seconds = 30
+
+[persona.issue-match]
+model = "claude-opus-5-5"
+tools = [
+    "Bash(work issue-match*)",
+    "Bash(steward render *)",
+    "Read",
+    "Glob",
+    "Grep",
+]
+labels = ["issue-match"]
+system_prompt = "replace"
+
+[persona.issue-match.lease]
 minutes = 35
 heartbeat_seconds = 30
 

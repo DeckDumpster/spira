@@ -17,6 +17,7 @@ use crate::testutil::tmpdir;
 
 mod forge_store;
 mod hand_land;
+mod issue_match;
 mod rebase;
 mod revert;
 mod round;
@@ -3071,6 +3072,7 @@ impl T {
             blocked_by: Vec::new(),
             reason: None,
             holds: Vec::new(),
+            issue_match: None,
             stack: Default::default(),
             ejected_red_tip: None,
             round_red_tip: None,

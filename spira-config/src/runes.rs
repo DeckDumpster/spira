@@ -1421,6 +1421,7 @@ mod tests {
             [
                 "czar",
                 "groomer",
+                "issue-match",
                 "mender",
                 "mimir",
                 "pilgrim",

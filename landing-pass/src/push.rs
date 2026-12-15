@@ -2,18 +2,74 @@
 //! then either land in a private worktree and push (push) or note the bead and leave the
 //! base alone (hold).
 
-use crate::model::{BeadRow, GateOutcome, LandMode};
+use crate::model::{BeadRow, GateOutcome, LandMode, Rebase};
 use crate::pass::{first_nonempty, head1, or, Flow, Pass, Walk};
 use crate::ref_moves::rewriting;
 use crate::util::tail_lines;
+
+/// Why `tip` may not be published: the item names images of its issue and `tip` has no `none`.
+/// The row is moved to a tip that replaced the matched one, so a pass is owed for it.
+pub(crate) fn unmatched(
+    lc: &dyn crate::lifecycle::Lc,
+    bead: &BeadRow,
+    tip: &str,
+) -> Option<String> {
+    bead.issue_match.as_ref().filter(|m| m.owes(tip))?;
+    let held = format!("held until issue-match records `none` for {tip}");
+    if bead.holds.iter().any(|h| h == "issue-match") {
+        return Some(held);
+    }
+    let moved = match bead.state.as_str() {
+        "CERTIFIED" => lc.resubmit(&bead.id, tip),
+        _ => lc.resubmit_submitted(&bead.id, tip),
+    };
+    Some(match moved {
+        Ok(_) => held,
+        Err(why) => format!("{held}; the row could not take that tip: {why}"),
+    })
+}
+
+/// Whether the row is already held for a match: nothing is rebased or gated under it.
+/// A matched tip is landed as it stands, since a rebase would owe it a new pass; only a conflict
+/// rewrites it.
+pub(crate) fn keeps_tip(
+    git: &dyn crate::ports::Git,
+    bead: &BeadRow,
+    path: &std::path::Path,
+    br: &str,
+    base: &str,
+) -> bool {
+    let Some(matched) = &bead.issue_match else {
+        return false;
+    };
+    git.rev_parse(path, br)
+        .is_some_and(|tip| !matched.owes(&tip) && !git.conflicts(path, base, &tip))
+}
+
+pub(crate) fn awaits_match(bead: &BeadRow) -> bool {
+    bead.holds.iter().any(|h| h == "issue-match")
+}
 
 pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRow) -> Flow {
     let repo = w.repo;
     let name = &repo.name;
     let path = &repo.path;
-    let rb = rewriting(p.git, p.refs, name, path, br, || {
-        p.lib.rebase(br, &w.base_fq, path, name)
-    });
+    if awaits_match(bead) {
+        p.out.log(&format!(
+            "CHECK6 {id}: {br} is held for its issue's images — not landed until issue-match says `none`"
+        ));
+        return Flow::Next;
+    }
+    let rb = if keeps_tip(p.git, bead, path, br, &w.base_fq) {
+        Rebase {
+            ok: true,
+            ..Rebase::default()
+        }
+    } else {
+        rewriting(p.git, p.refs, name, path, br, || {
+            p.lib.rebase(br, &w.base_fq, path, name)
+        })
+    };
     if !rb.ok {
         // ONLY A CONFLICT MAY REOPEN: the other failures are the pass failing to ask.
         if rb.failure != "conflict" {
@@ -100,6 +156,10 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
         ));
     }
     let tip = p.git.rev_parse(path, br).unwrap_or_default();
+    if let Some(why) = unmatched(p.lc, bead, &tip) {
+        p.out.log(&format!("CHECK6 {id}: {br} is {why}"));
+        return Flow::Next;
+    }
     w.judge(br);
 
     // CONFINEMENT BEFORE THE GATE: "is this branch allowed to land at all".
@@ -205,7 +265,7 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
         ));
         return Flow::Next;
     }
-    land(p, w, br, id, tip);
+    land(p, w, br, bead, tip);
     Flow::Next
 }
 
@@ -220,7 +280,8 @@ enum Landed {
 
 /// The push land (DESIGN.md §4.5): the branch's OWN commits merged into the base in a
 /// private worktree and pushed; a lost race fetches, replays the BRANCH and tries again.
-fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
+fn land(p: &Pass, w: &Walk, br: &str, bead: &BeadRow, mut tip: String) {
+    let id = bead.id.as_str();
     let repo = w.repo;
     let name = &repo.name;
     let path = &repo.path;
@@ -244,6 +305,11 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
     let subject = p.lib.land_subject(id);
     let mut outcome = Landed::Nothing;
     for attempt in 1..=3u64 {
+        // A replayed branch is a new tip, which no pass has seen.
+        if let Some(why) = unmatched(p.lc, bead, &tip) {
+            p.out.log(&format!("CHECK6 {id}: {br} is {why}"));
+            return;
+        }
         if !p.git.tree_checkout_landing(&w.land, &w.base_fq) {
             outcome = Landed::Wedged;
             break;
@@ -311,6 +377,10 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                     w.base
                 ));
                 p.clock.sleep(attempt);
+                if keeps_tip(p.git, bead, path, br, &w.base_fq) {
+                    outcome = Landed::MergedUnpushed { blocked: false };
+                    continue;
+                }
                 let rb = rewriting(p.git, p.refs, name, path, br, || {
                     p.lib.rebase(br, &w.base_fq, path, name)
                 });

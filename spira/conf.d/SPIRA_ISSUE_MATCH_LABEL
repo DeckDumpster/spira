@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=issue-match
+DOC=THE ISSUE-MATCH PARTITION LABEL — the label on a pass bead that calls the issue-match persona to compare a submitted tip with the images of its item's issue.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Read by issue-match.rune's predicate and stamped on each pass. Disjoint from the plan,
+    # Skuld and steward labels: an issue-match session must never claim plan work.
+    : "${SPIRA_ISSUE_MATCH_LABEL:=issue-match}"
+SPIRA_CONF_DEFAULT_EOF

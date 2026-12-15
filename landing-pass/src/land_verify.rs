@@ -379,6 +379,7 @@ mod tests {
             notes: Vec::new(),
             express: false,
             holds: Vec::new(),
+            issue_match: None,
             reason: None,
             red: None,
         }

@@ -1136,6 +1136,7 @@ impl RealBeads {
                 .unwrap_or_else(|| "-".into());
             r.express = lc.get(&r.id).is_some_and(|x| x.express);
             r.holds = lc.get(&r.id).map(|x| x.holds.clone()).unwrap_or_default();
+            r.issue_match = lc.get(&r.id).and_then(|x| x.issue_match.clone());
             r.reason = lc.get(&r.id).and_then(|x| x.reason.clone());
             r.red = lc.get(&r.id).and_then(|x| {
                 Some(crate::model::JudgedRed {
@@ -1483,6 +1484,11 @@ impl Git for RealGit {
         let mut c = git(repo);
         c.args(["merge-base", "--is-ancestor", a, b]);
         git_ok(c)
+    }
+    fn conflicts(&self, repo: &Path, base: &str, tip: &str) -> bool {
+        let mut c = git(repo);
+        c.args(["merge-tree", "--write-tree", "--quiet", base, tip]);
+        !git_ok(c)
     }
     fn content_on_base(&self, repo: &Path, branch: &str, base: &str) -> bool {
         let Some(ahead) = self.count(repo, &format!("{base}..{branch}")) else {

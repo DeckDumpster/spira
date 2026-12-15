@@ -48,6 +48,118 @@ pub fn sourced_by<E>(
 /// What Skuld drafts an issue to and the source check holds those drafts to, in one text.
 pub const RULE: &str = "For a request from a GitHub issue the operator filed, the issue is the only authority: its text, and its artifacts, which are every image it embeds and every file it links. Each draft carries every line of the issue's text that it covers, leaving out and changing nothing the line asks. Each draft names by URL each artifact it covers: a linked file as the starting point of the build, an image as what the result must match. It names no other starting point, whatever the product brief says. Between them the drafts cover every line and name every artifact.";
 
+/// What a builder builds an issue's images to, and what `issue-match` judges the build by, in one
+/// text.
+pub const MATCH_RULE: &str = "An item that names an image of its operator's issue lands only when the built page shows no difference from that image. Match each image: render every state it shows, at its viewport, and compare the render with the image before you submit. Any visible difference in layout, content, order, colour, size or wording is a difference; a product brief, a convention or a smaller build is no reason to differ. A state that cannot be rendered, or an image that cannot be read, is said, never passed over.";
+
+const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+
+/// The images `body` embeds, and the image files it links, in the order they first appear.
+pub fn images(body: &str) -> Vec<String> {
+    let lower = body.to_ascii_lowercase();
+    let mut embedded: Vec<&str> = Vec::new();
+    for (at, _) in body.match_indices("![") {
+        embedded.extend(markdown_image(body, at + 1).map(|(_, url)| url));
+    }
+    for (at, _) in lower.match_indices("<img") {
+        embedded.extend(img_src(body, &lower, at).map(|(_, url)| url));
+    }
+    artifacts(body)
+        .into_iter()
+        .filter(|url| {
+            let path = url.split(['?', '#']).next().unwrap_or_default();
+            let extension = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+            embedded.contains(&url.as_str())
+                || extension.is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()))
+        })
+        .collect()
+}
+
+/// Whether `body` holds `url` whole, not as the start of a longer one.
+fn holds_url(body: &str, url: &str) -> bool {
+    body.match_indices(url)
+        .any(|(at, _)| url_at(&body[at..]) == url)
+}
+
+/// The block of `body` that names `url`, under the nearest heading above it.
+pub fn excerpt(body: &str, url: &str) -> String {
+    let (mut heading, mut block, mut found) = ("", Vec::new(), false);
+    for line in body.lines().chain([""]) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            if found {
+                break;
+            }
+            block.clear();
+            if line.starts_with('#') {
+                heading = line;
+            }
+            continue;
+        }
+        block.push(line);
+        found = found || holds_url(line, url);
+    }
+    if !found {
+        return String::new();
+    }
+    let block = block.join("\n");
+    match heading {
+        "" => block,
+        heading => format!("{heading}\n{block}"),
+    }
+}
+
+/// What the store holds of an item or a request, as far as its images are concerned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filed {
+    pub description: String,
+    pub external_ref: String,
+    /// The request the item was drafted from.
+    pub drafted_by: Option<String>,
+}
+
+/// An image an item is to match, and what the issue says where it shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub url: String,
+    pub text: String,
+}
+
+/// The images of its operator's issue that `item` names, and the issue's text. The issue is that
+/// of the request the item was drafted from, or of the redraft origin; an item carrying the
+/// issue's own trusted ref with no draft behind it names them in its own body.
+pub fn named_images<E>(
+    item: &Filed,
+    mut read: impl FnMut(&str) -> Result<Filed, E>,
+) -> Result<(Vec<Image>, String), E> {
+    let issue = match &item.drafted_by {
+        Some(request) => {
+            let request = read(request)?;
+            let origin = match redraft_of(&request.description) {
+                Some(origin) => Some(read(origin)?),
+                None => None,
+            };
+            let named: Option<Named> = origin
+                .as_ref()
+                .map(|o| (o.description.clone(), o.external_ref.clone()));
+            if !sourced(&request.description, &request.external_ref, named.as_ref()) {
+                return Ok((Vec::new(), String::new()));
+            }
+            origin.unwrap_or(request).description
+        }
+        None if trusted_ref(&item.external_ref) => item.description.clone(),
+        None => return Ok((Vec::new(), String::new())),
+    };
+    let named = images(&issue)
+        .into_iter()
+        .filter(|url| holds_url(&item.description, url))
+        .map(|url| Image {
+            text: excerpt(&issue, &url),
+            url,
+        })
+        .collect();
+    Ok((named, issue))
+}
+
 /// The images `body` embeds and the files it links, in the order they first appear.
 pub fn artifacts(body: &str) -> Vec<String> {
     let lower = body.to_ascii_lowercase();
@@ -278,5 +390,77 @@ mod tests {
         ] {
             assert_eq!(artifacts(body), Vec::<String>::new(), "{body}");
         }
+    }
+
+    #[test_id(t1gta7y)]
+    #[test]
+    fn an_item_is_to_match_only_the_issues_images_it_names_with_the_issues_words_about_each() {
+        let body = "## Cube page\nThe grid, as here:\n![grid](https://example.com/grid)\n\n\
+                    The header: https://example.com/head.png\n\n\
+                    Start from https://github.com/o/r/blob/main/cube.jsx";
+        let request = |external_ref: &str| Filed {
+            description: body.into(),
+            external_ref: external_ref.into(),
+            drafted_by: None,
+        };
+        let item = |names: &str| Filed {
+            description: names.into(),
+            external_ref: String::new(),
+            drafted_by: Some("sp-r".into()),
+        };
+        let of = |external_ref: &str, names: &str| {
+            let read = |id: &str| {
+                assert_eq!(id, "sp-r");
+                Ok::<_, String>(request(external_ref))
+            };
+            named_images(&item(names), read).unwrap().0
+        };
+        let named = of("github:o/r#8", "Match https://example.com/grid.");
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].url, "https://example.com/grid");
+        assert_eq!(
+            named[0].text,
+            "## Cube page\nThe grid, as here:\n![grid](https://example.com/grid)"
+        );
+        for (external_ref, names) in [
+            (
+                "github:o/r#8",
+                "Build from https://github.com/o/r/blob/main/cube.jsx",
+            ),
+            ("github:o/r#8", "See https://example.com/grid-old"),
+            ("github-untrusted:o/r#8", "Match https://example.com/grid"),
+            ("", "Match https://example.com/grid"),
+        ] {
+            assert_eq!(of(external_ref, names), [], "{external_ref} {names}");
+        }
+        let itself = Filed {
+            description: body.into(),
+            external_ref: "github:o/r#8".into(),
+            drafted_by: None,
+        };
+        let urls: Vec<String> = named_images(&itself, |_| Err("no request to read"))
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|n| n.url)
+            .collect();
+        assert_eq!(
+            urls,
+            ["https://example.com/grid", "https://example.com/head.png"]
+        );
+    }
+
+    #[test_id(t0zy8aa)]
+    #[test]
+    fn a_request_that_cannot_be_read_names_no_images_to_anyone() {
+        let item = Filed {
+            description: "Match https://example.com/grid".into(),
+            external_ref: String::new(),
+            drafted_by: Some("sp-r".into()),
+        };
+        assert_eq!(
+            named_images(&item, |_| Err("store down")),
+            Err("store down")
+        );
     }
 }
