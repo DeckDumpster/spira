@@ -3,6 +3,7 @@
 //! slot is the unit's name, so one invocation is found again after a lost start reply or a restart.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dwarf::executor::{resolve_named, Invocation, Registered};
@@ -293,4 +294,82 @@ pub fn reconcile(
         }
     }
     Ok(done)
+}
+
+#[derive(Default)]
+struct Gate {
+    busy: bool,
+    passes: u64,
+}
+
+static GATE: (Mutex<Gate>, Condvar) = (
+    Mutex::new(Gate {
+        busy: false,
+        passes: 0,
+    }),
+    Condvar::new(),
+);
+
+/// The longest [`wait_for_pass`] waits for a pass to end.
+const PASS_WAIT: Duration = Duration::from_secs(60);
+
+/// Starts [`reconcile`] on its own thread so an executor's slow answer holds no request. One pass
+/// runs at a time and each asks every open attempt; a start while one runs is not queued, and the
+/// next observe starts it again. Whether a pass was started.
+pub fn reconcile_apart(
+    attempts: Arc<dyn Attempts>,
+    units: Arc<dyn Units>,
+    adapters: Adapters,
+    now_s: i64,
+) -> bool {
+    {
+        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
+        if gate.busy {
+            return false;
+        }
+        gate.busy = true;
+    }
+    let ended = || {
+        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
+        gate.busy = false;
+        gate.passes += 1;
+        GATE.1.notify_all();
+    };
+    let spawned = std::thread::Builder::new()
+        .name("attempt-reconcile".into())
+        .spawn(move || {
+            match reconcile(&*attempts, &*units, &adapters, now_s) {
+                Ok(done) if done.unanswered.is_empty() => {}
+                Ok(done) => eprintln!(
+                    "worker-host: attempts not answered this pass: {}",
+                    done.unanswered
+                        .iter()
+                        .map(|(id, why)| format!("{id} ({why})"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Err(e) => eprintln!("worker-host: attempt reconciliation: {e}"),
+            }
+            ended();
+        });
+    if spawned.is_err() {
+        let mut gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
+        gate.busy = false;
+    }
+    spawned.is_ok()
+}
+
+/// How many apart passes have ended.
+pub fn passes_ended() -> u64 {
+    GATE.0.lock().unwrap_or_else(|p| p.into_inner()).passes
+}
+
+/// Waits until more than `seen` passes have ended, which [`passes_ended`] counts.
+pub fn wait_for_pass(seen: u64) -> bool {
+    let gate = GATE.0.lock().unwrap_or_else(|p| p.into_inner());
+    let (gate, _) = GATE
+        .1
+        .wait_timeout_while(gate, PASS_WAIT, |g| g.passes <= seen)
+        .unwrap_or_else(|p| p.into_inner());
+    gate.passes > seen
 }
