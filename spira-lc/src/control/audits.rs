@@ -152,7 +152,10 @@ impl<B: Backend> Store<B> {
                     if let Some(m) =
                         move_of(item.mod_rev.main, a).filter(|m| m.at >= floor && want(m))
                     {
-                        if best.as_ref().is_none_or(|(at, _)| m.at > *at) {
+                        if best
+                            .as_ref()
+                            .is_none_or(|(at, key)| (m.at, m.lc_key) > (*at, key.as_str()))
+                        {
                             best = Some((m.at, m.lc_key.to_string()));
                         }
                     }

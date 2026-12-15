@@ -106,6 +106,7 @@ struct Rule {
     above: f64,
     held: u64,
     runbook: String,
+    summary: String,
 }
 
 fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
@@ -130,6 +131,10 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
         above: evaluator["params"][0].as_f64().expect(uid),
         held,
         runbook: rule["annotations"]["runbook"]
+            .as_str()
+            .expect(uid)
+            .to_string(),
+        summary: rule["annotations"]["summary"]
             .as_str()
             .expect(uid)
             .to_string(),
@@ -236,13 +241,17 @@ impl Set<'_> {
     }
 
     fn session(&self, bead: &str, status: &str) {
+        self.session_of("builder", bead, status);
+    }
+
+    fn session_of(&self, rune: &str, bead: &str, status: &str) {
         let n = self.drill.seq.replace(self.drill.seq.get() + 1);
         self.row(
             3600,
             "dwarf-session",
             vec![
                 ("bead", bead.into()),
-                ("rune", "builder".into()),
+                ("rune", rune.into()),
                 ("rc", 0.into()),
                 ("status", status.into()),
                 ("wall_s", (600 + n).into()),
@@ -251,23 +260,53 @@ impl Set<'_> {
     }
 
     fn event(&self, t: &Transition, applied: bool) {
+        self.stage("bead", t, t.from, applied);
+    }
+
+    /// A transition of `key` in `machine` into `to`, applied or refused.
+    fn moved(&self, machine: &str, key: &'static str, to: &'static str, applied: bool) {
+        let t = Transition {
+            event: "Move",
+            refusal: "",
+            actor: "drill",
+            from: "WORKING",
+            key,
+        };
+        self.stage(machine, &t, to, applied);
+    }
+
+    fn stage(&self, machine: &str, t: &Transition, to: &str, applied: bool) {
         let n = self.drill.seq.replace(self.drill.seq.get() + 1);
         self.row(
             600,
             "bead-stage",
             vec![
                 ("seq", n.into()),
-                ("machine", "bead".into()),
+                ("machine", machine.into()),
                 ("key", t.key.into()),
                 ("event", t.event.into()),
                 ("from_state", t.from.into()),
-                ("to_state", t.from.into()),
+                ("to_state", to.into()),
                 ("applied", applied.into()),
                 ("actor", t.actor.into()),
                 ("source", "lc".into()),
                 ("refusal", t.refusal.into()),
             ],
         );
+    }
+
+    /// The rule's summary as its `{{ $labels.x }}` references render on each label set it fires on.
+    fn summaries(&self, uid: &str) -> Vec<String> {
+        self.fired(uid)
+            .into_iter()
+            .map(|(labels, _)| {
+                labels
+                    .iter()
+                    .fold(self.drill.rules[uid].summary.clone(), |text, (k, v)| {
+                        text.replace(&format!("{{{{ $labels.{k} }}}}"), v)
+                    })
+            })
+            .collect()
     }
 
     fn refused(&self, times: usize, t: &Transition) {
@@ -425,7 +464,7 @@ fn builder_sessions(d: &Drill) {
     set.session("sp-b", "released");
     set.fires(
         NO_SUBMIT,
-        &[("bead", "sp-b")],
+        &[("bead", "sp-b"), ("rune", "builder")],
         "sop-escalation-staleness-wall-burn",
     );
     set.quiet(TIMEOUT, "one timeout");
@@ -445,6 +484,52 @@ fn builder_sessions(d: &Drill) {
         set.session("sp-e", done);
         set.quiet(NO_SUBMIT, done);
     }
+
+    let five_steward_sessions = |set: &Set| {
+        for _ in 0..5 {
+            set.session_of("steward", "sp-f", "released");
+        }
+    };
+    for terminal in ["LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
+        let set = d.set();
+        five_steward_sessions(&set);
+        set.moved("bead", "sp-f", terminal, true);
+        set.quiet(NO_SUBMIT, terminal);
+    }
+
+    let set = d.set();
+    five_steward_sessions(&set);
+    set.moved("bead", "sp-f", "DROPPED", false);
+    set.moved("bead", "sp-f", "REWORK", true);
+    set.moved("bead", "sp-other", "DROPPED", true);
+    set.moved("batch", "sp-f", "LANDED", true);
+    set.fires(
+        NO_SUBMIT,
+        &[("bead", "sp-f"), ("rune", "steward")],
+        "sop-escalation-staleness-wall-burn",
+    );
+    let summaries = set.summaries(NO_SUBMIT);
+    assert!(
+        summaries[0].starts_with("sp-f has had ") && summaries[0].contains(" steward sessions "),
+        "{summaries:?}"
+    );
+
+    let set = d.set();
+    for _ in 0..3 {
+        set.session("sp-g", "released");
+    }
+    set.fires(
+        NO_SUBMIT,
+        &[("bead", "sp-g"), ("rune", "builder")],
+        "sop-escalation-staleness-wall-burn",
+    );
+
+    let set = d.set();
+    for rune in ["builder", "steward"] {
+        set.session_of(rune, "sp-h", "released");
+        set.session_of(rune, "sp-h", "released");
+    }
+    set.quiet(NO_SUBMIT, "two sessions of each rune");
 }
 
 fn unit_and_landing(d: &Drill) {

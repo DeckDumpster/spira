@@ -25,7 +25,7 @@ The program is `round-vm`.
 | `image-check --repo NAME --tree DIR --rev SHA` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
 | `worker batch\|attr\|image` | on an executor host, run the job an adapter was sent, or answer its image question (see [the worker](#the-worker)) |
-| `reap-checks` | remove the containers recorded under `$HOME`: a policy pass's check containers and a foreign pass's entry container, each on the daemon that started it; non-zero while any record of either kind remains, stderr naming each container left |
+| `reap-checks` | remove the containers recorded under `$HOME`: a policy pass's check containers, a foreign pass's entry container and an ordinary pass's testenv fixtures, each on the daemon that started it; non-zero while any record of these kinds remains, stderr naming each container left |
 
 `release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
 `provisioning: pid <pid>|none` and `outage: <reason>|none`. An unknown verb
@@ -132,7 +132,7 @@ Under `<run>`:
 | Path | What it is |
 |---|---|
 | `host-round/`, `host-round-foreign/` | the home a host round runs under, kept so the build target stays warm |
-| `host-round*/round-containers/` | one record per policy check container the daemon has not yet been seen to drop: the client and daemon that started it, and its ID. The same directory is kept under a pass's home on a VM or an executor |
+| `host-round*/round-containers/` | one record per policy check container, and under `fixtures/` one per ordinary pass's testenv fixture, that the daemon has not yet been seen to drop: the client and daemon that started it, and its ID. The same directory is kept under a pass's home on a VM or an executor |
 | `host-round*/round-pass.group` | the process group of the pass running in that home and who started it |
 | `host-round*/round-entry-<suffix>`, `round-entry-<suffix>.cid` | one pair per foreign entry: the daemon that started it, and its container's id, kept until that daemon no longer holds the id. The same files are kept under a pass's home on a VM or an executor |
 | `tsd/` | time-series rows merged from the machine, each tagged with the machine, its vcpus and its slots |
@@ -215,7 +215,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 | `start` | the job as JSON on stdin | none. Starts the pass named by `--round` and returns at once; the pass runs on the executor, apart from this call. Asked again for an identifier it already knows, it starts nothing. The pass's own output is kept as `round-pass.log` |
 | `status` | none | stdout `unknown`, `running` or `finished <exit>`: what the executor holds under `--round`. `finished` carries the pass's own exit code, which is never 69 or 255 |
 | `ack` | none | none. Drops the results and checkouts kept for the pass; asked again it does nothing. Until it is asked the executor keeps a finished pass's results |
-| `stop` | none | none. Ends the pass in flight; called when `round-vm` gives up on a pass or ends one on purpose, from the process that started it or another. A pass started with `start` is not stopped by a signal to `round-vm`. The adapter first ends every process of the pass, so no further check starts, then runs `round-vm reap-checks` with `HOME` the home the pass ran in, which no other running pass shares; a killed client leaves its container running, a policy check's or a foreign entry's, and only this removes it. A non-zero `reap-checks` fails the verb, its stderr naming each check and container left |
+| `stop` | none | none. Ends the pass in flight; called when `round-vm` gives up on a pass or ends one on purpose, from the process that started it or another. A pass started with `start` is not stopped by a signal to `round-vm`. The adapter first ends every process of the pass, so no further check starts, then runs `round-vm reap-checks` with `HOME` the home the pass ran in, which no other running pass shares; a killed client leaves its container running, a policy check's or a foreign entry's, as a killed testenv leaves an ordinary pass's fixture, and only this removes them. A non-zero `reap-checks` fails the verb, its stderr naming each container left |
 | `release` | none | none. Drops every checkout this run prepared; called once when the run ends |
 
 `REL` is relative to the home the pass runs in on the executor: `round-work/.runtime/spira/batch-results/` for
@@ -501,6 +501,13 @@ signal it can see, when the pass is stopped, and before the first check of the n
 is still recorded is removed. A container that cannot be removed stays recorded, leaves `check.<name>.unremoved`
 (the ID, then the client's error) in the results, and `run` prints one line naming the check, the ID and the
 error.
+
+An ordinary pass's testenv records each fixture container the same way, under `round-containers/fixtures/`,
+before it starts it, and drops the record once its own teardown has the daemon's word that the container is
+gone; the round script's sandbox probe fixture is recorded the same way. A record no client wrote an ID into
+is never removed by name: it is dropped once the daemon holds no container of that name. `reap-checks` and a host pass's stop remove whatever is still recorded, by ID on the recorded daemon.
+An attribution rerun records under `round-reruns/` in the same home. `reap-checks` removes all of those; a
+host pass's stop, which does not end reruns, leaves the record of one whose testenv is still running.
 
 Under the policy's `isolation = "offline"` the pass first proves the runtime its client reaches is rootless
 and that it holds every check's image under its digest; otherwise it runs no check, leaves `isolation.refused`

@@ -1,5 +1,5 @@
 samples = [
-    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",status="released"}', value = 0, age = 5400 },
-    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",status="released"}', value = 0, age = 3600 },
-    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",status="released"}', value = 0, age = 1800 },
+    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",rune="builder",status="released"}', value = 0, age = 5400 },
+    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",rune="builder",status="released"}', value = 0, age = 3600 },
+    { series = 'spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",bead="drill",rune="builder",status="released"}', value = 0, age = 1800 },
 ]

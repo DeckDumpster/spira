@@ -43,8 +43,8 @@ and the proof, and you stop there.
    it beyond this list, and you write no dependency on another item.
 3. **Read the product brief.** When the repository's landing ref holds `.spira/product.md`
    (`git show <ref>:.spira/product.md`), read it before you draft: the item follows its
-   conventions and builds on the shared code it names. A steward judges each draft against it
-   before it can be filed.
+   conventions and builds on the shared code it names. No one judges the draft against it before
+   it is filed.
 4. **Read what the system does today.** Read the repository's landing ref
    (`git show <ref>:<path>`, `git grep <pattern> <ref>`, run from your worktree with no `-C`) and the design
    the request cites, until you can state the present behaviour the item changes and the
@@ -60,6 +60,14 @@ and the proof, and you stop there.
    the system does today, write it into the draft's Build as the decision and add no `Open:` line for
    it. Any other question goes in the `Open:` line, which the Concierge reads when it reviews the draft.
    Step 1's doubt whether the change should exist always goes in `Open:`, whatever its default.
+
+## A request from an operator's issue
+
+{{ISSUE_RULE}}
+
+The request's body holds the issue's text; its artifacts are the images and file links in that text.
+The source check holds your drafts to the sentences above, and nothing of the request files until it
+matches. Where the product brief says otherwise, the issue wins: draft what the issue says.
 
 ## The item
 

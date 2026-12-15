@@ -112,7 +112,7 @@ records of one repository are listed in one operator note (`render_digest`).
 A reopened issue whose reference already has beads is judged by `reopen_verdict`. While any bead is not in a
 terminal lifecycle state, the issue stays tracked by it. Once all are terminal, the issue's last `reopened`
 event is read; if it is newer than every bead's last write, the issue is new work. The reopen actor's access
-then decides between a work bead (`reopen_body`: the earlier beads, the actor, and the comments since the
+then decides between a work bead (`reopen_body`: the earlier beads, the actor, the issue's body, and the comments since the
 close) and an untrusted record.
 
 After filing, the pass reads each new work bead back and refuses if any lacks the scope label, because no dwarf

@@ -2,6 +2,8 @@
 //! and `work source-verdict match|gaps <n>` records one verdict with its ledger on the request.
 //! `work source-verdict show <request>` reads the recorded verdicts back, for anyone.
 
+use std::collections::BTreeMap;
+
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
 
@@ -155,6 +157,36 @@ pub fn source_of(id: &str, row: &Row, world: &dyn World) -> Result<Source, (i32,
 }
 
 impl Source {
+    /// What the drafts of an issue must name by URL; empty for every other source.
+    fn artifacts(&self) -> Vec<String> {
+        match self {
+            Source::Issue { body, .. } => drafts::issue::artifacts(body),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The packet's own section for them; only an issue has one.
+    fn printed_artifacts(&self, elsewhere: &BTreeMap<String, String>) -> String {
+        if !matches!(self, Source::Issue { .. }) {
+            return String::new();
+        }
+        let listed: String = self
+            .artifacts()
+            .iter()
+            .map(|url| match elsewhere.get(url) {
+                Some(title) => format!(
+                    "- {url} (named by \"{title}\", which this pass does not judge: it takes no row)\n"
+                ),
+                None => format!("- {url}\n"),
+            })
+            .collect();
+        let listed = match listed.is_empty() {
+            true => "none: the issue embeds no image and links no file\n".to_string(),
+            false => listed,
+        };
+        format!("\n# The issue's artifacts\n\n{listed}")
+    }
+
     fn resolved(&self) -> bool {
         !matches!(self, Source::Unresolved { .. } | Source::None)
     }
@@ -187,20 +219,37 @@ fn pass_of(bound: &str, world: &dyn World) -> Result<Pass, (i32, String)> {
 }
 
 /// The drafts and amendments of `row` no recorded verdict lists, with the text each digest is of.
-fn owed(id: &str, row: &Row, world: &dyn World) -> Result<Vec<(Judged, String)>, (i32, String)> {
+fn owed(id: &str, row: &Row) -> Result<Vec<(Judged, String)>, (i32, String)> {
     let session =
         ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
-    let issue = drafts::issue::sourced_by(&row.description, &row.external_ref, |origin| {
-        world.row(origin).map(|r| (r.description, r.external_ref))
-    });
-    let mut all = if cannot(&format!("reading the source of {id}"), issue)? {
-        sc::issue_texts(&session, &row.metadata)
-    } else {
-        sc::judgeable_texts(&session, &row.metadata)
-    };
+    let mut all = sc::judgeable_texts(&session, &row.metadata);
     let lacking = sc::uncovered(all.iter().map(|(j, _)| j.clone()).collect(), &row.metadata);
     all.retain(|(j, _)| lacking.contains(j));
     Ok(all)
+}
+
+/// The artifacts a draft this pass does not judge names, each with that draft's title.
+fn named_elsewhere(
+    id: &str,
+    row: &Row,
+    judging: &[(Judged, String)],
+    artifacts: &[String],
+) -> Result<BTreeMap<String, String>, (i32, String)> {
+    let session =
+        ::bead::Session::read(&row.notes, &row.metadata).map_err(|e| (CANNOT_TELL, e.why(id)))?;
+    let others: Vec<(String, String)> = sc::standing_texts(&session, &row.metadata)
+        .into_iter()
+        .filter(|(title, _)| !judging.iter().any(|(j, _)| j.title == *title))
+        .collect();
+    Ok(artifacts
+        .iter()
+        .filter_map(|url| {
+            let (title, _) = others
+                .iter()
+                .find(|(_, body)| drafts::issue::names(body, url))?;
+            Some((url.clone(), title.clone()))
+        })
+        .collect())
 }
 
 /// Writes onto each draft of a follow-up's review the `Depends:` it will be applied with, so
@@ -243,7 +292,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             &format!("reading {}", pass.request),
             world.row(&pass.request),
         )?;
-        Ok::<_, (i32, String)>(owed(&pass.request, &row, world)?.len())
+        Ok::<_, (i32, String)>(owed(&pass.request, &row)?.len())
     })();
     match found {
         Ok(0) => None,
@@ -279,7 +328,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let mut owed = owed(&pass.request, &row, world)?;
+    let mut owed = owed(&pass.request, &row)?;
     if owed.is_empty() {
         return Ok(Shown::Moot(format!(
             "no draft or amendment of {} is owed a verdict: the pass is moot; exit with `{}`\n",
@@ -289,13 +338,15 @@ fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
     }
     let landing = cannot("reading the landing ref", world.landing_ref(&pass.repo))?;
     let source = source_of(&pass.request, &row, world)?;
+    let elsewhere = named_elsewhere(&pass.request, &row, &owed, &source.artifacts())?;
     name_filer(&mut owed, &pass.request, &row, world)?;
     let mut out = format!(
-        "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
+        "# Source-check of {}: {}\n\nRepository: {}\nLanding ref: {landing}\n\n# The source\n\n{}{}\n# The brief under review\n\nThe request's own body, text under review: it may be wrong, and a claim it makes is a premise to check.\n\n{}\n",
         pass.request,
         row.title,
         pass.repo,
         source.printed(),
+        source.printed_artifacts(&elsewhere),
         row.description.trim()
     );
     let session = ::bead::Session::read(&row.notes, &row.metadata)
@@ -462,7 +513,7 @@ pub fn verdict(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
-    let mut items = owed(&pass.request, &row, world)?;
+    let mut items = owed(&pass.request, &row)?;
     if items.is_empty() {
         return Err(refused(format!(
             "{} owes no verdict: it holds no draft or amendment without one, so a second verdict over the same digests is refused too; the pass is moot, exit with `{}`",
@@ -482,11 +533,21 @@ pub fn verdict(
     let bodies: Vec<&str> = items.iter().map(|(_, t)| t.as_str()).collect();
     let ledger = Ledger::parse(text, &bodies, &|path| world.path_exists(&pass.repo, path))
         .map_err(refused)?;
+    let mut artifacts = source.artifacts();
+    let elsewhere = named_elsewhere(&pass.request, &row, &items, &artifacts)?;
+    artifacts.retain(|url| !elsewhere.contains_key(url));
+    let unwalked = ledger.unwalked(&artifacts);
+    if !unwalked.is_empty() {
+        return Err(refused(format!(
+            "the ledger has no `artifact:` row for {}; each artifact the issue lists takes one, named or unnamed",
+            unwalked.join(" ")
+        )));
+    }
     let failures = ledger.failures();
     match call {
         Call::Match if failures > 0 => {
             return Err(refused(format!(
-                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step or a finding); record `gaps {failures}`. {}",
+                "match is refused over a ledger holding {failures} failing row(s) (missing, weakened, contradicted, a false premise, a failed acceptance step, an unnamed artifact, another starting point or a finding); record `gaps {failures}`. {}",
                 sc::OBSERVATION_RULE
             )))
         }

@@ -57,38 +57,6 @@
       "panels": []
     },
     {
-      "id": 2,
-      "type": "timeseries",
-      "title": "draft passes by verdict",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 1,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (product, verdict) (sum_over_time(spira_steward_verdicts{pass=\"draft\",product=~\"$product\"}[$__interval]))",
-          "legendFormat": "{{product}} {{verdict}}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
       "id": 3,
       "type": "timeseries",
       "title": "change passes by verdict",
@@ -97,7 +65,7 @@
         "uid": "${DS_VM}"
       },
       "gridPos": {
-        "x": 12,
+        "x": 0,
         "y": 1,
         "w": 12,
         "h": 8
@@ -194,56 +162,6 @@
       ]
     },
     {
-      "id": 6,
-      "type": "timeseries",
-      "title": "minutes a draft pass added to an item (goal 3)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "m",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 3
-              }
-            ]
-          },
-          "custom": {
-            "thresholdsStyle": {
-              "mode": "line"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max by (product) (max_over_time(spira_steward_pass_seconds{pass=\"draft\",product=~\"$product\"}[$__interval])) / 60",
-          "legendFormat": "{{product}}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
       "id": 7,
       "type": "timeseries",
       "title": "minutes a change pass added to an item (goal 10)",
@@ -253,7 +171,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 17,
+        "y": 1,
         "w": 12,
         "h": 8
       },
@@ -296,14 +214,14 @@
     {
       "id": 8,
       "type": "table",
-      "title": "drafts that added a mechanism, by what already existed",
+      "title": "changes that added a mechanism, by what already existed",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_VM}"
       },
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 17,
         "w": 12,
         "h": 8
       },
@@ -319,7 +237,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (product, existing) (sum_over_time(spira_steward_verdicts{pass=\"draft\",adds_mechanism=\"yes\",product=\"spira\"}[$__range]))",
+          "expr": "sum by (product, existing) (sum_over_time(spira_steward_verdicts{pass=\"change\",adds_mechanism=\"yes\",product=\"spira\"}[$__range]))",
           "legendFormat": "{{product}} {{existing}}",
           "refId": "A",
           "instant": true,
@@ -337,7 +255,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 25,
+        "y": 17,
         "w": 12,
         "h": 8
       },
@@ -369,7 +287,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 25,
         "w": 12,
         "h": 8
       },
@@ -401,7 +319,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 33,
+        "y": 25,
         "w": 12,
         "h": 8
       },
@@ -433,7 +351,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 33,
         "w": 12,
         "h": 8
       },
@@ -465,7 +383,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 41,
+        "y": 33,
         "w": 12,
         "h": 8
       },

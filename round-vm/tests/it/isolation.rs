@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::Instant;
 
-use round_vm::host::LocalRemote;
+use round_vm::host::{LocalRemote, SignalBounds};
 use round_vm::policy_run::{entry, executor_entry};
 use round_vm::run::{BatchJob, Remote};
 use spira_config::check_policy::{digest_path, CheckPolicy, RoundRun};
@@ -461,7 +461,18 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     let records = p.path("round-containers");
     std::fs::create_dir_all(&records).unwrap();
     std::fs::create_dir_all(p.path("hung")).unwrap();
-    testkit::write_exe(p.path("hung/podman"), "#!/bin/sh\nexec sleep 20\n");
+    let (asked, hold) = (p.path("asked"), p.path("hold"));
+    std::fs::write(&hold, "").unwrap();
+    // Names its process, then answers only once `hold` goes with the fixture, or after `CAP`.
+    testkit::write_exe(
+        p.path("hung/podman"),
+        &format!(
+            "#!/bin/sh\necho $$ > '{asked}.new' && mv '{asked}.new' '{asked}'\nn=0\nwhile [ -e '{}' ] && [ $n -lt {} ]; do sleep 0.1; n=$((n+1)); done\n",
+            hold.display(),
+            CAP.as_secs() * 10,
+            asked = asked.display(),
+        ),
+    );
     std::fs::write(
         records.join("slow.abc123"),
         format!(
@@ -474,7 +485,16 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     std::fs::write(p.path("round-pass.group"), "999999999 1 7\n").unwrap();
     let remote = LocalRemote { home: p.path("") };
     let (results, scratch) = (p.path("salvaged"), p.path("scratch"));
-    remote.end_signalled_pass(7, &results, &scratch, Instant::now() + CAP / 30);
+    // The daemon never answers, so any reap bound gives the same verdict.
+    let bounds = SignalBounds {
+        reap: std::time::Duration::from_millis(100),
+        copy_by: Instant::now() + CAP,
+    };
+    remote.end_signalled_pass_within(7, &results, &scratch, bounds);
+    let daemon = testkit::await_file(&asked, CAP, |f| {
+        std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()
+    });
+    assert!(testkit::alive(daemon), "the pass waited on the hung daemon");
     let left = std::fs::read_to_string(results.join("check.slow.unremoved")).unwrap_or_default();
     assert!(
         left.starts_with("c9\n") && left.contains("not confirmed"),

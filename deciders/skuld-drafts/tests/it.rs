@@ -26,7 +26,6 @@ const DECLARATION: &str = include_str!("../task.toml");
 const STATE: &str = "skuld-drafts.state";
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SKULD_LABEL", "skuld"),
-    ("SPIRA_STEWARD_DEADLINE_SECS", "600"),
     ("SPIRA_SOURCE_CHECK_DEADLINE_SECS", "900"),
 ];
 
@@ -683,6 +682,22 @@ fn blocks(issue: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+#[test_id(tjw132d)]
+#[test]
+fn a_done_request_in_a_briefed_repository_is_filed_although_a_steward_pass_was_recorded_on_it() {
+    let filer = Filer::new("skuld-drafts-no-steward-hold");
+    filer.write_brief("## Conventions\n- use the helper\n");
+    let id = filer.create("Plan the work", "repo:demo,skuld", "1");
+    filer.ok(&["content", "update", &id, "--set-metadata", "steward_pass=sp-pass@1@drafts"]);
+    let carried = filer.done_after(&id, &[ONE], false, drafts::source_check::Call::Match, serde_json::json!({}));
+    let mut f = filing_world(&filer, carried);
+    f.w.woken();
+    assert_eq!(filer.issue(&filer.filed_as(&id, "One"))["metadata"]["drafted_by"], id.as_str());
+    let said = f.said();
+    assert!(said.len() == 1 && !said[0].contains("steward"), "{said:?}");
+    assert_eq!(f.line(&id), None);
+}
+
 #[test_id(tpkr5sa)]
 #[test]
 fn a_matched_requests_drafts_are_filed_in_order_with_their_edges_and_said_in_one_line() {
@@ -1082,28 +1097,19 @@ fn a_claimed_redraft_is_not_answered_as_covering_the_drafts_it_does_not_name() {
     filer.assert_declined_drafts_are_named(&request, &["One", "Two", "Three"]);
 }
 
-#[test_id(t9llllf)]
+#[test_id(tgbiob0)]
 #[test]
-fn an_issue_backed_requests_gapped_draft_is_filed_and_noted_and_never_redrafted() {
+fn an_issue_backed_requests_gapped_draft_is_redrafted_and_declined_and_never_filed() {
     let filer = Filer::new("skuld-drafts-redraft-issue");
     let (request, carried) = filer.gapped(&[ONE], false);
     filer.ok(&["content", "update", &request, "--external-ref", "github:o/r#7"]);
     let mut f = filing_world(&filer, carried);
     f.w.woken();
-    let item = filer.filed_as(&request, "One");
-    assert_eq!(
-        filer.redrafts_of(&request),
-        Vec::<String>::new(),
-        "{:?}",
-        f.w.published()
-    );
-    let filed = filer.issue(&item);
-    assert_eq!(filed["external_ref"], "github:o/r#7");
-    let notes = filed["notes"].as_str().unwrap_or("");
-    assert!(
-        notes.contains(&format!("Source check of {request}: gaps 2")),
-        "{notes}"
-    );
+    let filed = filer.redrafts_of(&request);
+    assert_eq!(filed.len(), 1, "{:?}", f.w.published());
+    assert_eq!(filer.issue(&filed[0])["external_ref"], "github:o/r#7");
+    assert!(filer.declined(&request, "One").contains(&filed[0]));
+    assert!(filer.items().is_empty());
 }
 
 #[test_id(txfjtb1)]

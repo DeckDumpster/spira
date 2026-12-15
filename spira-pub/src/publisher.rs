@@ -422,6 +422,10 @@ impl Publisher {
         }
     }
 
+    pub(crate) fn connect_deadline(&self) -> Duration {
+        self.inner.connect_deadline
+    }
+
     /// Waits until the broker has taken everything queued. `Err` when something never will, or
     /// has not within `deadline`. Dropping a publisher flushes it.
     pub fn flush(&self, deadline: Duration) -> Result<(), PubError> {

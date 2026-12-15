@@ -233,3 +233,15 @@ fn the_steward_prompt_prescribes_no_operator_ask() {
     assert!(prompt.contains("work verdict"), "not the steward prompt");
     assert!(!prompt.contains("work ask --"), "{prompt}");
 }
+
+#[test_id(te849gz)]
+#[test]
+fn the_steward_prompt_prescribes_no_return_of_a_built_change() {
+    let path = testkit::manifest_dir().join("../spira/runes/steward.md");
+    let prompt = std::fs::read_to_string(path).unwrap();
+    assert!(
+        prompt.contains("work verdict \"<title>\" departs"),
+        "not the steward prompt"
+    );
+    assert!(!prompt.contains("\"<title>\" return"), "{prompt}");
+}

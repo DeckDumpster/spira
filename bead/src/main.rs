@@ -133,8 +133,6 @@ thread_local! {
     static TEST_SCHEMA_NAME: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
     static TEST_SCHEMA_KINDS: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
     static TEST_SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Stands in for the brief at a repository's landing ref; unset, the real lookup runs.
-    static TEST_BRIEF: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The declared roster a test's source-check look reads; `source-check` is not on it unless a test puts it there.
     static TEST_RUNES: std::cell::Cell<&'static str> = const { std::cell::Cell::new("builder skuld") };
 }
@@ -703,15 +701,6 @@ fn github_ref_of(row: &bead::ShowRow) -> Option<&str> {
     Some(row.external_ref.as_str()).filter(|r| r.starts_with(GITHUB_REF_PREFIX))
 }
 
-/// Whether `repo`'s landing ref holds a product brief.
-fn has_brief(repo: &str) -> Result<bool, String> {
-    #[cfg(test)]
-    if let Some(brief) = TEST_BRIEF.with(|b| b.get()) {
-        return Ok(!brief.is_empty());
-    }
-    bead::steward::brief_of(repo).map(|b| b.is_some())
-}
-
 /// Refuses (exit 2) a filing made by a steward session, whatever it would file: the guard reads
 /// the caller's persona, as the czar fence does.
 fn steward_fence() -> Result<(), i32> {
@@ -728,11 +717,9 @@ struct Drafted {
     id: String,
     request: bead::ShowRow,
     body: String,
-    sectioned: bool,
     /// The fingerprint of this draft's title and digest when it was admitted unchecked because a stop is not held.
     unchecked: Option<String>,
-    /// The request's source is a trusted GitHub issue, so nothing of the source check or the
-    /// steward holds it.
+    /// The request's source is a trusted GitHub issue, so it is never filed unchecked.
     from_issue: bool,
 }
 
@@ -847,15 +834,13 @@ fn replacement_of(item: &str, title: &str, request: &str) -> Result<bool, i32> {
     Ok(true)
 }
 
-/// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one for a repository
-/// with a product brief whose title and text hold no fitting steward verdict (express excepted).
+/// Refuses (exit 2) a Concierge body no Skuld request holds verbatim, and one the source check
+/// has not matched.
 fn skuld_gate(
     op: &str,
     (kind, title): (&bead::Kind, &str),
     body: Option<&str>,
     drafted_by: Option<&str>,
-    repo: Option<&str>,
-    express: bool,
     stop: bool,
 ) -> Result<Drafted, i32> {
     let refuse = |why: String| Err(skuld_refusal(op, &why));
@@ -870,12 +855,7 @@ fn skuld_gate(
         Err(e) => return refuse(e.why(id)),
     };
     if let Some(why) = bead::declined_reason(&row.metadata, title) {
-        let undo = if standing_return(&row, &session, title) {
-            format!("the steward returned it, so only the operator admits it: steward overrule {id} \"<why>\"")
-        } else {
-            format!("if the decline was a mistake, withdraw it: bead.sh withdraw-decline --request {id} --title \"{title}\" --reason \"<why>\"")
-        };
-        return refuse(format!("{id} records draft \"{title}\" declined: {why}; to do that work, file a new Skuld request (bead.sh file \"<title>\" --for skuld --repo <r> --redraft-of {id} --body-file <the redraft>) and file that request's own draft; {undo}"));
+        return refuse(format!("{id} records draft \"{title}\" declined: {why}; to do that work, file a new Skuld request (bead.sh file \"<title>\" --for skuld --repo <r> --redraft-of {id} --body-file <the redraft>) and file that request's own draft; if the decline was a mistake, withdraw it: bead.sh withdraw-decline --request {id} --title \"{title}\" --reason \"<why>\""));
     }
     let taken;
     let body = match body {
@@ -888,12 +868,11 @@ fn skuld_gate(
             Err(why) => return refuse(why),
         },
     };
-    let verdict = bead::steward::recorded(&row.metadata, title);
-    let plain = bead::steward::without_section(body, verdict.as_ref());
+    let body = body.replace("\r\n", "\n");
     if let Err(why) = bead::held_verbatim(
         kind,
         title,
-        &plain,
+        &body,
         &cfg_label("SPIRA_SKULD_LABEL"),
         id,
         &row.labels,
@@ -911,12 +890,7 @@ fn skuld_gate(
             })
     })?;
     let mut unchecked = None;
-    let rostered = if from_issue {
-        Ok(false)
-    } else {
-        source_check_rostered()
-    };
-    match rostered {
+    match source_check_rostered() {
         Err(e) => {
             return Err(cannot_tell(&format!(
                 "cannot tell whether source-check is rostered, so the filing waits: {e}; retry"
@@ -940,49 +914,34 @@ fn skuld_gate(
                     &judged.title,
                     &judged.digest,
                 ) => {}
-                _ if stop => unchecked = Some(bead::source_check::fingerprint(&[judged])),
+                // An operator's issue is built only as checked, however urgent.
+                _ if stop && !from_issue => {
+                    unchecked = Some(bead::source_check::fingerprint(&[judged]))
+                }
                 found => {
                     let seen = match found {
                         Some(call) => format!("{} over this draft", call.text()),
                         None if bead::source_check::records(&row.metadata).is_empty() => "no source-check verdict".to_string(),
                         None => "a source-check verdict over other text, none over this draft as it stands".to_string(),
                     };
-                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>), or the operator overrules: steward overrule {id} \"<why>\""));
+                    // An operator's issue is never put back to him as a command to run.
+                    let overrule = match from_issue {
+                        true => String::new(),
+                        false => {
+                            format!(", or the operator overrules: steward overrule {id} \"<why>\"")
+                        }
+                    };
+                    return refuse(format!("{id} holds {seen} for \"{title}\"; redraft it and have the redraft checked again (bead.sh file \"<title>\" --for skuld --redraft-of {id} --body-file <the redraft>){overrule}"));
                 }
             }
         }
     }
-    let briefed = match repo.map(has_brief).transpose() {
-        Ok(b) => b == Some(true),
-        Err(e) => return Err(cannot_tell(&format!("cannot tell whether the repository has a product brief, so the filing waits: {e}; retry"))),
-    };
-    let section = match bead::steward::admit(title, &plain, id, &row.metadata) {
-        Ok(section) => section,
-        Err(why) if briefed && !express && !from_issue => return refuse(why),
-        Err(_) => None,
-    };
-    let sectioned = section.is_some();
-    let body = section.map_or(plain.clone(), |section| {
-        bead::steward::with_section(&plain, &section)
-    });
     Ok(Drafted {
         id: id.to_string(),
         request: row,
         body,
-        sectioned,
         unchecked,
         from_issue,
-    })
-}
-
-/// Whether the steward's return stands over the draft's text as it is, which the operator alone lifts.
-fn standing_return(row: &bead::ShowRow, session: &bead::Session, title: &str) -> bool {
-    bead::steward::recorded(&row.metadata, title).is_some_and(|v| {
-        v.call == bead::steward::Call::Return
-            && bead::steward::Overrule::recorded(&row.metadata, title)
-                .is_none_or(|o| o.draft != v.draft)
-            && bead::proposed_body(session, title)
-                .is_some_and(|d| bead::steward::digest(&d.body) == v.draft)
     })
 }
 
@@ -1000,52 +959,12 @@ fn source_check_rostered() -> Result<bool, String> {
     )
 }
 
-/// Dispatches the steward to read `item` of an operator's issue, as filed.
-fn file_item_pass(home: &str, item: &str, repo: &str, contract_fix: bool) {
-    let pass = bead::steward::Pass {
-        target: bead::steward::Target::Item(item.to_string()),
-        repo: repo.to_string(),
-        ready: now_secs().unwrap_or_default(),
-        change: None,
-    };
-    if let Err(e) = file_pass(
-        home,
-        bead::steward::RUNE,
-        &[],
-        repo,
-        &format!("Steward pass: {item}"),
-        &pass.body(),
-        contract_fix,
-    ) {
-        complain(&format!("bead: {item} is filed, but the steward pass that reads it was not: {e}; file it: bead.sh file \"Steward pass: {item}\" --for steward --repo {repo} --body-file <Item/Repo/Ready lines>"));
-    }
-}
-
-/// The steward reads a replacement applied from an issue-sourced request as it reads its filings.
-fn read_replaced_from_issue(home: &str, item: &str, request: &str) {
-    let row = row_or_retry(item).ok().flatten();
-    let repo = row.as_ref().and_then(|r| {
-        r.labels
-            .iter()
-            .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
-    });
-    let (Some(row), Some(repo)) = (row, repo) else {
-        complain(&format!("bead: {item} is replaced, but its repository could not be read, so no steward pass reads it"));
-        return;
-    };
+/// Records on a replaced item which request it was drafted from.
+fn mark_replaced_from_issue(item: &str, request: &str) {
     if let Err(e) = set_metadata(item, drafts::DRAFTED_BY_KEY, request) {
         complain(&format!(
             "bead: {item} is replaced, but not marked as drafted from {request}: {e}"
         ));
-    }
-    let contract_fix = row
-        .labels
-        .iter()
-        .any(|l| l == spira_config::scoped_stop::CONTRACT_FIX_LABEL);
-    match has_brief(&repo) {
-        Ok(true) => file_item_pass(home, item, &repo, contract_fix),
-        Ok(false) => {}
-        Err(e) => complain(&format!("bead: {item} is replaced, but whether {repo} has a product brief could not be read, so no steward pass reads it: {e}")),
     }
 }
 
@@ -1619,7 +1538,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
 
     let mut request_id: Option<String> = None;
     let mut unchecked: Option<(String, String)> = None;
-    let mut from_issue = false;
     let mut github_ref: Option<String> = issue.clone();
     if let (Some(text), Some(resolved)) = (&issue, &resolved_redraft) {
         if text != resolved {
@@ -1671,22 +1589,18 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             request,
             body,
             unchecked: unchecked_fp,
-            from_issue: issue_sourced,
             ..
         } = match skuld_gate(
             "file",
             (&bead::Kind::Draft, &title),
             body.as_deref(),
             drafted_by.as_deref(),
-            repo.as_deref(),
-            express,
             express || (submitted && tip.is_some()),
         ) {
             Ok(drafted) => drafted,
             Err(rc) => return rc,
         };
         unchecked = unchecked_fp.map(|fp| (id.clone(), fp));
-        from_issue = issue_sourced;
         request_id = Some(id.clone());
         let origin = bead::steward::redraft_of(&request.description).and_then(shown_row);
         let resolved = github_ref_of(&request)
@@ -2074,15 +1988,6 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             (0, Some(origin)) => record_origin(&printed, origin),
             _ => rc,
         };
-        // An issue-sourced item the steward never read is read once it is filed. Any item's built
-        // change, express or not, is read at its submit.
-        if from_issue && requires_skuld(home, &for_rune) {
-            match (has_brief(&repo), parse_created_id(&printed)) {
-                (Ok(true), Some(item)) => file_item_pass(home, &item, &repo, contract_fix),
-                (Err(e), _) => complain(&format!("bead: filed, but whether {repo} has a product brief could not be read, so no steward pass reads this item: {e}")),
-                _ => {}
-            }
-        }
         if let (Some((request, fingerprint)), Some(item)) = (&unchecked, parse_created_id(&printed))
         {
             file_source_check_pass(home, &item, request, &repo, fingerprint, contract_fix);
@@ -2472,11 +2377,6 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 .as_deref()
                 .map(|f| std::fs::read_to_string(f).unwrap_or_default());
             let title = bead::parse_title(&shown).unwrap_or_default();
-            let repo = parse_show_row(&shown).and_then(|r| {
-                r.labels
-                    .iter()
-                    .find_map(|l| l.strip_prefix("repo:").map(str::to_string))
-            });
             if let Some(request) = drafted_by.as_deref() {
                 replacing = match replacement_of(&id, &title, request) {
                     Ok(r) => r,
@@ -2500,14 +2400,11 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                     &format!("{request} holds no replacement naming {id}, and a draft of its title is applied only from --body-file"),
                 );
             }
-            // No express waiver: an amend files no pass to read the body once it lands.
             match skuld_gate(
                 "amend",
                 (&kind, &title),
                 body.as_deref(),
                 drafted_by.as_deref(),
-                repo.as_deref(),
-                false,
                 false,
             ) {
                 Ok(d) => {
@@ -2521,11 +2418,8 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                             return skuld_refusal("amend", &format!("a replacement for a {rune} item must name what to build under a `{}` heading; Skuld sends the replacement again with one", bead::BUILD_HEADING));
                         }
                     }
-                    admitted_body = if replacing {
-                        Some(format!("Drafted by Skuld: {}\n\n{}", d.id, d.body))
-                    } else {
-                        d.sectioned.then_some(d.body)
-                    };
+                    admitted_body =
+                        replacing.then(|| format!("Drafted by Skuld: {}\n\n{}", d.id, d.body));
                     replaced_from_issue = replacing && d.from_issue;
                     drafted = Some((d.id, title));
                 }
@@ -2711,7 +2605,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 say_unrecorded(&id, title, request, &why);
             }
             if replaced_from_issue {
-                read_replaced_from_issue(home, &id, request);
+                mark_replaced_from_issue(&id, request);
             }
         }
         let (text, plain) = if append_file.is_some() {
@@ -3730,7 +3624,7 @@ fn cmd_withdraw_decline(args: &[String]) -> i32 {
         title,
         reason,
         row,
-        session,
+        ..
     } = match draft_ask("withdraw-decline", "say why the decline is withdrawn", args) {
         Ok(ask) => ask,
         Err(rc) => return rc,
@@ -3741,12 +3635,6 @@ fn cmd_withdraw_decline(args: &[String]) -> i32 {
         ));
         return 2;
     };
-    if standing_return(&row, &session, &title) {
-        complain(&format!(
-            "bead: withdraw-decline: the steward returned \"{title}\", so only the operator lifts it: steward overrule {request} \"<why>\""
-        ));
-        return 2;
-    }
     // The note is the only record of who and why, so the decline is lifted only once it is written.
     let rc = put_note(
         &request,
@@ -6488,8 +6376,6 @@ mod tests {
         assert!(!text.contains("Draft declined:"), "{text}");
     }
 
-    const BRIEF: &str = "## Conventions\n- use the helper\n";
-
     #[test_id(tkpvoih)]
     #[test]
     fn the_filings_the_broker_makes_for_the_steward_pass_the_filing_guards() {
@@ -6538,7 +6424,7 @@ mod tests {
 
     #[test_id(tnmphkh)]
     #[test]
-    fn an_amend_from_an_unjudged_draft_is_refused_express_or_not() {
+    fn an_amend_from_a_draft_with_no_steward_verdict_is_applied() {
         let dir = testkit::TempDir::new("bead-steward-amend");
         let spira_home = testkit::manifest_dir()
             .join("../spira")
@@ -6554,27 +6440,23 @@ mod tests {
         let body = dir.path().join("body.md");
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         let item = r#"[{"id":"sp-f","title":"T","issue_type":"task","description":"old","labels":["spira","plan","repo:r"]}]"#;
-        briefed();
-        for extra in [&[][..], &["--express"][..]] {
-            let d = install(vec![
-                ("content show sp-req", 0, request_with(None)),
-                ("content show sp-f", 0, item),
-            ]);
-            let body = body.to_string_lossy();
-            let mut args = argv(&[
-                "sp-f",
-                "--replace",
-                "--drafted-by",
-                "sp-req",
-                "--body-file",
-                &body,
-            ]);
-            args.extend(argv(extra));
-            let rc = spira_config::process::with_fresh(|| cmd_amend(&spira_home, &args))
-                .expect("the fixture resolves");
-            assert_eq!(rc, 2, "{extra:?}: {}", said());
-            assert!(writes(&d).is_empty(), "{extra:?}: {:?}", sent(&d));
-        }
+        let d = install(vec![
+            ("content show sp-req", 0, request_with(None)),
+            ("content show sp-f", 0, item),
+        ]);
+        let body = body.to_string_lossy();
+        let args = argv(&[
+            "sp-f",
+            "--replace",
+            "--drafted-by",
+            "sp-req",
+            "--body-file",
+            &body,
+        ]);
+        let rc = spira_config::process::with_fresh(|| cmd_amend(&spira_home, &args))
+            .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        assert!(!writes(&d).is_empty(), "{:?}", sent(&d));
     }
 
     #[test_id(tri6rqu)]
@@ -6683,10 +6565,6 @@ mod tests {
         Box::leak(row.to_string().into_boxed_str())
     }
 
-    fn briefed() {
-        TEST_BRIEF.with(|b| b.set(Some(BRIEF)));
-    }
-
     fn created_body(d: &Door) -> String {
         writes(d)
             .into_iter()
@@ -6695,68 +6573,40 @@ mod tests {
             .expect("a create was sent")
     }
 
-    #[test_id(t50a4qt)]
+    #[test_id(tckgc8k)]
     #[test]
-    fn a_draft_for_a_repository_with_a_brief_is_refused_without_a_verdict_and_names_the_exit() {
+    fn a_draft_with_no_steward_verdict_files_as_written_and_no_steward_pass_follows() {
         rostered();
-        let dir = testkit::TempDir::new("bead-steward-none");
-        briefed();
-        let d = install(vec![
-            ("content show sp-req", 0, request_with(None)),
-            ("content create", 0, "sp-new\n"),
-        ]);
-        assert_eq!(
-            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
-            2
+        let issue = request_with(None).replacen(
+            "\"id\":\"sp-req\"",
+            "\"id\":\"sp-req\",\"external_ref\":\"github:o/r#7\"",
+            1,
         );
-        assert!(!sent(&d).iter().any(|a| a[1] == "create"), "{:?}", sent(&d));
-        let said = said();
-        assert!(
-            said.contains("no steward verdict")
-                && said.contains("fits or fits-with")
-                && said.contains("overrule"),
-            "{said}"
-        );
-    }
-
-    #[test_id(tn6l9pl)]
-    #[test]
-    fn a_fitting_draft_files_unchanged_and_one_that_fits_with_files_with_its_section() {
-        rostered();
-        use bead::steward::Call;
-        let draft = "## Build\nthe thing";
-        for (call, text, want) in [
-            (
-                Call::Fits,
-                "",
-                format!("Drafted by Skuld: sp-req\n\n{draft}"),
-            ),
-            (
-                Call::FitsWith,
-                "- use it",
-                format!(
-                    "Drafted by Skuld: sp-req\n\n{}",
-                    bead::steward::with_section(draft, "- use it")
-                ),
-            ),
+        let issue: &'static str = Box::leak(issue.into_boxed_str());
+        assert_ne!(issue, request_with(None), "the fixture took the ref");
+        for (request, extra) in [
+            (request_with(None), &[][..]),
+            (issue, &[][..]),
+            (request_with(None), &["--express"][..]),
         ] {
-            let dir = testkit::TempDir::new("bead-steward-fits");
-            briefed();
+            let dir = testkit::TempDir::new("bead-steward-none");
             let d = install(vec![
-                (
-                    "content show sp-req",
-                    0,
-                    request_with(Some((call, draft, text))),
-                ),
+                ("content show sp-req", 0, request),
+                ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
                 ("content create", 0, "sp-new\n"),
             ]);
+            let mut args = vec!["--drafted-by", "sp-req"];
+            args.extend_from_slice(extra);
+            assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
             assert_eq!(
-                file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
-                0,
-                "{}",
-                said()
+                created_body(&d),
+                "Drafted by Skuld: sp-req\n\n## Build\nthe thing"
             );
-            assert_eq!(created_body(&d), want);
+            let creates = writes(&d)
+                .into_iter()
+                .filter(|(a, _)| a[1] == "create")
+                .count();
+            assert_eq!(creates, 1, "{extra:?}: {:?}", sent(&d));
         }
     }
 
@@ -6803,6 +6653,10 @@ mod tests {
     /// `unchecked(Some(Gaps(2)))` with `external_ref` and `description` on the request.
     fn gapped_request(external_ref: &str, description: &str) -> &'static str {
         let row = unchecked(Some(bead::source_check::Call::Gaps(2)));
+        with_ref(row, external_ref, description)
+    }
+
+    fn with_ref(row: &str, external_ref: &str, description: &str) -> &'static str {
         let mut v: serde_json::Value = serde_json::from_str(row).unwrap();
         v[0]["external_ref"] = external_ref.into();
         v[0]["description"] = description.into();
@@ -6811,7 +6665,6 @@ mod tests {
 
     fn file_gapped(row: &'static str, origin_ref: &str) -> (i32, Arc<Door>) {
         rostered();
-        briefed();
         let dir = testkit::TempDir::new("bead-issue-sourced");
         let origin = Box::leak(
             serde_json::json!([{"id": "sp-orig", "external_ref": origin_ref, "labels": ["spira", "draft"]}])
@@ -6833,22 +6686,38 @@ mod tests {
         (file_titled(dir.path(), "T", "", Some("1"), &args), d)
     }
 
-    #[test_id(txpw253)]
+    #[test_id(thby67b)]
     #[test]
-    fn a_draft_of_an_issue_sourced_request_files_over_gaps_and_without_a_steward_verdict() {
+    fn a_draft_of_an_issue_sourced_request_is_refused_over_gaps_and_filed_over_a_match() {
         for (held, description, origin) in [
             ("github:o/r#7", "", ""),
             ("", "Redraft of: sp-orig\n", "github:o/r#7"),
         ] {
             let (rc, d) = file_gapped(gapped_request(held, description), origin);
+            assert_eq!(rc, 2, "{held}{origin}: {}", said());
+            assert!(!created(&d), "{:?}", sent(&d));
+            assert!(
+                said().contains("holds gaps 2 over this draft") && !said().contains("overrule"),
+                "{}",
+                said()
+            );
+
+            let matched = unchecked(Some(bead::source_check::Call::Match));
+            let (rc, d) = file_gapped(with_ref(matched, held, description), origin);
             assert_eq!(rc, 0, "{held}{origin}: {}", said());
-            let sent = sent(&d);
-            let pass = sent
-                .iter()
-                .find(|a| a[1] == "create" && a.iter().any(|x| x == "Steward pass: sp-new"))
-                .unwrap_or_else(|| panic!("the item is read once filed: {sent:?}"));
-            assert!(pass.iter().all(|a| a != "--depends-on"), "{pass:?}");
-            assert_eq!(passes(&d), 0, "{sent:?}");
+            assert!(created(&d) && passes(&d) == 0, "{:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tzce5fe)]
+    #[test]
+    fn an_issue_sourced_draft_is_not_filed_unchecked_however_urgent() {
+        for extra in [&["--express"][..], &["--submitted", "--tip", TIP][..]] {
+            rostered();
+            let row = with_ref(unchecked(None), "github:o/r#7", "");
+            let (rc, d) = file_titled_from(row, "T", extra);
+            assert_eq!(rc, 2, "{extra:?}: {}", said());
+            assert!(!created(&d), "{extra:?}: {:?}", sent(&d));
         }
     }
 
@@ -7018,13 +6887,12 @@ mod tests {
         (rc, d)
     }
 
-    #[test_id(tj5djz7)]
+    #[test_id(torzm0g)]
     #[test]
-    fn a_replacement_from_an_issue_is_applied_unchecked_marked_drafted_and_read_by_the_steward() {
+    fn a_replacement_from_an_issue_is_applied_on_a_match_marked_drafted_with_no_steward_pass() {
         rostered();
-        TEST_BRIEF.with(|b| b.set(Some("brief")));
         let dir = testkit::TempDir::new("bead-issue-replacement");
-        let row = replacing_with("sp-f", "## Build\nthe thing", false);
+        let row = replacing_with("sp-f", "## Build\nthe thing", true);
         let request = row.replacen(
             "\"id\":\"sp-req\"",
             "\"id\":\"sp-req\",\"external_ref\":\"github:o/r#7\"",
@@ -7048,8 +6916,7 @@ mod tests {
             "{sent:?}"
         );
         assert!(
-            sent.iter()
-                .any(|a| a.starts_with("content create Steward pass: sp-f")),
+            !sent.iter().any(|a| a.starts_with("content create")),
             "{sent:?}"
         );
     }
@@ -7125,7 +6992,6 @@ mod tests {
             ("SPIRA_CONCIERGE", Some("1")),
             ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes"))),
         ]);
-        TEST_BRIEF.with(|b| b.set(Some("")));
         TEST_SAID.with(|s| s.borrow_mut().clear());
         let item = serde_json::json!([{"id": "sp-x", "title": title, "issue_type": "task", "description": "old", "labels": ["spira", "plan", "repo:r"], "dependencies": blocks.iter().map(|b| serde_json::json!({"depends_on_id": b, "type": "blocks"})).collect::<Vec<_>>()}]);
         let d = install(vec![
@@ -7562,35 +7428,6 @@ mod tests {
         );
     }
 
-    #[test_id(tvx7c4b)]
-    #[test]
-    fn a_draft_filed_from_its_request_meets_the_steward_for_a_repository_with_a_brief() {
-        use bead::steward::Call;
-        let draft = "## Build\nthe thing\n\nOpen: q; default: d";
-        let notes = format!("### Draft: T\n\n{draft}\n### Framing: x\nwords");
-        briefed();
-        let (rc, d) = file_from_request(&notes, Some((Call::Fits, draft, "")));
-        assert_eq!(rc, 0, "{}", said());
-        assert_eq!(
-            created_body(&d),
-            format!("Drafted by Skuld: sp-req\n\n{draft}")
-        );
-        briefed();
-        let (rc, d) = file_from_request(&notes, Some((Call::FitsWith, draft, "- use it")));
-        assert_eq!(rc, 0, "{}", said());
-        assert_eq!(
-            created_body(&d),
-            format!(
-                "Drafted by Skuld: sp-req\n\n{}",
-                bead::steward::with_section(draft, "- use it")
-            )
-        );
-        briefed();
-        let (rc, d) = file_from_request(&notes, None);
-        assert_eq!(rc, 2);
-        assert!(!created(&d));
-    }
-
     #[test_id(tuo3h8r)]
     #[test]
     fn a_title_the_request_does_not_hold_or_holds_amended_files_nothing() {
@@ -7626,95 +7463,11 @@ mod tests {
         assert!(err.contains("without --body-file"), "{err}");
     }
 
-    #[test_id(tzg2xag)]
-    #[test]
-    fn a_body_already_carrying_its_fits_with_section_is_accepted_once() {
-        let dir = testkit::TempDir::new("bead-steward-sectioned");
-        briefed();
-        let draft = "## Build\nthe thing";
-        let whole = bead::steward::with_section(draft, "- use it");
-        let d = install(vec![
-            (
-                "content show sp-req",
-                0,
-                request_with(Some((bead::steward::Call::FitsWith, draft, "- use it"))),
-            ),
-            ("content create", 0, "sp-new\n"),
-        ]);
-        let body = dir.path().join("whole.md");
-        std::fs::write(&body, &whole).unwrap();
-        assert_eq!(
-            file_as(
-                dir.path(),
-                Some("1"),
-                &[
-                    "--drafted-by",
-                    "sp-req",
-                    "--body-file",
-                    &body.to_string_lossy()
-                ]
-            ),
-            0,
-            "{}",
-            said()
-        );
-        assert_eq!(
-            created_body(&d),
-            format!("Drafted by Skuld: sp-req\n\n{whole}")
-        );
-    }
-
-    #[test_id(t0x3zqh)]
-    #[test]
-    fn a_returned_draft_and_a_redraft_after_a_verdict_are_refused() {
-        use bead::steward::Call;
-        for request in [
-            request_with(Some((Call::Return, "## Build\nthe thing", "- no"))),
-            request_with(Some((Call::Fits, "## Build\nan older thing", ""))),
-        ] {
-            let dir = testkit::TempDir::new("bead-steward-return");
-            briefed();
-            let d = install(vec![
-                ("content show sp-req", 0, request),
-                ("content create", 0, "sp-new\n"),
-            ]);
-            assert_eq!(
-                file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]),
-                2
-            );
-            assert!(!sent(&d).iter().any(|a| a[1] == "create"));
-        }
-    }
-
-    #[test_id(thk3dcv)]
-    #[test]
-    fn an_express_filing_is_admitted_with_no_verdict_and_files_no_pass_of_its_own() {
-        rostered();
-        let dir = testkit::TempDir::new("bead-steward-express");
-        briefed();
-        let d = install(vec![
-            ("content show sp-req", 0, request_with(None)),
-            ("content show sp-new", 0, r#"[{"id":"sp-new"}]"#),
-            ("content create", 0, "sp-new\n"),
-        ]);
-        let args = ["--drafted-by", "sp-req", "--express"];
-        assert_eq!(file_as(dir.path(), Some("1"), &args), 0, "{}", said());
-        let sent = sent(&d);
-        assert!(
-            !sent
-                .iter()
-                .any(|a| a.iter().any(|w| w.starts_with("Steward pass:"))),
-            "its built change is read at its submit: {sent:?}"
-        );
-        assert!(!sent.iter().any(|a| a[0] == "fact"), "{sent:?}");
-    }
-
     #[test_id(t8mwhct)]
     #[test]
     fn the_passes_that_follow_a_contract_fix_filing_are_contract_fixes_and_no_others_are() {
         for fix in [true, false] {
             rostered();
-            briefed();
             let extra: &[&str] = match fix {
                 true => &["--express", "--contract-fix"],
                 false => &["--express"],
@@ -8271,7 +8024,7 @@ mod tests {
 
     #[test_id(tsxtd52)]
     #[test]
-    fn a_steward_returned_draft_names_the_operators_overrule_and_is_not_withdrawn() {
+    fn a_decline_a_steward_return_left_is_withdrawn_like_any_other() {
         let returned = with_metadata(
             request_with(Some((
                 bead::steward::Call::Return,
@@ -8281,16 +8034,8 @@ mod tests {
             &bead::draft_key(bead::DraftMark::Declined, "T"),
             "returned by the steward",
         );
-        let (rc, d) = withdraw(returned, "T", "I disagree");
-        assert_eq!(rc, 2);
-        assert!(said().contains("steward overrule sp-req"), "{}", said());
-        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
-        TEST_SAID.with(|s| s.borrow_mut().clear());
-        let (rc, d) = file_titled_from(returned, "T", &["--drafted-by", "sp-req", "--express"]);
-        assert_eq!(rc, 2, "{}", said());
-        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
-        assert!(said().contains("steward overrule sp-req"), "{}", said());
-        assert!(!said().contains("withdraw-decline"), "{}", said());
+        let (rc, _) = withdraw(returned, "T", "I disagree");
+        assert_eq!(rc, 0, "{}", said());
     }
 
     #[test_id(txsto79)]

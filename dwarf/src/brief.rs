@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bead::source_check;
+use bead::{issue, source_check};
 use spira_config::fact_kind::{self, FactKind};
 
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
@@ -814,7 +814,8 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
             "{{LEDGER_FORMS}}",
             &source_check::LEDGER_FORMS.join("\n    "),
         )
-        .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE);
+        .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
+        .replace("{{ISSUE_RULE}}", issue::RULE);
     for (k, v) in [
         // Ahead of the bead, whose body may quote the placeholder.
         ("CHAIN", &t.chain),
@@ -1420,6 +1421,19 @@ mod tests {
             "work blocked \"work source-verdict show failed: <the read's error line> — retry this pass?\" --default \"retry the pass once show answers\" --to concierge",
         ] {
             assert!(p.contains(said), "{said}\n{p}");
+        }
+    }
+
+    #[test_id(tor8906)]
+    #[test]
+    fn skuld_and_the_source_check_are_told_the_issue_rule_in_the_same_words() {
+        let t = Tokens::default();
+        for runes in [
+            include_str!("../../spira/runes/skuld.md"),
+            include_str!("../../spira/runes/source-check.md"),
+        ] {
+            let p = render_prompt(runes, &t, None);
+            assert!(p.contains(issue::RULE), "{p}");
         }
     }
 

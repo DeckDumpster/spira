@@ -1353,13 +1353,8 @@ mod tests {
         let seconds = "spira_steward_pass_seconds";
         for (title, reads, goal) in [
             (
-                "draft passes by verdict",
-                &[verdicts, "pass=\"draft\"", "verdict"][..],
-                None,
-            ),
-            (
                 "change passes by verdict",
-                &[verdicts, "pass=\"change\"", "verdict"],
+                &[verdicts, "pass=\"change\"", "verdict"][..],
                 None,
             ),
             ("returns overruled", &["spira_steward_overrules"], None),
@@ -1369,20 +1364,15 @@ mod tests {
                 None,
             ),
             (
-                "minutes a draft pass added to an item (goal 3)",
-                &[seconds, "pass=\"draft\"", "/ 60"],
-                Some(3),
-            ),
-            (
                 "minutes a change pass added to an item (goal 10)",
                 &[seconds, "pass=\"change\"", "/ 60"],
                 Some(10),
             ),
             (
-                "drafts that added a mechanism, by what already existed",
+                "changes that added a mechanism, by what already existed",
                 &[
                     verdicts,
-                    "adds_mechanism=\"yes\",product=\"spira\"",
+                    "pass=\"change\",adds_mechanism=\"yes\",product=\"spira\"",
                     "existing",
                 ],
                 None,

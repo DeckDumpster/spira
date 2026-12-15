@@ -35,6 +35,8 @@ pub struct Env {
     pub stamp: fn(&[PathBuf]) -> String,
     /// What `intake.gh`'s observe has read since this process started.
     pub intake_read: std::sync::Mutex<crate::intake_gh::ReadRecord>,
+    /// Held while this process is one of the instances that record shares.
+    pub intake_instance: Option<std::fs::File>,
     /// GitHub, as `intake.gh` reads it: one credential per observe.
     pub gh_http: Box<dyn Fn() -> Box<dyn Http> + Send + Sync>,
     /// The closeout ports, mailing through the program the request pins.
@@ -67,7 +69,10 @@ impl Env {
         };
         let held_run = run_dir.clone();
         let close_lc = lc.clone();
+        let intake_instance = crate::intake_gh::join(&run_dir, std::os::unix::process::parent_id())
+            .map_err(|e| format!("intake.gh's read record cannot be joined: {e}"))?;
         Ok(Env {
+            intake_instance: Some(intake_instance),
             lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
             run_dir,
             clock,

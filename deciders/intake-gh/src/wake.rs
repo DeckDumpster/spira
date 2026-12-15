@@ -105,11 +105,20 @@ fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
         .collect()
 }
 
+/// The earliest due armed that is still ahead.
+fn armed(carry: &Carry, now_ms: u64) -> Option<u64> {
+    [carry.look_at, carry.owed_at]
+        .into_iter()
+        .flatten()
+        .filter(|due| *due > now_ms)
+        .min()
+}
+
 /// Nothing asked: `carry`, and the due still ahead.
 fn waiting(input: &In, carry: Carry) -> Decision<Carry> {
     Decision {
         effects: vec![],
-        next_wake_ms: carry.look_at.filter(|due| *due > input.now_ms),
+        next_wake_ms: armed(&carry, input.now_ms),
         carry,
     }
 }
@@ -147,11 +156,7 @@ fn due_of(carry: &Carry, now_ms: u64) -> Option<u64> {
 /// finds it failing still and spends no retry.
 fn failed(input: &In, mut carry: Carry, key: &str, why: &str, tried: bool) -> Decision<Carry> {
     if !tried && carry.failing.contains_key(key) {
-        return Decision {
-            effects: vec![],
-            next_wake_ms: carry.look_at,
-            carry,
-        };
+        return waiting(input, carry);
     }
     record_failure(&mut carry.failing, key, "", why, input.now_ms);
     carry.look_at = due_of(&carry, input.now_ms);
@@ -161,15 +166,25 @@ fn failed(input: &In, mut carry: Carry, key: &str, why: &str, tried: bool) -> De
     let published = carry.watch.pass(NAME, held, input.now_ms);
     Decision {
         effects: published.map(Effect::Publish).into_iter().collect(),
-        next_wake_ms: carry.look_at,
+        next_wake_ms: armed(&carry, input.now_ms),
         carry,
     }
 }
 
 pub fn woke(input: &In) -> Decision<Carry> {
     let mut carry = input.carried.clone();
-    let cause = carry.look_at.is_some_and(|due| due <= input.now_ms)
+    // A due is taken once: the wakes heard while its read is out ask offline.
+    let reading = carry
+        .reading
+        .is_some_and(|at| input.now_ms < at.saturating_add(OBSERVE_DEADLINE_MS));
+    let reached = |due: Option<u64>| !reading && due.is_some_and(|due| due <= input.now_ms);
+    let whole = reached(carry.look_at)
         || input.delivered.iter().any(|k| k.starts_with(FORGE_KEY_PREFIX));
+    let catch_up = !whole && reached(carry.owed_at);
+    let cause = whole || catch_up;
+    if cause {
+        carry.owed_at = None;
+    }
     let refs = input
         .facts
         .map_err(str::to_string)
@@ -184,7 +199,8 @@ pub fn woke(input: &In) -> Decision<Carry> {
         seen: carry.seen.clone(),
         untrusted: carry.untrusted.clone(),
         open: carry.open.clone(),
-        offline: !cause,
+        offline: !whole,
+        catch_up,
         owed: carry.failing.keys().filter(|k| k.contains('/')).cloned().collect(),
         no_start: carry.failing.contains_key(OBSERVE_FAILING),
         settled: rows_given(input).map_or(vec![], |rows| settled(&refs, &rows)),
@@ -195,7 +211,11 @@ pub fn woke(input: &In) -> Decision<Carry> {
         NAME,
         &carry.watch.published,
     );
+    if cause {
+        carry.reading = Some(input.now_ms);
+    }
     Decision {
+        next_wake_ms: armed(&carry, input.now_ms),
         effects: vec![Effect::Probe(Request {
             name: OBSERVE.into(),
             key: OBSERVE.into(),
@@ -203,16 +223,24 @@ pub fn woke(input: &In) -> Decision<Carry> {
             deadline_ms: OBSERVE_DEADLINE_MS,
         })],
         carry,
-        next_wake_ms: None,
     }
 }
 
 /// Whether the observe asked with `input` had a cause to read GitHub.
-fn asked_whole(input: &str) -> bool {
-    !serde_json::from_str::<ObserveIn>(input).is_ok_and(|ask| ask.offline)
+fn asked_to_read(input: &str) -> bool {
+    !serde_json::from_str::<ObserveIn>(input).is_ok_and(|ask| ask.offline && !ask.catch_up)
 }
 
 pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
+    let read_ended = asked.name == OBSERVE && asked_to_read(&asked.input);
+    let mut carry = input.carried.clone();
+    if read_ended {
+        carry.reading = None;
+    }
+    let input = &Input {
+        carried: &carry,
+        ..*input
+    };
     let carry = input.carried;
     if let Some((ext_ref, refusal)) = refusal_of(asked, outcome, input.now_ms) {
         let mut next = carry.clone();
@@ -240,17 +268,25 @@ pub fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry>
             carry: carry.clone(),
             next_wake_ms: None,
         },
+        // The restart reset what the observe has read, so only a retry's due needs arming again.
+        (OBSERVE, _) if lost => {
+            let mut next = carry.clone();
+            if read_ended && next.look_at.is_some_and(|due| due <= input.now_ms) {
+                next.look_at = Some(input.now_ms + 1);
+            }
+            waiting(input, next)
+        }
         (OBSERVE, Outcome::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
             Ok(snap) => judged(input, &snap),
             Err(_) => unchanged(input),
         },
         (OBSERVE, Outcome::Failed(why)) => {
             let why = format!("{OBSERVE} failed: {why}");
-            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_whole(&asked.input))
+            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_to_read(&asked.input))
         }
         (OBSERVE, Outcome::TimedOut { lost_at_restart: false }) => {
             let why = format!("{OBSERVE} gave no answer within {OBSERVE_DEADLINE_MS} ms");
-            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_whole(&asked.input))
+            failed(input, carry.clone(), OBSERVE_FAILING, &why, asked_to_read(&asked.input))
         }
         (_, Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false }) => {
             waiting(input, carry.clone())
@@ -336,6 +372,15 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     }
     if moved {
         next.look_at = due_of(&next, input.now_ms);
+        // A retry that fell due while a catch-up was out has not been tried.
+        let passed = carry.look_at.is_some_and(|due| due <= input.now_ms);
+        if snap.offline && next.reading.is_none() && passed {
+            next.look_at = Some(input.now_ms + 1);
+        }
+    }
+    // The read the observe owes is made by the run of its own due, never by the run that asked.
+    if snap.owes && next.reading.is_none() && next.owed_at.is_none() {
+        next.owed_at = Some(input.now_ms + 1);
     }
     let scope = input
         .config
@@ -406,7 +451,11 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
         next_wake_ms: if uncovered {
             Some(input.now_ms)
         } else {
-            next.look_at.filter(|at| !idle || *at > input.now_ms)
+            // A due passed while its read is out waits for that read's answer.
+            let look = next
+                .look_at
+                .filter(|at| *at > input.now_ms || (!idle && next.reading.is_none()));
+            [look, next.owed_at].into_iter().flatten().min()
         },
         carry: next,
     }
