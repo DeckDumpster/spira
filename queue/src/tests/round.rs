@@ -6892,7 +6892,28 @@ fn a_plain_eject_and_a_batcher_red_eject_on_the_real_rules_are_refused_while_pas
     );
     assert_eq!(real_batch_state(&t, &batch), "CI_RUNNING");
     assert_eq!(t.lc.bead_row("sp-b").unwrap().state, "IN_DELIVERY");
+    assert!(kv_of(&t, "round")["members"].contains("sp-b"));
+    assert_eq!(t.scripts.stop_round_legs_calls.get(), 0);
     assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
+}
+
+#[test_id(tc4mj8s)]
+#[test]
+fn a_known_red_eject_the_lifecycle_refuses_names_its_refusal_and_does_not_offer_itself_again() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    t.lc.eject_answer
+        .set(Some((3, "refused: Some(StackTarget)")));
+    assert_eq!(
+        red_eject_beside_pass(&t, &batch, "sp-b"),
+        crate::ops::FAIL,
+        "{}",
+        t.err()
+    );
+    let e = t.err();
+    assert!(e.contains("spira-lc eject-member refused"), "{e}");
+    assert!(e.contains("StackTarget"), "{e}");
+    assert!(!e.contains("records it and stops the pass"), "{e}");
 }
 
 #[test_id(t7ct4ua)]

@@ -123,6 +123,52 @@ fn a_known_red_eject_on_a_running_pass_lets_the_next_pass_start_and_refuses_the_
     );
 }
 
+#[test_id(tz6rn1w)]
+#[test]
+fn the_eject_member_verb_takes_known_red_only_from_its_flag_on_a_running_pass() {
+    let r = Rig::new();
+    open_round(&r);
+    let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
+    let started = BatchEvent {
+        expect: BatchState::Open,
+        version: rec.value.row.version,
+        kind: BatchEventKind::PassStarted {
+            n: 1,
+            head: "h1".into(),
+        },
+        actor: "test".into(),
+    };
+    r.s.batch_event_with("b-1", &started, AT + 10, &r.req(), None)
+        .unwrap();
+    let eject = |flag: &[&str]| {
+        let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
+        let version = rec.value.row.version.to_string();
+        let mut args = vec![
+            "eject-member",
+            "b-1",
+            "--bead-id",
+            "sp-a",
+            "--expect",
+            "CI_RUNNING",
+            "--version",
+            &version,
+            "--actor",
+            "queue",
+            "--reason",
+            "red",
+        ];
+        args.extend_from_slice(flag);
+        r.lc(&args)
+    };
+    let (code, out) = eject(&[]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("PassRunning"), "{out}");
+    assert_eq!(r.state("sp-a"), BeadState::InDelivery);
+    let (code, out) = eject(&["--known-red"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(r.state("sp-a"), BeadState::Certified);
+}
+
 pub(super) fn eject_prerequisite(r: &Rig) -> (i32, String) {
     let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
     r.lc(&[
