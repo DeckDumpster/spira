@@ -303,6 +303,7 @@ fn land() -> i32 {
         bus: Default::default(),
         start,
         pid,
+        sink: landing_pass::telemetry::sink(),
         swept: Cell::new(0),
         swept_conflict: Cell::new(0),
         settled_from_memory: Cell::new(0),

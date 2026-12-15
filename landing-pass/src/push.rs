@@ -425,6 +425,7 @@ fn land(p: &Pass, w: &Walk, br: &str, bead: &BeadRow, mut tip: String) {
             p.lib.event("bead.landed", id, &format!("landed {br} on {name}'s {}", w.base), &format!("merged as {short} from {tip}"));
             w.unjudge(br);
             w.landed_any.set(true);
+            crate::telemetry::landed_at(&p.sink, name, p.clock.now());
         }
         Landed::MergedUnpushed { blocked } => {
             p.git.tree_reset_hard(&w.land, &w.base_fq);

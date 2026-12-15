@@ -45,6 +45,26 @@ pub fn moved(sink: &MetricsSink, n: u64) {
     );
 }
 
+fn time_of(sink: &MetricsSink, name: &'static str, repo: &str, at: u64) {
+    sink.push(
+        &[metrics::Point::Gauge {
+            name,
+            value: at as f64,
+        }],
+        &[("repo", repo)],
+    );
+}
+
+/// A landing `repo` made at `at`, epoch seconds.
+pub fn landed_at(sink: &MetricsSink, repo: &str, at: u64) {
+    time_of(sink, "spira_landing_last_at", repo, at);
+}
+
+/// When the oldest SUBMITTED item of `repo` with no gate entered SUBMITTED, or the pass's own time when none is.
+pub fn ungated_since(sink: &MetricsSink, repo: &str, at: u64) {
+    time_of(sink, "spira_landing_ungated_since", repo, at);
+}
+
 /// One send-back of the test code reviewer the gate judge found wrong.
 pub fn wrong_send_back(sink: &MetricsSink) {
     sink.push(
