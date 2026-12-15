@@ -344,30 +344,8 @@ fn the_overrule_note_after_the_last_draft_stays_out_of_the_filed_body() {
     let request = w.create("Ask");
     w.row(&request, &["--ready"]);
     w.session_note(&request, ALONE);
-    let verdict = bead::steward::Verdict {
-        call: bead::steward::Call::Return,
-        draft: bead::steward::digest(ALONE_BODY),
-        text: "no".into(),
-    };
-    for (mark, value) in [
-        (bead::DraftMark::Verdict, verdict.encode()),
-        (bead::DraftMark::Declined, "returned by the steward".into()),
-    ] {
-        let pair = format!("{}={value}", bead::draft_key(mark, "Alone"));
-        w.lc(&["content", "update", &request, "--set-metadata", &pair]);
-    }
-    w.matched(&request, ALONE, "Alone");
-    let ruling = w.create("ruling");
-    w.row(&ruling, &["--ready"]);
     w.answered("sp-ask1", "file it as written");
-    let (code, said) = w.overrule(&[
-        &request,
-        "file it as written",
-        "--ask",
-        "sp-ask1",
-        "--ruling-item",
-        &ruling,
-    ]);
+    let (code, said) = w.overrule(&[&request, "file it as written", "--ask", "sp-ask1"]);
     assert_eq!(code, Some(0), "{said}");
     assert!(w.notes_of(&request).contains("Steward return overruled by"));
 

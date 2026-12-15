@@ -46,7 +46,6 @@ kinds! {
     STEWARD_WANTED = "steward-wanted",
     STEWARD_SKIPPED = "steward-skipped",
     STEWARD_LANDED = "steward-landed",
-    STEWARD_OVERRULE = "steward-overrule",
     STEWARD_AMENDMENT = "steward-amendment",
 }
 
@@ -69,7 +68,6 @@ impl FactKind {
                 | REJECTION
                 | CHECK_WAIVED_DISABLED
                 | STEWARD_VERDICT
-                | STEWARD_OVERRULE
         )
     }
 }
@@ -128,8 +126,7 @@ mod tests {
                 "send-back",
                 "rejection",
                 "check-waived-disabled",
-                "steward-verdict",
-                "steward-overrule"
+                "steward-verdict"
             ]
         );
     }

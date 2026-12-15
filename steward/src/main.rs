@@ -2,7 +2,7 @@
 
 use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] [--draft <title>] [--ruling-item <item-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -96,7 +96,7 @@ fn overrule_verb(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return rule::CANNOT_TELL;
     };
-    let known = ["--ask", "--draft", "--ruling-item"];
+    let known = ["--ask"];
     if item.starts_with("--")
         || rest.len() % 2 != 0
         || rest.iter().step_by(2).any(|f| !known.contains(&f.as_str()))
@@ -116,19 +116,10 @@ fn overrule_verb(args: &[String]) -> i32 {
         item,
         why,
         ask: flag(rest, "--ask"),
-        draft: flag(rest, "--draft"),
-        ruling_item: flag(rest, "--ruling-item"),
     };
-    match overrule::run(&real, &real.repo, request) {
-        Ok(branch) if branch.is_empty() => {
+    match overrule::run(&real, request) {
+        Ok(()) => {
             println!("overruled: the drafts of {item} are admitted past the source check; no ruling is written to the brief");
-            0
-        }
-        Ok(branch) => {
-            println!(
-                "overruled: {item} is admitted; the ruling is submitted on {branch} to the queue of {}",
-                real.repo
-            );
             0
         }
         Err(f) => {

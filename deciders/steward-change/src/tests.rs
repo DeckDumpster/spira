@@ -96,14 +96,13 @@ fn snap(items: Vec<Item>) -> Snapshot {
     }
 }
 
-/// Item `a`, its tip unreadable past its deadline: the one condition the row holds.
+/// Item `a`, its tip unreadable: the one condition the row holds.
 fn blind() -> Snapshot {
     Snapshot {
         unreadable: vec!["a".into()],
         blind: vec![Blind {
             id: "a".into(),
             tip: TIP.into(),
-            due_ms: 1_000,
             error: "refused".into(),
         }],
         ..Snapshot::default()
@@ -313,11 +312,11 @@ fn a_landed_item_with_no_pass_at_its_tip_is_owed_one() {
 
 #[test_id(t6scdmb)]
 #[test]
-fn a_tip_past_its_deadline_with_no_verdict_holds_and_publishes_nothing_and_its_pass_is_dispatched() {
+fn a_tip_with_no_verdict_holds_and_publishes_nothing_and_its_pass_is_dispatched() {
     let d = looked(&snap(vec![item("a")]), &carried(7), 1_000);
     assert!(published(&d).is_empty() && d.carry.watch.held.is_empty());
     assert_eq!(acts(&d)[0].1, Action::Dispatch(item("a")));
-    assert_eq!(d.next_wake_ms, None, "no deadline wakes the row");
+    assert_eq!(d.next_wake_ms, None, "a missing verdict wakes nothing");
 }
 
 #[test_id(t1jo95w)]
@@ -331,13 +330,12 @@ fn a_condition_held_for_an_item_is_cleared_once_its_tip_is_read() {
 
 #[test_id(t5qa3sp)]
 #[test]
-fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_before() {
+fn an_unreadable_in_flight_tip_is_held_once_its_grace_runs_out_and_stays_owing_before() {
     let mut s = snap(vec![]);
     s.unreadable = vec!["u".into()];
     s.blind = vec![Blind {
         id: "u".into(),
         tip: "t".into(),
-        due_ms: 500,
         error: "refused".into(),
     }];
     let grace = Config { grace_ms: 1_000 };
@@ -345,7 +343,7 @@ fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_
     assert!(published(&early).is_empty());
     assert_eq!(early.carry.owing, ["u"]);
     assert_eq!(early.next_wake_ms, Some(1_100));
-    let due = looked_under(&grace, &s, &early.carry, 500);
+    let due = looked_under(&grace, &s, &early.carry, 1_099);
     assert!(published(&due).is_empty(), "the grace still runs");
     assert_eq!(due.next_wake_ms, Some(1_100));
     let late = looked_under(&grace, &s, &due.carry, 1_100);
@@ -361,7 +359,7 @@ fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_
 fn an_unreadable_tips_line_quotes_the_read_error_and_says_the_verdict_owed_is_unknown() {
     let s: Snapshot = serde_json::from_value(serde_json::json!({
         "unreadable": ["u"],
-        "blind": [{"id": "u", "tip": "t", "due_ms": 500, "error": "dial 3307:\n refused P1"}],
+        "blind": [{"id": "u", "tip": "t", "error": "dial 3307:\n refused P1"}],
     }))
     .unwrap();
     let late = looked(&s, &carried(7), 500);

@@ -1357,7 +1357,6 @@ mod tests {
                 &[verdicts, "pass=\"change\"", "verdict"][..],
                 None,
             ),
-            ("returns overruled", &["spira_steward_overrules"], None),
             (
                 "landed user-facing changes with and without captures",
                 &["spira_steward_landed", "captures"],

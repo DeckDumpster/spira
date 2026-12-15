@@ -637,10 +637,6 @@ pub(crate) mod tests {
         let mut env = env(root.path(), &Arc::default());
         env.proc = Arc::new(Ahead);
         env.lc = spira_store::lc_call::LcClient::over(Arc::new(Store), true);
-        env.pins = Box::new(|k| match k {
-            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
-            _ => Err(format!("{k} is not pinned here")),
-        });
         let since = NOW_MS / 1000 - 60;
         let asked = Asked {
             flying: vec![Row {
@@ -685,10 +681,6 @@ pub(crate) mod tests {
         let root = testkit::TempDir::new("git-steward-blind");
         let mut env = env(root.path(), &Arc::default());
         env.lc = spira_store::lc_call::LcClient::over(Arc::new(Store), true);
-        env.pins = Box::new(|k| match k {
-            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
-            _ => Err(format!("{k} is not pinned here")),
-        });
         let asked = Asked {
             flying: vec![Row {
                 bead_id: "sp-gone".into(),
@@ -737,10 +729,6 @@ pub(crate) mod tests {
         let kept = Arc::new(std::sync::Mutex::new(vec![]));
         let mut env = env(root.path(), &Arc::default());
         env.lc = spira_store::lc_call::LcClient::over(Arc::new(Kept(kept.clone())), true);
-        env.pins = Box::new(|k| match k {
-            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
-            _ => Err(format!("{k} is not pinned here")),
-        });
         let item = steward_change::Item {
             id: "sp-landed".into(),
             tip: TIP.into(),

@@ -20,7 +20,7 @@ const DECLARATION: &str = include_str!("../task.toml");
 const GRACE: &str = "SPIRA_RECONCILER_GRACE_SECS";
 /// Not the shipped grace, so a constant standing in for the key would not pass.
 const GRACE_MS: u64 = 600_000;
-const CONFIG: &[(&str, &str)] = &[(sc::DEADLINE_KEY, "7200"), (GRACE, "600")];
+const CONFIG: &[(&str, &str)] = &[(GRACE, "600")];
 
 /// The store's facts, its row of the owed item marked LANDED at a tip: the served fixture cannot
 /// take an item into LANDED, which asks a content store it does not have.
@@ -142,7 +142,7 @@ fn the_directory_alone_declares_the_two_requests_the_wakes_the_reads_and_no_peri
     assert_eq!(declared.effects, [sc::OBSERVE, sc::ACT]);
     assert_eq!(declared.wakes, ["lifecycle/", "planning/", "facts/"]);
     assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/"]);
-    assert_eq!(declared.keys, [sc::DEADLINE_KEY, GRACE]);
+    assert_eq!(declared.keys, [GRACE]);
     assert_eq!(
         declared.period, None,
         "a task runs on a cause, not on a period"
@@ -227,8 +227,8 @@ struct Refusing {
 }
 
 impl Refusing {
-    /// The store starts refusing, and the tip's steward deadline is `due_ms`.
-    fn due(due_ms: u64) -> Refusing {
+    /// The observe's store starts refusing.
+    fn new() -> Refusing {
         let up = Arc::new(AtomicBool::new(false));
         let store = up.clone();
         let observe = move |_: &str| {
@@ -249,7 +249,6 @@ impl Refusing {
                     blind: vec![sc::Blind {
                         id: "sp-a".into(),
                         tip: TIP.into(),
-                        due_ms,
                         error: REFUSED.into(),
                     }],
                     ..sc::Snapshot::default()
@@ -328,7 +327,7 @@ impl Refusing {
 #[test_id(ts67sww)]
 #[test]
 fn a_tip_read_again_inside_the_grace_is_never_published() {
-    let mut row = Refusing::due(0);
+    let mut row = Refusing::new();
     row.woken(0, false);
     assert_eq!(row.published(), []);
     row.woken(GRACE_MS / 10, true);
@@ -340,7 +339,7 @@ fn a_tip_read_again_inside_the_grace_is_never_published() {
 #[test_id(t5dltvu)]
 #[test]
 fn a_tip_refused_on_every_observe_for_the_grace_is_published_once_on_the_wake_at_its_end() {
-    let mut row = Refusing::due(0);
+    let mut row = Refusing::new();
     row.woken(0, false);
     row.woken(GRACE_MS / 3, false);
     row.woken(GRACE_MS / 2, false);
@@ -360,7 +359,7 @@ fn a_tip_refused_on_every_observe_for_the_grace_is_published_once_on_the_wake_at
 #[test_id(tadpxe2)]
 #[test]
 fn a_good_read_starts_the_grace_over_from_the_next_refused_one() {
-    let mut row = Refusing::due(0);
+    let mut row = Refusing::new();
     row.woken(0, false);
     row.woken(GRACE_MS / 6, true);
     row.woken(GRACE_MS / 2, false);
@@ -370,19 +369,6 @@ fn a_good_read_starts_the_grace_over_from_the_next_refused_one() {
     assert_eq!(row.published(), []);
     row.until(second_ends);
     row.assert_published_once_at(second_ends);
-}
-
-#[test_id(tqb0vag)]
-#[test]
-fn a_tip_refused_past_the_grace_waits_for_its_steward_deadline() {
-    let due = 2 * GRACE_MS;
-    let mut row = Refusing::due(due);
-    row.woken(0, false);
-    row.woken(GRACE_MS + 1, false);
-    row.until(due - 1);
-    assert_eq!(row.published(), []);
-    row.until(due);
-    row.assert_published_once_at(due);
 }
 
 /// One in-flight tip, then the same item landed with its pass filed and no verdict ever given,

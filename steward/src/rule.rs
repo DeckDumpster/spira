@@ -37,10 +37,6 @@ pub struct ItemRecord {
     pub held_by: Option<String>,
     /// Lifecycle holds (ask, wait, manual, poison): the queue certifies no held row.
     pub holds: Vec<String>,
-    /// The tip its work was submitted at.
-    pub tip: Option<String>,
-    /// Why it is in its state.
-    pub reason: Option<String>,
 }
 
 /// The item's row in `spira-lc list --ids`'s JSON.
@@ -59,8 +55,6 @@ pub fn parse_item(json: &str, id: &str, now: i64) -> Result<Option<ItemRecord>, 
         state: row.state,
         held_by: v["takeover"]["by"].as_str().map(String::from).or(leased),
         holds: row.holds,
-        tip: row.tip,
-        reason: row.reason,
     }))
 }
 
@@ -347,8 +341,6 @@ mod tests {
                     state: "READY".into(),
                     held_by: None,
                     holds: Vec::new(),
-                    tip: None,
-                    reason: None,
                 }),
                 foreign: 0,
                 queue_fails: false,

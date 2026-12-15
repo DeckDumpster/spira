@@ -26,8 +26,6 @@ pub struct Looking<'a> {
     pub run: &'a Path,
     pub repo_of: &'a RepoOf<'a>,
     pub git: &'a Git<'a>,
-    /// `SPIRA_STEWARD_DEADLINE_SECS`.
-    pub allowed_secs: u64,
     pub now_secs: i64,
 }
 
@@ -36,7 +34,6 @@ pub fn looking<T>(
     env: &crate::env::Env,
     with: impl FnOnce(&Looking) -> Result<T, String>,
 ) -> Result<T, String> {
-    let allowed = (env.pins)(deciders::steward_change::DEADLINE_KEY)?;
     let bound = spira_config::bounded::CALL_TIMEOUT_SECS
         .parse()
         .map(std::time::Duration::from_secs)
@@ -47,12 +44,6 @@ pub fn looking<T>(
         run: &env.run_dir,
         repo_of: &*env.checkout_of,
         git: &git,
-        allowed_secs: allowed.trim().parse().map_err(|_| {
-            format!(
-                "{} is not a valid value: {allowed:?}",
-                deciders::steward_change::DEADLINE_KEY
-            )
-        })?,
         now_secs: (env.clock.now_ms() / 1000) as i64,
     })
 }
@@ -277,11 +268,9 @@ pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
     let mut snap = Snapshot::default();
     for row in &asked.flying {
         if let Err(error) = at.in_flight(row, asked, &mut snap) {
-            let since = row.since.unwrap_or_default().max(0) as u64;
             snap.blind.push(Blind {
                 id: row.bead_id.clone(),
                 tip: row.tip.clone().unwrap_or_default(),
-                due_ms: (since + at.allowed_secs) * 1000,
                 error,
             });
             snap.unreadable.push(row.bead_id.clone());
