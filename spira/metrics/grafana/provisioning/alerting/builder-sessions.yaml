@@ -48,9 +48,10 @@ groups:
               refId: A
               instant: true
               expr: |-
-                (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc"}[24h]))
+                ((sum by (bead, rune) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc"}[24h]))
                   unless on (bead) sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status=~"submitted|closed"}[24h])))
-                unless on (bead) (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status="timeout"}[24h])) > 1)
+                  unless on (bead) (sum by (bead) (count_over_time(spira_tsd_value{tsd_family="dwarf-session",tsd_field="rc",status="timeout"}[24h])) > 1))
+                unless on (bead) label_replace(sum by (key) (count_over_time(spira_tsd_value{tsd_family="bead-stage",tsd_field="seq",machine="bead",applied="true",to_state=~"LANDED|SUPERSEDED|DROPPED|DONE"}[24h])), "bead", "$1", "key", "(.+)")
           - refId: C
             datasourceUid: __expr__
             model:
@@ -64,5 +65,5 @@ groups:
           spira_rule: spira-builder-sessions-not-submitting
           spira_escalate_after: 1h
         annotations:
-          summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} builder sessions in 24 hours and no submit; triage tells the cause apart, the others being sop-policy-blocked-revert and sop-recur-bead-defer-until-checkpoint'
+          summary: '{{ $labels.bead }} has had {{ printf "%.0f" $values.A.Value }} {{ $labels.rune }} sessions in 24 hours and no submit; triage tells the cause apart, the others being sop-policy-blocked-revert and sop-recur-bead-defer-until-checkpoint'
           runbook: sop-escalation-staleness-wall-burn

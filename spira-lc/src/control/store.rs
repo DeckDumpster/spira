@@ -773,6 +773,7 @@ impl<B: Backend> Store<B> {
         for id in audited_ids(els) {
             t = t.or_put(&entry(id), history_value(id, els, None)?);
         }
+        t = self.index_newest(t, then, planned_at)?;
         let r = self.contract.txn(&t, &sub)?;
         state_store::phases::step("publish");
         if r.succeeded && !r.already_applied {

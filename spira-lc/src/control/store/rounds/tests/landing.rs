@@ -382,3 +382,52 @@ fn a_content_on_base_landing_enqueues_one_closeout() {
     assert_eq!(r.state("sp-a"), BeadState::Landed);
     assert_eq!(r.s.gh_closeouts().unwrap().len(), 1);
 }
+
+#[test_id(tzgmims)]
+#[test]
+fn a_round_at_the_member_cap_is_cut_and_landed_over_older_newest_audit_entries() {
+    let r = Rig::new();
+    let members: Vec<(String, String)> = (0..state_store::limits::MAX_CUT_MEMBERS)
+        .map(|n| (format!("sp-m{n:02}"), T1.to_string()))
+        .collect();
+    for (id, tip) in &members {
+        r.certified(id, tip);
+    }
+    let older = ["IN_DELIVERY", "LANDED"]
+        .iter()
+        .flat_map(|state| (0..8).map(move |n| keys::newest_audit(state, 1, &format!("sp-old{n}"))))
+        .fold(state_store::Txn::new(), |t, key| {
+            let entry = serde_json::json!({ "at": 1, "bead": "sp-old" });
+            t.put(&key, state_store::Object::new(entry))
+        });
+    r.s.contract().txn(&older, &r.req()).unwrap();
+
+    let p = r.s.plan_cut(&r.cut_spec(&members)).unwrap();
+    let Ran::Done { applied, .. } = r.s.run_planned(p, &r.req(), "cut").unwrap() else {
+        panic!("the cut did not run");
+    };
+    assert!(applied.iter().all(|a| *a), "{applied:?}");
+    let version = r.s.batch("b-1").unwrap().unwrap().1.value.row.version;
+    batch_event(
+        &r,
+        BatchState::Open,
+        version,
+        BatchEventKind::CiStarted { run: "r1".into() },
+    );
+    batch_event(
+        &r,
+        BatchState::CiRunning,
+        version + 1,
+        BatchEventKind::Green,
+    );
+    let req = r.req();
+    let p =
+        r.s.plan_land("b-1", &fast_forward(version + 2), AT, &req)
+            .unwrap();
+    let Ran::Done { applied, .. } = r.s.run_planned(p, &req, "land").unwrap() else {
+        panic!("the landing did not run");
+    };
+    assert!(applied.iter().all(|a| *a), "{applied:?}");
+    let (_, newest) = r.s.newest_audit_into(0, "LANDED").unwrap().unwrap();
+    assert_eq!(newest, members.last().unwrap().0);
+}

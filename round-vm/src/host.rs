@@ -449,6 +449,22 @@ pub struct LocalRemote {
     pub home: PathBuf,
 }
 
+/// A signalled pass's bounds: the containers' removal, then the results' copy.
+pub struct SignalBounds {
+    pub reap: Duration,
+    pub copy_by: Instant,
+}
+
+impl SignalBounds {
+    /// A hung removal leaves the copy a third of what is left.
+    fn until(deadline: Instant, now: Instant) -> Self {
+        SignalBounds {
+            reap: deadline.saturating_duration_since(now) * 2 / 3,
+            copy_by: deadline,
+        }
+    }
+}
+
 impl LocalRemote {
     pub(crate) fn script(job: &BatchJob) -> &'static str {
         if job.ci_entry.is_some() {
@@ -636,16 +652,27 @@ impl LocalRemote {
         scratch: &Path,
         deadline: Instant,
     ) {
+        let bounds = SignalBounds::until(deadline, Instant::now());
+        self.end_signalled_pass_within(owner, results_dir, scratch, bounds);
+    }
+
+    /// [`Self::end_signalled_pass`] with its bounds given. The copy returns as soon as it is done.
+    pub fn end_signalled_pass_within(
+        &self,
+        owner: u32,
+        results_dir: &Path,
+        scratch: &Path,
+        bounds: SignalBounds,
+    ) {
         let ours = self.pass_owner() == Some(owner);
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
-        let reap_within = deadline.saturating_duration_since(Instant::now()) * 2 / 3;
-        self.halt(Some(owner), true, Some(reap_within));
+        self.halt(Some(owner), true, Some(bounds.reap));
         if ours {
             let home = std::sync::Arc::new(LocalRemote {
                 home: self.home.clone(),
             });
-            match crate::run::salvage_results(home, "", results_dir, scratch, deadline.saturating_duration_since(Instant::now())) {
+            match crate::run::salvage_results(home, "", results_dir, scratch, bounds.copy_by.saturating_duration_since(Instant::now())) {
                 Some(n) => eprintln!("round-vm run: salvaged {n} suite result(s) from the host pass before stopping it"),
                 None => eprintln!("round-vm run: the host pass's results could not be copied; they stay under {}", self.home.display()),
             }
@@ -1968,6 +1995,16 @@ mod tests {
             "round-vm: PHASE entry\n"
         );
         assert!(!home.join(PASS_GROUP_FILE).exists(), "the pass is stopped");
+    }
+
+    #[test_id(tvdo1ps)]
+    #[test]
+    fn a_hung_removal_leaves_the_copy_a_third_of_the_time_left() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let bounds = SignalBounds::until(deadline, now);
+        assert_eq!(bounds.reap, Duration::from_secs(20));
+        assert_eq!(bounds.copy_by, deadline);
     }
 
     #[test_id(tpj36ml)]

@@ -471,6 +471,34 @@ mod idle {
         }
     }
 
+    #[test_id(thm2pne)]
+    #[test]
+    fn the_sweep_indexes_the_newest_audits_of_a_log_written_without_the_index() {
+        let rig = Rig::new();
+        rig.busy("sp-a", AT);
+        let index = || rig.tallied("newest-audit/into/");
+        let written = index();
+        let (held, _) = rig
+            .store
+            .contract()
+            .list(&["newest-audit/"], &state_store::Selector::Everything)
+            .unwrap();
+        for (n, item) in held.iter().enumerate() {
+            let req = state_store::Request::new(&format!("drop-{n}"), "t", "t");
+            rig.store.contract().delete(&item.key, None, &req).unwrap();
+        }
+        assert!(written > 0 && index() == 0, "{written} entries to rebuild");
+        rig.sweep(AT + 5);
+        assert_eq!(index(), written);
+        rig.calls();
+        assert!(rig.store.newest_audit_into(0, "WORKING").unwrap().is_some());
+        let asked = rig.calls();
+        assert!(
+            asked.iter().all(|(_, key, _)| key != EVENTS_PREFIX),
+            "the answer walked the log: {asked:?}"
+        );
+    }
+
     #[test_id(t8gkv1f)]
     #[test]
     fn a_second_sweep_with_no_commit_between_asks_the_store_nothing() {
