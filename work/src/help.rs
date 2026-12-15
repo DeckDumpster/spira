@@ -308,6 +308,24 @@ pub static ENTRIES: &[Entry] = &[
         ],
         refusals: &[],
     },
+    Entry {
+        verb: "issue-match",
+        group: Group::Ask,
+        does: "`show` fetches the images the item is to match, with what the issue says of each, and prints the rule and the render command; otherwise records the pass's one verdict for the tip it was filed for. `none` lets that tip land, `differences <n>` returns the item to REWORK with the list, `cannot-check` keeps it unlanded and tells the Concierge.",
+        when: "Issue-match persona only, for the item its pass names.",
+        args: &[
+            "show",
+            "none   (stdin: `<image> | <render path>`, one line for every image; an image is its URL or `image <k>`)",
+            "differences <n>   (stdin: `<image> | <render path> | <what differs>`, one line each)",
+            "cannot-check   (stdin: which image or state, and why)",
+        ],
+        checks: &[
+            "a render is a `steward render` of this item at this tip",
+            "a `none` renders every image; `differences <n>` has exactly n rows",
+            "the item still waits at the tip the pass names",
+        ],
+        refusals: &[],
+    },
     lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator; a source-check pass defaults to concierge and is refused operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
     Entry {
         verb: "blocked",

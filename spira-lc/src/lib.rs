@@ -207,6 +207,7 @@ mod facts;
 mod followups;
 mod git_evidence;
 mod gitobj;
+mod issue_match;
 mod journal;
 mod mend_watch;
 mod mending;
@@ -404,6 +405,20 @@ fn close_on_land_verb(args: &[String]) -> i32 {
     })
 }
 
+/// Before a caller verb moves a tip, the row of an item naming images says so.
+fn hold_for_match(args: &[String]) -> Option<callers::Answer> {
+    let id = args.first()?;
+    if !matches!(plane::bead(id), Ok(Some(_))) {
+        return None;
+    }
+    let held = issue_match::bind_or_hold(&mut issue_match::Live, id);
+    held.err().map(|e| callers::Answer {
+        code: CANNOT_TELL,
+        stderr: format!("spira-lc: cannot tell whether {id} is held for its issue's images: {e} — nothing changed\n"),
+        ..Default::default()
+    })
+}
+
 /// The verbs [`dispatch`] answers itself, past the control store's.
 const SERVED: &[(&str, Served)] = &[
     ("stats", |_| (0, slow::stats_json())),
@@ -532,6 +547,14 @@ pub fn run_cli() -> i32 {
 
     // The caller verbs proved from the caller's own git checkout (callers.rs; DESIGN.md §2).
     if let Some(verb) = args.first().filter(|v| callers::is_verb(v)) {
+        if matches!(
+            verb.as_str(),
+            "certify" | "resubmit" | "resubmit-submitted" | "retip"
+        ) {
+            if let Some(refusal) = hold_for_match(&args[1..]) {
+                return emit(&args[1..], refusal);
+            }
+        }
         let ans = callers::run(verb, &args[1..], &mut Live);
         return emit(&args[1..], ans);
     }

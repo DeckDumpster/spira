@@ -62,6 +62,7 @@ fn run(
         "split" => cmd_file(bead_id, rest, "split"),
         "verdict" => cmd_verdict(bead_id, rest),
         "source-verdict" => cmd_source_verdict(bead_id, rest, checked),
+        "issue-match" => cmd_issue_match(bead_id, rest),
         "superseded-by" => match crate::cutover::row_prefix() {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
@@ -82,7 +83,7 @@ fn run(
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
-            format!("work: unknown verb {other:?} (want show, note, submit, done, blocked, file-followup, split, superseded-by, stack-on, ack, logs, cite-check, {})", LANE_VERBS.join(", ")),
+            format!("work: unknown verb {other:?} (want show, note, submit, done, blocked, file-followup, split, superseded-by, stack-on, ack, logs, cite-check, issue-match, {})", LANE_VERBS.join(", ")),
         ),
     }
 }
@@ -516,6 +517,10 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = submit_preflight(bead_id, &row, &tip, &actor, true) {
         return refusal;
     }
+    // The hold is on the row before the tip is, so no lander sees the tip without it.
+    if let Err(e) = crate::issue_match::bind(&mut crate::issue_match::Live, bead_id) {
+        return (CANNOT_TELL, format!("cannot tell: work submit: whether {bead_id} names images of its issue: {e}; nothing was submitted"));
+    }
     let run = spira_config::process::cfg("SPIRA_RUN")
         .ok()
         .filter(|r| !r.is_empty())
@@ -630,6 +635,9 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
             return (done.0, format!("{}\nwork submit: the build directory was not recorded ({e}); the gate builds cold", done.1));
         }
     }
+    let done = with_match_pass(done, || {
+        crate::issue_match::file_owed(&mut crate::issue_match::Live, bead_id)
+    });
     if let (0, Some(run)) = (done.0, &run) {
         if !spira_config::proof::failing(run, bead_id)
             .iter()
@@ -667,6 +675,9 @@ pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
         }
         Ok(None) => return (CANNOT_TELL, format!("submit-prepare: no bead row for {id}")),
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
+    }
+    if let Err(e) = crate::issue_match::bind_or_hold(&mut crate::issue_match::Live, id) {
+        return (CANNOT_TELL, format!("cannot tell: submit-prepare: {e}"));
     }
     let (checkout, repo) = match live_ports(id) {
         Ok(p) => p,
@@ -750,6 +761,34 @@ pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
         &ask,
     )
     .verb_answer()
+}
+
+/// A successful submit's answer, naming the match pass it filed. A pass that could not be filed
+/// leaves the tip held, and the hold's deadline files it again.
+fn with_match_pass(
+    done: (i32, String),
+    file: impl FnOnce() -> Result<Option<String>, String>,
+) -> (i32, String) {
+    if done.0 != 0 {
+        return done;
+    }
+    match file() {
+        Ok(None) => done,
+        Ok(Some(pass)) => (
+            0,
+            format!(
+                "{}\nheld for its issue's images: {pass} compares this tip with them",
+                done.1
+            ),
+        ),
+        Err(e) => (
+            0,
+            format!(
+                "{}\nheld for its issue's images; the match pass is not filed yet: {e}",
+                done.1
+            ),
+        ),
+    }
 }
 
 /// A successful submit's answer with its advice appended; the exit code is the submit's own.
@@ -1951,6 +1990,15 @@ fn cmd_source_verdict(
     }
 }
 
+fn cmd_issue_match(bead_id: &str, rest: &[String]) -> (i32, String) {
+    let call = split_reserved(rest);
+    let mut world = crate::issue_match::Live;
+    match crate::issue_match::verb(&mut world, bead_id, &call.args, call.stdin.as_deref()) {
+        Ok(text) => (0, text),
+        Err(refusal) => refusal,
+    }
+}
+
 /// Whether this Done files a pass, which starts `bead.sh`. A review that is refused files
 /// nothing, so its refusal is left to the Done that meets it.
 fn owes_a_source_check_pass(bead_id: &str) -> Result<bool, String> {
@@ -1981,6 +2029,13 @@ fn steward_done_refusal(bead_id: &str) -> Option<(i32, String)> {
         Ok(r) => r,
         Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
     };
+    match spira_config::process::cfg("SPIRA_ISSUE_MATCH_LABEL") {
+        Ok(issue_match) if labels.contains(&issue_match) => {
+            return crate::issue_match::done_refusal(&crate::issue_match::Live, bead_id)
+        }
+        Ok(_) => {}
+        Err(e) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
+    }
     if labels.contains(&source_check) {
         return crate::source_check::unjudged(bead_id, &crate::source_check::Live);
     }
@@ -4762,6 +4817,7 @@ const BOUND_VERBS: &[&str] = &[
     "cite-check",
     "verdict",
     "source-verdict",
+    "issue-match",
 ];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
@@ -4795,7 +4851,13 @@ pub fn brokers_tool(verb: &str) -> bool {
         || LANE_VERBS.contains(&verb)
         || matches!(
             verb,
-            "file-followup" | "split" | "submit" | "ack" | "verdict" | "source-verdict"
+            "file-followup"
+                | "split"
+                | "submit"
+                | "ack"
+                | "verdict"
+                | "source-verdict"
+                | "issue-match"
         )
 }
 
@@ -5046,6 +5108,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("cite-check", ANY),
     ("verdict", &["steward"]),
     ("source-verdict", &[::bead::source_check::RUNE]),
+    ("issue-match", &[crate::issue_match::PERSONA]),
     // `source-verdict show <request>`: the recorded verdicts, read back.
     (LEDGER_READ_OP, ANY),
     // Reads and the operator mailbox.

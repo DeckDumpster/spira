@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=issue-match
+DOC=SPIRA_ISSUE_MATCH_DEADLINE_SECS — Seconds a tip may be held for its issue's images with no verdict before the Concierge is told; it stays unlanded either way.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ISSUE_MATCH_DEADLINE_SECS:=3600}"
+SPIRA_CONF_DEFAULT_EOF

@@ -853,7 +853,8 @@ pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
             &source_check::LEDGER_FORMS.join("\n    "),
         )
         .replace("{{OBSERVATION_RULE}}", source_check::OBSERVATION_RULE)
-        .replace("{{ISSUE_RULE}}", issue::RULE);
+        .replace("{{ISSUE_RULE}}", issue::RULE)
+        .replace("{{ISSUE_MATCH_RULE}}", issue::MATCH_RULE);
     for (k, v) in [
         // Ahead of the bead, whose body may quote the placeholder.
         ("CHAIN", &t.chain),
@@ -1810,7 +1811,7 @@ mod tests {
     #[test_id(t5xpse1)]
     #[test]
     fn a_persona_that_says_it_is_restricted_starts_a_session_that_refuses() {
-        for name in ["skuld", "source-check", "steward"] {
+        for name in ["issue-match", "skuld", "source-check", "steward"] {
             let argv = shipped(name).permission_args(std::path::Path::new("run/scratch/sp-a"));
             assert!(
                 argv.windows(2)
@@ -1829,7 +1830,7 @@ mod tests {
     #[test]
     fn the_enforced_judges_admit_their_reads_and_nothing_that_writes() {
         use crate::persona_tools_tests::allows;
-        for name in ["skuld", "source-check", "steward"] {
+        for name in ["issue-match", "skuld", "source-check", "steward"] {
             let rune = shipped(name);
             let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
             let denied: Vec<String> = rune.denied_tools.split(',').map(str::to_string).collect();
@@ -1938,7 +1939,13 @@ mod tests {
     fn an_enforced_rune_can_run_the_statute_command_its_brief_names() {
         use crate::persona_tools_tests::allows;
         let json = r#"{"law-a":"A"}"#;
-        for name in ["root-cause", "skuld", "source-check", "steward"] {
+        for name in [
+            "issue-match",
+            "root-cause",
+            "skuld",
+            "source-check",
+            "steward",
+        ] {
             let rune = shipped(name);
             let reader = statute_reader(rune.enforced, "rel");
             let brief = render_memories(json, "law-", 120000, "", &reader);
@@ -1949,6 +1956,17 @@ mod tests {
                 .replace("<slug-without-law-prefix>", "a");
             let tools: Vec<String> = rune.tools.split(',').map(str::to_string).collect();
             assert!(allows(&tools, &command), "{name}: {command}");
+        }
+    }
+
+    #[test_id(tm8r8g8)]
+    #[test]
+    fn the_match_pass_is_told_the_rule_its_builder_is_told() {
+        let p = render_prompt(&shipped_rune("issue-match.md"), &Tokens::default(), None);
+        let row = serde_json::json!({"id": "sp-a", "description": "![a](https://x/a.png)", "external_ref": "github:o/r#1"});
+        let builder = match_brief(&row, |_| Err("no request".into()));
+        for said in [&p, &builder] {
+            assert!(said.contains(issue::MATCH_RULE), "{said}");
         }
     }
 

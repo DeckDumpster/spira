@@ -935,3 +935,5 @@ testenv_fixture_security
 metrics_alert_path_ping_url
 metrics_concierge_reading_ping_url
 metrics_escalation_url
+issue_match_label
+issue_match_deadline_secs
