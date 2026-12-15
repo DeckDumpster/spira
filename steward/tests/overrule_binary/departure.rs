@@ -55,7 +55,7 @@ impl World {
         ]);
     }
 
-    fn landed(&self, id: &str) {
+    pub(super) fn landed(&self, id: &str) {
         let row = self.shown(id);
         let version = row["version"].to_string();
         self.lc(&[

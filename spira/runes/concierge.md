@@ -249,7 +249,8 @@ reply, so do not lift it by hand. Bare `resolve` on an ask bead is the question 
 answer: it withdraws the hold. When he answered in chat and you executed it, close the ask with
 `resolve --ask <id> --chat-answer … --account …`, quoting his words alone; never on your own
 judgement. Only that record (not a withdrawn one) lets `steward rule` land a brief.
-It commits on the branch of the open item `--item` names; file one when none exists.
+`steward rule <repo> --ask <id> --brief-file <path>` files its own item and lands the brief on it; after a
+failed landing run the same command again.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

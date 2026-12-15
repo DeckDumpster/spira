@@ -543,6 +543,17 @@ fn a_ruled_brief_reaches_the_landing_ref_on_an_item_of_its_own_and_only_once() {
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("already ruled"), "{said}");
     assert_eq!(added(&items, &w.items()), filed);
+
+    // Landed and its branch gone, the ruling is found by its commit, not judged by today's brief.
+    w.landed(&filed[0]);
+    git(&w.repo(), &["branch", "-D", &format!("spira/{}", filed[0])]);
+    let later = git(&w.repo(), &["show", "main:.spira/product.md"]).replace("A tool.", "A newer.");
+    std::fs::write(w.repo().join(".spira/product.md"), later + "\n").unwrap();
+    git(&w.repo(), &["commit", "-q", "-am", "ruled since"]);
+    let (code, said) = w.rule(&brief);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("already ruled"), "{said}");
+    assert_eq!(added(&items, &w.items()), filed);
 }
 
 #[test_id(ti59am4)]

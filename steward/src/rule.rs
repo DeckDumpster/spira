@@ -479,6 +479,11 @@ pub fn run(p: &dyn OwnItem, repo: &str, ask: &str, brief_text: &str) -> Result<R
     };
     // SUBMITTED first: the branch never holds the commit while a builder can claim the item.
     if let Err(why) = p.hand_over(&item, &draft.commit) {
+        // Only an item a builder could claim is held: a hold on any other refuses the re-run.
+        let row = p.item(&item).ok().flatten();
+        if row.is_some_and(|r| !lc_state::is_claimable(&r.state)) {
+            return Err(not_landed(why));
+        }
         let held = p.hold_own(
             &item,
             &format!("the ruling of ask {ask} is not handed over; `steward rule` releases this"),
@@ -890,6 +895,15 @@ mod tests {
         again.item.as_mut().unwrap().holds = vec!["manual".into()];
         assert_eq!(rule(&again, BRIEF).ok(), Some(submitted()));
         assert!(again.log.borrow().contains(&"release sp-i".into()));
+
+        let past = Fake {
+            filed: Some("sp-i".into()),
+            hand_over_fails: true,
+            ..Fake::answered().item_in("SUBMITTED", None)
+        };
+        assert!(matches!(rule(&past, BRIEF), Err(Failure::NotLanded { .. })));
+        let log = past.log.borrow();
+        assert!(!log.iter().any(|l| l.starts_with("hold ")), "{log:?}");
     }
 
     #[test_id(tn9h30f)]
