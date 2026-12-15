@@ -82,8 +82,27 @@ pub struct SessionDoor {
     accepting: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Runs before a `work submit` is relayed; its refusal is the submit's, and nothing is applied.
-pub type BeforeSubmit = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// The ask a `work submit` is: the attempt that holds it and its identity there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskIdentity {
+    pub attempt: String,
+    pub ask: String,
+}
+
+/// What a step before a `work submit` decided.
+pub enum SubmitStep {
+    /// Relay the submit, as the ask `ask` names when it is one.
+    Relay(Option<AskIdentity>),
+    /// The submit is recorded and not applied: the session reads exit 3 with this text.
+    Recorded(String),
+    /// The submit is refused and nothing was recorded or applied.
+    Refused(String),
+}
+
+/// Runs, with the request's argv, before a `work submit` is relayed.
+pub type BeforeSubmit = Box<dyn Fn(&[String]) -> SubmitStep + Send + Sync>;
+
+const ASK_FLAGS: [&str; 2] = ["--ask-attempt", "--ask-id"];
 
 struct Shared {
     binding: Binding,
@@ -230,10 +249,19 @@ fn relay(shared: &Shared, client: UnixStream) {
     if shared.shut.load(Ordering::SeqCst) {
         return;
     }
-    if let (Some(sync), [work, _, verb, ..]) = (&shared.before_submit, request.argv.as_slice()) {
+    let mut request = request;
+    if let (Some(step), [work, _, verb, ..]) = (&shared.before_submit, request.argv.as_slice()) {
         if work == "work" && verb == "submit" {
-            if let Err(why) = sync() {
-                return reply(&client, REFUSED, &refusal(&shared.binding, &why));
+            match step(&request.argv) {
+                SubmitStep::Relay(None) => {}
+                SubmitStep::Relay(Some(ask)) => match with_ask(&request, &ask) {
+                    Ok(asked) => request = asked,
+                    Err(why) => return reply(&client, CANNOT_TELL, &why),
+                },
+                SubmitStep::Recorded(why) => return reply(&client, REFUSED, &why),
+                SubmitStep::Refused(why) => {
+                    return reply(&client, REFUSED, &refusal(&shared.binding, &why))
+                }
             }
         }
     }
@@ -262,6 +290,33 @@ fn relay(shared: &Shared, client: UnixStream) {
         }
     }
     let _ = (&client).write_all(&answer);
+}
+
+/// The request with the ask's identity added to its argv, after the verb.
+fn with_ask(request: &Request, ask: &AskIdentity) -> Result<Request, String> {
+    let mut argv = request.argv.clone();
+    let at = 3.min(argv.len());
+    let added = [
+        ASK_FLAGS[0].to_string(),
+        ask.attempt.clone(),
+        ASK_FLAGS[1].to_string(),
+        ask.ask.clone(),
+    ];
+    argv.splice(at..at, added);
+    let mut head: serde_json::Value =
+        serde_json::from_str(request.line.trim()).map_err(|e| format!("bad request: {e}"))?;
+    match &mut head {
+        serde_json::Value::Array(_) => head = serde_json::json!(argv),
+        serde_json::Value::Object(o) => {
+            o.insert("argv".into(), serde_json::json!(argv));
+        }
+        _ => return Err("bad request: a request is an argv array or an object".into()),
+    }
+    Ok(Request {
+        line: format!("{head}\n"),
+        argv,
+        body: request.body.clone(),
+    })
 }
 
 fn queued_in(answer: &[u8]) -> Option<String> {
@@ -324,6 +379,9 @@ fn judge_work(b: &Binding, rest: &[String]) -> Result<(), String> {
         return Err(format!(
             "`work {verb}` names {slot}, which is not this session's item"
         ));
+    }
+    if args.iter().any(|a| ASK_FLAGS.contains(&a.as_str())) {
+        return Err("a submit's ask identity is the door's to add, never the session's".into());
     }
     for (i, a) in args.iter().enumerate() {
         let flag_for =
@@ -402,6 +460,10 @@ mod tests {
     /// A service that keeps what each request sent, byte for byte, and answers `answer` to a
     /// `work` request and a bare `queued wr-7` receipt when asked to `file`.
     fn rig(answer: Vec<u8>) -> Rig {
+        rig_before(answer, None)
+    }
+
+    fn rig_before(answer: Vec<u8>, before: Option<BeforeSubmit>) -> Rig {
         let dir = testkit::TempDir::new("session-door");
         let upstream = dir.join("lc.sock");
         let service = UnixListener::bind(&upstream).unwrap();
@@ -430,7 +492,7 @@ mod tests {
             }
         });
         let path = dir.join("door.sock");
-        let door = SessionDoor::open(
+        let door = SessionDoor::open_with(
             &path,
             &upstream,
             Binding {
@@ -438,6 +500,7 @@ mod tests {
                 persona: "builder".into(),
                 is_item_id: Box::new(|s| s.starts_with("sp-")),
             },
+            before,
         )
         .unwrap();
         Rig {
@@ -652,6 +715,83 @@ mod tests {
         let _ = early.read_to_end(&mut said);
         assert!(said.is_empty(), "{said:?}");
         assert!(rig.seen.try_recv().is_err());
+    }
+
+    fn submit() -> Vec<u8> {
+        argv_line(&[
+            "work", "sp-a", "submit", "--tip", "abc", "--actor", "builder",
+        ])
+    }
+
+    #[test_id(t1niswm)]
+    #[test]
+    fn a_submit_that_is_an_ask_is_relayed_with_the_ask_identity_after_its_verb() {
+        let ask = AskIdentity {
+            attempt: "at-1".into(),
+            ask: "ask-1".into(),
+        };
+        let rig = rig_before(
+            answered("queued wr-7", ""),
+            Some(Box::new(move |_| SubmitStep::Relay(Some(ask.clone())))),
+        );
+        send(&rig.path, &submit());
+        let seen = String::from_utf8(rig.seen.recv().unwrap()).unwrap();
+        let argv: Vec<String> = serde_json::from_str(seen.trim()).unwrap();
+        assert_eq!(
+            argv,
+            [
+                "work",
+                "sp-a",
+                "submit",
+                "--ask-attempt",
+                "at-1",
+                "--ask-id",
+                "ask-1",
+                "--tip",
+                "abc",
+                "--actor",
+                "builder"
+            ]
+        );
+    }
+
+    #[test_id(tcxexm9)]
+    #[test]
+    fn a_submit_recorded_and_not_applied_reaches_the_session_as_exit_3_and_never_the_service() {
+        let rig = rig_before(
+            answered("", ""),
+            Some(Box::new(|_| {
+                SubmitStep::Recorded("recorded, not applied".into())
+            })),
+        );
+        let said = refused(&send(&rig.path, &submit()));
+        assert!(said.ends_with("recorded, not applied"), "{said}");
+        let own = argv_line(&["work", "sp-a", "show"]);
+        send(&rig.path, &own);
+        assert_eq!(rig.seen.recv().unwrap(), own, "the submit sent nothing");
+    }
+
+    #[test_id(tut07sy)]
+    #[test]
+    fn a_session_never_names_an_ask_identity_itself() {
+        let rig = rig_before(
+            answered("", ""),
+            Some(Box::new(|_| SubmitStep::Relay(None))),
+        );
+        refused(&send(
+            &rig.path,
+            &argv_line(&[
+                "work",
+                "sp-a",
+                "submit",
+                "--ask-id",
+                "ask-9",
+                "--ask-attempt",
+                "at-9",
+                "--actor",
+                "builder",
+            ]),
+        ));
     }
 
     #[test_id(te68rxy)]

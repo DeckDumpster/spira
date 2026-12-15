@@ -85,6 +85,28 @@ pub struct Placement {
     pub model: String,
 }
 
+/// Where a submit ask stands: only a request that finished applied or refused moves it off
+/// `Unapplied`; a receipt, a sync or a relay never does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AskState {
+    Unapplied,
+    Applied,
+    Refused,
+}
+
+/// One `work submit` a session made, kept on its attempt until its request is answered.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Ask {
+    pub id: String,
+    /// The request exactly as the session made it, sent again unchanged.
+    pub argv: Vec<String>,
+    /// The tip the request names.
+    pub tip: Option<String>,
+    pub state: AskState,
+    /// The `wr-<n>` the service last gave for it.
+    pub receipt: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttemptRow {
     pub attempt_id: String,
@@ -118,9 +140,17 @@ pub struct AttemptRow {
     /// The tip the invocation ended at, once Home has learned it; never changes after.
     #[serde(default)]
     pub tip: Option<String>,
+    /// The submits the session asked for, oldest first.
+    #[serde(default)]
+    pub asks: Vec<Ask>,
 }
 
 impl AttemptRow {
+    /// The latest ask, when it is not yet answered applied or refused.
+    pub fn unapplied_ask(&self) -> Option<&Ask> {
+        self.asks.last().filter(|a| a.state == AskState::Unapplied)
+    }
+
     pub fn reserve(
         attempt_id: impl Into<String>,
         rune: impl Into<String>,
@@ -143,6 +173,7 @@ impl AttemptRow {
             owed: false,
             synced: false,
             tip: None,
+            asks: Vec::new(),
         }
     }
 }
@@ -179,6 +210,15 @@ pub enum AttemptEvent {
     Tip { tip: String },
     /// The final sync answered synced.
     Synced,
+    /// The session asked to submit `argv`; a repeat of the latest unapplied ask is that ask.
+    Ask {
+        argv: Vec<String>,
+        tip: Option<String>,
+    },
+    /// The service gave `receipt` for ask `ask`.
+    Receipt { ask: String, receipt: String },
+    /// Ask `ask`'s request finished applied or refused.
+    Answer { ask: String, applied: bool },
 }
 
 impl AttemptEvent {
@@ -199,6 +239,9 @@ impl AttemptEvent {
             AttemptEvent::Pend => "Pend",
             AttemptEvent::Tip { .. } => "Tip",
             AttemptEvent::Synced => "Synced",
+            AttemptEvent::Ask { .. } => "Ask",
+            AttemptEvent::Receipt { .. } => "Receipt",
+            AttemptEvent::Answer { .. } => "Answer",
         }
     }
 }
@@ -230,6 +273,10 @@ pub enum AttemptRefusal {
     NotPendable,
     /// The attempt already records another tip.
     TipBound { held: String },
+    /// The attempt holds no such ask.
+    NoAsk { ask: String },
+    /// The ask was already answered the other way.
+    AskAnswered { ask: String, state: AskState },
 }
 
 pub struct Applied {
@@ -268,6 +315,20 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
         AttemptEvent::Pend => row.state == AttemptState::Pending,
         AttemptEvent::Tip { tip } => row.tip.as_deref() == Some(tip),
         AttemptEvent::Synced => row.synced,
+        AttemptEvent::Ask { .. } => row.unapplied_ask().is_some(),
+        AttemptEvent::Receipt { ask, receipt } => row
+            .asks
+            .iter()
+            .any(|a| a.id == *ask && a.receipt.as_deref() == Some(receipt)),
+        AttemptEvent::Answer { ask, applied } => row.asks.iter().any(|a| {
+            a.id == *ask
+                && a.state
+                    == if *applied {
+                        AskState::Applied
+                    } else {
+                        AskState::Refused
+                    }
+        }),
     }
 }
 
@@ -346,7 +407,8 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
         }
         AttemptEvent::Pend => {
             refuse_terminal(row)?;
-            if !row.owed || row.synced || row.state == AttemptState::Cancelling {
+            let settled = row.synced && row.unapplied_ask().is_none();
+            if !row.owed || settled || row.state == AttemptState::Cancelling {
                 return Err(AttemptRefusal::NotPendable);
             }
             next.state = AttemptState::Pending;
@@ -361,6 +423,49 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
         AttemptEvent::Synced => {
             refuse_terminal(row)?;
             next.synced = true;
+        }
+        AttemptEvent::Ask { argv, tip } => {
+            refuse_terminal(row)?;
+            next.owed = true;
+            next.asks.push(Ask {
+                id: format!("ask-{}", row.asks.len() + 1),
+                argv: argv.clone(),
+                tip: tip.clone(),
+                state: AskState::Unapplied,
+                receipt: None,
+            });
+        }
+        AttemptEvent::Receipt { ask, receipt } => {
+            refuse_terminal(row)?;
+            let held = next.asks.iter_mut().find(|a| a.id == *ask);
+            let Some(held) = held else {
+                return Err(AttemptRefusal::NoAsk { ask: ask.clone() });
+            };
+            if held.state != AskState::Unapplied {
+                return Err(AttemptRefusal::AskAnswered {
+                    ask: ask.clone(),
+                    state: held.state,
+                });
+            }
+            held.receipt = Some(receipt.clone());
+        }
+        AttemptEvent::Answer { ask, applied } => {
+            refuse_terminal(row)?;
+            let held = next.asks.iter_mut().find(|a| a.id == *ask);
+            let Some(held) = held else {
+                return Err(AttemptRefusal::NoAsk { ask: ask.clone() });
+            };
+            if held.state != AskState::Unapplied {
+                return Err(AttemptRefusal::AskAnswered {
+                    ask: ask.clone(),
+                    state: held.state,
+                });
+            }
+            held.state = if *applied {
+                AskState::Applied
+            } else {
+                AskState::Refused
+            };
         }
         AttemptEvent::Started => {
             refuse_terminal(row)?;
@@ -555,6 +660,84 @@ mod tests {
         assert!(repeats(&disowned, &AttemptEvent::Disown));
         assert_eq!(
             apply(&disowned, &AttemptEvent::Pend),
+            Err(AttemptRefusal::NotPendable)
+        );
+    }
+
+    fn ask(argv: &str) -> AttemptEvent {
+        AttemptEvent::Ask {
+            argv: vec![argv.into()],
+            tip: Some("aaa".into()),
+        }
+    }
+
+    #[test_id(tturu3b)]
+    #[test]
+    fn a_repeated_ask_is_the_latest_unapplied_one_and_a_refused_ask_is_followed_by_a_new_one() {
+        let one = apply(&row(), &ask("submit")).unwrap();
+        assert!(one.owed && one.unapplied_ask().unwrap().id == "ask-1");
+        assert!(repeats(&one, &ask("submit")));
+        let refused = apply(
+            &one,
+            &AttemptEvent::Answer {
+                ask: "ask-1".into(),
+                applied: false,
+            },
+        )
+        .unwrap();
+        assert!(refused.unapplied_ask().is_none() && !repeats(&refused, &ask("submit")));
+        let two = apply(&refused, &ask("submit")).unwrap();
+        assert_eq!(two.unapplied_ask().unwrap().id, "ask-2");
+        assert_eq!(two.asks.len(), 2);
+    }
+
+    #[test_id(t00204j)]
+    #[test]
+    fn a_receipt_never_answers_an_ask_and_an_answer_is_never_reversed() {
+        let one = apply(&row(), &ask("submit")).unwrap();
+        let receipt = AttemptEvent::Receipt {
+            ask: "ask-1".into(),
+            receipt: "wr-3".into(),
+        };
+        let held = apply(&one, &receipt).unwrap();
+        assert!(repeats(&held, &receipt) && held.unapplied_ask().is_some());
+        let applied = apply(
+            &held,
+            &AttemptEvent::Answer {
+                ask: "ask-1".into(),
+                applied: true,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            apply(
+                &applied,
+                &AttemptEvent::Answer {
+                    ask: "ask-1".into(),
+                    applied: false
+                }
+            ),
+            Err(AttemptRefusal::AskAnswered { .. })
+        ));
+    }
+
+    #[test_id(t3z3j8n)]
+    #[test]
+    fn a_synced_attempt_pends_only_while_its_latest_ask_is_unapplied() {
+        let mut r = apply(&owed_and_ended(), &ask("submit")).unwrap();
+        r = apply(&r, &AttemptEvent::Synced).unwrap();
+        let pending = apply(&r, &AttemptEvent::Pend).unwrap();
+        assert_eq!(pending.state, AttemptState::Pending);
+        let done = apply(
+            &pending,
+            &AttemptEvent::Answer {
+                ask: "ask-1".into(),
+                applied: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            apply(&done, &AttemptEvent::Pend),
             Err(AttemptRefusal::NotPendable)
         );
     }

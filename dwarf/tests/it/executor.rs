@@ -56,6 +56,8 @@ struct Seen {
     refuse_place: bool,
     /// The adapter verbs already run when the attempt's placement was recorded.
     verbs_at_place: Option<Vec<String>>,
+    /// What the store answers a request line holding the text, instead of `ok`.
+    scripted: Vec<(&'static str, String)>,
 }
 
 struct Rig {
@@ -101,7 +103,13 @@ impl Rig {
         );
         std::fs::create_dir_all(root.join("out")).unwrap();
         let upstream = root.join("upstream.sock");
-        let seen = Arc::new(Mutex::new(Seen::default()));
+        let seen = Arc::new(Mutex::new(Seen {
+            scripted: vec![
+                ("show-attempt", r#"{"ask_unapplied":false}"#.into()),
+                ("ask-attempt", r#"{"ask":"ask-1"}"#.into()),
+            ],
+            ..Seen::default()
+        }));
         let listener = UnixListener::bind(&upstream).unwrap();
         let (s, r) = (Arc::clone(&seen), repo.clone());
         let adapter_dir = adapter.clone();
@@ -196,9 +204,21 @@ impl Rig {
         }
     }
 
+    fn link(&self) -> Option<AttemptLink> {
+        self.attempt.map(|id| AttemptLink {
+            id: id.into(),
+            lc: spira_store::lc_call::LcClient::socket(&self.upstream),
+            ask_wait: std::time::Duration::from_millis(400),
+        })
+    }
+
     fn door(&self, at: Where) -> SessionDoor {
         let sync = (at == Where::Registered).then(|| {
-            dwarf::executor::sync_before_submit(self.registered(), request_path(&self.run, ITEM))
+            dwarf::executor::sync_before_submit(
+                self.registered(),
+                request_path(&self.run, ITEM),
+                self.link(),
+            )
         });
         SessionDoor::open_with(
             &self.run.join(format!("{ITEM}.door.sock")),
@@ -228,10 +248,7 @@ impl Rig {
                     run_dir: self.run.clone(),
                     system_prompt: SYSTEM.into(),
                     task: TASK.into(),
-                    attempt: self.attempt.map(|id| AttemptLink {
-                        id: id.into(),
-                        lc: spira_store::lc_call::LcClient::socket(&self.upstream),
-                    }),
+                    attempt: self.link(),
                 },
             }),
         }
@@ -312,7 +329,13 @@ fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path, adapter: &Path) {
             .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
         return;
     }
-    let _ = (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok");
+    let body = s
+        .scripted
+        .iter()
+        .find(|(needle, _)| line.contains(needle))
+        .map_or("ok", |(_, body)| body.as_str());
+    let _ = (&stream)
+        .write_all(format!("{{\"exit_code\":0,\"len\":{}}}\n{body}", body.len()).as_bytes());
 }
 
 fn commit_on_item_branch(rig: &Rig) -> Option<String> {
@@ -881,4 +904,116 @@ fn a_result_that_cannot_be_recorded_pending_is_disowned_before_the_session_is_lo
     assert!(stop.executor_failure().is_some());
     assert_eq!(stop.result_pending(), None);
     assert!(called(&rig, "disown-attempt") && called(&rig, "unhold"));
+}
+
+fn script(rig: &Rig, needle: &'static str, body: &str) {
+    let mut s = rig.seen.lock().unwrap();
+    s.scripted.retain(|(n, _)| *n != needle);
+    s.scripted.insert(0, (needle, body.to_string()));
+}
+
+fn unapplied_ask_sent(rig: &Rig, sent: &str) {
+    script(rig, "show-attempt", r#"{"ask_unapplied":true}"#);
+    script(rig, "send-ask", sent);
+}
+
+#[test_id(tz6f3px)]
+#[test]
+fn a_submit_whose_sync_cannot_reach_home_is_recorded_as_an_ask_and_reads_exit_3_unapplied() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "unreachable");
+    let stop = Stop::default();
+    let (_, log) = rig.run(Where::Registered, "work", &stop);
+    assert!(called(&rig, "ask-attempt"), "{:?}", rig.calls());
+    let said = &log[log.find("submit:").expect("the session submitted")..];
+    assert!(said.contains("\"exit_code\":3"), "{said}");
+    assert!(
+        said.contains("recorded on its attempt and is not yet applied"),
+        "{said}"
+    );
+    assert!(
+        rig.seen.lock().unwrap().tip_at_submit.is_none(),
+        "no submit reached the service"
+    );
+}
+
+#[test_id(tm9b4wa)]
+#[test]
+fn a_final_sync_that_answers_synced_sends_the_recorded_ask_and_an_applied_answer_ends_it_submitted()
+{
+    let rig = Rig::new().under_attempt("at-00000007");
+    unapplied_ask_sent(
+        &rig,
+        r#"{"ask":"ask-1","state":"applied","receipt":"wr-1","answer":"applied","text":""}"#,
+    );
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(called(&rig, "send-ask"), "{:?}", rig.calls());
+    assert_eq!(stop.result_pending(), None);
+    assert_eq!(stop.executor_failure(), None);
+    assert!(!called(&rig, "pend-attempt"));
+}
+
+#[test_id(tr2k8dc)]
+#[test]
+fn a_refused_ask_is_not_pending_it_ends_as_a_refused_submit_ends() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    unapplied_ask_sent(
+        &rig,
+        r#"{"ask":"ask-1","state":"refused","receipt":"wr-1","answer":"refused","text":"refused: a check"}"#,
+    );
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert_eq!(stop.result_pending(), None);
+    assert!(!called(&rig, "pend-attempt"));
+}
+
+#[test_id(tw5n1qe)]
+#[test]
+fn an_undecided_ask_after_a_synced_result_ends_the_session_result_pending_with_the_ask_kept() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    unapplied_ask_sent(
+        &rig,
+        r#"{"ask":"ask-1","state":"unapplied","receipt":null,"answer":"undecided","text":"the world is halted"}"#,
+    );
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    let why = stop
+        .result_pending()
+        .expect("the session ends result pending");
+    assert!(why.contains("halted"), "{why}");
+    assert!(stop.result_synced(), "the result reached Home");
+    assert_eq!(stop.executor_failure(), None);
+    assert!(called(&rig, "pend-attempt"));
+    assert!(!rig.verbs().contains(&"stop".to_string()));
+}
+
+#[test_id(ta8s0hz)]
+#[test]
+fn a_request_still_queued_when_the_wait_ends_leaves_the_session_pending() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    unapplied_ask_sent(
+        &rig,
+        r#"{"ask":"ask-1","state":"unapplied","receipt":"wr-1","answer":null,"text":"queued wr-1"}"#,
+    );
+    script(&rig, "work-request", r#"{"state":"queued","answer":null}"#);
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    let why = stop.result_pending().expect("pending after the wait");
+    assert!(why.contains("wr-1"), "{why}");
+}
+
+#[test_id(tb3y7uj)]
+#[test]
+fn a_service_that_cannot_record_pending_still_ends_the_session_result_pending() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    unapplied_ask_sent(
+        &rig,
+        r#"{"ask":"ask-1","state":"unapplied","receipt":null,"answer":"undecided","text":"not answering"}"#,
+    );
+    rig.seen.lock().unwrap().refuse_verb = Some("pend-attempt");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(stop.result_pending().is_some());
+    assert_eq!(stop.executor_failure(), None);
 }

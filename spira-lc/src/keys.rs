@@ -69,6 +69,9 @@ pub const WORK_REQUESTS: &str = "work-requests/";
 pub const WORK_REQUEST_SEQ: &str = "work-requests-seq";
 /// One empty row per request in a state a runner still owes it, `work-request-index/<state>/<id>`.
 pub const WORK_REQUEST_INDEX: &str = "work-request-index/";
+
+/// `work-request-ask/<attempt>/<ask>` names the one request recorded for a submit ask.
+pub const WORK_REQUEST_ASK: &str = "work-request-ask/";
 /// Each record's blocker-facing projection, under a prefix of its own so a `lifecycle/` list or
 /// watch sees records and nothing else.
 pub const GATES: &str = "gates/";
@@ -193,6 +196,10 @@ pub fn condition(owner: &str, key: &str) -> String {
 
 pub fn work_request(id: &str) -> String {
     format!("{WORK_REQUESTS}{id}")
+}
+
+pub fn work_request_ask(attempt: &str, ask: &str) -> String {
+    format!("{WORK_REQUEST_ASK}{attempt}/{ask}")
 }
 
 pub fn work_request_index(state: &str) -> String {

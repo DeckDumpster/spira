@@ -972,7 +972,12 @@ impl Run<'_> {
             }
             NoteKey::ResultPending => {
                 let why = self.s.result_pending.clone().unwrap_or_default();
-                self.note(&format!("The session's result could not be synced to Home ({why}); its attempt holds it pending under the same claim and the harness imports and submits it once the sync settles. The item is not released and no attempt is charged."));
+                let said = if self.stop.result_synced() {
+                    format!("The session's result was synced to Home and its submit is not yet applied ({why}); its attempt holds the submit pending under the same claim and the harness sends it until it is answered. The item is not released and no attempt is charged.")
+                } else {
+                    format!("The session's result could not be synced to Home ({why}); its attempt holds it pending under the same claim and the harness imports and submits it once the sync settles. The item is not released and no attempt is charged.")
+                };
+                self.note(&said);
                 self.log(&format!(
                     "{f}: {id} result pending — {why}; claim kept, no attempt charged"
                 ));

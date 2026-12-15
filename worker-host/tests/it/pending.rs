@@ -375,3 +375,57 @@ fn an_owed_attempt_cancelled_while_its_session_ran_settles_cancelled_on_ended_an
         "a cancelled attempt asks nothing of the adapter's result"
     );
 }
+
+const SUBMIT: &str = r#"["work","sp-p1","submit","--tip","1111111111111111111111111111111111111111","--actor","builder"]"#;
+
+#[test_id(t6d2xhr)]
+#[test]
+fn a_pass_leaves_a_synced_attempt_with_an_unapplied_ask_pending_and_never_lifts_its_hold() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.ok(&["synced-attempt", &id]);
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    for _ in 0..2 {
+        let done = rig.pass();
+        assert!(done.steps.is_empty(), "{done:?}");
+        assert!(unanswered_why(&done, &id).contains("not yet applied"));
+        let shown = rig.show(&id);
+        assert_eq!(
+            (shown["state"].as_str(), shown["synced"].as_bool()),
+            (Some("PENDING"), Some(true)),
+            "{shown}"
+        );
+        assert_eq!(shown["ask_unapplied"], true);
+        assert_eq!(shown["holds_slot"], true);
+        assert_eq!(row(&rig)["state"], "WORKING");
+        assert!(holds(&rig).contains(&"result-owed".to_string()));
+        assert_eq!(releases(&rig, &id), 0);
+    }
+}
+
+#[test_id(tk7y3bn)]
+#[test]
+fn a_pass_that_syncs_a_result_with_an_unapplied_ask_imports_it_and_still_leaves_it_pending() {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.unit_ended(SLOT, 0);
+    rig.adapter_says("ended");
+    rig.answer("tip-answer", &r.tip);
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    assert_eq!(branch_tip(&r), r.tip, "the recorded tip is imported");
+    let shown = rig.show(&id);
+    assert_eq!(
+        (shown["state"].as_str(), shown["synced"].as_bool()),
+        (Some("PENDING"), Some(true)),
+        "{shown}"
+    );
+    assert!(holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(releases(&rig, &id), 0);
+}

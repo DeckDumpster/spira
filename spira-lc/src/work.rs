@@ -33,15 +33,68 @@ pub(crate) fn dispatch_in(
     let Some(verb) = args.get(1) else {
         return (CANNOT_TELL, "work: missing <verb>".into());
     };
-    let rest = &args[2..];
+    let (rest, asked) = take_ask(verb, &args[2..]);
+    let rest = &rest[..];
     // The persona gate (sp-st0mm): every verb, before anything it does.
     if let Err(refusal) = gate(verb, rest) {
         return refusal;
+    }
+    if let (true, Some((attempt, _))) = (serving, asked) {
+        return submit_ask(&attempt);
     }
     if serving && recorded_for_scheduler(verb, rest) {
         return record(bead_id, args);
     }
     run(bead_id, verb, rest, checked)
+}
+
+const ASK_ATTEMPT_FLAG: &str = "--ask-attempt";
+const ASK_ID_FLAG: &str = "--ask-id";
+
+/// A `submit`'s ask identity, and the arguments without it. Only the session's door adds these
+/// two flags; any other submit has none.
+fn take_ask(verb: &str, rest: &[String]) -> (Vec<String>, Option<(String, String)>) {
+    let at = |flag: &str| rest.iter().position(|a| a == flag);
+    let (Some(a), Some(i)) = (at(ASK_ATTEMPT_FLAG), at(ASK_ID_FLAG)) else {
+        return (rest.to_vec(), None);
+    };
+    if verb != "submit" || a + 1 >= rest.len() || i + 1 >= rest.len() {
+        return (rest.to_vec(), None);
+    }
+    let found = (rest[a + 1].clone(), rest[i + 1].clone());
+    let kept = rest
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| ![a, a + 1, i, i + 1].contains(n))
+        .map(|(_, v)| v.clone())
+        .collect();
+    (kept, Some(found))
+}
+
+/// Sends the submit ask `attempt` holds, answering as a recorded request would: its id, or why
+/// it was not recorded or what it settled.
+fn submit_ask(attempt: &str) -> (i32, String) {
+    use crate::control::state::submit_asks::send;
+    use lifecycle::attempt::AskState;
+    let store = match crate::control::served::store() {
+        Ok(s) => s,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    };
+    let request = crate::control::served::call_request_id();
+    let call = crate::control::state::Call {
+        now: crate::db::now_epoch(),
+        request: &request,
+        inputs: &*crate::control::claimable::LIVE,
+    };
+    match send(&store, attempt, &|| unrunnable("submit"), &call) {
+        Err(refusal) => refusal,
+        Ok(sent) => match (sent.state, sent.receipt) {
+            (AskState::Unapplied, Some(id)) if sent.answer.is_none() => (0, queued_answer(&id)),
+            (AskState::Applied, _) => (0, format!("submit {} is applied", sent.ask)),
+            (AskState::Refused, _) => (REFUSED, sent.text),
+            (AskState::Unapplied, _) => (REFUSED, sent.text),
+        },
+    }
 }
 
 /// The verb's handler, run in the calling process: `lc-serve` for a verb that starts no program,
@@ -4951,7 +5004,7 @@ pub fn queued_answer(id: &str) -> String {
 }
 
 /// The refusal for `verb` when the scheduler would not run a request for it.
-fn unrunnable(verb: &str) -> Option<String> {
+pub(crate) fn unrunnable(verb: &str) -> Option<String> {
     let hold = match spira_config::process::cfg("SPIRA_RUNTIME_SOCKET") {
         Ok(socket) => crate::work_hold::ask(std::path::Path::new(&socket))?,
         Err(why) => crate::work_hold::Hold::NotAnswering {
@@ -4999,6 +5052,7 @@ pub fn record_argv(
             stdin,
             bound_ms,
             wait_ms: spira_store::lc_call::start_wait().as_millis() as u64,
+            ask: None,
         },
         crate::db::now_epoch(),
         &crate::control::served::call_request_id(),
@@ -5083,16 +5137,23 @@ pub fn exec(id: &str) -> (i32, String) {
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work-exec {id}: {e}")),
     };
     let (code, out) = run_recorded(&request);
-    let code = code.to_string();
-    let (done, said) = crate::plane::call(&[
-        "work-request".into(),
+    let answer = request.ask.as_ref().map(|_| match code {
+        0 => "applied",
+        REFUSED => "refused",
+        _ => "undecided",
+    });
+    let mut finish = vec![
+        "work-request".to_string(),
         "finish".into(),
         id.into(),
         "--code".into(),
-        code,
-        "--stdin".into(),
-        out,
-    ]);
+        code.to_string(),
+    ];
+    if let Some(answer) = answer {
+        finish.extend(["--answer".to_string(), answer.into()]);
+    }
+    finish.extend(["--stdin".to_string(), out]);
+    let (done, said) = crate::plane::call(&finish);
     if done == 0 {
         (0, String::new())
     } else {
@@ -8771,6 +8832,8 @@ mod tests {
             queued_at: 0,
             started_at: None,
             finished_at: None,
+            ask: None,
+            answer: None,
         };
         serde_json::to_string(&vec![r]).unwrap()
     }
@@ -10734,6 +10797,8 @@ mod tests {
             queued_at: 0,
             started_at: None,
             finished_at: None,
+            ask: None,
+            answer: None,
         };
         let (code, out) = super::run_recorded(&row);
         assert_eq!(code, crate::CANNOT_TELL, "{out}");
