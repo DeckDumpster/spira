@@ -174,6 +174,19 @@ fn a_request_only_ever_answered_by_the_clock_fails_at_the_cap_naming_what_it_wai
     assert!(err.contains("guard budget"), "{err}");
 }
 
+#[test_id(t1e1ssf)]
+#[test]
+fn a_call_dropped_after_the_clock_answered_is_not_passed_on_as_a_drop_to_the_client() {
+    let s = server(
+        &[(2, "", BUDGET, false), (DROP, "", "", false)],
+        Duration::from_millis(200),
+    );
+    let (code, _, err) = s.create();
+    assert_eq!(code, 2);
+    assert!(err.starts_with("served store: waited "), "{err}");
+    assert!(err.contains("guard budget"), "{err}");
+}
+
 const CUT: Scripted = (2, "cannot tell: deadline", "", false);
 
 #[test_id(twjutpd)]

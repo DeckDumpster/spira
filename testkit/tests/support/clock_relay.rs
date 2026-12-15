@@ -468,9 +468,10 @@ fn answer(
             Ok(reply) => reply,
             Err(e) if Instant::now() >= until => return gave_up(&format!("{e}, after {last}")),
             Err(e) => {
-                if client
-                    .compare_exchange(SILENT, DROPPED, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
+                if n == 0
+                    && client
+                        .compare_exchange(SILENT, DROPPED, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
                 {
                     return None;
                 }
@@ -497,10 +498,7 @@ fn answer(
         if kind == Clock::DeadlineRefused {
             request.renamed(n);
         }
-        // A write whose read ended is recorded under its id and comes straight back.
-        if kind == Clock::ReadEnded {
-            pause();
-        }
+        pause();
     }
     gave_up(&last)
 }
