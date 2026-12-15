@@ -4329,6 +4329,12 @@ mod tests {
         }
     }
 
+    fn stored_halt_note(journal: &MemJournal) -> Option<String> {
+        journal
+            .state_row(&(SCHEDULER_TASK.into(), HALT_NOTE_KEY.into()))
+            .map(|r| r.value)
+    }
+
     fn requested_keys(journal: &MemJournal) -> Vec<String> {
         journal
             .log()
@@ -4353,6 +4359,7 @@ mod tests {
         e.submit("r", HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, ""))
             .unwrap();
         e.run_until_idle().unwrap();
+        assert_eq!(stored_halt_note(&journal).as_deref(), Some("null"));
         drop(e);
         let e = open_writes(&journal).unwrap();
         assert!(!e.status().halted);
@@ -4370,6 +4377,7 @@ mod tests {
             e.run_until_idle().unwrap();
         }
         assert_eq!(e.status().held, 3);
+        assert_eq!(stored_halt_note(&journal).as_deref(), Some("null"));
         drop(e);
         let mut e = open_writes(&journal).unwrap();
         let st = e.status();
