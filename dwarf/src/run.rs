@@ -2405,7 +2405,7 @@ impl<'a> Run<'a> {
         let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
         let row = if shown.is_array() { &shown[0] } else { &shown };
         brief::match_brief(row, |id| {
-            let out = bd::json(self.d.bd, &["show", id]);
+            let out = bd::json(self.d.bd, &["show", id]); // BDQ_READ_CONSIDERED="through the content door, as every read here"
             let found: serde_json::Value =
                 serde_json::from_str(&out).map_err(|e| format!("{id}: {e}"))?;
             Ok(if found.is_array() {

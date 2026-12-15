@@ -199,7 +199,8 @@ fn a_malformed_width_list_is_refused_naming_the_form_and_captures_nothing() {
 #[test]
 fn a_render_is_one_path_at_one_width_of_the_tip_filed_apart_from_screen_captures() {
     let p = Product::new();
-    let args: Vec<String> = ["/cubes/1", "--width", "390"].map(String::from).to_vec();
+    let page = "/cubes/1"; // not a path: a URL path
+    let args: Vec<String> = [page, "--width", "390"].map(String::from).to_vec();
     let reference = format!("spira/sp-x@{}", p.sha);
     let render = |args: &[String]| {
         steward::look::render(
@@ -216,11 +217,8 @@ fn a_render_is_one_path_at_one_width_of_the_tip_filed_apart_from_screen_captures
     let file = p.shots("match.sp-x.cubes_1-390").join("cubes_1-390.png");
     assert_eq!(out.text, file.display().to_string());
     assert!(file.is_file());
-    assert_eq!(
-        p.asked(),
-        [(vec!["/cubes/1".to_string()], "390".to_string())]
-    );
-    for bad in [&["cubes"][..], &["/cubes", "--width", "0"], &["/cubes"]] {
+    assert_eq!(p.asked(), [(vec![page.to_string()], "390".to_string())]);
+    for bad in [&["cubes"][..], &[page, "--width", "0"], &[page]] {
         let bad: Vec<String> = bad.iter().map(|a| a.to_string()).collect();
         assert_eq!(render(&bad).code, 3, "{bad:?}");
     }
