@@ -836,6 +836,7 @@ name = "gate"
 version = "0.1.0"
 dependencies = [
  "alert-routes",
+ "batcher",
  "incident",
  "libc",
  "lifecycle",

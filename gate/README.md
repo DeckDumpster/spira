@@ -433,8 +433,12 @@ declared tiers instead. Each red unit is then judged against the base on that un
   test's registry history and reruns on the branch and base trees. Each of those reruns builds and runs only the
   target nextest named the test under; a libtest red names none and is rerun as the gate reran it. `test` disables it by registry row and
   fix bead; `host` writes neither and the verdict carries the evidence; `branch`, no verdict, or more than
-  three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch. A test with no
-  test id is not put to the judge.
+  three such tests is `FAIL reason=branch-red`. A green rerun alone never passes a branch, with one exception:
+  a test whose package the branch's changed files cannot reach in the merged tree's build graph (the round's
+  `PackageGraph::reach`, `NotReach`) and that passes the rerun is settled as `unreached`, with no judge and no
+  row. Its open fix item is reused, else one is filed carrying "## The reach reading", and it counts toward the
+  cap of three. A `Reaches` or `CannotTell` reading takes the judge path. A test with no test id is not put to
+  the judge.
 - Either judge's rerun on the landing ref's tree first builds, from that tree, the programs the judged crates
   declare in `test-bins` there, and the nextest wrapper's package; the branch's copies are put back after,
   so a rerun on the branch's tree runs what the build phase built.
