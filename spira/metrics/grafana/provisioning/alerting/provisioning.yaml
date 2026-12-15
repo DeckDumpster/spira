@@ -1,0 +1,70 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: provisioning
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-ci-provision-failed
+        title: A CI runner failed to provision
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                label_replace(sum by (repo, reason) (sum_over_time(spira_ci_provision_failed{reason="never-registered"}[1h])), "runbook", "sop-ci-provision-qga-timeout", "", "")
+                or label_replace(sum by (repo, reason) (sum_over_time(spira_ci_provision_failed{reason="apt-automation"}[1h])), "runbook", "sop-template-apt-drift", "", "")
+                or label_replace(sum by (repo, reason) (sum_over_time(spira_ci_provision_failed{reason=~"capacity|other"}[1h])), "runbook", "sop-ci-provision-host-oversubscribed", "", "")
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-ci-provision-failed
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $labels.repo }} CI provisioning failed ({{ $labels.reason }}), {{ printf "%.0f" $values.A.Value }} times in the last hour'
+          runbook: '{{ $labels.runbook }}'
+      - uid: spira-round-vm-clones-not-up
+        title: Round VM clones are not coming up on the network
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 1800, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: |-
+                sum(sum_over_time(spira_round_vm_clones{outcome="no-network"}[30m]))
+                unless sum(sum_over_time(spira_round_vm_clones{outcome="up"}[30m])) > 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-round-vm-clones-not-up
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} round VM clones did not come up on the network in 30 minutes and none came up'
+          runbook: sop-round-vm-dhcp-exhausted

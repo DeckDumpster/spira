@@ -1,3 +1,5 @@
+use crate::provider::CloneFailure;
+
 pub const COMPONENT: &str = "round-vm";
 pub const OPERATIONS: &[&str] = &[
     "release",
@@ -30,6 +32,25 @@ pub fn metered(args: &[String], f: impl FnOnce() -> i32) -> i32 {
 /// One placed pass: where it ran, on what instance type, how long it waited for capacity and booted.
 pub fn push_placement(place: &str, instance_type: &str, wait_s: u64, boot_s: u64) {
     push_placement_to(endpoint().as_deref(), place, instance_type, wait_s, boot_s);
+}
+
+/// Clones provisioned, labelled by `outcome`.
+pub const CLONES: &str = "spira_round_vm_clones";
+
+/// One clone's outcome: up, or how it failed to come up.
+pub fn push_clone(endpoint: Option<&str>, failure: Option<CloneFailure>) {
+    let outcome = match failure {
+        None => "up",
+        Some(CloneFailure::NoNetwork) => "no-network",
+        Some(CloneFailure::Other) => "failed",
+    };
+    spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-round-vm").push(
+        &[spira_otel::metrics::Point::Count {
+            name: CLONES,
+            value: 1,
+        }],
+        &[("outcome", outcome)],
+    );
 }
 
 /// The pass's verdict, cause and phase durations: the series the rounds dashboard reads.

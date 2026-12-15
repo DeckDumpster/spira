@@ -703,6 +703,7 @@ pub fn check_status(
     let mut step_lines: Vec<String> = Vec::new();
     let mut run_attributable = false;
     let mut capacity_line: Option<String> = None;
+    let mut provision_lines: Vec<String> = Vec::new();
     let mut runner_lines: Vec<String> = Vec::new();
     if status == "green" || status == "red" {
         run_attributable = true;
@@ -724,9 +725,14 @@ pub fn check_status(
                 .unwrap_or(false);
             if prov_failed {
                 status = "provision_fault".to_string();
+                // A job that never ran (an earlier one failed) is no failed provision.
+                if jv.as_ref().is_some_and(|v| job_skipped(v, "provision")) {
+                    provision_lines.push("provision-skipped: provision".to_string());
+                }
                 if let Some(id) = jv.as_ref().and_then(|v| bad_job_id(v, "provision")) {
                     let logs = crate::ports::job_log(gh, repo, id);
                     capacity_line = capacity_marker(&logs.text()).map(|m| format!("capacity: {m}"));
+                    provision_lines.extend(provision_errors(&logs.text()));
                 }
             }
         }
@@ -833,6 +839,7 @@ pub fn check_status(
         lines.extend(step_lines);
     }
     lines.extend(capacity_line);
+    lines.extend(provision_lines);
     lines.extend(runner_lines);
     for l in &build_err_lines {
         if !l.is_empty() {
@@ -851,6 +858,14 @@ pub fn check_status(
         finished.keep(key, &out);
     }
     out
+}
+
+fn job_skipped(v: &Value, name: &str) -> bool {
+    let jobs = v.get("jobs").and_then(Value::as_array);
+    jobs.into_iter().flatten().any(|j| {
+        jstr(j, "name").as_deref() == Some(name)
+            && jstr(j, "conclusion").as_deref() == Some("skipped")
+    })
 }
 
 /// A job named `name` exists and its conclusion is neither empty nor `success`.
@@ -880,6 +895,18 @@ const CAPACITY_MARKERS: [&str; 5] = [
 /// The first capacity marker a provision job's log names: a failure that retrying cannot change.
 fn capacity_marker(log: &str) -> Option<&'static str> {
     CAPACITY_MARKERS.iter().copied().find(|m| log.contains(m))
+}
+
+const PROVISION_ERRORS: [&str; 2] = ["never registered within", "has apt automation enabled"];
+
+/// `provision-error:` and the first line of a provision job's log naming each cause the queue
+/// counts. A line holding a `$` is the step's echoed script, not its output.
+fn provision_errors(log: &str) -> Vec<String> {
+    PROVISION_ERRORS
+        .iter()
+        .filter_map(|m| log.lines().find(|l| l.contains(m) && !l.contains('$')))
+        .map(|l| format!("provision-error: {}", redact_line(without_timestamp(l))))
+        .collect()
 }
 
 /// The line the gate workflow prints when the suites step ended in a testenv FAULT (the branch

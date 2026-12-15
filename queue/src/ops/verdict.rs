@@ -773,6 +773,18 @@ fn publish_fault(w: &World, c: &Ctx, path: &Path, kv: &Kv, pr: &str, out: &str) 
         .and_then(|t| t.trim().parse().ok())
         .unwrap_or(0);
     let max = c.s.verdict.infra_retries;
+    if crate::telemetry::provision_failed(out) {
+        let marker = c.queue_file("publish-provision-counted");
+        let attempt = format!("{}/{}", kv.get("head").unwrap_or(""), tries.min(max));
+        if std::fs::read_to_string(&marker).ok().as_deref() != Some(attempt.as_str()) {
+            count_provision_failure(w, name, out);
+            if let Err(e) = write_atomic(&marker, &attempt) {
+                w.err(format!(
+                    "verdict {name}: cannot record that the provision failure was counted: {e}"
+                ));
+            }
+        }
+    }
     if classify_fault_rerun(tries, max) {
         if let Err(why) = rerun_gate(w, c, path, kv.get("branch").unwrap_or("")) {
             if let NoRerun::Decided(reason) = &why {
@@ -1748,8 +1760,47 @@ fn batch_decided_red(w: &World, c: &Ctx, b: &Batch, out: &str, reason: &str) -> 
     OK
 }
 
+/// The record key holding which attempt's provision failure has been counted.
+const PROVISION_COUNTED: &str = "provision_counted";
+
+fn count_provision_failure(w: &World, repo: &str, out: &str) {
+    let endpoint = w.env.config("SPIRA_METRICS_ENDPOINT").ok();
+    crate::telemetry::push_provision_failed(
+        &spira_otel::metrics::sink_for(endpoint.as_deref(), crate::telemetry::COMPONENT),
+        repo,
+        crate::telemetry::provision_reason(out),
+    );
+}
+
+/// A record left open is judged again every pass, so each attempt is counted once.
+fn count_batch_provision_failure(w: &World, c: &Ctx, b: &Batch, out: &str) {
+    if !crate::telemetry::provision_failed(out) {
+        return;
+    }
+    // The head too: a rebuild starts the retries again.
+    let retries = b.kv.get("retries").unwrap_or("0").trim();
+    let attempt = format!("{}/{retries}", b.head);
+    if b.kv.get(PROVISION_COUNTED) == Some(attempt.as_str()) {
+        return;
+    }
+    count_provision_failure(w, b.name, out);
+    if let Err(e) = rewrite(
+        w,
+        c,
+        b,
+        &[PROVISION_COUNTED],
+        &[(PROVISION_COUNTED, &attempt)],
+    ) {
+        w.err(format!(
+            "verdict {}: cannot record that the provision failure was counted: {e}",
+            b.name
+        ));
+    }
+}
+
 fn harness_fault(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
+    count_batch_provision_failure(w, c, b, out);
     if let Some(marker) = tagged(out, "capacity: ").last() {
         return capacity_fault(w, c, b, marker.trim());
     }

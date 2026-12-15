@@ -11720,6 +11720,7 @@ sleep() {{ :; }}
                     poll: Duration::ZERO,
                     gone_tries: 1,
                 },
+                metrics: None,
             })
         };
         let alarm = FakeAlarm::default();
@@ -13275,6 +13276,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                     poll: Duration::ZERO,
                     gone_tries: 1,
                 },
+                metrics: None,
             })
         };
         let alarm = FakeAlarm::default();
@@ -14388,6 +14390,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                         poll: Duration::ZERO,
                         gone_tries: 1,
                     },
+                    metrics: None,
                 })
             };
             let alarm = FakeAlarm::default();

@@ -58,6 +58,7 @@ pub fn real_attempt() -> Result<Attempt, String> {
             poll: cfg.boot_poll,
             gone_tries: 30,
         },
+        metrics: crate::telemetry::endpoint(),
     })
 }
 

@@ -126,6 +126,7 @@ spira-bead-store-error-burst SPIRA_ALARM_URL spira_bead_store_calls 9
 spira-bead-store-all-failing SPIRA_ALARM_URL spira_bead_store_calls 0
 spira-builder-sessions-timing-out SPIRA_ALARM_URL spira_tsd_value -1
 spira-builder-sessions-not-submitting SPIRA_ALARM_URL spira_tsd_value -1
+spira-ci-provision-failed SPIRA_ALARM_URL spira_ci_provision_failed 0
 spira-config-resolve-failed SPIRA_ALARM_URL spira_config_resolve_failures 0
 spira-landing-pass-slow SPIRA_ALARM_URL spira_component_duration_seconds 1800
 spira-lc-requests-over-limit SPIRA_ALARM_URL spira_lc_requests_over 4
@@ -134,6 +135,7 @@ spira-lifecycle-refusal-repeats SPIRA_ALARM_URL spira_tsd_value 2
 spira-prod-unit-timed-out SPIRA_ALARM_URL spira_unit_runs 0
 spira-release-activate-failed SPIRA_ALARM_URL spira_component_invocations 0
 spira-release-verify-failed SPIRA_ALARM_URL spira_component_invocations 0
+spira-round-vm-clones-not-up SPIRA_ALARM_URL spira_round_vm_clones 0
 spira-metrics-store-unreachable SPIRA_ALARM_URL spira_never 0
 ";
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
