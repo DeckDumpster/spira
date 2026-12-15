@@ -18,6 +18,8 @@ pub struct Attempt {
     pub ssh_user: String,
     pub pubkey: String,
     pub timing: Timing,
+    /// Where each clone's outcome is counted.
+    pub metrics: Option<String>,
 }
 
 impl Attempt {
@@ -328,6 +330,13 @@ impl Pool {
                             s.provisioning = None;
                         }
                     };
+                    let clone = match &result {
+                        Ok(_) => Some(None),
+                        Err(f) => f.clone.map(Some),
+                    };
+                    if let Some(failure) = clone {
+                        crate::telemetry::push_clone(attempt.metrics.as_deref(), failure);
+                    }
                     match result {
                         Ok(vm) => {
                             self.with_state(|s| {
@@ -711,6 +720,7 @@ mod tests {
             ssh_user: "root".into(),
             pubkey: "k".into(),
             timing: T,
+            metrics: None,
         }
     }
 
@@ -919,6 +929,46 @@ mod tests {
             "{:?}",
             alarm.sent()
         );
+    }
+
+    #[test_id(tgfs6t6)]
+    #[test]
+    fn each_clone_is_counted_by_whether_it_came_up_on_the_network() {
+        use spira_otel::metrics::fixture::Capture;
+        for (step, expected) in [
+            (None, Some("up")),
+            (Some(Step::Addr), Some("no-network")),
+            (Some(Step::Clone), Some("failed")),
+            (Some(Step::FileWrite), Some("failed")),
+            (Some(Step::NextId), None),
+        ] {
+            let d = TempDir::new();
+            let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
+            if let Some(step) = step {
+                fp.fail(step);
+            }
+            let cap = Capture::start();
+            let f = || {
+                Ok(Attempt {
+                    metrics: Some(cap.addr.clone()),
+                    ..attempt(&fp)
+                })
+            };
+            let deps = Deps {
+                factory: &f,
+                alarm: &alarm,
+            };
+            let _ = pool(&d, 1).acquire(&deps, None);
+            let got: Vec<(String, f64)> = cap
+                .samples(0)
+                .iter()
+                .filter(|c| c.name == "spira_round_vm_clones")
+                .map(|c| (c.label("outcome").unwrap_or("").to_string(), c.value))
+                .collect();
+            let expected: Vec<(String, f64)> =
+                expected.map(|o| (o.to_string(), 1.0)).into_iter().collect();
+            assert_eq!(got, expected, "{step:?}");
+        }
     }
 
     #[test_id(tk00dqn)]

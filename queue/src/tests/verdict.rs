@@ -1393,7 +1393,7 @@ fn provision_failures(t: &T, run: impl FnOnce()) -> Vec<(String, String, f64)> {
         .borrow_mut()
         .insert("SPIRA_METRICS_ENDPOINT".into(), cap.addr.clone());
     run();
-    cap.settled()
+    cap.samples(0)
         .iter()
         .filter(|c| c.name == "spira_ci_provision_failed")
         .map(|c| {

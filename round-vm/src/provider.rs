@@ -161,7 +161,16 @@ pub fn deliver_key(p: &dyn Provider, vmid: &str, user: &str, pubkey: &str) -> Re
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionFailure {
     pub reason: String,
+    /// How the clone failed to come up; `None` when no clone was asked for.
+    pub clone: Option<CloneFailure>,
     pub doomed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneFailure {
+    /// Booted and never got an address.
+    NoNetwork,
+    Other,
 }
 
 pub struct ProvisionSpec<'a> {
@@ -171,14 +180,23 @@ pub struct ProvisionSpec<'a> {
     pub timing: Timing,
 }
 
-fn cleanup(p: &dyn Provider, vmid: &str, t: Timing, reason: String) -> ProvisionFailure {
+fn cleanup(
+    p: &dyn Provider,
+    vmid: &str,
+    t: Timing,
+    clone: CloneFailure,
+    reason: String,
+) -> ProvisionFailure {
+    let clone = Some(clone);
     match destroy_verified(p, vmid, t) {
         Ok(()) | Err(DestroyError::NotOurs(_)) => ProvisionFailure {
             reason,
+            clone,
             doomed: None,
         },
         Err(DestroyError::Failed(e)) => ProvisionFailure {
             reason: format!("{reason}; and {e}"),
+            clone,
             doomed: Some(vmid.to_string()),
         },
     }
@@ -201,6 +219,7 @@ pub fn provision(
 ) -> Result<Vm, ProvisionFailure> {
     let fail = |reason: String| ProvisionFailure {
         reason,
+        clone: None,
         doomed: None,
     };
     let t = spec.timing;
@@ -217,20 +236,32 @@ pub fn provision(
                 eprintln!("round-vm: VM id {vmid} was taken before the clone landed ({e}); asking nextid again (attempt {attempt}/{CLONE_ID_ATTEMPTS})");
                 attempt += 1;
             }
-            Err(e) => return Err(cleanup(p, &vmid, t, format!("clone refused: {e}"))),
+            Err(e) => {
+                let why = format!("clone refused: {e}");
+                return Err(cleanup(p, &vmid, t, CloneFailure::Other, why));
+            }
         }
     };
-    match boot(p, &vmid, spec) {
+    match boot_classified(p, &vmid, spec) {
         Ok(addr) => Ok(Vm { handle: vmid, addr }),
-        Err(reason) => Err(cleanup(p, &vmid, t, reason)),
+        Err((how, reason)) => Err(cleanup(p, &vmid, t, how, reason)),
     }
 }
 
 /// Start → address → key, for a VM already cloned. The caller destroys it on Err.
 pub fn boot(p: &dyn Provider, vmid: &str, spec: &ProvisionSpec) -> Result<String, String> {
+    boot_classified(p, vmid, spec).map_err(|(_, reason)| reason)
+}
+
+fn boot_classified(
+    p: &dyn Provider,
+    vmid: &str,
+    spec: &ProvisionSpec,
+) -> Result<String, (CloneFailure, String)> {
     let t = spec.timing;
+    let other = |reason: String| (CloneFailure::Other, reason);
     p.start(vmid)
-        .map_err(|e| format!("VM {vmid} did not start: {e}"))?;
+        .map_err(|e| other(format!("VM {vmid} did not start: {e}")))?;
     let mut addr = None;
     for i in 0..t.boot_tries.max(1) {
         if let Ok(Some(a)) = p.guest_addr(vmid, spec.iface) {
@@ -241,10 +272,12 @@ pub fn boot(p: &dyn Provider, vmid: &str, spec: &ProvisionSpec) -> Result<String
             std::thread::sleep(t.poll);
         }
     }
-    let addr =
-        addr.ok_or_else(|| format!("VM {vmid} did not come up on the network ({})", spec.iface))?;
+    let addr = addr.ok_or_else(|| {
+        let why = format!("VM {vmid} did not come up on the network ({})", spec.iface);
+        (CloneFailure::NoNetwork, why)
+    })?;
     deliver_key(p, vmid, spec.ssh_user, spec.pubkey)
-        .map_err(|e| format!("guest-agent key delivery failed on VM {vmid}: {e}"))?;
+        .map_err(|e| other(format!("guest-agent key delivery failed on VM {vmid}: {e}")))?;
     Ok(addr)
 }
 
