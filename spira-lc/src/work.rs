@@ -3655,7 +3655,7 @@ fn skuld_draft_notes_refusal(bead_id: &str, notes: &::bead::Session) -> Option<(
     Some((
         REFUSED,
         format!(
-            "refused: work done: {bead_id} holds a draft the filer would refuse: a body that deletes a detector, alarm, alert or sender carries a `Retires: <name>; replaced by <item id | draft N>` line for each (or `Retires: none`), a Depends line carries only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
+            "refused: work done: {bead_id} holds a draft the filer would refuse: a draft that deletes a detector, alarm, alert or sender needs a `Retires: <name>; replaced by <item id | draft N>` line for each (or `Retires: none`), a Depends line holds only bead ids, `draft N` or `none` (move prose into Context), and nothing follows a draft's `Open:` line but a note of its own, which starts with a `### <name>` line. Resend the whole draft, or start a note meant as information with `### <name>`.\n{}\nFix the note with `work note` and run `work done` again",
             found.join("\n")
         ),
     ))
