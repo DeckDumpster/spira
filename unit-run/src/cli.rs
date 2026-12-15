@@ -317,13 +317,21 @@ impl Watcher {
         }
     }
 
+    /// One post, so a stalled store costs one deadline however many timers there are.
     fn push_timers(&mut self) {
-        for (unit, value) in timers::next_elapses(&mut self.conn, &self.timers, (self.clock)()) {
-            let point = spira_otel::metrics::Point::Gauge {
-                name: "spira_timer_next_elapse_at",
+        let at = std::time::SystemTime::now();
+        let series: Vec<_> = timers::next_elapses(&mut self.conn, &self.timers, (self.clock)())
+            .into_iter()
+            .map(|(unit, value)| spira_otel::metrics::Series {
+                name: "spira_timer_next_elapse_at".into(),
                 value,
-            };
-            self.metrics.push(&[point], &[("unit", unit)]);
+                labels: vec![("unit".into(), unit.into())],
+                at,
+            })
+            .collect();
+        if !series.is_empty() {
+            // Fire-and-forget: the next run end reads and sends them again.
+            let _ = self.metrics.try_push_series(&series);
         }
     }
 
