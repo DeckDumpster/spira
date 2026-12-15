@@ -225,8 +225,8 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 `cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`,
 `testenv_fixture_security` (a list of engine argument words), `tailscale`,
 `post_guard_secs`, `lint`,
-`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`
-and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
+`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`,
+`resume_pass` and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
 `build` word of the spool protocol. `contract` is the sending release's driver contract, the one `driver`
 states. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
 file order and empty when it declares none; the adapter installs each with `toolchain`, and `start` is sent the
@@ -263,6 +263,15 @@ The site owns placement, transport and supervision, and names every input:
 The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_MIRROR_PORT` and
 `SPIRA_ROUND_VM_CTR_FIT_SECS` come from the executor host's own `spira-config`. The round scripts clone from a
 bare mirror the worker keeps in the home, through a rewrite in the home's `.gitconfig`; no git daemon runs.
+
+`resume_pass` is the pass's name for an ordinary round and `null` for a job with a `ci_entry`, which
+includes every policy run. It carries no store and no credential: the worker takes `round_vm_resume_url`
+(`s3://<bucket>/<prefix>` or `dir:<absolute path>`) and `round_vm_resume_credentials` from the executor
+host's own `spira-config`, and the controller's values of them are never sent. The pass records each
+passed suite under its name and skips a suite recorded for the same tree, executables and fixture profile
+by a pass of any name, saying which pass it passed in; a record that names no pass is not used. A `dir:`
+store belongs outside the per-pass homes, or a lost pass takes its records with it. With the key unset the
+pass prints `RESUME-OFF` and runs every suite; a store it cannot write prints `RESUME-FAILED` with the cause.
 
 The batch and attribution verbs run the engine a pass on the host uses, so the stages, image check and result
 layout are those of [a pass on the host](#a-pass-on-the-host). Their exit status is the pass's own, and 2

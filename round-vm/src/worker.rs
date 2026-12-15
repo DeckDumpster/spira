@@ -147,6 +147,38 @@ struct Site {
     cargo_home: PathBuf,
     ssh_log: PathBuf,
     round_ref: String,
+    resume: Option<ResumeStore>,
+}
+
+/// The executor host's own resume store, read from its config: the controller sends neither.
+struct ResumeStore {
+    url: String,
+    credentials: Option<PathBuf>,
+}
+
+impl ResumeStore {
+    fn read() -> Option<ResumeStore> {
+        let url = crate::config::toml_only("SPIRA_ROUND_VM_RESUME_URL")?;
+        Self::of(
+            url,
+            crate::config::toml_only("SPIRA_ROUND_VM_RESUME_CREDENTIALS"),
+        )
+    }
+
+    /// A `dir:` store that is not absolute would resolve inside the pass's home and be lost with it.
+    fn of(url: String, credentials: Option<String>) -> Option<ResumeStore> {
+        if url
+            .strip_prefix("dir:")
+            .is_some_and(|d| !d.starts_with('/'))
+        {
+            eprintln!("round-vm worker: RESUME-FAILED: the resume store {url} is not an absolute path, so a re-run of this tree skips nothing");
+            return None;
+        }
+        Some(ResumeStore {
+            url,
+            credentials: credentials.map(PathBuf::from),
+        })
+    }
 }
 
 /// The controller's `cache_home` is its own path, so the site's `--cargo-home` stands in for it.
@@ -162,7 +194,12 @@ fn batch_job(spec: BatchSpec, site: Site) -> Result<BatchJob, String> {
         components: spec.components,
         cache_home: Some(site.cargo_home.display().to_string()),
         testenv_registry: spec.testenv_registry,
-        resume_url: None,
+        resume_url: spec
+            .resume_pass
+            .as_ref()
+            .and(site.resume.as_ref())
+            .map(|r| r.url.clone()),
+        resume_pass: spec.resume_pass.clone(),
         setup_alarm_secs: spec.setup_alarm_secs,
         cap_secs: spec.cap_secs,
         testenv_limits: spec.testenv_limits,
@@ -238,6 +275,8 @@ fn batch(args: &[String]) -> Result<i32, String> {
             None => m.drop_ref("refs/heads/base"),
         }
     })?;
+    let resume = ResumeStore::read();
+    let credentials = resume.as_ref().and_then(|r| r.credentials.clone());
     let job = batch_job(
         spec,
         Site {
@@ -247,6 +286,7 @@ fn batch(args: &[String]) -> Result<i32, String> {
             cargo_home,
             ssh_log: home.join(crate::run::SSH_LOG_FILE),
             round_ref: round_ref.clone(),
+            resume,
         },
     )?;
     let job = Arc::new(job);
@@ -256,13 +296,28 @@ fn batch(args: &[String]) -> Result<i32, String> {
         heard.store(sig, Ordering::SeqCst);
         cancel.cancel.raise();
     });
-    let ran = LocalRemote { home }.run_batch("", &job);
+    let remote = LocalRemote { home };
+    deliver_resume_credentials(&remote, &job, credentials.as_deref());
+    let ran = remote.run_batch("", &job);
     if let Err(e) = mirror.drop_ref(&round_ref) {
         eprintln!("round-vm worker: {e}");
     }
     match signalled.load(Ordering::SeqCst) {
         0 => ran.map(pass_status),
         sig => Ok(128 + sig),
+    }
+}
+
+fn deliver_resume_credentials(remote: &LocalRemote, job: &BatchJob, credentials: Option<&Path>) {
+    let Some(dir) = credentials else {
+        return;
+    };
+    if job
+        .resume_url
+        .as_deref()
+        .is_some_and(|u| u.starts_with("s3://"))
+    {
+        crate::run::push_resume_credentials(remote, "", dir);
     }
 }
 
@@ -391,6 +446,7 @@ mod tests {
             only: String::new(),
             round_batch: String::new(),
             members: vec!["m".into()],
+            resume_pass: None,
             contract: String::new(),
         };
         let job = batch_job(
@@ -405,6 +461,7 @@ mod tests {
                 cargo_home: "site/cargo".into(),
                 ssh_log: "ssh.log".into(),
                 round_ref: "refs/rounds/1-abc".into(),
+                resume: None,
             },
         )
         .unwrap();
@@ -414,5 +471,87 @@ mod tests {
         assert_eq!(job.members, ["m"]);
         assert!(!job.tailscale);
         assert_eq!(job.testenv_security.words(), ["--userns=host"]);
+    }
+
+    fn ordinary_spec(pass: Option<&str>) -> BatchSpec {
+        BatchSpec {
+            commit: "abc".into(),
+            suites: None,
+            maxpar: 1,
+            toolchain: None,
+            components: vec![],
+            cache_home: None,
+            testenv_registry: None,
+            setup_alarm_secs: 1,
+            cap_secs: 2,
+            testenv_limits: String::new(),
+            pids_limit: 3,
+            testenv_network: "offline".into(),
+            testenv_fixture_security: vec!["--userns=host".into()],
+            tailscale: false,
+            post_guard_secs: 4,
+            lint: false,
+            image_tag: None,
+            ci_entry: None,
+            ci_image: None,
+            ci_workdir: None,
+            fences: String::new(),
+            deny_list: String::new(),
+            only: String::new(),
+            round_batch: String::new(),
+            members: vec![],
+            resume_pass: pass.map(str::to_string),
+            contract: String::new(),
+        }
+    }
+
+    fn site(resume: Option<ResumeStore>) -> Site {
+        Site {
+            config: HostConfig {
+                host_addr: "192.0.2.9".into(),
+                mirror_port: 1,
+            },
+            ctr_fit_secs: 5,
+            container: Backend::Podman,
+            cargo_home: "site/cargo".into(),
+            ssh_log: "ssh.log".into(),
+            round_ref: "refs/rounds/1-abc".into(),
+            resume,
+        }
+    }
+
+    fn store() -> Option<ResumeStore> {
+        Some(ResumeStore {
+            url: "dir:/host/store".into(),
+            credentials: None,
+        })
+    }
+
+    #[test_id(tn8e3ib)]
+    #[test]
+    fn an_ordinary_pass_is_handed_the_hosts_own_store_and_its_pass_name() {
+        let job = batch_job(ordinary_spec(Some("b.p2")), site(store())).unwrap();
+        assert_eq!(job.resume_url.as_deref(), Some("dir:/host/store"));
+        assert_eq!(job.resume_pass.as_deref(), Some("b.p2"));
+    }
+
+    #[test_id(t5d1vfi)]
+    #[test]
+    fn a_host_with_no_store_or_a_job_with_no_pass_is_handed_no_store() {
+        let job = batch_job(ordinary_spec(Some("b.p2")), site(None)).unwrap();
+        assert_eq!(job.resume_url, None);
+        let job = batch_job(ordinary_spec(None), site(store())).unwrap();
+        assert_eq!(job.resume_url, None);
+    }
+
+    #[test_id(t2oz3ct)]
+    #[test]
+    fn a_relative_dir_store_is_refused_and_an_absolute_or_s3_one_is_kept() {
+        assert!(ResumeStore::of("dir:rel/store".into(), None).is_none());
+        let abs = testkit::TempDir::new("worker-resume-abs");
+        let store = format!("dir:{}", abs.path().display());
+        assert!(ResumeStore::of(store, None).is_some());
+        let s3 = ResumeStore::of("s3://b/p".into(), Some("creds".into())).unwrap();
+        assert_eq!(s3.credentials.as_deref(), Some(Path::new("creds")));
     }
 }

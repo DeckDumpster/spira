@@ -237,6 +237,9 @@ pub struct BatchJob {
     /// `s3://<bucket>/<prefix>`, or `dir:<absolute path>` on the host, that the VM records each passed suite to (`SPIRA_TESTENV_RESUME`); a
     /// dead VM loses nothing, and the next pass for the tree reads the same prefix.
     pub resume_url: Option<String>,
+    /// The executor pass that records this round's suites (`ROUND_RESUME_PASS`). Set, only a
+    /// record naming a pass applies; a record names no pass otherwise.
+    pub resume_pass: Option<String>,
     /// Seconds of setup (script start to the suites launching) beyond which the run reports SETUP-SLOW.
     pub setup_alarm_secs: u64,
     /// The cap clock: first suite to the corpus's end. Past it the VM kills the corpus and exits 124.
@@ -793,7 +796,7 @@ unset SPIRA_HOME
     pass_home_export!(),
     r#"host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}" ctr_fit_secs="${30}" testenv_network="${31:-}" tailscale="${32:-}" testenv_fixture_security="${33:-}" resume_pass="${34:-}"
 probe_fixture=""
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
@@ -1544,7 +1547,7 @@ disk_report build
 if [ -z "$resume_url" ]; then
     echo "round-vm: RESUME-OFF: no resume prefix is configured (round_vm_resume_url); a re-run of this tree runs every suite" >&2
 elif [ "${resume_url#dir:}" != "$resume_url" ]; then
-    export SPIRA_TESTENV_RESUME="$resume_url"
+    export SPIRA_TESTENV_RESUME="$resume_url" ROUND_RESUME_PASS="$resume_pass"
     echo "round-vm: RESUME: recording passed suites to ${resume_url#dir:}" >&2
 else
     if [ -d "$HOME/round-resume-aws" ]; then
@@ -1557,7 +1560,7 @@ else
         [ "$($cp "$obj" -)" = probe ] || { echo "the probe object was written but does not read back" >&2; return 1; }
     }
     if probe_err="$(resume_probe 2>&1)"; then
-        export SPIRA_TESTENV_RESUME="$resume_url"
+        export SPIRA_TESTENV_RESUME="$resume_url" ROUND_RESUME_PASS="$resume_pass"
         echo "round-vm: RESUME: recording passed suites to $resume_url" >&2
     else
         echo "round-vm: RESUME-FAILED: the resume prefix $resume_url cannot be written from this VM, so a re-run of this tree skips nothing: ${probe_err//$'\n'/ }" >&2
@@ -2080,6 +2083,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.testenv_network.name().to_string());
     args.push(job.tailscale.to_string());
     args.push(serde_json::Value::from(job.testenv_security.words()).to_string());
+    args.push(job.resume_pass.clone().unwrap_or_default());
     args
 }
 
@@ -5153,6 +5157,7 @@ fn on_vm_run(
         ci_image: args.ci_image.clone(),
         ci_workdir: args.ci_workdir.clone(),
         resume_url: resume_url_for(&vm.handle, args.ci_entry.is_none() && args.executor.is_none(), cfg.resume_url.as_deref(), env.host_plan.map(|p| p.home.as_path())),
+        resume_pass: None,
         fences: args.fences.clone().unwrap_or_default(),
         deny_list: args.deny_list.clone().unwrap_or_default(),
         only: args.only.clone().unwrap_or_default(),
@@ -5899,7 +5904,7 @@ fn resume_url_for(
 
 const HOST_RESUME_DIR: &str = "round-resume";
 
-fn push_resume_credentials(remote: &dyn Remote, addr: &str, dir: &Path) {
+pub(crate) fn push_resume_credentials(remote: &dyn Remote, addr: &str, dir: &Path) {
     match remote.push(addr, dir, REMOTE_RESUME_CREDENTIALS) {
         Ok(()) => eprintln!("round-vm run: RESUME: credentials delivered to {addr}"),
         Err(e) => eprintln!("round-vm run: RESUME-FAILED: credentials for the resume prefix could not be delivered to {addr}: {e}"),
@@ -9421,6 +9426,7 @@ mod tests {
             components: vec![],
             cache_home: Some("opt/spira/cargo".into()),
             resume_url: None,
+            resume_pass: None,
             testenv_registry: Some("registry.example/spira".into()),
             setup_alarm_secs: 45,
             cap_secs: 900,
@@ -9461,7 +9467,7 @@ mod tests {
     fn the_executor_job_and_the_ssh_arguments_carry_the_controllers_network_profile() {
         for (job, want) in [(sample_job(), "default"), (offline_job(), "offline")] {
             let json: serde_json::Value =
-                serde_json::from_str(&crate::executor::job_json(&job)).unwrap();
+                serde_json::from_str(&crate::executor::job_json(&job, "p")).unwrap();
             assert_eq!(json["testenv_network"], want);
             assert_reads_match_one(REMOTE_SCRIPT, &job, "testenv_network", want);
         }
@@ -9700,7 +9706,7 @@ mod tests {
                 ..sample_job()
             };
             let json: serde_json::Value =
-                serde_json::from_str(&crate::executor::job_json(&job)).unwrap();
+                serde_json::from_str(&crate::executor::job_json(&job, "p")).unwrap();
             assert_eq!(json["tailscale"], tailscale);
             assert_reads_match_one(REMOTE_SCRIPT, &job, "tailscale", want);
         }
@@ -9841,7 +9847,7 @@ sleep() {{ :; }}
         .unwrap();
         assert_eq!(
             spira_config::get_path(&doc, "spira.testenv_fixture_security"),
-            remote_args(&job).pop()
+            remote_args(&job).get(32).cloned()
         );
     }
 
@@ -9941,7 +9947,7 @@ sleep() {{ :; }}
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -10054,6 +10060,7 @@ sleep() {{ :; }}
         let job = BatchJob {
             suites: Some("test-a.sh".into()),
             resume_url: Some("dir:resume".into()),
+            resume_pass: None,
             lint: true,
             image_tag: Some("tag-sentinel".into()),
             fences: "fence\ttrue\n".into(),
@@ -10099,6 +10106,7 @@ sleep() {{ :; }}
                 ("testenv_network", "default".into()),
                 ("tailscale", "true".into()),
                 ("testenv_fixture_security", BUILTIN_LIST.into()),
+                ("resume_pass", String::new()),
             ],
         );
     }
@@ -10281,14 +10289,14 @@ sleep() {{ :; }}
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job).ends_with(
-            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
+            " '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
         ));
     }
 
@@ -10320,7 +10328,7 @@ sleep() {{ :; }}
             ..sample_job()
         };
         assert!(remote_command(&job).ends_with(
-            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
+            " 'work' 'integration-tests' '32768' '' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
         ));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
@@ -10777,6 +10785,7 @@ sleep() {{ :; }}
             cache_home: None,
             testenv_registry: None,
             resume_url: Some("s3://bkt/pre".into()),
+            resume_pass: None,
             setup_alarm_secs: 1,
             cap_secs: 1,
             testenv_limits: "x".into(),
@@ -10803,7 +10812,7 @@ sleep() {{ :; }}
             cancel: Default::default(),
         };
         assert!(remote_command(&job).ends_with(
-            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]'"
+            "'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' '' '1' 'default' 'true' '[\"builtin\"]' ''"
         ));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
@@ -13387,7 +13396,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
         assert!(
-            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"),
+            cmd.ends_with(" 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"),
             "{cmd}"
         );
         assert!(!cmd.contains("docker"), "{cmd}");
@@ -13405,7 +13414,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let cmd = remote_command(&job);
         assert!(
             cmd.ends_with(&format!(
-                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]'"
+                " 'docker' '{DOCKER}' '' '120' 'default' 'true' '[\"builtin\"]' ''"
             )),
             "{cmd}"
         );
@@ -13887,7 +13896,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert!(
             jobs.iter().any(|j| j.starts_with("bash -c ")
                 && j.ends_with(
-                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]'"
+                    " '12345' 'r-1' '' 'podman' '' '' '120' 'default' 'true' '[\"builtin\"]' ''"
                 )),
             "{jobs:?}"
         );

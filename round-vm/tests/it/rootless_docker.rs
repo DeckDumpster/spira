@@ -1478,6 +1478,7 @@ mod fixture_network {
             cache_home: None,
             testenv_registry: None,
             resume_url: None,
+            resume_pass: None,
             setup_alarm_secs: 0,
             cap_secs: 600,
             testenv_limits: "testenv_pids_limit = \"256\"".into(),
