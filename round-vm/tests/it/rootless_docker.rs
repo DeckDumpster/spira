@@ -1356,9 +1356,60 @@ mod pass_fixture {
 }
 
 /// The fixture's network as `testenv container up` really launches it.
+use std::path::Path;
+
+/// Packs `list`'s paths under `source`, then `overlay`, into `archive`: one entry for each
+/// path, the overlay's where both supply it (the daemon refuses an import with a path twice).
+fn pack_rootfs(source: &Path, list: &Path, overlay: &Path, archive: &Path) {
+    let tar_as_root = |args: &[&std::ffi::OsStr]| {
+        let packed = Command::new("tar")
+            .args(["--owner=0", "--group=0", "--numeric-owner"])
+            .arg("-f")
+            .arg(archive)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(packed.success(), "tar {args:?}");
+    };
+    let mut supplied = std::collections::BTreeSet::new();
+    let mut pending = vec![overlay.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            supplied.insert(path.strip_prefix(overlay).unwrap().to_path_buf());
+            if path.is_dir() && !path.is_symlink() {
+                pending.push(path);
+            }
+        }
+    }
+    let kept: Vec<String> = std::fs::read_to_string(list)
+        .unwrap()
+        .lines()
+        .filter(|line| !supplied.contains(Path::new(line.trim_start_matches("./"))))
+        .map(str::to_string)
+        .collect();
+    let kept_list = archive.with_extension("list");
+    std::fs::write(&kept_list, kept.join("\n")).unwrap();
+    tar_as_root(&[
+        "-c".as_ref(),
+        "-C".as_ref(),
+        source.as_os_str(),
+        "--no-recursion".as_ref(),
+        "-T".as_ref(),
+        kept_list.as_os_str(),
+    ]);
+    tar_as_root(&[
+        "-r".as_ref(),
+        "-C".as_ref(),
+        overlay.as_os_str(),
+        ".".as_ref(),
+    ]);
+}
+
 #[cfg(feature = "docker-rootless")]
 mod fixture_network {
     use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
+    use super::pack_rootfs;
     use super::{need, Daemon};
     use round_vm::run::{remote_command, BatchJob, REMOTE_SCRIPT};
     use spira_config::container_backend::Backend;
@@ -1754,25 +1805,7 @@ mod fixture_network {
             std::fs::write(root.join(file), text).unwrap();
         }
         let tar = scratch.path().join("rootfs.tar");
-        let tar_as_root = |args: &[&std::ffi::OsStr]| {
-            let packed = Command::new("tar")
-                .args(["--owner=0", "--group=0", "--numeric-owner"])
-                .arg("-f")
-                .arg(&tar)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(packed.success(), "tar {args:?}");
-        };
-        tar_as_root(&[
-            "-c".as_ref(),
-            "-C".as_ref(),
-            top.as_os_str(),
-            "--no-recursion".as_ref(),
-            "-T".as_ref(),
-            list.as_os_str(),
-        ]);
-        tar_as_root(&["-r".as_ref(), "-C".as_ref(), root.as_os_str(), ".".as_ref()]);
+        pack_rootfs(top, &list, &root, &tar);
         let init = r#"CMD ["/usr/lib/systemd/systemd"]"#;
         let path = "ENV PATH=/usr/sbin:/usr/bin:/sbin:/bin";
         let tar = tar.to_str().unwrap();
@@ -1951,5 +1984,75 @@ mod fixture_network {
         let (interfaces, defaults) = network_under(&daemon, &shared.0, &run, "offline");
         assert_eq!(interfaces, "lo");
         assert_eq!(defaults, 0);
+    }
+}
+
+mod rootfs_packing {
+    use super::pack_rootfs;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let at = root.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+
+    #[test_id(taifezp)]
+    #[test]
+    fn a_path_both_the_host_and_the_overlay_supply_is_packed_once_with_the_overlays_bytes() {
+        let scratch = testkit::TempDir::new("rootfs-packing");
+        let (host, overlay) = (scratch.path().join("host"), scratch.path().join("overlay"));
+        write(&host, "etc/pam.d/systemd-user", "host pam\n");
+        write(&host, "etc/host-only", "host only\n");
+        write(&overlay, "etc/pam.d/systemd-user", "overlay pam\n");
+        write(&overlay, "etc/overlay-only", "overlay only\n");
+        let list = scratch.path().join("files");
+        std::fs::write(&list, "etc/pam.d/systemd-user\netc/host-only").unwrap();
+        let archive = scratch.path().join("rootfs.tar");
+        pack_rootfs(&host, &list, &overlay, &archive);
+
+        let listed = Command::new("tar")
+            .arg("-tf")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(listed.status.success(), "{listed:?}");
+        let mut seen = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for name in String::from_utf8_lossy(&listed.stdout).lines() {
+            let path = name.trim_start_matches("./").trim_end_matches('/');
+            seen.entry(path.to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+        for (path, names) in &seen {
+            assert_eq!(
+                names.len(),
+                1,
+                "{path} is present {} times: {names:?}",
+                names.len()
+            );
+        }
+        let out = scratch.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let unpacked = Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(unpacked.success());
+        for (file, text) in [
+            ("etc/pam.d/systemd-user", "overlay pam\n"),
+            ("etc/host-only", "host only\n"),
+            ("etc/overlay-only", "overlay only\n"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(out.join(file)).unwrap(),
+                text,
+                "{file}"
+            );
+        }
     }
 }
