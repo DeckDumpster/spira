@@ -793,6 +793,8 @@ jobs:
       version:  ${{ steps.plan.outputs.version }}
       prev-tag: ${{ steps.plan.outputs.prev-tag }}
       sha:      ${{ steps.plan.outputs.sha }}
+      pr:       ${{ steps.plan.outputs.pr }}
+      branch:   ${{ steps.plan.outputs.branch }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -933,7 +935,11 @@ jobs:
             exit 0
           fi
           printf 'cut: candidate %s at %s (prev: %s)\n' "$version" "$sha" "${prev:-none}"
-          printf 'version=%s\nprev-tag=%s\nsha=%s\n' "$version" "$prev" "$sha" >> "$GITHUB_OUTPUT"
+          # PR AND BRANCH come from the queue PR that merged this SHA: on a fast-forward merge the
+          # PR's head is the SHA now on main. The publish job's token reads no pull requests.
+          _pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[0].number // ""' 2>/dev/null || true)"
+          _branch="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq '.[0].head.ref // ""' 2>/dev/null || true)"
+          printf 'version=%s\nprev-tag=%s\nsha=%s\npr=%s\nbranch=%s\n' "$version" "$prev" "$sha" "$_pr" "$_branch" >> "$GITHUB_OUTPUT"
           printf '::notice title=spira-release::{"version":"%s"}\n' "$version"
 
   # ---------------------------------------------------------------------------
@@ -999,6 +1005,8 @@ jobs:
     env:
       VERSION: ${{ needs.cut.outputs.version }}
       SHA: ${{ needs.cut.outputs.sha }}
+      PR: ${{ needs.cut.outputs.pr }}
+      BRANCH: ${{ needs.cut.outputs.branch }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
       # A RELEASE TAG IS ANNOTATED, AND AN ANNOTATED TAG NEEDS AN IDENTITY. The domain is
@@ -1051,10 +1059,8 @@ jobs:
         run: |
           set -uo pipefail
           _args=""
-          _pr="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '.[0].number // ""' 2>/dev/null || true)"
-          _branch="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '.[0].head.ref // ""' 2>/dev/null || true)"
-          [ -n "${_pr:-}" ]     && _args="$_args --pr $_pr"
-          [ -n "${_branch:-}" ] && _args="$_args --branches $_branch"
+          [ -n "$PR" ]     && _args="$_args --pr $PR"
+          [ -n "$BRANCH" ] && _args="$_args --branches $BRANCH"
           bash spira/release.sh cut "$GITHUB_WORKSPACE" --at "$SHA" --tag "$VERSION" $_args >/dev/null || {
             printf 'publish: release.sh refused to tag %s\n' "$VERSION" >&2; exit 1; }
           bash spira/release-retract.sh "$VERSION" --repo "$GITHUB_REPOSITORY" || exit 1
