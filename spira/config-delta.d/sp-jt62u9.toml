@@ -1,4 +1,0 @@
-removed = ["spira.metrics_page_url"]
-
-[spira]
-metrics_alarm_addr = "auto:9433"

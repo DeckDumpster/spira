@@ -1,3 +1,0 @@
-# Shipped empty: the operator sets the address before Grafana can start.
-[spira]
-metrics_escalation_url = ""
