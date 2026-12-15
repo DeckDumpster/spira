@@ -72,14 +72,14 @@ fn answered<T: serde::de::DeserializeOwned>(
 
 /// Whether `item`'s notes already hold this answer, by the writer record and not the text alone: a
 /// session may quote the line. A record that cannot be cut falls back to the text, so a note is
-/// never written twice. An answer from `show` that is not that item refuses.
+/// never written twice. An answer from `notes` that is not that item refuses.
 fn noted(content: &dyn Content, item: &str, header: &str) -> Result<bool, String> {
-    let args = ["show", item, "--json"].map(String::from);
+    let args = ["notes", item].map(String::from);
     let shown = content.read(&args).map_err(|e| e.text)?;
-    let shown: Value = serde_json::from_str(shown.trim()).map_err(|e| format!("show: {e}"))?;
+    let shown: Value = serde_json::from_str(shown.trim()).map_err(|e| format!("notes: {e}"))?;
     let row = shown.get(0).unwrap_or(&shown);
     if s(row, "id") != item {
-        return Err(format!("show did not answer {item}"));
+        return Err(format!("notes did not answer {item}"));
     }
     let notes = s(row, "notes");
     let record = row["metadata"]
