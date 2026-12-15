@@ -1301,6 +1301,19 @@ fn every_runbook_rule_states_what_a_responder_needs_and_has_a_page_route() {
     }
 }
 
+#[test_id(t95dvcx)]
+#[test]
+fn the_mostly_over_limit_summary_states_the_share_and_names_the_task() {
+    let rules = provisioned_rules();
+    let summary = text(&rules["spira-lc-requests-mostly-over-limit"]["annotations"]["summary"]);
+    for needed in [
+        "{{ humanizePercentage $values.A.Value }}",
+        "{{ $labels.task }}",
+    ] {
+        assert!(summary.contains(needed), "{needed}: {summary}");
+    }
+}
+
 #[test_id(tfo43a9)]
 #[test]
 fn the_outside_monitor_checks_ping_only_while_their_reading_is_good() {

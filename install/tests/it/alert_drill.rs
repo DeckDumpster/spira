@@ -702,10 +702,17 @@ fn store_requests(d: &Drill) {
     set.requests(8, 7, "reconcile-content", "source-disk", "-");
     set.quiet(UID, "a burst of a verb with no runbook of its own");
     set.quiet(MOSTLY, "cut calls of no task");
-    for task in ["-", ""] {
-        let set = d.set();
-        set.sustained(8, 7, "reconcile-content", "source-disk", task);
-        set.quiet(MOSTLY, "calls of no task, mostly cut for 15 minutes");
+    // One case per branch of the rule's query, each of which excludes the no-task labels itself.
+    for (verb, caller) in [
+        ("reconcile-content", "source-disk"),
+        ("content", "gate"),
+        ("work", "gate"),
+    ] {
+        for task in ["-", ""] {
+            let set = d.set();
+            set.sustained(8, 7, verb, caller, task);
+            set.quiet(MOSTLY, "calls of no task, mostly cut for 15 minutes");
+        }
     }
     let set = d.set();
     for (back, total, over) in [(60, 3, 3), (360, 3, 2), (660, 2, 2)] {
