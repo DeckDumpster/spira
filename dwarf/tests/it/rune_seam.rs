@@ -14,6 +14,7 @@ fn shipped_through_the_seam(name: &str) -> (Rune, Vec<String>) {
         "SKULD",
         "SOURCE_CHECK",
         "STEWARD",
+        "ISSUE_MATCH",
     ]
     .map(|l| format!("SPIRA_{l}_LABEL=x\n"))
     .concat();
