@@ -10,9 +10,9 @@
 #       package or tarball is; refuses naming the file
 #   release-files.sh describe --dir <dir> [--notes]   the files, versions and checksums
 #   release-files.sh pins --dir <dir>                 the provider's pins file for those files
-#   release-files.sh executor --from <dir> --files <dir> --work <dir>
+#   release-files.sh executor --from <dir> --files <dir> --work <dir> [--target-dir <dir>]
 #       builds and tests an executor source in a directory holding nothing else of Spira
-#   release-files.sh prev-executor --prev <tag> --tree <tree> --files <dir> --work <dir>
+#   release-files.sh prev-executor --prev <tag> --tree <tree> --files <dir> --work <dir> [--target-dir <dir>]
 #       the same for the previous release's executor source, when its packages are compatible
 #   release-files.sh gate [<tree>] [--base <ref>]
 #       red when a package's shipped source changed under a version a release tag carries
@@ -158,9 +158,9 @@ cmd_pins() {
     jq -r '.packages[] | "\(.name) \(.version) \(.sha256)"' "$dir/$RECORD"
 }
 
-# build_executor <source-dir> <files-dir> <work-dir>
+# build_executor <source-dir> <files-dir> <work-dir> [<target-dir>]
 build_executor() {
-    local src="$1" files work bin
+    local src="$1" files work bin target="${4:-}"
     files="$(cd "$2" && pwd)" || die "no files directory $2"
     mkdir -p "$3" || die "cannot make $3"
     work="$(cd "$3" && pwd)"
@@ -169,15 +169,17 @@ build_executor() {
     mkdir "$work/executor" && (cd "$src" && tar -cf - --exclude=./target --exclude=./vendor .) | tar -xf - -C "$work/executor" \
         || die "cannot copy $src"
     cmd_pins --dir "$files" >"$work/executor/spira-pins" || exit 1
-    (cd "$work/executor" && bash build.sh "$files") || die "the executor in $src did not build and pass against $files"
-    bin="$(ls "$work"/executor/target/release/* 2>/dev/null | grep -v '\.d$' | head -1)"
+    (cd "$work/executor" && bash build.sh "$files" ${target:+"$target"}) || die "the executor in $src did not build and pass against $files"
+    bin="${target:-$work/executor/target}/release/$(sed -n 's/^name = "\(.*\)"$/\1/p' "$work/executor/Cargo.toml" | head -1)"
+    [ -x "$bin" ] || die "the executor build left no $bin"
     printf 'executor: %s\n' "$bin"
 }
 
 cmd_executor() {
-    local from="" files="" work=""
+    local from="" files="" work="" target=""
     while [ $# -gt 0 ]; do
         case "$1" in
+            --target-dir) arg_value "$@"; target="$2"; shift 2 ;;
             --from) arg_value "$@"; from="$2"; shift 2 ;;
             --files) arg_value "$@"; files="$2"; shift 2 ;;
             --work) arg_value "$@"; work="$2"; shift 2 ;;
@@ -186,7 +188,7 @@ cmd_executor() {
     done
     [ -n "$from" ] && [ -n "$files" ] && [ -n "$work" ] || die "executor needs --from --files --work"
     [ -f "$from/build.sh" ] || die "executor: $from holds no executor source"
-    build_executor "$from" "$files" "$work"
+    build_executor "$from" "$files" "$work" "$target"
 }
 
 # compatible <old> <new> — whether cargo takes <new> where <old> was asked for.
@@ -201,9 +203,10 @@ compatible() {
 }
 
 cmd_prev_executor() {
-    local prev="" tree="" files="" work="" pkg old new src
+    local prev="" tree="" files="" work="" target="" pkg old new src
     while [ $# -gt 0 ]; do
         case "$1" in
+            --target-dir) arg_value "$@"; target="$2"; shift 2 ;;
             --prev) prev="${2:-}"; shift 2 ;;
             --tree) arg_value "$@"; tree="$2"; shift 2 ;;
             --files) arg_value "$@"; files="$2"; shift 2 ;;
@@ -236,7 +239,7 @@ cmd_prev_executor() {
     src="$(mktemp -d)" || die "no scratch directory"
     git -C "$tree" archive "$prev" "$EXECUTOR_SOURCE" | tar -xf - -C "$src" || die "cannot read $prev's executor source"
     echo "previous executor: building $prev's executor against $(jq -r .release "$files/$RECORD")'s packages"
-    build_executor "$src/$EXECUTOR_SOURCE" "$files" "$work"
+    build_executor "$src/$EXECUTOR_SOURCE" "$files" "$work" "$target"
     rm -rf "$src"
 }
 

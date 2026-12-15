@@ -3,9 +3,9 @@
 
 use spira_provider_sdk::{compile_clock, env_names, paths, test_id};
 use spira_test_id::test_id;
-use spira_test_support::{alive, await_file, git, gone_in, write_exe, ChildGuard, TempDir};
+use spira_test_support::{alive, await_file, git, gone_in, write_exe, TempDir};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 const WITHIN: Duration = Duration::from_secs(20);
@@ -161,13 +161,16 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
     let rig = Rig::new();
     let req = rig.request("r", &["sleep 300"]);
     assert_eq!(rig.says("status", &req), "ended");
-    let mut run = ChildGuard::spawn(
-        Command::new(env!("CARGO_BIN_EXE_linux-executor"))
-            .arg("--state")
-            .arg(rig.state())
-            .arg("run")
-            .arg(&req),
-    );
+    let mut run = Command::new(env!("CARGO_BIN_EXE_linux-executor"))
+        .arg("--state")
+        .arg(rig.state())
+        .arg("run")
+        .arg(&req)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let session = rig.state().join("attempts/attempt-at-1/session");
     std::fs::create_dir_all(session.parent().unwrap()).unwrap();
     await_file(&session, WITHIN, |p| p.is_file().then_some(()));
@@ -177,7 +180,8 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
         Some(3),
         "no tip until the invocation ends"
     );
-    run.kill();
+    assert!(rig.verb("stop", &req).status.success());
+    run.wait().unwrap();
 }
 
 #[test_id(tauqkgc)]
@@ -190,6 +194,9 @@ fn stop_ends_the_agent_and_the_process_it_started() {
         .arg(rig.state())
         .arg("run")
         .arg(&req)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let session_file = rig.state().join("attempts/attempt-at-1/session");
