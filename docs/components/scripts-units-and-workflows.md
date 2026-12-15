@@ -88,7 +88,7 @@ directive per line.
 
 The steps, in order: `spira/lint-staged.sh` running the tree's `spira-lint`; the tree's `lifecycle-guard`;
 `spira/build-fence.sh`; `gate fixture-config`; `spira/round-image-preflight.sh`;
-`spira/ci-spill-guard.sh`; and `spira/boundary.sh check`. Each fence prints a
+`spira/ci-spill-guard.sh`; `spira/workflow-syntax.sh`, which runs `actionlint` over every workflow file and refuses what GitHub would refuse to parse (a context unavailable where it is used, an unknown context, an unclosed expression, a misplaced key), naming file and line, and says it did not run while the active release does not yet supply `actionlint`; and `spira/boundary.sh check`. Each fence prints a
 line `fence: <name> checked <n> <unit>` with a non-zero count, so a fence that examined nothing is visible.
 
 ### `rule.sh`

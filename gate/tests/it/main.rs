@@ -8,3 +8,4 @@ mod grafana_log;
 mod test_review;
 mod test_review_submit;
 mod testenv_image;
+mod workflow_syntax;
