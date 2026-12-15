@@ -31,7 +31,7 @@ fn demo(tag: &str) -> FilingStore {
     git(&repo, &["update-ref", "refs/remotes/local/main", "HEAD"]);
     // Lint is not under test: the fixture's repository has nothing to compile.
     testkit::write_exe(
-        &store.dir().join("release/bin/testenv"),
+        store.dir().join("release/bin/testenv"),
         "#!/bin/sh\nexit 0\n",
     );
     store
