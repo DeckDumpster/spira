@@ -17,8 +17,9 @@ use super::round_rerun;
 use super::stage;
 use super::{
     actor, batch_abandoned, converge_orphans, czar_ok, idents, lc_abandon, lc_abandon_charging,
-    lc_cas, lc_eject_member, lock_held_by_caller, read_text, repo_path, require_lc, resolve,
-    round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK, USAGE,
+    lc_cas, lc_eject_member, lc_eject_member_as, lock_held_by_caller, read_text, repo_path,
+    require_lc, resolve, round_closed, round_event, statute_gate, take_lock, Ctx, World, FAIL, OK,
+    USAGE,
 };
 use crate::batches::BatchRecord;
 use crate::cli::{Carried, Round, Text};
@@ -6495,13 +6496,14 @@ fn eject(
 
     let (reason, kept_entry) = with_kept_evidence(w, &c, batch, &reason, suites);
     let why = bounded_text(&reason);
-    if let Err((rc, out)) = lc_eject_member(w, batch, id, LC_ACTOR, &why) {
+    if let Err((rc, out)) = lc_eject_member_as(w, batch, id, LC_ACTOR, &why, beside_pass) {
         if new_head != old_head {
             let _ = w.git.worktree_reset(&path, &wt, &old_head);
         }
-        if w.lc
-            .batch_state(batch)
-            .is_some_and(|(state, _)| state == "CI_RUNNING")
+        if !beside_pass
+            && w.lc
+                .batch_state(batch)
+                .is_some_and(|(state, _)| state == "CI_RUNNING")
         {
             let (n, phase) = w.lc.batch_pass(batch).unwrap_or((0, String::new()));
             w.err(format!(

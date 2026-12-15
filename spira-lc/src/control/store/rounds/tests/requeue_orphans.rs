@@ -64,6 +64,7 @@ fn a_round_with_an_ejected_member_and_no_phase_write_is_not_abandoned_as_never_b
         kind: BatchEventKind::Eject {
             bead_id: "sp-a".into(),
             reason: "red".into(),
+            known_red: false,
         },
         actor: "test".into(),
     };

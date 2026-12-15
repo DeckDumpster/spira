@@ -232,10 +232,25 @@ pub fn lc_eject_member(
     actor: &str,
     reason: &str,
 ) -> Result<(), (i32, String)> {
+    lc_eject_member_as(w, batch_id, bead, actor, reason, false)
+}
+
+/// `known_red` marks the eject of a red already known at the member's tip, the one the
+/// lifecycle accepts while a local pass runs.
+pub fn lc_eject_member_as(
+    w: &World,
+    batch_id: &str,
+    bead: &str,
+    actor: &str,
+    reason: &str,
+    known_red: bool,
+) -> Result<(), (i32, String)> {
     lc_cas_settled(
         w,
         batch_id,
-        |s, v| w.lc.eject_member(batch_id, bead, s, v, actor, reason),
+        |s, v| {
+            w.lc.eject_member(batch_id, bead, s, v, actor, reason, known_red)
+        },
         |w| matches!(w.lc.bead_row(bead), Some(r) if r.state != "IN_DELIVERY"),
     )
     .inspect_err(|(rc, _)| {

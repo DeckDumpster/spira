@@ -142,11 +142,12 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | `GREEN` | `FastForward` | `LANDED` | `queue`, verb `land` |
 | `GREEN` | `BaseMoved` | `REBUILDING` | `queue`, raw |
 | `OPEN`, `GREEN`, `ATTRIBUTING`, and `CI_RUNNING` of a forge-run batch | `Eject` | `OPEN` from `GREEN`; otherwise unchanged | `queue`, verb `eject-member` |
+| `CI_RUNNING` of a locally run pass | `Eject` with `known_red` | `OPEN` | `queue round eject --red` by `concierge` or `operator`, verb `eject-member --known-red` |
 | `ATTRIBUTING` | `PassRebuilt` | `OPEN` | `queue`, raw, after rebuilding the head without the culprit |
 | `ATTRIBUTING` | `Settle` | `SETTLED` | Raw only; no caller |
 | Any live state except `STAGED` | `Abandon` | `ABANDONED` | `queue`, verbs `abandon-batch` and `requeue-orphans` |
 
-An `Eject` while a locally run pass is in progress is refused as `PassRunning`; events for a pass older than the
+An `Eject` while a locally run pass is in progress is refused as `PassRunning`, except the `known_red` eject the queue sends for a red already known at the member's tip: it stops the pass and returns the round to `OPEN`, where the next `PassStarted` is accepted and events of the stopped pass are refused; events for a pass older than the
 row's are refused as `LateBoundary`.
 
 ## The ask and mending machines

@@ -825,6 +825,7 @@ pub trait Lc {
     ) -> Result<(), (i32, String)> {
         self.abandon_batch(batch_id, state, version, actor, reason)
     }
+    #[allow(clippy::too_many_arguments)]
     fn eject_member(
         &self,
         batch_id: &str,
@@ -833,6 +834,7 @@ pub trait Lc {
         version: &str,
         actor: &str,
         reason: &str,
+        known_red: bool,
     ) -> Result<(), (i32, String)>;
     /// `event batch <id> --expect S --version V --actor A --kind K` (one CAS'd event), with
     /// `round`'s fields when given (see [`Lc::cut`]).

@@ -129,6 +129,7 @@ fn eventful_rounds<B: Backend>(r: &Rig<B>) {
             BatchEventKind::Eject {
                 bead_id: format!("sp-{i:03}"),
                 reason: format!("red {i}"),
+                known_red: false,
             },
             BatchEventKind::PassRebuilt { head: "H2".into() },
             BatchEventKind::PassStarted {

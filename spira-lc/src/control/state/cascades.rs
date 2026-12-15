@@ -80,7 +80,7 @@ fn abandon<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     )
 }
 
-/// `eject-member <batch-id> --bead-id ID --expect S --version N --actor A --reason R`.
+/// `eject-member <batch-id> --bead-id ID --expect S --version N --actor A --reason R [--known-red]`.
 fn eject<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     const USAGE: &str =
         "eject-member: --bead-id, --expect, --version, --actor and --reason are all required";
@@ -101,6 +101,7 @@ fn eject<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         kind: BatchEventKind::Eject {
             bead_id: bead.clone(),
             reason,
+            known_red: args.iter().any(|a| a == "--known-red"),
         },
         actor: actor.clone(),
     };

@@ -274,7 +274,8 @@ queue round eject <batch> <id> --by <actor> --reason <text> [--suites <csv>] [--
 `--red` marks the member's tip as the cause of a red, so the same tip cannot re-enter; `--harness-fault`
 says the member is not to blame. The bead returns to its dwarf with the evidence. `queue eject <id>` does the
 same for the open round without naming the batch. An eject while a local pass is running is refused as
-`PassRunning`.
+`PassRunning`, except `queue round eject --red --suites <csv>` by `concierge` or `operator`, which records the red,
+stops the pass and lets the remaining members start a new one.
 
 **To put a returned bead's new tip back in the pool:**
 `queue resubmit <id> --tip <40-hex> --by concierge --reason <why>`.
