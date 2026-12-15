@@ -129,12 +129,36 @@ fn push_mode_submit_pushes_only_a_matched_tip() {
         assert!(t.out().contains("left SUBMITTED"), "{}", t.out());
     }
     let t = world(Some("t1"));
+    t.git.ancestor("origin/main", "t1");
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
     assert!(
         t.lib.has("push origin spira/sp-a:main"),
         "{:?}",
         t.lib.calls.borrow()
     );
+
+    let moved = world(Some("t1"));
+    assert_eq!(moved.run(&["submit", "spira/sp-a"]), 0, "{}", moved.err());
+    assert!(!moved.lib.has("rebase "), "{:?}", moved.lib.calls.borrow());
+    assert!(!moved.lib.has("push "), "{:?}", moved.lib.calls.borrow());
+    assert!(
+        moved.lc.has("certify sp-a t1"),
+        "{:?}",
+        moved.lc.calls.borrow()
+    );
+}
+
+#[test_id(teggkxa)]
+#[test]
+fn a_row_that_cannot_be_read_lands_nothing() {
+    let t = T::new(LandMode::Push);
+    t.submitted(&["sp-a"]);
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    t.git.ancestor("origin/main", "t1");
+    *t.lc.rows.borrow_mut() = Err("the control store did not answer".into());
+    assert_ne!(t.run(&["submit", "spira/sp-a"]), 0);
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+    assert!(said(&t).contains("cannot tell"), "{}", said(&t));
 }
 
 #[test_id(t6zv40o)]

@@ -123,9 +123,19 @@ pub fn run(
         return 4;
     }
     // ── rebase ──────────────────────────────────────────────────────────────────────────
-    let rb = crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
-        c.lib.rebase(br, base_fq, repo, name)
-    });
+    let kept = bead
+        .as_ref()
+        .is_some_and(|b| crate::push::keeps_tip(c.git, b, repo, br, base_fq));
+    let rb = if kept {
+        crate::model::Rebase {
+            ok: true,
+            ..Default::default()
+        }
+    } else {
+        crate::ref_moves::rewriting(c.git, c.refs, name, repo, br, || {
+            c.lib.rebase(br, base_fq, repo, name)
+        })
+    };
     if !rb.ok {
         if rb.failure != "conflict" {
             (c.log)(&format!(

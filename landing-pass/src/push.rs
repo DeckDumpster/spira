@@ -2,7 +2,7 @@
 //! then either land in a private worktree and push (push) or note the bead and leave the
 //! base alone (hold).
 
-use crate::model::{BeadRow, GateOutcome, LandMode};
+use crate::model::{BeadRow, GateOutcome, LandMode, Rebase};
 use crate::pass::{first_nonempty, head1, or, Flow, Pass, Walk};
 use crate::ref_moves::rewriting;
 use crate::util::tail_lines;
@@ -30,6 +30,22 @@ pub(crate) fn unmatched(
 }
 
 /// Whether the row is already held for a match: nothing is rebased or gated under it.
+/// A matched tip is landed as it stands, since a rebase would owe it a new pass; only a conflict
+/// rewrites it.
+pub(crate) fn keeps_tip(
+    git: &dyn crate::ports::Git,
+    bead: &BeadRow,
+    path: &std::path::Path,
+    br: &str,
+    base: &str,
+) -> bool {
+    let Some(matched) = &bead.issue_match else {
+        return false;
+    };
+    git.rev_parse(path, br)
+        .is_some_and(|tip| !matched.owes(&tip) && !git.conflicts(path, base, &tip))
+}
+
 pub(crate) fn awaits_match(bead: &BeadRow) -> bool {
     bead.holds.iter().any(|h| h == "issue-match")
 }
@@ -44,9 +60,16 @@ pub(crate) fn push_or_hold(p: &Pass, w: &Walk, br: &str, id: &str, bead: &BeadRo
         ));
         return Flow::Next;
     }
-    let rb = rewriting(p.git, p.refs, name, path, br, || {
-        p.lib.rebase(br, &w.base_fq, path, name)
-    });
+    let rb = if keeps_tip(p.git, bead, path, br, &w.base_fq) {
+        Rebase {
+            ok: true,
+            ..Rebase::default()
+        }
+    } else {
+        rewriting(p.git, p.refs, name, path, br, || {
+            p.lib.rebase(br, &w.base_fq, path, name)
+        })
+    };
     if !rb.ok {
         // ONLY A CONFLICT MAY REOPEN: the other failures are the pass failing to ask.
         if rb.failure != "conflict" {
@@ -354,6 +377,10 @@ fn land(p: &Pass, w: &Walk, br: &str, bead: &BeadRow, mut tip: String) {
                     w.base
                 ));
                 p.clock.sleep(attempt);
+                if keeps_tip(p.git, bead, path, br, &w.base_fq) {
+                    outcome = Landed::MergedUnpushed { blocked: false };
+                    continue;
+                }
                 let rb = rewriting(p.git, p.refs, name, path, br, || {
                     p.lib.rebase(br, &w.base_fq, path, name)
                 });

@@ -69,6 +69,7 @@ impl Beads for FakeBeads {
 
 #[derive(Default)]
 struct FakeGit {
+    conflicting: RefCell<HashSet<String>>,
     /// branch → tip
     refs: RefCell<Vec<(String, String)>>,
     content: RefCell<HashSet<String>>,
@@ -145,6 +146,9 @@ impl Git for FakeGit {
         self.ancestors
             .borrow()
             .contains(&(a.to_string(), b.to_string()))
+    }
+    fn conflicts(&self, _: &Path, _: &str, tip: &str) -> bool {
+        self.conflicting.borrow().contains(tip)
     }
     fn content_on_base(&self, _: &Path, b: &str, _: &str) -> bool {
         self.rec(format!("content_on_base {b}"));
@@ -7459,4 +7463,25 @@ fn halt_removing_a_batch_branch_clears_its_retained_ref_topic() {
 
     assert_eq!(rc, 0, "{out:?}");
     assert_eq!(broker.retained(topic), []);
+}
+
+#[test_id(tuab3xe)]
+#[test]
+fn a_matched_tip_is_not_rebased_when_its_base_has_moved_unless_it_conflicts() {
+    let h = H::new(LandMode::Push);
+    matched_branch(&h, Some("t1"), &[]);
+    h.run();
+    assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
+    assert_eq!(
+        h.lib.count("push origin landing:main"),
+        1,
+        "{}",
+        h.mailbox()
+    );
+
+    let h = H::new(LandMode::Push);
+    matched_branch(&h, Some("t1"), &[]);
+    h.git.conflicting.borrow_mut().insert("t1".into());
+    h.run();
+    assert_eq!(h.lib.count("rebase spira/sp-a"), 1);
 }

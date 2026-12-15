@@ -1485,6 +1485,11 @@ impl Git for RealGit {
         c.args(["merge-base", "--is-ancestor", a, b]);
         git_ok(c)
     }
+    fn conflicts(&self, repo: &Path, base: &str, tip: &str) -> bool {
+        let mut c = git(repo);
+        c.args(["merge-tree", "--write-tree", "--quiet", base, tip]);
+        !git_ok(c)
+    }
     fn content_on_base(&self, repo: &Path, branch: &str, base: &str) -> bool {
         let Some(ahead) = self.count(repo, &format!("{base}..{branch}")) else {
             return false;
