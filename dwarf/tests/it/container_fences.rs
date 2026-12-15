@@ -1672,6 +1672,40 @@ fn a_changed_ping_rule_file_passes_each_of_its_rules_by_its_own_ping() {
 }
 
 // covers: UC-safety-fences-36
+#[test_id(t7kzyrk)]
+#[test]
+fn a_silent_rule_is_red_by_name_beside_one_that_fires_on_the_same_stack() {
+    let rig = drill_rig(Backend::Podman);
+    amend(
+        &rig,
+        "spira/metrics/alert-drills/spira-concierge-reading.toml",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 1,",
+        "spira_sub_acking_reader{subscriber=\"concierge\"}', value = 0,",
+    );
+    rig.commit(&format!("{ALERTING}/outside-monitor.yaml"));
+    let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        out.contains("red: spira-concierge-reading: did not fire within 3s")
+            && !out.contains("red: spira-alert-path-alive"),
+        "{out}"
+    );
+    let line = drilled(&out);
+    assert!(
+        line.contains("checked 2 rules: spira-alert-path-alive ")
+            && line.ends_with(", spira-concierge-reading red"),
+        "{line}"
+    );
+    let stores = rig
+        .calls()
+        .iter()
+        .filter(|c| c.contains(" run -d --name spira-alert-drill-") && c.contains("--network none"))
+        .count();
+    assert_eq!(stores, 1, "{:?}", rig.calls());
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
 #[test_id(txjbcnc)]
 #[test]
 fn a_drill_under_its_rules_threshold_is_red_at_the_time_limit_and_leaves_nothing() {

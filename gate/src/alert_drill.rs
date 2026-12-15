@@ -2,6 +2,7 @@
 //! VictoriaMetrics and Grafana, and requires its notification at the route's address
 //! (README.md "Alert drills"). `spira/grafana-load.sh` starts it and picks the client.
 
+use crate::test_review::git::Git;
 use serde_yaml::{Mapping, Value};
 use spira_config::bounded::{bounded_for, BoundedChild};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1075,31 +1076,18 @@ fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
-/// The alerting directory as `head` forked from `base`.
+/// The alerting directory where `head` forked from `base`.
 fn alerting_at(tree: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
-    let git = |args: &[&str]| {
-        let out = bounded_for("git", "60")
-            .arg("-C")
-            .arg(tree)
-            .args(args)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(format!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let fork = git(&["merge-base", base, head])?;
-    let fork = fork.trim();
-    git(&["ls-tree", "--name-only", fork, &format!("{ALERTING}/")])?
-        .lines()
+    let git = Git::new(tree);
+    let fork = git.merge_base(base, head)?;
+    git.files(&fork, ALERTING)
+        .into_iter()
         .map(|path| {
-            let name = path.rsplit('/').next().unwrap_or(path).to_string();
-            Ok((name, git(&["show", &format!("{fork}:{path}")])?))
+            let content = git
+                .show(&fork, &path)
+                .ok_or(format!("git show {fork}:{path} failed"))?;
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            Ok((name, content))
         })
         .collect()
 }
