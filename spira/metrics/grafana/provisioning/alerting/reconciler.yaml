@@ -1,0 +1,98 @@
+# The series hold observed times, never ages. The two unanswered rules read an absent series as
+# firing: silence is not health. Their lookback is the bound plus one evaluation.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: reconciler
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-activation-lagging
+        title: Main has been ahead of the active release past the activation grace
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - (max(last_over_time(spira_main_ahead_of_release_since[10m])) > 0)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1800] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-activation-lagging
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'main has been ahead of the active release for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-main-health-activation-rolled-back
+      - uid: spira-main-health-unanswered
+        title: A main-health row has given no judged answer
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - max by (row) (last_over_time(spira_main_health_answered_at[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [600] }
+        labels:
+          spira_page: "true"
+          spira_liveness: "true"
+          spira_rule: spira-main-health-unanswered
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'main-health row {{ $labels.row }} has given no judged answer for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-main-health-lint-unanswered
+      - uid: spira-source-host-unanswered
+        title: A source-host read has gone unanswered
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - max by (read) (last_over_time(spira_source_host_answered_at[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [600] }
+        labels:
+          spira_page: "true"
+          spira_liveness: "true"
+          spira_rule: spira-source-host-unanswered
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'source-host read {{ $labels.read }} has answered nothing for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-reconciler-source-host-read-unanswered

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use deciders::host_wire::Activation;
 use ports::{Clock, VirtualClock};
+use spira_otel::metrics::MetricsSink;
 
 use crate::read::{Host, Later, Listing, Memo};
 
@@ -46,6 +47,8 @@ pub struct Fake {
     pub failing: Option<String>,
     pub calls: Mutex<Vec<String>>,
     pub memo: Mutex<Memo>,
+    /// Where the metrics go; none is a disabled sink.
+    pub metrics_endpoint: Option<String>,
 }
 
 impl Default for Fake {
@@ -77,6 +80,7 @@ impl Default for Fake {
             failing: None,
             calls: Mutex::default(),
             memo: Mutex::default(),
+            metrics_endpoint: None,
         }
     }
 }
@@ -240,6 +244,14 @@ impl Host for Fake {
 
     fn slow_after(&self) -> Duration {
         Duration::ZERO
+    }
+
+    fn metrics(&self) -> MetricsSink {
+        MetricsSink::new(
+            self.metrics_endpoint.as_deref(),
+            "fixture",
+            Duration::from_secs(5),
+        )
     }
 
     fn say(&self, line: String) {

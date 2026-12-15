@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use deciders::host_wire as wire;
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
+use spira_otel::metrics::Point;
 
 pub use read::{Host, Real};
 
@@ -54,9 +55,35 @@ fn said(seen: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(seen).map_err(|e| format!("{NAME}: {e}"))
 }
 
+/// The unix time a read last answered within its deadline, labelled by `read`.
+pub const ANSWERED_AT: &str = "spira_source_host_answered_at";
+
+const READS: [&str; 6] = [
+    "units.read",
+    "disk.read",
+    "cockpit.read",
+    "release.read",
+    "images.read",
+    "queue-locks.read",
+];
+
 /// The fact a message asks for under the name the scheduler sent: a fact without the program's
-/// prefix, a step by its own name.
+/// prefix, a step by its own name. A read that answers is pushed with the time it did.
 fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<String, String> {
+    let answered = answer_fact(clock, host, request);
+    if answered.is_ok() && READS.contains(&request.fact.as_str()) {
+        host.metrics().push(
+            &[Point::Gauge {
+                name: ANSWERED_AT,
+                value: (clock.now_ms() / 1000) as f64,
+            }],
+            &[("read", &request.fact)],
+        );
+    }
+    answered
+}
+
+fn answer_fact(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<String, String> {
     let late = clock.now_ms().saturating_sub(request.now_ms);
     if late > request.deadline_ms {
         return Err(format!(
@@ -363,5 +390,37 @@ mod tests {
     fn the_programs_clock_is_spira_now_when_it_is_set() {
         let now = spira_config::vtime::with_now_for_test(1_700_000_000, || ProgramClock.now_ms());
         assert_eq!(now, 1_700_000_000_000);
+    }
+
+    #[test_id(tq7c1nf)]
+    #[test]
+    fn only_a_read_that_answered_pushes_when_it_did() {
+        let sink = spira_otel::metrics::fixture::Capture::start();
+        let mut host = podman_with_one_dangling_image();
+        host.metrics_endpoint = Some(sink.addr.clone());
+        let answered = ask(&host, "units.read", "", 1_000);
+        assert_eq!(answered.err, None);
+        host.images_hang = true;
+        let timed_out = ask(&host, "images.read", "", 1_000);
+        assert!(timed_out.err.is_some());
+        let pushed: Vec<_> = sink
+            .samples(1)
+            .into_iter()
+            .filter(|s| s.name == ANSWERED_AT)
+            .map(|s| (s.label("read").unwrap().to_string(), s.value))
+            .collect();
+        assert_eq!(pushed, [("units.read".to_string(), 1.0)]);
+    }
+
+    #[test_id(tm3vz6a)]
+    #[test]
+    fn the_reads_that_push_are_the_facts_the_declaration_names() {
+        let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = found.iter().find(|d| d.program == NAME).unwrap();
+        let mut declared = ours.facts.clone();
+        declared.sort();
+        let mut pushed = READS.to_vec();
+        pushed.sort();
+        assert_eq!(declared, pushed);
     }
 }

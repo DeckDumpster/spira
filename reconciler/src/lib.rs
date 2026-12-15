@@ -987,7 +987,20 @@ fn arrival_of_unreleased(git: &str, repo: &str, release: &str, sha: &str) -> Res
         .ok_or_else(|| format!("no reflog entry of {MAIN_REF} dates the move"))
 }
 
-fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawStatus> {
+/// What the landing ref's fences read, and since when it has been ahead of the active release.
+pub struct MainHealth {
+    pub checks: Vec<Check>,
+    /// When the ref first held a commit the active release lacks, 0 when the release holds it all;
+    /// none when that was not read.
+    pub ahead_since: Option<u64>,
+}
+
+fn lint_awaiting_activation(
+    cfg: &Config,
+    repo: &str,
+    sha: &str,
+    ahead_since: &mut Option<u64>,
+) -> Option<RawStatus> {
     let git = &cfg.seams.git;
     let release = cfg.commit_of(Path::new(repo), &active_release(cfg));
     let release = release.as_str();
@@ -1003,6 +1016,9 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
             .to_string(),
         )
     });
+    if contained.as_deref() == Some("true") {
+        *ahead_since = Some(0);
+    }
     if contained.as_deref() != Some("false") {
         return None;
     }
@@ -1021,6 +1037,7 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
             ),
         });
     };
+    *ahead_since = Some(landed);
     let lag = cfg.now_secs.saturating_sub(landed);
     if lag <= cfg.activation_grace_secs {
         return Some(RawStatus::Deliberate {
@@ -1041,6 +1058,19 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
 }
 
 pub fn observe_main_health(cfg: &Config) -> Vec<Check> {
+    observe_main_health_since(cfg).checks
+}
+
+pub fn observe_main_health_since(cfg: &Config) -> MainHealth {
+    let mut ahead_since = None;
+    let checks = observe_fences(cfg, &mut ahead_since);
+    MainHealth {
+        checks,
+        ahead_since,
+    }
+}
+
+fn observe_fences(cfg: &Config, ahead_since: &mut Option<u64>) -> Vec<Check> {
     let Some(repo) = repo_root("spira", &cfg.repo_map) else {
         return Vec::new();
     };
@@ -1062,7 +1092,7 @@ pub fn observe_main_health(cfg: &Config) -> Vec<Check> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let lint_pending = lint_awaiting_activation(cfg, &repo_str, &sha);
+    let lint_pending = lint_awaiting_activation(cfg, &repo_str, &sha, ahead_since);
     let pending_check = lint_pending.map(|raw| Check {
         key: "main-health:lint".into(),
         raw,

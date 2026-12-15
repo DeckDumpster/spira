@@ -8,7 +8,8 @@ use reconciler::Seams;
 use reconciler_engine::core::RawStatus;
 use spira_config::git_refs::Ref;
 
-use crate::read::Host;
+use crate::read::{Fences, Host};
+use spira_otel::metrics::MetricsSink;
 
 #[derive(Default)]
 pub struct Fake {
@@ -24,6 +25,9 @@ pub struct Fake {
     pub git: Mutex<BTreeMap<String, (i32, String)>>,
     pub stranded: Mutex<BTreeMap<String, Result<String, String>>>,
     pub fences: Mutex<Vec<(String, RawStatus)>>,
+    pub ahead_since: Mutex<Option<u64>>,
+    /// Where the metrics go; none is a disabled sink.
+    pub metrics_endpoint: Option<String>,
     pub retained: Mutex<BTreeMap<String, Vec<u8>>>,
     /// A program whose every run fails.
     pub failing: Option<String>,
@@ -124,8 +128,19 @@ impl Host for Fake {
             .unwrap_or_else(|| Ok(String::new()))
     }
 
-    fn fences(&self) -> Result<Vec<(String, RawStatus)>, String> {
-        Ok(self.fences.lock().unwrap().clone())
+    fn fences(&self) -> Result<Fences, String> {
+        Ok(Fences {
+            checks: self.fences.lock().unwrap().clone(),
+            ahead_since: *self.ahead_since.lock().unwrap(),
+        })
+    }
+
+    fn metrics(&self) -> MetricsSink {
+        MetricsSink::new(
+            self.metrics_endpoint.as_deref(),
+            "fixture",
+            std::time::Duration::from_secs(5),
+        )
     }
 
     fn retained(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {

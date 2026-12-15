@@ -18,6 +18,7 @@ use deciders::host_wire::{
 use ports::{Clock, WallClock};
 use spira_config::cockpit_hooks;
 use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
+use spira_otel::metrics::MetricsSink;
 use unit_run::dbus::{bus_path, Conn, Val};
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -167,6 +168,8 @@ pub trait Host: Sync {
     fn clock(&self) -> &dyn Clock;
     /// A request that takes longer than this is said.
     fn slow_after(&self) -> Duration;
+    /// Where this program's own readings of itself are pushed.
+    fn metrics(&self) -> MetricsSink;
     /// Puts `line` in the program's log.
     fn say(&self, line: String);
     /// Whether `program` is there to be run at all.
@@ -803,6 +806,13 @@ impl Host for Real {
 
     fn slow_after(&self) -> Duration {
         crate::SLOW
+    }
+
+    fn metrics(&self) -> MetricsSink {
+        spira_otel::metrics::sink_for(
+            self.cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(),
+            crate::NAME,
+        )
     }
 
     fn say(&self, line: String) {

@@ -1,0 +1,4 @@
+# The value is the time main began leading the release: any time long past is a long lag.
+samples = [
+    { series = 'spira_main_ahead_of_release_since', value = 1, age = 40 },
+]

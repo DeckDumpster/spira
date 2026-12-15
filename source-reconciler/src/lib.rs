@@ -57,7 +57,7 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         "merges.read" => said(&read::merges(host, &input(fact, text)?)),
         "stranded.read" => said(&read::stranded(host, &input(fact, text)?)),
         "states.read" => said(&read::states(host)?),
-        wire::MAIN_HEALTH_READ => said(&read::health(host)?),
+        wire::MAIN_HEALTH_READ => said(&read::health(host, clock.now_ms() / 1000)?),
         wire::QUEUE_EJECT | wire::FORGE_RERUN => steps::run(host, fact, text),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
@@ -108,6 +108,9 @@ pub(crate) mod fake;
 mod tests {
     use super::*;
     use crate::fake::Fake;
+    use reconciler_engine::core::RawStatus;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     struct At(u64);
 
@@ -206,5 +209,136 @@ mod tests {
         serve(line.as_bytes(), &mut out, &At(1_000), &Fake::default()).unwrap();
         let r: Response = serde_json::from_slice(&out).unwrap();
         assert!(r.ok.is_none() && r.err.unwrap().contains("deadline"));
+    }
+
+    /// Serves one main-health read at `now_ms` and returns what the program pushed.
+    fn health_pushes(
+        host: impl FnOnce(String) -> Fake,
+        now_ms: u64,
+    ) -> Vec<spira_otel::metrics::fixture::Sample> {
+        let sink = spira_otel::metrics::fixture::Capture::start();
+        let host = host(sink.addr.clone());
+        let request = Request {
+            id: 1,
+            fact: wire::MAIN_HEALTH_READ.into(),
+            input: String::new(),
+            now_ms,
+            deadline_ms: 5_000,
+        };
+        let mut out = vec![];
+        let line = format!("{}\n", serde_json::to_string(&request).unwrap());
+        serve(line.as_bytes(), &mut out, &At(now_ms), &host).unwrap();
+        let r: Response = serde_json::from_slice(&out).unwrap();
+        assert_eq!(r.err, None);
+        sink.samples(0)
+    }
+
+    fn red() -> RawStatus {
+        RawStatus::Gap {
+            desired: String::new(),
+            observed: "red".into(),
+            since_hint: None,
+        }
+    }
+
+    fn unjudged() -> RawStatus {
+        RawStatus::Unobservable {
+            reason: "lint exit 2".into(),
+        }
+    }
+
+    #[test_id(tj4q9v3)]
+    #[test]
+    fn a_row_that_judged_pushes_when_it_answered_and_one_that_did_not_judge_pushes_nothing() {
+        let now_ms = 1_700_000_123_000;
+        let pushed = health_pushes(
+            |endpoint| Fake {
+                metrics_endpoint: Some(endpoint),
+                fences: vec![
+                    ("main-health:lint".to_string(), red()),
+                    (
+                        "main-health:lifecycle-guard".to_string(),
+                        RawStatus::Satisfied,
+                    ),
+                    ("main-health:test".to_string(), unjudged()),
+                ]
+                .into(),
+                ..Fake::default()
+            },
+            now_ms,
+        );
+        let answered: BTreeMap<_, _> = pushed
+            .iter()
+            .filter(|s| s.name == read::ANSWERED_AT)
+            .map(|s| (s.label("row").unwrap().to_string(), s.value))
+            .collect();
+        let at = 1_700_000_123.0;
+        assert_eq!(
+            answered,
+            BTreeMap::from([("lifecycle-guard".into(), at), ("lint".into(), at)])
+        );
+    }
+
+    #[test_id(tbn5r2x)]
+    #[test]
+    fn the_time_main_has_led_the_release_is_pushed_and_0_when_the_heads_are_equal() {
+        for (ahead_since, pushed) in [
+            (Some(1_699_999_000), Some(1_699_999_000.0)),
+            (Some(0), Some(0.0)),
+            (None, None),
+        ] {
+            let samples = health_pushes(
+                |endpoint| Fake {
+                    metrics_endpoint: Some(endpoint),
+                    ahead_since: Mutex::new(ahead_since),
+                    ..Fake::default()
+                },
+                1_700_000_123_000,
+            );
+            let got = samples
+                .iter()
+                .find(|s| s.name == read::AHEAD_SINCE)
+                .map(|s| s.value);
+            assert_eq!(got, pushed, "{ahead_since:?}");
+        }
+    }
+
+    fn answered_rows(host: impl FnOnce(String) -> Fake) -> Vec<String> {
+        health_pushes(host, 1_700_000_123_000)
+            .iter()
+            .filter(|s| s.name == read::ANSWERED_AT)
+            .map(|s| s.label("row").unwrap().to_string())
+            .collect()
+    }
+
+    #[test_id(tr8k3dz)]
+    #[test]
+    fn a_lint_row_standing_in_for_lint_while_main_leads_the_release_is_not_a_judged_answer() {
+        let pending = RawStatus::Deliberate {
+            reason: "pending activation".into(),
+        };
+        let rows = answered_rows(|endpoint| Fake {
+            metrics_endpoint: Some(endpoint),
+            fences: vec![
+                ("main-health:lint".to_string(), pending.clone()),
+                ("main-health:test".to_string(), RawStatus::Satisfied),
+            ]
+            .into(),
+            ahead_since: Mutex::new(Some(1_699_999_000)),
+            ..Fake::default()
+        });
+        assert_eq!(rows, ["test"]);
+    }
+
+    #[test_id(t2w9hqe)]
+    #[test]
+    fn a_read_taken_while_the_world_is_held_pushes_no_answer() {
+        let rows = answered_rows(|endpoint| Fake {
+            metrics_endpoint: Some(endpoint),
+            held: Some("halted".into()),
+            fences: vec![("main-health:lint".to_string(), RawStatus::Satisfied)].into(),
+            ..Fake::default()
+        });
+        assert_eq!(rows, Vec::<String>::new());
     }
 }

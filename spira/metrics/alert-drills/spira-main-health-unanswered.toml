@@ -1,0 +1,4 @@
+# The value is the time the row last answered: any time long past is a long silence.
+samples = [
+    { series = 'spira_main_health_answered_at{row="drill"}', value = 1, age = 40 },
+]
