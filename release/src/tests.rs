@@ -257,6 +257,10 @@ struct FakeSystemctl {
     reloads: RefCell<usize>,
     /// The first daemon-reload fails; the undo's own succeeds.
     reload_fails_once: Cell<bool>,
+    /// How many of the next daemon-reloads end at their call limit.
+    reload_timeouts: Cell<usize>,
+    /// What the manager reports of the rewritten unit files.
+    manager_loaded: RefCell<Option<crate::systemctl::Loaded>>,
     poison: Option<String>,
     /// Unit names `list_active` must never return, mirroring a `systemd-run` transient
     /// unit (no file of its own).
@@ -345,6 +349,8 @@ impl FakeSystemctl {
             resets: RefCell::new(vec![]),
             reloads: RefCell::new(0),
             reload_fails_once: Cell::new(false),
+            reload_timeouts: Cell::new(0),
+            manager_loaded: RefCell::new(None),
             poison: None,
             transient: BTreeSet::new(),
             restart_fails: BTreeSet::new(),
@@ -563,6 +569,23 @@ impl FakeSystemctl {
 }
 
 impl Systemctl for FakeSystemctl {
+    fn reload(&self) -> Result<(), crate::systemctl::ReloadFailure> {
+        if self.reload_timeouts.get() > 0 {
+            self.reload_timeouts.set(self.reload_timeouts.get() - 1);
+            *self.reloads.borrow_mut() += 1;
+            return Err(crate::systemctl::ReloadFailure::TimedOut(
+                "simulated daemon-reload (exit status: 124)".into(),
+            ));
+        }
+        self.daemon_reload()
+            .map_err(crate::systemctl::ReloadFailure::Failed)
+    }
+    fn loaded(&self, _units: &[String]) -> crate::systemctl::Loaded {
+        self.manager_loaded
+            .borrow()
+            .clone()
+            .unwrap_or(crate::systemctl::Loaded::CannotTell("not modelled".into()))
+    }
     fn daemon_reload(&self) -> Result<(), String> {
         *self.reloads.borrow_mut() += 1;
         if self.reload_fails_once.replace(false) {
@@ -12195,4 +12218,98 @@ fn only_the_podman_test_daemon_under_the_docker_backend_is_left_to_unit_ensure()
         "spira-tool.service",
         &host("docker")
     ));
+}
+
+fn head_of(w: &World) -> crate::machine::ReleaseEvent {
+    let release = crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .unwrap();
+    release.events.last().unwrap().clone()
+}
+
+#[test_id(tmr1a2b)]
+#[test]
+fn a_reload_that_times_out_once_and_then_answers_activates_with_two_reloads() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.reload_timeouts.set(1);
+    activate_reading(&w, &sc, &FakeReads::serving()).unwrap();
+    assert_eq!(*sc.reloads.borrow(), 2);
+    assert_eq!(
+        fs::read_link(w.cfg.releases.join("current")).unwrap(),
+        PathBuf::from(A)
+    );
+    assert!(!sc.restarts.borrow().is_empty());
+}
+
+#[test_id(tmr3c4d)]
+#[test]
+fn a_timed_out_reload_the_manager_finished_is_not_sent_again() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.reload_timeouts.set(1);
+    *sc.manager_loaded.borrow_mut() = Some(crate::systemctl::Loaded::OnDisk);
+    activate_reading(&w, &sc, &FakeReads::serving()).unwrap();
+    assert_eq!(*sc.reloads.borrow(), 1);
+}
+
+#[test_id(tmr5e6f)]
+#[test]
+fn a_reload_that_times_out_twice_is_undone_with_the_manager_timed_out_cause() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.reload_timeouts.set(2);
+    let e = activate_reading(&w, &sc, &FakeReads::serving()).unwrap_err();
+    assert!(
+        e.contains("rolled back") && !e.contains("UNDO INCOMPLETE"),
+        "{e}"
+    );
+    assert_eq!(*sc.reloads.borrow(), 3);
+    let head = head_of(&w);
+    assert_eq!(head.to, ReleaseState::RolledBack);
+    assert_eq!(head.cause, Some(crate::machine::Cause::ManagerTimedOut));
+}
+
+#[test_id(tmr7a8b)]
+#[test]
+fn an_undo_whose_reload_still_times_out_names_disk_current_and_what_the_manager_loaded() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.reload_timeouts.set(4);
+    *sc.manager_loaded.borrow_mut() = Some(crate::systemctl::Loaded::Older);
+    let e = activate_reading(&w, &sc, &FakeReads::serving()).unwrap_err();
+    assert!(e.contains("UNDO INCOMPLETE"), "{e}");
+    assert!(e.contains("unit files on disk: none"), "{e}");
+    assert!(e.contains("current: none"), "{e}");
+    assert!(e.contains("older files than those on disk"), "{e}");
+    assert_eq!(*sc.reloads.borrow(), 4);
+    let release = crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(release.status_json(8)["cause"], "manager_timed_out");
+}
+
+#[test_id(tmr9c0d)]
+#[test]
+fn a_call_ended_by_its_limit_is_a_timeout_and_a_programs_own_exit_is_not() {
+    use std::os::unix::process::ExitStatusExt;
+    let by =
+        |code: i32| crate::systemctl::ended_by_limit(std::process::ExitStatus::from_raw(code << 8));
+    assert!(by(124));
+    assert!(!by(1));
+}
+
+#[test_id(tmrae1f)]
+#[test]
+fn the_managers_need_daemon_reload_answers_are_read_as_loaded_state() {
+    use crate::systemctl::{parse_loaded, Loaded};
+    assert_eq!(
+        parse_loaded("NeedDaemonReload=no\n\nNeedDaemonReload=no\n", 2),
+        Loaded::OnDisk
+    );
+    assert_eq!(
+        parse_loaded("NeedDaemonReload=no\nNeedDaemonReload=yes\n", 2),
+        Loaded::Older
+    );
+    assert!(matches!(parse_loaded("", 2), Loaded::CannotTell(_)));
 }

@@ -119,17 +119,22 @@ impl Previous {
 pub enum Cause {
     /// A read through the new release could not reach the store.
     StoreCannotTell,
+    /// The user manager's daemon-reload hit its call limit twice.
+    ManagerTimedOut,
 }
 
 impl Cause {
     pub fn as_str(self) -> &'static str {
         match self {
             Cause::StoreCannotTell => "store_cannot_tell",
+            Cause::ManagerTimedOut => "manager_timed_out",
         }
     }
 
     fn parse(s: &str) -> Option<Cause> {
-        (s == Cause::StoreCannotTell.as_str()).then_some(Cause::StoreCannotTell)
+        [Cause::StoreCannotTell, Cause::ManagerTimedOut]
+            .into_iter()
+            .find(|c| c.as_str() == s)
     }
 }
 
