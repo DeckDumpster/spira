@@ -17748,7 +17748,7 @@ fn certify_waits_for_a_stopped_pass_that_still_uses_the_tree() {
 
     assert_eq!(
         certify_as_the_batcher(&t, &batch),
-        crate::ops::round::PASS_RUNNING,
+        round_codes::CERTIFY_BUSY,
         "{}",
         t.err()
     );

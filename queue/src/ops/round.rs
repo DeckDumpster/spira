@@ -6828,11 +6828,10 @@ fn rebuild_after_stopped_pass(
         .filter(|p| w.scripts.pass_alive(*p));
     if let Some(pid) = using {
         w.err(format!(
-            "queue {label}: the stopped pass of round {batch} (pid {pid}) still uses the round worktree {}; nothing rebuilt — {}",
-            wt.display(),
-            lifecycle::batch::PASS_RUNNING_EXIT
+            "queue {label}: the stopped pass of round {batch} (pid {pid}) still uses the round worktree {}; nothing rebuilt; certify again once it has ended",
+            wt.display()
         ));
-        return Err(PASS_RUNNING);
+        return Err(CERTIFY_BUSY);
     }
     let members = kv.members();
     let old_head = kv.get("head").unwrap_or("").to_string();
