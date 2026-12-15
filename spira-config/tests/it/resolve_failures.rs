@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 
 const METRIC: &[u8] = b"spira_config_resolve_failures";
-const DONE: &str = "/done";
+const DONE: &str = "/done"; // not a path: the request target of the listener's end marker
 
 fn repo() -> PathBuf {
     spira_config::resolve::checkout_root_for_process().unwrap()
