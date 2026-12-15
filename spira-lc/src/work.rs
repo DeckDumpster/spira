@@ -1126,13 +1126,15 @@ fn submit_tip(
 }
 
 /// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
-/// left: a branch that does not carry a prerequisite is not stacked on it. An ancestry that
+/// left: a branch that does not carry a prerequisite is not stacked on it, nor on a LANDED one
+/// once it holds `landref`. An ancestry that
 /// cannot be read drops nothing and answers cannot tell. Only a WORKING row is narrowed: a
 /// waiting row whose submit then failed would keep its old tip with the prerequisite unnamed.
 fn held_stack(
     row: &bead::LifecycleRow,
     tip: &str,
     git: Option<&Git>,
+    landref: &str,
     read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
 ) -> Result<bead::LifecycleRow, (i32, String)> {
     let mut held = row.clone();
@@ -1159,6 +1161,30 @@ fn held_stack(
             (code, out) => {
                 return Err(cannot(format!(
                     "git merge-base --is-ancestor {recorded} exited {code}: {}",
+                    out.trim_end()
+                )))
+            }
+        }
+    }
+    let mut landed = Vec::new();
+    for id in held.stack.keys() {
+        match read(id) {
+            Ok(Some(p)) if p.state == bead::BeadState::Landed => landed.push(id.clone()),
+            Ok(_) => {}
+            Err(e) => return Err(cannot(e)),
+        }
+    }
+    if !landed.is_empty() {
+        match git(&["merge-base", "--is-ancestor", landref, tip]) {
+            (0, _) => {
+                for id in &landed {
+                    held.stack.remove(id);
+                }
+            }
+            (1, _) => {}
+            (code, out) => {
+                return Err(cannot(format!(
+                    "git merge-base --is-ancestor {landref} exited {code}: {}",
                     out.trim_end()
                 )))
             }
@@ -9101,6 +9127,7 @@ mod tests {
         git_calls: std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
         sibling_commit: std::cell::Cell<bool>,
         extra_commit: std::cell::RefCell<String>,
+        landing_exit: std::cell::Cell<i32>,
     }
 
     fn tip_of(n: char) -> String {
@@ -9127,6 +9154,7 @@ mod tests {
                 git_calls: Default::default(),
                 sibling_commit: Default::default(),
                 extra_commit: Default::default(),
+                landing_exit: std::cell::Cell::new(1),
             };
             let create = |id: &str, stack: bead::Stack| {
                 assert!(!world
@@ -9252,12 +9280,16 @@ mod tests {
             let calls = self.git_calls.clone();
             let sibling = self.sibling_commit.get();
             let extra = self.extra_commit.borrow().clone();
+            let landing_exit = self.landing_exit.get();
             let held: Vec<String> = held.iter().map(|c| tip_of(*c)).collect();
             let git = move |a: &[&str]| -> (i32, String) {
                 calls
                     .borrow_mut()
                     .push(a.iter().map(|s| s.to_string()).collect());
                 match a {
+                    ["merge-base", "--is-ancestor", "local/main", _] => {
+                        (landing_exit, String::new())
+                    }
                     ["merge-base", "--is-ancestor", recorded, _] => (
                         ancestry_exit.unwrap_or(i32::from(!held.iter().any(|h| h == recorded))),
                         String::new(),
@@ -9398,6 +9430,53 @@ mod tests {
         let (code, msg) =
             submit_steps::no_claim_answer(&|_| (1, String::new()), &row, &tip).work_answer();
         assert_eq!(code, CANNOT_TELL, "{msg}");
+    }
+
+    #[test_id(tk9j5e4)]
+    #[test]
+    fn a_landed_prerequisite_is_dropped_from_a_branch_holding_the_landing_ref_whatever_tip_it_landed_at(
+    ) {
+        for landed_at in ['b', 'a'] {
+            let w = Stacked::new(
+                &[("sp-sib", 'a')],
+                &[("sp-sib", bead::BeadState::Landed, landed_at)],
+            );
+            w.landing_exit.set(0);
+            let (code, text) = w.submit(&['a'], None);
+            assert_eq!(code, 0, "{landed_at}: {text}");
+            assert_eq!(
+                w.recorded(),
+                (bead::BeadState::Submitted, vec![], 0),
+                "{landed_at}"
+            );
+        }
+    }
+
+    #[test_id(tnmnb8y)]
+    #[test]
+    fn a_landed_prerequisite_that_moved_is_not_dropped_by_a_branch_lacking_the_landing_ref() {
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Landed, 'b')],
+        );
+        let (code, text) = w.submit(&['a'], None);
+        assert_eq!(code, CANNOT_TELL, "{text}");
+        assert!(text.contains("sp-sib has no record at"), "{text}");
+        assert_eq!(w.recorded().0, bead::BeadState::Working);
+        assert_eq!(w.recorded().1.len(), 1);
+    }
+
+    #[test_id(tec4csg)]
+    #[test]
+    fn a_landing_ref_that_cannot_be_read_does_not_drop_a_landed_prerequisite() {
+        let w = Stacked::new(
+            &[("sp-sib", 'a')],
+            &[("sp-sib", bead::BeadState::Landed, 'b')],
+        );
+        w.landing_exit.set(128);
+        let (code, text) = w.submit(&['a'], None);
+        assert_eq!(code, CANNOT_TELL, "{text}");
+        assert_eq!(w.recorded().0, bead::BeadState::Working);
     }
 
     #[test_id(tz0esft)]
@@ -9557,7 +9636,7 @@ mod tests {
         ]);
         let read = |id: &str| Ok(Some(stacked_row(id, bead::BeadState::Submitted, "t", 1)));
         let git = |a: &[&str]| (i32::from(a[2] != tip_of('c')), String::new());
-        let held = held_stack(&own, SUBMITTED_TIP, Some(&git), &read).unwrap();
+        let held = held_stack(&own, SUBMITTED_TIP, Some(&git), "local/main", &read).unwrap();
         assert_eq!((held.stack.len(), held.stack_depth), (1, 2));
     }
 

@@ -503,7 +503,13 @@ embedded baseline and still proceeds.
 Record and judge. Each suite's result line is written as it finishes, timings go to the time-series files
 and metrics (suites run, reds by class, slot wait, over-cap kills) to the metrics store, and the verdict line
 is printed. After a batch the runner calls [`gate-diag`](../gate-diag/README.md) to write the reports. With resume configured, suites that already passed for the same tree and environment are
-not run again.
+not run again. A record is bound to the tree, the image, the mode, the producer, the cargo profile, the
+fixture network profile, the fixture security arguments, the container daemon and, for the unit tier, the
+crate selection with its base, the runner and the tests the deny list leaves out. The executables are bound
+by their bytes (`--artifacts`) and the running `testenv` by its hash; a round pass (`SPIRA_ROUND_BATCH_ID`
+with `--artifacts`) builds both from its own checkout, so there they are bound by the tree and the
+compiler's version report, wherever the build ran. A record filed under another binding is a miss, and a
+doubt about any record runs the suite.
 
 A run's state is the last event in `run.events`: `started`, `setup(<phase>)` or `verdict(<word>)`. Each
 phase and suite is recorded once, nothing is accepted after a verdict, and a refused event names the state

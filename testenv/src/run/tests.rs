@@ -275,7 +275,12 @@ mod admission_wait {
             testenv_network: get("SPIRA_TESTENV_NETWORK")
                 .map(|v| spira_config::testenv_network::Network::parse(&v).unwrap())
                 .unwrap_or(spira_config::testenv_network::Network::Default),
-            testenv_security: spira_config::testenv_security::FixtureSecurity::Builtin,
+            testenv_security: get("SPIRA_TESTENV_FIXTURE_SECURITY")
+                .map(|v| {
+                    let words: Vec<String> = v.split_whitespace().map(String::from).collect();
+                    spira_config::testenv_security::FixtureSecurity::parse(&words).unwrap()
+                })
+                .unwrap_or(spira_config::testenv_security::FixtureSecurity::Builtin),
             sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
             sandbox_target_keep: num!("SPIRA_TESTENV_SANDBOX_TARGET_KEEP").unwrap_or(24),
             results_retention: spira_config::results_retention::Retention {
@@ -310,6 +315,8 @@ mod admission_wait {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
             .status()
             .unwrap()
             .success();
@@ -1187,6 +1194,232 @@ mod admission_wait {
         stale.sort();
         assert_eq!(stale, ["stale3", "stale4"], "{lines:#?}");
         assert_eq!(own.len(), 1, "the run's own tree: {own:?} {lines:#?}");
+    }
+
+    struct Toolchain(&'static str);
+
+    impl Builder for Toolchain {
+        fn build(&self, _: &Path, _: &str, _: Option<Instant>) -> Result<Duration, BuildError> {
+            Ok(Duration::from_millis(1))
+        }
+        fn toolchain(&self, _: &Path) -> Option<String> {
+            Some(self.0.to_string())
+        }
+    }
+
+    /// What one resume-store run varies: the environment keys, the executables handed to
+    /// `--artifacts` (name content), the toolchain, the daemon, and whether the tree changed.
+    struct ResumeRun<'a> {
+        attempt: &'a str,
+        env: Vec<(&'a str, &'a str)>,
+        bins: Option<&'a str>,
+        toolchain: &'static str,
+        backend: Option<spira_config::container_backend::Backend>,
+        new_tree: bool,
+        unit_crates: Option<&'a str>,
+    }
+
+    impl<'a> ResumeRun<'a> {
+        fn first() -> Self {
+            ResumeRun {
+                attempt: "1",
+                env: vec![],
+                bins: None,
+                toolchain: "rustc 1",
+                backend: None,
+                new_tree: false,
+                unit_crates: None,
+            }
+        }
+        fn again(mut self) -> Self {
+            self.attempt = "2";
+            self
+        }
+    }
+
+    /// Whether the run reported its suite `resumed`, against the directory store at `store`.
+    fn resumed_in(store: &Path, run: &ResumeRun) -> bool {
+        let spec = format!("dir:{}", store.display());
+        let mut env = vec![
+            ("SPIRA_TESTENV_RESUME", spec.as_str()),
+            ("GITHUB_RUN_ID", "77"),
+            ("GITHUB_RUN_ATTEMPT", run.attempt),
+        ];
+        env.extend(run.env.iter().copied());
+        let bins = testkit::TempDir::new("testenv-resume-bins");
+        let suite = if run.unit_crates.is_some() {
+            "unit-tests.sh"
+        } else {
+            "test-a.sh"
+        };
+        let mut flags = vec!["--suites", suite];
+        if let Some(crates) = run.unit_crates {
+            flags.extend(["--crates", crates]);
+        }
+        let dir = bins.path().display().to_string();
+        if let Some(content) = run.bins {
+            for name in crate::prebuilt::FLOOR {
+                testkit::write_exe(bins.join(name), &format!("#!/bin/sh\n# {content}\n"));
+            }
+            flags.extend(["--artifacts", dir.as_str()]);
+        }
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            rt.suite(suite, 0, "TAP version 14\n1..1\nok 1 - one\n");
+            *rt.backend.lock().unwrap() = run.backend.clone();
+            if run.new_tree {
+                let repo = root.join("repo");
+                git(&repo, "git checkout -q topic");
+                fs::write(repo.join("c/src/lib.rs"), "// another tree\n").unwrap();
+                git(&repo, "git commit -qam other && git checkout -q main");
+            }
+        };
+        let (last, _, _, lines) = run_flags_built(
+            "none",
+            suite,
+            None,
+            None,
+            &flags,
+            if run.unit_crates.is_some() { "x" } else { "" },
+            &env,
+            &setup,
+            &|| {},
+            &Toolchain(run.toolchain),
+        );
+        assert!(last.starts_with("VERDICT GREEN"), "{lines:#?}");
+        lines.iter().any(|l| l.contains("resumed:"))
+    }
+
+    /// A first run, then `second` against the same store; whether `second` resumed.
+    fn second_resumes(first: ResumeRun, second: ResumeRun) -> bool {
+        let store = testkit::TempDir::new("testenv-resume-key");
+        assert!(
+            !resumed_in(store.path(), &first),
+            "the first run has nothing to resume"
+        );
+        resumed_in(store.path(), &second)
+    }
+
+    #[test_id(tz4p5k1)]
+    #[test]
+    fn a_suite_that_passed_is_resumed_when_nothing_that_decides_it_changed() {
+        assert!(second_resumes(
+            ResumeRun::first(),
+            ResumeRun::first().again()
+        ));
+    }
+
+    #[test_id(t72ev7e)]
+    #[test]
+    fn a_unit_tier_pass_is_not_reused_for_another_crate_selection() {
+        let unit = |crates| ResumeRun {
+            unit_crates: Some(crates),
+            ..ResumeRun::first()
+        };
+        assert!(second_resumes(unit("c"), unit("c").again()));
+        assert!(!second_resumes(unit("c"), unit("c,d").again()));
+    }
+
+    #[test_id(tkmcj51)]
+    #[test]
+    fn a_changed_tree_runs_the_suite_again() {
+        let mut second = ResumeRun::first().again();
+        second.new_tree = true;
+        assert!(!second_resumes(ResumeRun::first(), second));
+    }
+
+    #[test_id(t3yk20l)]
+    #[test]
+    fn another_network_profile_runs_the_suite_again() {
+        let mut second = ResumeRun::first().again();
+        second.env.push(("SPIRA_TESTENV_NETWORK", "offline"));
+        assert!(!second_resumes(ResumeRun::first(), second));
+    }
+
+    #[test_id(tds3t5l)]
+    #[test]
+    fn another_fixture_security_profile_runs_the_suite_again() {
+        let mut second = ResumeRun::first().again();
+        second
+            .env
+            .push(("SPIRA_TESTENV_FIXTURE_SECURITY", "--cap-drop=ALL"));
+        assert!(!second_resumes(ResumeRun::first(), second));
+    }
+
+    #[test_id(tk8va76)]
+    #[test]
+    fn another_container_backend_runs_the_suite_again() {
+        let mut second = ResumeRun::first().again();
+        second.backend = Some(spira_config::container_backend::Backend::Docker {
+            endpoint: "unix:///run/docker.sock".into(),
+        });
+        assert!(!second_resumes(ResumeRun::first(), second));
+    }
+
+    fn round(
+        bins: &'static str,
+        toolchain: &'static str,
+        attempt: &'static str,
+    ) -> ResumeRun<'static> {
+        ResumeRun {
+            attempt,
+            env: vec![("SPIRA_ROUND_BATCH_ID", "round-9")],
+            bins: Some(bins),
+            toolchain,
+            backend: None,
+            new_tree: false,
+            unit_crates: None,
+        }
+    }
+
+    #[test_id(tnsksd1)]
+    #[test]
+    fn two_round_passes_over_one_tree_and_toolchain_share_a_record_whatever_their_bytes() {
+        assert!(second_resumes(
+            round("one", "rustc 1", "1"),
+            round("two", "rustc 1", "2")
+        ));
+    }
+
+    #[test_id(tb7b98n)]
+    #[test]
+    fn a_round_pass_with_another_toolchain_does_not_share_a_record() {
+        assert!(!second_resumes(
+            round("one", "rustc 1", "1"),
+            round("one", "rustc 2", "2")
+        ));
+    }
+
+    #[test_id(t9hht54)]
+    #[test]
+    fn executables_that_differ_in_bytes_do_not_share_a_record_outside_a_round_pass() {
+        let plain = |bins: &'static str, attempt: &'static str| ResumeRun {
+            env: vec![],
+            ..round(bins, "rustc 1", attempt)
+        };
+        assert!(!second_resumes(plain("one", "1"), plain("two", "2")));
+        assert!(second_resumes(plain("one", "1"), plain("one", "2")));
+    }
+
+    #[test_id(th9xjrn)]
+    #[test]
+    fn a_run_without_a_resume_store_writes_nothing_and_runs_every_suite() {
+        let none = testkit::TempDir::new("testenv-resume-none");
+        let (last, _, _, lines) = run_flags_rt(
+            "none",
+            "test-a.sh",
+            None,
+            None,
+            &["--suites", "test-a.sh"],
+            "",
+            &[("GITHUB_RUN_ATTEMPT", "2")],
+            &|rt: &FakeRuntime, _: &Path| {
+                rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n")
+            },
+            &|| {},
+        );
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("resume")), "{lines:#?}");
+        assert_eq!(fs::read_dir(none.path()).unwrap().count(), 0);
     }
 
     #[test_id(timr1qi)]
