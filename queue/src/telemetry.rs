@@ -98,6 +98,12 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
 /// CI gate runs whose provisioning failed, labelled by `repo` and `reason`.
 pub const PROVISION_FAILED: &str = "spira_ci_provision_failed";
 
+/// Whether a check-status answer is a provision that ran and failed.
+pub fn provision_failed(out: &str) -> bool {
+    out.lines().next().map(str::trim_end) == Some("provision_fault")
+        && !out.lines().any(|l| l.starts_with("provision-skipped: "))
+}
+
 /// Why a `provision_fault` answer says provisioning failed; `other` when it does not say.
 pub fn provision_reason(out: &str) -> &'static str {
     if out.contains("never registered within") {

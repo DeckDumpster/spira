@@ -486,6 +486,49 @@ fn check_status_names_why_a_provision_job_failed_from_its_output_not_its_script(
     }
 }
 
+#[test_id(t3ft0if)]
+#[test]
+fn check_status_says_when_the_provision_job_it_reports_never_ran() {
+    for (conclusion, skipped) in [("skipped", true), ("failure", false)] {
+        let gh = FakeGh::default();
+        gh.on(
+            &[
+                "run",
+                "list",
+                "--branch",
+                "b",
+                "--workflow",
+                "Gate",
+                "--json",
+                "databaseId,attempt,status,conclusion,headSha,url",
+                "--limit",
+                "1",
+            ],
+            0,
+            r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
+        );
+        let jobs =
+            format!(r#"{{"jobs":[{{"id":41,"name":"provision","conclusion":"{conclusion}"}}]}}"#);
+        gh.on(
+            &["api", "repos/{owner}/{repo}/actions/runs/7/jobs"],
+            0,
+            &jobs,
+        );
+        gh.on(
+            &["api", "repos/{owner}/{repo}/actions/jobs/41/logs"],
+            0,
+            "x\n",
+        );
+        let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
+        assert_eq!(out.lines[0], "provision_fault");
+        let said = out
+            .lines
+            .iter()
+            .any(|l| l.starts_with("provision-skipped: "));
+        assert_eq!(said, skipped, "{conclusion}");
+    }
+}
+
 #[test_id(tkj60dw)]
 #[test]
 fn check_status_red_with_only_a_non_suite_step_names_the_step_and_its_log_tail() {

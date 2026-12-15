@@ -725,10 +725,14 @@ pub fn check_status(
                 .unwrap_or(false);
             if prov_failed {
                 status = "provision_fault".to_string();
+                // A job that never ran (an earlier one failed) is no failed provision.
+                if jv.as_ref().is_some_and(|v| job_skipped(v, "provision")) {
+                    provision_lines.push("provision-skipped: provision".to_string());
+                }
                 if let Some(id) = jv.as_ref().and_then(|v| bad_job_id(v, "provision")) {
                     let logs = crate::ports::job_log(gh, repo, id);
                     capacity_line = capacity_marker(&logs.text()).map(|m| format!("capacity: {m}"));
-                    provision_lines = provision_errors(&logs.text());
+                    provision_lines.extend(provision_errors(&logs.text()));
                 }
             }
         }
@@ -854,6 +858,14 @@ pub fn check_status(
         finished.keep(key, &out);
     }
     out
+}
+
+fn job_skipped(v: &Value, name: &str) -> bool {
+    let jobs = v.get("jobs").and_then(Value::as_array);
+    jobs.into_iter().flatten().any(|j| {
+        jstr(j, "name").as_deref() == Some(name)
+            && jstr(j, "conclusion").as_deref() == Some("skipped")
+    })
 }
 
 /// A job named `name` exists and its conclusion is neither empty nor `success`.

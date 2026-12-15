@@ -1466,6 +1466,11 @@ fn each_failed_provision_attempt_is_counted_once_and_no_other_fault_is() {
             .borrow_mut()
             .push(Some("harness_fault\n".into()));
         pass();
+        let skipped = "provision_fault\nprovision-skipped: provision\n";
+        t.forge.status.borrow_mut().push(Some(skipped.into()));
+        // The budget is spent and that batch closed: a new one, nothing counted on it yet.
+        lc_batch(&t);
+        pass();
     });
     assert_eq!(got, [one("other"), one("other")].concat(), "{}", t.out());
 }

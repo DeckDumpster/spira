@@ -773,7 +773,7 @@ fn publish_fault(w: &World, c: &Ctx, path: &Path, kv: &Kv, pr: &str, out: &str) 
         .and_then(|t| t.trim().parse().ok())
         .unwrap_or(0);
     let max = c.s.verdict.infra_retries;
-    if first_line(out) == "provision_fault" {
+    if crate::telemetry::provision_failed(out) {
         let marker = c.queue_file("publish-provision-counted");
         let attempt = format!("{}/{}", kv.get("head").unwrap_or(""), tries.min(max));
         if std::fs::read_to_string(&marker).ok().as_deref() != Some(attempt.as_str()) {
@@ -1774,7 +1774,7 @@ fn count_provision_failure(w: &World, repo: &str, out: &str) {
 
 /// A record left open is judged again every pass, so each attempt is counted once.
 fn count_batch_provision_failure(w: &World, c: &Ctx, b: &Batch, out: &str) {
-    if first_line(out) != "provision_fault" {
+    if !crate::telemetry::provision_failed(out) {
         return;
     }
     // The head too: a rebuild starts the retries again.
