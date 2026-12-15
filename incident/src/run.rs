@@ -439,8 +439,9 @@ fn file_new(
                     return FileOutcome::Refused;
                 };
                 let spec = format!(
-                    "\n{}\nMake {repo}'s landing ref green: fix the failure the evidence above names, in {repo}, in the suite(s) it names.\n",
-                    bead::BUILD_HEADING
+                    "\n{}\nMake {repo}'s landing ref green: fix the failure the evidence above names, in {repo}, in the suite(s) it names.\n\n{} none\n",
+                    bead::BUILD_HEADING,
+                    bead::retires::LINE
                 );
                 (
                     format!("{plan_labels},repo:{repo}"),
@@ -1837,6 +1838,38 @@ mod tests {
             "{log:?}"
         );
         assert!(bd.created.borrow().is_empty());
+    }
+
+    #[test_id(tmgb5fr)]
+    #[test]
+    fn a_plan_filing_whose_quoted_payload_says_an_alarm_was_deleted_still_files() {
+        let bd = FakeBd {
+            admits: Some(
+                "spira|/r|push|origin/main|||plan\ndumpstar|/d|push|origin/main|||plan\n".into(),
+            ),
+            ..FakeBd::new()
+        };
+        let known = vec!["spira".to_string(), "dumpstar".to_string()];
+        let mut c = cfg(&known);
+        c.repo_declared = Some("dumpstar");
+        let mut log = vec![];
+        let out = file_one(
+            &bd,
+            &FakeMailer::default(),
+            &FixedClock(1_000_000),
+            &c,
+            "basefail-local:dumpstar:t:FAIL:1",
+            "t",
+            b"## Outcome\nThe commit deleted the alarm for stalled landings.\n",
+            "spira,incident",
+            &mut log,
+        );
+        assert!(matches!(out, FileOutcome::Filed(_)), "{out:?} {log:?}");
+        let bodies = bd.bodies.borrow();
+        assert!(
+            bodies.values().all(|b| b.contains("\nRetires: none\n")),
+            "{bodies:?}"
+        );
     }
 
     // covers: UC-ops-detection-remediation-08

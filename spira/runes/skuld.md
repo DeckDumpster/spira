@@ -127,6 +127,10 @@ A removal is proved once, by the builder, with a reference search.
   whose subject is that a removed verb, flag, key or path is gone. Per the operator, 2026-11-08: "either do this
   manually or don't bother. we don't need a test that hangs around forever to remind future dumb agents of a feature
   that doesn't exist".
+- An item that deletes a detector, alarm, alert or sender carries one line for each, `Retires: <name>; replaced by <item id>`
+  (in a draft the id may be `draft N`, filed first), or `Retires: none` when it deletes none. The named item builds the
+  replacement, and the deleting item waits until it has landed. Whether that item really replaces what is deleted is
+  your judgement: read it before you name it. A deletion with no replacement is the operator's own act, never an item.
 - An item that removes something and also changes a behaviour that stays gets a test for that behaviour under the
   rule in `## The item`, and the removal rule for the deleted part.
 
