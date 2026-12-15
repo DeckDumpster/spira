@@ -8,4 +8,4 @@
 
 **Library:** `deciders::steward_change` (the decider; the lifecycle reads are its declared store reads); `git` for the brief and the diff in the observe, which `worker-git` runs
 
-**On failure:** Nothing is held and no landing path asks this row or its facts. A missing verdict is only a missing note. An unreadable tip is reported once it has stood past `SPIRA_RECONCILER_GRACE_SECS` and its deadline has passed.
+**On failure:** Nothing is held and no landing path asks this row or its facts. A missing verdict is only a missing note. An unreadable tip is reported once it has stood past `SPIRA_RECONCILER_GRACE_SECS`.

@@ -47,7 +47,7 @@ impl World {
             return None;
         }
         let w = World {
-            store: FilingStore::serving("steward-overrule", &[]),
+            store: FilingStore::serving("overrule", &[]),
         };
         let repo = w.repo();
         std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -174,22 +174,6 @@ impl World {
         })
     }
 
-    /// A source-check `match` over the draft `title` as `notes` holds it.
-    fn matched(&self, request: &str, notes: &str, title: &str) {
-        let record = bead::source_check::Record {
-            call: bead::source_check::Call::Match,
-            judged: vec![bead::source_check::Judged {
-                title: title.into(),
-                digest: bead::steward::digest(
-                    &bead::source_check::body_of(&drafted(notes), title).unwrap(),
-                ),
-            }],
-            ledger: serde_json::json!({}),
-        };
-        let pair = format!("{}={}", record.key(), record.encode());
-        self.lc(&["content", "update", request, "--set-metadata", &pair]);
-    }
-
     fn file_draft(&self, request: &str, body: &Path) -> (Option<i32>, String) {
         self.run(|| {
             let mut c = self.command(&testkit::bin_exe("bead"));
@@ -272,59 +256,11 @@ impl World {
     }
 }
 
-#[test_id(t22gjmw)]
+#[test_id(tfuh2oa)]
 #[test]
-fn a_returned_change_is_admitted_at_its_tip_and_the_why_lands_as_a_ruling() {
-    let Some(w) = World::new() else { return };
-    let (id, tip) = w.returned_change();
-    let ruling = w.create("ruling");
-    w.row(&ruling, &["--ready"]);
-    w.answered("sp-ask1", "ship it, hand drawing is fine here");
-
-    let args = [
-        id.as_str(),
-        "hand drawing is fine here",
-        "--ask",
-        "sp-ask1",
-        "--ruling-item",
-        &ruling,
-    ];
-    let (code, said) = w.overrule(&args);
-    assert_eq!(code, Some(0), "{said}");
-    let row = w.shown(&id);
-    assert_eq!(
-        (row["state"].as_str(), row["tip"].as_str()),
-        (Some("SUBMITTED"), Some(tip.as_str())),
-        "{row}"
-    );
-    let facts = w.lc(&["fact", "list", "--ids", &id, "--kinds", "steward-overrule"]);
-    assert!(
-        facts.contains("authority=ask:sp-ask1") && facts.contains("hand drawing is fine here"),
-        "{facts}"
-    );
-    let rulings = w.rulings();
-    assert_eq!(rulings.len(), 2, "{rulings:?}");
-    let entry = &rulings[1];
-    assert!(
-        entry.contains("\"hand drawing is fine here\"") && entry.contains(&id),
-        "{entry}"
-    );
-    assert!(entry.starts_with("- 20"), "dated: {entry}");
-    w.brief_check();
-
-    let (code, said) = w.overrule(&args);
-    assert_eq!(code, Some(3), "{said}");
-    assert!(said.contains("already overruled"), "{said}");
-    assert_eq!(w.rulings().len(), 2);
-}
-
-#[test_id(to1apao)]
-#[test]
-fn an_overrule_without_authority_a_why_a_return_or_the_returned_tip_changes_nothing() {
+fn an_overrule_of_a_returned_change_or_without_authority_or_a_why_changes_nothing() {
     let Some(w) = World::new() else { return };
     let (id, _) = w.returned_change();
-    let plain = w.create("never returned");
-    w.row(&plain, &["--ready"]);
     w.answered("sp-ask1", "fine");
 
     let refused = |args: &[&str], say: &str| {
@@ -338,67 +274,10 @@ fn an_overrule_without_authority_a_why_a_return_or_the_returned_tip_changes_noth
         &[&id, "words never said", "--ask", "sp-ask1"],
         "does not say the why",
     );
-    refused(&[&plain, "fine", "--ask", "sp-ask1"], "no standing");
-
-    git(&w.repo(), &["checkout", "-q", &format!("spira/{id}")]);
-    git(&w.repo(), &["commit", "-q", "--allow-empty", "-m", "more"]);
-    git(&w.repo(), &["checkout", "-q", "main"]);
-    refused(&[&id, "fine", "--ask", "sp-ask1"], "binds");
+    refused(&[&id, "fine", "--ask", "sp-ask1"], "holds nothing of");
 
     assert_eq!(w.shown(&id)["state"], "REWORK");
     assert_eq!(w.rulings().len(), 1);
-}
-
-#[test_id(td24f6s)]
-#[test]
-fn a_returned_draft_files_after_the_overrule_and_the_why_lands_as_a_ruling() {
-    let Some(w) = World::new() else { return };
-    let request = w.create("Ask");
-    w.row(&request, &["--ready"]);
-    let note = format!("### Draft: T\n\n{DRAFT}\n");
-    let verdict = bead::steward::Verdict {
-        call: bead::steward::Call::Return,
-        draft: bead::steward::digest(DRAFT),
-        text: "no".into(),
-    };
-    for (mark, value) in [
-        (bead::DraftMark::Verdict, verdict.encode()),
-        (bead::DraftMark::Declined, "returned by the steward".into()),
-    ] {
-        let pair = format!("{}={value}", bead::draft_key(mark, "T"));
-        w.lc(&["content", "update", &request, "--set-metadata", &pair]);
-    }
-    w.session_note(&request, &note);
-    w.matched(&request, &note, "T");
-    let ruling = w.create("ruling");
-    w.row(&ruling, &["--ready"]);
-    w.answered("sp-ask1", "file it as written");
-
-    let body = w.dir().join("draft.md");
-    std::fs::write(&body, DRAFT).unwrap();
-    let file = || w.file_draft(&request, &body);
-    let (code, said) = file();
-    assert_eq!(code, Some(2), "{said}");
-    assert!(said.contains("declined: returned by the steward"), "{said}");
-
-    let (code, said) = w.overrule(&[
-        &request,
-        "file it as written",
-        "--ask",
-        "sp-ask1",
-        "--ruling-item",
-        &ruling,
-    ]);
-    assert_eq!(code, Some(0), "{said}");
-    let (code, said) = file();
-    assert_eq!(code, Some(0), "{said}");
-    let rulings = w.rulings();
-    assert_eq!(rulings.len(), 2, "{rulings:?}");
-    assert!(
-        rulings[1].contains("\"file it as written\"") && rulings[1].contains(&request),
-        "{rulings:?}"
-    );
-    w.brief_check();
 }
 
 #[test_id(tisv1x7)]

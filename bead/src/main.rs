@@ -8014,31 +8014,6 @@ mod tests {
         assert_eq!(rc, 0, "{}", said());
     }
 
-    #[test_id(txsto79)]
-    #[test]
-    fn a_decline_made_after_an_overrule_can_be_withdrawn() {
-        let text = "## Build\nthe thing";
-        let overruled = with_metadata(
-            request_with(Some((bead::steward::Call::Return, text, "no"))),
-            &bead::draft_key(bead::DraftMark::Overrule, "T"),
-            &bead::steward::Overrule {
-                draft: bead::steward::digest(text),
-                why: "fine".into(),
-                by: "operator".into(),
-                authority: "operator".into(),
-                ruling: "sp-r".into(),
-            }
-            .encode(),
-        );
-        let declined = with_metadata(
-            overruled,
-            &bead::draft_key(bead::DraftMark::Declined, "T"),
-            "by mistake",
-        );
-        let (rc, _) = withdraw(declined, "T", "mistake");
-        assert_eq!(rc, 0, "{}", said());
-    }
-
     #[test_id(t38pw3i)]
     #[test]
     fn a_withdrawal_whose_note_fails_leaves_the_decline_standing() {

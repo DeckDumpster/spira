@@ -14,13 +14,12 @@ pub const LOOK_FILE: &str = "look";
 /// One fact of an item, as `(kind, cause)`, oldest first.
 pub type Facts = Vec<(String, String)>;
 
-pub const KINDS: [FactKind; 6] = [
+pub const KINDS: [FactKind; 5] = [
     fact_kind::STEWARD_VERDICT,
     fact_kind::STEWARD_PASS,
     fact_kind::STEWARD_WANTED,
     fact_kind::STEWARD_SKIPPED,
     fact_kind::STEWARD_LANDED,
-    fact_kind::STEWARD_OVERRULE,
 ];
 
 /// A screen the diff touched, and the screens the brief names as its siblings.
