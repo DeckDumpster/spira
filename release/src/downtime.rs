@@ -7,45 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const DOWNTIME: &str = "spira_release_restart_downtime_seconds";
 pub const BOUND: &str = "spira_release_restart_bound_seconds";
-pub const BOUND_KEY: &str = "SPIRA_RESTART_DOWNTIME_BOUND_S";
-pub const UNIT_BOUNDS_KEY: &str = "SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S";
-
-#[derive(Debug, PartialEq)]
-pub struct Bounds {
-    default_s: f64,
-    per_unit: BTreeMap<String, f64>,
-}
-
-impl Bounds {
-    /// `per_unit` is `unit=seconds` pairs separated by commas; a unit it omits takes `default_s`.
-    pub fn parse(default_s: &str, per_unit: &str) -> Result<Bounds, String> {
-        let secs = |what: &str, v: &str| {
-            v.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .ok_or_else(|| format!("{what} must be a positive number of seconds, got {v:?}"))
-        };
-        let mut map = BTreeMap::new();
-        for pair in per_unit.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (unit, v) = pair
-                .split_once('=')
-                .ok_or_else(|| format!("{UNIT_BOUNDS_KEY}: {pair:?} is not unit=seconds"))?;
-            map.insert(
-                unit.trim().to_string(),
-                secs(&format!("{UNIT_BOUNDS_KEY} for {}", unit.trim()), v)?,
-            );
-        }
-        Ok(Bounds {
-            default_s: secs(BOUND_KEY, default_s)?,
-            per_unit: map,
-        })
-    }
-
-    pub fn of(&self, unit: &str) -> f64 {
-        self.per_unit.get(unit).copied().unwrap_or(self.default_s)
-    }
-}
+pub use spira_config::restart_bound::{Bounds, BOUND_KEY, UNIT_BOUNDS_KEY};
 
 /// Where downtime goes: the sink, and the bounds when the configuration resolved them.
 pub struct Downtime {
@@ -64,7 +26,7 @@ impl Downtime {
         sink: MetricsSink,
         cfg: impl Fn(&str) -> Result<String, String>,
     ) -> Downtime {
-        let bounds = (|| Bounds::parse(&cfg(BOUND_KEY)?, &cfg(UNIT_BOUNDS_KEY)?))();
+        let bounds = Bounds::read(cfg);
         let bounds = bounds
             .map_err(|e| {
                 eprintln!("release: WARN: restart downtime is pushed without its bound: {e}")

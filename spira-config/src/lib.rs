@@ -115,6 +115,7 @@ pub mod repo_own;
 pub mod repo_policy;
 pub mod repos;
 pub mod resolve;
+pub mod restart_bound;
 pub mod results_retention;
 pub mod retire;
 pub mod room;

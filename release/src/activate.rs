@@ -2043,7 +2043,7 @@ fn run_new_release(
 
 /// The unit whose `RefuseManualStop=yes` denies a restart job; `systemctl kill` plus its
 /// `Restart=always` is the sanctioned way to cycle it.
-const KILL_RESTARTED: &str = "dolt-beads.service";
+const KILL_RESTARTED: &str = spira_config::restart_bound::STORE_UNIT;
 
 /// The compiler cache's storage backend; its restart leaves the sccache server holding dead
 /// connections, so [`cycle_cache_server`] follows it.

@@ -2902,6 +2902,7 @@ dependencies = [
  "spira-test-id",
  "state-store",
  "state-store-sqlite",
+ "store-persist",
  "system-paths",
  "testkit",
  "tsd",

@@ -19,6 +19,7 @@ mod retire_ops;
 mod seed;
 mod serve;
 mod served_clock;
+mod store_outage;
 mod submit;
 mod verbs;
 

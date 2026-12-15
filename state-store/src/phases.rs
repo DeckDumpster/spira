@@ -137,6 +137,8 @@ struct Inner {
     content_max_shape: String,
     read_prefixes: std::collections::BTreeSet<String>,
     content_unreachable: bool,
+    content_refused: bool,
+    content_sent: bool,
     step: Option<&'static str>,
 }
 
@@ -223,6 +225,27 @@ impl Recorder {
 
     pub fn content_unreachable(&self) -> bool {
         self.inner().content_unreachable
+    }
+
+    /// A connection of this request was refused by the content store.
+    pub fn note_content_refused(&self) {
+        self.inner().content_refused = true;
+    }
+
+    /// A statement of this request was put on a connection to the content store.
+    pub fn note_content_sent(&self) {
+        self.inner().content_sent = true;
+    }
+
+    /// The statement last sent never reached a live server: its connection was already dead.
+    pub fn note_content_unsent(&self) {
+        self.inner().content_sent = false;
+    }
+
+    /// The content store refused this request a connection and was sent nothing of it.
+    pub fn refused_unsent(&self) -> bool {
+        let g = self.inner();
+        g.content_refused && !g.content_sent
     }
 
     pub fn snapshot(&self) -> Snapshot {
