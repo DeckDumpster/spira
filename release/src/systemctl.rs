@@ -298,7 +298,7 @@ pub fn parse_loaded(text: &str, units: usize) -> Loaded {
     if units == 0 || flags.len() != units {
         return Loaded::CannotTell(format!("{} answers for {units} unit(s)", flags.len()));
     }
-    if flags.iter().any(|f| *f == "yes") {
+    if flags.contains(&"yes") {
         Loaded::Older
     } else {
         Loaded::OnDisk
