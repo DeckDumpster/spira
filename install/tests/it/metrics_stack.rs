@@ -967,8 +967,8 @@ pub(crate) fn provisioned_rules() -> std::collections::BTreeMap<String, serde_ya
 }
 
 const LIVENESS_LABEL: &str = "spira_liveness";
-/// A rule `<uid>-series-missing` pages on its series' absence for the rule `<uid>`, which shares its runbook.
-const MISSING_SUFFIX: &str = "-series-missing";
+/// A rule `<uid>-no-series` pages on its series' absence for the rule `<uid>`, which shares its runbook.
+const MISSING_SUFFIX: &str = "-no-series";
 
 /// The seconds of a `for` written as whole numbers and unit letters; none for one it cannot read.
 fn held_seconds(said: &str) -> Option<u64> {

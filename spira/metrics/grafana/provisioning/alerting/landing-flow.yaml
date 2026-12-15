@@ -34,7 +34,7 @@ groups:
         annotations:
           summary: '{{ $labels.repo }} has unheld items waiting and nothing has landed there in 600s'
           runbook: sop-throughput-stall-red-tip-refuses-cut
-      - uid: spira-landing-stalled-series-missing
+      - uid: spira-landing-stalled-no-series
         title: The sentinel has stopped pushing how many items wait on a repository
         condition: C
         noDataState: Alerting
@@ -60,7 +60,7 @@ groups:
         labels:
           spira_liveness: "true"
           spira_page: "true"
-          spira_rule: spira-landing-stalled-series-missing
+          spira_rule: spira-landing-stalled-no-series
           spira_escalate_after: 1h
         annotations:
           summary: 'spira_landing_waiting is missing, and the sentinel pushes it on every pass'

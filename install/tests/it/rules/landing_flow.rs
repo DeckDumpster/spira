@@ -32,7 +32,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
 };
 
 const STALLED: &str = "spira-landing-stalled";
-const MISSING: &str = "spira-landing-stalled-series-missing";
+const MISSING: &str = "spira-landing-stalled-no-series";
 const UNGATED: &str = "spira-submitted-ungated";
 const STALLED_RUNBOOK: &str = "sop-throughput-stall-red-tip-refuses-cut";
 const UNGATED_RUNBOOK: &str = "sop-landing-pass-bead-read-blinded";

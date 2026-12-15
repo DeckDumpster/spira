@@ -20,7 +20,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
 };
 
 const UID: &str = "spira-round-open-undriven";
-const MISSING: &str = "spira-round-open-undriven-series-missing";
+const MISSING: &str = "spira-round-open-undriven-no-series";
 const SERIES: &str = "spira_round_undriven_since";
 const RUNBOOK: &str = "sop-round-open-undriven";
 

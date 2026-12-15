@@ -1,5 +1,5 @@
 - receiver: spira-page
-  object_matchers: [[spira_rule, "=", spira-landing-stalled-series-missing]]
+  object_matchers: [[spira_rule, "=", spira-round-open-undriven-no-series]]
   continue: true
   group_by: [grafana_folder, alertname]
   group_wait: 30s

@@ -34,7 +34,7 @@ groups:
         annotations:
           summary: 'A round of {{ $labels.repo }} has had no driver for {{ printf "%.0f" $values.A.Value }}s, so run release round-recert --batch <batch> --repo {{ $labels.repo }}'
           runbook: sop-round-open-undriven
-      - uid: spira-round-open-undriven-series-missing
+      - uid: spira-round-open-undriven-no-series
         title: The sentinel has stopped pushing how long a round has been undriven
         condition: C
         noDataState: Alerting
@@ -60,7 +60,7 @@ groups:
         labels:
           spira_liveness: "true"
           spira_page: "true"
-          spira_rule: spira-round-open-undriven-series-missing
+          spira_rule: spira-round-open-undriven-no-series
           spira_escalate_after: 1h
         annotations:
           summary: 'spira_round_undriven_since is missing, and the sentinel pushes it on every pass'
