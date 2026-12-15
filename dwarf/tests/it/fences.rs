@@ -26,6 +26,13 @@ fn cargo_dir() -> PathBuf {
         .expect("cargo is on the test's PATH")
 }
 
+fn caller_python3() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("python3"))
+        .find(|p| p.is_file())
+        .expect("python3 is on the test's PATH: the rig runs scripts under the pinned interpreter")
+}
+
 fn spira() -> PathBuf {
     testkit::manifest_dir()
         .join("../spira")
@@ -82,6 +89,8 @@ impl Rig {
         .unwrap_or_else(|_| panic!("the fixture config resolves"));
         std::fs::write(dir.join("resolved.sh"), resolved.to_sh_all()).unwrap();
         std::fs::create_dir(dir.join("bin")).unwrap();
+        std::fs::create_dir(dir.join("py")).unwrap();
+        std::os::unix::fs::symlink(caller_python3(), dir.join("py/python3")).unwrap();
         for (name, body) in [
             ("spira-config", SPIRA_CONFIG),
             ("spira-lc", SPIRA_LC),
@@ -98,8 +107,9 @@ impl Rig {
             .env(
                 "PATH",
                 format!(
-                    "{}:{}:{}",
+                    "{}:{}:{}:{}",
                     self.dir.join("bin").display(),
+                    self.dir.join("py").display(),
                     sys_path(),
                     cargo_dir().display()
                 ),
@@ -1926,6 +1936,17 @@ fn a_boundary_check_over_a_document_without_its_markers_fails_naming_it() {
     let manifest = tree.join("spira/boundary");
     std::fs::write(&manifest, "spira|docs/development.md|the document\n").unwrap();
     let doc = tree.join("docs/development.md");
+    let resolved = rig
+        .cmd("sh")
+        .args(["-c", "command -v python3"])
+        .output()
+        .unwrap();
+    let resolved = String::from_utf8_lossy(&resolved.stdout).trim().to_string();
+    assert_eq!(
+        std::fs::canonicalize(&resolved).unwrap(),
+        std::fs::canonicalize(caller_python3()).unwrap(),
+        "the rig's python3 is the one the test process resolves first"
+    );
     let run = |verb: &str| {
         let mut c = rig.cmd("bash");
         c.arg(tree.join("spira/boundary.sh"))
