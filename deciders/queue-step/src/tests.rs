@@ -21,7 +21,7 @@ fn listed(items: Vec<serde_json::Value>) -> String {
 
 fn forge_round(repo: &str, id: &str, extra: &[(&str, &str)]) -> serde_json::Value {
     let mut fields = vec![
-        ("forge.phase", "armed"),
+        ("forge.phase", "open"),
         ("owner", "batcher"),
         ("branch", "queue/b1"),
         ("head", "head1"),
@@ -473,6 +473,23 @@ fn a_land_hands_a_cut_to_both_batchers_and_a_local_repo_a_publish_to_the_publish
             (PUBLISH_STREAM, PUBLISH_WANTED),
         ]
     );
+}
+
+#[test_id(tlnd001)]
+#[test]
+fn a_push_the_remote_already_held_sends_no_not_landed_mail() {
+    let pushed = pass("queue.local", &[], "OPEN", Some("green"));
+    let push = only(&pushed, PUSH);
+    let d = turn(
+        answered(
+            PUSH,
+            &push.input,
+            Answer::Succeeded(LANDED_ELSEWHERE.into()),
+        ),
+        &pushed.carry,
+        &listed(vec![]),
+    );
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
 }
 
 #[test_id(ts2gk8t)]

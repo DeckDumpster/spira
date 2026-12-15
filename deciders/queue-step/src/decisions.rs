@@ -26,7 +26,7 @@ fn decide_on(
 /// the batcher's defaults; an empty `pr` is a round with no pull request.
 fn round(extra: &[(&str, &str)]) -> serde_json::Value {
     let mut fields = vec![
-        ("forge.phase", "armed"),
+        ("forge.phase", "open"),
         ("owner", "batcher"),
         ("branch", "queue/b1"),
         ("head", "head1"),
@@ -327,6 +327,42 @@ fn a_repo_whose_batch_is_gone_goes_idle_waits_on_nothing_and_asks_for_nothing() 
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(state_of(&d.carry), State::Idle);
     assert_eq!(rc(&d.carry).waiting, None);
+}
+
+#[test_id(tarm001)]
+#[test]
+fn a_green_batch_whose_auto_merge_is_armed_is_not_pushed_and_one_that_is_not_armed_is() {
+    let armed = green().round(&[("forge.phase", "armed")]);
+    let d = armed.look(&Carry::default(), NOW);
+    assert!(!names(&d).contains(&PUSH), "{:?}", d.effects);
+    assert_eq!(state_of(&d.carry), State::Waiting);
+    let open = green().round(&[("forge.phase", "open")]);
+    let d = open.look(&Carry::default(), NOW);
+    assert_eq!(only(&d, PUSH).key, "r/queue/b1/head1");
+}
+
+#[test_id(tarm002)]
+#[test]
+fn an_armed_batch_the_forge_merged_is_reconciled_and_no_not_landed_mail_is_sent() {
+    let armed = World::new("queue.local")
+        .round(&[("forge.phase", "armed")])
+        .said("MERGED", None);
+    let d = armed.look(&Carry::default(), NOW);
+    assert_eq!(names(&d), [RECONCILE]);
+    assert!(!names(&d).contains(&NOTIFY), "{:?}", d.effects);
+}
+
+#[test_id(tarm003)]
+#[test]
+fn an_armed_batch_keeps_waiting_while_its_pull_request_is_open_and_is_reconciled_once_merged() {
+    let open = green().round(&[("forge.phase", "armed")]);
+    let first = open.look(&Carry::default(), NOW);
+    let again = open.look(&first.carry, NOW + 1);
+    assert!(!names(&again).contains(&PUSH), "{:?}", again.effects);
+    let merged = World::new("queue.local")
+        .round(&[("forge.phase", "armed")])
+        .said("MERGED", None);
+    assert_eq!(names(&merged.look(&again.carry, NOW + 2)), [RECONCILE]);
 }
 
 #[test_id(tztqn13)]

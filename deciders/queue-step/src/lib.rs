@@ -46,6 +46,8 @@ pub const JUDGEMENT: &str = "queue.step.judgement";
 pub const EJECT: &str = "queue.step.eject";
 pub const RECONCILE: &str = "queue.step.reconcile";
 pub const SWEEP: &str = "queue.step.sweep";
+/// The push's answer when the remote land ref already held the sealed head: no refusal to tell.
+pub const LANDED_ELSEWHERE: &str = r#"{"landed_elsewhere":true}"#;
 pub const NOTIFY: &str = "queue.step.notify";
 pub const RECORD: &str = "queue.step.record";
 /// Publishes `pr/<repo>/<n>` for a batch PR this task read, stamped `queue.step`.
@@ -133,6 +135,9 @@ pub struct OpenBatch {
     pub members: Vec<String>,
     /// The batch was opened by the batcher (red goes to judgement), not by the Concierge.
     pub batcher_owned: bool,
+    /// The forge's auto-merge is armed on the PR: its merge lands the batch, not the queue's push.
+    #[serde(default)]
+    pub armed: bool,
     pub owner: String,
     #[serde(default)]
     pub flip: Flip,
@@ -910,6 +915,23 @@ impl Machine<'_> {
                 self.go(Trigger::CheckPending);
             }
             Check::Green
+                if b.armed
+                    && repo
+                        .sealed_base
+                        .as_deref()
+                        .is_none_or(|s| s == repo.base_sha) =>
+            {
+                self.wait = Some(self.waiting(
+                    "check",
+                    id_of(b),
+                    b.pr,
+                    &b.owner,
+                    "forge auto-merge",
+                    self.now_ms,
+                ));
+                self.go(Trigger::CheckPending);
+            }
+            Check::Green
                 if repo
                     .sealed_base
                     .as_deref()
@@ -1037,6 +1059,10 @@ impl Machine<'_> {
                 self.acts.push(s.act(effect))
             }
             (State::Judging, JUDGEMENT) if lost => {}
+            (State::Pushing, PUSH) if ok && body.trim() == LANDED_ELSEWHERE => {
+                self.go(Trigger::EffectFailed);
+                self.rc.batch = None;
+            }
             (State::Pushing, PUSH) if ok => {
                 self.go(Trigger::EffectSucceeded);
                 self.acts.push(
@@ -1517,6 +1543,7 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
             .map(|m| m.split([':', '@']).next().unwrap_or(m).to_string())
             .collect(),
         batcher_owned: get("owner") == Some("batcher"),
+        armed: get(FORGE_PHASE) == Some("armed"),
         owner: get("owner").unwrap_or_default().to_string(),
         flip: Flip::No,
         judged: flip.judged,

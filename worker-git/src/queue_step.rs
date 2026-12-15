@@ -295,6 +295,28 @@ pub fn fetching<T>(
     refs.fetching(repo, dir, tracking, act)
 }
 
+/// A refused push's answer: [`deciders::queue_step::LANDED_ELSEWHERE`] when the sealed head is an ancestor of the remote
+/// land ref as it reads now, otherwise the refusal itself.
+pub fn refused_push_answer(
+    proc: &dyn Proc,
+    dir: &Path,
+    remote: &str,
+    branch: &str,
+    head: &str,
+    refusal: String,
+) -> Result<String, String> {
+    let git =
+        |args: &[&str]| git_through(proc, Path::new("git"), dir, args, Duration::from_secs(30));
+    let landed = git(&["fetch", remote, &format!("refs/heads/{branch}")])
+        .and_then(|_| git(&["merge-base", "--is-ancestor", head, "FETCH_HEAD"]))
+        .is_ok();
+    if landed {
+        Ok(deciders::queue_step::LANDED_ELSEWHERE.into())
+    } else {
+        Err(refusal)
+    }
+}
+
 /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
 pub fn push(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let s = step(spec)?;
@@ -305,7 +327,7 @@ pub fn push(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
     match spira_config::repos::ref_remote(&landref, Some(&s.repo)) {
         Some(remote) => {
             let branch = spira_config::repos::ref_branch(&landref);
-            moving(
+            let pushed = moving(
                 e,
                 &s.repo,
                 &dir,
@@ -318,7 +340,13 @@ pub fn push(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                         Duration::from_secs(55),
                     )
                 },
-            )?
+            );
+            return match pushed {
+                Ok(()) => Ok("{}".into()),
+                Err(refusal) => {
+                    refused_push_answer(&*e.proc, &dir, &remote, &branch, &s.head, refusal)
+                }
+            };
         }
         None => {
             e.git(
@@ -522,5 +550,90 @@ mod tests {
     fn a_read_the_forge_fails_fails_the_plan() {
         let down = |_: &str, _: &[&str]| Err("forge unreachable".to_string());
         assert_eq!(read_plan(&down, &plan()).unwrap_err(), "forge unreachable");
+    }
+
+    use runtime::ports::ProcOutput;
+    use std::sync::Mutex;
+
+    /// git whose fetch succeeds and whose ancestry check answers `ancestor`; each run is told.
+    struct Remote {
+        ancestor: bool,
+        fetch_ok: bool,
+        said: Mutex<Vec<String>>,
+    }
+
+    impl Proc for Remote {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            let line = spec.args.join(" ");
+            let code = if (line.contains("merge-base") && !self.ancestor)
+                || (line.contains(" fetch ") && !self.fetch_ok)
+            {
+                1
+            } else {
+                0
+            };
+            self.said.lock().unwrap().push(line);
+            Ok(ProcOutput {
+                code: Some(code),
+                stdout: vec![],
+                stderr: vec![],
+            })
+        }
+    }
+
+    fn refused(ancestor: bool, fetch_ok: bool) -> (Result<String, String>, Vec<String>) {
+        let git = Remote {
+            ancestor,
+            fetch_ok,
+            said: Mutex::new(vec![]),
+        };
+        let answer = refused_push_answer(
+            &git,
+            Path::new("/checkout"), // not a path: a fake Proc never touches it
+            "origin",
+            "main",
+            "head1",
+            "worker-git: ! [rejected] (fetch first)".into(),
+        );
+        (answer, git.said.into_inner().unwrap())
+    }
+
+    #[test_id(tpr0001)]
+    #[test]
+    fn a_refused_push_whose_head_the_remote_land_ref_already_holds_is_answered_as_landed_elsewhere()
+    {
+        let (answer, said) = refused(true, true);
+        assert_eq!(
+            answer,
+            Ok(deciders::queue_step::LANDED_ELSEWHERE.to_string())
+        );
+        assert!(
+            said[0].ends_with("fetch origin refs/heads/main"),
+            "{said:?}"
+        );
+        assert!(
+            said[1].ends_with("merge-base --is-ancestor head1 FETCH_HEAD"),
+            "{said:?}"
+        );
+    }
+
+    #[test_id(tpr0002)]
+    #[test]
+    fn a_refused_push_whose_head_is_not_on_the_remote_land_ref_keeps_its_refusal() {
+        let (answer, _) = refused(false, true);
+        assert_eq!(
+            answer,
+            Err("worker-git: ! [rejected] (fetch first)".to_string())
+        );
+    }
+
+    #[test_id(tpr0003)]
+    #[test]
+    fn a_refused_push_whose_remote_cannot_be_fetched_keeps_its_refusal() {
+        let (answer, _) = refused(true, false);
+        assert_eq!(
+            answer,
+            Err("worker-git: ! [rejected] (fetch first)".to_string())
+        );
     }
 }
