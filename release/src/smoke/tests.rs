@@ -200,7 +200,7 @@ fn opts(root: &TempDir) -> Opts {
 
 fn with_executor(root: &TempDir) -> Opts {
     Opts {
-        executor: Some(PathBuf::from("/built/linux-executor")),
+        executor: Some(PathBuf::from("built/linux-executor")),
         ..opts(root)
     }
 }
@@ -1220,7 +1220,7 @@ fn a_second_item_lands_through_the_registered_executor_and_both_items_pass() {
         .find(|c| c.prog == "spira-config" && c.line().contains("executor.independent.command"))
         .expect("the executor is registered through spira-config");
     assert!(
-        register.line().contains("/built/linux-executor"),
+        register.line().contains("built/linux-executor"),
         "{}",
         register.line()
     );

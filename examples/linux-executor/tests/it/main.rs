@@ -3,12 +3,16 @@
 
 use spira_provider_sdk::{compile_clock, env_names, paths, test_id};
 use spira_test_id::test_id;
-use spira_test_support::{alive, await_file, git, gone_in, write_exe, TempDir};
+use spira_test_support::{alive, await_file, git, gone_in, manifest_dir, write_exe, TempDir};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 const WITHIN: Duration = Duration::from_secs(20);
+
+fn executor() -> String {
+    std::env::var("CARGO_BIN_EXE_linux-executor").expect("cargo names the built executor")
+}
 
 struct Rig {
     root: TempDir,
@@ -97,7 +101,7 @@ impl Rig {
     }
 
     fn verb(&self, verb: &str, request: &Path) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_linux-executor"))
+        Command::new(executor())
             .arg("--state")
             .arg(self.state())
             .arg(verb)
@@ -161,7 +165,7 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
     let rig = Rig::new();
     let req = rig.request("r", &["sleep 300"]);
     assert_eq!(rig.says("status", &req), "ended");
-    let mut run = Command::new(env!("CARGO_BIN_EXE_linux-executor"))
+    let mut run = Command::new(executor())
         .arg("--state")
         .arg(rig.state())
         .arg("run")
@@ -189,7 +193,7 @@ fn an_attempt_that_has_not_ended_is_running_and_one_never_started_here_is_ended(
 fn stop_ends_the_agent_and_the_process_it_started() {
     let rig = Rig::new();
     let req = rig.request("r", &["sleep 300 & wait"]);
-    let mut run = Command::new(env!("CARGO_BIN_EXE_linux-executor"))
+    let mut run = Command::new(executor())
         .arg("--state")
         .arg(rig.state())
         .arg("run")
@@ -272,9 +276,7 @@ fn a_sync_of_a_worktree_on_another_branch_answers_invalid() {
 #[test_id(tgbpwyi)]
 #[test]
 fn every_test_id_in_this_file_is_a_valid_id() {
-    let source =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/main.rs"))
-            .unwrap();
+    let source = std::fs::read_to_string(manifest_dir().join("tests/it/main.rs")).unwrap();
     let ids: Vec<&str> = source
         .lines()
         .filter_map(|l| l.strip_prefix("#[test_id(")?.strip_suffix(")]"))

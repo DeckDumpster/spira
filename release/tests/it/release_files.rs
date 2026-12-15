@@ -410,15 +410,33 @@ fn the_previous_executor_is_skipped_by_name_when_there_is_none_or_it_shipped_non
     assert!(run("", &tree).contains("no previous release"));
     assert!(run("spira-0.1.49", &tree).contains("shipped no executor source"));
 
-    let mut shipped: Vec<(&str, &str)> =
-        vec![(concat!("examples/linux-executor", "/build.sh"), "exit 1\n")];
     let sdk_manifest = "[package]\nname = \"x\"\nversion = \"0.0.5\"\n";
-    for p in [SDK, "spira-test-support", "spira-test-id"] {
-        shipped.push((
-            Box::leak(format!("{p}/Cargo.toml").into_boxed_str()),
-            sdk_manifest,
-        ));
-    }
+    let paths: Vec<String> = [EXECUTOR, SDK, "spira-test-support", "spira-test-id"]
+        .iter()
+        .map(|p| {
+            format!(
+                "{p}/{}",
+                if *p == EXECUTOR {
+                    "build.sh"
+                } else {
+                    "Cargo.toml"
+                }
+            )
+        })
+        .collect();
+    let shipped: Vec<(&str, &str)> = paths
+        .iter()
+        .map(|p| {
+            (
+                p.as_str(),
+                if p.ends_with("build.sh") {
+                    "exit 1\n"
+                } else {
+                    sdk_manifest
+                },
+            )
+        })
+        .collect();
     let (_d2, old) = repo_with(Some("spira-0.1.48"), &shipped);
     let said = run("spira-0.1.48", &old);
     assert!(

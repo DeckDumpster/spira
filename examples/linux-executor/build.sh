@@ -27,4 +27,4 @@ done < "$here/spira-pins"
 cd "$here"
 export CARGO_TARGET_DIR="$target"
 cargo build --release
-cargo test --release
+cargo test --release --features integration

@@ -994,8 +994,7 @@ jobs:
       - name: Fetch the files a release would publish
         uses: actions/download-artifact@v4
         with:
-          pattern: release-*-${{ needs.cut.outputs.version }}
-          merge-multiple: true
+          name: ${{ needs.release.outputs.files-artifact }}
           path: ${{ runner.temp }}/tested
 
       - name: Say what a release would publish
@@ -1050,11 +1049,16 @@ jobs:
           cargo build --release --locked -p spira-config
           printf '%s\n' "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
 
-      - name: Fetch the tested tarball, packages and record
+      - name: Fetch the tested tarball
         uses: actions/download-artifact@v4
         with:
-          pattern: release-*-${{ needs.cut.outputs.version }}
-          merge-multiple: true
+          name: release-tarball-${{ needs.cut.outputs.version }}
+          path: ${{ runner.temp }}/tested
+
+      - name: Fetch the tested packages and record
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release.outputs.files-artifact }}
           path: ${{ runner.temp }}/tested
 
       - name: Verify the files are the ones the record names
