@@ -41,6 +41,11 @@ fn as_u64(v: &Value) -> Option<u64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
+/// A batch row's last event. The store prints it as a string of digits.
+pub fn last_at(batch: &Value) -> Option<u64> {
+    as_u64(&batch["last_at"])
+}
+
 /// Every row's bead mapped to what a prerequisite in its state counts as.
 pub fn prerequisite_states(rows: &[Value]) -> BTreeMap<String, String> {
     rows.iter()
@@ -120,11 +125,10 @@ pub fn stamp_landings(landings: &mut [RepoLanding], batches: &[Value]) {
         let landed = batches
             .iter()
             .filter(|b| b["repo"].as_str() == Some(l.repo.as_str()) && b["state"] == "LANDED")
-            .filter_map(|b| b["last_at"].as_i64())
-            .map(|t| t.max(0) as u64)
+            .filter_map(last_at)
             .max();
         if let Some(t) = landed {
-            l.last_landing = t;
+            l.last_landing = l.last_landing.max(t);
         }
     }
 }
@@ -166,12 +170,13 @@ pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
         .iter()
         .filter_map(|b| {
             let state = b["state"].as_str().filter(|s| *s == "GREEN")?;
-            let last = b["last_at"].as_i64()?.max(0) as u64;
+            let last = last_at(b)?;
             Some(Unlanded {
                 repo: b["repo"].as_str()?.to_string(),
                 batch: b["batch_id"].as_str()?.to_string(),
                 state: state.to_string(),
                 age_s: now.saturating_sub(last),
+                refusal: None,
             })
         })
         .collect()

@@ -364,3 +364,15 @@ fn a_refused_bound_stops_this_row_alone_naming_the_key_and_a_good_one_asks_the_o
     let names: Vec<_> = built.requested().iter().map(|q| q.name.as_str()).collect();
     assert_eq!(names, [OBSERVE]);
 }
+
+#[test_id(tgrnqbw)]
+#[test]
+fn a_batchers_refused_land_wakes_the_row_on_its_own_stream() {
+    let (declared, reg) = composed("600");
+    let mut rig = TaskRig::new(1, reg).unwrap();
+    assert_eq!(boot(&declared).0, task_names::WATCH_THROUGHPUT_STREAM);
+    let refused = EventKind::new(task_names::ROUND_LAND_REFUSED, r#"{"repo":"r"}"#);
+    rig.tick(task_names::WATCH_THROUGHPUT_STREAM, refused)
+        .unwrap();
+    assert_eq!(asked(&rig, OBSERVE), 1, "{:?}", rig.requested());
+}

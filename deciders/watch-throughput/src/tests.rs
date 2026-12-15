@@ -134,6 +134,7 @@ fn unlanded(age_s: u64) -> Unlanded {
         batch: "bt".into(),
         state: "CERTIFIED".into(),
         age_s,
+        refusal: None,
     }
 }
 
@@ -815,7 +816,7 @@ fn blocked_by(mut r: serde_json::Value, dep: &str) -> serde_json::Value {
 }
 
 fn round(id: &str, repo: &str, state: &str, last_at: u64, greens: usize) -> serde_json::Value {
-    serde_json::json!({"batch_id": id, "repo": repo, "state": state, "last_at": last_at,
+    serde_json::json!({"batch_id": id, "repo": repo, "state": state, "last_at": last_at.to_string(),
         "passes": (0..greens).map(|_| serde_json::json!({"verdict": "green"})).collect::<Vec<_>>()})
 }
 
@@ -904,7 +905,8 @@ fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_
             repo: "r".into(),
             batch: "g1".into(),
             state: "GREEN".into(),
-            age_s: 10_000 - 9700
+            age_s: 10_000 - 9700,
+            refusal: None,
         }]
     );
     assert_eq!(snap.oldest_round, Some(100));
@@ -1106,6 +1108,136 @@ fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_
         ..observe
     };
     assert_eq!(asked_after(&both, second), None);
+}
+
+const REFUSAL: &str = "queue land-local: release abc failed to build or verify: release verify exited 1: | programs: worker-host: no answer within 5s; refused, local/main left at def";
+
+fn landing_facts(rounds: Vec<serde_json::Value>, refused: &[(&str, &str)]) -> Facts {
+    let refused: BTreeMap<&str, &str> = refused.iter().copied().collect();
+    let carry = serde_json::json!({"repos": {"spira": {"land_refused": refused}}});
+    Facts {
+        reads: reads(vec![], vec![], rounds),
+        carries: BTreeMap::from([("batcher.local".to_string(), carry.to_string())]),
+        ..Facts::default()
+    }
+}
+
+fn condition<'a>(c: &'a Carry, id: &str) -> Option<&'a str> {
+    c.conditions
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.line.as_str())
+}
+
+fn turned(carried: &Carry, facts: &Facts, now: u64) -> Turn {
+    let body = serde_json::to_string(&readable(vec![])).unwrap();
+    call(
+        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+        facts,
+        carried,
+        now * 1000,
+        &cfg(),
+    )
+}
+
+#[test_id(trh7yce)]
+#[test]
+fn a_green_round_whose_land_was_refused_is_named_at_once_with_the_refusals_line() {
+    let now = NOW / 1000;
+    let facts = landing_facts(
+        vec![round("b", "spira", "GREEN", now - 10, 1)],
+        &[("b", REFUSAL)],
+    );
+    let v = turned(&Carry::default(), &facts, now);
+    let line = condition(&v.carry, "unlanded/b").expect("it stands 10 s after the refusal");
+    assert!(line.contains(REFUSAL), "{line}");
+    assert!(line.contains("spira") && line.contains("round b"), "{line}");
+    assert_eq!(named(&v, PUBLISH).len(), 1);
+}
+
+#[test_id(tlbvjnx)]
+#[test]
+fn a_refusal_replaces_the_words_of_a_page_already_standing_on_the_grace() {
+    let now = NOW / 1000;
+    let rounds = vec![round("b", "spira", "GREEN", now - 400, 1)];
+    let aged = turned(&Carry::default(), &landing_facts(rounds.clone(), &[]), now);
+    assert!(condition(&aged.carry, "unlanded/b").is_some_and(|l| !l.contains(REFUSAL)));
+    let refused = turned(
+        &aged.carry,
+        &landing_facts(rounds, &[("b", REFUSAL)]),
+        now + 60,
+    );
+    assert!(condition(&refused.carry, "unlanded/b").is_some_and(|l| l.contains(REFUSAL)));
+}
+
+#[test_id(tp6p7aa)]
+#[test]
+fn a_refused_round_is_named_within_the_grace_after_a_halt() {
+    let now = NOW / 1000;
+    let halted = Carry {
+        resumed_at: now - 10,
+        ..Default::default()
+    };
+    let facts = landing_facts(
+        vec![round("b", "spira", "GREEN", now - 10, 1)],
+        &[("b", REFUSAL)],
+    );
+    assert!(condition(&turned(&halted, &facts, now).carry, "unlanded/b").is_some());
+}
+
+#[test_id(ts4h1j6)]
+#[test]
+fn the_rows_of_a_green_round_refused_and_not_abandoned_keep_it_named() {
+    let batch = "spira-20261214T234550Z";
+    let green_at = 1_797_292_916;
+    let rows = vec![round(batch, "spira", "GREEN", green_at, 1)];
+    let id = format!("unlanded/{batch}");
+    for now in [1_797_293_220, 1_797_295_380] {
+        for refused in [&[][..], &[(batch, REFUSAL)][..]] {
+            let v = turned(&Carry::default(), &landing_facts(rows.clone(), refused), now);
+            assert!(condition(&v.carry, &id).is_some(), "{now} {refused:?}");
+        }
+    }
+}
+
+#[test_id(tfnj5oc)]
+#[test]
+fn a_refused_rounds_condition_clears_once_it_lands_or_is_abandoned() {
+    let now = NOW / 1000;
+    let at = |state: &str| {
+        landing_facts(
+            vec![round("b", "spira", state, now - 400, 1)],
+            &[("b", REFUSAL)],
+        )
+    };
+    let green = turned(&Carry::default(), &at("GREEN"), now);
+    assert!(condition(&green.carry, "unlanded/b").is_some());
+    for ended in ["LANDED", "ABANDONED"] {
+        let v = turned(&green.carry, &at(ended), now + 60);
+        assert_eq!(condition(&v.carry, "unlanded/b"), None, "{ended}");
+    }
+}
+
+#[test_id(ti0bpo2)]
+#[test]
+fn a_heard_land_refusal_looks_at_once() {
+    let heard = Event::Heard {
+        tag: task_names::ROUND_LAND_REFUSED.into(),
+        body: "{}".into(),
+    };
+    let v = call(
+        heard,
+        &Facts::default(),
+        &Carry::default(),
+        NOW,
+        &cfg(),
+    );
+    assert!(
+        matches!(&v.acts[..], [Effect::Probe(r)] if r.name == OBSERVE),
+        "{:?}",
+        v.acts
+    );
+    assert!(<Decide as Decider>::HEARS.contains(&task_names::ROUND_LAND_REFUSED));
 }
 
 mod halt {
