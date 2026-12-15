@@ -1,0 +1,90 @@
+//! A Home repository whose runtime is managed apart (`SPIRA_HOME_REPO_SHIPS_RELEASE` false):
+//! no landing of it builds, verifies or activates a release.
+
+use super::*;
+
+fn apart() -> T {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    t.lib.s.home_ships_release = Some(false);
+    local_repo(&t);
+    release_in_force(&t);
+    t
+}
+
+fn current(t: &T) -> PathBuf {
+    fs::read_link(t.s().releases.clone().unwrap().join("current")).unwrap()
+}
+
+fn land(t: &T, extra: &[&str]) -> i32 {
+    let mut argv = vec!["land-local", "--head", "h1", "--members", "sp-a:ta"];
+    argv.extend_from_slice(extra);
+    t.run(&argv)
+}
+
+#[test_id(tjrw9q1)]
+#[test]
+fn a_landing_of_the_home_repository_with_no_worktree_lands_and_calls_no_release() {
+    let t = apart();
+    let before = current(&t);
+    assert_eq!(land(&t, &[]), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("h1"));
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+    assert_eq!(current(&t), before);
+}
+
+#[test_id(tjrw9q2)]
+#[test]
+fn a_landing_handed_a_worktree_with_no_built_binaries_lands_all_the_same() {
+    let t = apart();
+    let wt = testkit::TempDir::new("queue-apart-wt");
+    t.git.set("HEAD", "h1");
+    let path = wt.path().display().to_string();
+    assert_eq!(land(&t, &["--worktree", &path]), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("h1"));
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+}
+
+#[test_id(tjrw9q3)]
+#[test]
+fn a_landing_with_the_key_unregistered_is_refused_naming_it() {
+    let mut t = apart();
+    t.lib.s.home_ships_release = None;
+    assert_ne!(land(&t, &[]), 0);
+    assert!(
+        t.err().contains("SPIRA_HOME_REPO_SHIPS_RELEASE"),
+        "{}",
+        t.err()
+    );
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
+}
+
+#[test_id(tjrw9q4)]
+#[test]
+fn a_rollback_of_the_home_repository_needs_no_release_of_the_previous_head() {
+    let t = apart();
+    fs::write(t.qfile("round-seq"), "2\n").unwrap();
+    t.git.set("refs/archive/rounds/1", "p1");
+    t.git.set("refs/heads/local/main", "h2");
+    let before = current(&t);
+    assert_eq!(t.run(&["rollback-local"]), 0, "{}", t.err());
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("p1"));
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+    assert_eq!(current(&t), before);
+    assert!(!t.out().contains("release"), "{}", t.out());
+}
+
+#[test_id(tjrw9q5)]
+#[test]
+fn a_text_only_tip_lands_by_lint_when_the_release_in_force_has_no_binding() {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    t.lib.s.home_ships_release = Some(false);
+    t.lib.s.text_only.push("README.md".into());
+    text_branch(&t, &[("README.md", 1, 0)]);
+    release_in_force_at(&t, "r0");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("t1"));
+    assert!(t.out().contains("lands by lint, no round"), "{}", t.out());
+    assert!(release_argv(&t).is_empty(), "{:?}", release_argv(&t));
+}

@@ -148,6 +148,8 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
         pause_lift_after: cfg_parse::<u64>("SPIRA_BATCHER_PAUSE_LIFT_SECS")?,
         round_slack: cfg_parse::<u64>("SPIRA_BATCHER_ROUND_SLACK_SECS")?,
         results_retention: spira_config::results_retention::Retention::from_config()?,
+        home_repo: io::registry_of(&home).home_repo().to_string(),
+        home_ships_release: spira_config::process::home_repo_ships_release(),
         commit: manifest_field("commit"),
         repo: manifest_field("repo"),
         bus: spira_pub::report::Bus::Configured,

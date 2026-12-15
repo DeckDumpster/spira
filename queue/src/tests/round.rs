@@ -17870,3 +17870,80 @@ fn an_attribution_pass_starting_clears_a_departure_record_nothing_read() {
     assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
     assert!(spira_config::round_ended::take_pass_ejected(&t.s().run, &batch).is_empty());
 }
+
+fn home_apart(mut t: T) -> T {
+    t.lib.s.home_repo = "spira".into();
+    t.lib.s.home_ships_release = Some(false);
+    t
+}
+
+#[test_id(tjrw9q8)]
+#[test]
+fn open_admits_a_member_whose_landed_blocker_the_release_lacks_when_the_runtime_is_managed_apart() {
+    let landed = "a".repeat(40);
+    let t = home_apart(round_world());
+    owning_queue(&t);
+    content_row(&t, "sp-b", &["sp-a"]);
+    set_row(&t, "sp-a", |r| {
+        r.state = "LANDED".into();
+        r.tip = Some(landed.clone());
+    });
+    t.git.ancestor(&landed, "b0");
+    t.git.log.borrow_mut().push(RangeCommit {
+        sha: "land-a".into(),
+        parents: vec!["before".into(), landed.clone()],
+        subject: String::new(),
+    });
+    t.git.stat("before", "land-a", &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-b"]),
+        0,
+        "{}\n{}",
+        t.out(),
+        t.err()
+    );
+}
+
+#[test_id(tjrw9q9)]
+#[test]
+fn open_admits_a_member_when_git_cannot_say_whether_the_release_holds_its_landed_blocker_and_the_runtime_is_managed_apart(
+) {
+    let t = home_apart(round_world());
+    landed_blocker(&t, &"a".repeat(40));
+    t.git.cannot_say.borrow_mut().insert("ancestry");
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-b"]),
+        0,
+        "{}\n{}",
+        t.out(),
+        t.err()
+    );
+}
+
+#[test_id(tjrw9qa)]
+#[test]
+fn stage_stages_a_member_whose_blocker_ahead_changes_an_owned_path_when_the_runtime_is_managed_apart(
+) {
+    let t = home_apart(round_world());
+    owning_queue(&t);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-c", &[]);
+    t.git.stat("b0", "ta", &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    block(&t, "sp-b", &["sp-a"]);
+    assert_eq!(
+        t.run(&["round", "stage", "--members", "sp-b:tb,sp-c:tc"]),
+        0,
+        "{}\n{}",
+        t.out(),
+        t.err()
+    );
+    assert!(!t.out().contains("not staged"), "{}", t.out());
+    assert_eq!(kv_of(&t, "round-staged")["members"], "sp-b:tb sp-c:tc");
+}

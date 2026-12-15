@@ -211,9 +211,10 @@ pub fn tree_bins(
     Err(format!("no release has {head}'s tree {tree}{unusable}"))
 }
 
-/// True when landing `repo` publishes a release: it is the harness and a release is in force.
+/// True when landing `repo` publishes a release: it is the Home repository, which ships the runtime, and a release is in force.
 pub fn ships_release(s: &crate::ports::Settings, repo: &str) -> bool {
     repo == s.home_repo
+        && s.home_ships_release == Some(true)
         && s.releases
             .as_deref()
             .is_some_and(super::deploy::release_in_force)
@@ -610,6 +611,13 @@ pub fn land_local_deferring(
         return rc(FAIL);
     };
     let name = c.r.name.clone();
+    if name == c.s.home_repo && c.s.home_ships_release.is_none() {
+        w.err(format!(
+            "queue land-local: {} is not a registered config key — refusing, nothing changed",
+            spira_config::process::HOME_REPO_SHIPS_RELEASE_KEY
+        ));
+        return rc(FAIL);
+    }
     if c.r.mode != LandMode::QueueLocal {
         w.err(format!(
             "queue land-local: repo is not in queue.local mode (mode={})",
@@ -742,14 +750,16 @@ pub fn land_local_deferring(
     // is checked here, before the CAS. What ships is the round's own tested build (§8 D2).
     let pin = worktree.map(|wt| wt.join("target").join("release").join(gate::target::PIN));
     let bins = match worktree {
-        Some(wt) => match round_bins(w, &path, &head, wt) {
-            Ok(b) => Some(b),
-            Err(why) => {
-                w.err(format!("queue land-local: {why}; refused, nothing changed"));
-                return rc(FAIL);
+        Some(wt) if name != c.s.home_repo || c.s.home_ships_release == Some(true) => {
+            match round_bins(w, &path, &head, wt) {
+                Ok(b) => Some(b),
+                Err(why) => {
+                    w.err(format!("queue land-local: {why}; refused, nothing changed"));
+                    return rc(FAIL);
+                }
             }
-        },
-        None => None,
+        }
+        _ => None,
     };
     // Only a landing of the harness (the repository releases are made from), and only
     // while a release is in force: before the cutover nothing runs one, and the first
@@ -758,7 +768,7 @@ pub fn land_local_deferring(
         c.s.releases
             .clone()
             .filter(|r| super::deploy::release_in_force(r));
-    let plan = if name != c.s.home_repo {
+    let plan = if name != c.s.home_repo || c.s.home_ships_release == Some(false) {
         None
     } else if let Some(releases) = in_force {
         match deploy_plan(w, &c.s, &path, &base, &head, releases, bins) {
@@ -1237,36 +1247,39 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
         ));
         return FAIL;
     };
-    // Re-activate the previous round's release (§8 D13): it was published when that round
-    // landed, so it is verified and activated as it stands — never rebuilt.
-    let Some(releases) = c.s.releases.clone() else {
-        w.err("queue rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to");
-        return FAIL;
-    };
-    if !super::deploy::release_in_force(&releases) {
-        w.err(format!("queue rollback-local: no release is in force ({}/current is absent) — nothing to roll back", releases.display()));
-        return FAIL;
-    }
-    if !releases.join(&prev).is_dir() {
-        w.err(format!("queue rollback-local: no release {prev} in {} (pruned, or that round never published one)", releases.display()));
-        return FAIL;
-    }
-    let plan = super::deploy::Plan {
-        repo: path.clone(),
-        landref: base.clone(),
-        releases,
-        run: c.s.run.clone(),
-        bins: None,
-        db: c.s.db.clone(),
-        fault_marker: None,
-    };
-    if let Err(why) = super::deploy::verify(w, &plan, &prev)
-        .and_then(|()| super::deploy::activate(w, &plan, &prev))
-    {
-        w.err(format!(
-            "queue rollback-local: {why} — could not re-activate release {prev}; nothing changed"
-        ));
-        return FAIL;
+    let releases_managed_apart = c.r.name == c.s.home_repo && c.s.home_ships_release == Some(false);
+    if !releases_managed_apart {
+        // Re-activate the previous round's release (§8 D13): it was published when that round
+        // landed, so it is verified and activated as it stands — never rebuilt.
+        let Some(releases) = c.s.releases.clone() else {
+            w.err("queue rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to");
+            return FAIL;
+        };
+        if !super::deploy::release_in_force(&releases) {
+            w.err(format!("queue rollback-local: no release is in force ({}/current is absent) — nothing to roll back", releases.display()));
+            return FAIL;
+        }
+        if !releases.join(&prev).is_dir() {
+            w.err(format!("queue rollback-local: no release {prev} in {} (pruned, or that round never published one)", releases.display()));
+            return FAIL;
+        }
+        let plan = super::deploy::Plan {
+            repo: path.clone(),
+            landref: base.clone(),
+            releases,
+            run: c.s.run.clone(),
+            bins: None,
+            db: c.s.db.clone(),
+            fault_marker: None,
+        };
+        if let Err(why) = super::deploy::verify(w, &plan, &prev)
+            .and_then(|()| super::deploy::activate(w, &plan, &prev))
+        {
+            w.err(format!(
+                "queue rollback-local: {why} — could not re-activate release {prev}; nothing changed"
+            ));
+            return FAIL;
+        }
     }
     let base_ref = format!("refs/heads/{base}");
     match w.git.rev_parse(&path, &base) {
@@ -1280,14 +1293,23 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
             let _ = super::move_ref(w, &c.r.name, &path, &base_ref, &prev, None);
         }
     }
+    let (mail, out) = if releases_managed_apart {
+        (
+            format!("{base} reset to {prev}."),
+            format!("queue rollback-local: {base} reset to {prev}"),
+        )
+    } else {
+        (
+            format!("{base} reset to {prev} (release {prev} re-activated)."),
+            format!("queue rollback-local: activated release {prev}, {base} reset to {prev}"),
+        )
+    };
     w.lib.notify(
         &c.s.mailbox,
         &c.r.name,
         &format!("local rollback (round {n} -> {})", n - 1),
-        &format!("{base} reset to {prev} (release {prev} re-activated)."),
+        &mail,
     );
-    w.out(format!(
-        "queue rollback-local: activated release {prev}, {base} reset to {prev}"
-    ));
+    w.out(out);
     OK
 }
