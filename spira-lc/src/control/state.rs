@@ -874,7 +874,7 @@ mod attempts;
 mod bias;
 mod cascades;
 mod conditions;
-mod duties;
+pub(crate) mod duties;
 mod incidents;
 mod incoming;
 mod mending;

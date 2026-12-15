@@ -1,11 +1,13 @@
 use std::cell::Cell;
 
-use lifecycle::duty::{DutyRow, DutyState};
+use lifecycle::duty::{DutyRow, DutyState, OPERATOR_AUTHOR};
+use margin_client::{FakeMargin, Margin, READER};
 use runtime::ports::VirtualClock;
 use serde_json::Value;
 use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
 
 use super::{DutyRecord, Store};
+use crate::control::state::duties;
 use crate::control::state::{self, Call};
 
 const AT: i64 = 1_767_225_600;
@@ -52,6 +54,22 @@ impl Rig {
         serde_json::from_str(&out).unwrap()
     }
 
+    fn json_close_ask(&self, ask: &str) {
+        let (rc, out) = self.lc(&[
+            "close-ask",
+            ask,
+            "--exit",
+            "answered",
+            "--quote",
+            "yes",
+            "--actor",
+            "operator",
+            "--channel",
+            "chat",
+        ]);
+        assert_eq!(rc, 0, "{out}");
+    }
+
     fn add(&self, owner: &str, item: Option<&str>, deadline: &str, text: &str) -> String {
         let mut argv = vec![
             "create-duty",
@@ -77,6 +95,65 @@ impl Rig {
             .iter()
             .map(|d| d["duty_id"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// [`Rig::lc`] with `margin` as the reader.
+    fn read_by(&self, margin: &FakeMargin, argv: &[&str]) -> (i32, String) {
+        self.n.set(self.n.get() + 1);
+        let id = format!("r{}", self.n.get());
+        let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let margin = margin.clone();
+        duties::run_with(
+            &self.s,
+            &args,
+            &Call {
+                now: AT,
+                request: &id,
+                inputs: &crate::control::claimable::FIXED,
+            },
+            &move || Box::new(margin.clone()) as Box<dyn Margin>,
+        )
+    }
+
+    /// An owed duty with a request for a later deadline waiting in `margin`; the duty, the
+    /// request and its thread.
+    fn asked(&self, margin: &FakeMargin) -> (String, String, String) {
+        let id = self.json(&[
+            "create-duty",
+            "--owner",
+            "concierge",
+            "--owed-to",
+            "operator",
+            "--deadline",
+            "2000",
+            "--text",
+            "re-cut stage 2",
+        ])["duty_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (rc, out) = self.read_by(
+            margin,
+            &["change-duty", &id, "--deadline", "9000", "--why", "blocked"],
+        );
+        assert_eq!(rc, 0, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            (v["asked"].as_bool(), v["deadline"].as_i64()),
+            (Some(true), Some(2000))
+        );
+        let p = &v["pending"];
+        (
+            id.clone(),
+            p["id"].as_str().unwrap().to_string(),
+            p["thread"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn grant(&self, margin: &FakeMargin, request: &str, comment: &str) -> Value {
+        let (rc, out) = self.read_by(margin, &["grant-duty", request, "--comment", comment]);
+        assert_eq!(rc, 0, "{out}");
+        serde_json::from_str(&out).unwrap()
     }
 
     /// The duty `id` rewritten as `edit` leaves it, the way the scheduler's own machine step will.
@@ -547,4 +624,272 @@ fn list_filters_by_condition_name_with_any_argument_or_by_the_whole_spec() {
         4,
         "{none} has no condition and is listed only without the filter"
     );
+}
+
+const LATER_MS: u64 = AT as u64 * 1_000 + 60_000;
+
+/// Adds a comment to `thread` and answers its id.
+fn says(m: &FakeMargin, thread: &str, author: &str, words: &str, at_ms: u64) -> String {
+    m.reply_as(thread, author, words, at_ms);
+    let found = (1..=m.collections_posted())
+        .find_map(|n| m.thread(&format!("col{n}"), thread).ok())
+        .expect("the thread");
+    found.comments.last().expect("a comment").id.clone()
+}
+
+#[test_id(t94ighq)]
+#[test]
+fn a_request_is_put_to_him_with_the_duty_the_change_and_the_reason() {
+    assert_eq!(OPERATOR_AUTHOR, READER);
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, _) = r.asked(&m);
+    assert_eq!(request, format!("{id}.r1"));
+    let posted = m.comments_posted();
+    assert_eq!(posted.len(), 1);
+    assert!(!posted[0].held);
+    for part in [
+        id.as_str(),
+        "re-cut stage 2",
+        "1970-01-01T00:33:20Z",
+        "deadline to 1970-01-01T02:30:00Z",
+        "blocked",
+    ] {
+        assert!(posted[0].body.contains(part), "{part}: {}", posted[0].body);
+    }
+}
+
+#[test_id(t5wbcs2)]
+#[test]
+fn only_his_first_later_yes_on_the_requests_own_thread_applies_the_change() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, thread) = r.asked(&m);
+    let (_, _, other_thread) = r.asked(&m);
+    let untouched = r.json(&["show-duty", &id]);
+    for comment in [
+        says(&m, &thread, "concierge", "yes", LATER_MS),
+        says(&m, &thread, READER, "yes", AT as u64 * 1_000 - 1),
+        says(&m, &other_thread, READER, "yes", LATER_MS),
+        "no-such-comment".to_string(),
+    ] {
+        assert_eq!(
+            r.grant(&m, &request, &comment)["answered"],
+            false,
+            "{comment}"
+        );
+        assert_eq!(r.json(&["show-duty", &id]), untouched, "{comment}");
+    }
+    let his = says(&m, &thread, READER, "yes, move it", LATER_MS);
+    assert_eq!(r.grant(&m, &request, &his)["answered"], true);
+    let shown = r.json(&["show-duty", &id]);
+    assert_eq!(shown["deadline"].as_i64(), Some(9000));
+    let kept = &shown["requests"][0];
+    assert_eq!(
+        (
+            kept["id"].as_str(),
+            kept["answer"].as_str(),
+            kept["comment"].as_str(),
+            kept["words"].as_str()
+        ),
+        (
+            Some(request.as_str()),
+            Some("granted"),
+            Some(his.as_str()),
+            Some("yes, move it")
+        )
+    );
+    assert_eq!(r.grant(&m, &request, &his)["answered"], false, "sent twice");
+    let (second, second_request, _) = r.asked(&m);
+    assert_eq!(r.grant(&m, &second_request, &his)["answered"], false);
+    assert_eq!(
+        r.json(&["show-duty", &second])["deadline"].as_i64(),
+        Some(2000)
+    );
+}
+
+#[test_id(tth3pnt)]
+#[test]
+fn his_no_declines_keeps_his_words_and_a_later_yes_cannot_revive_it() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, thread) = r.asked(&m);
+    let no = says(&m, &thread, READER, "no, keep it", LATER_MS);
+    let yes = says(&m, &thread, READER, "yes", LATER_MS + 1);
+    // The call that carried his "no" never arrived; the later one still answers by it.
+    assert_eq!(r.grant(&m, &request, &yes)["answered"], true);
+    assert_eq!(r.grant(&m, &request, &no)["answered"], false);
+    assert_eq!(r.grant(&m, &request, &yes)["answered"], false);
+    let shown = r.json(&["show-duty", &id]);
+    assert_eq!(shown["deadline"].as_i64(), Some(2000));
+    assert_eq!(shown["pending"], Value::Null);
+    assert_eq!(shown["requests"][0]["comment"].as_str(), Some(no.as_str()));
+    assert_eq!(
+        (
+            shown["requests"][0]["answer"].as_str(),
+            shown["requests"][0]["words"].as_str()
+        ),
+        (Some("declined"), Some("no, keep it"))
+    );
+}
+
+#[test_id(t8vjd53)]
+#[test]
+fn the_grant_path_takes_no_author_or_words_from_its_caller() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, thread) = r.asked(&m);
+    let agents = says(&m, &thread, "concierge", "yes", LATER_MS);
+    let untouched = r.json(&["show-duty", &id]);
+    for (extra, named) in [
+        (vec!["--author", READER], "--author"),
+        (vec!["--words", "yes"], "--words"),
+        (vec!["yes"], "yes"),
+    ] {
+        let mut argv = vec!["grant-duty", &request, "--comment", &agents];
+        argv.extend(extra);
+        let (rc, out) = r.read_by(&m, &argv);
+        assert_eq!(rc, 2, "{out}");
+        assert!(out.contains(&format!("{named} is not taken")), "{out}");
+    }
+    assert_eq!(r.grant(&m, &request, &agents)["answered"], false);
+    assert_eq!(r.json(&["show-duty", &id]), untouched);
+}
+
+#[test_id(t0njtu5)]
+#[test]
+fn a_reader_that_cannot_be_reached_records_no_request_and_applies_no_reply() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, thread) = r.asked(&m);
+    let yes = says(&m, &thread, READER, "yes", LATER_MS);
+    m.go_down();
+    let (rc, out) = r.read_by(&m, &["grant-duty", &request, "--comment", &yes]);
+    assert_eq!(rc, 2, "{out}");
+    let other = r.add("concierge", None, "2000", "x");
+    r.json(&["change-duty", &other, "--owed-to", "operator"]);
+    let (rc, out) = r.read_by(
+        &m,
+        &["change-duty", &other, "--deadline", "9000", "--why", "w"],
+    );
+    assert_eq!(rc, 2, "{out}");
+    assert_eq!(
+        r.json(&["show-duty", &other])["requests"],
+        serde_json::json!([])
+    );
+    assert_eq!(r.json(&["show-duty", &id])["deadline"].as_i64(), Some(2000));
+}
+
+#[test_id(tb1b90e)]
+#[test]
+fn the_follow_through_duty_of_an_answered_ask_is_owed_and_its_withdrawal_is_only_asked() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    r.lc(&["create-ask", "sp-q"]);
+    r.json_close_ask("sp-q");
+    let duties = r.json(&["list-duties"]);
+    let duty = &duties["duties"][0];
+    assert_eq!(
+        (
+            duty["owed_to_operator"].as_bool(),
+            duty["condition"].as_str()
+        ),
+        (Some(true), Some("ask-answered=sp-q"))
+    );
+    let id = duty["duty_id"].as_str().unwrap().to_string();
+    let (rc, out) = r.read_by(
+        &m,
+        &["close-duty", &id, "--exit", "withdrawn", "--text", "moot"],
+    );
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("--why"), "{out}");
+    let (rc, out) = r.read_by(
+        &m,
+        &[
+            "close-duty",
+            &id,
+            "--exit",
+            "withdrawn",
+            "--text",
+            "moot",
+            "--why",
+            "moot",
+        ],
+    );
+    assert_eq!(rc, 0, "{out}");
+    let shown = r.json(&["show-duty", &id]);
+    assert_eq!(shown["state"], "WAITING");
+    assert_eq!(shown["pending"]["change"], "withdraw it: moot");
+    let (rc, out) = r.read_by(&m, &["change-duty", &id, "--text", "x", "--why", "w"]);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains(&format!("{id}.r1")), "{out}");
+    let listed = r.lc(&["list-duty-requests"]).1;
+    assert!(listed.contains(&format!("{id}.r1")), "{listed}");
+    let done = r.read_by(
+        &m,
+        &["close-duty", &id, "--exit", "done", "--text", "filed it"],
+    );
+    assert_eq!(done.0, 0, "{}", done.1);
+    assert_eq!(
+        r.json(&["list-duty-requests"])["requests"],
+        serde_json::json!([])
+    );
+}
+
+#[test_id(t4rpf0e)]
+#[test]
+fn the_mark_set_on_an_existing_duty_is_never_cleared_and_list_owed_names_only_those_open() {
+    let r = Rig::new();
+    let plain = r.add("concierge", None, "2000", "plain");
+    let marked = r.add("concierge", None, "2000", "marked");
+    let closed = r.add("concierge", None, "2000", "closed");
+    for id in [&marked, &closed] {
+        let v = r.json(&["change-duty", id, "--owed-to", "operator"]);
+        assert_eq!(v["owed_to_operator"], true);
+    }
+    r.json(&["close-duty", &closed, "--exit", "done", "--text", "did"]);
+    for argv in [
+        ["change-duty", &marked, "--deadline", "1000"].as_slice(),
+        &["change-duty", &marked, "--owed-to", "operator"],
+    ] {
+        assert_eq!(r.json(argv)["owed_to_operator"], true, "{argv:?}");
+    }
+    let (rc, out) = r.lc(&["change-duty", &marked, "--owed-to", "nobody"]);
+    assert_eq!(rc, 2, "{out}");
+    let owed = r.json(&["list-duties", "--owed"]);
+    let rows = owed["duties"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{owed}");
+    assert_eq!(
+        (rows[0]["duty_id"].as_str(), rows[0]["age"].as_i64()),
+        (Some(marked.as_str()), Some(0))
+    );
+    assert_eq!(r.ids(&[]), [plain, marked]);
+}
+
+#[test_id(t7ih4js)]
+#[test]
+fn an_ask_sent_again_posts_him_nothing_and_a_post_that_fails_leaves_nothing_open() {
+    let (r, m) = (Rig::new(), FakeMargin::default());
+    let (id, request, _) = r.asked(&m);
+    let same = ["change-duty", &id, "--deadline", "9000", "--why", "blocked"];
+    let (rc, out) = r.read_by(&m, &same);
+    assert_eq!(rc, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["pending"]["id"].as_str(), Some(request.as_str()));
+    assert_eq!(m.comments_posted().len(), 1);
+    let other = ["change-duty", &id, "--deadline", "9500", "--why", "blocked"];
+    assert_eq!(r.read_by(&m, &other).0, 3);
+
+    r.asked(&m);
+    let third = r.add("concierge", None, "2000", "x");
+    r.json(&["change-duty", &third, "--owed-to", "operator"]);
+    m.fail_comment_number(3);
+    let (rc, out) = r.read_by(
+        &m,
+        &[
+            "change-duty",
+            &third,
+            "--deadline",
+            "9000",
+            "--why",
+            "blocked",
+        ],
+    );
+    assert_eq!(rc, 2, "{out}");
+    assert_eq!(m.closed(), ["col3"]);
+    assert_eq!(r.json(&["show-duty", &third])["pending"], Value::Null);
 }

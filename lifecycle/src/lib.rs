@@ -58,6 +58,11 @@ pub enum Refusal {
     /// reply's message id (`law-a-gate-closes-on-the-reply`), never on marker text alone.
     /// `exit` names the event that does lift it.
     AwaitingReply { event: String, exit: String },
+    /// A change to a duty owed to the operator that only his reply applies, asked with no reason
+    /// to put to him.
+    GrantNeeded,
+    /// A second change asked of him while `request` waits for his reply.
+    RequestPending { request: String },
     /// A member's removal while a queue round's pass is running: the pass will report and
     /// attribution ejects its red members. `exit` names the moves that do the job now.
     PassRunning { state: String, exit: String },

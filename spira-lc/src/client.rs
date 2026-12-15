@@ -99,9 +99,10 @@ pub(crate) fn forward_with(
     args: &[String],
     stdin: Option<&str>,
 ) -> (i32, String, String) {
-    let batch = args
-        .first()
-        .is_some_and(|v| crate::composed::SWEEPS.contains(&v.as_str()));
+    let batch = args.first().is_some_and(|v| {
+        crate::composed::SWEEPS.contains(&v.as_str())
+            || spira_store::lc_call::READER_VERBS.contains(&v.as_str())
+    });
     let limit = if batch { BATCH_TIMEOUT } else { TIMEOUT };
     forward_within(socket_path, args, stdin, limit, Duration::MAX)
 }

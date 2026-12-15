@@ -55,8 +55,11 @@ const SWEEPS: &[&str] = &[
 /// How long a client waits for a sweep: the service's query deadline plus the reply.
 pub const SWEEP_DEADLINE: Duration = Duration::from_secs(12); // batch-job: a sweep the service bounds at its 10 s query deadline
 
-/// How long a client waits for `argv`: a watch past the service's cut of it, a sweep the service's
-/// query deadline, every other verb [`DEADLINE`].
+/// The verbs that may call the Margin reader, which the service bounds at its query deadline.
+pub const READER_VERBS: &[&str] = &["change-duty", "close-duty", "grant-duty"];
+
+/// How long a client waits for `argv`: a watch past the service's cut of it, a sweep or a
+/// [`READER_VERBS`] call the service's query deadline, every other verb [`DEADLINE`].
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
         Some("watch") => {
@@ -67,7 +70,7 @@ pub fn call_wait(argv: &[String]) -> Duration {
                 .and_then(|v| v.parse::<u64>().ok());
             Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_MARGIN + WATCH_ANSWER
         }
-        Some(v) if SWEEPS.contains(&v) => SWEEP_DEADLINE,
+        Some(v) if SWEEPS.contains(&v) || READER_VERBS.contains(&v) => SWEEP_DEADLINE,
         _ => DEADLINE,
     }
 }
@@ -274,6 +277,7 @@ pub fn is_read(argv: &[String]) -> bool {
             | ["incoming-hold", "show", ..]
             | ["journal", "has-done", ..]
             | ["task-reads"]
+            | ["list-duty-requests"]
     )
 }
 
@@ -1581,6 +1585,7 @@ mod tests {
             &["ops-refusals", "86400"],
             &["gh-closeout", "pending"],
             &["gh-closeout", "show", "sp-a"],
+            &["list-duty-requests"],
         ] {
             assert!(is_read(&s(r)), "{r:?}");
         }
@@ -1599,6 +1604,7 @@ mod tests {
             &["gh-closeout", "done", "sp-a"],
             &["gh-closeout", "failed", "sp-a"],
             &["gh-closeout", "asked", "sp-a", "sp-ask"],
+            &["grant-duty", "rq-1", "--comment", "c-1"],
             &[],
         ] {
             assert!(!is_read(&s(w)), "{w:?}");
