@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::panic::AssertUnwindSafe;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -28,16 +30,17 @@ impl Drop for Vm {
     }
 }
 
-fn http(addr: &str, req: &str) -> String {
-    let mut s = TcpStream::connect(addr).unwrap();
+/// `None` when nothing at `addr` answered.
+fn http(addr: &str, req: &str) -> Option<String> {
+    let mut s = TcpStream::connect(addr).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    s.write_all(req.as_bytes()).unwrap();
+    s.write_all(req.as_bytes()).ok()?;
     let mut out = String::new();
     let _ = s.read_to_string(&mut out);
-    out
+    (!out.is_empty()).then_some(out)
 }
 
-fn get(addr: &str, path: &str) -> String {
+fn get(addr: &str, path: &str) -> Option<String> {
     http(
         addr,
         &format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
@@ -47,7 +50,9 @@ fn get(addr: &str, path: &str) -> String {
 fn start() -> Option<(Vm, String)> {
     std::env::var_os("SPIRA_VM_CONTAINER_TEST")?;
     let image = std::env::var("SPIRA_VM_IMAGE").unwrap_or_else(|_| IMAGE.into());
-    let name = format!("alert-drill-vm-{}", std::process::id());
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    let nth = STARTED.fetch_add(1, Ordering::Relaxed);
+    let name = format!("alert-drill-vm-{}-{nth}", std::process::id());
     let out = Command::new("podman")
         .args([
             "run",
@@ -82,7 +87,7 @@ fn start() -> Option<(Vm, String)> {
     let end = Instant::now() + Duration::from_secs(30);
     // clock-safe: cap on a poll for GET /health to answer OK
     while Instant::now() < end {
-        if TcpStream::connect(&addr).is_ok() && get(&addr, "/health").contains("OK") {
+        if get(&addr, "/health").is_some_and(|a| a.contains("OK")) {
             // not a path: the store's health URL
             return Some((vm, addr));
         }
@@ -106,6 +111,30 @@ struct Rule {
     above: f64,
     held: u64,
     runbook: String,
+    labels: Labels,
+    fires_on_no_data: bool,
+    fires_on_error: bool,
+}
+
+/// The seconds of a `for` that is 0s or a whole number of group intervals.
+fn held_for(uid: &str, said: &str) -> u64 {
+    let seconds = said
+        .split_inclusive(|c: char| c.is_ascii_alphabetic())
+        .map(|part| {
+            let (n, unit) = part.split_at(part.len() - 1);
+            let scale = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3600,
+                _ => return None,
+            };
+            Some(n.parse::<u64>().ok()? * scale)
+        })
+        .sum::<Option<u64>>();
+    match seconds {
+        Some(s) if !said.is_empty() && s % EVERY == 0 => s,
+        _ => panic!("{uid}: unmodelled for: {said}"),
+    }
 }
 
 fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
@@ -120,15 +149,24 @@ fn read_rule(uid: &str, rule: &serde_yaml::Value) -> Rule {
     assert_eq!(condition["expression"].as_str(), Some("A"), "{uid}");
     let evaluator = &condition["conditions"][0]["evaluator"];
     assert_eq!(evaluator["type"].as_str(), Some("gt"), "{uid}");
-    let held = match rule["for"].as_str().expect(uid) {
-        "0s" => 0,
-        "5m" => 300,
-        other => panic!("{uid}: unmodelled for: {other}"),
+    let labels = rule["labels"]
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str().expect(uid).into(), v.as_str().expect(uid).into()))
+        .collect();
+    let fires_on_no_data = match rule["noDataState"].as_str().expect(uid) {
+        "OK" => false,
+        "Alerting" => true,
+        other => panic!("{uid}: unmodelled noDataState: {other}"),
     };
     Rule {
+        labels,
+        fires_on_no_data,
+        fires_on_error: rule["execErrState"].as_str().expect(uid) != "OK",
         query: step("A")["expr"].as_str().expect(uid).to_string(),
         above: evaluator["params"][0].as_f64().expect(uid),
-        held,
+        held: held_for(uid, rule["for"].as_str().expect(uid)),
         runbook: rule["annotations"]["runbook"]
             .as_str()
             .expect(uid)
@@ -159,15 +197,31 @@ impl Drill {
         }
     }
 
-    fn query(&self, query: &str, at: u64) -> Vec<(Labels, f64)> {
+    /// The store's whole answer to `query`, or `None` when nothing answered.
+    fn ask(&self, query: &str, at: u64) -> Option<String> {
         let body = format!("query={}&time={at}", encode(query));
-        let answer = http(
+        http(
             &self.addr,
             &format!(
                 "POST /api/v1/query HTTP/1.0\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             ),
-        );
+        )
+    }
+
+    /// Whether the rule fires once the store is stopped. Any answer at all is a red.
+    fn fires_store_down(&self, uid: &str) -> bool {
+        let rule = &self.rules[uid];
+        if let Some(answer) = self.ask(&rule.query, self.newest) {
+            panic!("{uid}: the store is not stopped, it answered: {answer}");
+        }
+        rule.fires_on_error
+    }
+
+    fn query(&self, query: &str, at: u64) -> Vec<(Labels, f64)> {
+        let answer = self
+            .ask(query, at)
+            .unwrap_or_else(|| panic!("{query}: the store did not answer"));
         let json = answer.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         let v: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {answer}"));
         assert_eq!(v["status"], "success", "{query}: {answer}");
@@ -286,11 +340,14 @@ impl Set<'_> {
     /// The label sets the rule fires on, each with the runbook its annotation renders to.
     fn fired(&self, uid: &str) -> BTreeSet<(Labels, String)> {
         let get = get(&self.drill.addr, "/internal/force_flush"); // not a path: the store's flush URL
-        assert!(get.contains(" 200 "), "{get}");
+        assert!(get.as_ref().is_some_and(|a| a.contains(" 200 ")), "{get:?}");
         let rule = &self.drill.rules[uid];
         let over = |at| -> BTreeSet<Labels> {
-            self.drill
-                .query(&rule.query, at)
+            let series = self.drill.query(&rule.query, at);
+            if series.is_empty() && rule.fires_on_no_data {
+                return BTreeSet::from([rule.labels.clone()]);
+            }
+            series
                 .into_iter()
                 .filter(|(_, v)| *v > rule.above)
                 .map(|(l, _)| l)
@@ -700,6 +757,142 @@ fn metrics_store(d: &Drill) {
         .quiet("spira-metrics-store-unreachable", "the store answers");
 }
 
+/// A drill over `rules` on a store of its own, or `None` where no container test was asked for.
+fn drill(rules: BTreeMap<String, Rule>) -> Option<(Vm, Drill)> {
+    let Some((vm, addr)) = start() else {
+        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST to run against a container ({IMAGE})");
+        return None;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let drill = Drill {
+        addr,
+        rules,
+        newest: (now - SLOT) / EVERY * EVERY,
+        slots: Cell::new(0),
+        seq: Cell::new(0),
+    };
+    Some((vm, drill))
+}
+
+const PLANTED: &str = "spira_drill_planted";
+const LIVENESS: &str = r#"{ spira_liveness: "true" }"#;
+
+/// A rule firing while `PLANTED` has a sample over zero in the minute before an evaluation.
+fn planted(uid: &str, held: &str, no_data: &str, error: &str, labels: &str) -> Rule {
+    let yaml = format!(
+        r#"
+uid: {uid}
+condition: C
+for: {held}
+noDataState: {no_data}
+execErrState: {error}
+labels: {labels}
+annotations: {{ runbook: sop-planted }}
+data:
+  - refId: A
+    model: {{ expr: "sum(last_over_time({PLANTED}[1m]))" }}
+  - refId: C
+    model: {{ expression: A, conditions: [{{ evaluator: {{ type: gt, params: [0] }} }}] }}
+"#
+    );
+    read_rule(uid, &serde_yaml::from_str(&yaml).unwrap())
+}
+
+/// Puts `PLANTED` over the bound at the judged evaluation and the `evaluations - 1` before it.
+fn hold(set: &Set, evaluations: u64) {
+    for n in 0..evaluations {
+        set.sample(n * EVERY + 10, PLANTED, 1.0, &[]);
+    }
+}
+
+#[test_id(tbbisg0)]
+#[test]
+fn the_drill_holds_a_condition_over_every_evaluation_in_any_for() {
+    let cases = [("10m", 3), ("30m", 7), ("1h", 13)];
+    let rules = cases
+        .iter()
+        .map(|(f, _)| (f.to_string(), planted(f, f, "OK", "OK", "{}")))
+        .collect();
+    let Some((_vm, drill)) = drill(rules) else {
+        return;
+    };
+    for (held, evaluations) in cases {
+        let set = drill.set();
+        hold(&set, evaluations - 1);
+        set.quiet(held, "one evaluation short of the for");
+        let set = drill.set();
+        hold(&set, evaluations);
+        set.fires(held, &[], "sop-planted");
+    }
+}
+
+#[test_id(tl5c8e0)]
+#[test]
+#[should_panic(expected = "seven: unmodelled for: 7m")]
+fn the_drill_refuses_a_for_that_is_not_a_whole_number_of_evaluations() {
+    planted("seven", "7m", "OK", "OK", "{}");
+}
+
+#[test_id(tyahcat)]
+#[test]
+fn the_drill_fires_a_liveness_rule_whose_query_has_no_series() {
+    let rules = [
+        ("live", planted("live", "0s", "Alerting", "OK", LIVENESS)),
+        ("held", planted("held", "10m", "Alerting", "OK", LIVENESS)),
+        ("plain", planted("plain", "0s", "OK", "OK", "{}")),
+    ];
+    let rules = rules.map(|(uid, r)| (uid.to_string(), r)).into();
+    let Some((_vm, drill)) = drill(rules) else {
+        return;
+    };
+    let set = drill.set();
+    set.fires("live", &[("spira_liveness", "true")], "sop-planted");
+    set.fires("held", &[("spira_liveness", "true")], "sop-planted");
+    set.quiet(
+        "plain",
+        "no data is not alerting without noDataState: Alerting",
+    );
+
+    let set = drill.set();
+    set.sample(EVERY + 10, PLANTED, 0.0, &[]);
+    set.quiet("held", "a series answered inside the for");
+}
+
+#[test_id(t1lea6f)]
+#[test]
+fn the_drill_judges_a_stopped_store_by_exec_err_state() {
+    let rules = [
+        ("ok", planted("ok", "0s", "OK", "OK", "{}")),
+        ("error", planted("error", "0s", "OK", "Error", "{}")),
+        (
+            "alerting",
+            planted("alerting", "0s", "OK", "Alerting", "{}"),
+        ),
+        ("live", planted("live", "0s", "Alerting", "OK", LIVENESS)),
+    ];
+    let rules = rules.map(|(uid, r)| (uid.to_string(), r)).into();
+    let Some((vm, drill)) = drill(rules) else {
+        return;
+    };
+    let answered = std::panic::catch_unwind(AssertUnwindSafe(|| drill.fires_store_down("error")));
+    assert!(
+        answered.is_err(),
+        "an empty answer was read as a stopped store"
+    );
+
+    drop(vm);
+    assert!(!drill.fires_store_down("ok"));
+    assert!(drill.fires_store_down("error"));
+    assert!(drill.fires_store_down("alerting"));
+    assert!(
+        !drill.fires_store_down("live"),
+        "a failed query is not missing data"
+    );
+}
+
 #[test_id(tefoybh)]
 #[test]
 fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise() {
@@ -713,20 +906,8 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
             (uid.to_string(), read_rule(uid, rule))
         })
         .collect();
-    let Some((_vm, addr)) = start() else {
-        eprintln!("skipped: set SPIRA_VM_CONTAINER_TEST to run against a container ({IMAGE})");
+    let Some((_vm, drill)) = drill(rules) else {
         return;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let drill = Drill {
-        addr,
-        rules,
-        newest: (now - SLOT) / EVERY * EVERY,
-        slots: Cell::new(0),
-        seq: Cell::new(0),
     };
     release_runs(&drill);
     bead_store(&drill);
