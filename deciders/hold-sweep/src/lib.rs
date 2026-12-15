@@ -899,9 +899,18 @@ impl Decide {
                 no_verdict: None,
             }),
             None if hold.kind == Kind::Match => {
-                match_due(hold, cfg.match_deadline_secs, sweep.acted.get(&key).copied())
-                    .filter(|at| *at <= now)
-                    .map(|_| Action::ReportUnmatched)
+                let acted = sweep.acted.get(&key).copied();
+                match match_due(hold, cfg.match_deadline_secs, acted) {
+                    // First seen past the deadline, it is reported as well as filed.
+                    Some((_, Action::FileMatch))
+                        if hold
+                            .since
+                            .is_some_and(|s| now >= s + cfg.match_deadline_secs) =>
+                    {
+                        Some(Action::ReportUnmatched)
+                    }
+                    due => due.filter(|(at, _)| *at <= now).map(|(_, a)| a),
+                }
             }
             None => decide(now, hold, ask.as_ref(), sweep.acted.get(&key).copied()),
         };
@@ -1104,6 +1113,7 @@ impl Decide {
                     match h.hold.kind {
                         Kind::Match => {
                             match_due(&h.hold, input.config.match_deadline_secs, acted)
+                                .map(|(at, _)| at)
                                 .filter(|at| *at > now)
                         }
                         _ => next_act_at(now, &h.hold, ask.as_ref(), acted),

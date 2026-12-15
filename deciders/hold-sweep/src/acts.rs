@@ -115,15 +115,28 @@ impl Diag {
             .ok_or_else(|| format!("spira-lc list --ids {bead}: the row names no tip"))
     }
 
-    /// The bead's `github:` reference; `Err` when its show answer cannot be read.
-    pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
+    /// What the bead records of its last match: `cannot-check <tip>`.
+    pub fn match_verdict(&self, bead: &str) -> Result<Option<String>, String> {
+        let shown = self.issue_of(bead)?;
+        Ok(shown
+            .get("metadata")
+            .and_then(|m| text(m, "issue_match_verdict")))
+    }
+
+    fn issue_of(&self, bead: &str) -> Result<Value, String> {
         let shown: Value = serde_json::from_str(self.issue.trim())
             .map_err(|e| format!("spira-lc content list --id {bead}: not JSON: {e}"))?;
-        let row = shown
+        shown
             .as_array()
             .map_or(Some(&shown), |rows| rows.first())
-            .ok_or_else(|| format!("spira-lc content list --id {bead}: the bead is not listed"))?;
-        Ok(text(row, "external_ref").filter(|r| r.starts_with("github:")))
+            .cloned()
+            .ok_or_else(|| format!("spira-lc content list --id {bead}: the bead is not listed"))
+    }
+
+    /// The bead's `github:` reference; `Err` when its show answer cannot be read.
+    pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
+        let row = self.issue_of(bead)?;
+        Ok(text(&row, "external_ref").filter(|r| r.starts_with("github:")))
     }
 
     fn row_lines(&self, bead: &str) -> String {
@@ -183,6 +196,16 @@ fn question(bead: &str, subject: &str, body: &str) -> Step {
         bead: Some(bead.into()),
         body: body.into(),
     })
+}
+
+/// The verb files nothing when the tip already has its pass.
+fn file_match(bead: &str) -> Step {
+    Step::Store {
+        argv: ["work", bead, "issue-match", "file", "--actor", ACTOR]
+            .map(String::from)
+            .to_vec(),
+        wrap: Some(format!("the match pass of {bead} was not filed: ")),
+    }
 }
 
 fn age_h(t: Option<u64>, now: u64) -> String {
@@ -282,20 +305,25 @@ pub fn steps_of(hold: &Hold, action: &Action, ctx: &Ctx) -> Result<Vec<Step>, St
                 ),
             ));
         }
+        Action::FileMatch => steps.push(file_match(bead)),
         Action::ReportUnmatched => {
-            let tip = ctx
+            let diag = ctx
                 .diag
-                .ok_or_else(|| format!("spira-lc list --ids {bead}: not read"))?
-                .tip(bead)?;
-            steps.push(note(
-                "concierge",
-                &format!("HOLD SWEEP: {bead} has no issue-match verdict by its deadline"),
-                &format!(
-                    "bead: {bead}\ntip: {tip}\nsubmitted {} ago\n\nNo issue-match pass has recorded a verdict on this tip, so it is held and is not landed. Its pass is the item titled \"Issue match: {bead} at {}\"; see why that one has not finished, or that none was filed. The sweep does not lift the hold: only a verdict does.\n",
-                    age_h(hold.since, now),
-                    tip.get(..10).unwrap_or(&tip),
-                ),
-            ));
+                .ok_or_else(|| format!("spira-lc list --ids {bead}: not read"))?;
+            let tip = diag.tip(bead)?;
+            // A pass that could not check has asked already.
+            if diag.match_verdict(bead)?.as_deref() != Some(&format!("cannot-check {tip}")) {
+                steps.push(note(
+                    "concierge",
+                    &format!("HOLD SWEEP: {bead} has no issue-match verdict by its deadline"),
+                    &format!(
+                        "bead: {bead}\ntip: {tip}\nsubmitted {} ago\n\nNo issue-match pass has recorded a verdict on this tip, so it is held and is not landed. Its pass is the item titled \"Issue match: {bead} at {}\"; see why that one has not finished. To file another: `spira-lc work {bead} issue-match file --again --actor concierge`. The sweep does not lift the hold: only a verdict does.\n",
+                        age_h(hold.since, now),
+                        tip.get(..10).unwrap_or(&tip),
+                    ),
+                ));
+                steps.push(file_match(bead));
+            }
         }
         Action::Execute { subject, answer } => execute(&mut steps, hold, subject, answer, ctx)?,
         Action::RemindManual => {

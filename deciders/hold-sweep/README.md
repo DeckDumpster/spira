@@ -2,7 +2,8 @@
 
 Looks over every live hold and acts on the ones that have stood too long: raises an ask nobody
 has answered, resurfaces a delivered one after 24 hours, reminds the placer of a manual hold every
-72 hours, reports to the Concierge a tip held for its issue's images with no `issue-match` verdict
+72 hours, files the `issue-match` pass of a held tip that has none two minutes after it was taken,
+reports to the Concierge a tip held for its issue's images with no `issue-match` verdict
 `SPIRA_ISSUE_MATCH_DEADLINE_SECS` after it was taken (once per tip), and gives a poisoned bead or a tripped no-progress breaker to a diagnosing agent. A
 `wait` past its time is left to `hold-lift`. It wakes on a change under `lifecycle/`,
 `readiness/` or `planning/`, a verdict file, and the earliest time it armed for a standing hold.

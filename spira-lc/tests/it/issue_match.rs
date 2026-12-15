@@ -232,4 +232,15 @@ fn a_tip_taken_by_a_served_verb_is_held_for_its_images() {
     assert!(row(&store, &item)["holds"]
         .to_string()
         .contains("issue-match"));
+
+    assert!(passes(&store).is_empty(), "the verb filed nothing itself");
+    for _ in 0..2 {
+        let filed = work(
+            &store,
+            &item,
+            &["issue-match", "file", "--actor", "reconciler"],
+        );
+        assert!(filed.status.success(), "{}", said(&filed));
+        assert_eq!(passes(&store).len(), 1);
+    }
 }

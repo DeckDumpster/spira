@@ -1087,10 +1087,8 @@ fn a_hold_placed_as_the_pass_began_is_judged_by_the_next_pass_not_this_one() {
     assert_eq!(run.pass(NOW + 1, ok).mails().len(), 1);
 }
 
-#[test_id(t3ncdkb)]
-#[test]
-fn a_tip_with_no_match_verdict_by_its_deadline_is_reported_once_naming_item_and_tip() {
-    let tip = "a".repeat(40);
+/// `sp-a`, submitted at [`NOW`] and held for its issue's images, its item as `issue` lists it.
+fn held_for_match(tip: &str, issue: Value) -> Run {
     let mut store = Store::default().with(
         Kind::Match,
         "sp-a",
@@ -1100,21 +1098,49 @@ fn a_tip_with_no_match_verdict_by_its_deadline_is_reported_once_naming_item_and_
         "sp-a".into(),
         json!([{"bead_id": "sp-a", "repo": "spira", "tip": tip}]).to_string(),
     );
-    let mut r = run(store);
+    store.issues.insert("sp-a".into(), issue.to_string());
+    run(store)
+}
 
-    let early = r.pass(NOW + 599, ok);
-    assert!(early.mails().is_empty(), "{:?}", early.mails());
-    assert_eq!(early.wake, Some((NOW + 600) * 1000));
+fn filing() -> Vec<String> {
+    ["work", "sp-a", "issue-match", "file", "--actor", "reconciler"]
+        .map(String::from)
+        .to_vec()
+}
+
+#[test_id(t3ncdkb)]
+#[test]
+fn a_tip_with_no_match_verdict_by_its_deadline_is_reported_once_naming_item_and_tip() {
+    let tip = "a".repeat(40);
+    let mut r = held_for_match(&tip, json!([{"id": "sp-a"}]));
+
+    let early = r.pass(NOW + 119, ok);
+    assert!(early.mails().is_empty() && early.stores().is_empty());
+    assert_eq!(early.wake, Some((NOW + 120) * 1000));
+    let unfiled = r.pass(NOW + 120, ok);
+    assert_eq!(unfiled.stores(), [filing()]);
+    assert!(unfiled.mails().is_empty(), "{:?}", unfiled.mails());
 
     let due = r.pass(NOW + 600, ok).mails();
     assert_eq!(due.len(), 1, "{due:?}");
     assert_eq!(due[0].mailbox, "concierge");
     assert!(due[0].subject.contains("sp-a"), "{}", due[0].subject);
     assert!(due[0].body.contains(&tip), "{}", due[0].body);
-    assert!(r.pass(NOW + 10_000, ok).mails().is_empty());
+    let after = r.pass(NOW + 10_000, ok);
+    assert!(after.mails().is_empty() && after.stores().is_empty());
 
     let moved = event("Submit", "", "", "builder", NOW + 20_000);
     r.store.history.get_mut("sp-a").unwrap().push(moved);
     assert!(r.pass(NOW + 20_001, ok).mails().is_empty());
     assert_eq!(r.pass(NOW + 20_600, ok).mails().len(), 1);
+}
+
+#[test_id(tkwg92j)]
+#[test]
+fn a_tip_that_could_not_be_checked_is_not_reported_as_having_no_verdict() {
+    let tip = "a".repeat(40);
+    let said = json!([{"id": "sp-a", "metadata": {"issue_match_verdict": format!("cannot-check {tip}")}}]);
+    let mut r = held_for_match(&tip, said);
+    let due = r.pass(NOW + 600, ok);
+    assert!(due.mails().is_empty() && due.stores().is_empty());
 }

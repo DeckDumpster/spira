@@ -196,6 +196,8 @@ pub enum Action {
         no_verdict: Option<NoVerdict>,
     },
     RemindManual,
+    /// A held tip has had time to get its match pass from whatever moved it.
+    FileMatch,
     /// The match pass gave no verdict on the held tip by its deadline.
     ReportUnmatched,
     /// The act an agent's verdict names.
@@ -220,6 +222,7 @@ impl Action {
             Action::ResurfaceAsk { .. } => "resurface-ask",
             Action::DiagnosePoison { .. } => "diagnose-poison",
             Action::RemindManual => "remind-manual",
+            Action::FileMatch => "file-match",
             Action::ReportUnmatched => "report-unmatched",
         }
     }
@@ -239,13 +242,20 @@ pub fn snooze_until(reason: &str) -> Option<i64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-/// When the match pass of the tip held since `hold.since` is overdue; `None` once that was
-/// reported, or when the store records no time for the tip.
-pub fn match_due(hold: &Hold, deadline_secs: u64, last_acted: Option<u64>) -> Option<u64> {
+/// How long the verb that moved a tip has to file its match pass itself.
+pub const MATCH_FILE_GRACE_SECS: u64 = 120;
+
+/// What a tip held since `hold.since` is owed next, and from when: its pass filed, then a report
+/// that no verdict came. `None` once reported, or when the store records no time for the tip.
+pub fn match_due(hold: &Hold, deadline_secs: u64, last_acted: Option<u64>) -> Option<(u64, Action)> {
     let since = hold.since?;
-    last_acted
-        .is_none_or(|t| t < since)
-        .then(|| since.saturating_add(deadline_secs))
+    let report = since.saturating_add(deadline_secs);
+    let filing = since.saturating_add(MATCH_FILE_GRACE_SECS);
+    match last_acted.filter(|t| *t >= since) {
+        Some(t) if t >= report => None,
+        None if filing < report => Some((filing, Action::FileMatch)),
+        _ => Some((report, Action::ReportUnmatched)),
+    }
 }
 
 /// `ask` is the newest open ask for this bead; `last_acted` is when the sweep last
