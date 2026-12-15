@@ -1462,7 +1462,7 @@ mod tests {
             .unwrap()
             .ends_with("the account's capacity is paused or unreadable — not calling"));
 
-        let toml = spira_config::process::spec().unwrap().into();
+        let toml = dir.path().join(spira_config::FILE_NAME);
         let home = dir.path().join("home");
         let runes = home.join("runes");
         let _env = testkit::env(&[
