@@ -281,6 +281,12 @@ release; install a driver of the controller's contract. A signal to `worker batc
 `worker image` prints `present` or `absent`. The worker removes nothing from a home that is kept between
 passes: bounding it is the site's.
 
+Each pass runs its own compiler-cache server on a local port it claims for itself (a lock on `/tmp/spira-sccache-port-<port>`, held
+for the pass's life), never sccache's default, and starts it under a short temporary directory of its own, so
+it starts whatever the length of `--home`. The site names no endpoint. A pass stops only its own server, so a
+site can run several ordinary passes on one host; its attribution reruns use the port it recorded in
+`round-launcher.env`.
+
 #### Fixtures
 
 A policy run (`--policy-run`) whose round checks name fixtures sends them with `fixtures`, and does not push. The
@@ -337,6 +343,9 @@ is signalled kills that group, the group of every descendant, and a foreign entr
 the check containers a policy entry left recorded. The next
 pass first kills any group an earlier `round-vm` left behind, so two passes never share the home's
 checkout, build target and results. A round that ends stops only the pass it started.
+
+Each pass, on the host or in a VM, starts its own cache server at a port of its own (see
+[the worker](#the-worker)) and stops it when it ends, so passes on one host never use or stop one another's.
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
 `round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and

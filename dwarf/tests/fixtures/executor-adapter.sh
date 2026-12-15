@@ -96,6 +96,7 @@ status)
         echo ended
         ;;
     silent) ;;
+    hang) sleep 600 ;; # no answer until the caller's cut
     ended:*)
         if [ "$(f .attempt)" = "${answer#ended:}" ]; then echo ended; else echo running; fi
         ;;
@@ -104,6 +105,8 @@ status)
     ;;
 stop)
     echo "$(f .attempt)" >> "$here/stops"
+    # a file `hang-stop` makes `stop` give no answer until the caller's cut
+    [ -e "$here/hang-stop" ] && sleep 600
     if [ -e "$here/fail-stop" ]; then
         echo "worker unreachable" >&2
         exit 3

@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 use release::activate::{self, Ctx};
+use release::bind;
 use release::build::{self, BuildOpts, RealCargo};
 use release::config::{self, Config, Flags};
 use release::git::RealGit;
@@ -27,6 +28,8 @@ const USAGE: &str = "usage:
   release status [--json]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
   release import <tarball>   (a published tarball becomes release <sha>, for verify and activate; current does not move)
+  release bind create|update <release> <commit> <tarball> [--repo R]   (record that <release> was packed from <commit>: the tarball's source tree must be exactly that commit's)
+  release bind read <release> | list | delete <release>
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
   release smoke-annotate <log>   (prints one ::error:: annotation per FAIL record of a smoke log)
@@ -811,6 +814,60 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 release::import::import(&cfg, &RealUnpack, Path::new(&rest[0]), &system_dirs())
                     .map_err(fail)?;
             println!("{}", got.sha);
+        }
+        "bind" => {
+            let state = cfg.state_dir().map_err(fail)?;
+            let (verb, args) = rest.split_first().ok_or_else(|| {
+                usage("bind needs a verb: create, read, list, update or delete".into())
+            })?;
+            let arity = |n: usize| {
+                if args.len() == n {
+                    Ok(())
+                } else {
+                    Err(usage(format!("bind {verb} takes {n} argument(s)")))
+                }
+            };
+            let show = |b: &bind::Binding| println!("{} {} {}", b.release, b.commit, b.tree);
+            match verb.as_str() {
+                "create" | "update" => {
+                    arity(3)?;
+                    let r = repo().unwrap_or_else(|| PathBuf::from("."));
+                    let ports = bind::Ports {
+                        git: &RealGit,
+                        packer: &bind::RealPacker,
+                        unpack: &RealUnpack,
+                        repo: &r,
+                    };
+                    let tarball = Path::new(&args[2]);
+                    let b = if verb == "create" {
+                        bind::create(&cfg, &ports, &args[0], &args[1], tarball)
+                    } else {
+                        bind::update(&cfg, &ports, &args[0], &args[1], tarball)
+                    }
+                    .map_err(fail)?;
+                    show(&b);
+                }
+                "read" => {
+                    arity(1)?;
+                    let b = bind::read(&state, &args[0]).map_err(fail)?.ok_or_else(|| {
+                        fail(format!(
+                            "{} has no binding; `release bind list` names the bound releases",
+                            args[0]
+                        ))
+                    })?;
+                    show(&b);
+                }
+                "list" => {
+                    arity(0)?;
+                    bind::list(&state).map_err(fail)?.iter().for_each(show);
+                }
+                "delete" => {
+                    arity(1)?;
+                    bind::delete(&state, &args[0]).map_err(fail)?;
+                    println!("release: unbound {}", args[0]);
+                }
+                other => return Err(usage(format!("unknown bind verb {other}"))),
+            }
         }
         "install-tarball" => {
             want(1)?;
