@@ -463,6 +463,23 @@ pub fn issue_ref(text: &str) -> Result<&str, String> {
     }
 }
 
+/// The closing line of the untrusted-text fence.
+pub const UNTRUSTED_FENCE_END: &str = "[END UNTRUSTED TEXT]";
+
+/// `typed` followed by `issue_body` exactly as read, inside the untrusted-text fence, with the
+/// sha256 of that body ahead of it as the intake writes it.
+pub fn with_issue_text(typed: &str, reference: &str, issue_body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let sha: String = Sha256::digest(issue_body.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "{}\n\nIngested from {reference}\nBody-SHA256: {sha}\n\n{UNTRUSTED_FENCE_LINE}\n{issue_body}\n{UNTRUSTED_FENCE_END}\n",
+        typed.trim_end()
+    )
+}
+
 /// Whether `body` holds the intake fence line on a line of its own.
 pub fn holds_untrusted_fence(body: &str) -> bool {
     body.lines().any(|l| l.trim() == UNTRUSTED_FENCE_LINE)

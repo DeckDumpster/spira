@@ -168,6 +168,59 @@ fn git(args: &[&str]) -> (i32, String) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_ISSUE_BODY: std::cell::RefCell<Result<String, String>> = const { std::cell::RefCell::new(Err(String::new())) };
+}
+
+/// The issue `reference` (`github:<owner>/<repo>#<n>`) holds on GitHub now, body only.
+fn read_issue_body(reference: &str) -> Result<String, String> {
+    #[cfg(test)]
+    return TEST_ISSUE_BODY.with(|b| match &*b.borrow() {
+        Err(e) if e.is_empty() => Err("no issue seam installed".to_string()),
+        r => r.clone(),
+    });
+    #[cfg(not(test))]
+    {
+        let (slug, n) = reference
+            .strip_prefix("github:")
+            .and_then(|r| r.split_once('#'))
+            .ok_or_else(|| format!("{reference}: not a GitHub reference"))?;
+        let gh = spira_config::process::cfg("SPIRA_GH")
+            .ok()
+            .filter(|g| !g.is_empty())
+            .unwrap_or_else(|| "gh".into());
+        let secs = spira_config::process::cfg("SPIRA_GH_TIMEOUT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "30".into());
+        let out = spira_config::bounded::bounded_for(gh, &secs)
+            .args([
+                "issue", "view", n, "--repo", slug, "--json", "body", "-q", ".body",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run gh: {e}"))?;
+        if out.status.code() == Some(124) {
+            return Err(format!("gh did not answer within {secs}s"));
+        }
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let line = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            return Err(format!(
+                "gh exited {}: {}",
+                out.status.code().unwrap_or(-1),
+                line.trim()
+            ));
+        }
+        let mut body = String::from_utf8_lossy(&out.stdout).into_owned();
+        if body.ends_with('\n') {
+            body.pop();
+        }
+        Ok(body)
+    }
+}
+
 fn complain(line: &str) {
     #[cfg(test)]
     TEST_SAID.with(|s| s.borrow_mut().push(line.to_string()));
@@ -1584,6 +1637,37 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             complain(&format!("bead: refusing: {why}"));
             return 2;
         }
+    }
+
+    if let (true, Some(reference), None) = (is_skuld_request, &issue, &redraft_of) {
+        let issue_body = match read_issue_body(reference) {
+            Ok(b) => b,
+            Err(e) => {
+                complain(&format!(
+                    "bead: refusing: cannot read the issue {reference}: {e}"
+                ));
+                return 2;
+            }
+        };
+        let typed = body_file
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+            .map_err(|e| format!("cannot read the body file: {e}"));
+        let typed = match typed {
+            Ok(t) => t.unwrap_or_default(),
+            Err(e) => {
+                complain(&format!("bead: refusing: {e}"));
+                return 2;
+            }
+        };
+        let path = env::temp_dir().join(format!("bead-issue-{}.md", std::process::id()));
+        if let Err(e) = std::fs::write(&path, bead::with_issue_text(&typed, reference, &issue_body))
+        {
+            eprintln!("bead: writing {}: {e}", path.display());
+            return 1;
+        }
+        body_file = Some(path.to_string_lossy().into_owned());
     }
 
     if bead::skuld_fence_binds(
@@ -5333,6 +5417,7 @@ mod tests {
     #[test]
     fn an_issue_on_a_request_is_its_external_ref_and_counts_no_other_bead() {
         let dir = testkit::TempDir::new("bead-skuld-issue");
+        issue_says(Ok("the issue text"));
         let two = r#"[{"id":"sp-a","external_ref":"github:o/r#7","labels":["draft"]},{"id":"sp-b","external_ref":"github:o/r#7","labels":["draft"]}]"#;
         let d = install(vec![
             ("content ref github:o/r#7", 0, two),
@@ -5552,6 +5637,7 @@ mod tests {
         drop(d);
 
         let carriers = r#"[{"id":"sp-req","external_ref":"github:o/r#7","labels":["spira","draft"]},{"id":"sp-intake","external_ref":"github:o/r#7","labels":["spira","draft"]}]"#;
+        issue_says(Ok("the issue text"));
         let d = install(vec![
             ("content ref github:o/r#7", 0, carriers),
             ("content create", 0, "sp-req2\n"),
@@ -5586,6 +5672,73 @@ mod tests {
             ref_on(&create_of(&d).expect("created")),
             Some("github:o/r#7")
         );
+    }
+
+    fn issue_says(answer: Result<&str, &str>) {
+        TEST_ISSUE_BODY.with(|b| {
+            *b.borrow_mut() = answer.map(str::to_string).map_err(str::to_string);
+        });
+    }
+
+    #[test_id(t6if1rt)]
+    #[test]
+    fn a_skuld_issue_filing_carries_the_issues_own_text_fenced_with_its_hash() {
+        let dir = testkit::TempDir::new("bead-issue-text");
+        const MOCK: &str = "![mock](https://github.com/user-attachments/assets/x.png)";
+        let issue = format!("Build it.\n{MOCK}\n");
+        issue_says(Ok(&issue));
+        let d = install(vec![("content create", 0, "sp-req\n")]);
+        let given = body_with(dir.path(), "a summary that drops the image");
+        let extra = [
+            "--for",
+            "skuld",
+            "--issue",
+            "github:o/r#7",
+            "--body-file",
+            &given,
+        ];
+        assert_eq!(file_as(dir.path(), None, &extra), 0, "{}", said());
+        let body = created_body(&d);
+        let fenced = format!(
+            "{}\n{issue}\n{}\n",
+            bead::UNTRUSTED_FENCE_LINE,
+            bead::UNTRUSTED_FENCE_END
+        );
+        assert!(body.contains(&fenced), "{body}");
+        assert!(body.starts_with("a summary that drops the image"), "{body}");
+        let sha = body
+            .lines()
+            .find_map(|l| l.strip_prefix("Body-SHA256: "))
+            .expect("hash line");
+        assert_eq!(sha.len(), 64, "{body}");
+        assert_eq!(
+            bead::with_issue_text("", "x", "abc")
+                .lines()
+                .find_map(|l| l.strip_prefix("Body-SHA256: "))
+                .unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test_id(t0z83ek)]
+    #[test]
+    fn a_skuld_issue_filing_whose_issue_cannot_be_read_is_refused_and_creates_nothing() {
+        let dir = testkit::TempDir::new("bead-issue-unread");
+        issue_says(Err("gh exited 1: no such issue"));
+        let d = install(vec![("content create", 0, "sp-req\n")]);
+        let given = body_with(dir.path(), "a summary");
+        let extra = [
+            "--for",
+            "skuld",
+            "--issue",
+            "github:o/r#7",
+            "--body-file",
+            &given,
+        ];
+        assert_eq!(file_as(dir.path(), None, &extra), 2);
+        assert!(create_of(&d).is_none(), "{:?}", sent(&d));
+        assert!(said().contains("github:o/r#7"), "{}", said());
+        assert!(said().contains("gh exited 1: no such issue"), "{}", said());
     }
 
     #[test_id(t43e7w2)]
