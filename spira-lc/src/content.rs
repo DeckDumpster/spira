@@ -26,7 +26,7 @@ fn word(s: &str) -> bool {
 pub fn check(args: &[String]) -> Result<Kind, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
-        ["list" | "show" | "ref" | "memories" | "state" | "search" | "events", ..] => Ok(Kind::Read),
+        ["list" | "show" | "notes" | "ref" | "memories" | "state" | "search" | "events", ..] => Ok(Kind::Read),
         ["dep", "list", ..] => Ok(Kind::Read),
         ["label", "list", id] | ["label", "list", id, "--json"] if word(id) => Ok(Kind::Read),
         ["gate", "list", ..] => Ok(Kind::Read),
@@ -1021,6 +1021,7 @@ mod tests {
         for (ok, kind) in [
             (&["list", "--all", "--json"][..], Kind::Read),
             (&["show", "sp-a", "--json"], Kind::Read),
+            (&["notes", "sp-a"], Kind::Read),
             (&["ref", "github:o/r#1", "--json"], Kind::Read),
             (&["comments", "sp-a", "--json"], Kind::Read),
             (&["gate", "list", "--json"], Kind::Read),

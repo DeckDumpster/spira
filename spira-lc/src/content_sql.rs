@@ -195,6 +195,7 @@ pub enum Read {
     Show(Vec<String>),
     Ref(String),
     Comments(String),
+    Notes(String),
     Gates {
         all: bool,
     },
@@ -235,6 +236,7 @@ impl Read {
             }
             Read::Ref(_) => &["issues", "labels"],
             Read::Comments(_) => &["comments"],
+            Read::Notes(_) => &["issues"],
             Read::Gates { .. } | Read::Memories => &["issues", "labels", "dependencies"],
             Read::State { .. } | Read::Labels(_) => &["labels"],
             Read::ConfigGet(_) | Read::Kv { .. } | Read::Recall(_) => &["config"],
@@ -474,6 +476,10 @@ pub fn parse(args: &[String]) -> Result<Read, String> {
         ["comments", ..] => match words(&args[1..]).as_slice() {
             [id] if !id.starts_with('-') => Ok(Read::Comments(id.clone())),
             _ => Err("comments takes one bead id".into()),
+        },
+        ["notes", ..] => match words(&args[1..]).as_slice() {
+            [id] if !id.starts_with('-') => Ok(Read::Notes(id.clone())),
+            _ => Err("notes takes one bead id".into()),
         },
         ["gate", "list", rest @ ..] => {
             let rest = words(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>());
@@ -931,6 +937,20 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
         Read::Comments(id) => {
             let rows = sql.rows(&format!("SELECT id, issue_id, author, text, DATE_FORMAT(created_at, '{RFC3339}') AS created_at FROM {db}.comments WHERE issue_id = '{}' ORDER BY created_at, id", escape(&id)))?;
             Ok(Value::Array(rows.iter().map(|r| json!({ "id": cell(r, "id"), "issue_id": cell(r, "issue_id"), "author": cell(r, "author"), "text": cell(r, "text"), "created_at": cell(r, "created_at") })).collect()).to_string())
+        }
+        Read::Notes(id) => {
+            let rows = sql.rows(&format!(
+                "SELECT id, COALESCE(notes, '') AS notes, metadata FROM {db}.issues WHERE id = '{}'",
+                escape(&id)
+            ))?;
+            let Some(row) = rows.first() else {
+                return Err(Failure::Request(format!("no issue found matching {id:?}")));
+            };
+            let metadata = cell(row, "metadata")
+                .and_then(|m| serde_json::from_str::<Value>(m).ok())
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            Ok(json!([{ "id": cell(row, "id"), "notes": cell(row, "notes"), "metadata": metadata }]).to_string())
         }
         Read::Gates { all } => {
             let l = List {

@@ -13,6 +13,31 @@ struct Planning {
     refuse: Cell<u32>,
     /// Writes to apply and then answer as failed.
     lose_answer: Cell<u32>,
+    reads: Cell<usize>,
+    write_statements: Cell<usize>,
+}
+
+/// The content store's SQL as the notes see it: one `issues` row for each book, every statement
+/// counted as `spira.content.queries` counts it.
+struct Rows<'a>(&'a Planning);
+
+impl crate::content_sql::Sql for Rows<'_> {
+    fn rows(&self, sql: &str) -> Result<Vec<serde_json::Value>, crate::content_sql::Failure> {
+        self.0.reads.set(self.0.reads.get() + 1);
+        let named = |from: &str| {
+            let at = sql.find(from)? + from.len();
+            Some(sql[at..].split('\'').next()?.to_string())
+        };
+        let Some(id) = named("id = '").or_else(|| named("id IN ('")) else {
+            return Ok(Vec::new());
+        };
+        let book = self.0.book(&id);
+        Ok(vec![serde_json::json!({
+            "id": id,
+            "notes": book.notes,
+            "metadata": serde_json::Value::Object(book.metadata).to_string(),
+        })])
+    }
 }
 
 impl Planning {
@@ -27,16 +52,8 @@ impl Planning {
 
 impl crate::composed::Content for Planning {
     fn read(&self, args: &[String]) -> Result<String, crate::composed::ReadError> {
-        match args {
-            [verb, id, json] if verb == "show" && json == "--json" => {
-                let book = self.book(id);
-                Ok(serde_json::json!([
-                    { "id": id, "notes": book.notes, "metadata": book.metadata }
-                ])
-                .to_string())
-            }
-            other => panic!("unexpected read {other:?}"),
-        }
+        crate::content_sql::answer(&Rows(self), "`spira`", args)
+            .map_err(crate::composed::ReadError::from)
     }
     fn write(&self, args: &[&str]) -> Result<String, String> {
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -44,6 +61,10 @@ impl crate::composed::Content for Planning {
             crate::content_write::Mutation::of(&argv, None).is_some(),
             "not a write the service applies: {argv:?}"
         );
+        let script = crate::content_write::Mutation::of(&argv, None).map(|m| m.script("`spira`"));
+        let sent = script.map_or(0, |s| s.len());
+        self.write_statements
+            .set(self.write_statements.get() + sent);
         if self.refuse.get() > 0 {
             self.refuse.set(self.refuse.get() - 1);
             return Err("the content store is down".into());
@@ -203,4 +224,50 @@ fn a_session_note_quoting_the_header_does_not_stand_in_for_the_answer() {
     assert!(c.notes("sp-w").contains(WORDS), "{}", c.notes("sp-w"));
     let record = c.book("sp-w").metadata["note_writers"].to_string();
     assert!(record.contains(":ask-answer;"), "{record}");
+}
+
+fn statements(c: &Planning) -> (usize, usize) {
+    (c.reads.get(), c.write_statements.get())
+}
+
+#[test_id(t8jhzfp)]
+#[test]
+fn an_owed_answer_not_yet_noted_costs_one_read_and_one_note_write() {
+    let (w, c) = asked(Some("sp-w"));
+    c.refuse.set(1);
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    c.reads.set(0);
+    c.write_statements.set(0);
+    assert_eq!(over(&w, &c, &["note-ask-answer", "sp-q"], None).0, 0);
+    let one_note = crate::content_write::Mutation::of(
+        &["note", "sp-w", "x", "--writer", "ask-answer"].map(String::from),
+        None,
+    )
+    .expect("a served write")
+    .script("`spira`")
+    .len();
+    assert_eq!(statements(&c), (1, one_note));
+}
+
+#[test_id(txped8i)]
+#[test]
+fn an_owed_answer_already_noted_costs_one_read_and_no_write() {
+    let (w, c) = asked(Some("sp-w"));
+    c.lose_answer.set(1);
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    c.reads.set(0);
+    c.write_statements.set(0);
+    assert_eq!(over(&w, &c, &["note-ask-answer", "sp-q"], None).0, 0);
+    assert_eq!(statements(&c), (1, 0));
+}
+
+#[test_id(th4j7u9)]
+#[test]
+fn an_ask_that_is_not_owed_touches_no_content_statement() {
+    let (w, c) = asked(Some("sp-w"));
+    assert_eq!(close(&w, &c, "answered", &["--channel", "chat"]), 0);
+    c.reads.set(0);
+    c.write_statements.set(0);
+    assert_eq!(over(&w, &c, &["note-ask-answer", "sp-q"], None).0, 0);
+    assert_eq!(statements(&c), (0, 0));
 }

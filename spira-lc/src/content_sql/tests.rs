@@ -1573,3 +1573,20 @@ fn a_metadata_field_filters_the_list_by_that_keys_exact_value() {
     assert!(parse(&v(&["list", "--metadata-field", "no-value"])).is_err());
     assert!(parse(&v(&["list", "--metadata-field", "a\"b=c"])).is_err());
 }
+
+#[test_id(tma0b6q)]
+#[test]
+fn notes_read_is_one_statement_and_answers_the_notes_and_the_record() {
+    let mut row = issue("sp-a", "A");
+    row["notes"] = json!("one");
+    row["metadata"] = json!(r#"{"note_writers":"0:3:ask-answer;"}"#);
+    let f = Fake {
+        issues: vec![row],
+        ..Fake::default()
+    };
+    let out = answer(&f, DB, &v(&["notes", "sp-a"])).unwrap();
+    let got: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(got[0]["notes"], "one");
+    assert_eq!(got[0]["metadata"]["note_writers"], "0:3:ask-answer;");
+    assert_eq!(f.seen.lock().unwrap().len(), 1);
+}
