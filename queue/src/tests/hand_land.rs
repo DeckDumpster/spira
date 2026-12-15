@@ -1237,11 +1237,11 @@ fn bound_world() -> T {
 }
 
 fn lent(t: &T) -> Result<Option<PathBuf>, String> {
-    t.with_world(|w| crate::ops::land::lent_bins(w, t.s(), "spira", Path::new("/srv/r"), TIP))
+    t.with_world(|w| crate::ops::land::lent_bins(w, t.s(), "spira", Path::new("repo"), TIP))
 }
 
 fn by_tree(t: &T) -> Result<Option<PathBuf>, String> {
-    t.with_world(|w| crate::ops::land::tree_bins(w, t.s(), "spira", Path::new("/srv/r"), TIP))
+    t.with_world(|w| crate::ops::land::tree_bins(w, t.s(), "spira", Path::new("repo"), TIP))
 }
 
 #[test_id(t6mzf9o)]

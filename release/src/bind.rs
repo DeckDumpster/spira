@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 const BIN: &str = "bin";
 const MODEL_BIN: &str = spira_config::release_env::MODEL_BIN_DIR;
-const GENERATED: &str = "spira/conf.d.keys.generated.sh";
+const GENERATED: &str = crate::activate::GENERATED_KEYS;
 const CONF_GEN: &str = "spira/conf-gen.sh";
 const NOT_PACKED: &str = "not what build-tarball.sh adds";
 
@@ -29,7 +29,7 @@ pub struct Binding {
 
 /// What `spira/build-tarball.sh` runs on a staged tree, behind a port so no test runs it.
 pub trait Packer {
-    /// Run the staged tree's `spira/conf-gen.sh`, which writes `spira/conf.d.keys.generated.sh`.
+    /// Run the staged tree's `spira/conf-gen.sh`, which writes the generated key list.
     fn generate_config(&self, tree: &Path) -> Result<(), String>;
 }
 
