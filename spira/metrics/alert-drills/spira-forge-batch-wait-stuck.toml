@@ -1,0 +1,4 @@
+# The value is the wait's start: any time long past is a wait past every bound.
+samples = [
+    { series = 'spira_forge_batch_wait_since{repo="drill",wait="ci_run"}', value = 1, age = 40 },
+]
