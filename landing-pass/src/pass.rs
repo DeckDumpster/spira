@@ -58,6 +58,8 @@ pub struct Pass<'a> {
     pub start: u64,
     pub pid: u32,
     pub sink: spira_otel::metrics::MetricsSink,
+    /// The beads this pass landed, whose rows the pass's one read still shows waiting.
+    pub landed: RefCell<HashSet<String>>,
     /// The sweep's own meter (law-take-the-simple-fix-with-a-meter).
     pub swept: Cell<u64>,
     pub swept_conflict: Cell<u64>,
@@ -383,6 +385,7 @@ impl<'a> Pass<'a> {
                 Ok(rows) => rows
                     .iter()
                     .filter(|w| w.repo == repo.name && w.state == "SUBMITTED" && !w.held)
+                    .filter(|w| !self.landed.borrow().contains(&w.id))
                     .filter(|w| {
                         let br = format!("spira/{}", w.id);
                         queue.find(&repo.name, &br, &w.tip).is_none()

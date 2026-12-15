@@ -1003,6 +1003,7 @@ impl H {
             start: 1000,
             pid: 4242,
             sink: self.sink.clone(),
+            landed: Default::default(),
             swept: Cell::new(0),
             swept_conflict: Cell::new(0),
             settled_from_memory: Cell::new(0),
@@ -7661,4 +7662,62 @@ fn a_pass_that_cannot_read_the_rows_pushes_the_last_ungated_time_and_not_its_own
         pushed(&h, &cap, "spira_landing_ungated_since"),
         [500.0, 500.0]
     );
+}
+
+#[test_id(txkbwd5)]
+#[test]
+fn an_item_backed_off_or_with_a_gate_running_is_not_ungated_and_one_whose_back_off_ended_is() {
+    let mut h = h_worker(LandMode::Queue);
+    let cap = watched(&mut h);
+    h.bead("sp-b", "closed", &[]);
+    h.bead("sp-c", "closed", &[]);
+    h.bead("sp-d", "closed", &[]);
+    *h.lc.waiting.borrow_mut() = vec![
+        ("sp-b".into(), "t2".into()),
+        ("sp-c".into(), "t3".into()),
+        ("sp-d".into(), "t4".into()),
+    ];
+    *h.lc.since.borrow_mut() = [
+        ("sp-b".to_string(), 100),
+        ("sp-c".to_string(), 200),
+        ("sp-d".to_string(), 300),
+    ]
+    .into();
+    let files = Files::new(&h.s.run);
+    files.back_off("spira/sp-b", "t2", 2000);
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    q.enqueue(&crate::gateq::Job::new(
+        "spira",
+        "spira/sp-c",
+        "sp-c",
+        "t3",
+        false,
+    ))
+    .unwrap();
+    q.claim(0).unwrap();
+    h.run();
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [300.0]);
+
+    h.clock.t.set(2500);
+    h.run();
+    let all = pushed(&h, &cap, "spira_landing_ungated_since");
+    assert_eq!(all.last(), Some(&100.0), "{all:?}");
+}
+
+#[test_id(tzuyo3y)]
+#[test]
+fn an_item_the_pass_landed_is_not_the_oldest_ungated_item() {
+    let mut h = H::new(LandMode::Push);
+    let cap = watched(&mut h);
+    h.git.tree.set(true);
+    h.closed("sp-d", "t0");
+    *h.lc.waiting.borrow_mut() = vec![("sp-d".into(), "t0".into())];
+    *h.lc.since.borrow_mut() = [("sp-d".to_string(), 100)].into();
+    h.run();
+    assert!(
+        h.mailbox().contains("landed spira/sp-d\n"),
+        "{:?}",
+        h.out.lines()
+    );
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [1000.0]);
 }
