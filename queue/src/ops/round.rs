@@ -603,6 +603,7 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
     pass_verb(w, label, batch, repo, |c, kv| {
         start_pass(w, batch, kv.get("head").unwrap_or(""), !resume)?;
         if begins {
+            spira_config::round_ended::take_pass_ejected(&c.s.run, batch);
             let mut kv = kv.clone();
             let members = render_members(&kv.members());
             set(&mut kv, PASS_MEMBERS, &members);
@@ -4668,6 +4669,10 @@ fn members_merged_on_base(w: &World, path: &Path, kv: &Kv, head: &str) -> bool {
 
 const EJECTED_TIPS: &str = "ejected-tips";
 
+/// Set by an eject that stopped a running pass: the tree still holds the ejected members, and the
+/// next certify rebuilds it from the recorded members once the stopped pass no longer uses it.
+const REBUILD_OWED: &str = "rebuild-owed";
+
 /// The ejected members whose recorded tip is in the round worktree's `HEAD` and not in the base.
 fn ejected_still_in_tree(w: &World, path: &Path, wt: &Path, kv: &Kv) -> Vec<(String, String)> {
     let Some(head) = w.git.rev_parse(wt, "HEAD") else {
@@ -5205,6 +5210,12 @@ fn certify_pass_run(
             head = at.unwrap_or_default();
             set(&mut kv, "head", &head);
         } else {
+            if kv.get(REBUILD_OWED).is_some() {
+                match rebuild_after_stopped_pass(w, by, label, c, path, &wt, batch, &mut kv) {
+                    Ok(h) => head = h,
+                    Err(rc) => return rc,
+                }
+            }
             match carry_mends(w, label, c, path, &wt, batch, &mut kv) {
                 Ok(Some(h)) => head = h,
                 Ok(None) => {}
@@ -5439,6 +5450,7 @@ fn certify_pass_run(
             if unregistered.is_some() {
                 round_exec::retire(&mut kv);
             }
+            spira_config::round_ended::take_pass_ejected(&c.s.run, batch);
             let ride = Ride::with(w, &kv);
             let started = start_pass_with(w, batch, &head, stale_green, &ride);
             if let Err((rc, out)) = started {
@@ -6746,6 +6758,11 @@ fn eject(
         format!("{by} ").repeat(fresh)
     );
     set(&mut kv, "ejected_by", &ejected_by);
+    if beside_pass {
+        set(&mut kv, REBUILD_OWED, "1");
+    } else if rebuild {
+        kv.remove(REBUILD_OWED);
+    }
     if !rebuild {
         let tips = stacked.iter().fold(
             format!("{}{id}:{ejected_tip} ", kv.get(EJECTED_TIPS).unwrap_or("")),
@@ -6789,6 +6806,72 @@ fn eject(
         return FAIL;
     }
     OK
+}
+
+/// An eject beside a running pass left the ejected members in the round's tree. Once that pass
+/// no longer uses it, the tree is rebuilt on the recorded base from the members that remain; when
+/// they do not merge without the ejected ones the round ends with a cause naming the conflict.
+#[allow(clippy::too_many_arguments)]
+fn rebuild_after_stopped_pass(
+    w: &World,
+    by: &str,
+    label: &str,
+    c: &Ctx,
+    path: &Path,
+    wt: &Path,
+    batch: &str,
+    kv: &mut Kv,
+) -> Result<String, i32> {
+    let using = fs::read_to_string(handle_of(c, batch))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .filter(|p| w.scripts.pass_alive(*p));
+    if let Some(pid) = using {
+        w.err(format!(
+            "queue {label}: the stopped pass of round {batch} (pid {pid}) still uses the round worktree {}; nothing rebuilt — {}",
+            wt.display(),
+            lifecycle::batch::PASS_RUNNING_EXIT
+        ));
+        return Err(PASS_RUNNING);
+    }
+    let members = kv.members();
+    let old_head = kv.get("head").unwrap_or("").to_string();
+    let base = kv.get("base").unwrap_or("").to_string();
+    let gone: Vec<String> = kv
+        .get(EJECTED_TIPS)
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|p| p.split_once(':').map(|(id, _)| id.to_string()))
+        .collect();
+    match assemble(w, c, path, wt, &base, &members, &old_head) {
+        Ok(head) => {
+            set(kv, "head", &head);
+            kv.remove(REBUILD_OWED);
+            if save(w, label, c, kv).is_err() {
+                return Err(FAIL);
+            }
+            w.out(format!(
+                "queue {label}: round {batch} rebuilt at {head} without {}",
+                gone.join(" ")
+            ));
+            Ok(head)
+        }
+        Err(why) => {
+            let remaining: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
+            let reason = format!(
+                "{} cannot be merged without {} (ejected beside a running pass): {why}",
+                remaining.join(" "),
+                gone.join(" ")
+            );
+            w.err(format!("queue {label}: {reason}"));
+            let closed = close_abandoned(w, by, label, c, path, kv, &reason, ROUND_UNJUDGED);
+            Err(if closed == OK {
+                round_codes::FAULT
+            } else {
+                closed
+            })
+        }
+    }
 }
 
 /// A recorded mend moves a member's tip, not the round's head: before a pass starts, the head is
