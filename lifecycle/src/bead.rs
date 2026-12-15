@@ -157,6 +157,9 @@ pub enum HoldKind {
     Wait,
     #[serde(alias = "Operator")]
     Manual,
+    /// A tip of an item that names its issue's images, not yet matched. The machine alone places
+    /// and lifts it, from [`LifecycleRow::issue_match`].
+    IssueMatch,
 }
 
 impl HoldKind {
@@ -166,6 +169,7 @@ impl HoldKind {
             HoldKind::Ask => "ask",
             HoldKind::Wait => "wait",
             HoldKind::Manual => "manual",
+            HoldKind::IssueMatch => "issue-match",
         }
     }
 
@@ -176,6 +180,7 @@ impl HoldKind {
             "ask" => HoldKind::Ask,
             "wait" => HoldKind::Wait,
             "manual" => HoldKind::Manual,
+            "issue-match" => HoldKind::IssueMatch,
             _ => return None,
         })
     }
@@ -272,6 +277,26 @@ pub struct LifecycleRow {
     /// a claim and its release, dropped when the row moves anywhere else.
     #[serde(default)]
     pub rejected: Option<Rejection>,
+    /// Set while the item names images of its issue: no tip is delivered until `issue-match`
+    /// has found no difference at that tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_match: Option<IssueMatch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IssueMatch {
+    /// The newest tip `issue-match` recorded `none` for.
+    #[serde(default)]
+    pub passed: Option<String>,
+}
+
+impl LifecycleRow {
+    /// Whether `tip` of this row may not land until `issue-match` records `none` for it.
+    pub fn match_owed(&self, tip: &str) -> bool {
+        self.issue_match
+            .as_ref()
+            .is_some_and(|m| m.passed.as_deref() != Some(tip))
+    }
 }
 
 /// What the pre-submit checks said of a rejected candidate: the check's name, its last output
@@ -355,6 +380,7 @@ impl LifecycleRow {
             takeover: None,
             red_deny: None,
             rejected: None,
+            issue_match: None,
         }
     }
 }
@@ -662,6 +688,15 @@ pub enum BeadEventKind {
     TakeoverEnd {
         owner: String,
     },
+    /// Whether the item's body names images of its issue, as read when a tip is submitted.
+    AwaitMatch {
+        required: bool,
+    },
+    /// `issue-match` found no difference between `tip` and the images. Refused unless `tip` is
+    /// the row's.
+    Matched {
+        tip: String,
+    },
 }
 
 /// The provenance a past-the-gate move carries: why the normal path was bypassed, and the
@@ -945,6 +980,9 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
             out.row.takeover = None;
         }
     }
+    if out.applied {
+        bind_match(ev, &mut out.row);
+    }
     if out.applied && out.row.state.is_terminal() {
         out.row.takeover = None;
         out.row.holder = None;
@@ -955,6 +993,20 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
         out.row.ask_since = None;
     }
     out
+}
+
+/// The `issue-match` hold stands exactly while a delivery could take an unmatched tip.
+fn bind_match(ev: &BeadEvent, row: &mut LifecycleRow) {
+    let deliverable = matches!(
+        row.state,
+        BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
+    );
+    let owed = deliverable && row.match_owed(row.tip.as_deref().unwrap_or_default());
+    if owed {
+        row.holds.insert(HoldKind::IssueMatch);
+    } else if row.holds.remove(&HoldKind::IssueMatch) {
+        row.unheld_at = ev.at.or(row.unheld_at);
+    }
 }
 
 fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut LifecycleRow) {
@@ -1071,6 +1123,31 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             Refusal::ExpectMismatch {
                 expected: ev.expect.as_str().to_string(),
                 actual: row.state.as_str().to_string(),
+            },
+        );
+    }
+
+    let by_hand = matches!(
+        ev.kind,
+        BeadEventKind::Hold {
+            kind: HoldKind::IssueMatch,
+            ..
+        } | BeadEventKind::Unhold {
+            kind: HoldKind::IssueMatch,
+            ..
+        }
+    );
+    let unmatched =
+        matches!(ev.kind, BeadEventKind::Deliver) && row.holds.contains(&HoldKind::IssueMatch);
+    if by_hand || unmatched {
+        return Outcome::refuse(
+            row.clone(),
+            Refusal::IllegalTransition {
+                state: format!("{} with an issue-match hold", row.state.as_str()),
+                event: format!(
+                    "{:?} (only issue-match lifts it: `work issue-match none` at the tip)",
+                    ev.kind
+                ),
             },
         );
     }
@@ -1241,6 +1318,35 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             new.takeover = Some(Takeover {
                 by: by.clone(),
                 owner: owner.clone(),
+            });
+            new.version += 1;
+            Outcome::applied(new)
+        }
+        BeadEventKind::AwaitMatch { required } => {
+            if row.state.is_terminal() {
+                return terminal(row);
+            }
+            let mut new = row.clone();
+            new.issue_match = required.then(|| new.issue_match.take().unwrap_or_default());
+            new.version += 1;
+            Outcome::applied(new)
+        }
+        BeadEventKind::Matched { tip } => {
+            if row.issue_match.is_none() {
+                return illegal(row, &ev.kind);
+            }
+            if !matches!(
+                row.state,
+                BeadState::Submitted | BeadState::Certified | BeadState::InDelivery
+            ) {
+                return illegal(row, &ev.kind);
+            }
+            if row.tip.as_deref() != Some(tip.as_str()) {
+                return tip_mismatch(row, tip);
+            }
+            let mut new = row.clone();
+            new.issue_match = Some(IssueMatch {
+                passed: Some(tip.clone()),
             });
             new.version += 1;
             Outcome::applied(new)
@@ -1658,7 +1764,9 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Promote
             | Reopened { .. }
             | Takeover { .. }
-            | TakeoverEnd { .. } => illegal(row, kind),
+            | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. } => illegal(row, kind),
         },
 
         BeadState::Open => illegal(row, kind),
@@ -1790,6 +1898,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. }
             | Resubmit { .. } => illegal(row, kind),
         },
 
@@ -1958,7 +2068,9 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | RejudgeRed { .. }
             | Promote
             | Takeover { .. }
-            | TakeoverEnd { .. } => illegal(row, kind),
+            | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -2039,6 +2151,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. }
             | Resubmit { .. } => illegal(row, kind),
         },
 
@@ -2143,6 +2257,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reopened { .. }
             | Takeover { .. }
             | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. }
             | Resubmit { .. } => illegal(row, kind),
         },
 
@@ -2270,7 +2386,9 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Promote
             | Reopened { .. }
             | Takeover { .. }
-            | TakeoverEnd { .. } => illegal(row, kind),
+            | TakeoverEnd { .. }
+            | AwaitMatch { .. }
+            | Matched { .. } => illegal(row, kind),
         },
 
         // Terminal states: every primary event is illegal here, because there is no
@@ -2322,6 +2440,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | Reopened { .. }
                 | Takeover { .. }
                 | TakeoverEnd { .. }
+                | AwaitMatch { .. }
+                | Matched { .. }
                 | Resubmit { .. } => terminal(row),
             }
         }
@@ -2518,6 +2638,8 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Promote => "Promote",
         BeadEventKind::Takeover { .. } => "Takeover",
         BeadEventKind::TakeoverEnd { .. } => "TakeoverEnd",
+        BeadEventKind::AwaitMatch { .. } => "AwaitMatch",
+        BeadEventKind::Matched { .. } => "Matched",
     }
 }
 
@@ -2676,6 +2798,8 @@ fn edge_probes() -> Vec<BeadEventKind> {
             owner: "o".into(),
         },
         BeadEventKind::TakeoverEnd { owner: "o".into() },
+        BeadEventKind::AwaitMatch { required: true },
+        BeadEventKind::Matched { tip: TIP.into() },
     ]
 }
 
@@ -8304,5 +8428,72 @@ mod tests {
             serde_json::from_value::<LifecycleRow>(v).unwrap().takeover,
             None
         );
+    }
+
+    #[test_id(tw7sxbq)]
+    #[test]
+    fn a_tip_of_an_item_naming_images_is_held_until_that_very_tip_is_matched() {
+        let step = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
+        let mut r = row(BeadState::Working);
+        r = step(&r, BeadEventKind::AwaitMatch { required: true }).row;
+        assert!(r.holds.is_empty(), "nothing to deliver yet: {:?}", r.holds);
+        r = step(&r, BeadEventKind::Submit { tip: TIP.into() }).row;
+        assert_eq!(r.holds, BTreeSet::from([HoldKind::IssueMatch]));
+        assert!(!step(&r, BeadEventKind::Deliver).applied);
+        assert!(
+            !step(
+                &r,
+                BeadEventKind::Matched {
+                    tip: OTHER_TIP.into()
+                }
+            )
+            .applied
+        );
+        r = step(&r, BeadEventKind::Matched { tip: TIP.into() }).row;
+        assert!(r.holds.is_empty() && !r.match_owed(TIP), "{r:?}");
+
+        r = step(
+            &r,
+            BeadEventKind::Submit {
+                tip: OTHER_TIP.into(),
+            },
+        )
+        .row;
+        assert_eq!(
+            r.holds,
+            BTreeSet::from([HoldKind::IssueMatch]),
+            "an earlier none"
+        );
+        assert!(!step(&r, BeadEventKind::Deliver).applied);
+    }
+
+    #[test_id(tz6r9ty)]
+    #[test]
+    fn only_issue_match_lifts_its_hold_and_a_rework_row_carries_none() {
+        let step = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
+        let mut r = row(BeadState::Working);
+        r = step(&r, BeadEventKind::AwaitMatch { required: true }).row;
+        r = step(&r, BeadEventKind::Submit { tip: TIP.into() }).row;
+        let unhold = BeadEventKind::Unhold {
+            kind: HoldKind::IssueMatch,
+            break_glass: BreakGlass::default(),
+        };
+        assert!(!step(&r, unhold).applied);
+        let back = step(
+            &r,
+            BeadEventKind::Reopened {
+                tip: TIP.into(),
+                cause: "issue-match".into(),
+                bars_tip: true,
+            },
+        );
+        assert!(back.applied && back.row.state == BeadState::Rework);
+        assert!(
+            back.row.holds.is_empty(),
+            "a builder claims it: {:?}",
+            back.row.holds
+        );
+        let cleared = step(&r, BeadEventKind::AwaitMatch { required: false }).row;
+        assert!(cleared.holds.is_empty() && cleared.issue_match.is_none());
     }
 }
