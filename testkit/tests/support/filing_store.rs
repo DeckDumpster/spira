@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 use crate::clock_relay::{self, Clock, Cuts};
 use crate::{Signal, TempDir};
 
-use super::lc_store::{home, text};
+use super::lc_store::{home, text, Stalled};
 
 pub struct FilingStore {
     dir: TempDir,
@@ -25,21 +25,6 @@ pub struct FilingStore {
     override_contract: bool,
     dolt_pid: i32,
     cuts: Cuts,
-}
-
-/// The content store's server, stopped until this drops: every statement sent it waits.
-pub struct PausedContent(i32);
-
-impl Drop for PausedContent {
-    fn drop(&mut self) {
-        signal(self.0, libc::SIGCONT);
-    }
-}
-
-fn signal(pid: i32, what: libc::c_int) {
-    // SAFETY: kill takes no pointer; the pid is the fixture's own dolt, alive until it is torn down.
-    let sent = unsafe { libc::kill(pid, what) };
-    assert_eq!(sent, 0, "kill {pid}: {}", std::io::Error::last_os_error());
 }
 
 /// A file made a pipe: whoever reads it is held until the test hands it the text.
@@ -146,7 +131,7 @@ impl FilingStore {
         store.override_contract = override_contract;
         store.socket = socket;
         store.start("serve", Some(said));
-        store.front();
+        clock_relay::interpose(&store.socket, store.cuts.clone());
         store.start("work-run", None);
         store
     }
@@ -159,15 +144,7 @@ impl FilingStore {
         let _ = old.wait();
         std::fs::remove_file(&self.socket).expect("the served socket");
         self.start("serve", Some(said));
-        self.front();
-    }
-
-    /// Puts the clock relay on the socket every client dials, the server moved behind it: nothing
-    /// a test reads from the store then depends on how long the host took.
-    fn front(&mut self) {
-        let upstream = self.socket.with_extension("served");
-        std::fs::rename(&self.socket, &upstream).expect("the server's socket");
-        clock_relay::front(&self.socket, upstream, self.cuts.clone(), clock_relay::CAP);
+        clock_relay::interpose(&self.socket, self.cuts.clone());
     }
 
     /// Every answer the clock gave a request of this store, as `(verb, what it said)`.
@@ -192,9 +169,8 @@ impl FilingStore {
     }
 
     /// Stops the content store's server until the answer drops.
-    pub fn pause_content(&self) -> PausedContent {
-        signal(self.dolt_pid, libc::SIGSTOP);
-        PausedContent(self.dolt_pid)
+    pub fn pause_content(&self) -> Stalled {
+        Stalled::stop(self.dolt_pid)
     }
 
     /// Makes `name`, a file of the fixture, hold whoever next reads it.
