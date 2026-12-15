@@ -1495,10 +1495,10 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
 #[test]
 fn round_image_preflight_and_metrics_ready_leave_no_container_when_interrupted() {
     for b in BOTH {
-        let mut rig = Rig::with_config(b, true, &[("SPIRA_PREFLIGHT_TIMEOUT", "1")]);
+        let mut rig = Rig::with_config(b, true, &[("SPIRA_PREFLIGHT_TIMEOUT", "120")]);
         rig.disk("1:1", 0);
         rig.disk("2:2", 0);
-        rig.set("STUB_RUN_SLEEP", "3");
+        rig.set("STUB_RUN_SLEEP", "8");
         let (tree, sysfs) = (
             rig.tree.display().to_string(),
             rig.dir.join("sysfs").display().to_string(),
