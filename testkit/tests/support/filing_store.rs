@@ -147,6 +147,23 @@ impl FilingStore {
         clock_relay::interpose(&self.socket, self.cuts.clone());
     }
 
+    /// Declares `key` as `value` in the fixture's config and serves again under it.
+    pub fn redeclare(&mut self, key: &str, value: &str) {
+        let name = key
+            .strip_prefix("SPIRA_")
+            .unwrap_or(key)
+            .to_ascii_lowercase();
+        let out = output(
+            Command::new(crate::bin_exe("spira-config"))
+                .arg("set")
+                .arg(format!("spira.{name}"))
+                .arg(value)
+                .arg(&self.toml),
+        );
+        assert!(out.status.success(), "set {key}: {}", text(&out.stderr));
+        self.restart_serve(" ready after ");
+    }
+
     /// Every answer the clock gave a request of this store, as `(verb, what it said)`.
     pub fn clock_cuts(&self) -> Vec<(String, Clock)> {
         self.cuts.read().clone()
