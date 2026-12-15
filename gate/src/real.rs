@@ -1199,14 +1199,22 @@ impl World for Real {
                 .output(),
         )
     }
-    fn lc_failure(&self, bead: &str, tip: &str, files: &[String], output: &str) {
+    fn lc_failure(
+        &self,
+        bead: &str,
+        tip: &str,
+        files: &[String],
+        output: &str,
+        inherited: &[String],
+    ) {
+        let (why, steps) = spira_config::ejection::charged_steps(output, inherited);
         let _ = spira_config::ejection::record(
             &spira_config::ejection::cli,
             bead,
             tip,
             files,
-            &[],
-            &spira_config::ejection::red_steps(output),
+            &why,
+            &steps,
             "gate",
         );
     }

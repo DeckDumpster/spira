@@ -236,6 +236,28 @@ pub fn red_steps(output: &str) -> Vec<(String, String)> {
     steps
 }
 
+/// The record's `why` lines and steps for a red whose base is red too: the steps the branch is
+/// charged with, and one line naming the units inherited from the base. A red with nothing left
+/// to charge keeps every step.
+pub fn charged_steps(output: &str, inherited: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+    let steps = red_steps(output);
+    let (kept, dropped): (Vec<_>, Vec<_>) = steps
+        .iter()
+        .cloned()
+        .partition(|(u, _)| !inherited.contains(u));
+    if dropped.is_empty() || kept.is_empty() {
+        return (Vec::new(), steps);
+    }
+    let names: Vec<&str> = dropped.iter().map(|(u, _)| u.as_str()).collect();
+    (
+        vec![format!(
+            "inherited from the base, not charged to this branch: {}",
+            names.join(" ")
+        )],
+        kept,
+    )
+}
+
 fn is_positive_control(l: &str) -> bool {
     (l.starts_with("fence:") && l.contains(" checked ")) || l.starts_with("spira-lint: clean")
 }

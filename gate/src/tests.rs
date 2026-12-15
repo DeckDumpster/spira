@@ -90,6 +90,7 @@ struct Fake {
     yields: RefCell<Vec<Vec<String>>>,
     lc: RefCell<Vec<Vec<String>>>,
     failures: RefCell<Vec<Recorded>>,
+    digests: RefCell<Vec<String>>,
     kept_logs: RefCell<Vec<KeptLogs>>,
     prior_failures: RefCell<Result<Vec<(String, String)>, String>>,
     flips: RefCell<Vec<(String, String)>>,
@@ -383,6 +384,7 @@ impl Fake {
             yields: RefCell::new(Vec::new()),
             lc: RefCell::new(Vec::new()),
             failures: RefCell::new(Vec::new()),
+            digests: RefCell::new(Vec::new()),
             kept_logs: RefCell::new(Vec::new()),
             prior_failures: RefCell::new(Ok(Vec::new())),
             flips: RefCell::new(Vec::new()),
@@ -1036,7 +1038,20 @@ impl World for Fake {
             until: 1_790_000_000,
         })
     }
-    fn lc_failure(&self, bead: &str, tip: &str, files: &[String], output: &str) {
+    fn lc_failure(
+        &self,
+        bead: &str,
+        tip: &str,
+        files: &[String],
+        output: &str,
+        inherited: &[String],
+    ) {
+        let (why, steps) = spira_config::ejection::charged_steps(output, inherited);
+        self.digests
+            .borrow_mut()
+            .push(spira_config::ejection::digest_steps(
+                tip, files, &why, &steps,
+            ));
         self.failures
             .borrow_mut()
             .push((bead.into(), tip.into(), files.to_vec(), output.into()));
@@ -1771,6 +1786,36 @@ fn a_red_only_on_the_branch_is_the_branchs_even_on_a_red_base() {
     let e = f.stderr();
     assert!(e.contains("red on this branch and not on local/main: test-d.sh\ngate: inherited, not judged (red on local/main too): test-b.sh"), "{e}");
     assert!(f.verdict_line().ends_with("suite=test-d.sh"));
+}
+
+#[test_id(tetkzrk)]
+#[test]
+fn the_record_lists_only_the_steps_the_branch_is_charged_with() {
+    let f = Fake::new();
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            1,
+            "test-b.sh RED\nboom-b\ngate-step RED rc=1 :: test-b.sh\ntest-d.sh RED\nboom-d\ngate-step RED rc=1 :: test-d.sh".into(),
+        ),
+    );
+    f.runs.borrow_mut().insert(
+        BASE.into(),
+        (
+            1,
+            "test-b.sh RED\ntest-d.sh ok\nboom-b\ngate-step RED rc=1 :: test-b.sh".into(),
+        ),
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    let records = f.digests.borrow();
+    let record = records.last().expect("a red records its failure");
+    assert!(record.contains("STEP test-d.sh\n"), "{record}");
+    assert!(!record.contains("STEP test-b.sh"), "{record}");
+    assert!(
+        record.contains("why inherited from the base, not charged to this branch: test-b.sh\n"),
+        "{record}"
+    );
 }
 
 // ------------------------------------------- each red judged on the base on that suite (sp-hh5h0)
@@ -3210,6 +3255,7 @@ fn a_fail_with_no_message_is_downgraded() {
         status: st,
         reason: r.into(),
         msg: m.into(),
+        inherited: Vec::new(),
     };
     let d = settle(v(FAIL, "syntax", " \n"));
     assert_eq!(
@@ -7931,6 +7977,7 @@ fn only_the_cap_reasons_and_judged_statuses_hand_a_build_directory_on() {
         status,
         reason: reason.into(),
         msg: String::new(),
+        inherited: Vec::new(),
     };
     for r in [
         "phase-cap",

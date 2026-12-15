@@ -12530,6 +12530,19 @@ mod tests {
         assert!(!out.contains("old"), "{out}");
     }
 
+    #[test_id(ta2m0fl)]
+    #[test]
+    fn last_red_prints_the_inherited_line_and_only_the_charged_step() {
+        let digest = "tip bbb\nwhy inherited from the base, not charged to this branch: test-b.sh\nSTEP test-d.sh\n  boom\n";
+        let rows = [red_row("2026-01-02 00:00:00", digest)];
+        let out = with_last_red("t\n", &rows, Some("bbb"));
+        assert!(
+            out.contains("  why inherited from the base, not charged to this branch: test-b.sh\n  STEP test-d.sh\n"),
+            "{out}"
+        );
+        assert!(!out.contains("STEP test-b.sh"), "{out}");
+    }
+
     #[test_id(t9pn63d)]
     #[test]
     fn last_red_leaves_the_text_alone_when_no_red_was_recorded() {
