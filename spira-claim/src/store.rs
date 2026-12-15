@@ -227,7 +227,8 @@ impl Store {
                 LcError::Refused(m)
                 | LcError::Fault(m)
                 | LcError::ReadEnded(m)
-                | LcError::NotRunning(m),
+                | LcError::NotRunning(m)
+                | LcError::ContentUnreachable(m),
             ) => Err(m),
         }
     }
@@ -253,7 +254,8 @@ impl Store {
                 LcError::Refused(m)
                 | LcError::Fault(m)
                 | LcError::ReadEnded(m)
-                | LcError::NotRunning(m),
+                | LcError::NotRunning(m)
+                | LcError::ContentUnreachable(m),
             ) => Err(m),
         }
     }

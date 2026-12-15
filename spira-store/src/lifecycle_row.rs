@@ -719,7 +719,10 @@ fn close_args(
     let c = client(bin)?;
     close_on(&c, id, reason, actor, &extra).map_err(|e| match e {
         LcError::Refused(m) => format!("{bin} close {id} exited {REFUSED}: {m}"),
-        LcError::Fault(m) | LcError::ReadEnded(m) | LcError::NotRunning(m) => {
+        LcError::Fault(m)
+        | LcError::ReadEnded(m)
+        | LcError::NotRunning(m)
+        | LcError::ContentUnreachable(m) => {
             format!("{bin} close {id}: {m}")
         }
     })

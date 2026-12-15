@@ -78,8 +78,14 @@ impl Wire {
             .map_err(|e| gone(cannot(format!("resolving {host}:{port}: {e}"))))?
             .next()
             .ok_or_else(|| gone(cannot(format!("{host}:{port} resolves to nothing"))))?;
-        let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)
-            .map_err(|e| gone(cannot(format!("connecting to {host}:{port}: {e}"))))?;
+        let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                if let Some(request) = state_store::phases::current() {
+                    request.note_content_refused();
+                }
+            }
+            gone(cannot(format!("connecting to {host}:{port}: {e}")))
+        })?;
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
@@ -149,6 +155,9 @@ impl Wire {
         let mut payload = Vec::with_capacity(script.len() + 1);
         payload.push(0x03);
         payload.extend_from_slice(script.as_bytes());
+        if let Some(request) = state_store::phases::current() {
+            request.note_content_sent();
+        }
         self.write_packet(0, &payload)?;
         let mut sets = Vec::new();
         loop {

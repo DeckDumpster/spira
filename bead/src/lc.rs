@@ -77,7 +77,8 @@ pub fn set_repo(lc: &LcClient, verb: &str, id: &str, repo: &str) -> SetRepo {
             LcError::Refused(_)
             | LcError::Fault(_)
             | LcError::ReadEnded(_)
-            | LcError::NotRunning(_),
+            | LcError::NotRunning(_)
+            | LcError::ContentUnreachable(_),
         ) => SetRepo::Failed,
     }
 }

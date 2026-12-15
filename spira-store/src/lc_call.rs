@@ -33,6 +33,18 @@ pub const DEADLINE: Duration = Duration::from_secs(5);
 /// What the service says of a call it was still working on when it stopped for a restart.
 pub const RESTART_CUT_MESSAGE: &str = "spira-lc stopped for a restart before this request finished";
 
+/// What the service says of a call whose content store refused every connection, so that nothing
+/// of it was sent: the client sends it again once the store answers.
+pub const CONTENT_REFUSED_MESSAGE: &str =
+    "the content store refused the connection and nothing was sent to it";
+
+/// The verb a client holds on while the content store refuses connections: it answers when the
+/// store accepts one again, or once its hold passes.
+pub const STORE_AWAIT_VERB: &str = "store-await";
+
+/// What [`STORE_AWAIT_VERB`] says when its hold passed with the store still refusing.
+pub const STILL_REFUSING_MESSAGE: &str = "the content store still refuses connections";
+
 /// What the service says of a call it cut at its own deadline, and the text it is built on.
 pub const DEADLINE_MESSAGE: &str = "deadline";
 pub const DEADLINE_ANSWER: &str = "cannot tell: deadline";
@@ -63,6 +75,14 @@ pub const READER_VERBS: &[&str] = &["change-duty", "close-duty", "grant-duty"];
 pub fn call_wait(argv: &[String]) -> Duration {
     match argv.first().map(String::as_str) {
         Some("watch") => {
+            let hold = argv
+                .iter()
+                .position(|a| a == "--wait-ms")
+                .and_then(|i| argv.get(i + 1))
+                .and_then(|v| v.parse::<u64>().ok());
+            Duration::from_millis(hold.unwrap_or(WATCH_HOLD_MS)) + WATCH_MARGIN + WATCH_ANSWER
+        }
+        Some(STORE_AWAIT_VERB) => {
             let hold = argv
                 .iter()
                 .position(|a| a == "--wait-ms")
@@ -103,6 +123,9 @@ pub enum LcError {
     ReadEnded(String),
     /// Nothing answered the socket (refused or absent), and nothing was sent.
     NotRunning(String),
+    /// The service answered, but the content store refused it connections for the content
+    /// store's whole restart bound, and nothing was sent to it.
+    ContentUnreachable(String),
 }
 
 impl std::fmt::Display for LcError {
@@ -111,7 +134,8 @@ impl std::fmt::Display for LcError {
             LcError::Refused(m)
             | LcError::Fault(m)
             | LcError::ReadEnded(m)
-            | LcError::NotRunning(m) => f.write_str(m),
+            | LcError::NotRunning(m)
+            | LcError::ContentUnreachable(m) => f.write_str(m),
         }
     }
 }
@@ -220,6 +244,7 @@ impl Transport for Socket {
         self.call(argv, stdin, deadline, not_running_wait)
             .map_err(|f| match f {
                 Fail::NotRunning(m) => LcError::NotRunning(m),
+                Fail::ContentUnreachable(m) => LcError::ContentUnreachable(m),
                 f => LcError::Fault(f.into_text()),
             })
     }
@@ -289,11 +314,14 @@ pub enum Fail {
     NotRunning(String),
     Dropped(String),
     Final(String),
+    /// The content store refused connections past its restart bound; nothing was sent to it.
+    ContentUnreachable(String),
 }
 
 impl Fail {
     pub fn into_text(self) -> String {
-        let (Fail::NotRunning(m) | Fail::Dropped(m) | Fail::Final(m)) = self;
+        let (Fail::NotRunning(m) | Fail::Dropped(m) | Fail::Final(m) | Fail::ContentUnreachable(m)) =
+            self;
         m
     }
 }
@@ -398,6 +426,10 @@ pub fn retrying_resent(
 /// out each time under one request id (the one in scope, else a minted one), which the store applies
 /// once. A refusal and any other answer are returned after one send. `policy` is read only once a
 /// retry is wanted, and a policy that cannot be read ends the call naming the key.
+///
+/// A call the service says met a content store refusing connections, with nothing of it sent, is
+/// held on the store coming back (see [`retrying_awaiting`]) however long that takes inside the
+/// store's restart bound, which `policy`'s budget does not count.
 pub fn retrying_under(
     argv: &[String],
     target: &Path,
@@ -406,8 +438,51 @@ pub fn retrying_under(
     policy: impl FnOnce() -> Result<RetryPolicy, String>,
     once: impl FnMut(Duration) -> Result<Reply, Fail>,
 ) -> Result<Reply, Fail> {
+    retrying_awaiting(
+        argv,
+        target,
+        wait,
+        not_running_wait,
+        (policy, || {
+            spira_config::restart_bound::Bounds::read(spira_config::process::cfg).map(|b| b.store())
+        }),
+        once,
+        |hold, limit| {
+            let stream = connect_within(target, limit)?;
+            exchange_under(stream, hold, None, None)
+        },
+    )
+}
+
+/// [`retrying_under`] with the content store's restart bound read through `bounds` and the hold on
+/// the store (the `store-await` call, given the time its answer may take) made by `hold`.
+pub fn retrying_awaiting(
+    argv: &[String],
+    target: &Path,
+    wait: Duration,
+    not_running_wait: Duration,
+    (policy, bounds): (
+        impl FnOnce() -> Result<RetryPolicy, String>,
+        impl FnOnce() -> Result<Duration, String>,
+    ),
+    once: impl FnMut(Duration) -> Result<Reply, Fail>,
+    hold: impl FnMut(&[String], Duration) -> Result<Reply, Fail>,
+) -> Result<Reply, Fail> {
+    let held = Held {
+        bounds: Some(bounds),
+        hold,
+    };
     if is_read(argv) {
-        return attempts(argv, None, target, wait, not_running_wait, policy, once);
+        return attempts(
+            argv,
+            None,
+            target,
+            wait,
+            not_running_wait,
+            policy,
+            once,
+            held,
+        );
     }
     let id = current_request_id().unwrap_or_else(mint_request_id);
     as_request(&id, || {
@@ -419,14 +494,26 @@ pub fn retrying_under(
             not_running_wait,
             policy,
             once,
+            held,
         )
     })
+}
+
+/// What a call needs to wait out a content store that refuses connections.
+struct Held<B, H> {
+    bounds: Option<B>,
+    hold: H,
 }
 
 fn was_cut(r: &Reply) -> bool {
     r.code == CANNOT_TELL && (r.text() == DEADLINE_ANSWER || r.text().contains(RESTART_CUT_MESSAGE))
 }
 
+fn refused_unsent(r: &Reply) -> bool {
+    r.code == CANNOT_TELL && r.text().contains(CONTENT_REFUSED_MESSAGE)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn attempts(
     argv: &[String],
     request: Option<&str>,
@@ -435,6 +522,10 @@ fn attempts(
     not_running_wait: Duration,
     policy: impl FnOnce() -> Result<RetryPolicy, String>,
     mut once: impl FnMut(Duration) -> Result<Reply, Fail>,
+    mut held: Held<
+        impl FnOnce() -> Result<Duration, String>,
+        impl FnMut(&[String], Duration) -> Result<Reply, Fail>,
+    >,
 ) -> Result<Reply, Fail> {
     let pace = PACE
         .with(|p| p.borrow().clone())
@@ -451,16 +542,98 @@ fn attempts(
     let mut next = Duration::ZERO;
     let mut tried = 0u32;
     let mut reached = false;
+    // When the content store began refusing this call, and how long earlier refusals held it:
+    // the retry budget counts neither.
+    let mut refused_since: Option<Duration> = None;
+    let mut held_out = Duration::ZERO;
+    let mut store_bound: Option<Duration> = None;
+    let budget_spent = |now: Duration, refused_since: Option<Duration>, held_out: Duration| {
+        let holding = refused_since.map_or(Duration::ZERO, |at| now.saturating_sub(at));
+        now.saturating_sub(held_out).saturating_sub(holding)
+    };
     loop {
-        let total = read.map(|p| p.budget).into_iter().chain(ceiling).min();
+        let now = since();
+        let left = [
+            read.map(|p| {
+                p.budget
+                    .saturating_sub(budget_spent(now, refused_since, held_out))
+            }),
+            ceiling.map(|c| c.saturating_sub(now)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         // A sweep's or a watch's longer wait is its own; only a caller's ceiling cuts it.
-        let limit = match total {
-            Some(t) if ceiling.is_some() || wait <= DEADLINE => wait.min(t.saturating_sub(since())),
+        let limit = match left {
+            Some(t) if ceiling.is_some() || wait <= DEADLINE => wait.min(t),
             _ => wait,
         };
         tried += 1;
         let answer = once(limit.max(Duration::from_millis(1)));
         let not_running = matches!(answer, Err(Fail::NotRunning(_)));
+        if let Ok(r) = &answer {
+            if refused_unsent(r) {
+                let now = since();
+                let from = *refused_since.get_or_insert(now);
+                let bound = match store_bound {
+                    Some(b) => b,
+                    None => match held.bounds.take().map(|b| b()).unwrap_or(Ok(Duration::ZERO)) {
+                        Ok(b) => *store_bound.insert(b),
+                        Err(e) => {
+                            return Err(Fail::Final(format!(
+                                "cannot tell: {verb}: the content store was not reachable and nothing was sent to it; its restart bound cannot be read: {e}"
+                            )))
+                        }
+                    },
+                };
+                let end = ceiling.map_or(from + bound, |c| c.min(from + bound));
+                let unreachable = |why: &str| {
+                    Fail::ContentUnreachable(format!(
+                        "content store not reachable: nothing was sent to it; {verb}: {tried} attempt(s) over {} ms{why}",
+                        now.as_millis()
+                    ))
+                };
+                if now >= end {
+                    return Err(unreachable(&format!(
+                        ", the restart bound of {} s spent",
+                        bound.as_secs_f64()
+                    )));
+                }
+                let ask = [
+                    STORE_AWAIT_VERB.to_string(),
+                    "--wait-ms".into(),
+                    (end - now)
+                        .as_millis()
+                        .clamp(1, u128::from(WATCH_HOLD_MS))
+                        .to_string(),
+                ];
+                match (held.hold)(&ask, call_wait(&ask)) {
+                    Ok(h)
+                        if h.code == 0
+                            || h.text().contains(STILL_REFUSING_MESSAGE)
+                            || was_cut(&h) => {}
+                    Err(Fail::Dropped(_) | Fail::NotRunning(_)) => {}
+                    Ok(h) => {
+                        return Err(unreachable(&format!(
+                            ", it could not be waited for: {}",
+                            h.why()
+                        )))
+                    }
+                    Err(f) => {
+                        return Err(unreachable(&format!(
+                            ", it could not be waited for: {}",
+                            f.into_text()
+                        )))
+                    }
+                }
+                continue;
+            }
+            if let Some(at) = refused_since.take() {
+                held_out += since().saturating_sub(at);
+            }
+        } else if let Some(at) = refused_since.take() {
+            held_out += since().saturating_sub(at);
+        }
         let last = match answer {
             Ok(r) if request.is_none() && r.code == CANNOT_TELL && r.text() == DEADLINE_ANSWER => {
                 return Err(Fail::Final(format!(
@@ -494,9 +667,10 @@ fn attempts(
             Fail::Dropped(format!("cannot tell: {tried}{landed}"))
         };
         let elapsed = since();
+        let counted = budget_spent(elapsed, refused_since, held_out);
         // A write that reached the service is chased to the budget: only then is it known to have landed.
         let absent_capped = not_running && (request.is_none() || !reached);
-        if (absent_capped && elapsed >= not_running_wait) || ceiling.is_some_and(|c| elapsed >= c) {
+        if (absent_capped && counted >= not_running_wait) || ceiling.is_some_and(|c| elapsed >= c) {
             return Err(gave_up(tried, elapsed, &last, ""));
         }
         if let Some(load) = policy.take() {
@@ -518,25 +692,29 @@ fn attempts(
         let Some(p) = read else {
             return Err(gave_up(tried, elapsed, &last, ""));
         };
-        let total = ceiling.map_or(p.budget, |c| c.min(p.budget));
-        let spent = |elapsed: Duration| {
+        let spent = |elapsed: Duration, counted: Duration| {
             // A caller's shorter ceiling ending the call leaves the budget unspent.
-            if elapsed >= p.budget {
+            if counted >= p.budget {
                 spent::report(&verb, tried, elapsed, &last);
             }
             gave_up(tried, elapsed, &last, ", the retry budget spent")
         };
-        if elapsed >= total {
-            return Err(spent(elapsed));
+        let room = p
+            .budget
+            .saturating_sub(counted)
+            .min(ceiling.map_or(Duration::MAX, |c| c.saturating_sub(elapsed)));
+        if room.is_zero() {
+            return Err(spent(elapsed, counted));
         }
-        let mut pause = next.min(p.backoff_max).min(total - elapsed);
+        let mut pause = next.min(p.backoff_max).min(room);
         if absent_capped {
-            pause = pause.min(not_running_wait - elapsed);
+            pause = pause.min(not_running_wait - counted);
         }
         pace.sleep(pause);
         next = next.saturating_mul(2).min(p.backoff_max);
-        if since() >= total {
-            return Err(spent(since()));
+        let (now, counted) = (since(), budget_spent(since(), refused_since, held_out));
+        if counted >= p.budget || ceiling.is_some_and(|c| now >= c) {
+            return Err(spent(now, counted));
         }
     }
 }
@@ -681,16 +859,21 @@ pub fn request_head(
 /// Once a request is on the wire the service may apply it whatever happens to the reply, so a
 /// lost reply is "cannot tell", never a retry.
 pub fn exchange_once(
-    mut stream: Box<dyn Stream>,
+    stream: Box<dyn Stream>,
     argv: &[String],
     stdin: Option<&str>,
 ) -> Result<Reply, Fail> {
-    let bytes = encode_request(
-        argv,
-        stdin,
-        current_task().as_deref(),
-        current_request_id().as_deref(),
-    )?;
+    exchange_under(stream, argv, stdin, current_request_id().as_deref())
+}
+
+/// [`exchange_once`] under `request_id` rather than the one in scope.
+fn exchange_under(
+    mut stream: Box<dyn Stream>,
+    argv: &[String],
+    stdin: Option<&str>,
+    request_id: Option<&str>,
+) -> Result<Reply, Fail> {
+    let bytes = encode_request(argv, stdin, current_task().as_deref(), request_id)?;
     match Exchange::new(bytes)
         .poll_exchange(stream.as_mut(), &mut Context::from_waker(Waker::noop()))
     {
@@ -2369,6 +2552,204 @@ mod tests {
             [Duration::from_millis(500), Duration::from_millis(700)],
             "the configured pauses"
         );
+    }
+
+    fn reply(code: i32, out: &str) -> Reply {
+        Reply {
+            code,
+            out: out.into(),
+            ..Reply::default()
+        }
+    }
+
+    struct Held {
+        sent: Vec<String>,
+        holds: Vec<Duration>,
+    }
+
+    /// `argv` called while the content store refuses connections until `back` on a virtual clock,
+    /// under a 30 s retry budget and a restart bound of `bound`; the store's return wakes a hold.
+    fn through_outage(
+        argv: &[&str],
+        bound: Duration,
+        back: Duration,
+        ceiling: Option<Duration>,
+        refusal: &str,
+    ) -> (Result<Reply, Fail>, Held, Duration) {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let clock = Arc::new(Virtual::default());
+        let held = Mutex::new(Held {
+            sent: vec![],
+            holds: vec![],
+        });
+        let got = paced(clock.clone(), || {
+            under_ceiling(ceiling, || {
+                retrying_awaiting(
+                    &argv,
+                    Path::new("sock"),
+                    DEADLINE,
+                    Duration::MAX,
+                    (|| Ok(policy(30_000)), || Ok(bound)),
+                    |_| {
+                        held.lock().unwrap().sent.push(argv[0].clone());
+                        let now = crate::lifecycle_row::Pace::now(&*clock);
+                        if now < back {
+                            Ok(reply(CANNOT_TELL, refusal))
+                        } else {
+                            Ok(reply(0, "stored"))
+                        }
+                    },
+                    |hold, _| {
+                        assert_eq!(hold[0], STORE_AWAIT_VERB);
+                        let asked = Duration::from_millis(hold[2].parse().unwrap());
+                        held.lock().unwrap().holds.push(asked);
+                        let now = crate::lifecycle_row::Pace::now(&*clock);
+                        let woken = asked.min(back.saturating_sub(now));
+                        crate::lifecycle_row::Pace::sleep(&*clock, woken);
+                        Ok(if woken < asked || now + woken >= back {
+                            reply(0, "")
+                        } else {
+                            reply(CANNOT_TELL, STILL_REFUSING_MESSAGE)
+                        })
+                    },
+                )
+            })
+        });
+        let at = crate::lifecycle_row::Pace::now(&*clock);
+        (got, held.into_inner().unwrap(), at)
+    }
+
+    const REFUSED_ANSWER: &str =
+        "cannot tell: the content store refused the connection and nothing was sent to it\n";
+
+    #[test_id(t8n2rka)]
+    #[test]
+    fn a_write_made_while_the_content_store_refuses_for_6_s_is_answered_once_it_returns() {
+        let (got, held, _) = through_outage(
+            &["hold", "sp-a"],
+            Duration::from_secs(60),
+            Duration::from_secs(6),
+            None,
+            REFUSED_ANSWER,
+        );
+        assert_eq!(got.expect("carried across").out, "stored");
+        assert_eq!(
+            held.sent.len(),
+            2,
+            "one refused send and the one that applied"
+        );
+    }
+
+    #[test_id(t3jv6wd)]
+    #[test]
+    fn a_read_made_while_the_content_store_refuses_for_45_s_outlasts_the_retry_budget() {
+        let (got, held, at) = through_outage(
+            &["content", "show", "sp-a"],
+            Duration::from_secs(60),
+            Duration::from_secs(45),
+            None,
+            REFUSED_ANSWER,
+        );
+        assert_eq!(got.expect("carried across").out, "stored");
+        assert_eq!(at, Duration::from_secs(45));
+        assert_eq!(
+            held.holds.first(),
+            Some(&Duration::from_millis(WATCH_HOLD_MS))
+        );
+    }
+
+    #[test_id(tx5c0hy)]
+    #[test]
+    fn a_unit_bound_of_20_s_fails_the_call_at_20_s_saying_what_was_not_reachable() {
+        let (got, held, at) = through_outage(
+            &["hold", "sp-a"],
+            Duration::from_secs(20),
+            Duration::from_secs(25),
+            None,
+            REFUSED_ANSWER,
+        );
+        let Err(Fail::ContentUnreachable(why)) = got else {
+            panic!("{got:?}")
+        };
+        assert_eq!(at, Duration::from_secs(20));
+        assert!(
+            why.contains("content store not reachable")
+                && why.contains("nothing was sent to it")
+                && why.contains("attempt(s) over 20000 ms"),
+            "{why}"
+        );
+        assert_eq!(
+            held.sent.len(),
+            2,
+            "the refusal that began the wait and the one that ended it"
+        );
+    }
+
+    #[test_id(tqh4m8e)]
+    #[test]
+    fn a_store_refusing_past_the_default_bound_fails_the_call_at_60_s() {
+        let (got, _, at) = through_outage(
+            &["content", "show", "sp-a"],
+            Duration::from_secs(60),
+            Duration::from_secs(600),
+            None,
+            REFUSED_ANSWER,
+        );
+        assert!(matches!(got, Err(Fail::ContentUnreachable(_))), "{got:?}");
+        assert_eq!(at, Duration::from_secs(60));
+    }
+
+    #[test_id(tkz1u7g)]
+    #[test]
+    fn a_callers_ceiling_shorter_than_the_bound_ends_the_wait_at_the_ceiling() {
+        let (got, _, at) = through_outage(
+            &["content", "show", "sp-a"],
+            Duration::from_secs(60),
+            Duration::from_secs(600),
+            Some(Duration::from_secs(10)),
+            REFUSED_ANSWER,
+        );
+        assert!(matches!(got, Err(Fail::ContentUnreachable(_))), "{got:?}");
+        assert_eq!(at, Duration::from_secs(10));
+    }
+
+    #[test_id(tw9d3fs)]
+    #[test]
+    fn a_dolt_error_packet_is_answered_after_one_send_with_no_wait() {
+        let (got, held, at) = through_outage(
+            &["hold", "sp-a"],
+            Duration::from_secs(60),
+            Duration::from_secs(600),
+            None,
+            "cannot tell: Error 1064 (42000): syntax error",
+        );
+        assert_eq!(got.unwrap().code, CANNOT_TELL);
+        assert_eq!(
+            (held.sent.len(), held.holds.len(), at),
+            (1, 0, Duration::ZERO)
+        );
+    }
+
+    #[test_id(tya7p2n)]
+    #[test]
+    fn a_store_that_cannot_give_its_bound_fails_the_call_naming_why() {
+        let argv = vec!["hold".to_string(), "sp-a".to_string()];
+        let got = retrying_awaiting(
+            &argv,
+            Path::new("sock"),
+            DEADLINE,
+            Duration::MAX,
+            (
+                || Ok(policy(30_000)),
+                || Err("SPIRA_RESTART_DOWNTIME_BOUND_S: missing".to_string()),
+            ),
+            |_| Ok(reply(CANNOT_TELL, REFUSED_ANSWER)),
+            |_, _| panic!("no hold without a bound"),
+        );
+        let Err(Fail::Final(why)) = got else {
+            panic!("{got:?}")
+        };
+        assert!(why.contains("SPIRA_RESTART_DOWNTIME_BOUND_S"), "{why}");
     }
 
     #[test_id(t0qsx47)]

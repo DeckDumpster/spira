@@ -176,7 +176,9 @@ pub fn lc_bounded(
         None => client.call(argv),
     };
     reply.and_then(|r| r.into_answer()).map_err(|e| match e {
-        LcError::NotRunning(m) | LcError::Fault(m) => format!("store unavailable: {m}"),
+        LcError::NotRunning(m) | LcError::Fault(m) | LcError::ContentUnreachable(m) => {
+            format!("store unavailable: {m}")
+        }
         LcError::ReadEnded(m) => format!("read ended at the store's read limit: {m}"),
         e => e.to_string(),
     })

@@ -601,6 +601,7 @@ pub fn run(args: &[String]) -> i32 {
     let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
         seen = Some(Instant::now());
         end_watches(crate::control::served::configured());
+        crate::store_await::end_all();
     });
     let took = seen.map_or(Duration::ZERO, |at| at.elapsed());
     if let Some(spans) = SPANS.get() {
@@ -1549,7 +1550,7 @@ pub(crate) fn call_request(
         let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
         let _request = crate::control::served::client_request_scoped(request_id);
         state_store::phases::step("dispatch");
-        let ans = work(req);
+        let ans = unsent_if_refused(work(req), &finished);
         state_store::phases::step("deliver");
         if state_store::phases::deadline_passed() {
             late(finished_late_line(
@@ -2116,6 +2117,20 @@ pub(crate) fn answer(
     ans
 }
 
+/// A "cannot tell" from a request the content store refused every connection, with nothing of it
+/// sent, says so, and is not kept against the request's id: a send of it again may run.
+fn unsent_if_refused(mut ans: Answer, request: &state_store::phases::Recorder) -> Answer {
+    if ans.code == crate::CANNOT_TELL && request.refused_unsent() {
+        ans.stderr = format!(
+            "cannot tell: {}\n{}",
+            spira_store::lc_call::CONTENT_REFUSED_MESSAGE,
+            ans.stderr
+        );
+        ans.rejudge = true;
+    }
+    ans
+}
+
 /// The reply goes out first, then `answered` runs; the owed store closes are queued to the settler, or settled here when none is installed.
 fn reply_then_settle(
     stream: &UnixStream,
@@ -2213,6 +2228,15 @@ pub(crate) fn request_deadline(argv: &[String], deadlines: &Deadlines) -> Durati
         Some(v) if crate::composed::SWEEPS.contains(&v) => crate::db::QUERY_DEADLINE,
         // batch-job: a duty request posted to, or a reply read from, the Margin reader.
         Some(v) if spira_store::lc_call::READER_VERBS.contains(&v) => crate::db::QUERY_DEADLINE,
+        // batch-job: a hold on the content store coming back, as long as the caller asked.
+        Some(spira_store::lc_call::STORE_AWAIT_VERB) => {
+            let hold = crate::flag(argv, "--wait-ms")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map_or(spira_store::lc_call::WATCH_HOLD_MS, |ms| {
+                    ms.min(spira_store::lc_call::WATCH_HOLD_MS)
+                });
+            Duration::from_millis(hold) + deadlines.watch_margin
+        }
         _ => deadlines.default,
     }
 }

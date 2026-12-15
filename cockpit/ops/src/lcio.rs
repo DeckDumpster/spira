@@ -44,6 +44,7 @@ pub fn renamed(e: &LcError, text: String) -> LcError {
         LcError::Fault(_) => LcError::Fault(text),
         LcError::ReadEnded(_) => LcError::ReadEnded(text),
         LcError::NotRunning(_) => LcError::NotRunning(text),
+        LcError::ContentUnreachable(_) => LcError::ContentUnreachable(text),
     }
 }
 
