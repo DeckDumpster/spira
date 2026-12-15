@@ -1,4 +1,4 @@
-//! The socket a served filing store's clients dial. A request the server answered only because
+//! The socket a served store's clients dial. A request the server answered only because
 //! time passed is sent again, so a test's verdict is the code's and not the host's. Every other
 //! answer reaches the client as the server wrote it.
 
@@ -174,12 +174,12 @@ pub fn rerun(make: impl Fn() -> Command, cap: Duration) -> Output {
         if !one_write
             || out.status.success()
             || guard_cut(&said).is_none()
-            || said.contains("served filing store: ")
+            || said.contains("served store: ")
         {
             return out;
         }
         if began.elapsed() >= cap {
-            let waited = format!("served filing store: waited {cap:?} for the code to answer\n");
+            let waited = format!("served store: waited {cap:?} for the code to answer\n");
             out.stderr.extend_from_slice(waited.as_bytes());
             return out;
         }
@@ -447,7 +447,7 @@ fn answer(
         Some(Reply {
             code: CANNOT_TELL,
             err: format!(
-                "served filing store: waited {cap:?} for `{verb}` to be answered by the code; the last: {last}\n"
+                "served store: waited {cap:?} for `{verb}` to be answered by the code; the last: {last}\n"
             ),
             ..Default::default()
         })

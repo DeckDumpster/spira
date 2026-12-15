@@ -1,4 +1,4 @@
-//! The relay in front of a served filing store, against a scripted server: the answers no real
+//! The relay in front of a served store, against a scripted server: the answers no real
 //! hold can produce on demand, and what reaches the client.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -169,7 +169,7 @@ fn a_request_only_ever_answered_by_the_clock_fails_at_the_cap_naming_what_it_wai
     let s = server(&[(2, "", BUDGET, false)], Duration::from_millis(200));
     let (code, _, err) = s.create();
     assert_eq!(code, 2);
-    assert!(err.starts_with("served filing store: waited "), "{err}");
+    assert!(err.starts_with("served store: waited "), "{err}");
     assert!(err.contains("`content create`"), "{err}");
     assert!(err.contains("guard budget"), "{err}");
 }
@@ -199,7 +199,7 @@ fn an_answer_that_keeps_saying_a_read_ended_fails_at_the_cap_naming_it() {
     );
     let (code, _, err) = s.create();
     assert_eq!(code, 2);
-    assert!(err.starts_with("served filing store: waited "), "{err}");
+    assert!(err.starts_with("served store: waited "), "{err}");
     assert!(err.contains("the write is unknown"), "{err}");
     assert!(s.seen().iter().all(|id| id == "call:1"), "{:?}", s.seen());
 }

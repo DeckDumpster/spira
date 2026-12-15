@@ -5,6 +5,8 @@
 //! reference against), so the landing is judged by the call the store was sent, made under the
 //! task's name as the runtime runs a task's effects.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use runtime::event::EventKind;
@@ -192,4 +194,25 @@ fn a_green_batch_whose_head_is_not_on_the_landing_ref_stays_green() {
     turn(&mut rig, stream, tick);
     assert!(rig.requested().iter().all(|q| q.name != "store.call"));
     assert_eq!(batch(&store)["state"], "GREEN");
+}
+
+#[test_id(tkpjmmo)]
+#[test]
+fn a_caller_of_a_served_store_the_host_has_stalled_is_kept_waiting_and_then_answered() {
+    let store = LcStore::serving("batch-landed-it-stalled");
+    green_batch(&store);
+    let stalled = store.stall();
+    let call = UnixStream::connect(store.socket()).expect("the store's socket");
+    call.set_read_timeout(Some(testkit::clock_relay::CAP))
+        .expect("a bounded read");
+    writeln!(&call, r#"["show-batch","b-1"]"#).expect("the call is sent");
+    let mut answer = BufReader::new(&call);
+    answer
+        .read_exact(&mut [0])
+        .expect("something arrives while the server is stopped, so no read bound expires");
+    drop(stalled);
+    let (mut head, mut body) = (String::new(), String::new());
+    answer.read_line(&mut head).expect("the head");
+    answer.read_to_string(&mut body).expect("the body");
+    assert!(body.contains("GREEN"), "{head}{body}");
 }

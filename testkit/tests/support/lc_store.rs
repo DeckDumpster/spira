@@ -1,12 +1,13 @@
 //! A throwaway lifecycle store served by the `spira-lc` binary, for a test that reads it through
-//! the socket the scheduler does. The test crate lists `spira-config` and `spira-lc` among its
-//! `test-bins`.
+//! the socket the scheduler does, behind [`crate::clock_relay`]. The test crate lists
+//! `spira-config` and `spira-lc` among its `test-bins`.
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use crate::TempDir;
+use crate::clock_relay::{self, Cuts};
+use crate::{Signal, TempDir};
 
 pub struct LcStore {
     dir: TempDir,
@@ -21,6 +22,28 @@ pub(super) fn home() -> PathBuf {
         (Some(h), _) => PathBuf::from(h),
         (None, Some(r)) => PathBuf::from(r).join("spira"),
         _ => panic!("neither SPIRA_HOME nor SPIRA_RELEASE is set: run under `work test`"),
+    }
+}
+
+fn signal(pid: i32, what: libc::c_int) {
+    // SAFETY: kill takes no pointer; the pid is a fixture's own child, alive until it is torn down.
+    let sent = unsafe { libc::kill(pid, what) };
+    assert_eq!(sent, 0, "kill {pid}: {}", std::io::Error::last_os_error());
+}
+
+/// A fixture's server process, stopped until this drops.
+pub struct Stalled(i32);
+
+impl Stalled {
+    pub(super) fn stop(pid: i32) -> Stalled {
+        signal(pid, libc::SIGSTOP);
+        Stalled(pid)
+    }
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        signal(self.0, libc::SIGCONT);
     }
 }
 
@@ -70,6 +93,15 @@ impl LcStore {
         store
     }
 
+    /// Puts the clock relay on the socket every client dials, the server moved behind it, so no
+    /// read or write is answered by how long the host took.
+    fn front(&self) {
+        let upstream = self.socket.with_extension("served");
+        std::fs::rename(&self.socket, &upstream).expect("the server's socket");
+        let cuts = Cuts::new(Signal::new(Vec::new()));
+        clock_relay::front(&self.socket, upstream, cuts, clock_relay::CAP);
+    }
+
     fn serve(&mut self, now: Option<u64>) {
         let mut command = self.command(&["serve"]);
         if let Some(now) = now {
@@ -95,6 +127,7 @@ impl LcStore {
         }
         std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
         self.child = Some(child);
+        self.front();
     }
 
     /// Serves the same store again with its clock pinned at `now` epoch seconds, so what it holds
@@ -104,12 +137,18 @@ impl LcStore {
             let _ = child.kill();
             let _ = child.wait();
         }
+        std::fs::remove_file(&self.socket).expect("the served socket");
         self.serve(Some(now));
     }
 
     /// The config the store is served under, for another program that reads it.
     pub fn toml(&self) -> &Path {
         &self.toml
+    }
+
+    /// Stops the server's process until the answer drops: a host that gives it no time.
+    pub fn stall(&self) -> Stalled {
+        Stalled::stop(self.child.as_ref().expect("a served store").id() as i32)
     }
 
     /// The socket the store is served on.
