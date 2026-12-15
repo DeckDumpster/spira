@@ -18,6 +18,8 @@ const NOW_S: u64 = 7;
 struct Duties {
     made: Mutex<Vec<Vec<String>>>,
     refuse_text_containing: Mutex<Option<String>>,
+    /// Duties already held: state, text, opened_at.
+    held: Mutex<Vec<(String, String, u64)>>,
 }
 
 impl Duties {
@@ -67,10 +69,16 @@ impl Transport for Duties {
             }
             "list-duties" => {
                 let state = flag(argv, "--state");
+                let held = self.held.lock().unwrap();
                 let rows: Vec<_> = made
                     .iter()
                     .filter(|_| state == "WAITING")
                     .map(|a| serde_json::json!({ "text": flag(a, "--text"), "opened_at": NOW_S }))
+                    .chain(
+                        held.iter()
+                            .filter(|h| h.0 == state)
+                            .map(|h| serde_json::json!({ "text": h.1, "opened_at": h.2 })),
+                    )
                     .collect();
                 ok(serde_json::json!({ "duties": rows, "next": null }).to_string())
             }
@@ -486,4 +494,30 @@ fn the_civil_date_of_an_approval_is_its_utc_calendar_day() {
     assert_eq!(civil_date(0), "1970-01-01");
     assert_eq!(civil_date(1_797_206_400), "2026-12-14");
     assert_eq!(civil_date(1_709_164_800), "2024-02-29");
+}
+
+#[test_id(tdr0014)]
+#[test]
+fn a_pair_of_an_earlier_review_does_not_stand_for_this_approval_but_one_since_closed_does() {
+    let f = fx();
+    let held = |state: &str, at: u64| {
+        ["File", "Land"].map(|v| {
+            (
+                state.to_string(),
+                format!("{v} every item of {PAGE} (approved 1969-12-31)"),
+                at,
+            )
+        })
+    };
+    f.duties.held.lock().unwrap().extend(held("DONE", 0));
+    assert_eq!(approved(&f).code, 0);
+    assert_eq!(f.duties.made().len(), 2, "the old pair was a review ago");
+
+    let g = fx();
+    g.duties.held.lock().unwrap().extend(held("DONE", NOW_S));
+    assert_eq!(approved(&g).code, 0);
+    assert!(
+        g.duties.made().is_empty(),
+        "a pair closed on his grant is still this approval's"
+    );
 }
