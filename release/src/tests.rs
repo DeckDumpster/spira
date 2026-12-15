@@ -11806,10 +11806,10 @@ fn a_build_without_a_baseline_refuses_every_clash_as_the_candidates() {
     };
     let r = crate::build::build(&world.cfg, &world._git, &cargo, &o).unwrap_err();
     assert!(
-}
         !r.host_conflict && r.why.contains("would shadow system commands"),
         "{r}"
     );
+}
 
 // ---------------------------------------------------------------- bind
 
