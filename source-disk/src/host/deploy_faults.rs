@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use deciders::deploy_fault_check::{host_failed_units, Cause, Fault, Marker, Repo, Seen, Standing};
+use deciders::deploy_fault_check::{
+    host_failed_units, Band, BandRead, Cause, Fault, Marker, Repo, Seen, Standing,
+};
 use runtime::units::{UnitHandle, UnitState, Units};
 use spira_config::bounded::Counted as _;
 use spira_config::input_hash::sha256_hex;
@@ -216,6 +218,18 @@ fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault
     }
 }
 
+fn band(run: &Path) -> BandRead {
+    match spira_config::holds::read_band(run) {
+        spira_config::holds::BandRead::Band(b) => BandRead::Band(Band {
+            cpu: b.cpu,
+            io: b.io,
+            cpu_over: b.cpu_over,
+            io_over: b.io_over,
+        }),
+        spira_config::holds::BandRead::Unreadable(why) => BandRead::Unreadable(why),
+    }
+}
+
 pub fn read(env: &Env) -> Result<String, String> {
     let queue_dir = PathBuf::from((env.cfg)("SPIRA_QUEUE_DIR")?);
     let release_bin = match (env.getenv)("SPIRA_RELEASE_BIN") {
@@ -260,6 +274,7 @@ pub fn read(env: &Env) -> Result<String, String> {
         FACT,
         &Seen {
             repos,
+            band: band(&ctx.run),
             retry_secs: number("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800),
             build_timeout_secs: number("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64,
             release_bin: ctx.release_bin.clone(),
@@ -293,6 +308,36 @@ mod tests {
             Cause::parse(release::machine::Cause::StoreCannotTell.as_str()),
             Some(Cause::StoreCannotTell)
         );
+    }
+
+    #[test_id(tm7q2xf)]
+    #[test]
+    fn a_manager_timeout_cause_reads_and_the_band_is_read_from_the_run_directory() {
+        let status = serde_json::json!({"current": "c0", "releases": [
+            {"sha": "h1", "state": "rolled_back", "cause": "manager_timed_out"},
+        ]});
+        assert_eq!(head_status(&status, "h1").2, Some(Cause::ManagerTimedOut));
+        let dir = testkit::TempDir::new("source-deploy-band");
+        std::fs::create_dir(dir.path().join("conditions")).unwrap();
+        std::fs::write(
+            spira_config::holds::band_path(dir.path()),
+            r#"{"cpu":70.0,"io":1.0,"cpu_over":true,"io_over":false,"at":5}"#,
+        )
+        .unwrap();
+        let BandRead::Band(b) = band(dir.path()) else {
+            panic!()
+        };
+        assert!(b.cpu_over && !b.io_over && b.cpu == 70.0);
+        assert!(matches!(
+            band(&dir.path().join("none")),
+            BandRead::Unreadable(_)
+        ));
+        for c in [
+            release::machine::Cause::StoreCannotTell,
+            release::machine::Cause::ManagerTimedOut,
+        ] {
+            assert!(Cause::parse(c.as_str()).is_some(), "{}", c.as_str());
+        }
     }
 
     #[test_id(tp5eq8m)]
