@@ -897,6 +897,21 @@ fn config_resolve(d: &Drill) {
     set.quiet(UID, "an old failure");
 }
 
+fn unit_drift(d: &Drill) {
+    const UID: &str = "spira-unit-drift";
+    let held = |set: &Set, evaluations: u64| {
+        for n in 0..evaluations {
+            set.sample(n * EVERY + 10, "spira_unit_drift_unshipped", 1.0, &[]);
+        }
+    };
+    let set = d.set();
+    held(&set, 7);
+    set.fires(UID, &[], "sop-unit-drift-deliberate-local-units");
+    let set = d.set();
+    held(&set, 6);
+    set.quiet(UID, "one evaluation short of 30 minutes");
+}
+
 /// The store rule fires only on an evaluation error, so a store that answers leaves it quiet.
 fn metrics_store(d: &Drill) {
     d.set()
@@ -1093,7 +1108,7 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
             (uid.to_string(), read_rule(uid, rule))
         })
         .collect();
-    let Some((_vm, drill)) = drill(rules) else {
+    let Some((vm, drill)) = drill(rules) else {
         return;
     };
     release_runs(&drill);
@@ -1104,4 +1119,7 @@ fn each_runbook_rule_fires_on_its_condition_with_its_runbook_and_not_otherwise()
     store_requests(&drill);
     config_resolve(&drill);
     metrics_store(&drill);
+    unit_drift(&drill);
+    drop(vm);
+    assert!(!drill.fires_store_down("spira-unit-drift"));
 }

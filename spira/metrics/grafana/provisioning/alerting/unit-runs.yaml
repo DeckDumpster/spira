@@ -34,3 +34,33 @@ groups:
         annotations:
           summary: 'a run of {{ $labels.unit }} timed out'
           runbook: sop-fenced-unit-timeout-host-contention
+      - uid: spira-unit-drift
+        title: Installed unit files the install does not ship
+        condition: C
+        noDataState: OK
+        execErrState: OK
+        # A just-landed unit gets this long to reach its release.
+        for: 30m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(last_over_time(spira_unit_drift_unshipped[10m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+          spira_rule: spira-unit-drift
+          spira_escalate_after: 1h
+        annotations:
+          summary: '{{ $values.A.Value }} installed unit files are ones the install does not ship'
+          runbook: sop-unit-drift-deliberate-local-units
