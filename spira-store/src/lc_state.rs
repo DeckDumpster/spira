@@ -92,6 +92,8 @@ pub struct Row {
     pub red_deny: Option<String>,
     /// The launch profile the row's sessions run on, as the lifecycle machine recorded it.
     pub launch: Option<lifecycle::bead::LaunchAssignment>,
+    /// Set for an item whose tips wait on an issue-match verdict.
+    pub issue_match: Option<lifecycle::bead::IssueMatch>,
 }
 
 impl Row {
@@ -220,6 +222,19 @@ fn launch(v: Option<&Value>) -> Result<Option<lifecycle::bead::LaunchAssignment>
     }
 }
 
+/// An object, or the same as a JSON string: the two ways a column is printed.
+pub fn issue_match(v: Option<&Value>) -> Result<Option<lifecycle::bead::IssueMatch>, String> {
+    let parsed = match v {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) if s.is_empty() => return Ok(None),
+        Some(Value::String(s)) => serde_json::from_str(s),
+        Some(o) => serde_json::from_value(o.clone()),
+    };
+    parsed
+        .map(Some)
+        .map_err(|e| format!("issue_match is not a match record: {e}"))
+}
+
 pub fn row_of(r: &Value) -> Result<Row, String> {
     let id = scalar(r.get("bead_id")).unwrap_or_default();
     let at = |e: String| format!("{id}: {e}");
@@ -241,6 +256,7 @@ pub fn row_of(r: &Value) -> Result<Row, String> {
         tip: scalar(r.get("tip")).filter(|x| !x.is_empty()),
         red_deny: scalar(r.get("red_deny")).filter(|x| !x.is_empty()),
         launch: launch(r.get("launch")).map_err(at)?,
+        issue_match: issue_match(r.get("issue_match")).map_err(at)?,
         bead_id: id,
     })
 }

@@ -34,6 +34,10 @@ pub trait Git {
     fn branch_exists(&self, repo: &Path, branch: &str) -> bool;
     fn rev_parse(&self, repo: &Path, rev: &str) -> Option<String>;
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool;
+    /// Whether merging `tip` into `base` conflicts. `true` where it cannot be told.
+    fn conflicts(&self, _repo: &Path, _base: &str, _tip: &str) -> bool {
+        true
+    }
     /// lib.sh `content_on_base`: the base already holds every change on the branch.
     fn content_on_base(&self, repo: &Path, branch: &str, base: &str) -> bool;
     /// `rev-list --count <range>`; None when it cannot be taken.

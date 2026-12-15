@@ -104,6 +104,12 @@ fn admit(
             {
                 skips.push(super::round::submitted_hold(&r, &m.id, by).unwrap_or_default())
             }
+            Some(r) if r.tip.as_deref().and_then(|t| r.match_owed(t)).is_some() => skips.push(
+                r.tip
+                    .as_deref()
+                    .and_then(|t| r.match_owed(t))
+                    .unwrap_or_default(),
+            ),
             Some(r) => match r.tip.filter(|t| !t.is_empty()) {
                 Some(tip) if tip.starts_with(&m.tip) => {
                     if r.state == "SUBMITTED" {

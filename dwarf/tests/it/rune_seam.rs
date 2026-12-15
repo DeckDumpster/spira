@@ -14,6 +14,7 @@ fn shipped_through_the_seam(name: &str) -> (Rune, Vec<String>) {
         "SKULD",
         "SOURCE_CHECK",
         "STEWARD",
+        "ISSUE_MATCH",
     ]
     .map(|l| format!("SPIRA_{l}_LABEL=x\n"))
     .concat();
@@ -42,7 +43,13 @@ fn shipped_through_the_seam(name: &str) -> (Rune, Vec<String>) {
 #[test_id(te0juwr)]
 #[test]
 fn a_bead_session_of_an_enforced_rune_is_launched_refusing_what_it_does_not_list() {
-    for name in ["root-cause", "skuld", "source-check", "steward"] {
+    for name in [
+        "issue-match",
+        "root-cause",
+        "skuld",
+        "source-check",
+        "steward",
+    ] {
         let (rune, argv) = shipped_through_the_seam(name);
         assert!(
             argv.windows(2)
@@ -68,7 +75,13 @@ fn a_bead_session_of_an_enforced_rune_is_launched_refusing_what_it_does_not_list
 #[test_id(t5dz1r9)]
 #[test]
 fn an_enforced_rune_can_say_why_it_cannot_deliver() {
-    for name in ["root-cause", "skuld", "source-check", "steward"] {
+    for name in [
+        "issue-match",
+        "root-cause",
+        "skuld",
+        "source-check",
+        "steward",
+    ] {
         let (rune, _) = shipped_through_the_seam(name);
         assert!(
             rune.tools
@@ -91,7 +104,8 @@ const SCRATCH: &str = "srv/run/scratch/sp-a";
 /// The longest Bash command an enforced session was seen to run.
 const ANALYSABLE: usize = 9_910;
 const BODY_LEN: usize = 20_000;
-const PRESCRIBED: [(&str, &str); 5] = [
+const PRESCRIBED: [(&str, &str); 6] = [
+    ("issue-match", "work issue-match differences "),
     ("skuld", "work note "),
     ("root-cause", "work note "),
     ("steward", "work verdict "),

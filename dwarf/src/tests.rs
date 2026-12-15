@@ -6148,6 +6148,26 @@ pub(crate) mod verdict_run {
         {"id":"sp-first","description":"the request","created_at":"1"}
     ]"#;
 
+    #[test_id(thfo7zk)]
+    #[test]
+    fn both_prompts_written_for_an_item_naming_images_carry_the_match_rule() {
+        let row = serde_json::json!({"id": "sp-x", "external_ref": "github:o/r#1", "description": "![a](https://x/a.png)"}).to_string();
+        // The builder's prompt is the static one; a spike builds from the item's body.
+        for (name, leaned) in [("builder", true), ("spike", false)] {
+            let row = row.clone();
+            let rune = Rune::from_vars(name, &Default::default());
+            let told = rendered_task(&BlockedLc("sp-dep"), "spira", rune, |r| {
+                r.s.claimed_raw = row;
+                std::fs::write(r.home().join(format!("runes/{name}.md")), "{{BEAD}}").unwrap();
+                match leaned {
+                    true => r.write_static_prompt(Path::new("w"), "", "", ""),
+                    false => r.write_prompt(Path::new("w"), 0, "", "", "", &[]),
+                }
+            });
+            assert!(told.contains(::bead::issue::MATCH_RULE), "{name}: {told}");
+        }
+    }
+
     fn skuld_task(bd: &'static Requests, id: &str, description: &str) -> String {
         let row = serde_json::json!({"id": id, "description": description});
         skuld_task_of(bd, id, row.to_string())

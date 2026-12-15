@@ -5177,3 +5177,19 @@ fn certify_by_queue_submit_walks_an_unclaimed_rework_bead_but_never_back_to_its_
     assert_eq!(a.code, REFUSED, "{}", a.stderr);
     assert_eq!(f.state("sp-ej"), "REWORK");
 }
+
+#[test_id(trp3rnp)]
+#[test]
+fn a_certified_tip_held_for_a_match_is_reopened_without_entering_delivery() {
+    let mut f = Fake::default();
+    let row = f.bead("sp-o", BeadState::Certified);
+    row.tip = Some(RESUBMITTED.into());
+    row.holds.insert(HoldKind::IssueMatch);
+    let a = reopen_cmd(
+        &v(&["sp-o", "rework", "dwarf-1"]),
+        &mut f,
+        &mut FakeBd::default(),
+    );
+    assert_eq!(a.code, APPLIED, "{}", a.stderr);
+    assert_eq!(f.beads["sp-o"].state, BeadState::Rework);
+}

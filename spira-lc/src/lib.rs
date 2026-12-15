@@ -228,6 +228,7 @@ mod facts;
 mod followups;
 mod git_evidence;
 mod gitobj;
+mod issue_match;
 mod journal;
 mod mend_watch;
 mod mending;
@@ -532,6 +533,9 @@ pub fn run_cli() -> i32 {
                 );
             }
             Ok(client::Route::Direct) => {
+                if let Some(refusal) = issue_match::before_move(&args) {
+                    return emit(&args[1..], refusal);
+                }
                 let ports = composed::Ports {
                     m: &mut Live,
                     bd: &mut bd::LiveBd,

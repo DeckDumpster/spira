@@ -228,6 +228,9 @@ pub struct BeadRow {
     /// The lifecycle row's holds; any kind but manual stops its gate.
     #[serde(default)]
     pub holds: Vec<String>,
+    /// Set for an item whose tips wait on an issue-match verdict.
+    #[serde(default)]
+    pub issue_match: Option<lifecycle::bead::IssueMatch>,
     /// The lifecycle row's reason: a timed `wait` hold's `snooze-until:<epoch>` lives here.
     #[serde(default)]
     pub reason: Option<String>,
@@ -343,6 +346,7 @@ impl BeadRow {
             notes,
             express: false,
             holds: Vec::new(),
+            issue_match: None,
             reason: None,
             red: None,
         })

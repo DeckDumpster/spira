@@ -69,6 +69,11 @@ amendments that were held. It writes nothing to the brief, and no verdict of the
 Exit 3: refused, naming the exit (nothing held by the source check, an empty why, no authority). Exit 2: could
 not tell; if the overrule was already recorded, running it again finishes it.
 
+`steward render <repo> spira/<item>@<tip> <url-path> --width <css-px>` captures one URL path of an item's tip at
+one width through the same path, keeps it in `<run>/shots/match.<item>.<page>-<width>/<tip>/` and prints the
+file. It is what the issue-match pass compares with the images of an item's issue; it records no screen capture.
+It exits as `look` does.
+
 ## Drafts
 
 No Skuld draft takes a steward verdict: `work done` files no pass for a request and `bead file

@@ -491,7 +491,7 @@ pub fn foreign_bead_reference<'a>(
             continue;
         }
         // A verdict's title, quote and reasons are a draft's words, which may name any item.
-        if !matches!(verb, "verdict" | "source-verdict")
+        if !matches!(verb, "verdict" | "source-verdict" | "issue-match")
             && looks_like_bead_id(prefix, a)
             && !a.eq_ignore_ascii_case(bound)
         {
@@ -530,6 +530,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "cite-check",
     "verdict",
     "source-verdict",
+    "issue-match",
 ];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
@@ -578,6 +579,7 @@ pub const VERBS: &[&str] = &[
     "cite-check",
     "verdict",
     "source-verdict",
+    "issue-match",
     "ask",
     "read",
     "list",
@@ -1110,7 +1112,12 @@ pub fn gather_body(
 ) -> Result<(Vec<String>, Option<String>), String> {
     match verb {
         "mender" => collect_mender_body(args, read_stdin),
-        "source-verdict" if matches!(args.first().map(String::as_str), Some("match" | "gaps")) => {
+        "source-verdict" | "issue-match"
+            if matches!(
+                args.first().map(String::as_str),
+                Some("match" | "gaps" | "none" | "differences" | "cannot-check")
+            ) =>
+        {
             let mut args = args.to_vec();
             if !args.iter().any(|a| FILE_FLAGS.contains(&a.as_str())) {
                 args.retain(|a| a != "-");
@@ -1211,7 +1218,7 @@ pub fn build_request_in(
     let mut req = vec!["work".to_string(), bound.to_string(), verb.to_string()];
     match verb {
         "show" => {}
-        "note" | "cite-check" | "verdict" | "source-verdict" => {
+        "note" | "cite-check" | "verdict" | "source-verdict" | "issue-match" => {
             req.extend(verb_args.iter().cloned());
             if verb == "note" {
                 req.extend(["--writer".to_string(), "session".to_string()]);
@@ -1219,7 +1226,7 @@ pub fn build_request_in(
             if let Some(b) = body {
                 req.extend(["--stdin".to_string(), b.to_string()]);
             }
-            if matches!(verb, "verdict" | "source-verdict") {
+            if matches!(verb, "verdict" | "source-verdict" | "issue-match") {
                 req.extend(["--actor".to_string(), actor.to_string()]);
             }
         }

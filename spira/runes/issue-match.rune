@@ -1,0 +1,34 @@
+# issue-match.rune — Issue-match: renders a submitted tip beside the images of its operator's issue
+# and records every difference. Woken by a pass bead, never by plan work.
+
+RUNE_NAME=issue-match
+RUNE_DESC="Issue-match — compares a submitted tip's renders with the issue's images; never edits or files"
+
+# The partition is the issue-match label alone: a session that matched the plan label would be a
+# second builder.
+RUNE_LABELS="${SPIRA_SCOPE_LABEL:+$SPIRA_SCOPE_LABEL,}$SPIRA_ISSUE_MATCH_LABEL"
+RUNE_EXCLUDE_LABELS="$SPIRA_CI_LABEL"
+
+RUNE_MEMORY_PREFIXES="law-"
+RUNE_STATUTE_CORE="law-an-issues-own-artifacts-are-what-is-built,law-ui-changes-need-screenshots,law-a-control-that-cannot-check-must-refuse"
+
+# SEED ONLY: the live value is persona.issue-match.model, resolved by lib.sh's persona_model.
+RUNE_MODEL=claude-opus-5-5
+
+RUNE_REACTIVE=1
+
+RUNE_TIMEOUT_SECONDS=1800
+RUNE_LEASE_MINUTES=35
+RUNE_HEARTBEAT_SECONDS=30
+
+# Read-only: it reads the item's images and its renders and records one verdict. No forge
+# credential, no filing verb, no file write but the session scratch its rows are read from.
+RUNE_PERMISSIONS=enforced
+RUNE_TOOLS="Bash(work ack *),Bash(work logs*),Bash(work issue-match*),Bash(work show*),Bash(work note*),Bash(work ask*),Bash(work blocked*),Bash(work done*),Bash(work law*),Bash(work * --help),Bash(steward render *),Bash(git cat-file -p *),Bash(git grep -e *),Bash(git status*),Bash(git ls-tree*),Bash(git rev-parse*),Bash(cat *),Bash(head *),Bash(ls *),Bash(grep *),Read,Glob,Grep,TodoWrite,Edit(/{{SCRATCH}}/**)"
+RUNE_DENIED_TOOLS="Bash(git* -O*),Bash(git*--op*),Bash(git*--out*),Bash(git log*),Bash(git diff*),Bash(git blame*),Bash(git show*)"
+RUNE_PROJECT_INSTRUCTIONS=none
+
+RUNE_SYSTEM_PROMPT=replace
+
+# The states a bead claimed by this rune may leave WORKING for; spira-lc refuses any other.
+RUNE_WORKING_EXITS="DONE ask park hold"
