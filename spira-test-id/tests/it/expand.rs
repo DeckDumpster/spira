@@ -1,8 +1,5 @@
 //! The attribute on a well-formed id.
 
-#[macro_use]
-extern crate spira_test_id;
-
 #[test_id(to2hwmc)]
 #[test]
 fn a_test_is_listed_under_its_name_and_its_id() {

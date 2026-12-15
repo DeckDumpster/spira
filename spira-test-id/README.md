@@ -80,15 +80,15 @@ dependency. It builds with Rust 1.82 or newer and needs nothing but the package 
 
 ## How it is tested
 
-Three test files under `tests/`, built only with the `integration` feature because a proc-macro library's own
+One test target, `tests/it`, with three modules, built only with the `integration` feature because a proc-macro library's own
 test binary cannot load the macro, and carried in the package so they run in its unpacked directory
 (`cargo test --features integration`):
 
-- `tests/id.rs` includes `src/id.rs` and checks that `check_id` accepts a well-formed id and refuses a wrong
+- `id` includes `src/id.rs` and checks that `check_id` accepts a well-formed id and refuses a wrong
   length, a missing leading `t` and an upper-case or other character, each with `GRAMMAR` in the message.
-- `tests/expand.rs` applies the attribute to a plain test, one under `#[should_panic]` and one returning a
+- `expand` applies the attribute to a plain test, one under `#[should_panic]` and one returning a
   `Result`, and asserts the `name::id` module shape.
-- `tests/refuse.rs` builds a crate that depends on this package with cargo: a well-formed id compiles, and a
+- `refuse` builds a crate that depends on this package with cargo: a well-formed id compiles, and a
   malformed one fails to compile with the grammar in the error.
 
 `testkit`'s integration target packages this crate and `spira-test-support`, unpacks both in an empty directory

@@ -19,16 +19,6 @@ proc-macro = true
 test = false
 
 [[test]]
-name = "id"
-path = "tests/id.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "expand"
-path = "tests/expand.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "refuse"
-path = "tests/refuse.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]

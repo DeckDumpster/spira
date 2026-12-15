@@ -3,9 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[macro_use]
-extern crate spira_test_id;
-
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

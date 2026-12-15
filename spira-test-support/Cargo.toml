@@ -14,5 +14,8 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 [package.metadata.spira]
 platform = "linux"
 
+[features]
+integration = []
+
 [dependencies]
 libc = "0.2"

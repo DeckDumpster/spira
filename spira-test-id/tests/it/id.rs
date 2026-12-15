@@ -1,9 +1,6 @@
 //! The id rule, included as the source file the package carries.
 
-#[macro_use]
-extern crate spira_test_id;
-
-#[path = "../src/id.rs"]
+#[path = "../../src/id.rs"]
 mod id;
 
 use id::{check_id, GRAMMAR};
