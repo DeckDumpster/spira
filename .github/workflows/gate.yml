@@ -150,7 +150,7 @@ jobs:
           fetch-tags: true
       - name: State the release run
         # The Concierge's release-run event reads this typed notice; see forge-wakes.md.
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cut == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cut }}
         run: echo '::notice title=spira-release::{"kind":"cut"}'
       - name: Select suites
         id: sel
