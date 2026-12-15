@@ -157,6 +157,8 @@ pub enum AttemptEvent {
     Release { by: String, why: String },
     /// A completed result is owed to this attempt.
     Owed,
+    /// The sync answered known invalid output: no completed result is owed.
+    Disown,
     /// The invocation ended and the result's sync has not settled: the attempt waits as pending.
     Pend,
     /// Home learned the tip the invocation ended at.
@@ -178,6 +180,7 @@ impl AttemptEvent {
             AttemptEvent::Await { .. } => "Await",
             AttemptEvent::Release { .. } => "Release",
             AttemptEvent::Owed => "Owed",
+            AttemptEvent::Disown => "Disown",
             AttemptEvent::Pend => "Pend",
             AttemptEvent::Tip { .. } => "Tip",
             AttemptEvent::Synced => "Synced",
@@ -243,6 +246,7 @@ pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
                     .is_some_and(|o| o.starts_with(RELEASED))
         }
         AttemptEvent::Owed => row.owed,
+        AttemptEvent::Disown => !row.owed,
         AttemptEvent::Pend => row.state == AttemptState::Pending,
         AttemptEvent::Tip { tip } => row.tip.as_deref() == Some(tip),
         AttemptEvent::Synced => row.synced,
@@ -307,6 +311,13 @@ pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptR
                 });
             }
             next.owed = true;
+        }
+        AttemptEvent::Disown => {
+            refuse_terminal(row)?;
+            next.owed = false;
+            if row.state == AttemptState::Pending {
+                next.state = AttemptState::Running;
+            }
         }
         AttemptEvent::Pend => {
             refuse_terminal(row)?;
@@ -484,6 +495,19 @@ mod tests {
     }
 
     #[test_id(tk9lyqe)]
+    #[test]
+    fn a_known_invalid_sync_disowns_the_result_so_nothing_stays_pending() {
+        let pending = apply(&owed_and_ended(), &AttemptEvent::Pend).unwrap();
+        let disowned = apply(&pending, &AttemptEvent::Disown).unwrap();
+        assert!(!disowned.owed && disowned.state == AttemptState::Running);
+        assert!(repeats(&disowned, &AttemptEvent::Disown));
+        assert_eq!(
+            apply(&disowned, &AttemptEvent::Pend),
+            Err(AttemptRefusal::NotPendable)
+        );
+    }
+
+    #[test_id(tq59aj9)]
     #[test]
     fn the_tip_is_recorded_once_and_a_different_one_is_refused_never_replaced() {
         let r = apply(&row(), &AttemptEvent::Tip { tip: "aaa".into() }).unwrap();

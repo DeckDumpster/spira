@@ -647,6 +647,7 @@ impl Run<'_> {
             session_started: self.s.session_started,
             harness_red: self.s.harness_red.is_some(),
             lease_refused: self.s.lease_refused.is_some(),
+            result_pending: self.s.result_pending.is_some(),
             ..Default::default()
         };
         let (mut reset, mut thrash_note, mut thrash_tip, mut streak) =
@@ -967,6 +968,14 @@ impl Run<'_> {
                 self.note("Yield-headless: the session ended its turn waiting for a background task notification. This session runs headless — there is no notification channel, so the session terminated and its background tasks were killed. Attempt charged; commit before any long step rather than backgrounding and yielding.");
                 self.log(&format!("{f}: {id} yield-headless — ended turn waiting for background task, attempt charged"));
                 self.release();
+                return self.finish(rc, &status);
+            }
+            NoteKey::ResultPending => {
+                let why = self.s.result_pending.clone().unwrap_or_default();
+                self.note(&format!("The session's result could not be synced to Home ({why}); its attempt holds it pending under the same claim and the harness imports and submits it once the sync settles. The item is not released and no attempt is charged."));
+                self.log(&format!(
+                    "{f}: {id} result pending — {why}; claim kept, no attempt charged"
+                ));
                 return self.finish(rc, &status);
             }
             NoteKey::LeaseRefused => {

@@ -33,6 +33,7 @@ pub struct Stop {
     pub harness_wait: AtomicI64,
     sent_back: std::sync::Mutex<Option<String>>,
     executor_failure: std::sync::Mutex<Option<String>>,
+    result_pending: std::sync::Mutex<Option<String>>,
     signaller: Signaller,
 }
 
@@ -79,6 +80,19 @@ impl Stop {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| why.to_string());
+    }
+    /// The session's completed result could not be synced to Home: the attempt waits as pending.
+    pub fn hold_result_pending(&self, why: &str) {
+        self.result_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| why.to_string());
+    }
+    pub fn result_pending(&self) -> Option<String> {
+        self.result_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn executor_failure(&self) -> Option<String> {
         self.executor_failure
