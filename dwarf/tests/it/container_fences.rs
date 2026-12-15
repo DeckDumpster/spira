@@ -26,6 +26,11 @@ const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
 [ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
+if [ "$1" = alert-routes ]; then
+    while [ $# -gt 0 ]; do case "$1" in --provisioning) from="$2" ;; --out) out="$2" ;; esac; shift; done
+    cp -r "$from" "$out"
+    exit
+fi
 if [ "${2:-}" = --follow ]; then
     finished="" listening=""
     : > "$3"
