@@ -5136,6 +5136,12 @@ pub fn exec(id: &str) -> (i32, String) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: work-exec {id}: {e}")),
     };
+    if request.ask.is_some() {
+        let (held, said) = call(&["work-request", "fence", id]);
+        if held != 0 {
+            return (held, said);
+        }
+    }
     let (code, out) = run_recorded(&request);
     let answer = request.ask.as_ref().map(|_| match code {
         0 => "applied",

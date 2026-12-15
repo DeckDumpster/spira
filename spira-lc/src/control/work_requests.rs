@@ -397,16 +397,17 @@ impl<B: Backend> Store<B> {
     }
 }
 
-/// A queued submit ask whose claim a later one has taken over is finished refused as stale, and
-/// the caller told, so the scheduler never starts it. `None` when the request may be taken.
+/// A submit ask's request in `state` whose claim a later one has taken over is finished refused
+/// as stale, and the caller told, so the scheduler never starts or goes on with it. `None` when the request may be taken.
 fn stale_fence<B: Backend>(
     store: &Store<B>,
     id: &str,
+    state: &str,
     base: &str,
     now: i64,
 ) -> Option<(i32, String)> {
     let request = store.work_request(id).ok().flatten()?;
-    let ask = request.ask.as_ref().filter(|_| request.state == QUEUED)?;
+    let ask = request.ask.as_ref().filter(|_| request.state == state)?;
     let claimed = store.claim_rev(&request.bead).ok().flatten()?;
     if claimed <= ask.fence.main {
         return None;
@@ -427,7 +428,7 @@ fn shown(r: &WorkRequest) -> String {
     serde_json::to_string(r).unwrap_or_default()
 }
 
-/// `work-request put|take|finish|show|list`: JSON on every path; exit 2 ("cannot tell") with the
+/// `work-request put|take|fence|finish|show|list`: JSON on every path; exit 2 ("cannot tell") with the
 /// reason, 3 for a take or finish the request's state refuses.
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) -> (i32, String) {
     let cannot = |e: String| (CANNOT_TELL, format!("cannot tell: {VERB}: {e}"));
@@ -478,7 +479,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                 Ok(i) => i,
                 Err(e) => return cannot(e),
             };
-            if let Some(stale) = stale_fence(store, &id, base, now) {
+            if let Some(stale) = stale_fence(store, &id, QUEUED, base, now) {
                 return stale;
             }
             match store.take_work_request(&id, now, base) {
@@ -491,6 +492,14 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                 Ok(Take::Absent) => (REFUSED, format!("refused: {VERB} {id}: no such request")),
                 Err(e) => cannot(e.to_string()),
             }
+        }
+        Some("fence") => {
+            let id = match id() {
+                Ok(i) => i,
+                Err(e) => return cannot(e),
+            };
+            stale_fence(store, &id, RUNNING, base, now)
+                .unwrap_or((0, format!("{VERB} {id}: its claim fence holds")))
         }
         Some("finish") => {
             let id = match id() {
@@ -535,7 +544,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             },
             _ => cannot("list needs --state queued|running".into()),
         },
-        other => cannot(format!("{other:?} is not put, take, finish, show or list")),
+        other => cannot(format!(
+            "{other:?} is not put, take, fence, finish, show or list"
+        )),
     }
 }
 

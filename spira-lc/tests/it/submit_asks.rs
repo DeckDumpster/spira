@@ -250,7 +250,11 @@ fn a_queued_submit_whose_claim_a_successor_took_is_refused_as_stale_and_changes_
     let id = rig.send()["receipt"].as_str().unwrap().to_string();
     rig.event("holder-1", json!("Release"), None);
     rig.claim("holder-2", false);
-    let before = rig.json(&["show", "sp-a"]);
+    let standing = |rig: &Rig| {
+        let shown = rig.json(&["show", "sp-a"]);
+        ["state", "holder", "version", "tip", "holds"].map(|k| shown["bead"][k].clone())
+    };
+    let before = standing(&rig);
     let (code, said) = rig.lc(&["work-request", "take", &id, "--actor", "spira-runtime"]);
     assert_eq!(code, 3, "{said}");
     assert!(said.contains("stale"), "{said}");
@@ -267,4 +271,82 @@ fn a_queued_submit_whose_claim_a_successor_took_is_refused_as_stale_and_changes_
         "the successor's claim is untouched"
     );
     assert_eq!(rig.send()["state"], "refused");
+}
+
+#[test_id(td4v1ke)]
+#[test]
+fn a_submit_relayed_with_an_ask_identity_is_recorded_once_whatever_request_id_it_carries() {
+    let rig = Rig::new(FakeControl::RUNNING);
+    rig.ask();
+    let submit = |request_id: &str| {
+        let head = json!({
+            "argv": ["work", "sp-a", "submit", "--ask-attempt", rig.attempt, "--ask-id", "ask-1",
+                     "--tip", TIP, "--actor", "builder"],
+            "request_id": request_id,
+        });
+        let mut s = UnixStream::connect(&rig.w.socket).unwrap();
+        s.write_all(format!("{head}\n").as_bytes()).unwrap();
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).unwrap();
+        buf.split_once('\n').unwrap().1.to_string()
+    };
+    let first = submit("req-1");
+    assert!(first.starts_with("queued wr-"), "{first}");
+    assert_eq!(
+        submit("req-2"),
+        first,
+        "a replay under another id is the same request"
+    );
+    assert_eq!(rig.queued(), 1);
+}
+
+#[test_id(tz9m5qx)]
+#[test]
+fn a_submit_of_another_tip_or_under_another_claim_never_settles_an_undecided_ask() {
+    let rig = Rig::new(FakeControl::RUNNING);
+    rig.ask();
+    let first = rig.send()["receipt"].as_str().unwrap().to_string();
+    rig.finish(&first, "124", "undecided");
+    rig.event(
+        "holder-1",
+        json!({"Submit": {"tip": "2222222222222222222222222222222222222222"}}),
+        None,
+    );
+    let sent = rig.send();
+    assert_eq!(
+        sent["state"], "unapplied",
+        "another tip is not this ask's submit: {sent}"
+    );
+    assert_ne!(sent["receipt"], first.as_str());
+
+    let rig = Rig::new(FakeControl::RUNNING);
+    rig.ask();
+    let first = rig.send()["receipt"].as_str().unwrap().to_string();
+    rig.finish(&first, "124", "undecided");
+    rig.event("holder-1", json!("Release"), None);
+    rig.claim("holder-2", false);
+    rig.event("holder-2", json!({"Submit": {"tip": TIP}}), None);
+    let sent = rig.send();
+    assert_eq!(
+        sent["state"], "unapplied",
+        "a successor's submit is not this ask's: {sent}"
+    );
+}
+
+#[test_id(tc7r2sf)]
+#[test]
+fn a_running_request_whose_claim_a_successor_took_is_finished_refused_by_the_fence_check() {
+    let rig = Rig::new(FakeControl::RUNNING);
+    rig.ask();
+    let id = rig.send()["receipt"].as_str().unwrap().to_string();
+    let (taken, said) = rig.lc(&["work-request", "take", &id, "--actor", "spira-runtime"]);
+    assert_eq!(taken, 0, "{said}");
+    assert_eq!(rig.lc(&["work-request", "fence", &id]).0, 0);
+    rig.event("holder-1", json!("Release"), None);
+    rig.claim("holder-2", false);
+    let (code, said) = rig.lc(&["work-request", "fence", &id]);
+    assert_eq!(code, 3, "{said}");
+    let (_, shown) = rig.lc(&["work-request", "show", &id]);
+    let request: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(request["answer"], "refused");
 }

@@ -23,7 +23,11 @@ pub(crate) struct Rig {
 }
 
 pub(crate) fn rig() -> Rig {
-    let store = LcStore::serving("host-attempts");
+    rig_with(&[])
+}
+
+pub(crate) fn rig_with(extra: &[(&str, &str)]) -> Rig {
+    let store = LcStore::serving_with("host-attempts", extra);
     let root = testkit::TempDir::new("host-attempts-rig");
     let adapter = root.join("adapter");
     std::fs::create_dir_all(&adapter).unwrap();
