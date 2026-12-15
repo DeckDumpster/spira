@@ -8,7 +8,8 @@
 //!                                       also refuses a [spira] with no id_prefix (sp-k6m1m)
 //!                                       and, one line each, every key `resolve` would
 //!                                       refuse as not declared
-//!   spira-config get <dotted.path>      one value read out of the document
+//!   spira-config get <dotted.path>      one value read out of the document; exit 1 with no
+//!                                       output when it is not set (not counted as a failure)
 //!   spira-config container-backend [file]  the declared container backend and, for docker, its
 //!                                       endpoint; refuses what `Backend::parse` refuses
 //!   spira-config export --sh            `[spira]` as quoted KEY=value lines
@@ -73,6 +74,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set by a `get` that loaded its input and found the path unset: an answer, not a failure.
+static KEY_NOT_SET: AtomicBool = AtomicBool::new(false);
 
 fn env_nonempty(key: &str) -> Option<String> {
     env::var(key).ok().filter(|v| !v.is_empty())
@@ -320,7 +325,10 @@ fn cmd_get(path: &str, file: Option<&str>) -> ExitCode {
             println!("{v}");
             ExitCode::SUCCESS
         }
-        None => ExitCode::FAILURE,
+        None => {
+            KEY_NOT_SET.store(true, Ordering::Relaxed);
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -1869,6 +1877,7 @@ fn main() -> ExitCode {
     let code = dispatch(&args);
     let failed = format!("{code:?}") != format!("{:?}", ExitCode::SUCCESS);
     if failed
+        && !KEY_NOT_SET.load(Ordering::Relaxed)
         && matches!(
             op,
             "validate" | "get" | "export" | "resolve" | "env-bootstrap"
