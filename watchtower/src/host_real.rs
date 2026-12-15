@@ -65,17 +65,22 @@ impl Reaper for TargetReap {
     }
 }
 
+/// Each base as (the role of the mount that holds it, its path); a base no mount holds is left out.
+pub fn bases_of(mountinfo: &str, bases: &[PathBuf]) -> Vec<(String, String)> {
+    bases
+        .iter()
+        .filter_map(|b| {
+            let path = b.to_string_lossy().into_owned();
+            Some((hs::mount_role(mountinfo, &path)?, path))
+        })
+        .collect()
+}
+
 /// The paths the roles are measured at: `scratch` and `psi_dir` are the probes' own, as the
 /// caller resolved them, and the worktrees sit under the run directory at the declared subdir.
 pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> Result<Cfg, String> {
     let mountinfo = std::fs::read_to_string(system_paths::PROC_SELF_MOUNTINFO).unwrap_or_default();
-    let bases = spira_config::build_dir::configured_bases()
-        .iter()
-        .filter_map(|b| {
-            let path = b.to_string_lossy().into_owned();
-            Some((hs::mount_role(&mountinfo, &path)?, path))
-        })
-        .collect();
+    let bases = bases_of(&mountinfo, &spira_config::build_dir::configured_bases());
     Ok(Cfg {
         bases,
         loadavg: system_paths::PROC_LOADAVG.to_string(),
@@ -287,6 +292,19 @@ mod tests {
         assert_eq!(role("srv/ssd-b/builds").as_deref(), Some("ssd-b"));
         assert_eq!(role("home/x").as_deref(), Some("root"));
         assert_eq!(role("srv/ssd-bb").as_deref(), Some("root"));
+        let bases = [abs("srv/ssd-b/builds").into(), abs("srv/ssd-c").into()];
+        assert_eq!(
+            bases_of(&mounts, &bases),
+            [
+                ("ssd-b".to_string(), abs("srv/ssd-b/builds")),
+                ("root".to_string(), abs("srv/ssd-c"))
+            ]
+        );
+    }
+
+    #[test_id(tj7mtsh)]
+    #[test]
+    fn online_cores_counts_each_cpu_of_a_list_of_ranges() {
         assert_eq!(hs::online_cores("0-3,6,8-9"), Some(7));
         assert_eq!(hs::online_cores("junk"), None);
     }

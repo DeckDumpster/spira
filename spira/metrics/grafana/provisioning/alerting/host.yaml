@@ -84,7 +84,7 @@ groups:
               expr: |-
                 label_replace(max(last_over_time(build_dir_pool_bytes[1h])) / (1.2 * max(last_over_time(build_dir_budget_bytes[1h]))), "branch", "the pool is well over its budget", "", "")
                 or
-                label_replace(max by (role) (1 - max by (role) (last_over_time(spira_host_fs_free_bytes{role!~"root|scratch|worktrees"}[5m])) / max by (role) (last_over_time(spira_host_fs_size_bytes{role!~"root|scratch|worktrees"}[5m]))) / 0.9 and on() (max(last_over_time(build_dir_pool_bytes[1h])) <= max(last_over_time(build_dir_budget_bytes[1h]))), "branch", "a build base is over 90% used while the pool is within budget", "", "")
+                label_replace(max by (role) (1 - max by (role) (last_over_time(spira_host_fs_free_bytes{role!~"root|scratch|worktrees"}[5m])) / max by (role) (last_over_time(spira_host_fs_size_bytes{role!~"root|scratch|worktrees"}[5m]))) / 0.9 unless on() (max(last_over_time(build_dir_pool_bytes[1h])) > max(last_over_time(build_dir_budget_bytes[1h]))), "branch", "a build base is over 90% used while the pool is within budget", "", "")
           - refId: C
             datasourceUid: __expr__
             model:

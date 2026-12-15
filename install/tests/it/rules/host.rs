@@ -67,6 +67,9 @@ fn host(d: &Drill) {
     io(10.0, 2).fires(IO, &[], "sop-pressure-psi-io-recurring");
     io(9.9, 2).quiet(IO, "an avg60 just under 10");
     io(20.0, 1).quiet(IO, "an avg60 over 10 for one evaluation");
+    d.set().quiet(IO, "no io reading");
+    d.set().quiet(ROOT, "no root reading");
+    d.set().quiet(POOL, "no pool or base reading");
 
     let pool = |pool: f64, budget: f64, base_free: Option<(&str, f64)>, evaluations| {
         let set = d.set();
@@ -96,6 +99,12 @@ fn host(d: &Drill) {
         set.summaries(POOL),
         [format!("The build pool is filling: {BASE_BRANCH}")]
     );
+    let set = d.set();
+    held(3, &|back| {
+        set.sample(back, "spira_host_fs_free_bytes", 9.0, &[("role", "ssd-b")]);
+        set.sample(back, "spira_host_fs_size_bytes", 100.0, &[("role", "ssd-b")]);
+    });
+    set.fires(POOL, &[("branch", BASE_BRANCH), ("role", "ssd-b")], runbook);
     pool(50.0, 100.0, Some(("ssd-b", 11.0)), 3).quiet(POOL, "a base 89% used");
     pool(110.0, 100.0, Some(("ssd-b", 9.0)), 3).quiet(POOL, "a base filling while the pool is over its budget");
     pool(50.0, 100.0, Some(("root", 9.0)), 3).quiet(POOL, "the root filesystem is not a build base");
