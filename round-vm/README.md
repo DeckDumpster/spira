@@ -225,8 +225,8 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 `cache_home`, `testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `testenv_network`,
 `testenv_fixture_security` (a list of engine argument words), `tailscale`,
 `post_guard_secs`, `lint`,
-`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`
-and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
+`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch`, `members`,
+`resume_pass` and `contract`; the `attr` job carries `job`, `name`, `suites`, `build`, `toolchain` and `contract`, with the
 `build` word of the spool protocol. `contract` is the sending release's driver contract, the one `driver`
 states. `components` is the array of toolchain components the tree's `rust-toolchain.toml` declares, in
 file order and empty when it declares none; the adapter installs each with `toolchain`, and `start` is sent the
@@ -264,6 +264,15 @@ The container backend and endpoint, `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_
 `SPIRA_ROUND_VM_CTR_FIT_SECS` come from the executor host's own `spira-config`. The round scripts clone from a
 bare mirror the worker keeps in the home, through a rewrite in the home's `.gitconfig`; no git daemon runs.
 
+`resume_pass` is the pass's name for an ordinary round and `null` for a job with a `ci_entry`, which
+includes every policy run. It carries no store and no credential: the worker takes `round_vm_resume_url`
+(`s3://<bucket>/<prefix>` or `dir:<absolute path>`) and `round_vm_resume_credentials` from the executor
+host's own `spira-config`, and the controller's values of them are never sent. The pass records each
+passed suite under its name and skips a suite recorded for the same tree, executables and fixture profile
+by a pass of any name, saying which pass it passed in; a record that names no pass is not used. A `dir:`
+store belongs outside the per-pass homes, or a lost pass takes its records with it. With the key unset the
+pass prints `RESUME-OFF` and runs every suite; a store it cannot write prints `RESUME-FAILED` with the cause.
+
 The batch and attribution verbs run the engine a pass on the host uses, so the stages, image check and result
 layout are those of [a pass on the host](#a-pass-on-the-host). Their exit status is the pass's own, and 2
 where the pass ended on 69 or 255, which are no verdict. A refusal is exit 2 before any stage: a missing
@@ -271,6 +280,12 @@ input, named, or a job whose `contract` is absent or is not this worker's, namin
 release; install a driver of the controller's contract. A signal to `worker batch` kills the pass it started.
 `worker image` prints `present` or `absent`. The worker removes nothing from a home that is kept between
 passes: bounding it is the site's.
+
+Each pass runs its own compiler-cache server on a local port it claims for itself (a lock on `/tmp/spira-sccache-port-<port>`, held
+for the pass's life), never sccache's default, and starts it under a short temporary directory of its own, so
+it starts whatever the length of `--home`. The site names no endpoint. A pass stops only its own server, so a
+site can run several ordinary passes on one host; its attribution reruns use the port it recorded in
+`round-launcher.env`.
 
 #### Fixtures
 
@@ -328,6 +343,9 @@ is signalled kills that group, the group of every descendant, and a foreign entr
 the check containers a policy entry left recorded. The next
 pass first kills any group an earlier `round-vm` left behind, so two passes never share the home's
 checkout, build target and results. A round that ends stops only the pass it started.
+
+Each pass, on the host or in a VM, starts its own cache server at a port of its own (see
+[the worker](#the-worker)) and stops it when it ends, so passes on one host never use or stop one another's.
 
 The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
 `round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and

@@ -97,7 +97,13 @@ fn blockers(cand: &LifecycleRecord) -> Vec<String> {
                 .filter(|b| claim.parent.as_ref() != Some(*b)),
         )
         .cloned()
-        .collect()
+        .chain(edges::awaits_landed(&claim.labels))
+        .fold(Vec::new(), |mut all, b| {
+            if !all.contains(&b) {
+                all.push(b);
+            }
+            all
+        })
 }
 
 pub fn judge(
@@ -163,6 +169,7 @@ pub fn judge(
     let split = claim.labels.iter().any(|l| l == SPLIT_LABEL);
     let mut stacked_max: Option<u32> = None;
     let mut blocked = None;
+    let awaits = edges::awaits_landed(&claim.labels);
     for bid in blockers(cand) {
         let rec = rows.get(&bid);
         j.gates.insert(bid.clone(), rec.map(LifecycleRecord::gate));
@@ -179,9 +186,11 @@ pub fn judge(
             continue;
         }
         let ok = match rec {
+            None if awaits.contains(&bid) => false,
             None => rowless
                 .get(&bid)
                 .is_some_and(|(ty, status)| rowless_done(ty, status)),
+            Some(b) if awaits.contains(&bid) => b.row.state == BeadState::Landed,
             Some(b) => {
                 let stackable = stack_max > 0
                     && !is_parent

@@ -831,3 +831,36 @@ fn an_in_delivery_blocker_with_a_barring_gate_red_reason_blocks_and_a_timeout_or
         );
     }
 }
+
+#[test_id(t4v29f0)]
+#[test]
+fn a_deletion_waits_for_its_replacement_to_land_and_is_never_stacked_on_it() {
+    let mut item = rec("B", BeadState::Ready);
+    item.claim
+        .as_mut()
+        .unwrap()
+        .labels
+        .push(format!("{}A", edges::AWAITS_LANDED_PREFIX));
+    for st in [
+        BeadState::Ready,
+        BeadState::Working,
+        BeadState::Certified,
+        BeadState::InDelivery,
+        BeadState::Done,
+        BeadState::Dropped,
+        BeadState::Superseded,
+    ] {
+        let j = verdict(&item, &[&rec("A", st)], &ctx());
+        assert_eq!(seen(&j), blocked("A"), "{st:?}");
+        assert!(j.stack.is_empty(), "{st:?}");
+    }
+    let j = verdict(&item, &[&rec("A", BeadState::Landed)], &ctx());
+    assert_eq!(j.verdict, Verdict::Claimable);
+    let ordinary = blocked_on("B", BeadState::Ready, "A");
+    let j = verdict(&ordinary, &[&rec("A", BeadState::Done)], &ctx());
+    assert_eq!(
+        j.verdict,
+        Verdict::Claimable,
+        "an ordinary edge is judged as before"
+    );
+}

@@ -3,7 +3,7 @@
 //! `settle-attempt` answers the first outcome and writes nothing; a move that carries a fence
 //! older than its slot's current attempt is refused (exit 3) and audited under its own attempt.
 
-use lifecycle::attempt::{AttemptEvent, AttemptRefusal, AttemptState, FenceToken};
+use lifecycle::attempt::{AttemptEvent, AttemptRefusal, AttemptState, FenceToken, Placement};
 use lifecycle::bead::BeadState;
 use serde_json::{json, Value};
 use state_store::{Backend, Request};
@@ -23,6 +23,7 @@ pub const VERBS: &[&str] = &[
     "cancel-attempt",
     "settle-attempt",
     "executor-attempt",
+    "place-attempt",
     "await-attempt",
     "release-attempt",
     "attempt-output",
@@ -50,6 +51,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         }),
         Some("settle-attempt") => settle(store, rest, call),
         Some("executor-attempt") => executor(store, rest, call),
+        Some("place-attempt") => place(store, rest, call),
         Some("await-attempt") => await_confirmation(store, rest, call),
         Some("release-attempt") => release(store, rest, call),
         Some("attempt-output") => output(store, rest, call),
@@ -85,6 +87,7 @@ fn view(a: &AttemptRecord) -> Value {
         "state": row.state.as_str(),
         "outcome": row.outcome,
         "executor": row.executor,
+        "placement": row.placement,
         "awaiting_since": if row.state.is_terminal() { None } else { row.awaiting_since },
         "awaiting_why": if row.state.is_terminal() { None } else { row.awaiting_why.clone() },
         "reserved_at": a.reserved_at,
@@ -234,6 +237,10 @@ fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
         AttemptRefusal::ExecutorBound { held } => format!(
             "refused: {verb}: attempt {id} already records executor {held}"
         ),
+        AttemptRefusal::PlacementBound { held } => format!(
+            "refused: {verb}: attempt {id} already holds placement {}/{}/{}",
+            held.allocation, held.engine, held.model
+        ),
         r => format!("refused: {verb}: attempt {id}: {r:?}"),
     }
 }
@@ -312,6 +319,32 @@ fn executor<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32,
             return usage("executor-attempt", "--executor is required");
         };
         moved(store, id, AttemptEvent::Executor { name }, None, call)
+    })
+}
+
+/// `place-attempt <id> --allocation A --engine E --model M`: the adapter's report of where it placed the session.
+fn place<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "place-attempt", |id| {
+        let field = |name: &str| flag(args, name).filter(|v| !v.is_empty());
+        let (Some(allocation), Some(engine), Some(model)) =
+            (field("--allocation"), field("--engine"), field("--model"))
+        else {
+            let missing = ["--allocation", "--engine", "--model"]
+                .into_iter()
+                .filter(|n| field(n).is_none())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return (
+                REFUSED,
+                format!("refused: place-attempt: {missing} must be given and non-empty"),
+            );
+        };
+        let placement = Placement {
+            allocation,
+            engine,
+            model,
+        };
+        moved(store, id, AttemptEvent::Placement(placement), None, call)
     })
 }
 

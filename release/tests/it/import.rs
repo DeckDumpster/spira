@@ -147,3 +147,270 @@ fn an_imported_real_tarball_verifies() {
     assert!(out.status.success(), "{}", said(&out));
     fsutil::make_writable(&releases);
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn run(cmd: &mut Command) {
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A repository with one commit: the workspace `release import` verifies, a registry, a
+/// `spira/conf-gen.sh` and a `[[compat]]` entry for `tool`.
+fn source_repo(dir: &std::path::Path) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    file(
+        &dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"spira-config\", \"spira-lc\", \"tool\", \"work\"]\n",
+    );
+    for name in ["spira-config", "spira-lc", "tool", "work"] {
+        file(
+            &dir.join(name).join("Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n"),
+        );
+        file(&dir.join(name).join("src/main.rs"), "fn main() {}\n");
+    }
+    file(
+        &dir.join("systemd/spira-job.service"),
+        "[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/job.sh\n",
+    );
+    let source = testkit::manifest_dir().join("../spira");
+    std::fs::create_dir_all(dir.join("spira")).unwrap();
+    for part in ["conf.d", "conf.toml.d"] {
+        run(Command::new("cp")
+            .arg("-r")
+            .arg(source.join(part))
+            .arg(dir.join("spira").join(part)));
+    }
+    testkit::write_exe(dir.join("spira/job.sh"), "#!/bin/sh\n");
+    file(
+        &dir.join("spira/conf-gen.sh"),
+        "echo generated > \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n",
+    );
+    file(
+        &dir.join("spira/deps.toml"),
+        "[[compat]]\nname = \"tool\"\nalias = \"tool.sh\"\n",
+    );
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "source"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// What `spira/build-tarball.sh` makes of `repo`'s HEAD, with `generated` as the config file
+/// it would generate.
+fn packed_tarball(
+    dir: &std::path::Path,
+    repo: &std::path::Path,
+    generated: &str,
+) -> std::path::PathBuf {
+    let stage = dir.join("pack");
+    std::fs::create_dir_all(&stage).unwrap();
+    let archive = dir.join("source.tar");
+    git(
+        repo,
+        &[
+            "archive",
+            "--format=tar",
+            &format!("--prefix={TOP}/"),
+            "-o",
+            archive.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    run(Command::new("tar")
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&stage));
+    let top = stage.join(TOP);
+    file(&top.join("spira/conf.d.keys.generated.sh"), generated);
+    std::fs::create_dir_all(top.join("bin")).unwrap();
+    std::fs::create_dir_all(top.join("model-bin")).unwrap();
+    let config_program = std::fs::read(testkit::bin_exe("spira-config")).unwrap();
+    testkit::write_exe(top.join("bin/spira-config"), "");
+    std::fs::write(top.join("bin/spira-config"), &config_program).unwrap();
+    let lc = elf_image(&[MAIN, "sqlite3_step"], false);
+    testkit::write_exe(top.join("bin/spira-lc"), "");
+    std::fs::write(top.join("bin/spira-lc"), &lc).unwrap();
+    testkit::write_exe(top.join("bin/tool"), TOOL);
+    testkit::write_exe(top.join("bin/work"), WORK);
+    std::os::unix::fs::symlink("tool", top.join("bin/tool.sh")).unwrap();
+    std::os::unix::fs::symlink("../bin/tool", top.join("spira/tool.sh")).unwrap();
+    std::os::unix::fs::symlink("../bin/work", top.join("model-bin/work")).unwrap();
+    let mut manifest =
+        format!("commit {SHA}\ntimestamp 20260101T000000Z\nrepo spira\nrelease-repo o/r\n");
+    for (path, body) in [
+        ("bin/spira-config", config_program.as_slice()),
+        ("bin/spira-lc", lc.as_slice()),
+        ("bin/tool", TOOL.as_bytes()),
+        ("bin/work", WORK.as_bytes()),
+        ("bin/tool.sh", TOOL.as_bytes()),
+        ("model-bin/work", WORK.as_bytes()),
+    ] {
+        manifest.push_str(&format!("{path} {}\n", fsutil::sha256_bytes(body)));
+    }
+    file(&top.join("MANIFEST"), &manifest);
+    let tarball = dir.join(format!("{TOP}-{}.tar.gz", generated.len()));
+    run(Command::new("tar")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&stage)
+        .arg(TOP));
+    std::fs::remove_dir_all(&stage).unwrap();
+    tarball
+}
+
+/// A new repository whose one root commit holds `git archive` of `repo`'s HEAD, `mode_change`
+/// optionally flipping one file to executable.
+fn snapshot_repo(
+    dir: &std::path::Path,
+    repo: &std::path::Path,
+    mode_change: Option<&str>,
+) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    let archive = dir.join("..").join(format!(
+        "{}.tar",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    git(
+        repo,
+        &[
+            "archive",
+            "--format=tar",
+            "-o",
+            archive.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    run(Command::new("tar")
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(dir));
+    git(dir, &["add", "-A"]);
+    if let Some(path) = mode_change {
+        git(dir, &["update-index", "--chmod=+x", path]);
+    }
+    git(dir, &["commit", "-q", "-m", "snapshot"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test_id(t2ssz86)]
+#[test]
+fn a_release_binds_to_a_snapshot_commit_only_when_its_source_tree_is_exactly_the_commits() {
+    let dir = TempDir::new("release-bind");
+    let origin = dir.join("origin");
+    source_repo(&origin);
+    let tarball = packed_tarball(&dir, &origin, "generated\n");
+    let edited = packed_tarball(&dir, &origin, "edited\n");
+    let root = snapshot_repo(&dir.join("snapshot"), &origin, None);
+    let flipped = snapshot_repo(&dir.join("flipped"), &origin, Some("tool/Cargo.toml"));
+    assert_ne!(root, flipped);
+
+    let source = testkit::manifest_dir().join("../spira");
+    let config = dir.join(spira_config::FILE_NAME);
+    std::fs::copy(source.join("testlib/complete.toml"), &config).unwrap();
+    let releases = dir.join("releases");
+    let release = |args: &[&std::ffi::OsStr]| -> Output {
+        Command::new(testkit::bin_exe("release"))
+            .args(args)
+            .arg("--releases")
+            .arg(&releases)
+            .arg("--run")
+            .arg(dir.join("run"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir.join("home"))
+            .env("SPIRA_TOML", &config)
+            .env("SPIRA_HOME", &source)
+            .output()
+            .unwrap()
+    };
+    let said = |o: &Output| {
+        format!(
+            "{}: {}{}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    let bind = |repo: &str, commit: &str, tarball: &std::path::Path| {
+        release(&[
+            "bind".as_ref(),
+            "create".as_ref(),
+            SHA.as_ref(),
+            commit.as_ref(),
+            tarball.as_os_str(),
+            "--repo".as_ref(),
+            dir.join(repo).as_os_str(),
+        ])
+    };
+    let out = release(&["import".as_ref(), tarball.as_os_str()]);
+    assert!(out.status.success(), "{}", said(&out));
+
+    for (repo, commit, with, path) in [
+        (
+            "flipped",
+            flipped.as_str(),
+            &tarball,
+            "tool/Cargo.toml: mode differs",
+        ),
+        (
+            "snapshot",
+            root.as_str(),
+            &edited,
+            "spira/conf.d.keys.generated.sh: not what build-tarball.sh adds",
+        ),
+    ] {
+        let out = bind(repo, commit, with);
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(said(&out).contains(path), "{}", said(&out));
+        let out = release(&["bind".as_ref(), "list".as_ref()]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{}", said(&out));
+    }
+
+    let out = bind("snapshot", &root, &tarball);
+    assert!(out.status.success(), "{}", said(&out));
+    let out = release(&["bind".as_ref(), "read".as_ref(), SHA.as_ref()]);
+    let tree = git(
+        &dir.join("snapshot"),
+        &["rev-parse", &format!("{root}^{{tree}}")],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("{SHA} {root} {tree}"),
+        "{}",
+        said(&out)
+    );
+    fsutil::make_writable(&releases);
+}

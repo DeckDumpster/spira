@@ -262,7 +262,7 @@ adapter program the deployment supplies. Dwarf still claims, renders the brief, 
 trace, judges and tears down the same way for both. The adapter is run as `<command…> <verb> <request.json>`,
 the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `executor`, `bead`, `persona`,
 `repo`, `branch`, `commit` (the branch tip the session starts from), `worktree`, `run_dir`, `store_address`
-(the session's own door to the lifecycle service), `log`, `failure_file`, `compile_marks`, `system_prompt`,
+(the session's own door to the lifecycle service), `log`, `failure_file`, `placement_file`, `compile_marks`, `system_prompt`,
 `task`, `prog`, `args`, `env` and `attempt` (the controller's attempt id for the session, null when it has none; the adapter identifies its invocation by it). It holds no forge credential and no agent sign-in secret; signing in on the
 worker is the adapter's setup. Every path in it must be valid inside the session's environment, so the brief is
 byte-identical on every executor.
@@ -282,7 +282,8 @@ An adapter must answer every verb it is given, and exit non-zero on one it does 
 that cannot prepare, start or keep the session writes why to `failure_file`. A non-empty file is the executor's
 failure whatever the adapter exits with: dwarf asks the adapter to `stop`, closes the session's door, ends the
 run as a harness failure carrying the adapter's message, and the item is released with no attempt charged.
-A failed `sync` is the same failure. The cap (124) and a stop (128 plus the signal) are reported by dwarf
+A failed `sync` is the same failure.
+An adapter that has chosen where the session runs writes, during `prepare`, one JSON object to `placement_file` with three non-empty strings: `allocation` (the site's label for the workspace), `engine` (the agent it launches) and `model` (the model it launches). After `prepare` and before `run`, dwarf records it on the session's attempt (`spira-lc place-attempt`), and Cockpit and Loom show that allocation and `engine/model` for the row. An adapter that writes nothing leaves the attempt unplaced; a file that is not all three strings, or a store that refuses the report, is the executor's failure as a non-empty `failure_file` is. The cap (124) and a stop (128 plus the signal) are reported by dwarf
 itself from the adapter's process. When `stop` fails there, the recorded failure says the remote stop was not confirmed and quotes the adapter. Before any adapter verb for its bead, dwarf records the executor's name on its attempt (`DWARF_ATTEMPT`, through `spira-lc executor-attempt`); if the store refuses or does not answer, no verb runs and the item is released as for any executor failure.
 
 **Slots.** An attempt on a registered executor keeps its slot until `status` answers `ended` for it: the controller unit going away, a `stop` that exits 0, a restart and an executor that no longer resolves are not that answer, and no timer frees the slot. The one way past an adapter that never answers is an operator act, `spira-lc release-attempt <attempt-id> --by <who> --why <text>`, which records who and why. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by

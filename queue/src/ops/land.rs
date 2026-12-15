@@ -61,19 +61,28 @@ pub fn lent_bins(
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .ok_or_else(|| "the release in force names no release".to_string())?;
-    if w.git.rev_parse(path, &rel).is_none() {
+    let commit = match source_commit(w, s, path, &rel) {
+        Ok(c) => c,
+        Err(Unbound::Missing) => {
+            return Err(format!(
+                "the release in force ({rel}) is not a commit of this repository"
+            ))
+        }
+        Err(Unbound::Broken(why)) => return Err(why),
+    };
+    let label = if commit == rel {
+        rel.clone()
+    } else {
+        format!("{rel}, bound to {commit}")
+    };
+    if !w.git.is_ancestor(path, &commit, head) {
         return Err(format!(
-            "the release in force ({rel}) is not a commit of this repository"
+            "the release in force ({label}) is not an ancestor of {head}"
         ));
     }
-    if !w.git.is_ancestor(path, &rel, head) {
+    if !super::simple::diff_is_text_only(w, s, path, &commit, head) {
         return Err(format!(
-            "the release in force ({rel}) is not an ancestor of {head}"
-        ));
-    }
-    if !super::simple::diff_is_text_only(w, s, path, &rel, head) {
-        return Err(format!(
-            "{head}'s diff from the release in force ({rel}) touches non-text paths"
+            "{head}'s diff from the release in force ({label}) touches non-text paths"
         ));
     }
     let bin = releases.join(&rel).join("bin");
@@ -84,6 +93,60 @@ pub fn lent_bins(
         ));
     }
     Ok(Some(bin))
+}
+
+/// Why a release stands for no commit of the harness repository.
+pub enum Unbound {
+    /// Its name is no commit here and nothing binds it to one.
+    Missing,
+    /// Its binding cannot be used; the text names it.
+    Broken(String),
+}
+
+/// The commit of `path` that `rel` was made from: its own name when that is a commit here, else
+/// the commit its binding names, while that commit's tree is still the one the binding recorded.
+pub fn source_commit(
+    w: &World,
+    s: &crate::ports::Settings,
+    path: &Path,
+    rel: &str,
+) -> Result<String, Unbound> {
+    if w.git.rev_parse(path, rel).is_some() {
+        return Ok(rel.to_string());
+    }
+    let state = release::deploy::state_dir(&s.run);
+    let bound = match release::bind::read(&state, rel) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Err(Unbound::Missing),
+        Err(e) => {
+            return Err(Unbound::Broken(format!(
+                "the binding of release {rel}: {e}"
+            )))
+        }
+    };
+    let fix = format!(
+        "`release bind update {rel}` checks it again, `release bind delete {rel}` removes it"
+    );
+    if w.git
+        .rev_parse(path, &format!("{}^{{commit}}", bound.commit))
+        .is_none()
+    {
+        return Err(Unbound::Broken(format!(
+            "the binding of release {rel} names {}, which is not a commit of this repository; {fix}",
+            bound.commit
+        )));
+    }
+    let tree = w
+        .git
+        .rev_parse(path, &format!("{}^{{tree}}", bound.commit))
+        .unwrap_or_default();
+    if tree != bound.tree {
+        return Err(Unbound::Broken(format!(
+            "the binding of release {rel} records tree {} for {}, whose tree is now {tree}; {fix}",
+            bound.tree, bound.commit
+        )));
+    }
+    Ok(bound.commit)
 }
 
 /// The `bin/` of a release whose tree is `head`'s: the tested build of exactly that tree
@@ -121,10 +184,19 @@ pub fn tree_bins(
         names.retain(|n| *n != c);
         names.insert(0, c);
     }
+    let mut unusable = Vec::new();
     for name in names {
         let bin = releases.join(&name).join("bin");
+        let commit = match source_commit(w, s, path, &name) {
+            Ok(c) => c,
+            Err(Unbound::Missing) => continue,
+            Err(Unbound::Broken(why)) => {
+                unusable.push(why);
+                continue;
+            }
+        };
         if w.git
-            .rev_parse(path, &format!("{name}^{{tree}}"))
+            .rev_parse(path, &format!("{commit}^{{tree}}"))
             .as_deref()
             == Some(tree.as_str())
             && super::simple::is_executable(&bin.join("release"))
@@ -132,7 +204,11 @@ pub fn tree_bins(
             return Ok(Some(bin));
         }
     }
-    Err(format!("no release has {head}'s tree {tree}"))
+    let unusable = unusable
+        .iter()
+        .map(|why| format!(" ({why})"))
+        .collect::<String>();
+    Err(format!("no release has {head}'s tree {tree}{unusable}"))
 }
 
 /// True when landing `repo` publishes a release: it is the harness and a release is in force.
@@ -1076,8 +1152,12 @@ fn deploy_plan(
                         .and_then(|p| p.file_name())
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
+                    let bound = match source_commit(w, s, repo, &rel) {
+                        Ok(c) if c != rel => format!(", bound to {c}"),
+                        _ => String::new(),
+                    };
                     w.err(format!(
-                        "queue land-local: {}: its release takes {rel}'s tested binaries ({})",
+                        "queue land-local: {}: its release takes {rel}'s tested binaries ({}{bound})",
                         why.replace("{rel}", &rel),
                         dir.display()
                     ));

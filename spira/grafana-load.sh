@@ -5,7 +5,7 @@
 #
 #   grafana-load.sh --base REF [--tree DIR] [--head REF] [--gate-bin PATH] [--timeout SECS] [--drill-timeout SECS] [--drill-quiet SECS] | --force
 #
-# Runs only when the diff base...head touches spira/metrics/grafana/, spira/metrics/stack.env,
+# Runs only when the diff base...head touches spira/metrics/grafana/, spira/metrics/alert-routes/, spira/metrics/stack.env,
 # spira/metrics-stack.sh, spira/container-client.sh or this script; any other branch pays one git diff. The image and plugin are the
 # ones stack.env gives the live unit, and the mounts are the live unit's, read-only, in a
 # throwaway container of the backend SPIRA_CONTAINER_BACKEND names (podman's default store, never the
@@ -16,7 +16,7 @@
 # A cause outside the tree (backend, image, plugin, Grafana not starting without a refusal) prints
 # `grafana-load: could not run: <cause>` and exits 75, which the gate records as no verdict.
 #
-# The drill runs when the diff touches the alerting files, spira/metrics/alert-drills/, this script
+# The drill runs when the diff touches the alerting files, the routes, spira/metrics/alert-drills/, this script
 # or the drill's source, after a load that passed. It drills the rules whose rule file, drill or
 # notification path the branch changes, and every rule for this script or the drill's source. A
 # rule's `for` is shortened with the group interval, so it adds nothing to the drill's cutoff.
@@ -25,7 +25,7 @@
 # Not covered: a panel's queries, and anything that needs the production credential, the alarm
 # receiver or the network the live unit joins.
 
-# covers: spira/grafana-load.sh spira/container-client.sh spira/metrics/grafana/* spira/metrics/stack.env spira/metrics-stack.sh
+# covers: spira/grafana-load.sh spira/container-client.sh spira/metrics/grafana/* spira/metrics/alert-routes/* spira/metrics/stack.env spira/metrics-stack.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -51,8 +51,8 @@ if [ ${#GATE[@]} = 0 ]; then
     # outlives the log follower's $LIMIT, so the limit is never reported as the reader failing
     GATE=(timeout "$((LIMIT + 30))" cargo run -q --manifest-path "$TREE/Cargo.toml" -p gate --)
 fi
-INPUTS=(spira/metrics/grafana/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh)
-DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs)
+INPUTS=(spira/metrics/grafana/ spira/metrics/alert-routes/ spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh spira/grafana-load.sh)
+DRILL_INPUTS=(spira/metrics/grafana/provisioning/alerting/ spira/metrics/alert-routes/ spira/metrics/alert-drills/ spira/grafana-load.sh gate/src/alert_drill.rs)
 PROV="spira/metrics/grafana/provisioning" DASH="spira/metrics/grafana/dashboards"
 
 n="$(find "$TREE/$PROV" "$TREE/$DASH" -type f 2>/dev/null | wc -l)"
@@ -124,7 +124,8 @@ drill_rules() {   # exits with the drill's verdict
 [ $? = 3 ] || { echo "grafana-load: could not run: the gate binary cannot read a log" >&2; exit 75; }
 log="$(mktemp)" || exit 2
 
-prov="$(cd "$TREE/$PROV" && pwd -P)" dash="$(cd "$TREE/$DASH" && pwd -P)"
+"${GATE[@]}" alert-routes --provisioning "$TREE/$PROV" --routes "$TREE/spira/metrics/alert-routes" --out "$scratch/provisioning" </dev/null || { echo "grafana-load: the tree's notification routes do not assemble" >&2; exit 1; }
+prov="$scratch/provisioning" dash="$(cd "$TREE/$DASH" && pwd -P)"
 started=1
 timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never --log-driver json-file \
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \

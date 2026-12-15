@@ -1,0 +1,17 @@
+[package]
+name = "alert-routes"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+autotests = false
+description = "alert-routes — assembles Grafana's one notification policy tree from the root policy and each rule's own route file."
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+serde_yaml = "0.9"
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

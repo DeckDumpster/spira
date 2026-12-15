@@ -452,6 +452,33 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 "--target",
                 &rb,
             );
+            // the release names the anonymously pullable fixture of its own tree
+            let fx = step(r, "Name the published Testenv fixture", true);
+            j.located(RELEASE, "the name-the-fixture step", &fx);
+            j.want(
+                RELEASE,
+                "release.yml reads the testenv manifest without credentials",
+                "https://ghcr.io/token?service=ghcr.io&scope=repository:",
+                &fx,
+            );
+            j.want(
+                RELEASE,
+                "release.yml derives the testenv tag from the release tree",
+                "container tag --tree",
+                &fx,
+            );
+            j.want(
+                RELEASE,
+                "release.yml records testenv-image: in the notes",
+                "testenv-image: %s",
+                &rb,
+            );
+            j.want(
+                RELEASE,
+                "release.yml records testenv-digest: in the notes",
+                "testenv-digest: %s",
+                &rb,
+            );
         }
         None => j.fail(RELEASE, "missing".into()),
     }
@@ -1221,6 +1248,9 @@ mod tests {
     fn gate(w: &mut Workflows) -> &mut Option<String> {
         &mut w.gate
     }
+    fn release(w: &mut Workflows) -> &mut Option<String> {
+        &mut w.release
+    }
     fn acc(w: &mut Workflows) -> &mut Option<String> {
         &mut w.acceptance
     }
@@ -1581,6 +1611,27 @@ mod tests {
             "  provision:\n    steps:\n      spill: off\n  teardown:\n"
         )
         .is_empty());
+    }
+
+    #[test_id(te7pnev)]
+    #[test]
+    fn a_release_that_drafts_without_naming_the_testenv_fixture_is_caught() {
+        let got = planted(release, "testenv-digest: %s", "digest: %s");
+        assert!(
+            got.iter()
+                .any(|m| m.contains("release.yml records testenv-digest: in the notes")),
+            "{got:?}"
+        );
+        let got = planted(
+            release,
+            "https://ghcr.io/token?service=ghcr.io",
+            "https://ghcr.io/login",
+        );
+        assert!(
+            got.iter()
+                .any(|m| m.contains("release.yml reads the testenv manifest without credentials")),
+            "{got:?}"
+        );
     }
 
     #[test_id(tc3m9l6)]
