@@ -1,0 +1,39 @@
+# The series is the time since which the repository's open round has been undriven, pushed by the
+# sentinel pass, so a pass that stops reporting leaves no data and the rule fires on that too.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: rounds
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-round-open-undriven
+        title: A round has been open with no driver
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: time() - max by (repo) (spira_round_undriven_since)
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1200] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-round-open-undriven
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'A round of {{ $labels.repo }} has had no driver for {{ printf "%.0f" $values.A.Value }}s, so run release round-recert --batch <batch> --repo {{ $labels.repo }}'
+          runbook: sop-round-open-undriven

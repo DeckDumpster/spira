@@ -2637,6 +2637,7 @@ dependencies = [
 name = "source-disk"
 version = "0.1.0"
 dependencies = [
+ "batcher-cut",
  "decider",
  "deciders",
  "hel",
@@ -2657,6 +2658,7 @@ dependencies = [
  "testenv",
  "testkit",
  "watchtower",
+ "worker-git",
 ]
 
 [[package]]

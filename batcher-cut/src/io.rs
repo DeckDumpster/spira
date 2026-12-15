@@ -4821,7 +4821,7 @@ pub fn open_rounds(env: &Env, repo: &Repo) -> Result<Vec<OpenRound>, String> {
     open_rounds_named(env, &repo.name)
 }
 
-fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
+pub fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
     if let Some(handed) = handed(env) {
         return handed.open_rounds(repo, spira_config::vtime::now_epoch());
     }

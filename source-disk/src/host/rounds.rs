@@ -1,0 +1,204 @@
+//! `spira_round_undriven_since{repo}`: pushed on every sentinel pass for each registered
+//! repository, the time since which its open round has been undriven (the pass's own time when
+//! none is, or when a pause stands). A repository that could not be read is left out.
+
+use std::path::Path;
+
+use runtime::units::Units;
+use spira_otel::metrics::{MetricsSink, Series};
+use worker_git::batcher_local::{self as bl, RoundDrive};
+
+use crate::sentinel::Env;
+
+pub const SERIES: &str = "spira_round_undriven_since";
+
+/// What the pass reads a repository's rounds through.
+pub struct Reads<'a> {
+    pub run: &'a Path,
+    /// The repository's open rounds as the queue records them, with their age.
+    pub rounds: &'a dyn Fn(&str) -> Result<Vec<batcher_cut::io::OpenRound>, String>,
+    /// Whether a batch's certify lock is held, and when its latest drive began (seconds).
+    pub certify: &'a dyn Fn(&str, &str) -> (bool, Option<u64>),
+    pub units: &'a dyn Units,
+}
+
+/// Each repository's undriven-since time at `now`; one whose rounds or units could not be read is absent.
+pub fn undriven(repos: &[String], reads: &Reads, now: u64) -> Vec<(String, u64)> {
+    repos
+        .iter()
+        .filter_map(|repo| {
+            let open = (reads.rounds)(repo).ok()?;
+            let mut drives = vec![];
+            for r in open {
+                let (held, certify_started) = (reads.certify)(repo, &r.id);
+                let (live, recert_started) = bl::recert_driver(Some(reads.units), &r.id).ok()?;
+                drives.push(RoundDrive {
+                    opened: now.saturating_sub(r.age_secs),
+                    driven: held || live,
+                    driver_started: certify_started.max(recert_started),
+                });
+            }
+            let paused = bl::holds(reads.run, repo).paused.is_some();
+            Some((repo.clone(), bl::undriven_since(now, paused, &drives)))
+        })
+        .collect()
+}
+
+/// Pushes the series, fire-and-forget: a failed push is said and the pass goes on.
+pub fn push(sink: &MetricsSink, since: &[(String, u64)], at: std::time::SystemTime) {
+    let series: Vec<Series> = since
+        .iter()
+        .map(|(repo, t)| Series {
+            name: SERIES.into(),
+            value: *t as f64,
+            labels: vec![("repo".into(), repo.clone())],
+            at,
+        })
+        .collect();
+    if series.is_empty() {
+        return;
+    }
+    if let Err(e) = sink.try_push_series(&series) {
+        eprintln!("source-disk: {SERIES}: {e}"); // loop-safe: no event loop here
+    }
+}
+
+fn certify_of(env: &batcher_cut::io::Env, repo: &str, batch: &str) -> (bool, Option<u64>) {
+    let held = batcher_cut::io::certify_driven(env, repo, batch);
+    let started = std::fs::metadata(
+        env.queue_dir
+            .join(repo)
+            .join(format!("certify-{batch}.lock")),
+    )
+    .and_then(|m| m.modified())
+    .ok()
+    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    .map(|d| d.as_secs());
+    (held, started)
+}
+
+/// The pass's own push, over the registered repositories as the harness has them.
+pub fn push_undriven(env: &Env) {
+    let Ok(endpoint) = (env.cfg)("SPIRA_METRICS_ENDPOINT") else {
+        return;
+    };
+    let (Ok(run), Ok(roots), Ok(queue)) = (
+        (env.cfg)("SPIRA_RUN"),
+        env.repos.roots(),
+        worker_git::batcher_local::env(),
+    ) else {
+        return;
+    };
+    let repos: Vec<String> = roots.into_iter().map(|(n, _)| n).collect();
+    let units = super::units(env);
+    let run = std::path::PathBuf::from(run);
+    let reads = Reads {
+        run: &run,
+        rounds: &|repo| batcher_cut::io::open_rounds_named(&queue, repo),
+        certify: &|repo, batch| certify_of(&queue, repo, batch),
+        units: units.as_ref(),
+    };
+    let now = spira_config::vtime::now_epoch();
+    let sink = spira_otel::metrics::sink_for(Some(&endpoint), crate::NAME);
+    push(
+        &sink,
+        &undriven(&repos, &reads, now),
+        std::time::SystemTime::now(),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use runtime::units::{Exit, ScriptedUnits, UnitDetail, UnitState};
+
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+    const OPENED: u64 = NOW - 3_000;
+    const RECERT_STARTED: u64 = NOW - 1_000;
+
+    struct Case {
+        dir: testkit::TempDir,
+        units: Arc<dyn Units>,
+        scripted: Arc<ScriptedUnits>,
+    }
+
+    fn case() -> Case {
+        let scripted = Arc::new(ScriptedUnits::new(Arc::new(ports::VirtualClock::new(0))));
+        Case {
+            dir: testkit::TempDir::new("round-undriven"),
+            units: scripted.clone(),
+            scripted,
+        }
+    }
+
+    fn recert(c: &Case, state: UnitState) {
+        c.scripted.install_detail(UnitDetail {
+            name: format!("{}.service", release::round_recert::unit_for("b1")),
+            state,
+            exit: (state == UnitState::Inactive).then_some(Exit::Code(0)),
+            exec_main_start_ms: Some(RECERT_STARTED * 1000),
+            ..UnitDetail::default()
+        });
+    }
+
+    fn seen(c: &Case, units: &dyn Units) -> std::collections::BTreeMap<String, f64> {
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let reads = Reads {
+            run: c.dir.path(),
+            rounds: &|repo| match repo {
+                "one" => Ok(vec![batcher_cut::io::OpenRound {
+                    id: "b1".into(),
+                    age_secs: NOW - OPENED,
+                    ..Default::default()
+                }]),
+                _ => Ok(vec![]),
+            },
+            certify: &|_, _| (false, None),
+            units,
+        };
+        let repos = ["one".to_string(), "two".to_string()];
+        let since = undriven(&repos, &reads, NOW);
+        let sink = spira_otel::metrics::sink_for(Some(&cap.addr), "test");
+        push(&sink, &since, std::time::SystemTime::now());
+        cap.settled()
+            .into_iter()
+            .filter(|s| s.name == SERIES)
+            .map(|s| (s.labels["repo"].clone(), s.value))
+            .collect()
+    }
+
+    #[test_id(twtfz8x)]
+    #[test]
+    fn each_repository_is_pushed_the_time_its_open_round_went_undriven_or_the_pass_time() {
+        let c = case();
+        let at = |t: u64| t as f64;
+        let got = seen(&c, c.units.as_ref());
+        assert_eq!(got["one"], at(OPENED), "no driver: the round's open time");
+        assert_eq!(got["two"], at(NOW), "no round open: the pass's time");
+
+        recert(&c, UnitState::Inactive);
+        assert_eq!(seen(&c, c.units.as_ref())["one"], at(RECERT_STARTED));
+
+        recert(&c, UnitState::Active);
+        assert_eq!(seen(&c, c.units.as_ref())["one"], at(NOW), "driven");
+
+        recert(&c, UnitState::Inactive);
+        let files = batcher_cut::pace::Files::new(c.dir.path(), "one");
+        std::fs::create_dir_all(files.pause_file().parent().unwrap()).unwrap();
+        std::fs::write(files.pause_file(), "red\n").unwrap();
+        assert_eq!(seen(&c, c.units.as_ref())["one"], at(NOW), "paused");
+    }
+
+    #[test_id(tr03um0)]
+    #[test]
+    fn a_repository_whose_unit_manager_cannot_be_read_is_not_pushed() {
+        let c = case();
+        let broken = runtime::units::unreachable("no manager");
+        let got = seen(&c, broken.as_ref());
+        assert!(!got.contains_key("one"), "{got:?}");
+        assert_eq!(got["two"], NOW as f64);
+    }
+}

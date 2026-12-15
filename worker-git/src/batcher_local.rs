@@ -735,14 +735,62 @@ pub fn scoped_batches_in(
     Some(live)
 }
 
-/// Whether the manager runs round-recert's driver unit for `batch`, bare or under a lease token.
+/// Whether the manager runs round-recert's driver unit for `batch`, bare or under a lease token,
+/// and when the latest of them started (seconds); `Err` when the manager cannot say.
+pub fn recert_driver(
+    units: Option<&dyn runtime::units::Units>,
+    batch: &str,
+) -> Result<(bool, Option<u64>), String> {
+    let Some(units) = units else {
+        return Ok((false, None));
+    };
+    let bare = release::round_recert::unit_for(batch);
+    let (mut live, mut started) = (false, None);
+    for glob in [format!("{bare}.service"), format!("{bare}-*.service")] {
+        let listed = units.list(&glob).map_err(|e| e.0)?;
+        live |= bl::recert_live(&listed);
+        started = started.max(listed.iter().filter_map(|d| d.exec_main_start_ms).max());
+    }
+    Ok((live, started.map(|ms| ms / 1000)))
+}
+
+/// Whether the manager runs round-recert's driver unit for `batch`.
 /// A manager that errs reads as driven: no land is started on a guess; with none, undriven.
 pub fn recert_driven(units: Option<&dyn runtime::units::Units>, batch: &str) -> bool {
-    let Some(units) = units else { return false };
-    let bare = release::round_recert::unit_for(batch);
-    [format!("{bare}.service"), format!("{bare}-*.service")]
+    recert_driver(units, batch).map_or(true, |(live, _)| live)
+}
+
+/// Whether a certify or a recert is driving the round, given whether its certify lock is held.
+pub fn round_driven(
+    certify_held: bool,
+    units: Option<&dyn runtime::units::Units>,
+    batch: &str,
+) -> bool {
+    certify_held || recert_driven(units, batch)
+}
+
+/// One open round's drive: when it opened, whether a driver runs it and when the latest driver
+/// started (seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundDrive {
+    pub opened: u64,
+    pub driven: bool,
+    pub driver_started: Option<u64>,
+}
+
+/// Since when the repo's open rounds have gone undriven: the earliest, over its undriven rounds, of
+/// the later of its open time and its latest driver's start; `now` when none is open, all are
+/// driven or a pause stands.
+pub fn undriven_since(now: u64, paused: bool, rounds: &[RoundDrive]) -> u64 {
+    if paused {
+        return now;
+    }
+    rounds
         .iter()
-        .any(|glob| units.list(glob).map_or(true, |l| bl::recert_live(&l)))
+        .filter(|r| !r.driven)
+        .map(|r| r.opened.max(r.driver_started.unwrap_or(0)))
+        .min()
+        .unwrap_or(now)
 }
 
 /// The queue's open round as the task sees it, with what only the host can say about it.
@@ -848,7 +896,7 @@ fn observe_repo(
     let blockers = pool.iter().flat_map(|m| m.deps.clone()).collect();
     let branch_tips = pool.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
     let mut open = io::open_rounds(env, repo)?.into_iter().map(|r| {
-        let driven = io::certify_driven(env, &repo.name, &r.id) || recert_driven(units, &r.id);
+        let driven = round_driven(io::certify_driven(env, &repo.name, &r.id), units, &r.id);
         let unfit = io::round_certifiable(env, repo, &r.id).err();
         let queue = landing_pass::gateq::GateQueue::new(&env.run);
         let gate_red = with_failing(io::gate_red_rows(env, &r.members), |id, tip| {
@@ -927,7 +975,7 @@ pub fn cut_hold_in_force(queue_dir: &std::path::Path, repo: &str) -> Option<Stri
         .map(|h| format!("{} ({}) until {}", h.owner, h.reason, h.until))
 }
 
-pub(super) struct Holds {
+pub struct Holds {
     pub stopped: bool,
     pub stop_why: Option<String>,
     pub paused: Option<String>,
@@ -938,7 +986,7 @@ pub(super) struct Holds {
 
 /// The repo's holds: the scoped stop of its `rounds` lane (and its reason), and the pace's
 /// pause file's text — each told apart, so the hold the pass names is the one that stands.
-pub(super) fn holds(run: &Path, repo: &str) -> Holds {
+pub fn holds(run: &Path, repo: &str) -> Holds {
     let files = batcher_cut::pace::Files::new(run, repo);
     let record = spira_config::scoped_stop::stop_for(run, repo, "rounds");
     let persons_stop = record
@@ -1670,8 +1718,28 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-
+    use super::{undriven_since, RoundDrive};
     use spira_test_id::test_id;
+
+    #[test_id(tna4n1f)]
+    #[test]
+    fn several_open_rounds_are_judged_by_the_earliest_undriven_one_and_a_pause_or_a_driver_clears_it(
+    ) {
+        let round = |opened, driven, driver_started| RoundDrive {
+            opened,
+            driven,
+            driver_started,
+        };
+        let rounds = [
+            round(500, false, Some(900)),
+            round(700, false, None),
+            round(100, true, None),
+        ];
+        assert_eq!(undriven_since(2000, false, &rounds), 700);
+        assert_eq!(undriven_since(2000, true, &rounds), 2000);
+        assert_eq!(undriven_since(2000, false, &[round(100, true, None)]), 2000);
+        assert_eq!(undriven_since(2000, false, &[]), 2000);
+    }
 
     #[test_id(th37ukw)]
     #[test]

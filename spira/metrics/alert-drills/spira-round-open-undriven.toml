@@ -1,0 +1,4 @@
+# The value is the time the round went undriven: any time long past is an undriven round.
+samples = [
+    { series = 'spira_round_undriven_since{repo="drill"}', value = 1, age = 40 },
+]
