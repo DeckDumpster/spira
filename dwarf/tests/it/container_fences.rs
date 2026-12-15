@@ -25,7 +25,7 @@ const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' 
 const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
-[ "$1" != alert-drill ] || exec env SPIRA_HOME="$STUB_HOME" "$STUB_REAL_GATE" "$@"
+[ "$1" != alert-drill ] || exec "$STUB_REAL_GATE" "$@"
 if [ "$1" = alert-routes ]; then
     while [ $# -gt 0 ]; do case "$1" in --provisioning) from="$2" ;; --out) out="$2" ;; esac; shift; done
     cp -r "$from" "$out"
@@ -2489,7 +2489,7 @@ fn the_gates_own_drop_removes_what_a_refused_removal_left_when_nothing_follows_i
         drill_and_load_inputs_changed(&rig);
         write(
             rig.dir.join("bin/gate-direct"),
-            "#!/bin/bash\nexec env SPIRA_HOME=\"$STUB_HOME\" \"$STUB_REAL_GATE\" alert-drill \"$@\"\n",
+            "#!/bin/bash\nexec \"$STUB_REAL_GATE\" alert-drill \"$@\"\n",
         );
         let direct = rig.dir.join("bin/gate-direct").display().to_string();
         let (tree, work) = (rig.tree.display().to_string(), rig.dir.join("work"));

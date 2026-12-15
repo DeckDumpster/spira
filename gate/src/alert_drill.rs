@@ -1196,7 +1196,12 @@ type Staged = (Provisioning, Vec<(String, String)>, Stage);
 
 /// The install's own `SPIRA_THROUGHPUT_STALL_SECS`; refused, named, when it does not resolve.
 fn stall_secs() -> Result<u64, String> {
-    stall_secs_from(spira_config::process::cfg)
+    stall_secs_from(
+        |key| match spira_config::resolve::locate_home_for_process() {
+            Ok(_) => spira_config::process::cfg(key),
+            Err(_) => spira_config::process::cfg_declared(key),
+        },
+    )
 }
 
 fn stall_secs_from(cfg: impl Fn(&str) -> Result<String, String>) -> Result<u64, String> {
