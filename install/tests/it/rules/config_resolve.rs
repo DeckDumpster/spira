@@ -1,0 +1,29 @@
+use crate::alert_drill::*;
+
+pub(crate) const CASE: RuleCase = RuleCase {
+    rules: &[
+        Declared {
+            uid: "spira-config-resolve-failed",
+            group_by: &["component", "operation"],
+            repeat: "8760h",
+            runbook: true,
+        },
+    ],
+    emitters: || {
+        vec![
+            testkit::manifest_dir().join("../spira-config/src"),
+        ]
+    },
+    drill: Some(config_resolve),
+};
+
+fn config_resolve(d: &Drill) {
+    const UID: &str = "spira-config-resolve-failed";
+    let labels = [("component", "spira-config"), ("operation", "get")];
+    let set = d.set();
+    set.count(1, "spira_config_resolve_failures", &labels);
+    set.fires(UID, &labels, "sop-toml-gate-basic-string-breaks-config");
+    let set = d.set();
+    set.sample(1200, "spira_config_resolve_failures", 1.0, &labels);
+    set.quiet(UID, "an old failure");
+}

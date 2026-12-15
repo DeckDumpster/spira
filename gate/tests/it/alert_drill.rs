@@ -21,10 +21,13 @@ fn files(dir: &Path) -> Vec<(String, String)> {
 #[test]
 fn every_provisioned_rule_has_a_drill_and_every_drill_a_rule() {
     let tree = testkit::manifest_dir().join("..");
-    let provisioned = read_provisioning(&files(
-        &tree.join("spira/metrics/grafana/provisioning/alerting"),
-    ))
-    .unwrap();
+    let mut alerting = files(&tree.join("spira/metrics/grafana/provisioning/alerting"));
+    for (name, content) in &mut alerting {
+        if name == alert_routes::POLICIES {
+            *content = alert_routes::assemble_tree(&tree).unwrap();
+        }
+    }
+    let provisioned = read_provisioning(&alerting).unwrap();
     let rules: BTreeSet<String> = provisioned
         .rules
         .iter()

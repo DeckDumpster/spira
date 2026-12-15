@@ -1563,12 +1563,13 @@ fn a_fence_that_judged_or_skipped_reports_no_inputs() {
 }
 
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
+const ROUTES: &str = "spira/metrics/alert-routes";
 const STORE_DRILL: &str = "spira/metrics/alert-drills/spira-metrics-store-unreachable.toml";
 
 /// A rig whose tree carries the shipped alert rules and drills, drilled by the built gate.
 fn drill_rig(b: Backend) -> Rig {
     let mut rig = Rig::new(b);
-    for dir in [ALERTING, "spira/metrics/alert-drills"] {
+    for dir in [ALERTING, "spira/metrics/alert-drills", ROUTES] {
         std::fs::create_dir_all(rig.tree.join(dir)).unwrap();
         let from = spira().join("..").join(dir);
         for e in std::fs::read_dir(from).unwrap() {
@@ -1787,12 +1788,12 @@ fn a_changed_route_drills_only_the_rule_it_routes() {
         let rig = drill_rig(b);
         let route = |receiver: &str| {
             format!(
-                "- receiver: {receiver}\n        object_matchers: [[spira_rule, \"=\", spira-landing-pass-slow]]"
+                "- receiver: {receiver}\n  object_matchers: [[spira_rule, \"=\", spira-landing-pass-slow]]"
             )
         };
         amend(
             &rig,
-            &format!("{ALERTING}/policies.yaml"),
+            &format!("{ROUTES}/spira-landing-pass-slow.yaml"),
             &route("spira-page"),
             &route("spira-page-cleared"),
         );

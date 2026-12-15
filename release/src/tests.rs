@@ -7315,9 +7315,13 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
 
 /// Whether the notification policy sends rule `uid` to the bus's contact point.
 fn routed_to_the_bus(uid: &str) -> bool {
-    include_str!("../../spira/metrics/grafana/provisioning/alerting/policies.yaml").contains(
-        &format!("- receiver: spira-page\n        object_matchers: [[spira_rule, \"=\", {uid}]]"),
+    let routes = std::fs::read_to_string(
+        testkit::manifest_dir().join(format!("../spira/metrics/alert-routes/{uid}.yaml")),
     )
+    .unwrap_or_default();
+    routes.contains(&format!(
+        "- receiver: spira-page\n  object_matchers: [[spira_rule, \"=\", {uid}]]"
+    ))
 }
 
 #[test_id(tcq4npr)]

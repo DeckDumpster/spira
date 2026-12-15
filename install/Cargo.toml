@@ -50,6 +50,7 @@ watchdog = { path = "../watchdog" }
 runtime = { path = "../runtime" }
 
 [dev-dependencies]
+alert-routes = { path = "../alert-routes" }
 regex = "1"
 serde_yaml = "0.9"
 source-reads = { path = "../source-reads" }
