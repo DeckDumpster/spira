@@ -11289,10 +11289,10 @@ fn a_unit_the_target_omits_is_brought_back_only_after_the_config_is_put_back() {
     let changes = sc.changes.borrow();
     let stopped = changes
         .iter()
-        .position(|c| c == "disable --now dropped.service");
+        .rposition(|c| c == "disable --now dropped.service");
     let back = changes
         .iter()
-        .position(|c| c == "enable --now dropped.service");
+        .rposition(|c| c == "enable --now dropped.service");
     assert!(stopped < back && back.is_some(), "{changes:?}");
     let restarts = sc.at_restart.borrow();
     assert_eq!(
