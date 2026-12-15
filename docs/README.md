@@ -45,7 +45,7 @@ contracts with the other groups. The crate lists below are the member tables of 
 
 | Group | What it describes | Crates |
 |---|---|---|
-| [Foundations](components/foundations.md) | Operating-system ports with simulated twins, path constants, test scaffolding, telemetry and the feeders of the observation stores. | `ports`, `system-paths`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts` |
+| [Foundations](components/foundations.md) | Operating-system ports with simulated twins, path constants, test scaffolding, telemetry and the feeders of the observation stores. | `ports`, `system-paths`, `spira-provider-sdk`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts` |
 | [Configuration and releases](components/configuration-and-releases.md) | The key registry and `spira.toml`, releases and activation, the installer, the health report, skew and the repository contract. | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
 | [Stores](components/stores.md) | The control store's contract, engine, client and projection, planning-store durability and the web view. | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom` |
 | [Lifecycle](components/lifecycle.md) | The state machines for beads, deliveries, batches, asks and mendings, the one service that applies them, and the analyser that refuses other paths. | `lifecycle`, `spira-lc`, `lifecycle-guard` |

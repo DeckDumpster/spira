@@ -477,6 +477,20 @@ mod tests {
         assert_eq!(started() - before, 1);
     }
 
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tctpivc)]
+    #[test]
+    fn a_program_started_through_the_sdk_is_in_the_same_process_total_as_one_started_through_ports()
+    {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let before = started();
+        spira_provider_sdk::bounded::bounded("true")
+            .status()
+            .unwrap();
+        assert_eq!(started() - before, 1);
+        assert_eq!(spira_provider_sdk::tally::started(), started());
+    }
+
     // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
     #[test_id(tq33mqq)]
     #[test]

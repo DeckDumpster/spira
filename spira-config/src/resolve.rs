@@ -763,11 +763,7 @@ pub fn lc_system_mode() -> bool {
         .is_file()
 }
 
-/// This process's real uid.
-pub fn current_uid() -> u32 {
-    // SAFETY: getuid(2) takes no arguments, cannot fail, and touches no memory of ours.
-    unsafe { libc::getuid() }
-}
+pub use spira_provider_sdk::ids::current_uid;
 
 /// `SPIRA_LC_SOCKET`'s default, following the mode: system mode's [`LC_SYSTEM_SOCKET`], else
 /// the same-user serve unit's `%t/spira-lc/sock` — `%t` being the user manager's runtime

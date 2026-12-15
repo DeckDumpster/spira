@@ -3,8 +3,8 @@
 `system-paths` is a library of string constants: every absolute operating-system path the harness names, on the
 host or inside a container or virtual machine it builds. It exists so that one crate is the only place a
 literal such as `/proc` or `/etc/systemd/system` appears; every other path in the workspace is relative or
-joined to a root resolved at run time (the run directory, the release directory, a repository checkout). It has
-no dependencies and calls nothing. About two thirds of the workspace's crates depend on it.
+joined to a root resolved at run time (the run directory, the release directory, a repository checkout). Its host
+constants are defined in [`spira-provider-sdk`](../spira-provider-sdk/README.md) and re-exported here; it depends on nothing else and calls nothing. About two thirds of the workspace's crates depend on it.
 
 ## Interface
 

@@ -654,6 +654,7 @@ dependencies = [
  "spira-config",
  "spira-lint",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-pub",
  "spira-store",
  "spira-test-id",
@@ -1722,6 +1723,7 @@ name = "ports"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "spira-provider-sdk",
  "spira-test-id",
  "system-paths",
  "testkit",
@@ -2837,6 +2839,7 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "spira-otel",
+ "spira-provider-sdk",
  "spira-test-id",
  "system-paths",
  "testkit",
@@ -2941,6 +2944,16 @@ dependencies = [
  "serde_json",
  "spira-test-id",
  "system-paths",
+ "testkit",
+]
+
+[[package]]
+name = "spira-provider-sdk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "spira-test-id",
  "testkit",
 ]
 
@@ -3278,6 +3291,9 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 [[package]]
 name = "system-paths"
 version = "0.1.0"
+dependencies = [
+ "spira-provider-sdk",
+]
 
 [[package]]
 name = "task-declaration"

@@ -16,7 +16,8 @@ pub struct CompileTimePath {
 
 const NAME: &str = "compile-time-path";
 const OWN_SOURCE: &str = "spira-lint/src/rules/compile_time_path.rs";
-const SYSTEM_PATHS_SOURCE: &str = "system-paths/src/lib.rs";
+const SYSTEM_PATHS_SOURCES: [&str; 2] =
+    ["system-paths/src/lib.rs", "spira-provider-sdk/src/paths.rs"];
 const ROOTS: [&str; 22] = [
     "/home",
     "/srv",
@@ -175,7 +176,7 @@ impl Rule for CompileTimePath {
         let mut out = Vec::new();
         let mut scanned = 0;
         for e in files {
-            if e.path == OWN_SOURCE || e.path == SYSTEM_PATHS_SOURCE {
+            if e.path == OWN_SOURCE || SYSTEM_PATHS_SOURCES.contains(&e.path.as_str()) {
                 continue;
             }
             let Some(src) = tree.content(e) else { continue };
@@ -421,10 +422,15 @@ mod tests {
         let t = TempDir::new("ctp-sys");
         let src = "pub const PROC: &str = \"/proc\";\n";
         t.write("system-paths/src/lib.rs", src);
+        t.write("spira-provider-sdk/src/paths.rs", src);
         t.write("a/src/lib.rs", src);
         let tree = Tree::from_paths(
             t.path(),
-            ["system-paths/src/lib.rs", "a/src/lib.rs"],
+            [
+                "system-paths/src/lib.rs",
+                "spira-provider-sdk/src/paths.rs",
+                "a/src/lib.rs",
+            ],
             std::iter::empty::<&str>(),
         );
         let got = CompileTimePath::default().check(&tree).unwrap();

@@ -265,7 +265,7 @@ the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `exec
 (the session's own door to the lifecycle service), `log`, `failure_file`, `placement_file`, `compile_marks`, `system_prompt`,
 `task`, `prog`, `args`, `env` and `attempt` (the controller's attempt id for the session, null when it has none; the adapter identifies its invocation by it). It holds no forge credential and no agent sign-in secret; signing in on the
 worker is the adapter's setup. Every path in it must be valid inside the session's environment, so the brief is
-byte-identical on every executor.
+byte-identical on every executor. A Rust adapter starts from [`spira-provider-sdk`](../spira-provider-sdk/README.md): its `env_names` module names the variables in `env`, and it carries the bounded process, start tally, Work toolkit and compile-mark conventions the runtime itself uses.
 
 | Verb | The adapter owes |
 |---|---|

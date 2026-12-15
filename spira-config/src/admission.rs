@@ -326,8 +326,7 @@ fn stat_fields(pid: u32) -> Option<Vec<String>> {
 
 impl Procs for RealProcs {
     fn start_of(&self, pid: u32) -> Option<u64> {
-        // rest[0] is field 3 (state); starttime is field 22 → rest[19].
-        stat_fields(pid)?.get(19)?.parse().ok()
+        spira_provider_sdk::compile_clock::process_start(pid)
     }
     fn ppid_of(&self, pid: u32) -> Option<u32> {
         stat_fields(pid)?.get(1)?.parse().ok()

@@ -6,7 +6,7 @@ use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
 
 pub use crate::process::TOML_ENV;
-pub const BEAD_ENV: &str = "SPIRA_WORK_BEAD_ID";
+pub const BEAD_ENV: &str = spira_provider_sdk::env_names::WORK_BEAD_ID;
 
 /// The config spec a verb's arguments name, or `None` when the arguments are refused before any
 /// file is read (or read none: stdin, `--running`, `env-bootstrap`). `ambient` is `SPIRA_TOML`.

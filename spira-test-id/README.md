@@ -6,6 +6,8 @@ test registry, the per-test result records and the use-case matrix. It has no ru
 nothing; almost every crate in the workspace lists it as a dev-dependency and applies the attribute to each of
 its tests.
 
+The id rule (`check_id`, `GRAMMAR`) is `src/id.rs`, a symlink to `spira-provider-sdk/src/test_id.rs`: one source file that cargo carries into both packages, since neither depends on the other.
+
 ## Interface
 
 One attribute macro, placed above `#[test]` (or `#[tokio::test]`, or inside `proptest!`):

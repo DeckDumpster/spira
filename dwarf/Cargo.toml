@@ -18,12 +18,13 @@ path = "src/main.rs"
 test-bins = ["gate"]
 
 [features]
-integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration"]
+integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration", "unit-model/integration", "spira-provider-sdk/integration"]
 [dependencies]
 gate = { path = "../gate" }
 ports = { path = "../ports" }
 bead = { path = "../bead" }
 spira-config = { path = "../spira-config" }
+spira-provider-sdk = { path = "../spira-provider-sdk" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }

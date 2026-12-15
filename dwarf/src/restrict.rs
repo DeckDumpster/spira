@@ -13,6 +13,7 @@
 //! so its `<bead-id> [-- cmd args...]` CLI shape is dropped. What is kept is the one property a test
 //! can hold it to: the exact set of variables the model's process sees.
 
+use spira_provider_sdk::env_names;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -114,7 +115,7 @@ pub fn link_rune_bins(
 
 /// The allow-listed vars carried through unconditionally, always present (empty when the
 /// source is), exactly work-env.sh's `"KEY=$VAR"` tokens (no `${VAR:+…}` guard).
-const UNCONDITIONAL: &[&str] = &["HOME", "SPIRA_LC_SOCKET"];
+const UNCONDITIONAL: &[&str] = &["HOME", env_names::LC_SOCKET];
 
 /// The operator's incident bypass of the session fences; environment only.
 pub const FENCE_OVERRIDE: &str = "SPIRA_DWARF_OVERRIDE";
@@ -122,18 +123,18 @@ pub const FENCE_OVERRIDE: &str = "SPIRA_DWARF_OVERRIDE";
 /// The allow-listed vars carried through only when set and non-empty, exactly
 /// work-env.sh's `${VAR:+"KEY=$VAR"}` tokens.
 const CONDITIONAL: &[&str] = &[
-    "SPIRA_RUNE",
+    env_names::RUNE,
     "TERM",
     "LANG",
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
-    "SPIRA_DWARF",
+    env_names::DWARF,
     // Names only the session's own worktree scratch directory, which the model can already write.
     "TMPDIR",
     // Names only the session's own worktree, which the model already writes (as TMPDIR).
-    "SPIRA_WORK",
+    env_names::WORK,
     FENCE_OVERRIDE,
     // The user bus `systemd-run --user` connects to; the session runs as the same uid and
     // already reaches both paths, so carrying them adds no reach.
@@ -142,11 +143,11 @@ const CONDITIONAL: &[&str] = &[
     // `work` (the one tool on the model's PATH) resolves its lifecycle socket from the one
     // source of config: it needs the spec and the release that locates its key registry.
     // Both only name files the model's HOME can already reach — no new exposure.
-    "SPIRA_TOML",
-    "SPIRA_RELEASE",
-    "BEAD_ID",
+    env_names::TOML,
+    env_names::RELEASE,
+    env_names::BEAD_ID,
     "BEADS_ACTOR",
-    "SPIRA_MAIL",
+    env_names::MAIL,
     "CARGO_TARGET_DIR",
     "CARGO_HOME",
     "CARGO_BUILD_JOBS",

@@ -5,23 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The release directory holding ONLY the binaries a model may run (sp-zf4q3): a sibling of
-/// `bin/`, and the one release directory the model's restricted PATH names
-/// (`dwarf::restrict`). `bin/` itself also holds ~40 tools that call `bd` themselves (bdq,
-/// mail, spira-claim, bead, sentinel, queue, ...), so naming it gave the model a route to
-/// the database. Every entry is a relative symlink `<name> -> ../bin/<name>`, made by the
-/// release builders (`release::build`, `spira/build-tarball.sh`, testenv's stage script)
-/// and checked by `release verify` and `release smoke` ([`model_bin_problems`]).
-pub const MODEL_BIN_DIR: &str = "model-bin";
-
-/// What `MODEL_BIN_DIR` holds: every binary a model may run, and nothing else.
-pub const MODEL_BINS: &[&str] = &[
-    "work",
-    "testenv",
-    "repo-contract",
-    "test-registry",
-    "steward",
-];
+pub use spira_provider_sdk::toolkit::{MODEL_BINS, MODEL_BIN_DIR};
 
 /// The one exit from the dwarf's refusal to start a restricted session in a release with no
 /// `model-bin/`: set it to a directory you have CONSIDERED and that holds only what a model
