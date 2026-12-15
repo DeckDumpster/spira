@@ -11286,16 +11286,20 @@ fn a_unit_the_target_omits_is_brought_back_only_after_the_config_is_put_back() {
     let e = p.activate(&sc, B).unwrap_err();
 
     assert!(e.contains("daemon-reload failed"), "{e}");
-    assert!(
-        sc.changes
-            .borrow()
-            .iter()
-            .any(|c| c.ends_with("dropped.service") && !c.starts_with("disable")),
-        "{:?}",
-        sc.changes.borrow()
-    );
+    let changes = sc.changes.borrow();
+    let stopped = changes
+        .iter()
+        .position(|c| c == "disable --now dropped.service");
+    let back = changes
+        .iter()
+        .position(|c| c == "enable --now dropped.service");
+    assert!(stopped < back && back.is_some(), "{changes:?}");
     let restarts = sc.at_restart.borrow();
-    assert!(!restarts.is_empty());
+    assert_eq!(
+        restarts.len(),
+        1,
+        "only dropped.service starts: {restarts:?}"
+    );
     for seen in restarts.iter() {
         assert_eq!(*seen, original);
     }
