@@ -126,6 +126,7 @@ test/+/red          a test went red in a gate run (not retained)
 duty/concierge/#    a promise of yours came DUE or OVERDUE (id, state, condition, deadline, item, text)
 review/#            a review put in front of him: opened (surface, link, ask), each comment (author, anchor, comment, reply), published, approved, closed
 rework/#            an item entered REWORK (from, event, reason, actor, tip)
+release-run/#       a release cut, publish or tag acceptance run finished, failed or green: version, outcome, and for a failure the job, step and error line (or what could not be read)
 pr/#                --batch 10m: a PR opened, red, green, merged, closed or deployed in any registered repo (state, sha, at, fail)
 issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
 ```

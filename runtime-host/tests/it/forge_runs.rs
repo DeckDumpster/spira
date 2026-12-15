@@ -26,18 +26,49 @@ const SECRET: &[u8] = b"hook secret";
 const TOPIC: &str = "run/widgets/deploy.yml";
 const NOW: u64 = 1_000_000;
 
-/// The forge's runs by id; the first `failing` reads do not answer.
+/// The forge's runs by id, their jobs by run id, annotations and logs by job id, and its tags; the
+/// first `failing` run reads do not answer, nor does a read listed in `unreadable` (`jobs`, `log`).
 #[derive(Default)]
 struct Forge {
     runs: Mutex<BTreeMap<u64, Value>>,
+    jobs: Mutex<BTreeMap<u64, Value>>,
+    annotations: Mutex<BTreeMap<u64, Value>>,
+    logs: Mutex<BTreeMap<u64, String>>,
+    tags: Mutex<BTreeSet<String>>,
+    unreadable: Mutex<BTreeSet<&'static str>>,
     failing: AtomicUsize,
     /// Told the id of each read.
     asked: Mutex<Option<mpsc::Sender<u64>>>,
 }
 
 impl RunReader for Forge {
+    fn jobs(&self, _: &str, run: u64) -> Result<Value, String> {
+        if self.unreadable.lock().unwrap().contains("jobs") {
+            return Err("status code 502".into());
+        }
+        let jobs = self.jobs.lock().unwrap().get(&run).cloned();
+        Ok(json!({"jobs": jobs.unwrap_or(json!([]))}))
+    }
+
+    fn annotations(&self, _: &str, job: u64) -> Result<Value, String> {
+        let held = self.annotations.lock().unwrap().get(&job).cloned();
+        Ok(held.unwrap_or(json!([])))
+    }
+
+    fn log(&self, _: &str, job: u64) -> Result<String, String> {
+        if self.unreadable.lock().unwrap().contains("log") {
+            return Err("status code 502".into());
+        }
+        let log = self.logs.lock().unwrap().get(&job).cloned();
+        log.ok_or_else(|| "status code 404".into())
+    }
+
+    fn is_tag(&self, _: &str, name: &str) -> Result<bool, String> {
+        Ok(self.tags.lock().unwrap().contains(name))
+    }
+
     fn run(&self, slug: &str, run: u64) -> Result<Value, String> {
-        assert_eq!(slug, "acme/widgets");
+        assert!(slug.starts_with("acme/"), "{slug}");
         if let Some(asked) = self.asked.lock().unwrap().as_ref() {
             let _ = asked.send(run);
         }
@@ -153,11 +184,18 @@ impl Rig {
         };
         let clock = Arc::new(VirtualClock::new(NOW * 1000));
         let admit = Admit {
-            repos: BTreeSet::from(["acme/widgets".into(), "acme/unlisted".into()]),
+            repos: BTreeSet::from([
+                "acme/widgets".into(),
+                "acme/gadgets".into(),
+                "acme/unlisted".into(),
+            ]),
             kinds: BTreeSet::from([ForgeKind::Check, ForgeKind::Push]),
             catchup: self.funnel.clone(),
             counts: self.counts.clone(),
-            names: BTreeMap::from([("acme/widgets".into(), "widgets".into())]),
+            names: BTreeMap::from([
+                ("acme/widgets".into(), "widgets".into()),
+                ("acme/gadgets".into(), "gadgets".into()),
+            ]),
             dial: Some(self.dial()),
         };
         let mut hook = ForgeHook::configured(&cfg, admit, clock.clone()).unwrap();
@@ -200,6 +238,10 @@ impl Rig {
 
     fn subscriber(&self) -> Subscriber {
         Subscriber::to(self.broker.socket(), &["run/+/+"])
+    }
+
+    fn releases(&self) -> Subscriber {
+        Subscriber::to(self.broker.socket(), &["release-run/+/+"])
     }
 
     fn held(&self) -> Vec<(String, Value)> {
@@ -453,5 +495,573 @@ fn a_broker_that_lost_its_values_is_told_them_again_by_the_next_process() {
     assert_eq!(
         said_until(&mut sub, 41),
         [(TOPIC.to_string(), expected(41))]
+    );
+}
+
+// ---- release runs ----
+
+/// A run of `file` that finished `conclusion`, started by `event` on `branch`.
+fn finished_run(id: u64, event: &str, file: &str, branch: &str, conclusion: &str) -> Value {
+    let mut v = run(id, event, file, id % 50);
+    v["head_branch"] = json!(branch);
+    v["conclusion"] = json!(conclusion);
+    v
+}
+
+fn step(name: &str, conclusion: &str) -> Value {
+    json!({"name": name, "conclusion": conclusion})
+}
+
+fn job(id: u64, name: &str, conclusion: &str, steps: Vec<Value>) -> Value {
+    json!({"id": id, "name": name, "conclusion": conclusion, "steps": steps})
+}
+
+fn notice(says: Value) -> Value {
+    json!({"annotation_level": "notice", "title": "spira-release", "message": says.to_string()})
+}
+
+fn failure(message: &str) -> Value {
+    json!({"annotation_level": "failure", "title": "", "message": message})
+}
+
+const EXIT: &str = "Process completed with exit code 1.";
+
+impl Rig {
+    fn jobs_of(&self, run: u64, jobs: Vec<Value>) {
+        self.forge.jobs.lock().unwrap().insert(run, json!(jobs));
+    }
+
+    fn annotated(&self, job: u64, annotations: Vec<Value>) {
+        let mut held = self.forge.annotations.lock().unwrap();
+        held.insert(job, json!(annotations));
+    }
+
+    fn deliver_run(&self, addr: SocketAddr, repository: &str, id: u64, event: &str) {
+        let body = finished(repository, id, event);
+        deliver(addr, &format!("g{id}"), "workflow_run", &body);
+    }
+}
+
+fn only(said: Vec<(String, Value)>, topic: &str) -> Value {
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, topic);
+    said[0].1.clone()
+}
+
+#[test_id(tdhcyt2)]
+#[test]
+fn a_failed_run_on_a_pushed_release_tag_says_its_job_step_and_the_error_from_the_steps_log() {
+    let rig = Rig::new();
+    rig.forge_holds(finished_run(
+        50,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.31",
+        "failure",
+    ));
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.31".into());
+    rig.jobs_of(
+        50,
+        vec![
+            job(501, "guard", "success", vec![]),
+            job(
+                502,
+                "accept",
+                "failure",
+                vec![
+                    step("Set up job", "success"),
+                    step("Fetch the asset", "failure"),
+                ],
+            ),
+        ],
+    );
+    rig.annotated(502, vec![failure(EXIT)]);
+    rig.forge.logs.lock().unwrap().insert(
+        502,
+        "2026-12-15T15:16:00.1Z ##[group]Run fetch\n\
+         2026-12-15T15:16:01.1Z acceptance: no asset on widgets-0.1.31\n\
+         2026-12-15T15:16:01.2Z ##[error]Process completed with exit code 1.\n"
+            .into(),
+    );
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 50, "push");
+
+    let event = only(
+        said_until(&mut sub, 50),
+        "release-run/widgets/acceptance.yml",
+    );
+    for (k, v) in [
+        ("repository", "widgets"),
+        ("workflow", "acceptance.yml"),
+        ("conclusion", "failure"),
+        ("version", "widgets-0.1.31"),
+        ("outcome", "failed"),
+        ("job", "accept"),
+        ("step", "Fetch the asset"),
+        ("error", "acceptance: no asset on widgets-0.1.31"),
+    ] {
+        assert_eq!(event[k], v, "{k}: {event}");
+    }
+    assert_eq!(event["run"], 50);
+    assert_eq!(
+        event["url"],
+        "https://forge.test/acme/widgets/actions/runs/50"
+    );
+    assert_eq!(event["unread"], json!([]));
+}
+
+#[test_id(tqrrosu)]
+#[test]
+fn a_cut_whose_publish_job_failed_says_the_job_step_error_and_version_the_workflow_stated() {
+    let rig = Rig::new();
+    rig.forge_holds(finished_run(
+        60,
+        "workflow_dispatch",
+        "gate.yml",
+        "main",
+        "failure",
+    ));
+    rig.jobs_of(
+        60,
+        vec![
+            job(601, "select", "success", vec![]),
+            job(602, "cut", "success", vec![]),
+            job(
+                603,
+                "publish / release",
+                "failure",
+                vec![
+                    step("Build", "success"),
+                    step("Name the fixture", "failure"),
+                ],
+            ),
+        ],
+    );
+    rig.annotated(601, vec![notice(json!({"kind": "cut"}))]);
+    rig.annotated(
+        602,
+        vec![notice(
+            json!({"version": "widgets-0.1.31", "done": "drafted"}),
+        )],
+    );
+    rig.annotated(
+        603,
+        vec![failure("release: cannot read the fixture"), failure(EXIT)],
+    );
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 60, "workflow_dispatch");
+
+    let event = only(said_until(&mut sub, 60), "release-run/widgets/gate.yml");
+    assert_eq!(event["version"], "widgets-0.1.31");
+    assert_eq!(event["kind"], "cut");
+    assert_eq!(event["job"], "publish / release");
+    assert_eq!(event["step"], "Name the fixture");
+    assert_eq!(event["error"], "release: cannot read the fixture");
+    assert_eq!(
+        rig.held()
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>(),
+        ["run/widgets/gate.yml"],
+        "the dispatched run keeps its own value"
+    );
+}
+
+#[test_id(t7r2slw)]
+#[test]
+fn a_cut_that_failed_before_making_a_tag_says_it_has_no_version() {
+    let rig = Rig::new();
+    rig.forge_holds(finished_run(
+        61,
+        "workflow_dispatch",
+        "gate.yml",
+        "main",
+        "failure",
+    ));
+    rig.jobs_of(
+        61,
+        vec![
+            job(611, "select", "success", vec![]),
+            job(
+                612,
+                "cut",
+                "failure",
+                vec![step("Assert gate check", "failure")],
+            ),
+            job(613, "publish / release", "skipped", vec![]),
+        ],
+    );
+    rig.annotated(611, vec![notice(json!({"kind": "cut"}))]);
+    rig.annotated(
+        612,
+        vec![failure("cut: no green gate check"), failure(EXIT)],
+    );
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 61, "workflow_dispatch");
+
+    let event = only(said_until(&mut sub, 61), "release-run/widgets/gate.yml");
+    assert_eq!(event["version"], Value::Null);
+    assert_eq!(event["job"], "cut");
+    assert_eq!(event["error"], "cut: no green gate check");
+    let summary = event["summary"].as_str().unwrap();
+    assert!(summary.contains("no version"), "{summary}");
+}
+
+#[test_id(t2q96zu)]
+#[test]
+fn a_cancelled_or_timed_out_release_run_names_the_job_that_did_not_succeed() {
+    let rig = Rig::new();
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+    for (id, conclusion) in [(70, "cancelled"), (71, "timed_out")] {
+        rig.forge_holds(finished_run(
+            id,
+            "workflow_dispatch",
+            "gate.yml",
+            "main",
+            conclusion,
+        ));
+        rig.jobs_of(
+            id,
+            vec![
+                job(id * 10 + 1, "select", "success", vec![]),
+                job(
+                    id * 10 + 2,
+                    "cut",
+                    conclusion,
+                    vec![step("Cut release tag", conclusion)],
+                ),
+            ],
+        );
+        rig.annotated(id * 10 + 1, vec![notice(json!({"kind": "cut"}))]);
+        rig.forge
+            .logs
+            .lock()
+            .unwrap()
+            .insert(id * 10 + 2, "the last thing it said\n".into());
+        rig.deliver_run(addr, "acme/widgets", id, "workflow_dispatch");
+        let event = only(said_until(&mut sub, id), "release-run/widgets/gate.yml");
+        assert_eq!(event["conclusion"], conclusion);
+        assert_eq!(event["job"], "cut");
+        assert_eq!(event["step"], "Cut release tag");
+        assert_eq!(event["error"], "the last thing it said");
+    }
+}
+
+#[test_id(teme0xb)]
+#[test]
+fn a_green_cut_and_a_green_acceptance_name_the_version_and_one_that_did_no_work_does_not_read_as_a_pass(
+) {
+    let rig = Rig::new();
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.31".into());
+    let cases = [
+        (
+            80,
+            "workflow_dispatch",
+            "gate.yml",
+            "main",
+            json!({"version": "widgets-0.1.31", "done": "drafted"}),
+        ),
+        (
+            81,
+            "push",
+            "acceptance.yml",
+            "widgets-0.1.31",
+            json!({"done": "passed and published"}),
+        ),
+        (
+            82,
+            "workflow_dispatch",
+            "gate.yml",
+            "main",
+            json!({"kind": "cut", "idle": "nothing landed since the last tag"}),
+        ),
+        (
+            83,
+            "push",
+            "acceptance.yml",
+            "widgets-0.1.31",
+            json!({"idle": "the release is already published"}),
+        ),
+    ];
+    let mut said = Vec::new();
+    for (id, event, file, branch, marker) in cases {
+        rig.forge_holds(finished_run(id, event, file, branch, "success"));
+        rig.jobs_of(id, vec![job(id * 10, "only", "success", vec![])]);
+        rig.annotated(id * 10, vec![notice(marker)]);
+        rig.deliver_run(addr, "acme/widgets", id, event);
+        said.push(only(
+            said_until(&mut sub, id),
+            &format!("release-run/widgets/{file}"),
+        ));
+    }
+    assert_eq!(said[0]["outcome"], "passed");
+    assert_eq!(said[0]["version"], "widgets-0.1.31");
+    assert_eq!(said[0]["done"], "drafted");
+    assert_eq!(said[1]["outcome"], "passed");
+    assert_eq!(said[1]["version"], "widgets-0.1.31");
+    assert_eq!(said[1]["done"], "passed and published");
+    assert_eq!(said[2]["outcome"], "did-nothing");
+    assert_eq!(said[2]["version"], Value::Null);
+    assert_eq!(said[3]["outcome"], "did-nothing");
+    assert_eq!(said[3]["idle"], "the release is already published");
+    for e in &said[2..] {
+        assert!(e["summary"].as_str().unwrap().contains("not a pass"), "{e}");
+    }
+}
+
+#[test_id(tmbjhdt)]
+#[test]
+fn a_failed_run_whose_jobs_or_log_the_forge_does_not_answer_for_still_says_what_it_could_not_read()
+{
+    let rig = Rig::new();
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.32".into());
+    rig.forge_holds(finished_run(
+        90,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.32",
+        "failure",
+    ));
+    rig.forge_holds(finished_run(
+        91,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.32",
+        "failure",
+    ));
+    rig.jobs_of(
+        91,
+        vec![job(911, "accept", "failure", vec![step("Test", "failure")])],
+    );
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.forge.unreadable.lock().unwrap().insert("jobs");
+    rig.deliver_run(addr, "acme/widgets", 90, "push");
+    let event = only(
+        said_until(&mut sub, 90),
+        "release-run/widgets/acceptance.yml",
+    );
+    assert_eq!(event["version"], "widgets-0.1.32");
+    assert_eq!(event["job"], Value::Null);
+    let unread = event["unread"].to_string();
+    assert!(
+        unread.contains("the jobs") && unread.contains("502"),
+        "{unread}"
+    );
+
+    rig.forge.unreadable.lock().unwrap().clear();
+    rig.forge.unreadable.lock().unwrap().insert("log");
+    rig.deliver_run(addr, "acme/widgets", 91, "push");
+    let event = only(
+        said_until(&mut sub, 91),
+        "release-run/widgets/acceptance.yml",
+    );
+    assert_eq!(event["job"], "accept");
+    assert_eq!(event["error"], Value::Null);
+    let unread = event["unread"].to_string();
+    assert!(
+        unread.contains("the log of the job") && unread.contains("502"),
+        "{unread}"
+    );
+}
+
+#[test_id(tafmskc)]
+#[test]
+fn a_release_run_of_a_second_registered_repository_with_other_names_is_published_for_it() {
+    let rig = Rig::new();
+    rig.forge.tags.lock().unwrap().insert("v2.0.0".into());
+    rig.forge_holds(finished_run(95, "push", "ship.yml", "v2.0.0", "failure"));
+    rig.jobs_of(
+        95,
+        vec![job(
+            951,
+            "build-and-upload",
+            "failure",
+            vec![step("Upload", "failure")],
+        )],
+    );
+    rig.annotated(951, vec![failure("upload refused"), failure(EXIT)]);
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "Acme/Gadgets", 95, "push");
+
+    let event = only(said_until(&mut sub, 95), "release-run/gadgets/ship.yml");
+    assert_eq!(event["repository"], "gadgets");
+    assert_eq!(event["version"], "v2.0.0");
+    assert_eq!(event["job"], "build-and-upload");
+    assert_eq!(event["error"], "upload refused");
+}
+
+#[test_id(teigis9)]
+#[test]
+fn a_redelivered_or_replayed_release_run_adds_no_second_event_and_a_later_rerun_adds_one() {
+    let rig = Rig::new();
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.31".into());
+    rig.forge_holds(finished_run(
+        100,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.31",
+        "failure",
+    ));
+    rig.forge_holds(finished_run(
+        101,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.31",
+        "success",
+    ));
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    for guid in ["r1", "r1", "r1-again"] {
+        deliver(
+            addr,
+            guid,
+            "workflow_run",
+            &finished("acme/widgets", 100, "push"),
+        );
+    }
+    deliver(
+        addr,
+        "r2",
+        "workflow_run",
+        &finished("acme/widgets", 101, "push"),
+    );
+
+    let runs: Vec<Value> = said_until(&mut sub, 101)
+        .into_iter()
+        .map(|(_, v)| v["run"].clone())
+        .collect();
+    assert_eq!(runs, [json!(100), json!(101)]);
+}
+
+#[test_id(t6ipylx)]
+#[test]
+fn a_release_run_replayed_from_the_delivery_log_publishes_its_event() {
+    let rig = Rig::new();
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.31".into());
+    rig.forge_holds(finished_run(
+        110,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.31",
+        "failure",
+    ));
+    let kept = rig.run_dir.path().join("forge-hook");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join("position"),
+        json!({"delivery": "old", "at": NOW - 100}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(kept.join("delivered"), "old\n").unwrap();
+    let entry = |id, guid: &str, at| Entry {
+        id,
+        guid: guid.into(),
+        at,
+        event: "workflow_run".into(),
+    };
+    *rig.log.0.lock().unwrap() = vec![
+        (
+            entry(2, "d1", NOW - 50),
+            finished("acme/widgets", 110, "push"),
+        ),
+        (entry(1, "old", NOW - 100), Vec::new()),
+    ];
+    let mut sub = rig.releases();
+    let (_rt, _) = rig.serve();
+
+    let event = only(
+        said_until(&mut sub, 110),
+        "release-run/widgets/acceptance.yml",
+    );
+    assert_eq!(event["version"], "widgets-0.1.31");
+}
+
+#[test_id(tmm73oi)]
+#[test]
+fn a_suites_dispatch_and_a_branch_push_publish_no_release_event() {
+    let rig = Rig::new();
+    rig.forge_holds(finished_run(
+        120,
+        "workflow_dispatch",
+        "gate.yml",
+        "main",
+        "failure",
+    ));
+    rig.jobs_of(
+        120,
+        vec![job(
+            1201,
+            "suites",
+            "failure",
+            vec![step("Suites", "failure")],
+        )],
+    );
+    rig.annotated(1201, vec![failure("a suite failed")]);
+    rig.forge_holds(finished_run(121, "push", "gate.yml", "main", "failure"));
+    rig.forge_holds(finished_run(
+        122,
+        "push",
+        "acceptance.yml",
+        "widgets-0.1.31",
+        "failure",
+    ));
+    rig.forge
+        .tags
+        .lock()
+        .unwrap()
+        .insert("widgets-0.1.31".into());
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 120, "workflow_dispatch");
+    rig.deliver_run(addr, "acme/widgets", 121, "push");
+    rig.deliver_run(addr, "acme/widgets", 122, "push");
+
+    let runs: Vec<Value> = said_until(&mut sub, 122)
+        .into_iter()
+        .map(|(_, v)| v["run"].clone())
+        .collect();
+    assert_eq!(runs, [json!(122)], "only the tag's run is a release run");
+    assert_eq!(
+        rig.held()
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>(),
+        ["run/widgets/gate.yml"],
+        "the suites dispatch keeps its own value"
     );
 }
