@@ -106,8 +106,8 @@ impl Beat {
         let released = Arc::new(Mutex::new(None));
         let (p, r) = (path.clone(), released.clone());
         let thread = std::thread::spawn(move || {
-            on(Tick::Taken(taken));
             let mut next = Instant::now() + every;
+            on(Tick::Taken(taken));
             while let Err(mpsc::RecvTimeoutError::Timeout) =
                 rx.recv_timeout(next.saturating_duration_since(Instant::now()))
             {
@@ -520,6 +520,21 @@ mod tests {
         assert!(beating.iter().all(|s| s.value == taken), "{beating:?}");
         drop(g);
         settle();
+        let all = taken_at(cap.samples(0));
+        assert_eq!(all.last().map(|s| s.value), Some(0.0), "{all:?}");
+    }
+
+    #[test_id(tt0xghw)]
+    #[test]
+    fn a_queue_run_returns_only_once_its_released_hold_has_pushed() {
+        let d = tmpdir("locksettle");
+        let cap = report_to(Duration::from_secs(3600));
+        let off = MetricsSink::new(None, "queue", Duration::ZERO);
+        crate::telemetry::run(&off, Some("submit"), || {
+            drop(try_lock_as(&d, "spira", "submit"));
+            0
+        });
+        assert!(RELEASING.with(|v| v.borrow().is_empty()));
         let all = taken_at(cap.samples(0));
         assert_eq!(all.last().map(|s| s.value), Some(0.0), "{all:?}");
     }
