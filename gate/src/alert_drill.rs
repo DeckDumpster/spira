@@ -2,7 +2,7 @@
 //! VictoriaMetrics and Grafana, and requires its notification at the route's address
 //! (README.md "Alert drills"). `spira/grafana-load.sh` starts it and picks the client.
 
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 use spira_config::bounded::{bounded_for, BoundedChild};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
@@ -14,20 +14,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DRILLS: &str = "spira/metrics/alert-drills";
 const ALERTING: &str = "spira/metrics/grafana/provisioning/alerting";
-/// A change to one of these can move any rule's notification, or how it is observed.
-const EVERY_RULE: [&str; 4] = [
-    "spira/metrics/grafana/provisioning/alerting/policies.yaml",
-    "spira/metrics/grafana/provisioning/alerting/contact-points.yaml",
-    "spira/grafana-load.sh",
-    "gate/src/alert_drill.rs",
-];
+/// A change to one of these can move how any rule is drilled.
+const EVERY_RULE: [&str; 2] = ["spira/grafana-load.sh", "gate/src/alert_drill.rs"];
 const EVALUATION_SECS: u64 = 10;
 const RECEIVER_PORT: u16 = 9999;
 const AT_ONCE: usize = 6;
 const PROBES: u32 = 30;
 /// A loaded host can be slow to tear a container down, and a leaked one is worse.
 const REMOVE_SECS: u64 = 90;
-/// Past its rule's limit each container ends and removes itself, for a kill that runs no cleanup.
+/// Past its stack's cutoff each container ends and removes itself, for a kill that runs no cleanup.
 /// The store holds Grafana's network namespace, so it is the one that lasts longer.
 const GRAFANA_OUTLIVES_SECS: u64 = 150;
 const STORE_OUTLIVES_SECS: u64 = 300;
@@ -63,14 +58,9 @@ pub struct Rule {
     pub file: String,
     /// The env var of the contact point's address: the rule's ping route, or the bus.
     pub route: String,
-    /// The rule's `for`: how long its condition holds before it can notify.
-    pub held: Duration,
-}
-
-impl Rule {
-    fn limit(&self, base: Duration) -> Duration {
-        base + self.held
-    }
+    /// The words of the rule's queries, the metrics it reads among them; `None` when a query
+    /// can read a series without naming its metric.
+    pub reads: Option<BTreeSet<String>>,
 }
 
 /// A Grafana duration: `30s`, `5m`, `1h30m`.
@@ -95,12 +85,6 @@ fn duration(text: &str) -> Option<Duration> {
     number.is_empty().then(|| Duration::from_secs(secs))
 }
 
-/// The long holds start first, so none of them is what the run waits on alone.
-fn longest_first(mut rules: Vec<&Rule>) -> Vec<&Rule> {
-    rules.sort_by_key(|r| std::cmp::Reverse(r.held));
-    rules
-}
-
 #[derive(Debug)]
 pub struct Provisioning {
     pub rules: Vec<Rule>,
@@ -108,7 +92,7 @@ pub struct Provisioning {
     pub addresses: BTreeSet<String>,
 }
 
-#[derive(Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
     pub series: String,
@@ -117,7 +101,7 @@ pub struct Sample {
     pub age: u64,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Drill {
     Samples(Vec<Sample>),
     StoreUnreachable,
@@ -132,6 +116,71 @@ fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .filter(|w| !w.is_empty())
+}
+
+fn reads(rule: &Value) -> Option<BTreeSet<String>> {
+    let mut read = BTreeSet::new();
+    for query in list(rule, "data") {
+        let Some(expr) = query.get("model").and_then(|m| text(m, "expr")) else {
+            continue;
+        };
+        let nameless = expr.match_indices('{').any(|(at, _)| {
+            !expr[..at]
+                .trim_end()
+                .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        });
+        if nameless || expr.contains("__name__") {
+            return None;
+        }
+        read.extend(words(expr).map(str::to_string));
+    }
+    Some(read)
+}
+
+/// Rules drilled on one store and one Grafana.
+#[derive(Debug)]
+pub struct Stack<'a> {
+    /// When a rule of the stack that has not fired is red. A rule's `for` adds nothing to it:
+    /// `hasten` shortens the hold.
+    pub cutoff: Duration,
+    pub rules: Vec<(&'a Rule, &'a Drill)>,
+}
+
+/// Whether neither drill's samples can reach the other rule's queries.
+fn apart(a: (&Rule, &Drill), b: (&Rule, &Drill)) -> bool {
+    let unreached =
+        |(rule, _): (&Rule, &Drill), (_, drill): (&Rule, &Drill)| match (&rule.reads, drill) {
+            (Some(read), Drill::Samples(samples)) => samples
+                .iter()
+                .all(|s| words(&s.series).next().is_none_or(|m| !read.contains(m))),
+            _ => false,
+        };
+    unreached(a, b) && unreached(b, a)
+}
+
+/// The fewest stacks a first fit finds in which no rule can fire on another's samples. An
+/// unreachable-store drill is alone: it must hear no other rule.
+pub fn stacks<'a>(drills: &'a [(&'a Rule, Drill)], cutoff: Duration) -> Vec<Stack<'a>> {
+    let mut stacks: Vec<Stack> = Vec::new();
+    for (rule, drill) in drills {
+        let member = (*rule, drill);
+        match stacks
+            .iter_mut()
+            .find(|s| s.rules.iter().all(|other| apart(member, *other)))
+        {
+            Some(stack) => stack.rules.push(member),
+            None => stacks.push(Stack {
+                cutoff,
+                rules: vec![member],
+            }),
+        }
+    }
+    stacks
 }
 
 /// Reads `(file, content)` pairs of the alerting directory.
@@ -178,14 +227,8 @@ pub fn read_provisioning(files: &[(String, String)]) -> Result<Provisioning, Str
             let route = points.get(receiver).ok_or(format!(
                 "{file}: rule {uid} routes to {receiver}, which is no contact point"
             ))?;
-            let held = match text(rule, "for") {
-                Some(t) => duration(t).ok_or(format!(
-                    "{file}: rule {uid} has a `for` the drill cannot read: {t}"
-                ))?,
-                None => Duration::ZERO,
-            };
             rules.push(Rule {
-                held,
+                reads: reads(rule),
                 uid: uid.to_string(),
                 file: (*file).clone(),
                 route: route.clone(),
@@ -198,9 +241,151 @@ pub fn read_provisioning(files: &[(String, String)]) -> Result<Provisioning, Str
     })
 }
 
-/// The rules the changed paths call for.
-pub fn select<'a>(rules: &'a [Rule], changed: &[String]) -> Vec<&'a Rule> {
+/// What Grafana would do with a rule's notification: for each policy that may take it, the
+/// settings in force there and the contact point they reach.
+type NotificationPath = Vec<(Mapping, Value)>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Match {
+    Yes,
+    Maybe,
+    No,
+}
+
+/// A label the rule does not set itself can come from its query, so it may match.
+fn matches(policy: &Value, labels: &BTreeMap<&str, &str>) -> Match {
+    let other = ["matchers", "match", "match_re"];
+    let mut all = if other.iter().any(|k| policy.get(k).is_some()) {
+        Match::Maybe
+    } else {
+        Match::Yes
+    };
+    for matcher in list(policy, "object_matchers") {
+        let part = |i| matcher.get(i).and_then(Value::as_str);
+        let value = part(0)
+            .and_then(|l| labels.get(l))
+            .filter(|v| !v.contains("{{"));
+        match (value, part(1), part(2)) {
+            (Some(v), Some("="), Some(want)) if *v != want => return Match::No,
+            (Some(v), Some("!="), Some(want)) if *v == want => return Match::No,
+            (Some(_), Some("=" | "!="), Some(_)) => {}
+            _ => all = Match::Maybe,
+        }
+    }
+    all
+}
+
+/// The settings a policy takes from the one above it, overlaid with its own.
+fn overlay(above: &Mapping, policy: &Value) -> Mapping {
+    let structural = [
+        "orgId",
+        "routes",
+        "continue",
+        "object_matchers",
+        "matchers",
+        "match",
+        "match_re",
+    ];
+    let mut settings = above.clone();
+    for (key, value) in policy.as_mapping().into_iter().flatten() {
+        if !structural.iter().any(|s| key.as_str() == Some(s)) {
+            settings.insert(key.clone(), value.clone());
+        }
+    }
+    settings
+}
+
+fn reached(
+    policy: &Value,
+    above: &Mapping,
+    labels: &BTreeMap<&str, &str>,
+    into: &mut Vec<Mapping>,
+) {
+    let settings = overlay(above, policy);
+    let mut taken = false;
+    for route in list(policy, "routes") {
+        let found = matches(route, labels);
+        if found == Match::No {
+            continue;
+        }
+        reached(route, &settings, labels, into);
+        if found == Match::Yes {
+            taken = true;
+            if route.get("continue").and_then(Value::as_bool) != Some(true) {
+                break;
+            }
+        }
+    }
+    if !taken {
+        into.push(settings);
+    }
+}
+
+/// Every rule of `files` whose path can be resolved there.
+fn notification_paths(files: &[(String, String)]) -> BTreeMap<String, NotificationPath> {
+    let docs: Vec<Value> = files
+        .iter()
+        .filter_map(|(_, c)| serde_yaml::from_str(c).ok())
+        .collect();
+    let points: BTreeMap<&str, &Value> = docs
+        .iter()
+        .flat_map(|d| list(d, "contactPoints"))
+        .filter_map(|p| Some((text(p, "name")?, p)))
+        .collect();
+    let root = docs.iter().flat_map(|d| list(d, "policies")).last();
+    let mut paths = BTreeMap::new();
+    for group in docs.iter().flat_map(|d| list(d, "groups")) {
+        for rule in list(group, "rules") {
+            let Some(uid) = text(rule, "uid") else {
+                continue;
+            };
+            let mut labels: BTreeMap<&str, &str> = rule
+                .get("labels")
+                .and_then(Value::as_mapping)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.as_str()?, v.as_str()?)))
+                .collect();
+            labels.extend(text(rule, "title").map(|t| ("alertname", t)));
+            labels.extend(text(group, "folder").map(|f| ("grafana_folder", f)));
+            let settings = match rule.get("notification_settings") {
+                Some(own) => vec![overlay(
+                    &root.map_or_else(Mapping::new, |r| overlay(&Mapping::new(), r)),
+                    own,
+                )],
+                None => {
+                    let mut into = Vec::new();
+                    if let Some(root) = root {
+                        reached(root, &Mapping::new(), &labels, &mut into);
+                    }
+                    into
+                }
+            };
+            let path: Option<NotificationPath> = settings
+                .into_iter()
+                .map(|s| {
+                    let point = points.get(s.get("receiver")?.as_str()?)?;
+                    Some((s, (*point).clone()))
+                })
+                .collect();
+            if let Some(path) = path.filter(|p| !p.is_empty()) {
+                paths.insert(uid.to_string(), path);
+            }
+        }
+    }
+    paths
+}
+
+/// The rules a branch's changed paths call for: its own rule or drill file, or a notification
+/// path that is not the base's. `base` and `head` are the alerting directory at each.
+pub fn select<'a>(
+    rules: &'a [Rule],
+    changed: &[String],
+    base: &[(String, String)],
+    head: &[(String, String)],
+) -> Vec<&'a Rule> {
     let every = changed.iter().any(|c| EVERY_RULE.contains(&c.as_str()));
+    let (before, after) = (notification_paths(base), notification_paths(head));
     rules
         .iter()
         .filter(|r| {
@@ -209,6 +394,9 @@ pub fn select<'a>(rules: &'a [Rule], changed: &[String]) -> Vec<&'a Rule> {
                     *c == format!("{ALERTING}/{}", r.file)
                         || *c == format!("{DRILLS}/{}.toml", r.uid)
                 })
+                || before
+                    .get(&r.uid)
+                    .is_none_or(|p| Some(p) != after.get(&r.uid))
         })
         .collect()
 }
@@ -229,11 +417,35 @@ pub fn read_drill(content: &str) -> Result<Drill, String> {
     }
 }
 
-/// The group interval is the one thing of the tree's provisioning the drill changes.
+/// The staged copy evaluates every group each `EVALUATION_SECS`, and holds each rule for as many
+/// of those evaluations as its `for` spans of the tree's.
 pub fn hasten(content: &str) -> Result<String, String> {
     let mut doc: Value = serde_yaml::from_str(content).map_err(|e| e.to_string())?;
     if let Some(groups) = doc.get_mut("groups").and_then(Value::as_sequence_mut) {
         for g in groups.iter_mut().filter_map(Value::as_mapping_mut) {
+            let every = g
+                .get("interval")
+                .and_then(Value::as_str)
+                .and_then(duration)
+                .filter(|d| !d.is_zero());
+            let rules = g.get_mut("rules").and_then(Value::as_sequence_mut);
+            for rule in rules.into_iter().flatten() {
+                let Some(held) = text(rule, "for") else {
+                    continue;
+                };
+                let uid = text(rule, "uid").unwrap_or("?");
+                let held = duration(held).ok_or(format!(
+                    "rule {uid} has a `for` the drill cannot read: {held}"
+                ))?;
+                if held.is_zero() {
+                    continue;
+                }
+                let every = every.ok_or(format!(
+                    "rule {uid} has a `for` and its group no interval the drill can read"
+                ))?;
+                let evaluations = held.as_secs().div_ceil(every.as_secs());
+                rule["for"] = format!("{}s", evaluations * EVALUATION_SECS).into();
+            }
             g.insert("interval".into(), format!("{EVALUATION_SECS}s").into());
         }
     }
@@ -241,9 +453,9 @@ pub fn hasten(content: &str) -> Result<String, String> {
 }
 
 /// The exposition text of `samples` as of `now` (seconds).
-pub fn exposition(samples: &[Sample], now: u64) -> String {
+pub fn exposition<'a>(samples: impl IntoIterator<Item = &'a Sample>, now: u64) -> String {
     samples
-        .iter()
+        .into_iter()
         .map(|s| {
             format!(
                 "{} {} {}\n",
@@ -568,7 +780,7 @@ struct Stage {
     addresses: BTreeSet<String>,
 }
 
-fn write_samples(client: &Client, store: &str, samples: &[Sample]) -> Result<(), String> {
+fn write_samples(client: &Client, store: &str, samples: &[&Sample]) -> Result<(), String> {
     if samples.is_empty() {
         return Ok(());
     }
@@ -580,19 +792,20 @@ fn write_samples(client: &Client, store: &str, samples: &[Sample]) -> Result<(),
         .call(
             60,
             &["exec", "-i", store, "sh", "-c", &script],
-            &exposition(samples, now()),
+            &exposition(samples.iter().copied(), now()),
         )
         .map(drop)
         .map_err(|e| format!("could not write the drill's samples: {e}"))
 }
 
-fn drill_rule(
+/// Drills one stack, pushing each rule's outcome as it is known.
+fn drill_stack(
     args: &Args,
     stage: &Stage,
     index: usize,
-    rule: &Rule,
-    drill: &Drill,
-) -> Result<Outcome, String> {
+    stack: &Stack,
+    results: &mut Vec<(String, Outcome)>,
+) -> Result<(), String> {
     let client = Client { argv: &args.client };
     let store = format!("{}-v{index}", args.name);
     let grafana = format!("{}-g{index}", args.name);
@@ -602,12 +815,17 @@ fn drill_rule(
         names: Vec::new(),
     };
     let started = Instant::now();
-    let limit = rule.limit(args.limit);
+    let limit = stack.cutoff;
+    let unreachable = stack
+        .rules
+        .iter()
+        .any(|(_, d)| **d == Drill::StoreUnreachable);
 
     // An unreachable store is one that listens elsewhere: the namespace still needs its holder.
-    let listen = match drill {
-        Drill::StoreUnreachable => "-httpListenAddr=:8429",
-        Drill::Samples(_) => "-httpListenAddr=:8428",
+    let listen = if unreachable {
+        "-httpListenAddr=:8429"
+    } else {
+        "-httpListenAddr=:8428"
     };
     held.names.push(store.clone());
     let lifetime = (limit.as_secs() + STORE_OUTLIVES_SECS).to_string();
@@ -647,11 +865,16 @@ fn drill_rule(
             RECEIVE,
         )
         .map_err(|e| format!("could not place the stand-in receiver: {e}"))?;
-    let samples: &[Sample] = match drill {
-        Drill::Samples(s) => s,
-        Drill::StoreUnreachable => &[],
-    };
-    write_samples(&client, &store, samples)?;
+    let samples: Vec<&Sample> = stack
+        .rules
+        .iter()
+        .filter_map(|(_, d)| match d {
+            Drill::Samples(s) => Some(s),
+            Drill::StoreUnreachable => None,
+        })
+        .flatten()
+        .collect();
+    write_samples(&client, &store, &samples)?;
 
     let port = RECEIVER_PORT.to_string();
     let received = format!("{}/receive", system_paths::TMP);
@@ -745,16 +968,20 @@ fn drill_rule(
         .map_err(|e| format!("could not start {}: {e}", args.grafana_image))?;
 
     let mut written = Instant::now();
+    let mut waiting = stack.rules.clone();
     let mut heard = BTreeMap::new();
-    let mut outage_fired: Option<(u64, Instant)> = None;
+    let mut outage_fired: Option<(&Rule, u64, Instant)> = None;
     loop {
         if INTERRUPTED.load(Ordering::SeqCst) {
-            return Ok(Outcome::CouldNotRun("interrupted".into()));
+            return Err("interrupted".into());
         }
         let left = match outage_fired {
-            Some((after, at)) => match args.quiet.checked_sub(at.elapsed()) {
+            Some((rule, after, at)) => match args.quiet.checked_sub(at.elapsed()) {
                 Some(left) => left,
-                None => return Ok(outage(after, &heard)),
+                None => {
+                    results.push((rule.uid.clone(), outage(after, &heard)));
+                    return Ok(());
+                }
             },
             None => match limit.checked_sub(started.elapsed()) {
                 Some(left) => left,
@@ -765,24 +992,37 @@ fn drill_rule(
             .lines
             .recv_timeout(left.min(Duration::from_millis(200)))
         {
-            Ok(line) if outage_fired.is_none() && fired(&line, rule, drill) => {
-                let after = started.elapsed().as_secs();
-                if *drill != Drill::StoreUnreachable {
-                    return Ok(Outcome::Fired(after));
-                }
-                outage_fired = Some((after, Instant::now()));
-            }
             Ok(line) if line.starts_with(PROBE) => {}
             Ok(line) => {
-                if let Some(h) = heading(&line) {
-                    *heard.entry(h).or_insert(0u32) += 1;
+                let after = started.elapsed().as_secs();
+                let before = waiting.len();
+                if outage_fired.is_none() {
+                    waiting.retain(|(rule, drill)| {
+                        if !fired(&line, rule, drill) {
+                            return true;
+                        }
+                        if **drill == Drill::StoreUnreachable {
+                            outage_fired = Some((rule, after, Instant::now()));
+                        } else {
+                            results.push((rule.uid.clone(), Outcome::Fired(after)));
+                        }
+                        false
+                    });
+                }
+                if waiting.len() == before {
+                    if let Some(h) = heading(&line) {
+                        *heard.entry(h).or_insert(0u32) += 1;
+                    }
+                }
+                if waiting.is_empty() && outage_fired.is_none() {
+                    return Ok(());
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err("the stand-in receiver ended".into()),
         }
         if written.elapsed() >= REWRITE {
-            write_samples(&client, &store, samples)?;
+            write_samples(&client, &store, &samples)?;
             written = Instant::now();
         }
     }
@@ -797,16 +1037,22 @@ fn drill_rule(
         ));
     }
     listening(&client, &store, &receiving.lines)?;
-    eprintln!(
-        "alert-drill: {}: the stand-in heard: {heard:?}; Grafana's last complaints:\n{}",
-        rule.uid,
-        complaints(&client, &grafana, &rule.uid)
-    );
-    Ok(Outcome::Red(format!(
-        "did not fire within {}s: no notification reached ${}",
-        limit.as_secs(),
-        rule.route
-    )))
+    for (rule, _) in waiting {
+        eprintln!(
+            "alert-drill: {}: the stand-in heard: {heard:?}; Grafana's last complaints:\n{}",
+            rule.uid,
+            complaints(&client, &grafana, &rule.uid)
+        );
+        results.push((
+            rule.uid.clone(),
+            Outcome::Red(format!(
+                "did not fire within {}s: no notification reached ${}",
+                limit.as_secs(),
+                rule.route
+            )),
+        ));
+    }
+    Ok(())
 }
 
 fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, String> {
@@ -829,8 +1075,39 @@ fn changed_paths(tree: &Path, base: &str, head: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
+/// The alerting directory as `head` forked from `base`.
+fn alerting_at(tree: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
+    let git = |args: &[&str]| {
+        let out = bounded_for("git", "60")
+            .arg("-C")
+            .arg(tree)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let fork = git(&["merge-base", base, head])?;
+    let fork = fork.trim();
+    git(&["ls-tree", "--name-only", fork, &format!("{ALERTING}/")])?
+        .lines()
+        .map(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_string();
+            Ok((name, git(&["show", &format!("{fork}:{path}")])?))
+        })
+        .collect()
+}
+
 /// The tree's alerting files, and a copy of its provisioning with the hastened intervals.
-fn stage(args: &Args) -> Result<(Provisioning, Stage), String> {
+type Staged = (Provisioning, Vec<(String, String)>, Stage);
+
+fn stage(args: &Args) -> Result<Staged, String> {
     let provisioning = args.tree.join("spira/metrics/grafana/provisioning");
     let staged = args.work.join("provisioning");
     let mut alerting = Vec::new();
@@ -865,33 +1142,44 @@ fn stage(args: &Args) -> Result<(Provisioning, Stage), String> {
         hosts,
         addresses: read.addresses.clone(),
     };
-    Ok((read, stage))
+    Ok((read, alerting, stage))
 }
 
-/// Drills `AT_ONCE` rules at a time, the next starting as soon as one ends.
-fn drill_all(args: &Args, stage: &Stage, drills: &[(&Rule, Drill)]) -> Vec<(String, Outcome)> {
+/// Drills `AT_ONCE` stacks at a time, the next starting as soon as one ends.
+fn drill_all(args: &Args, stage: &Stage, stacks: &[Stack]) -> Vec<(String, Outcome)> {
     let next = AtomicUsize::new(0);
     let worker = || {
         let mut done = Vec::new();
         while !INTERRUPTED.load(Ordering::SeqCst) {
             let index = next.fetch_add(1, Ordering::SeqCst);
-            let Some((rule, drill)) = drills.get(index) else {
+            let Some(stack) = stacks.get(index) else {
                 break;
             };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drill_rule(args, stage, index, rule, drill)
+            let mut results = Vec::new();
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                drill_stack(args, stage, index, stack, &mut results)
             }));
-            let outcome = match outcome {
-                Ok(Ok(o)) => o,
-                Ok(Err(why)) => Outcome::CouldNotRun(why),
-                Err(_) => Outcome::CouldNotRun("the drill panicked".into()),
+            let why = match ran {
+                Ok(Ok(())) => None,
+                Ok(Err(why)) => Some(why),
+                Err(_) => Some("the drill panicked".into()),
             };
-            done.push((rule.uid.clone(), outcome));
+            if let Some(why) = why {
+                let unjudged: Vec<_> = stack
+                    .rules
+                    .iter()
+                    .map(|(r, _)| &r.uid)
+                    .filter(|uid| results.iter().all(|(judged, _)| judged != *uid))
+                    .map(|uid| (uid.clone(), Outcome::CouldNotRun(why.clone())))
+                    .collect();
+                results.extend(unjudged);
+            }
+            done.extend(results);
         }
         done
     };
     std::thread::scope(|s| {
-        let workers: Vec<_> = (0..AT_ONCE.min(drills.len()))
+        let workers: Vec<_> = (0..AT_ONCE.min(stacks.len()))
             .map(|_| s.spawn(worker))
             .collect();
         workers
@@ -902,14 +1190,19 @@ fn drill_all(args: &Args, stage: &Stage, drills: &[(&Rule, Drill)]) -> Vec<(Stri
 }
 
 fn run(args: &Args) -> Result<i32, String> {
-    let (read, stage) = stage(args)?;
+    let (read, alerting, stage) = stage(args)?;
     let selected: Vec<&Rule> = match &args.base {
-        Some(base) => select(&read.rules, &changed_paths(&args.tree, base, &args.head)?),
+        Some(base) => select(
+            &read.rules,
+            &changed_paths(&args.tree, base, &args.head)?,
+            &alerting_at(&args.tree, base, &args.head)?,
+            &alerting,
+        ),
         None => read.rules.iter().collect(),
     };
     let mut results: Vec<(String, Outcome)> = Vec::new();
     let mut drills = Vec::new();
-    for rule in longest_first(selected) {
+    for rule in selected {
         let path = format!("{DRILLS}/{}.toml", rule.uid);
         let drill = std::fs::read_to_string(args.tree.join(&path))
             .map_err(|_| format!("the rule has no drill ({path})"))
@@ -919,7 +1212,7 @@ fn run(args: &Args) -> Result<i32, String> {
             Err(why) => results.push((rule.uid.clone(), Outcome::Red(why))),
         }
     }
-    results.extend(drill_all(args, &stage, &drills));
+    results.extend(drill_all(args, &stage, &stacks(&drills, args.limit)));
     if INTERRUPTED.load(Ordering::SeqCst) {
         return Ok(130);
     }
@@ -960,28 +1253,126 @@ mod tests {
             uid: uid.into(),
             file: file.into(),
             route: "BUS".into(),
-            held: Duration::ZERO,
+            reads: Some(BTreeSet::new()),
         }
+    }
+
+    fn uids(rules: Vec<&Rule>) -> Vec<String> {
+        rules.iter().map(|r| r.uid.clone()).collect()
     }
 
     fn selected(changed: &str) -> Vec<String> {
         let rules = [rule("a", "one.yaml"), rule("b", "two.yaml")];
-        select(&rules, &[changed.to_string()])
-            .iter()
-            .map(|r| r.uid.clone())
-            .collect()
+        let same = [(
+            "p.yaml".to_string(),
+            "contactPoints: [{ name: bus }]
+policies: [{ receiver: bus }]
+groups: [{ rules: [{ uid: a }, { uid: b }] }]
+"
+            .to_string(),
+        )];
+        uids(select(&rules, &[changed.to_string()], &same, &same))
     }
 
     #[test_id(ts3jlfu)]
     #[test]
-    fn a_drill_runs_for_a_changed_rule_file_drill_routing_file_or_drill_run_only() {
+    fn a_changed_rule_file_or_drill_selects_its_rules_and_a_changed_drill_run_every_rule() {
         assert_eq!(selected(&format!("{ALERTING}/two.yaml")), ["b"]);
         assert_eq!(selected(&format!("{DRILLS}/a.toml")), ["a"]);
-        for every in EVERY_RULE {
+        for every in ["spira/grafana-load.sh", "gate/src/alert_drill.rs"] {
             assert_eq!(selected(every), ["a", "b"], "{every}");
         }
-        assert!(selected("spira/metrics/grafana/dashboards/d.json").is_empty());
-        assert!(selected("README.md").is_empty());
+        for unmoved in [
+            format!("{ALERTING}/policies.yaml"),
+            format!("{ALERTING}/contact-points.yaml"),
+            "spira/metrics/grafana/dashboards/d.json".into(),
+            "README.md".into(),
+        ] {
+            assert!(selected(&unmoved).is_empty(), "{unmoved}");
+        }
+    }
+
+    const POINTS: &str = "contactPoints:
+  - name: bus
+    receivers: [{ settings: { url: '$__env{BUS}' } }]
+  - name: other
+    receivers: [{ settings: { url: '$__env{OTHER}' } }]
+  - name: ping
+    receivers: [{ settings: { url: '$__env{PING}' } }]
+";
+    const POLICIES: &str = "policies:
+  - receiver: bus
+    routes:
+      - receiver: bus
+        object_matchers: [[who, '=', one]]
+        continue: true
+      - receiver: bus
+        object_matchers: [[who, '=', two]]
+        continue: true
+";
+    const THREE: &str = "groups:
+  - folder: F
+    rules:
+      - { uid: a, labels: { who: one } }
+      - { uid: b, labels: { who: two } }
+      - { uid: c, notification_settings: { receiver: ping } }
+";
+
+    /// The rules selected when `file` alone changes from the fixture to `to`.
+    fn moved(file: &str, to: &str) -> Vec<String> {
+        let base: Vec<(String, String)> = [
+            ("contact-points.yaml", POINTS),
+            ("policies.yaml", POLICIES),
+            ("r.yaml", THREE),
+        ]
+        .map(|(f, c)| (f.into(), c.into()))
+        .to_vec();
+        let mut head = base.clone();
+        for (f, c) in &mut head {
+            if f == file {
+                *c = to.into();
+            }
+        }
+        let read = read_provisioning(&head).unwrap();
+        let changed = [format!("{ALERTING}/{file}")];
+        uids(select(&read.rules, &changed, &base, &head))
+    }
+
+    #[test_id(tutdimo)]
+    #[test]
+    fn a_routing_change_selects_only_the_rules_whose_notification_path_it_changes() {
+        let receiver = POLICIES.replacen(
+            "- receiver: bus\n        object_matchers: [[who, '=', one]]",
+            "- receiver: other\n        object_matchers: [[who, '=', one]]",
+            1,
+        );
+        assert_ne!(receiver, POLICIES);
+        assert_eq!(moved("policies.yaml", &receiver), ["a"]);
+        let settings = POLICIES.replace(
+            "[[who, '=', two]]",
+            "[[who, '=', two]]\n        group_wait: 1h",
+        );
+        assert_eq!(moved("policies.yaml", &settings), ["b"]);
+        let comment = format!("# why\n{POLICIES}");
+        assert!(moved("policies.yaml", &comment).is_empty());
+        let ping = POINTS.replace("{PING}' }", "{PING}', httpMethod: PUT }");
+        assert_ne!(ping, POINTS);
+        assert_eq!(moved("contact-points.yaml", &ping), ["c"]);
+        let bus = POINTS.replace("{BUS}' }", "{BUS}', httpMethod: PUT }");
+        assert_eq!(moved("contact-points.yaml", &bus), ["a", "b"]);
+    }
+
+    #[test_id(thrbeu8)]
+    #[test]
+    fn a_rule_whose_path_the_base_cannot_give_is_selected() {
+        let head = [("p.yaml".to_string(), format!("{POINTS}{POLICIES}{THREE}"))];
+        let read = read_provisioning(&head).unwrap();
+        let no_policies = [("p.yaml".to_string(), format!("{POINTS}{THREE}"))];
+        assert_eq!(
+            uids(select(&read.rules, &[], &no_policies, &head)),
+            ["a", "b"]
+        );
+        assert_eq!(uids(select(&read.rules, &[], &[], &head)), ["a", "b", "c"]);
     }
 
     #[test_id(tde2q63)]
@@ -1014,9 +1405,9 @@ policies:
         assert_eq!(routes, [("paged", "BUS"), ("pinged", "PING")]);
     }
 
-    #[test_id(tfr9eiw)]
+    #[test_id(tqc0iw5)]
     #[test]
-    fn a_rule_that_holds_for_a_while_gets_that_long_past_the_limit_and_starts_first() {
+    fn a_rule_that_holds_is_cut_off_like_one_that_does_not_and_holds_as_many_evaluations() {
         let points = "contactPoints:
   - name: bus
     receivers: [{ settings: { url: '$__env{BUS}' } }]
@@ -1024,11 +1415,12 @@ policies:
   - receiver: bus
 ";
         let rules = "groups:
-  - rules:
+  - interval: 5m
+    rules:
       - uid: quick
         for: 0s
       - uid: slow
-        for: 1h5m
+        for: 15m
 ";
         let read = read_provisioning(&[
             ("p.yaml".into(), points.into()),
@@ -1036,17 +1428,65 @@ policies:
         ])
         .unwrap();
         let limit = Duration::from_secs(240);
-        let limits: Vec<u64> = read
+        let none = Drill::Samples(vec![]);
+        for rule in &read.rules {
+            let alone = [(rule, none.clone())];
+            let cutoffs: Vec<Duration> = stacks(&alone, limit).iter().map(|s| s.cutoff).collect();
+            assert_eq!(cutoffs, [limit], "{}", rule.uid);
+        }
+        let staged: Value = serde_yaml::from_str(&hasten(rules).unwrap()).unwrap();
+        assert_eq!(staged["groups"][0]["rules"][0]["for"], "0s");
+        assert_eq!(staged["groups"][0]["rules"][1]["for"], "30s");
+    }
+
+    #[test_id(ttvw25l)]
+    #[test]
+    fn rules_share_a_stack_only_when_no_drill_reaches_another_rules_query() {
+        let rules = "groups:
+  - rules:
+      - { uid: errors, data: [{ model: { expr: 'sum(calls{outcome=\"error\"})' } }] }
+      - { uid: oks, data: [{ model: { expr: 'sum(calls{outcome=\"ok\"})' } }] }
+      - { uid: slow, data: [{ model: { expr: 'max(seconds) > 1' } }] }
+      - { uid: nameless, data: [{ model: { expr: 'count({job=\"x\"})' } }] }
+      - { uid: outage }
+policies:
+  - receiver: bus
+contactPoints:
+  - name: bus
+    receivers: [{ settings: { url: '$__env{BUS}' } }]
+";
+        let read = read_provisioning(&[("r.yaml".into(), rules.into())]).unwrap();
+        let drill = |series: &str| {
+            Drill::Samples(vec![Sample {
+                series: series.into(),
+                value: 1.0,
+                age: 0,
+            }])
+        };
+        let drills: Vec<(&Rule, Drill)> = read
             .rules
             .iter()
-            .map(|r| r.limit(limit).as_secs())
+            .zip([
+                drill("calls{outcome=\"error\"}"),
+                drill("calls{outcome=\"ok\"}"),
+                drill("seconds"),
+                drill("other"),
+                Drill::StoreUnreachable,
+            ])
             .collect();
-        assert_eq!(limits, [240, 4140]);
-        let order: Vec<&str> = longest_first(read.rules.iter().collect())
+        let stacked: Vec<Vec<&str>> = stacks(&drills, Duration::from_secs(1))
             .iter()
-            .map(|r| r.uid.as_str())
+            .map(|s| s.rules.iter().map(|(r, _)| r.uid.as_str()).collect())
             .collect();
-        assert_eq!(order, ["slow", "quick"]);
+        assert_eq!(
+            stacked,
+            [
+                vec!["errors", "slow"],
+                vec!["oks"],
+                vec!["nameless"],
+                vec!["outage"]
+            ]
+        );
     }
 
     #[test_id(tibvuza)]
@@ -1062,18 +1502,19 @@ policies:
 
     #[test_id(the1j2g)]
     #[test]
-    fn hastening_a_rule_file_changes_its_group_intervals_and_nothing_else() {
+    fn hastening_a_rule_file_shortens_its_intervals_and_holds_and_nothing_else() {
         let before = "groups:
   - name: g
     interval: 5m
     rules:
       - uid: a
-        for: 1m
+        for: 7m
         data: [{ model: { expr: 'up > 0' } }]
         notification_settings: { group_interval: 5m }
 ";
         let mut want: Value = serde_yaml::from_str(before).unwrap();
         want["groups"][0]["interval"] = "10s".into();
+        want["groups"][0]["rules"][0]["for"] = "20s".into();
         let after: Value = serde_yaml::from_str(&hasten(before).unwrap()).unwrap();
         assert_eq!(after, want);
     }
