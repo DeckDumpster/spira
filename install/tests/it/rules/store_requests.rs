@@ -15,11 +15,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
             runbook: true,
         },
     ],
-    emitters: || {
-        vec![
-            testkit::manifest_dir().join("../spira-lc/src"),
-        ]
-    },
+    emitters: || vec![testkit::manifest_dir().join("../spira-lc/src")],
     drill: Some(store_requests),
 };
 

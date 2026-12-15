@@ -1,19 +1,13 @@
 use crate::alert_drill::*;
 
 pub(crate) const CASE: RuleCase = RuleCase {
-    rules: &[
-        Declared {
-            uid: "spira-unit-drift",
-            group_by: &[],
-            repeat: "8760h",
-            runbook: true,
-        },
-    ],
-    emitters: || {
-        vec![
-            testkit::manifest_dir().join("../source-disk/src"),
-        ]
-    },
+    rules: &[Declared {
+        uid: "spira-unit-drift",
+        group_by: &[],
+        repeat: "8760h",
+        runbook: true,
+    }],
+    emitters: || vec![testkit::manifest_dir().join("../source-disk/src")],
     drill: Some(unit_drift),
 };
 

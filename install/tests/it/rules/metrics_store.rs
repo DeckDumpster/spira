@@ -1,18 +1,13 @@
 use crate::alert_drill::*;
 
 pub(crate) const CASE: RuleCase = RuleCase {
-    rules: &[
-        Declared {
-            uid: "spira-metrics-store-unreachable",
-            group_by: &[],
-            repeat: "8760h",
-            runbook: true,
-        },
-    ],
-    emitters: || {
-        vec![
-        ]
-    },
+    rules: &[Declared {
+        uid: "spira-metrics-store-unreachable",
+        group_by: &[],
+        repeat: "8760h",
+        runbook: true,
+    }],
+    emitters: || vec![],
     drill: Some(metrics_store),
 };
 

@@ -1,19 +1,13 @@
 use crate::alert_drill::*;
 
 pub(crate) const CASE: RuleCase = RuleCase {
-    rules: &[
-        Declared {
-            uid: "spira-config-resolve-failed",
-            group_by: &["component", "operation"],
-            repeat: "8760h",
-            runbook: true,
-        },
-    ],
-    emitters: || {
-        vec![
-            testkit::manifest_dir().join("../spira-config/src"),
-        ]
-    },
+    rules: &[Declared {
+        uid: "spira-config-resolve-failed",
+        group_by: &["component", "operation"],
+        repeat: "8760h",
+        runbook: true,
+    }],
+    emitters: || vec![testkit::manifest_dir().join("../spira-config/src")],
     drill: Some(config_resolve),
 };
 

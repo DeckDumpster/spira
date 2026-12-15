@@ -15,11 +15,7 @@ pub(crate) const CASE: RuleCase = RuleCase {
             runbook: true,
         },
     ],
-    emitters: || {
-        vec![
-            testkit::manifest_dir().join("../tsd/src"),
-        ]
-    },
+    emitters: || vec![testkit::manifest_dir().join("../tsd/src")],
     drill: Some(builder_sessions),
 };
 
