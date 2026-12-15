@@ -1126,8 +1126,8 @@ fn submit_tip(
 }
 
 /// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
-/// left: a branch that does not carry a prerequisite is not stacked on it. A prerequisite that
-/// has LANDED is on `landref`, so a branch holding `landref` is not stacked on it either. An ancestry that
+/// left: a branch that does not carry a prerequisite is not stacked on it, nor on a LANDED one
+/// once it holds `landref`. An ancestry that
 /// cannot be read drops nothing and answers cannot tell. Only a WORKING row is narrowed: a
 /// waiting row whose submit then failed would keep its old tip with the prerequisite unnamed.
 fn held_stack(
@@ -9461,6 +9461,7 @@ mod tests {
         );
         let (code, text) = w.submit(&['a'], None);
         assert_eq!(code, CANNOT_TELL, "{text}");
+        assert!(text.contains("sp-sib has no record at"), "{text}");
         assert_eq!(w.recorded().0, bead::BeadState::Working);
         assert_eq!(w.recorded().1.len(), 1);
     }
