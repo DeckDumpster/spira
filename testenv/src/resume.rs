@@ -390,6 +390,7 @@ mod tests {
             unit: None,
             runner: None,
             deny: None,
+            execution: Default::default(),
         }
     }
 

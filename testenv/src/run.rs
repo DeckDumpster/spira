@@ -2023,6 +2023,19 @@ fn run_recorded(
         unit: unit_selection.clone(),
         runner: runs_sandboxed.then(|| crate::sandbox::Runner::Sandbox.as_str().to_string()),
         deny: (!denied_tests.is_empty()).then(|| denied_tests.join(",")),
+        execution: verdict::Execution {
+            network: s.testenv_network.name().to_string(),
+            security: s.testenv_security.words(),
+            backend: deps
+                .rt
+                .daemon()
+                .map_or_else(|| "none".to_string(), |b| format!("{b:?}")),
+            built_with: s
+                .round_batch_id
+                .as_ref()
+                .filter(|_| prebuilt.is_some())
+                .and_then(|_| deps.builder.toolchain(&wt.path)),
+        },
     };
     let key = key_inputs.key();
     // law-absence-needs-a-positive-control: a unit tier over no crate tested nothing, and a

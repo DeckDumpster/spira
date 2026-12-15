@@ -116,6 +116,12 @@ pub trait Builder: Sync {
         profile: &str,
         deadline: Option<Instant>,
     ) -> Result<Duration, BuildError>;
+
+    /// What compiles in `worktree`: the compiler's own version report, None when it cannot be
+    /// read.
+    fn toolchain(&self, _worktree: &Path) -> Option<String> {
+        None
+    }
 }
 
 pub struct Cargo;
@@ -132,6 +138,19 @@ impl Builder for Cargo {
             &spira_config::build_dir::configured_bases(),
         );
         build_in(worktree, profile, deadline, warm)
+    }
+
+    fn toolchain(&self, worktree: &Path) -> Option<String> {
+        let out = Command::new("rustc")
+            .arg("-vV")
+            .current_dir(worktree)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .counted()
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        (out.status.success() && !text.trim().is_empty()).then_some(text)
     }
 }
 

@@ -1368,6 +1368,8 @@ pub mod fake {
         pub copies: Mutex<Vec<(String, String)>>,
         /// The host directory standing in for the container's filesystem; None = cp fails.
         pub container_fs: Mutex<Option<PathBuf>>,
+        /// The daemon the runtime reports; None = podman.
+        pub backend: Mutex<Option<spira_config::container_backend::Backend>>,
     }
 
     impl FakeRuntime {
@@ -1601,7 +1603,13 @@ pub mod fake {
             self.exec_one(req)
         }
         fn daemon(&self) -> Option<spira_config::container_backend::Backend> {
-            Some(spira_config::container_backend::Backend::Podman)
+            Some(
+                self.backend
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or(spira_config::container_backend::Backend::Podman),
+            )
         }
         fn gone(&self, id: &str) -> bool {
             // A container keeps its ID through a rename.
