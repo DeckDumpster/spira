@@ -2,7 +2,7 @@
 
 use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward render <repo> spira/<item>@<tip> <url-path> --width <css-px> | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -199,9 +199,12 @@ fn look_verb(args: &[String]) -> i32 {
     }
 }
 
+const RENDER_USAGE: &str =
+    "usage: steward render <repo> spira/<item>@<tip> <url-path> --width <css-px>";
+
 fn render_verb(args: &[String]) -> i32 {
     let [repo, reference, rest @ ..] = args else {
-        eprintln!("{USAGE}");
+        eprintln!("{RENDER_USAGE}");
         return rule::CANNOT_TELL;
     };
     match Capturing::locate(repo) {
@@ -246,6 +249,7 @@ fn main() {
         Some(serve) => serve(&args[1..]),
         None => {
             eprintln!("{USAGE}");
+            eprintln!("{RENDER_USAGE}");
             rule::CANNOT_TELL
         }
     };
