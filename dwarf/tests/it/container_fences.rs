@@ -119,6 +119,7 @@ while read -r uid address metric threshold; do
         "$path" "$name" "$uid" >> "$STUB_DRILL/$store.heard"
 done < "$STUB_RULES"
 if [ -p "$STUB_READING" ]; then exec 9>"$STUB_READING"; echo "$$" >&9; fi
+if [ -p "$STUB_DRILLING" ]; then echo "$$" > "$STUB_DRILLING"; fi
 "#;
 const RULES: &str = "\
 spira-forge-calls-without-a-cause SPIRA_ALARM_URL spira_gh_api_calls 0
@@ -192,6 +193,7 @@ run)
         done
     fi
     echo running > "$state/$name"
+    case "$network" in container:*) mkdir -p "$state/../netns"; echo "${network#container:}" > "$state/../netns/$name" ;; esac
     case "$network" in container:*) drill-grafana "${network#container:}" ;; esac
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
@@ -207,8 +209,22 @@ logs)
     case "$last" in spira-alert-drill-*-g*) [ -z "${STUB_DRILL_LOG_FAILS:-}" ] || { echo "stub: logs of $last: no such container" >&2; exit 125; } ;; esac
     cat "$STUB_LOGS" "$STUB_DRILL/$last.log" 2>/dev/null; true ;;
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
-rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
-ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
+rm) for last; do :; done; [ -f "$state/$last" ] || exit 1
+    if [ -n "${STUB_RM_REFUSES:-}" ]; then
+        mkdir -p "$state/../refused"; seen="$(cat "$state/../refused/$last" 2>/dev/null || echo 0)"
+        if [ "$seen" -lt "$STUB_RM_REFUSES" ]; then
+            echo $((seen + 1)) > "$state/../refused/$last"
+            echo "Error: removing container $last: it is changing state" >&2; exit 125
+        fi
+    fi
+    if [ "$me" = podman ]; then
+        for dep in "$state"/../netns/*; do
+            [ -f "$dep" ] && [ "$(cat "$dep")" = "$last" ] && [ -f "$state/$(basename "$dep")" ] || continue
+            echo "Error: container $last has dependent containers which must be removed before it: $(basename "$dep")" >&2; exit 125
+        done
+    fi
+    unlink "$state/$last"; echo "$last" ;;
+ps) f=""; for a; do case "$a" in name=*) f="${a#name=}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; basename "$n" | grep -E -- "$f" || true; done ;;
 image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || case "$*" in *"$STUB_IMAGE_ABSENT"*) exit 1 ;; esac
     case "$*" in *Entrypoint*) for last; do :; done; echo "entrypoint-of-$last" ;; esac ;;
 exec) [ -z "${STUB_HEALTH_DOWN:-}" ] || exit 1; drill-exec "$@" ;;
@@ -516,6 +532,7 @@ impl Rig {
             .env("STUB_LOGS", self.dir.join("logs"))
             .env("STUB_LIMITS", self.dir.join("limits"))
             .env("STUB_READING", self.dir.join("reading"))
+            .env("STUB_DRILLING", self.dir.join("drilling"))
             .env("STUB_RUN_OUT", self.dir.join("run-out"))
             .env("STUB_PLAN", self.dir.join("plan"))
             .env("STUB_DRILL", self.dir.join("drill"))
@@ -589,7 +606,11 @@ impl Rig {
 /// What the scripted follower says on the rig's FIFO: its pid once it is reading, then `None`
 /// once every process holding the FIFO open has gone.
 fn follower(rig: &Rig) -> std::sync::mpsc::Receiver<Option<String>> {
-    let fifo = rig.dir.join("reading");
+    follower_at(rig, "reading")
+}
+
+fn follower_at(rig: &Rig, name: &str) -> std::sync::mpsc::Receiver<Option<String>> {
+    let fifo = rig.dir.join(name);
     let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2280,4 +2301,112 @@ fn a_second_rule_that_notifies_of_the_store_outage_reds_the_store_drill_by_name(
         "{out}"
     );
     rig.assert_nothing_left();
+}
+
+const DRILLED_RULE: &str = "spira-gate-unit-test-recompiled";
+
+/// A backend that refuses each container's first removal, as one does while the container is
+/// changing state, and a podman that refuses a store whose network namespace a Grafana still holds.
+fn refusing_rig(b: Backend) -> Rig {
+    let mut rig = drill_rig(b);
+    rig.set("STUB_RM_REFUSES", "1");
+    rig
+}
+
+fn drill_and_load_inputs_changed(rig: &Rig) {
+    rig.commit(&format!("{ALERTING}/gate-recompile.yaml"));
+}
+
+fn assert_no_drill_or_load_container(rig: &Rig) {
+    let left: Vec<String> = rig
+        .state()
+        .into_iter()
+        .filter(|n| n.starts_with("spira-alert-drill-") || n.starts_with("spira-grafana-load-"))
+        .collect();
+    assert!(left.is_empty(), "container left: {left:?}");
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tq8modn)]
+#[test]
+fn a_drill_that_ends_with_a_rule_that_did_not_fire_leaves_no_container_when_removals_are_refused_once(
+) {
+    for b in BOTH {
+        let rig = refusing_rig(b);
+        amend(
+            &rig,
+            &format!("spira/metrics/alert-drills/{DRILLED_RULE}.toml"),
+            "value = 3,",
+            "value = 0,",
+        );
+        drill_and_load_inputs_changed(&rig);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "3"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(out.contains("did not fire within 3s"), "{out}");
+        assert_no_drill_or_load_container(&rig);
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(thhgwgg)]
+#[test]
+fn a_passing_drill_leaves_no_container_when_removals_are_refused_once() {
+    for b in BOTH {
+        let rig = refusing_rig(b);
+        drill_and_load_inputs_changed(&rig);
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1", "--drill-timeout", "60"]);
+        assert_eq!(rc, 0, "{out}");
+        drilled(&out);
+        assert_no_drill_or_load_container(&rig);
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(ti45zu5)]
+#[test]
+fn a_drill_ended_by_sigterm_leaves_no_container_when_removals_are_refused_once() {
+    for b in BOTH {
+        let rig = refusing_rig(b);
+        write(rig.dir.join("rules"), "");
+        drill_and_load_inputs_changed(&rig);
+        let drilling = follower_at(&rig, "drilling");
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let mut child = rig
+            .command(
+                "grafana-load.sh",
+                &["--tree", &tree, "--gate-bin", &gate, "--base", "HEAD~1"],
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(heard(&drilling).is_some());
+        let live = rig.state();
+        assert!(
+            live.iter().any(|n| n.starts_with("spira-grafana-load-"))
+                && live.iter().any(|n| n.ends_with("-g0"))
+                && live.iter().any(|n| n.ends_with("-v0")),
+            "the drill and the load were not both up: {live:?}"
+        );
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        assert_no_drill_or_load_container(&rig);
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(trxhhk2)]
+#[test]
+fn a_load_that_hits_its_time_limit_leaves_no_container_when_removals_are_refused_once() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.set("STUB_RM_REFUSES", "1");
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        rig.expire_the_follow();
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "600"]);
+        assert_eq!(rc, 75, "{out}");
+        assert!(out.contains("still starting after 600s"), "{out}");
+        assert_no_drill_or_load_container(&rig);
+    }
 }

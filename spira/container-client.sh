@@ -39,6 +39,27 @@ ctr_select() {   # ctr_select <fence> <scratch-dir>
     esac
 }
 
+ctr_names() {   # ctr_names <name-regex>: prints the containers whose name matches, each once; 1 when the backend will not list them
+    local out try
+    for try in 1 2 3; do
+        out="$(timeout 30 "${CTR[@]}" ps -a --filter "name=$1" --format '{{.Names}}' 2>/dev/null)" && { [ -z "$out" ] || printf '%s\n' "$out" | sort -u; return 0; }
+    done
+    return 1
+}
+
+ctr_remove() {   # ctr_remove <name>...: removes each container, asking again after a refusal, and confirms it is gone; 1 naming any still there
+    local c try gone left=0
+    for c in "$@"; do
+        for try in 1 2 3; do
+            timeout 90 "${CTR[@]}" "${CTR_RM[@]}" "$c" >/dev/null 2>&1
+            gone="$(ctr_names "^$c\$")" && [ -z "$gone" ] && continue 2
+        done
+        echo "could not remove $c: ${CTR_BACKEND:-the backend} still lists it" >&2
+        left=1
+    done
+    return "$left"
+}
+
 ctr_image_present() {   # ctr_image_present <image>
     if [ "$CTR_BACKEND" = podman ]; then timeout 5 "${CTR[@]}" image exists "$1" 2>/dev/null
     else timeout 5 "${CTR[@]}" image inspect "$1" >/dev/null 2>&1; fi
