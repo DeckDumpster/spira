@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::Instant;
 
-use round_vm::host::LocalRemote;
+use round_vm::host::{LocalRemote, SignalBounds};
 use round_vm::policy_run::{entry, executor_entry};
 use round_vm::run::{BatchJob, Remote};
 use spira_config::check_policy::{digest_path, CheckPolicy, RoundRun};
@@ -486,8 +486,11 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     let remote = LocalRemote { home: p.path("") };
     let (results, scratch) = (p.path("salvaged"), p.path("scratch"));
     // The daemon never answers, so any reap bound gives the same verdict.
-    let reap = std::time::Duration::from_millis(100);
-    remote.end_signalled_pass_within(7, &results, &scratch, reap, Instant::now() + CAP);
+    let bounds = SignalBounds {
+        reap: std::time::Duration::from_millis(100),
+        copy_by: Instant::now() + CAP,
+    };
+    remote.end_signalled_pass_within(7, &results, &scratch, bounds);
     let daemon = testkit::await_file(&asked, CAP, |f| {
         std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()
     });
