@@ -568,7 +568,9 @@ fn switch(
     live: &Live<'_>,
     intent: &Intent,
     judged: &Judged,
+    txn: Option<&Txn>,
 ) -> Result<Switched, String> {
+    let back = ConfigBack { txn, judged };
     let cfg = ctx.cfg;
     let rel = verify::release_dir(cfg, sha)?;
     let instance = cfg.instance();
@@ -723,6 +725,7 @@ fn switch(
                 prev.as_deref(),
                 Some(snap),
                 None,
+                &back,
             );
             return Err(format!("{e}; rolled back{undo}"));
         }
@@ -736,6 +739,7 @@ fn switch(
             prev.as_deref(),
             snap.as_ref(),
             None,
+            &back,
         );
         return Err(format!("daemon-reload failed: {e}; rolled back{undo}"));
     }
@@ -755,6 +759,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    &back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -776,6 +781,7 @@ fn switch(
                     prev.as_deref(),
                     Some(snap),
                     None,
+                    &back,
                 );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
@@ -795,6 +801,7 @@ fn switch(
                 prev.as_deref(),
                 snap.as_ref(),
                 None,
+                &back,
             );
             let shipped = if added.is_empty() {
                 String::new()
@@ -843,6 +850,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    &back,
                 );
                 return Err(format!(
                     "cannot read the state of {unit}: {e}; rolled back{undo}"
@@ -878,6 +886,7 @@ fn switch(
                     prev.as_deref(),
                     snap.as_ref(),
                     None,
+                    &back,
                 );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
             }
@@ -1025,8 +1034,14 @@ fn switch(
                 watch: &mut watch,
                 waited_on: &waited_on,
             }),
+            &back,
         );
         *judged.why.borrow_mut() = one_line(&failed.join("; "));
+        let config_failure = judged.config_failure.borrow().clone();
+        if !config_failure.is_empty() {
+            let mut why = judged.why.borrow_mut();
+            *why = format!("CONFIG RESTORE INCOMPLETE: {config_failure}; {why}");
+        }
         let restored = restored_outcome(
             ctx,
             intent.probe.as_ref(),
@@ -1680,7 +1695,9 @@ fn undo(
     prev: Option<&str>,
     snap: Option<&deploy::Snapshot>,
     cycling: Option<Cycling>,
+    back: &ConfigBack,
 ) -> String {
+    let config = back.restore();
     // The env goes first: what is restarted below must resolve the old release's tools.
     let mut errs: Vec<String> = restore_env(ctx, env).err().into_iter().collect();
     errs.extend(snap.map(|s| s.undo_added(ctx.sc)).unwrap_or_default());
@@ -1734,7 +1751,35 @@ fn undo(
         }
     }
     errs.extend(snap.map(|s| s.restore_units(ctx.sc)).unwrap_or_default());
-    incomplete(errs)
+    format!("{config}{}", incomplete(errs))
+}
+
+/// The config transaction a failed switch puts back, and where its failure is recorded.
+struct ConfigBack<'a> {
+    txn: Option<&'a Txn>,
+    judged: &'a Judged,
+}
+
+impl ConfigBack<'_> {
+    /// Puts the config back, once; the text of its failure, or "".
+    fn restore(&self) -> String {
+        let Some(txn) = self.txn else {
+            return String::new();
+        };
+        if self.judged.config_restored.replace(true) {
+            return String::new();
+        }
+        let errs = txn.restore();
+        if errs.is_empty() {
+            return String::new();
+        }
+        let text = format!(
+            "\n  CONFIG RESTORE INCOMPLETE:\n    {}",
+            errs.join("\n    ")
+        );
+        *self.judged.config_failure.borrow_mut() = one_line(&errs.join("; "));
+        text
+    }
 }
 
 fn incomplete(errs: impl IntoIterator<Item = String>) -> String {
@@ -1777,6 +1822,8 @@ struct Judged {
     ready: RefCell<Option<Ready>>,
     previous: RefCell<Option<Previous>>,
     why: RefCell<String>,
+    config_restored: Cell<bool>,
+    config_failure: RefCell<String>,
 }
 
 impl Intent {
@@ -1917,18 +1964,20 @@ fn switch_with_config(
     if let Some(t) = txn {
         t.apply_pre()?;
     }
-    let out = match switch(ctx, sha, install_new, require_ready, live, &intent, judged) {
+    let out = match switch(
+        ctx,
+        sha,
+        install_new,
+        require_ready,
+        live,
+        &intent,
+        judged,
+        txn,
+    ) {
         Ok(o) => o,
         Err(e) => {
-            let undo = txn.map(Txn::restore).unwrap_or_default();
-            return Err(if undo.is_empty() {
-                e
-            } else {
-                format!(
-                    "{e}\n  CONFIG RESTORE INCOMPLETE:\n    {}",
-                    undo.join("\n    ")
-                )
-            });
+            let late = ConfigBack { txn, judged }.restore();
+            return Err(format!("{e}{late}"));
         }
     };
     let late = txn

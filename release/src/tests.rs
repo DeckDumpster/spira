@@ -11129,3 +11129,220 @@ fn a_verify_only_late_programs_failed_exits_as_a_host_fault_and_any_other_failur
     assert_eq!(found(&["slow", "symbols"], 1).exit(), 1);
     assert_eq!(found(&["symbols"], 0).exit(), 1);
 }
+
+// ------------------------------------------------ the config is back before the previous release runs
+
+/// Wraps the adapter, keeps the config as it stood at every probe, and lets a test act when a
+/// release is asked about.
+struct ReadingConfig<'a> {
+    inner: &'a PlanAdapter,
+    config: PathBuf,
+    seen: RefCell<Vec<(String, String)>>,
+    on_ask: Box<dyn Fn(&str) + 'a>,
+}
+
+impl deploy::Adapter for ReadingConfig<'_> {
+    fn render(&self, program: &Path, request: &str) -> Result<String, String> {
+        self.inner.render(program, request)
+    }
+
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String> {
+        let ask: Value = serde_json::from_str(request).unwrap();
+        let sha = ask["sha"].as_str().unwrap().to_string();
+        let text = fs::read_to_string(&self.config).unwrap_or_default();
+        self.seen.borrow_mut().push((sha.clone(), text));
+        (self.on_ask)(&sha);
+        self.inner.ready(program, request, deadline)
+    }
+}
+
+fn config_text(p: &Planned) -> String {
+    fs::read_to_string(p.w.cfg.toml_spec().unwrap()).unwrap()
+}
+
+fn recording_config_at_restart(sc: &mut FakeSystemctl, p: &Planned) {
+    let path = PathBuf::from(p.w.cfg.toml_spec().unwrap());
+    sc.on_restart = Some(Box::new(move || {
+        fs::read_to_string(&path).unwrap_or_default()
+    }));
+}
+
+fn reading<'a>(p: &'a Planned, on_ask: impl Fn(&str) + 'a) -> ReadingConfig<'a> {
+    ReadingConfig {
+        inner: &p.adapter,
+        config: PathBuf::from(p.w.cfg.toml_spec().unwrap()),
+        seen: RefCell::new(vec![]),
+        on_ask: Box::new(on_ask),
+    }
+}
+
+/// A rewrite of the config no layer can be put back over.
+fn break_config(p: &Planned) -> impl Fn(&str) + '_ {
+    let path = p.w.cfg.toml_spec().unwrap();
+    move |_| fs::write(&path, "= not toml").unwrap()
+}
+
+/// `A` active, then `B`, which adds `b_only_key`, rejected by its probe.
+fn planned_a_then_a_b_that_adds_a_key() -> (Planned, FakeSystemctl) {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    p.release(
+        B,
+        &[("spira/config-delta.toml", "[spira]\nb_only_key = \"b\"\n")],
+    );
+    p.activate(&sc, A).unwrap();
+    recording_config_at_restart(&mut sc, &p);
+    p.adapter.not_ready(B, "the database is not reachable");
+    p.adapter.readied.borrow_mut().clear();
+    (p, sc)
+}
+
+#[test_id(tcfgb01)]
+#[test]
+fn a_failed_activation_puts_the_config_back_before_the_previous_release_restarts_and_is_probed() {
+    let (p, sc) = planned_a_then_a_b_that_adds_a_key();
+    let original = config_text(&p);
+    let watch = reading(&p, |_| {});
+
+    let e = p
+        .run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+            activate::activate(ctx, B, None)
+        })
+        .unwrap_err();
+
+    assert!(e.contains(&format!("previous release {A} restored")), "{e}");
+    let seen = watch.seen.borrow();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen[0].1.contains("b_only_key"),
+        "B is judged under its key"
+    );
+    assert_eq!(seen[1], (A.to_string(), original.clone()));
+    let restarts = sc.at_restart.borrow();
+    assert_eq!(restarts.len(), 2, "{restarts:?}");
+    assert!(restarts[0].contains("b_only_key"));
+    assert_eq!(restarts[1], original);
+}
+
+#[test_id(tcfgb02)]
+#[test]
+fn a_failed_required_rollback_puts_the_config_back_before_the_starting_release_restarts_and_is_probed(
+) {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    file(
+        Path::new(&p.w.cfg.toml_spec().unwrap()),
+        "[spira]\nid_prefix = \"sp\"\nold_key = \"a\"\n",
+    );
+    p.release(
+        B,
+        &[(
+            "spira/config-delta.toml",
+            "[replaced.spira]\nold_key = \"b\"\n",
+        )],
+    );
+    p.activate(&sc, A).unwrap();
+    p.run(&sc, &FakeNix::default(), |ctx| {
+        activate::activate(ctx, B, Some("hold the line"))
+    })
+    .unwrap();
+    let standing = config_text(&p);
+    assert!(standing.contains("old_key = \"b\""), "{standing}");
+    recording_config_at_restart(&mut sc, &p);
+    p.adapter.not_ready(A, "the worker pool is empty");
+    p.adapter.readied.borrow_mut().clear();
+    let watch = reading(&p, |_| {});
+
+    let e = p
+        .run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+            activate::rollback_requiring_ready(ctx)
+        })
+        .unwrap_err();
+
+    assert!(e.contains(&format!("previous release {B} restored")), "{e}");
+    let seen = watch.seen.borrow();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen[0].1.contains("old_key"),
+        "the target is judged under its key"
+    );
+    assert_eq!(seen[1], (B.to_string(), standing.clone()));
+    let restarts = sc.at_restart.borrow();
+    assert_eq!(restarts.len(), 2, "{restarts:?}");
+    assert!(restarts[0].contains("old_key = \"a\""));
+    assert_eq!(restarts[1], standing);
+}
+
+#[test_id(tcfgb03)]
+#[test]
+fn a_unit_the_target_omits_is_brought_back_only_after_the_config_is_put_back() {
+    let (p, mut sc) = planned_a_then_one_fewer_unit();
+    p.release(
+        B,
+        &[("spira/config-delta.toml", "[spira]\nb_only_key = \"b\"\n")],
+    );
+    let original = config_text(&p);
+    recording_config_at_restart(&mut sc, &p);
+    sc.reload_fails_once.set(true);
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(e.contains("daemon-reload failed"), "{e}");
+    assert!(
+        sc.changes
+            .borrow()
+            .iter()
+            .any(|c| c.ends_with("dropped.service") && !c.starts_with("disable")),
+        "{:?}",
+        sc.changes.borrow()
+    );
+    let restarts = sc.at_restart.borrow();
+    assert!(!restarts.is_empty());
+    for seen in restarts.iter() {
+        assert_eq!(*seen, original);
+    }
+}
+
+#[test_id(tcfgb04)]
+#[test]
+fn a_config_that_cannot_be_put_back_is_named_before_the_previous_release_is_called_restored() {
+    let (p, sc) = planned_a_then_a_b_that_adds_a_key();
+    let watch = reading(&p, |sha| {
+        if sha == B {
+            break_config(&p)(sha)
+        }
+    });
+
+    let e = p
+        .run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+            activate::activate(ctx, B, None)
+        })
+        .unwrap_err();
+
+    let failure = e.find("CONFIG RESTORE INCOMPLETE").expect(&e);
+    let verdict = e.find(&format!("previous release {A} restored")).expect(&e);
+    assert!(failure < verdict, "{e}");
+    assert!(e.matches("CONFIG RESTORE INCOMPLETE").count() == 1, "{e}");
+    let reason = last_event(&p, B).reason;
+    assert!(reason.contains("CONFIG RESTORE INCOMPLETE"), "{reason}");
+}
+
+#[test_id(tcfgb05)]
+#[test]
+fn a_config_that_cannot_be_put_back_after_a_failed_required_rollback_is_named_before_the_verdict() {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    p.adapter.not_ready(A, "the worker pool is empty");
+    let watch = reading(&p, |sha| {
+        if sha == A {
+            break_config(&p)(sha)
+        }
+    });
+
+    let e = p
+        .run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+            activate::rollback_requiring_ready(ctx)
+        })
+        .unwrap_err();
+
+    let failure = e.find("CONFIG RESTORE INCOMPLETE").expect(&e);
+    let verdict = e.find(&format!("previous release {B} restored")).expect(&e);
+    assert!(failure < verdict, "{e}");
+}
