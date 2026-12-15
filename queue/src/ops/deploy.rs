@@ -176,7 +176,7 @@ pub(crate) fn failure_lines(err: &str) -> String {
 pub enum Unbuilt {
     /// The head's: it would fail again.
     Tree(String),
-    /// Verify failed only for a cause outside the head ([`release::HOST_FAULT_EXIT`]).
+    /// `release build` or `release verify` failed only for a cause outside the head ([`release::HOST_CONFLICT_EXIT`], [`release::HOST_FAULT_EXIT`]).
     Host(String),
 }
 
@@ -202,7 +202,7 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Un
         ));
     };
     let bin = release_bin(Some(bins), || w.scripts.release_tool())?;
-    let out = step(
+    let (out, _) = step_in(
         w,
         plan,
         &bin,
@@ -215,7 +215,14 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Un
             "--bin-dir",
             &bins.display().to_string(),
         ]),
-    )?;
+        None,
+    )
+    .map_err(|e| match e {
+        StepFail::Exited(why, rc) if rc == i32::from(release::HOST_CONFLICT_EXIT) => {
+            Unbuilt::Host(why)
+        }
+        StepFail::Exited(why, _) | StepFail::Unread(why) => Unbuilt::Tree(why),
+    })?;
     let sha = out
         .lines()
         .rev()
@@ -230,7 +237,11 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Un
     }
     match step_in(w, plan, &bin, "verify", args(&["verify", &sha]), None) {
         Ok(_) => Ok(sha),
-        Err(StepFail::Exited(why, rc)) if rc == i32::from(release::HOST_FAULT_EXIT) => {
+        Err(StepFail::Exited(why, rc))
+            if [release::HOST_FAULT_EXIT, release::HOST_CONFLICT_EXIT]
+                .map(i32::from)
+                .contains(&rc) =>
+        {
             Err(Unbuilt::Host(why))
         }
         Err(StepFail::Exited(why, _) | StepFail::Unread(why)) => Err(Unbuilt::Tree(why)),

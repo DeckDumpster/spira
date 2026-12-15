@@ -3921,6 +3921,24 @@ fn host_slot_held_pass(w: &World, label: &str, batch: &str, holder: &str, err: &
     HOST_SLOT_HELD
 }
 
+/// The head's release was refused only by executables the worker has and a clean worker of its
+/// executor lacks: no verdict, no member charged, and the next certify places the head again.
+fn release_host_conflict_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i32 {
+    let why = "release-host-conflict: the head's release was refused by executables this worker has and a clean worker of its executor lacks";
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(why), false),
+    );
+    let shown = tail(err, 20);
+    w.err(format!(
+        "queue {label}: {why}; the round is not judged and no member is implicated\n{shown}"
+    ));
+    infra_pass(w, label, c, batch, &format!("{why}\n{shown}"))
+}
+
 const HOST_SLOT_HELD_KEY: &str = "host-slot-held";
 pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
 
@@ -5715,6 +5733,9 @@ fn certify_pass_run(
         }
         if out.rc == VM_LOST {
             return lost_vm_pass(w, label, batch, &out.err);
+        }
+        if out.rc == round_codes::RELEASE_HOST_CONFLICT {
+            return release_host_conflict_pass(w, label, c, batch, &out.err);
         }
         if out.rc == VM_NO_OUTPUT {
             return no_output_pass(w, label, c, batch, &out.err);

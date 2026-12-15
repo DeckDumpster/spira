@@ -12,6 +12,7 @@ use std::process::Command;
 pub struct VerifyOpts<'a> {
     pub pre_activate: bool,
     pub system_dirs: Vec<PathBuf>,
+    pub clean_worker: Option<crate::host::CleanWorker>,
     pub nix: &'a dyn Nix,
 }
 
@@ -54,6 +55,8 @@ pub fn check_files(rel: &Path, sha: &str) -> Vec<String> {
 pub struct Findings {
     pub problems: Vec<String>,
     pub late: usize,
+    /// How many of `problems` are a clash with an executable only this worker has.
+    pub host_conflicts: usize,
 }
 
 impl Findings {
@@ -67,7 +70,9 @@ impl Findings {
     /// The exit a failing verify ends with: [`crate::HOST_FAULT_EXIT`] when nothing but late
     /// programs failed it, so the same release is worth verifying again.
     pub fn exit(&self) -> u8 {
-        if self.late > 0 && self.late == self.problems.len() {
+        if self.host_conflicts > 0 && self.host_conflicts == self.problems.len() {
+            crate::HOST_CONFLICT_EXIT
+        } else if self.late > 0 && self.late == self.problems.len() {
             crate::HOST_FAULT_EXIT
         } else {
             1
@@ -95,11 +100,13 @@ pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, Str
         Ok(_) => {}
         Err(e) => problems.push(e),
     }
-    problems.extend(
-        crate::build::clashes(&rel, &o.system_dirs)
-            .into_iter()
-            .map(|c| format!("name clash: {c}")),
-    );
+    let mut host_conflicts = 0;
+    let found = crate::build::clash_list(&rel, &o.system_dirs);
+    if !found.is_empty() {
+        let refusal = crate::host::refusal(sha, found, o.clean_worker.as_ref());
+        host_conflicts = usize::from(refusal.host_conflict);
+        problems.push(format!("name clash: {refusal}"));
+    }
     problems.extend(spira_config::release_env::model_bin_problems(&rel));
     match crate::units::check_binaries(&rel) {
         Ok(p) => problems.extend(p),
@@ -124,7 +131,11 @@ pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, Str
                         problems.push(format!(
                             "cannot apply the release's config delta for pre-activate: {e}"
                         ));
-                        return Ok(Findings { problems, late: 0 });
+                        return Ok(Findings {
+                            problems,
+                            late: 0,
+                            host_conflicts,
+                        });
                     }
                 };
                 problems.extend(pre_activate_script(&rel, &envs));
@@ -146,6 +157,7 @@ pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, Str
     Ok(Findings {
         problems,
         late: programs.late,
+        host_conflicts,
     })
 }
 

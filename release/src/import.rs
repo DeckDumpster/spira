@@ -227,6 +227,7 @@ pub fn import(
             repo,
             release_repo,
             system_dirs,
+            clean_worker: None,
         },
     )?;
     stage_guard.0 = None;

@@ -19,8 +19,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "usage:
-  release build <commit> [--repo R] [--target-dir T | --bin-dir D]
-  release verify <sha> [--no-pre-activate]
+  release build <commit> [--repo R] [--target-dir T | --bin-dir D] [--clean-image-entries F]
+  release verify <sha> [--no-pre-activate] [--clean-image-entries F]   (F: the entries the executor's image adds, one path a line; with it a name clash with an executable a clean worker lacks exits 83)
   release config-stage <tree>   (prints SPIRA_TOML with <tree>'s config delta applied; the layers stay in a scratch dir)
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
   release rollback [--require-ready] [--repo R] [--settle SECS]   (--require-ready: stand only on a target that comes up and is ready, else restore the starting release and exit 1)
@@ -46,6 +46,7 @@ struct Args {
     repo: Option<PathBuf>,
     target_dir: Option<PathBuf>,
     bin_dir: Option<PathBuf>,
+    clean_image_entries: Option<PathBuf>,
     hotfix: Option<String>,
     require_ready: bool,
     landed_ref: String,
@@ -68,6 +69,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         repo: None,
         target_dir: None,
         bin_dir: None,
+        clean_image_entries: None,
         hotfix: None,
         require_ready: false,
         landed_ref: "local/main".into(),
@@ -103,6 +105,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--repo" => a.repo = Some(val(x)?.into()),
             "--target-dir" => a.target_dir = Some(val(x)?.into()),
             "--bin-dir" => a.bin_dir = Some(val(x)?.into()),
+            "--clean-image-entries" => a.clean_image_entries = Some(val(x)?.into()),
             "--hotfix" => a.hotfix = Some(val(x)?),
             "--landed-ref" => a.landed_ref = val(x)?,
             "--read-limit-ms" => {
@@ -146,6 +149,12 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+fn clean_worker(a: &Args) -> Option<release::host::CleanWorker> {
+    a.clean_image_entries
+        .clone()
+        .map(release::host::CleanWorker::on_host)
 }
 
 fn system_dirs() -> Vec<PathBuf> {
@@ -646,8 +655,9 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 target_dir: a.target_dir.clone(),
                 system_dirs: system_dirs(),
                 bin_dir: a.bin_dir.clone(),
+                clean_worker: clean_worker(&a),
             };
-            let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(fail)?;
+            let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(|r| (r.exit(), r.why))?;
             machine::record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
         }
@@ -659,6 +669,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 &VerifyOpts {
                     pre_activate: a.pre_activate,
                     system_dirs: system_dirs(),
+                    clean_worker: clean_worker(&a),
                     nix: &release::spira_env::RealNix,
                 },
             )
