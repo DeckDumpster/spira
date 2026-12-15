@@ -1200,6 +1200,7 @@ fn queued_job(bead: &str, gate_owned: bool, priority: u8, enqueued_ms: u64) -> J
 struct Host {
     now: u64,
     round_open: bool,
+    io: Option<f64>,
     carried: Carry,
     inbox: Vec<Job>,
     claimed: BTreeMap<usize, Job>,
@@ -1228,6 +1229,7 @@ impl Host {
         let mut snap = snapshot(self.inbox.clone(), 0);
         snap.free_slots = 2 - (0..2).filter(|i| self.running(*i)).count() as u32;
         snap.host_round_open = self.round_open;
+        snap.io_some_avg10 = self.io;
         snap.claimed = self.claimed.iter().map(|(i, j)| (*i, vec![j.clone()])).collect();
         for (i, (_, cancelled)) in &self.legs {
             let ended = match cancelled {
@@ -1370,5 +1372,161 @@ fn a_gate_owned_job_is_taken_ahead_of_an_older_backlog_when_no_round_holds_the_h
         }
         host.step();
     }
+    assert!(host.filed.contains_key("owned"), "{:?}", host.filed);
+}
+
+/// Keeps two gate-owned priority-1 jobs waiting, so the queue never runs out of them.
+fn feed_gate_owned(host: &mut Host, next: &mut u64) {
+    while host.inbox.iter().filter(|j| j.gate_owned).count() < 2 {
+        *next += 1;
+        host.inbox
+            .push(queued_job(&format!("owned-{next}"), true, 1, host.now + *next));
+    }
+}
+
+fn claims_ahead_of(host: &Host, bead: &str) -> Option<usize> {
+    host.claims.iter().position(|(b, _)| b == bead)
+}
+
+#[test_id(tgc9itk)]
+#[test]
+fn a_forge_lane_job_behind_a_gate_owned_stream_is_claimed_within_the_count_while_a_round_holds_the_host(
+) {
+    let forge: Job = serde_json::from_value(serde_json::json!({
+        "repo": "deck", "branch": "forge", "tip": "forge", "bead": "forge", "fix": false,
+        "priority": 3, "enqueued_ms": 1, "rounds_off_host": true,
+    }))
+    .unwrap();
+    let mut host = Host::new();
+    host.inbox = vec![forge];
+    host.round_open = true;
+    host.io = Some(95.0);
+    let mut next = 0;
+    for now in (0..8 * LEG).step_by(CADENCE_MS as usize) {
+        host.now = now;
+        feed_gate_owned(&mut host, &mut next);
+        host.step();
+    }
+    let ahead = claims_ahead_of(&host, "forge");
+    assert!(
+        ahead.is_some_and(|n| n <= MAX_CLAIMS_AHEAD as usize),
+        "claims ahead: {ahead:?} in {:?}",
+        host.claims
+    );
+    assert!(host.filed.contains_key("forge"), "{:?}", host.filed);
+    assert!(!host.cancels.iter().any(|b| b == "forge"), "{:?}", host.cancels);
+}
+
+#[test_id(tcyopqu)]
+#[test]
+fn a_spira_job_behind_a_gate_owned_stream_is_claimed_within_the_count_in_a_gap_between_rounds() {
+    let cycle = GAP + ROUND;
+    for arrives in (0..cycle).step_by(MIN as usize) {
+        let mut host = Host::new();
+        let mut next = 0;
+        let mut ahead_at_arrival = None;
+        for now in (0..arrives + 6 * cycle).step_by(CADENCE_MS as usize) {
+            host.now = now;
+            host.round_open = now % cycle >= GAP;
+            feed_gate_owned(&mut host, &mut next);
+            if now == arrives {
+                host.inbox.push(queued_job("plain", false, 3, arrives));
+                ahead_at_arrival = Some(host.claims.len());
+            }
+            host.step();
+        }
+        let ahead = claims_ahead_of(&host, "plain")
+            .zip(ahead_at_arrival)
+            .map(|(at, before)| at - before);
+        assert!(
+            ahead.is_some_and(|n| n <= MAX_CLAIMS_AHEAD as usize),
+            "arriving at {arrives}: claims ahead {ahead:?} in {:?}",
+            host.claims
+        );
+        assert!(
+            host.claims.iter().all(|(bead, open)| !open || bead != "plain"),
+            "arriving at {arrives}: {:?}",
+            host.claims
+        );
+    }
+}
+
+#[test_id(tbyfh6p)]
+#[test]
+fn an_overdue_job_a_round_holds_back_blocks_the_host_jobs_but_not_fix_express_or_off_host_ones() {
+    let waiting = |branch: &str, enqueued_ms: u64| Job {
+        enqueued_ms,
+        ..job("r", branch, "1")
+    };
+    let held = waiting("held", 1);
+    let owned = Job {
+        gate_owned: true,
+        ..waiting("owned", 2)
+    };
+    let off_host = Job {
+        rounds_off_host: true,
+        ..waiting("off", 3)
+    };
+    let express = Job {
+        express: true,
+        ..waiting("express", 4)
+    };
+    let mut snap = snapshot(vec![held.clone(), owned.clone()], 1);
+    snap.host_round_open = true;
+    snap.passed.insert(held.key(), MAX_CLAIMS_AHEAD - 1);
+    assert_eq!(pick(&snap), Some(owned.clone()));
+    snap.passed.insert(held.key(), MAX_CLAIMS_AHEAD);
+    assert_eq!(pick(&snap), None);
+    for exempt in [off_host, express] {
+        snap.inbox = vec![held.clone(), owned.clone(), exempt.clone()];
+        assert_eq!(pick(&snap), Some(exempt));
+    }
+    snap.host_round_open = false;
+    snap.inbox = vec![owned, held.clone()];
+    assert_eq!(pick(&snap), Some(held));
+}
+
+#[test_id(th0c1xy)]
+#[test]
+fn each_claim_counts_against_the_jobs_left_waiting_and_the_count_is_kept_as_its_own_row() {
+    let (first, second) = (job("r", "a", "1"), job("r", "b", "2"));
+    let d = observed(
+        &carry(vec![Slot::default()]),
+        &snapshot(vec![first.clone(), second.clone()], 1),
+    );
+    assert_eq!(d.carry.passed, [(second.key(), 1)].into());
+    let rows = split_slots(&serde_json::to_string(&d.carry).unwrap());
+    assert!(rows.contains_key("passed"));
+    assert_eq!(
+        serde_json::from_str::<Carry>(&join_slots(&rows)).unwrap(),
+        d.carry
+    );
+    let gone = observed(&d.carry, &snapshot(vec![], 0));
+    assert!(gone.carry.passed.is_empty());
+}
+
+#[test_id(ta5k86y)]
+#[test]
+fn a_gate_owned_job_arriving_behind_overdue_jobs_a_round_holds_back_waits_for_them_and_is_claimed() {
+    let cycle = GAP + ROUND;
+    let arrives = 2 * cycle + GAP + MIN;
+    let mut host = Host::new();
+    host.inbox = (0..8).map(|n| queued_job(&format!("plain-{n}"), false, 3, n)).collect();
+    let mut claims_at_arrival = 0;
+    for now in (0..arrives + 8 * cycle).step_by(CADENCE_MS as usize) {
+        host.now = now;
+        host.round_open = now % cycle >= GAP;
+        if now == arrives {
+            host.inbox.push(queued_job("owned", true, 1, arrives));
+            claims_at_arrival = host.claims.len();
+        }
+        host.step();
+    }
+    let ahead = claims_ahead_of(&host, "owned").map(|at| at - claims_at_arrival);
+    assert!(
+        ahead.is_some_and(|n| n > 0 && n <= 8 + MAX_CLAIMS_AHEAD as usize),
+        "claims ahead: {ahead:?} in {:?}",
+        host.claims
+    );
     assert!(host.filed.contains_key("owned"), "{:?}", host.filed);
 }

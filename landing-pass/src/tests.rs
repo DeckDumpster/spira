@@ -5508,7 +5508,7 @@ fn a_cancelled_gate_charges_its_round_held_member_nothing() {
 #[test_id(txuwd4n)]
 #[test]
 fn a_gate_cancelled_for_a_host_round_charges_its_submitted_bead_nothing() {
-    let h = h_worker(LandMode::Queue);
+    let h = h_worker(LandMode::QueueLocal);
     h.closed("sp-a", "t1");
     let q = crate::gateq::GateQueue::new(&h.s.run);
     let job = crate::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false).with_priority(1);
@@ -6510,6 +6510,32 @@ fn only_a_tip_that_changes_the_gates_own_files_is_queued_as_gate_owned() {
         gate_owned_marks(&h),
         [("sp-g".to_string(), true), ("sp-n".to_string(), false)]
     );
+}
+
+#[test_id(tjaioq8)]
+#[test]
+fn only_a_job_of_a_forge_lane_repository_is_queued_as_not_using_the_host() {
+    for (mode, queued_unmarked, off_host) in [
+        (LandMode::Queue, false, true),
+        (LandMode::Queue, true, true),
+        (LandMode::QueueLocal, false, false),
+    ] {
+        let h = h_worker(mode.clone());
+        h.closed("sp-a", "t1");
+        if queued_unmarked {
+            let job = crate::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false);
+            crate::gateq::GateQueue::new(&h.s.run)
+                .enqueue(&job)
+                .unwrap();
+        }
+        h.run();
+        let marks: Vec<bool> = crate::gateq::GateQueue::new(&h.s.run)
+            .queued()
+            .iter()
+            .map(|j| serde_json::to_value(j).unwrap()["rounds_off_host"] == true)
+            .collect();
+        assert_eq!(marks, [off_host], "{mode:?}");
+    }
 }
 
 #[test_id(t1bdsll)]

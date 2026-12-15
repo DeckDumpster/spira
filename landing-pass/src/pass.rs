@@ -1274,6 +1274,7 @@ impl<'a> Pass<'a> {
             .with_priority(bead.priority)
             .with_express(bead.express)
             .with_gate_owned(gate_owned)
+            .with_rounds_off_host(w.repo.mode == LandMode::Queue)
     }
 
     /// The gate-owned paths and the landing ref's commit when `tip` changes one of them; an

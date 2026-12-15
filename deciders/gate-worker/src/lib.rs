@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{Ask, Codec, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
@@ -25,6 +26,8 @@ pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const UNIT_START_DEADLINE_MS: u64 = 10_000;
 /// A slot that has waited this long on an answer it will not get is recovered.
 pub const STUCK_MS: u64 = 120_000;
+/// How many claims may go ahead of a waiting job before it is overdue: see [`pick`].
+pub const MAX_CLAIMS_AHEAD: u32 = 4;
 
 pub const KEYS: &[&str] = &[
     "SPIRA_CERTIFY_PAR",
@@ -55,6 +58,9 @@ pub struct Job {
     /// The tip changes the gate's own files, so no round takes it until this gate passes it.
     #[serde(default)]
     pub gate_owned: bool,
+    /// The repository's rounds never take the host round slot.
+    #[serde(default)]
+    pub rounds_off_host: bool,
     pub priority: u8,
     pub enqueued_ms: u64,
 }
@@ -66,7 +72,7 @@ impl Job {
 
     /// Whether the job is claimed, and left running, while a host round is open.
     pub fn keeps_host(&self) -> bool {
-        self.express || self.gate_owned
+        self.express || self.gate_owned || self.rounds_off_host
     }
 }
 
@@ -103,6 +109,9 @@ pub struct Snapshot {
     /// What a transient unit does not inherit: release, PATH, HOME and the config spec.
     #[serde(default)]
     pub base_env: Vec<(String, String)>,
+    /// The carry's [`Carry::passed`], which the pass hands to [`pick`]; the observe reads none.
+    #[serde(skip)]
+    pub passed: BTreeMap<String, u32>,
 }
 
 /// One leg as the observe found it: still running, or ended with its status (`None`: it ended
@@ -156,6 +165,8 @@ pub struct Carry {
     pub slots: Vec<Slot>,
     /// Beads sent back whose gate is not yet withdrawn, until a withdrawal succeeds.
     pub owed: BTreeSet<String>,
+    /// For each waiting job, by key, the claims that have gone ahead of it.
+    pub passed: BTreeMap<String, u32>,
 }
 
 /// A carry as it is written: the slots up to the last one in use, and how many slots there are,
@@ -167,6 +178,8 @@ struct WrittenCarry {
     width: Option<usize>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     owed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    passed: BTreeMap<String, u32>,
 }
 
 impl From<Carry> for WrittenCarry {
@@ -183,6 +196,7 @@ impl From<Carry> for WrittenCarry {
             width: (slots.len() < width).then_some(width),
             slots,
             owed: c.owed,
+            passed: c.passed,
         }
     }
 }
@@ -194,6 +208,7 @@ impl From<WrittenCarry> for Carry {
         Carry {
             slots,
             owed: w.owed,
+            passed: w.passed,
         }
     }
 }
@@ -223,6 +238,9 @@ fn split_slots(body: &str) -> BTreeMap<String, String> {
     if !written.owed.is_empty() {
         rows.insert("owed".into(), serde_json::to_string(&written.owed).unwrap_or_default());
     }
+    if !written.passed.is_empty() {
+        rows.insert("passed".into(), json(&written.passed));
+    }
     rows
 }
 
@@ -246,7 +264,15 @@ fn join_slots(rows: &BTreeMap<String, String>) -> String {
         .get("owed")
         .and_then(|o| serde_json::from_str(o).ok())
         .unwrap_or_default();
-    serde_json::to_string(&Carry { slots, owed }).unwrap_or_default()
+    let passed = rows
+        .get("passed")
+        .and_then(|p| serde_json::from_str(p).ok())
+        .unwrap_or_default();
+    json(&Carry {
+        slots,
+        owed,
+        passed,
+    })
 }
 
 /// A slot's request input: the slot and its job.
@@ -292,12 +318,29 @@ pub fn order_key(
     (!fix, !express, priority, running_in_repo, queued)
 }
 
-/// The job every slot takes next from the one queue: [`order_key`], with a gate-owned job ahead
-/// of every priority number so a backlog cannot hold it past its bound.
+/// The job a slot takes next from the one queue, among those that may start now: [`order_key`],
+/// with a gate-owned job ahead of every priority number. A job [`MAX_CLAIMS_AHEAD`] claims have
+/// gone ahead of is overdue: it goes before every job but a fix or express one, the most passed
+/// over first. While a host round holds an overdue job back, no host job that is less overdue
+/// starts either (fix and express apart), so the slot is free for it in the gap.
 pub fn pick(snap: &Snapshot) -> Option<Job> {
     let running = |repo: &str| snap.running_by_repo.get(repo).copied().unwrap_or(0) as usize;
+    let startable = |j: &Job| startable_now(j.keeps_host(), snap.host_round_open);
+    let passed = |j: &Job| snap.passed.get(&j.key()).copied().unwrap_or(0);
+    let overdue = |j: &Job| passed(j) >= MAX_CLAIMS_AHEAD;
+    let turn = |j: &Job| (Reverse(passed(j)), j.enqueued_ms);
+    let held_back = snap
+        .inbox
+        .iter()
+        .filter(|j| overdue(j) && !startable(j))
+        .map(turn)
+        .min();
     snap.inbox
         .iter()
+        .filter(|j| startable(j))
+        .filter(|j| {
+            j.fix || j.express || j.rounds_off_host || held_back.is_none_or(|held| turn(j) < held)
+        })
         .min_by_key(|j| {
             let (fix, express, priority, running, queued) = order_key(
                 j.fix,
@@ -306,7 +349,17 @@ pub fn pick(snap: &Snapshot) -> Option<Job> {
                 running(&j.repo),
                 u128::from(j.enqueued_ms),
             );
-            (fix, express, !j.gate_owned, priority, running, queued)
+            let due = overdue(j).then(|| turn(j));
+            (
+                fix,
+                express,
+                due.is_none(),
+                due,
+                !j.gate_owned,
+                priority,
+                running,
+                queued,
+            )
         })
         .cloned()
 }
@@ -500,9 +553,9 @@ fn yield_to_round(slot: &mut Slot, i: usize, job: &Job, snap: &Snapshot) -> Opti
 }
 
 /// What the observe's snapshot moves each slot to. A claimed file the slot's carry does not hold
-/// goes back to the inbox. An idle slot claims the next job while host
-/// admission has room and, while a host round is open, only one that keeps the host; a slot whose leg
-/// ended moves on to filing; a slot stuck on an answer is recovered.
+/// goes back to the inbox. An idle slot claims the job [`pick`] names while host admission has
+/// room, and every job left waiting counts that claim as one ahead of it; a slot whose leg ended
+/// moves on to filing; a slot stuck on an answer is recovered.
 fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
     let mut next = carry.clone();
     let mut acts = vec![];
@@ -527,12 +580,15 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
     }
     let mut free = snap.free_slots;
     let mut running = held.len();
-    let startable =
-        |j: &&Job| !held.contains(&j.key()) && startable_now(j.keeps_host(), snap.host_round_open);
+    let waiting = |j: &&Job| !held.contains(&j.key());
     let mut queue = Snapshot {
-        inbox: snap.inbox.iter().filter(startable).cloned().collect(),
+        inbox: snap.inbox.iter().filter(waiting).cloned().collect(),
+        passed: carry.passed.clone(),
         ..snap.clone()
     };
+    queue
+        .passed
+        .retain(|key, _| snap.inbox.iter().any(|j| j.key() == *key));
     for (i, slot) in next.slots.iter_mut().enumerate() {
         if watchdog(slot, now_ms) {
             acts.push(act(RECOVER, i.to_string(), i.to_string()));
@@ -559,6 +615,11 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
                 let Some(job) = pick(&queue) else { continue };
                 running += 1;
                 queue.inbox.retain(|j| j.key() != job.key());
+                queue.passed.remove(&job.key());
+                for waiting in &queue.inbox {
+                    let ahead = queue.passed.entry(waiting.key()).or_default();
+                    *ahead = ahead.saturating_add(1);
+                }
                 *queue.running_by_repo.entry(job.repo.clone()).or_default() += 1;
                 free -= 1;
                 acts.push(act(CLAIM, job.key(), slot_input(i, &job)));
@@ -597,6 +658,7 @@ fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry,
             _ => {}
         }
     }
+    next.passed = queue.passed;
     (next, acts)
 }
 
