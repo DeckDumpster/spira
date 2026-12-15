@@ -20,6 +20,7 @@ pub mod lc;
 pub mod retires;
 pub mod statute;
 pub mod steward;
+pub use drafts::draft_blocks;
 pub use drafts::issue;
 pub use drafts::review::review_filed_from;
 use drafts::review::{FOLLOWUP_WORDS, SPLIT_WORDS};
@@ -31,9 +32,9 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    declined_reason, draft_blocks, draft_body, draft_dispositions, draft_key, held, notes,
-    proposed_body, replace_heading, replaced_by, replacements, with_depends, Disposition, Draft,
-    DraftMark, Kind, Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
+    declined_reason, draft_body, draft_dispositions, draft_key, held, notes, proposed_body,
+    replace_heading, replaced_by, replacements, with_depends, Disposition, Draft, DraftMark, Kind,
+    Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
     DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
     HARNESS_SUBMIT_NOTE,
 };
