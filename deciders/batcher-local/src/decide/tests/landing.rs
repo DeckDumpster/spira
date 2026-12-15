@@ -122,3 +122,86 @@ fn a_land_whose_outcome_was_lost_at_a_restart_is_asked_again_on_the_next_observe
     let next = observed(&lost.carry, pooled(&[]));
     assert_eq!(key_of(&next, LAND), "B1");
 }
+
+const LATE: u64 = NOW + 24 * 3_600_000;
+
+fn unanswered() -> Outcome {
+    let body = serde_json::json!({
+        "release_refused": {"line": "worker-host: no answer", "implicated": [], "unanswered": true}
+    });
+    Outcome::Succeeded(body.to_string())
+}
+
+/// `b1`'s green round at head `h1`, its land asked and answered `outcome`.
+fn land_at_h1(outcome: Outcome) -> Decision<Kept> {
+    let landing = round_landing(&["b1"]);
+    let mut carry = landing.carry.clone();
+    carry.carry.repos.get_mut(R).unwrap().head = "h1".into();
+    answer(&carry, LAND, &input_of(&landing, LAND), outcome)
+}
+
+fn green_b1() -> Repo {
+    Repo {
+        open_round: Some(Round {
+            id: "B1".into(),
+            members: vec!["b1".into()],
+            tips: vec!["tip-b1".into()],
+            head: "h1".into(),
+            base: "base0".into(),
+            phase: "green".into(),
+            ..Round::default()
+        }),
+        ..pooled(&[])
+    }
+}
+
+fn asks(d: &Decision<Kept>, name: &str) -> bool {
+    names(d).iter().any(|n| n == name)
+}
+
+#[test_id(t0mczad)]
+#[test]
+fn a_land_refused_for_a_cause_outside_the_tree_is_asked_again_and_charges_nobody() {
+    let d = land_at_h1(unanswered());
+    assert!(rc(&d.carry).release_refused.is_empty());
+    assert!(!asks(&d, EJECT) && !asks(&d, ABANDON), "{:?}", names(&d));
+    assert_eq!(state_of(&d.carry), State::Landing);
+    let at_once = observed(&d.carry, green_b1());
+    assert!(!asks(&at_once, LAND), "nothing changed yet");
+    let later = observed_at(&Policy::default(), &d.carry, green_b1(), LATE);
+    assert_eq!(key_of(&later, LAND), "B1");
+}
+
+#[test_id(tiowjkf)]
+#[test]
+fn land_attempts_of_one_head_are_bounded_and_the_round_then_stays_green_and_unlanded() {
+    let mut d = land_at_h1(unanswered());
+    let mut asked = 1;
+    for day in 1..20 {
+        let next = observed_at(&Policy::default(), &d.carry, green_b1(), NOW + day * LATE);
+        assert!(!asks(&next, ABANDON) && !asks(&next, EJECT));
+        d = next;
+        if asks(&d, LAND) {
+            asked += 1;
+            d = reply(&d, LAND, unanswered());
+        }
+    }
+    assert_eq!(asked, LAND_ATTEMPTS);
+    assert_eq!(state_of(&d.carry), State::Landing);
+    assert_eq!(rc(&d.carry).batch.as_deref(), Some("B1"));
+    assert_eq!(rc(&d.carry).land_attempts.len(), LAND_ATTEMPTS);
+}
+
+#[test_id(tyc7wgm)]
+#[test]
+fn a_green_round_whose_abandon_failed_is_abandoned_again_and_is_not_landed() {
+    let refused = serde_json::json!({"release_refused": {"line": "release failed"}});
+    let d = land_at_h1(Outcome::Succeeded(refused.to_string()));
+    let lost = reply(&d, ABANDON, failed("systemd: auth: os error 11"));
+    let later = observed_at(&Policy::default(), &lost.carry, green_b1(), LATE);
+    assert_eq!(key_of(&later, ABANDON), key_of(&d, ABANDON));
+    assert!(!asks(&later, LAND), "{:?}", names(&later));
+    let done = reply(&later, ABANDON, Outcome::Succeeded("{}".into()));
+    let after = observed_at(&Policy::default(), &done.carry, green_b1(), 2 * LATE);
+    assert!(!asks(&after, ABANDON), "{:?}", names(&after));
+}

@@ -33,6 +33,11 @@ pub const IMAGE_ABSENT: &str = "image-absent";
 pub const IMAGE_KEY: &str = ".image-";
 pub const RELEASE_KEY: &str = ":release";
 pub const RELEASE_REFUSED_KEPT: usize = 32;
+/// Land attempts of one head that got no verdict on its release, after which no more are made.
+/// The same bound holds for the retries of a refused abandon.
+pub const LAND_ATTEMPTS: usize = 6;
+/// The wait after the first such attempt; it doubles after each, so a loaded host has time to clear.
+pub const LAND_RETRY_BASE_MS: u64 = 120_000;
 /// Refusal kinds that can lift with tip and base unchanged, so remembering them would outlive the cause.
 pub const LEG_ONLY_REFUSALS: [&str; 4] = ["held", "state", "no-row", "in-force-unread"];
 pub const EJECT: &str = "batcher.local.eject";
@@ -886,6 +891,15 @@ pub struct RepoCarry {
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
     pub above: Vec<RepoCarry>,
+    /// Refused land attempts, newest last.
+    #[serde(default)]
+    pub land_attempts: Vec<LandAttempt>,
+    /// The round is `Landing` with no `land` asked: the next attempt is not due, or none is left.
+    #[serde(default)]
+    pub land_deferred: bool,
+    /// Abandons that did not end their round, asked again while it stands green.
+    #[serde(default)]
+    pub owed_abandons: Vec<OwedAbandon>,
     /// The round was cut on the head of a round still open; it is gone when that one is voided.
     #[serde(default)]
     pub stacked: bool,
@@ -917,6 +931,52 @@ pub struct RepoCarry {
     /// The override the cut now being made uses, spent once its round is open.
     #[serde(default)]
     pub recut: Option<pace::Recut>,
+}
+
+/// One `round land` of a head that refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandAttempt {
+    pub batch: String,
+    pub head: String,
+    pub at_ms: u64,
+    pub verdict: LandVerdict,
+    pub cause: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandVerdict {
+    /// The head's release failed: the head is never landed again.
+    ReleaseRefused,
+    /// The release got no verdict for a cause outside the head: landed again.
+    Unanswered,
+    /// Any other refusal.
+    Refused,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwedAbandon {
+    pub leg: Leg,
+    pub tries: usize,
+    pub at_ms: u64,
+}
+
+/// When the attempt after `tries` failures, the last at `last_ms`, is due; `None` once none is left.
+pub fn retry_due_ms(tries: usize, last_ms: u64) -> Option<u64> {
+    match tries {
+        0 => Some(0),
+        n if n >= LAND_ATTEMPTS => None,
+        n => Some(last_ms + (LAND_RETRY_BASE_MS << (n - 1))),
+    }
+}
+
+/// When `batch` at `head` may next be landed, as [`retry_due_ms`] says of its unanswered attempts.
+pub fn land_due_ms(attempts: &[LandAttempt], batch: &str, head: &str) -> Option<u64> {
+    let ours = attempts.iter().filter(|a| {
+        a.verdict == LandVerdict::Unanswered && a.batch == batch && a.head == head
+    });
+    let (tries, last) = ours.fold((0, 0), |(n, last), a| (n + 1, a.at_ms.max(last)));
+    retry_due_ms(tries, last)
 }
 
 /// A round identity (base, members at their tips) that ended `round-unjudged`.
@@ -1166,6 +1226,7 @@ impl RepoCarry {
             gate_red: self.gate_red.clone(),
             red_record: self.red_record.clone(),
             recut: self.recut.clone(),
+            land_deferred: self.land_deferred,
             ..RepoCarry::default()
         }
     }
@@ -1213,6 +1274,7 @@ impl RepoCarry {
             gate_red: round.gate_red.clone(),
             red_record: round.red_record.clone(),
             recut: round.recut.clone(),
+            land_deferred: round.land_deferred,
             ..self
         }
     }
@@ -1428,6 +1490,9 @@ pub struct ReleaseRefused {
     /// The members whose changed paths the refusal names.
     #[serde(default)]
     pub implicated: Vec<String>,
+    /// Verify failed only for a cause outside the head: nothing is charged and it is landed again.
+    #[serde(default)]
+    pub unanswered: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2447,6 +2512,8 @@ impl Machine<'_> {
             pace: rc.pace,
             base_moved: rc.base_moved,
             release_refused: rc.release_refused,
+            land_attempts: rc.land_attempts,
+            owed_abandons: rc.owed_abandons,
             conflict_streaks: rc.conflict_streaks,
             conflict_noted: rc.conflict_noted,
             held_keys: rc.held_keys,
@@ -2523,6 +2590,10 @@ impl Machine<'_> {
         }
         if self.voided(repo) || self.outcome_lost() || self.assemble_unsent(repo) {
             eprintln!("{NAME} {}: forgetting its {:?} round (batch {:?}): voided, outcome never came back, or assemble never sent", self.repo, self.rc.state, self.rc.batch);
+            self.forget_round();
+            return;
+        }
+        if self.deferred_round_changed(repo) {
             self.forget_round();
             return;
         }
@@ -2904,7 +2975,24 @@ impl Machine<'_> {
         matches!(
             self.rc.state,
             State::Assembling | State::Opened | State::Landing | State::Promoting
-        )
+        ) && !(self.rc.state == State::Landing && self.rc.land_deferred)
+    }
+
+    /// The round waiting to be landed again is no longer the green round that was refused: it is
+    /// forgotten, and taken up again as the queue now holds it.
+    pub fn deferred_round_changed(&self, repo: &Repo) -> bool {
+        if self.rc.state != State::Landing || !self.rc.land_deferred {
+            return false;
+        }
+        repo.open_rounds()
+            .find(|r| Some(&r.id) == self.rc.batch.as_ref())
+            .is_some_and(|open| {
+                open.phase != "green"
+                    || open.evidence_stale.is_some()
+                    || (!self.rc.head.is_empty()
+                        && !open.head.is_empty()
+                        && open.head != self.rc.head)
+            })
     }
 
     /// The round has waited past [`OUTCOME_WAIT_MS`] in a state that only an effect's outcome
@@ -3016,6 +3104,7 @@ impl Machine<'_> {
         };
         let running = self.rc.leg.as_ref().is_some_and(|leg| live.contains(leg));
         let landing_quiet = self.rc.state != State::Landing
+            || self.rc.land_deferred
             || self.rc.waiting.is_some_and(|w| {
                 w.state == State::Landing && self.now_ms.saturating_sub(w.since_ms) > VOID_GRACE_MS
             });
@@ -3030,6 +3119,12 @@ impl Machine<'_> {
         if self.rc.release_refused.contains(&self.rc.head) {
             self.go(Trigger::LandRefused);
             self.finish(pace::Outcome::LandRefused, "");
+            return;
+        }
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        let due = land_due_ms(&self.rc.land_attempts, &batch, &self.rc.head);
+        self.rc.land_deferred = due.is_none_or(|at| self.now_ms < at);
+        if self.rc.land_deferred {
             return;
         }
         let key = self.rc.round_key.clone().unwrap_or_default();
@@ -3295,6 +3390,10 @@ impl Machine<'_> {
                     &self.rc.pace,
                 );
             }
+            return;
+        }
+        // A round being abandoned is not landed.
+        if self.rc.owed_abandons.iter().any(|o| o.leg.batch == open.id) {
             return;
         }
         if open.phase == "green" {
@@ -4397,7 +4496,11 @@ impl Machine<'_> {
                     return;
                 }
                 if let Some(refused) = l.release_refused {
-                    self.release_refused(refused, leg);
+                    if refused.unanswered {
+                        self.land_unanswered(&refused.line);
+                    } else {
+                        self.release_refused(refused, leg);
+                    }
                     return;
                 }
                 self.acts.push(Leg { key: format!("supersede:{}", leg.batch), batch: leg.batch.clone(), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
@@ -4545,6 +4648,7 @@ impl Machine<'_> {
     /// the refusal names are ejected on its line and the rest are certified again from the open
     /// round; naming none, the round is abandoned red.
     pub fn release_refused(&mut self, refused: ReleaseRefused, leg: &Leg) {
+        self.record_land(LandVerdict::ReleaseRefused, &refused.line);
         self.rc.release_refused.push(self.rc.head.clone());
         let excess = self
             .rc
@@ -4552,7 +4656,9 @@ impl Machine<'_> {
             .len()
             .saturating_sub(RELEASE_REFUSED_KEPT);
         self.rc.release_refused.drain(..excess);
-        let ReleaseRefused { line, implicated } = refused;
+        let ReleaseRefused {
+            line, implicated, ..
+        } = refused;
         if implicated.is_empty() {
             self.go(Trigger::LandRefused);
             self.red(&format!("NOT LANDED: {line}"));
@@ -4583,9 +4689,62 @@ impl Machine<'_> {
         self.finish(pace::Outcome::LandRefused, "");
     }
 
+    pub fn record_land(&mut self, verdict: LandVerdict, cause: &str) {
+        self.rc.land_attempts.push(LandAttempt {
+            batch: self.rc.batch.clone().unwrap_or_default(),
+            head: self.rc.head.clone(),
+            at_ms: self.now_ms,
+            verdict,
+            cause: cause.to_string(),
+        });
+        let excess = self
+            .rc
+            .land_attempts
+            .len()
+            .saturating_sub(RELEASE_REFUSED_KEPT);
+        self.rc.land_attempts.drain(..excess);
+    }
+
+    /// The release got no verdict: the round stays green and `Landing`, and [`Self::land_now`]
+    /// asks again once [`land_due_ms`] allows it.
+    pub fn land_unanswered(&mut self, cause: &str) {
+        self.record_land(LandVerdict::Unanswered, cause);
+        self.rc.land_deferred = true;
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        let next = match land_due_ms(&self.rc.land_attempts, &batch, &self.rc.head) {
+            Some(at) => format!("landed again in {}s", at.saturating_sub(self.now_ms) / 1000),
+            None => format!(
+                "not attempted again after {LAND_ATTEMPTS} attempts; the round stays green"
+            ),
+        };
+        eprintln!(
+            "{NAME} {}: round {batch} not landed, its release got no verdict ({cause}); {next}",
+            self.repo
+        );
+    }
+
+    /// Asks again each abandon that did not end a round still green.
+    pub fn retry_abandons(&mut self, repo: &Repo) {
+        self.rc.owed_abandons.retain(|o| {
+            !repo
+                .open_rounds()
+                .any(|r| r.id == o.leg.batch && r.phase != "green")
+        });
+        if !self.unsent(repo, ABANDON) {
+            return;
+        }
+        for owed in &self.rc.owed_abandons {
+            let stands = repo.open_rounds().any(|r| r.id == owed.leg.batch);
+            if stands && retry_due_ms(owed.tries, owed.at_ms).is_some_and(|at| self.now_ms >= at) {
+                self.acts.push(owed.leg.act(ABANDON));
+            }
+        }
+    }
+
     /// `round land` refused a green round: the refusal may name a member's change or the host, so the round
     /// stays open with all of them and the output is kept.
     pub fn land_refused(&mut self, body: &str) {
+        self.record_land(LandVerdict::Refused, body);
         let batch = self.rc.batch.clone().unwrap_or_default();
         let kept = land_output_file(&batch, self.rc.run);
         self.acts.push(
@@ -4840,6 +4999,7 @@ pub fn decide_repo(
         now_ms,
         below: !live.is_empty(),
     };
+    m.retry_abandons(repo);
     // Before the expiry, which cleans its own and leaves the want looking swept.
     m.sweep_image_trees(repo);
     m.expire_image_builds(policy, repo);
@@ -4965,6 +5125,27 @@ pub fn on_outcome(
             if *rc == RepoCarry::default() {
                 next.repos.remove(&leg.repo);
             }
+        }
+        return (next, vec![]);
+    }
+    if effect == ABANDON {
+        let rc = next.repos.entry(leg.repo.clone()).or_default();
+        let at = rc.owed_abandons.iter().position(|o| o.leg.batch == leg.batch);
+        let tries = at.map_or(0, |i| rc.owed_abandons.remove(i).tries) + 1;
+        if !ok {
+            eprintln!(
+                "{NAME} {}: abandon of round {} did not end it (attempt {tries} of {LAND_ATTEMPTS}): {body}",
+                leg.repo, leg.batch
+            );
+            rc.owed_abandons.push(OwedAbandon {
+                leg: leg.clone(),
+                tries,
+                at_ms: now_ms,
+            });
+            let excess = rc.owed_abandons.len().saturating_sub(RELEASE_REFUSED_KEPT);
+            rc.owed_abandons.drain(..excess);
+        } else if *rc == RepoCarry::default() {
+            next.repos.remove(&leg.repo);
         }
         return (next, vec![]);
     }

@@ -685,11 +685,18 @@ pub fn land_local_deferring(
         Some(p) => match super::deploy::build_and_verify(w, p, &head) {
             Ok(sha) => Some(sha),
             Err(why) => {
-                if let Some(pin) = &pin {
-                    let _ = fs::remove_file(pin);
-                }
+                // A head that will be landed again keeps its tested build pinned.
+                let exit = match why {
+                    super::deploy::Unbuilt::Tree(_) => {
+                        if let Some(pin) = &pin {
+                            let _ = fs::remove_file(pin);
+                        }
+                        super::LAND_RELEASE_REFUSED
+                    }
+                    super::deploy::Unbuilt::Host(_) => super::LAND_RELEASE_UNANSWERED,
+                };
                 w.err(format!("queue land-local: release {head} failed to build or verify: {why}; refused, {base} left at {base_sha}"));
-                return rc(super::LAND_RELEASE_REFUSED);
+                return rc(exit);
             }
         },
         None => None,

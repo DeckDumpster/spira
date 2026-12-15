@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use release::programs::{problems, Limits, HUNG};
+use release::programs::{faults, problems, Limits, HUNG};
 
 const LIMITS: Limits = Limits {
     answer: Duration::from_millis(400),
@@ -243,4 +243,18 @@ fn a_program_that_answers_after_the_old_five_second_budget_is_accepted_once_it_a
         check.join().unwrap()
     });
     assert_eq!(found, Vec::<String>::new());
+}
+
+#[test_id(trrvhl6)]
+#[test]
+fn a_program_still_running_past_a_limit_is_marked_late_and_one_that_exited_is_not() {
+    let rel = testkit::TempDir::new("programs-late-mark");
+    ship(rel.path(), "worker-mute", "sleep 30\n");
+    ship(rel.path(), "source-quits", "exit 3\n");
+    let mut late: Vec<(bool, bool)> = faults(rel.path(), &[], LIMITS)
+        .iter()
+        .map(|p| (p.why.contains("worker-mute"), p.late))
+        .collect();
+    late.sort();
+    assert_eq!(late, [(false, false), (true, true)]);
 }

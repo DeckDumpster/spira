@@ -37,6 +37,10 @@ pub mod verify;
 pub mod waiting;
 pub mod workspace;
 
+/// `release verify`'s exit when only late programs failed it (EX_TEMPFAIL): the cause may be
+/// the host's, not the release's.
+pub const HOST_FAULT_EXIT: u8 = 75;
+
 /// The directories every launcher's PATH ends with (DESIGN.md "Name clashes"). A release
 /// executable with the same name as a command in one of these would shadow it.
 pub const SYSTEM_DIRS: &[&str] = &[

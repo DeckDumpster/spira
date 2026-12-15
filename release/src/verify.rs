@@ -49,7 +49,31 @@ pub fn check_files(rel: &Path, sha: &str) -> Vec<String> {
     problems
 }
 
+/// Every failure verify found, and how many of them are a program that only missed its time limit.
+#[derive(Debug, Default)]
+pub struct Findings {
+    pub problems: Vec<String>,
+    pub late: usize,
+}
+
+impl Findings {
+    /// The exit a failing verify ends with: [`crate::HOST_FAULT_EXIT`] when nothing but late
+    /// programs failed it, so the same release is worth verifying again.
+    pub fn exit(&self) -> u8 {
+        if self.late > 0 && self.late == self.problems.len() {
+            crate::HOST_FAULT_EXIT
+        } else {
+            1
+        }
+    }
+}
+
 pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, String> {
+    findings(cfg, sha, o).map(|f| f.problems)
+}
+
+pub fn findings(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Findings, String> {
+    let mut late = 0;
     let rel = release_dir(cfg, sha)?;
     let mut problems = check_files(&rel, sha);
     match fsutil::writable_paths(&rel) {
@@ -93,15 +117,14 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
                         problems.push(format!(
                             "cannot apply the release's config delta for pre-activate: {e}"
                         ));
-                        return Ok(problems);
+                        return Ok(Findings { problems, late });
                     }
                 };
                 problems.extend(pre_activate_script(&rel, &envs));
-                problems.extend(crate::programs::problems(
-                    &rel,
-                    &envs,
-                    crate::programs::LIMITS,
-                ));
+                for p in crate::programs::faults(&rel, &envs, crate::programs::LIMITS) {
+                    late += usize::from(p.late);
+                    problems.push(p.why);
+                }
                 if let Some(d) = scratch {
                     let _ = std::fs::remove_dir_all(d);
                 }
@@ -111,7 +134,7 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
             )),
         }
     }
-    Ok(problems)
+    Ok(Findings { problems, late })
 }
 
 fn pre_activate_script(rel: &Path, envs: &[(String, String)]) -> Vec<String> {

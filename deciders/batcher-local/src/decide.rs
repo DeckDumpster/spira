@@ -240,7 +240,14 @@ pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
         if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms) {
             at.push(since + policy.orphan_wait_s * 1000);
         }
+        for owed in &rc.owed_abandons {
+            at.extend(super::retry_due_ms(owed.tries, owed.at_ms));
+        }
         for r in rc.rounds() {
+            if r.state == State::Landing && r.land_deferred {
+                let batch = r.batch.as_deref().unwrap_or_default();
+                at.extend(super::land_due_ms(&rc.land_attempts, batch, &r.head));
+            }
             if r.leg.is_some() && leg_state(r.state) {
                 at.push(r.leg_at_ms + LEG_START_GRACE_MS);
                 at.push(

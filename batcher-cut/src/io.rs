@@ -5481,6 +5481,14 @@ pub fn land_release_refused(code: Option<i32>) -> bool {
     code == Some(LAND_RELEASE_REFUSED_EXIT)
 }
 
+/// Must equal queue::ops::LAND_RELEASE_UNANSWERED: verify failed for a cause outside the head;
+/// nothing landed, and the same head is landed again.
+pub const LAND_RELEASE_UNANSWERED_EXIT: i32 = 10;
+
+pub fn land_release_unanswered(code: Option<i32>) -> bool {
+    code == Some(LAND_RELEASE_UNANSWERED_EXIT)
+}
+
 /// `queue round eject` of a member whose files the release refusal names.
 pub fn round_eject_release_refused(
     env: &Env,

@@ -103,8 +103,8 @@ fn release_bin(
 
 /// Why a `release` step gave no success.
 enum StepFail {
-    /// The fault text of a non-zero exit.
-    Exited(String),
+    /// The fault text of a non-zero exit, and the exit.
+    Exited(String, i32),
     /// A detached step whose end was never observed: what could not be read.
     Unread(String),
 }
@@ -115,7 +115,7 @@ fn step(w: &World, plan: &Plan, bin: &Path, what: &str, a: Vec<String>) -> Resul
     step_in(w, plan, bin, what, a, None)
         .map(|(out, _)| out)
         .map_err(|e| match e {
-            StepFail::Exited(why) | StepFail::Unread(why) => why,
+            StepFail::Exited(why, _) | StepFail::Unread(why) => why,
         })
 }
 
@@ -148,7 +148,7 @@ fn step_in(
         w.err(err);
     }
     if r.rc != 0 {
-        return Err(StepFail::Exited(step_failure(what, r.rc, err)));
+        return Err(StepFail::Exited(step_failure(what, r.rc, err), r.rc));
     }
     Ok((r.out, err.to_string()))
 }
@@ -172,10 +172,34 @@ pub(crate) fn failure_lines(err: &str) -> String {
     }
 }
 
+/// Why [`build_and_verify`] gave no release.
+pub enum Unbuilt {
+    /// The head's: it would fail again.
+    Tree(String),
+    /// Verify failed only for a cause outside the head ([`release::HOST_FAULT_EXIT`]).
+    Host(String),
+}
+
+impl std::fmt::Display for Unbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Unbuilt::Tree(why) | Unbuilt::Host(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for Unbuilt {
+    fn from(why: String) -> Unbuilt {
+        Unbuilt::Tree(why)
+    }
+}
+
 /// Build (from the tested binaries) and verify `head`'s release; the sha on success.
-pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, String> {
+pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, Unbuilt> {
     let Some(bins) = &plan.bins else {
-        return Err("no tested build to publish (--bin-dir)".into());
+        return Err(Unbuilt::Tree(
+            "no tested build to publish (--bin-dir)".into(),
+        ));
     };
     let bin = release_bin(Some(bins), || w.scripts.release_tool())?;
     let out = step(
@@ -200,12 +224,17 @@ pub fn build_and_verify(w: &World, plan: &Plan, head: &str) -> Result<String, St
         .unwrap_or("")
         .to_string();
     if sha != head {
-        return Err(format!(
+        return Err(Unbuilt::Tree(format!(
             "release build answered {sha:?} for {head} — not the landed commit"
-        ));
+        )));
     }
-    step(w, plan, &bin, "verify", args(&["verify", &sha]))?;
-    Ok(sha)
+    match step_in(w, plan, &bin, "verify", args(&["verify", &sha]), None) {
+        Ok(_) => Ok(sha),
+        Err(StepFail::Exited(why, rc)) if rc == i32::from(release::HOST_FAULT_EXIT) => {
+            Err(Unbuilt::Host(why))
+        }
+        Err(StepFail::Exited(why, _) | StepFail::Unread(why)) => Err(Unbuilt::Tree(why)),
+    }
 }
 
 /// `release verify <sha>` alone (rollback-local: the release already exists; never rebuilt).
@@ -310,7 +339,7 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     );
     let (out, failure) = match ran {
         Ok(said) => said,
-        Err(StepFail::Exited(why)) => return Err(why),
+        Err(StepFail::Exited(why, _)) => return Err(why),
         // The release state, not the failed read, says whether the activation took.
         Err(StepFail::Unread(why)) => {
             let cur = current_name(&plan.releases);
@@ -359,7 +388,7 @@ fn names_unit(line: &str) -> bool {
 pub fn run(w: &World, plan: &Plan, head: &str) -> Outcome {
     let sha = match build_and_verify(w, plan, head) {
         Ok(s) => s,
-        Err(why) => return Outcome::Fault(why),
+        Err(why) => return Outcome::Fault(why.to_string()),
     };
     match activate(w, plan, &sha) {
         Ok(()) => Outcome::Activated(sha),
