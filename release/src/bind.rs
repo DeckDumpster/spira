@@ -87,7 +87,7 @@ pub fn delete(state: &Path, release: &str) -> Result<(), String> {
     }
 }
 
-fn save(state: &Path, b: &Binding) -> Result<(), String> {
+pub fn save(state: &Path, b: &Binding) -> Result<(), String> {
     let text = serde_json::to_string(b).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir(state))
         .map_err(|e| format!("cannot create {}: {e}", dir(state).display()))?;
