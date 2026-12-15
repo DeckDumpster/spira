@@ -1,0 +1,3 @@
+samples = [
+    { series = 'spira_timer_next_elapse_at{unit="drill.timer"}', value = 0, age = 60 },
+]
