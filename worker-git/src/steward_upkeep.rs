@@ -384,7 +384,7 @@ fn fact(at: &Looking, id: &str, kind: &str, cause: &str) -> Result<(), String> {
 
 fn ask_body(repo: &str, head: &str, a: &Amendment, text: &str) -> String {
     format!(
-        "## Question\nShould the product brief of {repo} change as proposed? {}\n\n## Default\nAccept the proposed brief below.\n\n## Class basis\nThe brief changes only on the operator's ruling; this amends it to what the code at {head} now is.\n\n## What was read\nThe brief and the tree of {repo} at {head}; no approved design or ruling answers whether this stays unlisted.\n\n## Proposed brief\nAccepting it commits it with `steward rule {repo} --ask <this ask> --item <an item> --brief-file <file>`.\n\n~~~markdown\n{text}~~~\n",
+        "## Question\nShould the product brief of {repo} change as proposed? {}\n\n## Default\nAccept the proposed brief below.\n\n## Class basis\nThe brief changes only on the operator's ruling; this amends it to what the code at {head} now is.\n\n## What was read\nThe brief and the tree of {repo} at {head}; no approved design or ruling answers whether this stays unlisted.\n\n## Proposed brief\nAccepting it commits it with `steward rule {repo} --ask <this ask> --brief-file <file>`.\n\n~~~markdown\n{text}~~~\n",
         a.why
     )
 }

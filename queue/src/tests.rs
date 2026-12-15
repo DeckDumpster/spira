@@ -1793,6 +1793,8 @@ struct FLc {
     carried: RefCell<Vec<String>>,
     /// Set: the bead and batch machines are spira-lc's own, on a throwaway control store.
     rules: RefCell<Option<RealLc>>,
+    /// Set: `certify` alone is judged by spira-lc's rules on this throwaway store.
+    certify_on: RefCell<Option<RealLc>>,
     /// The next return of a member to REWORK is refused before it reaches `rules`.
     /// The rounds of [`FLc::rules`]'s store, so a record is held there as `batch open` leaves it.
     rules_door: std::cell::OnceCell<RealLc>,
@@ -1856,6 +1858,7 @@ impl Default for FLc {
             fact_refused: RefCell::default(),
             carried: RefCell::default(),
             rules: RefCell::default(),
+            certify_on: RefCell::default(),
             rules_door: Default::default(),
             return_refused_once: Cell::new(false),
             facts: RefCell::default(),
@@ -2573,12 +2576,21 @@ impl Lc for FLc {
             .map(|((_, bead), m)| (bead.clone(), m.clone()))
             .collect())
     }
-    fn certify(&self, bead: &str, tip: &str, _: &str, _: &str) -> Result<(), (i32, String)> {
+    fn certify(
+        &self,
+        bead: &str,
+        tip: &str,
+        detail: &str,
+        actor: &str,
+    ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("certify {bead} {tip}"));
         if self.certify_refused.get() {
             return Err((3, "refused".into()));
+        }
+        if let Some(real) = &*self.certify_on.borrow() {
+            return real.certify(bead, tip, detail, actor);
         }
         Ok(())
     }
@@ -8729,6 +8741,68 @@ fn open_batch_whose_cut_answers_cannot_tell_keeps_the_branch() {
         "{:?}",
         t.git.calls.borrow()
     );
+}
+
+// --------------------------------------- the row `steward rule` hands over: SUBMITTED at its tip
+
+const BRIEF_TIP: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// A text-only brief commit on the branch of an item of its own, on spira-lc's rules.
+fn ruled_brief_world(mode: LandMode, base: &str) -> T {
+    use verdict::on_spira_lcs_rules::rules_lc;
+    let mut t = T::new(mode);
+    t.lib.s.text_only.push(".spira/product.md".into());
+    t.git.set(&format!("refs/heads/{base}"), "b0");
+    t.git.set(base, "b0");
+    t.git.set("refs/heads/spira/sp-a", BRIEF_TIP);
+    *t.git.branches.borrow_mut() = vec![("spira/sp-a".into(), BRIEF_TIP.into())];
+    t.git.ancestor("b0", BRIEF_TIP);
+    t.git
+        .trees
+        .borrow_mut()
+        .insert(BRIEF_TIP.into(), T_TEXT.into());
+    t.git.stat(base, BRIEF_TIP, &[(".spira/product.md", 1, 0)]);
+    t.scripts.gate_rc.set(75);
+    let lc = rules_lc(&t);
+    lc.create_bead_in("sp-a", "spira");
+    *t.lc.certify_on.borrow_mut() = Some(lc);
+    t
+}
+
+fn real_row(t: &T) -> LcBeadRow {
+    let rules = t.lc.certify_on.borrow();
+    rules.as_ref().unwrap().bead_row("sp-a").unwrap()
+}
+
+/// What `steward rule` does before `queue submit`: the item is SUBMITTED at the tip, which no
+/// builder can claim.
+fn hand_over(t: &T) {
+    let rules = t.lc.certify_on.borrow();
+    let lc = rules.as_ref().unwrap();
+    lc.submit_only("sp-a", BRIEF_TIP, "steward-rule").unwrap();
+}
+
+#[test_id(t0kc7d0)]
+#[test]
+fn the_row_steward_rule_hands_over_lands_by_lint_in_queue_local() {
+    let t = ruled_brief_world(LandMode::QueueLocal, "local/main");
+    hand_over(&t);
+    assert_eq!(real_row(&t).state, "SUBMITTED");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some(BRIEF_TIP));
+    assert_eq!(real_row(&t).state, "CERTIFIED", "certified on the row");
+    assert!(!gated(&t), "{:?}", t.scripts.calls.borrow());
+}
+
+#[test_id(t1fnud1)]
+#[test]
+fn the_row_steward_rule_hands_over_is_certified_for_its_batch_pr_in_queue_mode() {
+    let t = ruled_brief_world(LandMode::Queue, "origin/main");
+    hand_over(&t);
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert_eq!(real_row(&t).state, "CERTIFIED");
+    assert!(!gated(&t), "{:?}", t.scripts.calls.borrow());
+    assert_eq!(t.git.get("origin/main").as_deref(), Some("b0"));
 }
 
 // ------------------------------------------------------- queue.forge text-only: certified by lint

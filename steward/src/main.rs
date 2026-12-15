@@ -1,8 +1,8 @@
-//! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` | `steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
+//! `steward brief-check <checkout>` | `steward depart <item>` | `steward look <repo> <ref> <screen>... [--widths <w>,<w>...]` | `steward rule <repo> --ask <ask-id> --brief-file <path>` | `steward overrule <item> "<why>"`.
 
 use steward::{brief, cli, departure, overrule, rule};
 
-const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
+const USAGE: &str = "usage: steward brief-check <checkout> | steward look <repo> <ref> <screen>... [--widths <w>,<w>...] | steward rule <repo> --ask <ask-id> --brief-file <path> | steward depart <item> | steward overrule <item> \"<why>\" [--ask <ask-id>] | steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>]";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -24,14 +24,22 @@ fn brief_check(args: &[String]) -> i32 {
 }
 
 fn rule_verb(args: &[String]) -> i32 {
-    let (Some(repo), Some(ask), Some(item), Some(file)) = (
-        args.first().filter(|a| !a.starts_with("--")),
-        flag(args, "--ask"),
-        flag(args, "--item"),
-        flag(args, "--brief-file"),
-    ) else {
+    let usage = || {
         eprintln!("{USAGE}");
-        return rule::CANNOT_TELL;
+        rule::CANNOT_TELL
+    };
+    let [repo, rest @ ..] = args else {
+        return usage();
+    };
+    let known = ["--ask", "--brief-file"];
+    if repo.starts_with("--")
+        || rest.len() % 2 != 0
+        || rest.iter().step_by(2).any(|f| !known.contains(&f.as_str()))
+    {
+        return usage();
+    }
+    let (Some(ask), Some(file)) = (flag(rest, "--ask"), flag(rest, "--brief-file")) else {
+        return usage();
     };
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
@@ -47,9 +55,16 @@ fn rule_verb(args: &[String]) -> i32 {
             return rule::CANNOT_TELL;
         }
     };
-    match rule::run(&real, repo, ask, item, &text) {
-        Ok(branch) => {
+    match rule::run(&real, repo, ask, &text) {
+        Ok(rule::Ruled::Submitted { item, branch, kept }) => {
             println!("ruled: {item} submitted on {branch} to the queue of {repo}");
+            for entry in kept {
+                println!("kept, though the brief file does not list it: {entry}");
+            }
+            0
+        }
+        Ok(rule::Ruled::Already { item, state }) => {
+            println!("already ruled: {item} is {state}");
             0
         }
         Err(f) => {

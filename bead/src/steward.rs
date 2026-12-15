@@ -8,6 +8,8 @@ pub use drafts::{digest, recorded, Call, Verdict};
 pub const RUNE: &str = "steward";
 /// The task that files the pass on a submitted tip.
 pub const DISPATCHER: &str = "steward-change";
+/// Who `steward rule` files its item as.
+pub const RULER: &str = "steward-rule";
 /// The actor `steward depart` files and records as, and the writer of `steward overrule`'s note.
 pub const OVERRULER: &str = "steward-overrule";
 

@@ -217,7 +217,7 @@ pub fn run(p: &dyn Ports, request: Request) -> Result<(), Failure> {
 mod tests {
     use super::*;
     use crate::real::at_own_terminal;
-    use crate::rule::{AskRecord, ItemRecord, Ports as _, Prepared};
+    use crate::rule::{AskRecord, Draft, ItemRecord, Ports as _};
     use std::cell::{Cell, RefCell};
 
     /// A Skuld request, with the operator at their terminal.
@@ -258,10 +258,12 @@ mod tests {
         fn checked_out(&self, _: &str) -> Result<Option<String>, String> {
             unreachable!("an overrule touches no branch")
         }
-        fn prepare(&self, _: &str, _: &str, _: &str) -> Result<Prepared, String> {
+        fn draft(&self, _: &str, _: &str) -> Result<Draft, String> {
             unreachable!("an overrule writes no commit")
         }
-        fn discard(&self, _: &Prepared) {}
+        fn publish(&self, _: &str, _: &Draft) -> Result<String, String> {
+            unreachable!("an overrule writes no commit")
+        }
         fn land(&self, _: &str) -> Result<(), String> {
             unreachable!("an overrule lands nothing")
         }

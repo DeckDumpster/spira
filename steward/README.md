@@ -28,25 +28,30 @@ capture script's. Exit 1: the product did not start or a capture is missing (its
 printed and nothing is recorded); 2: could not tell; 3: refused (no brief, no `[shots]`, a malformed
 `--widths`, a screen the brief does not name, listing the named ones, or one with no URL path).
 
-`steward rule <repo> --ask <ask-id> --item <item-id> --brief-file <path>` commits a new brief on the operator's recorded
+`steward rule <repo> --ask <ask-id> --brief-file <path>` lands a new brief on the operator's recorded
 answer, read from the fields of the ask record: state `ANSWERED` with a quote, closed either by the operator
 (`SPIRA_OPERATOR_ACTOR`) or on channel `chat`, which is how a session records the words he gave in chat
-(`resolve --ask <ask-id> --chat-answer ...`). It exits 3 and changes nothing when the ask is not answered
-(open, withdrawn or defaulted), was closed by anyone else on any other channel, the brief fails the check
-against the landing ref's tree, or the commit would change any path but the brief. It also exits 3 unless
-`--item` names an item of that repository that is READY or REWORK, held by no live session and no lifecycle
-hold, and whose `spira/<item-id>` is checked out nowhere and has no commit off the landing ref; file an item for the ruling if none exists. Otherwise it
-builds one commit off the landing ref whose message quotes the ask id and the answer (for a chat answer, also
-saying so and naming the session that recorded it), on `spira/<item-id>`, and hands that branch to
-`queue submit`, so the repository's own landing path lands it. Exit 2 means it could not tell; if the queue
-failed, the branch keeps the ruling and `queue submit spira/<item-id> <repo>` submits it again.
+(`resolve --ask <ask-id> --chat-answer ...`). The brief committed is the file's, except under **Known
+departures**: the landing ref's entries are kept, and each entry of the file they lack (compared without its
+number) is appended in file order, numbered from one past the highest number there. So a ruling strikes no
+departure: the command names each entry it kept that the file does not list. It exits 3, filing and
+committing nothing, when the ask is not answered (open, withdrawn or defaulted), was closed by anyone else
+on any other channel, the brief fails the check against the landing ref's tree, or the commit would change
+nothing, or any path but the brief. Otherwise it files an item of its own (as `steward-rule`), builds one
+commit off the landing ref whose message quotes the ask id and the answer (for a chat answer, also saying so
+and naming the session that recorded it), makes the item SUBMITTED at that commit, so no builder can claim
+it, and hands `spira/<item>` to `queue submit`, which lands it by lint. Exit 2 means it could not tell; if
+the landing failed, running the same command again lands the same item's ruling and files no second one (an
+item that could not be made SUBMITTED is held `manual` until then). Run while it is in delivery or after it
+has landed, it says so; with a brief that says more than the ruling committed it exits 3, since one answer
+rules once.
 
 `steward depart <item>` enters a departure the steward recorded on `<item>` under **Known departures**, without an ask.
 The entry names the item and the brief line and reads `introduced by <item>`, so upkeep does not propose
 striking it when `<item>` lands. Where the request `<item>` was drafted from, or that request's redraft origin,
 is a trusted GitHub issue (`github:`), the entry and the commit name the issue as their authority; otherwise
-they say it is accepted because the steward advises and never blocks. It is committed and submitted as `rule`
-does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
+they say it is accepted because the steward advises and never blocks. It is committed and submitted by lint
+as `rule` does, on a builder item filed to carry it, once: a `steward-departure-entry` fact names the carrier and says when
 its commit reached the queue. A departure recorded
 after that, on a line no entry of the item yet names, gets an entry of its own. A failed landing withdraws the commit and holds the carrier (`manual`), so no builder claims it until the next
 try releases it; a carrier sent back is committed again from the new landing ref, a submitted one is left as it

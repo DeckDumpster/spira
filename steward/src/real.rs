@@ -3,7 +3,7 @@
 use crate::departure;
 use crate::git::GitRepo;
 use crate::overrule;
-use crate::rule::{self, AskRecord, ItemRecord, Ports, Prepared};
+use crate::rule::{self, AskRecord, Draft, ItemRecord, Ports};
 use spira_config::change_pass::{self, Facts};
 use spira_config::fact_kind::{FactKind, STEWARD_DEPARTURE, STEWARD_DEPARTURE_ENTRY};
 use spira_config::repos::{self, Registry};
@@ -128,12 +128,12 @@ impl Ports for Real {
         self.git.checked_out(item)
     }
 
-    fn prepare(&self, item: &str, brief: &str, message: &str) -> Result<Prepared, String> {
-        self.git.prepare(item, brief, message)
+    fn draft(&self, brief: &str, message: &str) -> Result<Draft, String> {
+        self.git.draft(brief, message)
     }
 
-    fn discard(&self, prepared: &Prepared) {
-        self.git.discard(prepared)
+    fn publish(&self, item: &str, draft: &Draft) -> Result<String, String> {
+        self.git.publish(item, draft)
     }
 
     fn land(&self, branch: &str) -> Result<(), String> {
@@ -157,6 +157,64 @@ impl Ports for Real {
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
+    }
+}
+
+impl rule::OwnItem for Real {
+    fn current_brief(&self) -> Result<Option<String>, String> {
+        departure::Ports::landing_brief(self)
+    }
+
+    fn filed_as(&self, repo: &str, title: &str) -> Result<Option<String>, String> {
+        let label = format!("repo:{repo}");
+        let argv = [
+            "content", "list", "--all", "--limit", "0", "--label", &label, "--title", title,
+            "--json",
+        ];
+        let out = store(&argv, None)?;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(out.trim()).map_err(|e| format!("content list: {e}"))?;
+        Ok(rows
+            .iter()
+            .find(|r| r["title"].as_str() == Some(title))
+            .and_then(|r| r["id"].as_str())
+            .map(str::to_string))
+    }
+
+    fn file_own_item(&self, repo: &str, title: &str, body: &str) -> Result<String, String> {
+        file(&ruling_filing(title, repo, 2, bead::steward::RULER), body)
+    }
+
+    fn on_landing_ref(&self, item: &str) -> Result<bool, String> {
+        self.git.on_land_ref(item)
+    }
+
+    fn ruled_brief(&self, ask: &str, item: &str) -> Result<Option<String>, String> {
+        self.git.ruled_brief(ask, item)
+    }
+
+    fn hold_own(&self, item: &str, why: &str) -> Result<(), String> {
+        departure::Ports::hold(self, item, why)
+    }
+
+    fn release_own(&self, item: &str) -> Result<(), String> {
+        departure::Ports::release(self, item)
+    }
+
+    fn other_work(&self, item: &str) -> Result<usize, String> {
+        self.git.other_work(item)
+    }
+
+    fn hand_over(&self, item: &str, tip: &str) -> Result<(), String> {
+        let argv = [
+            "certify",
+            item,
+            tip,
+            "submit",
+            "queue-submit",
+            bead::steward::RULER,
+        ];
+        store(&argv, None).map(drop)
     }
 }
 
@@ -273,15 +331,10 @@ impl departure::Ports for Real {
         body: &str,
         priority: u8,
     ) -> Result<String, String> {
-        let request = ruling_filing(title, repo, priority);
-        let argv: Vec<&str> = request.iter().map(String::as_str).collect();
-        store(&argv, Some(body))?
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| "work file printed no id".to_string())
+        file(
+            &ruling_filing(title, repo, priority, bead::steward::OVERRULER),
+            body,
+        )
     }
 
     fn withdraw(&self, item: &str) -> Result<(), String> {
@@ -307,7 +360,7 @@ impl departure::Ports for Real {
 }
 
 /// The store request that files the item a ruling lands on, its body on stdin.
-pub fn ruling_filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
+pub fn ruling_filing(title: &str, repo: &str, priority: u8, actor: &str) -> Vec<String> {
     let priority = priority.to_string();
     [
         "work",
@@ -323,8 +376,20 @@ pub fn ruling_filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
         "--body-file",
         "-",
         "--actor",
-        bead::steward::OVERRULER,
+        actor,
     ]
     .map(String::from)
     .to_vec()
+}
+
+/// Files the item and answers its id.
+fn file(request: &[String], body: &str) -> Result<String, String> {
+    let argv: Vec<&str> = request.iter().map(String::as_str).collect();
+    store(&argv, Some(body))?
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "work file printed no id".to_string())
 }

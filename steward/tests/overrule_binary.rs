@@ -420,3 +420,187 @@ fn an_overrule_of_a_request_with_a_held_review_applies_it_by_the_request_or_its_
         assert_eq!(code, Some(3), "{said}");
     }
 }
+
+const QUOTE: &str = "record the cube page's departure";
+
+impl World {
+    fn departures_brief(entries: &[&str]) -> String {
+        let listed: String = entries.iter().map(|e| format!("- {e}\n")).collect();
+        BRIEF.replace(
+            "## Known departures\nnone\n",
+            &format!("## Known departures\n{listed}"),
+        )
+    }
+
+    fn commit_brief(&self, entries: &[&str]) {
+        let text = World::departures_brief(entries);
+        std::fs::write(self.repo().join(".spira/product.md"), text).unwrap();
+        git(&self.repo(), &["commit", "-q", "-am", "departures"]);
+    }
+
+    /// `steward rule` on a brief file listing `entries`, with the store reached as production does.
+    fn rule(&self, entries: &[&str]) -> (Option<i32>, String) {
+        let file = self.dir().join("brief.md");
+        std::fs::write(&file, World::departures_brief(entries)).unwrap();
+        self.run(|| {
+            let mut c = self.command(&self.dir().join("bin/steward"));
+            c.args(["rule", "demo", "--ask", "sp-ask1", "--brief-file"])
+                .arg(&file)
+                .env_remove("SPIRA_LC_BIN");
+            c
+        })
+    }
+
+    fn landed_departures(&self) -> Vec<String> {
+        git(&self.repo(), &["show", "main:.spira/product.md"])
+            .split("## Known departures\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn items(&self) -> Vec<String> {
+        let out = self.lc(&["content", "list", "--all", "--limit", "0", "--json"]);
+        let rows: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn refs(&self) -> Vec<String> {
+        git(
+            &self.repo(),
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads/spira",
+            ],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+}
+
+/// The ids in `after` that `before` does not hold.
+fn added(before: &[String], after: &[String]) -> Vec<String> {
+    after
+        .iter()
+        .filter(|a| !before.contains(a))
+        .cloned()
+        .collect()
+}
+
+#[test_id(tsrhgz1)]
+#[test]
+fn a_ruled_brief_reaches_the_landing_ref_on_an_item_of_its_own_and_only_once() {
+    let Some(w) = World::new() else { return };
+    w.commit_brief(&["1. one, sp-abc12", "2. two, sp-abc13"]);
+    let other = w.create("someone else's");
+    git(&w.repo(), &["branch", &format!("spira/{other}")]);
+    w.answered("sp-ask1", QUOTE);
+    let (items, refs) = (w.items(), w.refs());
+
+    let brief = [
+        "1. one, sp-abc12",
+        "2. two, sp-abc13",
+        "25. the cube, sp-abc14",
+    ];
+    let (code, said) = w.rule(&brief);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(
+        w.landed_departures(),
+        [
+            "- 1. one, sp-abc12",
+            "- 2. two, sp-abc13",
+            "- 3. the cube, sp-abc14"
+        ]
+    );
+    assert_eq!(
+        git(&w.repo(), &["diff", "--name-only", "main^", "main"]),
+        ".spira/product.md"
+    );
+    let message = git(&w.repo(), &["log", "-1", "--format=%B", "main"]);
+    assert!(
+        message.contains("sp-ask1") && message.contains(QUOTE),
+        "{message}"
+    );
+    let filed = added(&items, &w.items());
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(w.shown(&filed[0])["state"], "SUBMITTED", "unclaimable");
+    let moved = added(&refs, &w.refs());
+    assert!(
+        moved.len() == 1 && moved[0].starts_with(&format!("refs/heads/spira/{} ", filed[0])),
+        "{moved:?}"
+    );
+    w.brief_check();
+
+    let (code, said) = w.rule(&brief);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("already ruled"), "{said}");
+    assert_eq!(added(&items, &w.items()), filed);
+
+    // Landed and its branch gone, the ruling is found by its commit, not judged by today's brief.
+    w.landed(&filed[0]);
+    git(&w.repo(), &["branch", "-D", &format!("spira/{}", filed[0])]);
+    let later = git(&w.repo(), &["show", "main:.spira/product.md"]).replace("A tool.", "A newer.");
+    std::fs::write(w.repo().join(".spira/product.md"), later + "\n").unwrap();
+    git(&w.repo(), &["commit", "-q", "-am", "ruled since"]);
+    let (code, said) = w.rule(&brief);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("already ruled"), "{said}");
+    assert_eq!(added(&items, &w.items()), filed);
+}
+
+#[test_id(ti59am4)]
+#[test]
+fn a_departure_written_with_a_number_the_landing_ref_has_since_taken_gets_the_next_one() {
+    let Some(w) = World::new() else { return };
+    w.commit_brief(&["1. one, sp-abc12"]);
+    let file = ["1. one, sp-abc12", "2. the cube, sp-abc14"];
+    w.commit_brief(&["1. one, sp-abc12", "2. taken meanwhile, sp-abc13"]);
+    w.answered("sp-ask1", QUOTE);
+
+    let (code, said) = w.rule(&file);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(
+        w.landed_departures(),
+        [
+            "- 1. one, sp-abc12",
+            "- 2. taken meanwhile, sp-abc13",
+            "- 3. the cube, sp-abc14"
+        ]
+    );
+    w.brief_check();
+}
+
+#[test_id(tq7749m)]
+#[test]
+fn a_ruling_whose_landing_failed_is_landed_by_the_same_command_on_the_same_item() {
+    let Some(w) = World::new() else { return };
+    w.answered("sp-ask1", QUOTE);
+    let queue = w.dir().join("bin/queue");
+    let lands = std::fs::read_to_string(&queue).unwrap();
+    testkit::write_exe(&queue, "#!/bin/sh\necho 'the queue is down' >&2\nexit 1\n");
+    let items = w.items();
+
+    let (code, said) = w.rule(&["1. the cube, sp-abc14"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("the queue is down") && said.contains("steward rule demo --ask sp-ask1"),
+        "{said}"
+    );
+    let filed = added(&items, &w.items());
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(w.shown(&filed[0])["state"], "SUBMITTED", "unclaimable");
+
+    testkit::write_exe(&queue, &lands);
+    let (code, said) = w.rule(&["1. the cube, sp-abc14"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(w.landed_departures(), ["- 1. the cube, sp-abc14"]);
+    assert_eq!(added(&items, &w.items()), filed);
+}
