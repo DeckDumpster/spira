@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -343,6 +343,9 @@ impl Receiver {
         if let Err(e) = stream.write_all(reply.as_bytes()) {
             eprintln!("grafana-alarms: reply not sent: {e}");
         }
+        // Closing over unread bytes resets the connection, and the sender loses the status.
+        let _ = stream.shutdown(Shutdown::Write);
+        let _ = std::io::copy(&mut Until(&stream, end), &mut std::io::sink());
     }
 }
 
