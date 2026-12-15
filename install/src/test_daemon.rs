@@ -74,30 +74,47 @@ impl DockerCli {
 impl DaemonProbe for DockerCli {
     fn cpu_max(&self, endpoint: &str) -> Result<String, String> {
         let images = Self::run(endpoint, &["image", "ls", "--format", "{{.ID}}"])?;
-        let image = images
+        let ids: Vec<&str> = images
             .lines()
             .map(str::trim)
-            .find(|l| !l.is_empty())
-            .ok_or("the daemon holds no image to probe with, and the probe never pulls")?
-            .to_string();
+            .filter(|l| !l.is_empty())
+            .collect();
+        if ids.is_empty() {
+            return Err(
+                "the daemon holds no image to probe with, and the probe never pulls".into(),
+            );
+        }
+        let name = format!("spira-cpu-probe-{}", std::process::id());
         let cpu_max = format!("{}/cpu.max", system_paths::SYS_FS_CGROUP);
-        Self::run(
-            endpoint,
-            &[
-                "run",
-                "--rm",
-                "--pull",
-                "never",
-                "--network",
-                "none",
-                "--cpus",
-                CPU_PROBE_CPUS,
-                "--entrypoint",
-                "cat",
-                &image,
-                &cpu_max,
-            ],
-        )
+        let mut last = String::new();
+        for image in ids {
+            match Self::run(
+                endpoint,
+                &[
+                    "run",
+                    "--rm",
+                    "--name",
+                    &name,
+                    "--pull",
+                    "never",
+                    "--network",
+                    "none",
+                    "--cpus",
+                    CPU_PROBE_CPUS,
+                    "--entrypoint",
+                    "cat",
+                    image,
+                    &cpu_max,
+                ],
+            ) {
+                Ok(m) => return Ok(m),
+                Err(e) => {
+                    let _ = Self::run(endpoint, &["rm", "-f", &name]);
+                    last = e;
+                }
+            }
+        }
+        Err(last)
     }
 
     fn info(&self, endpoint: &str) -> Result<DaemonInfo, String> {
@@ -191,18 +208,16 @@ pub fn validate(t: &DockerTest, probe: &dyn DaemonProbe) -> Result<(), String> {
             way_through(&socket)
         ));
     }
-    let got = probe.cpu_max(&endpoint);
-    match &got {
+    let fix = "delegate cpu to the daemon user's systemd manager (Delegate=cpu in a user@.service drop-in), restart the daemon, then re-run";
+    match probe.cpu_max(&endpoint) {
         Ok(m) if m.trim() == CPU_PROBE_QUOTA => Ok(()),
-        _ => {
-            let got = match got {
-                Ok(m) => format!("cpu.max {:?}, not {CPU_PROBE_QUOTA:?}", m.trim()),
-                Err(e) => format!("no answer ({e})"),
-            };
-            Err(format!(
-                "{TEST_SOCKET_KEY} = {socket}: a container started with --cpus {CPU_PROBE_CPUS} did not get its CPU quota (the cpu controller is not delegated to this daemon): {got}; delegate cpu to the daemon user's systemd manager (Delegate=cpu in a user@.service drop-in), restart the daemon, then re-run"
-            ))
-        }
+        Ok(m) => Err(format!(
+            "{TEST_SOCKET_KEY} = {socket}: a container started with --cpus {CPU_PROBE_CPUS} read cpu.max {:?}, not {CPU_PROBE_QUOTA:?}: the cpu controller is not delegated to this daemon; {fix}",
+            m.trim()
+        )),
+        Err(e) => Err(format!(
+            "{TEST_SOCKET_KEY} = {socket}: the --cpus {CPU_PROBE_CPUS} probe container could not run, so the cpu controller cannot be shown present (last error: {e}); {fix}, with an image loaded on the daemon"
+        )),
     }
 }
 
