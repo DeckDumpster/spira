@@ -821,7 +821,7 @@ pub(crate) mod tests {
         const UNIT: &str = "spira-test-docker-prod.service";
 
         struct Box {
-            base: testkit::TempDir,
+            _base: testkit::TempDir,
             unit_dir: std::path::PathBuf,
             tmpl_dir: std::path::PathBuf,
             h: HostValues,
@@ -843,7 +843,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .join("systemd");
             Box {
-                base,
+                _base: base,
                 unit_dir,
                 tmpl_dir,
                 h,
