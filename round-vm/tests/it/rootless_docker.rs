@@ -1355,7 +1355,6 @@ mod pass_fixture {
     }
 }
 
-/// The fixture's network as `testenv container up` really launches it.
 use std::path::Path;
 
 /// Packs `list`'s paths under `source`, then `overlay`, into `archive`: one entry for each
@@ -1406,6 +1405,7 @@ fn pack_rootfs(source: &Path, list: &Path, overlay: &Path, archive: &Path) {
     ]);
 }
 
+/// The fixture's network as `testenv container up` really launches it.
 #[cfg(feature = "docker-rootless")]
 mod fixture_network {
     use super::check_containers::{docker, done, on_path, run_name, Shared, Tag};
@@ -2007,8 +2007,16 @@ mod rootfs_packing {
         write(&host, "etc/host-only", "host only\n");
         write(&overlay, "etc/pam.d/systemd-user", "overlay pam\n");
         write(&overlay, "etc/overlay-only", "overlay only\n");
+        write(&host, "lib", "host file where the overlay has a link\n");
+        std::os::unix::fs::symlink("usr/lib", overlay.join("lib")).unwrap();
+        std::fs::create_dir_all(host.join("etc/systemd/system")).unwrap();
+        std::fs::create_dir_all(overlay.join("etc/systemd/system")).unwrap();
         let list = scratch.path().join("files");
-        std::fs::write(&list, "etc/pam.d/systemd-user\netc/host-only").unwrap();
+        std::fs::write(
+            &list,
+            "etc/pam.d/systemd-user\netc/host-only\nlib\netc/systemd/system",
+        )
+        .unwrap();
         let archive = scratch.path().join("rootfs.tar");
         pack_rootfs(&host, &list, &overlay, &archive);
 
@@ -2043,6 +2051,11 @@ mod rootfs_packing {
             .status()
             .unwrap();
         assert!(unpacked.success());
+        assert_eq!(
+            std::fs::read_link(out.join("lib")).unwrap(),
+            Path::new("usr/lib"),
+            "lib"
+        );
         for (file, text) in [
             ("etc/pam.d/systemd-user", "overlay pam\n"),
             ("etc/host-only", "host only\n"),
