@@ -476,11 +476,12 @@ pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 macro_rules! sccache_server_fn {
     () => {
         r#"sccache_tmp="" sccache_lock_fd=""
+port_listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 claim_sccache_port() {
     local p
     for p in $(seq 4300 4499); do
         { exec {sccache_lock_fd}>"/tmp/spira-sccache-port-$p"; } 2>/dev/null || continue
-        if flock -n "$sccache_lock_fd"; then export SCCACHE_SERVER_PORT="$p"; return 0; fi
+        if flock -n "$sccache_lock_fd" && ! port_listening "$p"; then export SCCACHE_SERVER_PORT="$p"; return 0; fi
         exec {sccache_lock_fd}>&-
     done
     return 1
@@ -8430,6 +8431,30 @@ mod tests {
             REMOTE_SCRIPT.contains("$SPIRA_RELEASE/spira:$HOME/spira-env/bin:"),
             "the launcher PATH keeps it"
         );
+    }
+
+    #[test_id(tcs5scr)]
+    #[test]
+    fn every_cargo_call_of_a_pass_uses_the_port_it_claimed_and_exit_stops_only_that_server() {
+        for fixed in ["=4231", "=4226", ":-4226"] {
+            assert!(
+                !REMOTE_SCRIPT.contains(&format!("SCCACHE_SERVER_PORT{fixed}")),
+                "{fixed}"
+            );
+        }
+        let begin = REMOTE_SCRIPT.find("if ! sccache_begin; then").unwrap();
+        let build = REMOTE_SCRIPT.find("cargo build -j").unwrap();
+        assert!(begin < build);
+        let exit = REMOTE_SCRIPT.find("round_exit() {").unwrap();
+        assert!(REMOTE_SCRIPT[exit..].contains("    sccache_end\n"));
+        let launcher = line_of_script("> ~/round-launcher.env");
+        assert!(launcher.contains("export SCCACHE_SERVER_PORT=%q"));
+        assert!(launcher.contains("\"${SCCACHE_SERVER_PORT:-}\""));
+        assert!(unit_env_words!().contains("SCCACHE_SERVER_PORT=\"${SCCACHE_SERVER_PORT:-}\""));
+    }
+
+    fn line_of_script(needle: &str) -> &'static str {
+        REMOTE_SCRIPT.lines().find(|l| l.contains(needle)).unwrap()
     }
 
     #[test_id(tdoa5ht)]
