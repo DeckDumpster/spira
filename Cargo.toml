@@ -1,6 +1,6 @@
 [workspace]
 members = ["[a-z]*", "cockpit/ops", "spira/sim"]
-exclude = ["bin", "cockpit", "docs", "model-bin", "spira", "systemd", "target", "tools", "wiki"]
+exclude = ["bin", "cockpit", "docs", "examples", "model-bin", "spira", "systemd", "target", "tools", "wiki"]
 resolver = "2"
 
 [workspace.package]
