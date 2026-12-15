@@ -40,11 +40,13 @@ toml_in_force() {
 spec_unusable_layer() {
     local layer found=0 IFS=:
     [ -n "${SPIRA_TOML:-}" ] || return 0
+    set -f
     for layer in $SPIRA_TOML; do
         [ -n "$layer" ] || continue
         found=1
-        [ -f "$layer" ] || { printf '%s' "$layer"; return; }
+        [ -f "$layer" ] || { set +f; printf '%s' "$layer"; return; }
     done
+    set +f
     [ "$found" -eq 1 ] || printf '%s' "$SPIRA_TOML"
 }
 

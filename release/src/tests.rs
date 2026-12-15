@@ -6094,7 +6094,10 @@ fn run_pre_activate(
         .join("spira/pre-activate.sh");
     stub(
         &rel.join("bin/spira-config"),
-        "#!/bin/sh\nlast=\nfor a; do last=$a; done\nIFS=:\nfor f in $last; do grep -q INVALID \"$f\" && { echo \"invalid layer $f\"; exit 1; }; done\nexit 0\n",
+        &format!(
+            "#!/bin/sh\nlast=\nfor a; do last=$a; done\necho \"spira-config $*\" >> {}\nIFS=:\nfor f in $last; do grep -q INVALID \"$f\" && {{ echo \"invalid layer $f\"; exit 1; }}; done\nexit 0\n",
+            record.display()
+        ),
     );
     for b in ["queue", "spira-runtime"] {
         stub(
@@ -6164,6 +6167,15 @@ fn pre_activate_checks_config_and_registry_against_a_layered_spec() {
     let spec = layered(d.path());
     for b in ["queue", "spira-runtime"] {
         assert!(r.seen.contains(&format!("{b} {spec}\n")), "{b}: {}", r.seen);
+    }
+    for verb in ["validate", "resolve --sh-all"] {
+        assert!(
+            r.seen
+                .lines()
+                .any(|l| l.starts_with(&format!("spira-config {verb} ")) && l.ends_with(&spec)),
+            "{verb}: {}",
+            r.seen
+        );
     }
     assert!(!r.seen.contains("xdg"), "{}", r.seen);
 }
