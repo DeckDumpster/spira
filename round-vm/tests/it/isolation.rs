@@ -461,17 +461,16 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     let records = p.path("round-containers");
     std::fs::create_dir_all(&records).unwrap();
     std::fs::create_dir_all(p.path("hung")).unwrap();
-    let (asked, hold, answered) = (p.path("asked"), p.path("hold"), p.path("answered"));
+    let (asked, hold) = (p.path("asked"), p.path("hold"));
     std::fs::write(&hold, "").unwrap();
-    // Answers only once `hold` goes, or after `CAP` so that a pass waiting on it fails, not hangs.
+    // Names its process, then answers only once `hold` goes with the fixture, or after `CAP`.
     testkit::write_exe(
         p.path("hung/podman"),
         &format!(
-            "#!/bin/sh\n: > '{}'\nn=0\nwhile [ -e '{hold}' ] && [ $n -lt {} ]; do sleep 0.1; n=$((n+1)); done\n[ -e '{hold}' ] && : > '{}'\n",
-            asked.display(),
+            "#!/bin/sh\necho $$ > '{asked}.new' && mv '{asked}.new' '{asked}'\nn=0\nwhile [ -e '{}' ] && [ $n -lt {} ]; do sleep 0.1; n=$((n+1)); done\n",
+            hold.display(),
             CAP.as_secs() * 10,
-            answered.display(),
-            hold = hold.display(),
+            asked = asked.display(),
         ),
     );
     std::fs::write(
@@ -489,8 +488,10 @@ fn a_signalled_pass_does_not_wait_on_a_daemon_that_hangs_and_says_the_container_
     // The daemon never answers, so any reap bound gives the same verdict.
     let reap = std::time::Duration::from_millis(100);
     remote.end_signalled_pass_within(7, &results, &scratch, reap, Instant::now() + CAP);
-    testkit::await_file(&asked, CAP, |f| f.exists().then_some(()));
-    assert!(!answered.exists(), "the pass waited on the hung daemon");
+    let daemon = testkit::await_file(&asked, CAP, |f| {
+        std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()
+    });
+    assert!(testkit::alive(daemon), "the pass waited on the hung daemon");
     let left = std::fs::read_to_string(results.join("check.slow.unremoved")).unwrap_or_default();
     assert!(
         left.starts_with("c9\n") && left.contains("not confirmed"),
