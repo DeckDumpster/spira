@@ -146,6 +146,26 @@ pub fn cfg(key: &str) -> Result<String, String> {
         })
 }
 
+/// The registered key naming whether the Home repository ships the Spira runtime.
+pub const HOME_REPO_SHIPS_RELEASE_KEY: &str = "SPIRA_HOME_REPO_SHIPS_RELEASE";
+
+/// Does this install's Home repository ship the Spira runtime? Every reader that compares the
+/// runtime in force with the Home repository asks here; an absent key is a refusal naming it.
+pub fn home_repo_ships_release() -> Result<bool, String> {
+    ships_release_of(&cfg(HOME_REPO_SHIPS_RELEASE_KEY)?)
+}
+
+/// [`home_repo_ships_release`] over a value already read.
+pub fn ships_release_of(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        o => Err(format!(
+            "{HOME_REPO_SHIPS_RELEASE_KEY} is {o:?}, not a boolean — refusing"
+        )),
+    }
+}
+
 /// The startup self-check of a long-running binary: this process's registry loads (refusing with
 /// `no config registry at <path>`), its config resolves, and every key in `keys` is registered
 /// and resolves. `Ok` is a summary line for `check-config` to print after `ok`.
@@ -457,6 +477,9 @@ mod ro_credential_tests;
 
 #[cfg(test)]
 mod declared_value_tests;
+
+#[cfg(test)]
+mod ships_release_tests;
 
 #[cfg(test)]
 mod nix_profile_tests;
