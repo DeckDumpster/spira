@@ -4,7 +4,12 @@ const NOW_S: i64 = 10_000;
 const NOW_MS: u64 = NOW_S as u64 * 1_000;
 
 fn config() -> Config {
-    Decide::configure(&Values::of([("SPIRA_RELEASES", "releases-here")])).expect("the key is declared")
+    config_shipping("true")
+}
+
+fn config_shipping(ships: &str) -> Config {
+    Decide::configure(&Values::of([("SPIRA_RELEASES", "releases-here"), ("SPIRA_HOME_REPO_SHIPS_RELEASE", ships)]))
+        .expect("the keys are declared")
 }
 
 fn duty(id: &str, state: &str, condition: Option<&str>) -> Duty {
@@ -95,6 +100,10 @@ fn waiting_for(id: &str, condition: &str) -> Duty {
 }
 
 fn turn(w: &World, event: Event, delivered: &[&str], carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    turn_with(&config(), w, event, delivered, carried, now_ms)
+}
+
+fn turn_with(config: &Config, w: &World, event: Event, delivered: &[&str], carried: &Carry, now_ms: u64) -> Decision<Carry> {
     let facts = w.facts();
     let delivered: Vec<String> = delivered.iter().map(|d| d.to_string()).collect();
     Decide::default().decide(&Input {
@@ -103,7 +112,7 @@ fn turn(w: &World, event: Event, delivered: &[&str], carried: &Carry, now_ms: u6
         facts: Ok(&facts),
         delivered: &delivered,
         carried,
-        config: &config(),
+        config,
     })
 }
 
@@ -423,6 +432,24 @@ fn a_duty_waiting_on_a_live_item_is_marked_due_when_the_window_or_the_whole_hist
     assert_eq!(say(ReleaseLook { active: active.clone(), items: ["it".to_string()].into(), ..ReleaseLook::default() }), 1);
     assert_eq!(say(ReleaseLook { active: active.clone(), named: ["it".to_string()].into(), ..ReleaseLook::default() }), 1);
     assert_eq!(say(ReleaseLook { active: None, items: ["it".to_string()].into(), ..ReleaseLook::default() }), 0);
+}
+
+#[test_id(tjrwd01)]
+#[test]
+fn where_no_landing_ships_the_release_an_item_is_live_when_it_is_landed_and_the_history_is_not_read() {
+    let ships_none = config_shipping("false");
+    let mut w = world(vec![duty("l", "WAITING", Some("item-live")), duty("a", "WAITING", Some("release-active=r2"))]);
+    w.items = vec![("it", "LANDED")];
+    let d = turn_with(&ships_none, &w, Event::Woke, &[], &carry("it"), NOW_MS);
+    assert_eq!(marks(&d), [("due".to_string(), "duties/l/due/3".to_string())]);
+    let [probe] = &asked(&d, RELEASE)[..] else { panic!("only release-active asks the disk") };
+    let ask: ReleaseAsk = serde_json::from_str(&probe.input).unwrap();
+    assert_eq!((ask.judge.as_slice(), ask.window, ask.named.as_slice()), (["a".to_string()].as_slice(), false, [].as_slice()));
+    w.items = vec![("it", "SUBMITTED")];
+    let d = turn_with(&ships_none, &w, Event::Woke, &[], &carry("it"), NOW_MS);
+    assert!(marks(&d).is_empty());
+    let shipping = turn(&w, Event::Woke, &[], &carry("it"), NOW_MS);
+    assert!(asked(&shipping, RELEASE).iter().any(|r| serde_json::from_str::<ReleaseAsk>(&r.input).unwrap().window));
 }
 
 #[test_id(tqlle29)]

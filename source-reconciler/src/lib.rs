@@ -330,6 +330,18 @@ mod tests {
         assert_eq!(rows, ["test"]);
     }
 
+    #[test_id(tjrwh02)]
+    #[test]
+    fn a_lint_row_that_passed_is_a_judged_answer_when_main_is_read_as_not_ahead_of_the_release() {
+        let rows = answered_rows(|endpoint| Fake {
+            metrics_endpoint: Some(endpoint),
+            fences: vec![("main-health:lint".to_string(), RawStatus::Satisfied)].into(),
+            ahead_since: Mutex::new(Some(0)),
+            ..Fake::default()
+        });
+        assert_eq!(rows, ["lint"]);
+    }
+
     #[test_id(t2w9hqe)]
     #[test]
     fn a_read_taken_while_the_world_is_held_pushes_no_answer() {
