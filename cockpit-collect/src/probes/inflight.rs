@@ -197,9 +197,10 @@ pub fn attempt_rows(answer: &str, model: &dyn Fn(&str) -> Option<String>) -> Opt
             }
             None => parts.push(phase.clone()),
         }
-        match (placed("engine"), placed("model")) {
-            (Some(engine), Some(m)) => parts.push(format!("{engine}/{m}")),
-            _ => parts.extend(model(rune)),
+        match (placement, placed("engine"), placed("model")) {
+            (None, ..) => parts.extend(model(rune)),
+            (Some(_), Some(engine), Some(m)) => parts.push(format!("{engine}/{m}")),
+            (Some(_), ..) => {}
         }
         let why = awaiting.map(|_| match text("awaiting_why").filter(|w| !w.is_empty()) {
             Some(w) => format!("{phase}: {w}"),
@@ -416,6 +417,21 @@ mod tests {
             "builder ws-a slot-a awaiting confirmation sp-a claude/m-1"
         );
         assert_eq!(rows[0].why.as_deref(), Some("cancelling: stop sent"));
+    }
+
+    #[test_id(t4sd8xz)]
+    #[test]
+    fn an_incomplete_placement_shows_no_persona_model_beside_the_reported_allocation() {
+        let mut a: serde_json::Value = serde_json::from_str(&placed_attempt(
+            "sp-a",
+            "slot-a",
+            "RUNNING",
+            ("ws-a", "claude", ""),
+        ))
+        .unwrap();
+        a["placement"]["engine"] = "claude".into();
+        let rows = attempt_rows(&answer(&[a.to_string()]), &|_| Some("claude-x".into())).unwrap();
+        assert_eq!(rows[0].detail, "builder ws-a slot-a running");
     }
 
     fn answer(attempts: &[String]) -> String {

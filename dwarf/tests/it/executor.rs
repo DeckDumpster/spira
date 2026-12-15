@@ -731,6 +731,17 @@ fn a_placement_with_an_empty_model_runs_no_session_and_the_failure_names_the_mod
 
 #[test_id(ta3wwia)]
 #[test]
+fn an_empty_placement_file_is_the_executors_failure_not_an_unplaced_session() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    std::fs::write(rig.adapter.join("placement"), "").unwrap();
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(!rig.verbs().contains(&"run".to_string()));
+    assert!(stop.executor_failure().is_some());
+}
+
+#[test_id(tt3k6od)]
+#[test]
 fn a_store_that_refuses_the_placement_runs_no_session_and_fails_as_the_executors() {
     let rig = Rig::new().under_attempt("at-00000007");
     std::fs::write(

@@ -143,12 +143,11 @@ struct Reported {
 }
 
 fn reported_placement(file: &Path) -> Result<Option<[String; 3]>, String> {
-    let Ok(text) = std::fs::read_to_string(file) else {
-        return Ok(None);
-    };
-    if text.trim().is_empty() {
+    if !file.exists() {
         return Ok(None);
     }
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("the placement file {} cannot be read: {e}", file.display()))?;
     let r: Reported = serde_json::from_str(&text).map_err(|e| {
         format!(
             "the placement file {} is not a placement object: {e}",

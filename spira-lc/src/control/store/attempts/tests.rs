@@ -547,3 +547,28 @@ fn a_placement_missing_a_field_is_refused_naming_it_and_stores_nothing() {
     assert!(out.contains("--engine"), "{out}");
     assert_eq!(r.json(&["show-attempt", &a])["placement"], Value::Null);
 }
+
+#[test_id(tdg81pe)]
+#[test]
+fn a_placement_repeated_on_a_settled_attempt_is_refused_not_answered_as_a_repeat() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    r.json(&["bind-attempt", &a, "--bead", "sp-x", "--fence", "5.0"]);
+    let argv = [
+        "place-attempt",
+        a.as_str(),
+        "--allocation",
+        "ws-a",
+        "--engine",
+        "claude",
+        "--model",
+        "m-1",
+    ];
+    r.json(&argv);
+    let listed = r.json(&["list-attempts"]);
+    assert_eq!(listed["attempts"][0]["placement"]["model"], "m-1");
+    r.json(&["settle-attempt", &a, "--to", "COMPLETED", "--why", "done"]);
+    let (rc, out) = r.lc(&argv);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("COMPLETED"), "{out}");
+}

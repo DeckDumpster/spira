@@ -388,6 +388,12 @@ mod tests {
             apply(&placed, &p("ws-b")),
             Err(AttemptRefusal::PlacementBound { .. })
         ));
+        let old: AttemptRow = serde_json::from_value(serde_json::json!({
+            "attempt_id": "at-1", "rune": "builder", "worker": "w", "slot": "slot",
+            "bead": null, "fence": null, "state": "Reserved", "outcome": null
+        }))
+        .unwrap();
+        assert_eq!(old.placement, None);
         let ended = apply(&placed, &settle(AttemptState::Failed)).unwrap();
         assert!(!repeats(&ended, &p("ws-a")));
     }
