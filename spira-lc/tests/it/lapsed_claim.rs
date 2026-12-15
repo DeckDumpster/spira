@@ -13,6 +13,8 @@ struct Rig {
     w: World,
     _server: Server,
     attempt: String,
+    clock: testkit::TempDir,
+    now_ms: std::cell::Cell<u64>,
 }
 
 fn call(w: &World, argv: &[&str]) -> (i64, String) {
@@ -28,24 +30,28 @@ fn call(w: &World, argv: &[&str]) -> (i64, String) {
     (code, body.to_string())
 }
 
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
+/// A lease that ended long before any lock the store grants, so a claim's lock is the floor.
+const LAPSED_LEASE: i64 = 1;
+const LOCK_FLOOR_MS: u64 = 1000;
 
 impl Rig {
     /// An item claimed by an owed, pending attempt that recorded `TIP`, its lease running to
     /// `lease_until`.
     fn new(lease_until: i64) -> Rig {
-        let w = World::new(&[("SPIRA_LC_LOCK_TTL_MIN_MS", "1000")]);
+        let clock = testkit::TempDir::new("spira-lc-lock-clock");
+        let clock_file = clock.join("now_ms").display().to_string();
+        let w = World::new(&[
+            ("SPIRA_LC_LOCK_TTL_MIN_MS", &LOCK_FLOOR_MS.to_string()),
+            ("SPIRA_LC_LOCK_CLOCK_FILE", &clock_file),
+        ]);
         FakeControl::answering(&w, FakeControl::RUNNING);
         let server = Server::start(&w);
         let mut rig = Rig {
             w,
             _server: server,
             attempt: String::new(),
+            clock,
+            now_ms: std::cell::Cell::new(0),
         };
         rig.json(&["create-bead", "sp-a", "--ready"]);
         let reserved = rig.json(&[
@@ -140,15 +146,15 @@ impl Rig {
             .count()
     }
 
-    /// Returns once the claim's lock has lapsed.
+    /// Moves the clock the store's locks run on past the end of a floor-length lock.
     fn lapse(&self) {
-        for _ in 0..500 {
-            if self.observe()["fence"].is_null() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the claim lock's expiry; cap 500 polls
-        }
-        panic!("the claim lock never lapsed");
+        let to = self.now_ms.get() + LOCK_FLOOR_MS + 1;
+        self.now_ms.set(to);
+        let file = self.clock.join("now_ms");
+        let staged = self.clock.join("now_ms.new");
+        std::fs::write(&staged, to.to_string()).unwrap();
+        std::fs::rename(staged, file).unwrap();
+        assert!(self.observe()["fence"].is_null(), "the lock is still live");
     }
 }
 
@@ -171,7 +177,7 @@ fn a_prepared_submit_applies_while_the_claim_is_live() {
 #[test]
 fn a_lapsed_claim_refuses_the_old_preparation_and_the_original_attempt_applies_its_tip_once_after_taking_the_claim_again(
 ) {
-    let rig = Rig::new(now() + 1);
+    let rig = Rig::new(LAPSED_LEASE);
     let stale = rig.observe();
     rig.lapse();
     let (code, out) = rig.apply(&stale, "submit-1");
@@ -222,7 +228,7 @@ fn a_lapsed_claim_refuses_the_old_preparation_and_the_original_attempt_applies_i
 #[test_id(tf3g36h)]
 #[test]
 fn a_claim_a_successor_took_is_never_taken_again_for_the_lapsed_attempt() {
-    let rig = Rig::new(now() + 1);
+    let rig = Rig::new(LAPSED_LEASE);
     rig.lapse();
     let a = rig.attempt.clone();
     let shown = rig.json(&["show", "sp-a"]);

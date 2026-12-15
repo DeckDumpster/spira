@@ -246,6 +246,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
             slow_query: Duration::from_secs(1),
             lock_floor_ms: 1_000,
+            lock_clock_file: String::new(),
             logs_url: "http://127.0.0.1:9".to_string(),
             metrics_endpoint: Some(metrics.addr.clone()),
             serving: true,

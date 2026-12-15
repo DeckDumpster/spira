@@ -64,6 +64,7 @@ transitions_task_bound = 500
 throughput_passed_grace = 300
 lc_backup_url = ""
 lc_store_path = ""
+lc_lock_clock_file = ""
 lc_lock_ttl_min_ms = 1000
 lc_lifecycle_on_store = 1
 lc_ship_secs = 3
