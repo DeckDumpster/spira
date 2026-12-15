@@ -674,18 +674,60 @@ impl<B: Backend> Store<B> {
             }))
     }
 
-    /// The revision of the claim `id` is held under: its lock's, or, once a lapsed lock has been
-    /// collected, that of the last applied claim in its history.
+    /// The revision of the newest applied claim of `id`; a claim whose history is not kept is
+    /// the lock's. A lock taken again by [`Self::relock_claim`] is not a claim.
     pub fn claim_rev(&self, id: &str) -> Result<Option<u64>> {
-        if let Some(lock) = self.contract.get(&keys::claim_lock(id))? {
-            return Ok(Some(lock.create_rev.main));
-        }
-        Ok(self
+        let claimed = self
             .history(id, Some("bead"))?
             .into_iter()
             .filter(|c| c.audit.applied && c.audit.event == "Claim")
             .map(|c| c.rev)
-            .max())
+            .max();
+        if claimed.is_some() {
+            return Ok(claimed);
+        }
+        Ok(self
+            .contract
+            .get(&keys::claim_lock(id))?
+            .map(|l| l.create_rev.main))
+    }
+
+    /// Takes the claim lock of a WORKING `id` again when its lease lapsed and no later claim
+    /// holds it, for as long as the lapsed lease ran. A live lock is left as it is.
+    pub fn relock_claim(&self, id: &str, req: &Request) -> Result<Relocked> {
+        let key = keys::lifecycle(id);
+        let Some((cur, _)) = self.read::<LifecycleRecord>(&key, None)? else {
+            return Err(Error::NotFound { key });
+        };
+        let state = cur.value.row.state;
+        if state != BeadState::Working {
+            return Ok(Relocked::NotWorking(state));
+        }
+        if self.holder_fence(id)?.is_some() {
+            return Ok(Relocked::Live);
+        }
+        let claims = self.history(id, Some("bead"))?;
+        let Some(last) = claims
+            .iter()
+            .filter(|c| c.audit.applied && c.audit.event == "Claim")
+            .max_by_key(|c| c.rev)
+        else {
+            return Ok(Relocked::NoClaim);
+        };
+        let at = last.audit.at;
+        let until = last.audit.evidence["Claim"]["lease_until"]
+            .as_i64()
+            .unwrap_or(at);
+        let t = Txn::new()
+            .when(Compare::ModRev(key, Some(cur.mod_rev)))
+            .lock_acquire(&keys::claim_resource(id), self.lease_ttl_ms(until, at));
+        let r = self
+            .contract
+            .txn(&t, &sub_request(req, "relock", Value::Null))?;
+        match (r.succeeded, r.fences.into_iter().next()) {
+            (true, Some(fence)) => Ok(Relocked::Taken(fence)),
+            _ => Ok(Relocked::Lost),
+        }
     }
 
     pub fn readiness(&self, id: &str) -> Result<Option<Read<Readiness>>> {
@@ -1428,3 +1470,13 @@ pub use submits::{Kept, Observation, Observed, Prepared, Reason, Receipt, Settle
 
 #[cfg(test)]
 mod tests;
+
+/// What [`Store::relock_claim`] found or did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relocked {
+    Taken(Fence),
+    Live,
+    NotWorking(BeadState),
+    NoClaim,
+    Lost,
+}

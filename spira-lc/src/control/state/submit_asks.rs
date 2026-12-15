@@ -239,7 +239,7 @@ fn receipted(
 }
 
 /// An applied Submit of `tip` made under the claim `fence` names, read from the item's history.
-fn submitted_under<B: Backend>(
+pub(super) fn submitted_under<B: Backend>(
     store: &Store<B>,
     bead: &str,
     fence: FenceToken,

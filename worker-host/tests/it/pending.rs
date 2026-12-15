@@ -88,21 +88,29 @@ fn holds(rig: &Rig) -> Vec<String> {
 }
 
 fn claim(rig: &Rig, attempt: &str, holder: &str) {
+    claim_until(rig, attempt, holder, 4102444800);
+}
+
+fn claim_until(rig: &Rig, attempt: &str, holder: &str, lease_until: i64) {
     let version = row(rig)["version"].as_str().unwrap().to_string();
     let state = row(rig)["state"].as_str().unwrap().to_string();
     rig.ok(&[
         "event", "bead", BEAD, "--expect", &state, "--version", &version, "--actor", holder,
         "--kind",
-        &format!(r#"{{"Claim":{{"holder":"{holder}@1.2","lease_until":4102444800,"persona":"builder"}}}}"#),
+        &format!(r#"{{"Claim":{{"holder":"{holder}@1.2","lease_until":{lease_until},"persona":"builder"}}}}"#),
         "--attempt", attempt,
     ]);
 }
 
 /// A claimed item whose attempt owes a completed result and whose dwarf is gone.
 fn owed(rig: &Rig) -> String {
+    owed_until(rig, 4102444800)
+}
+
+fn owed_until(rig: &Rig, lease_until: i64) -> String {
     rig.ok(&["create-bead", BEAD, "--repo", "spira", "--ready"]);
     let id = rig.on_executor(SLOT, "RUNNING");
-    claim(rig, &id, "dwarf-x");
+    claim_until(rig, &id, "dwarf-x", lease_until);
     rig.ok(&["owed-attempt", &id]);
     rig.ok(&[
         "hold",
@@ -698,4 +706,311 @@ fn a_second_submit_after_a_refused_ask_is_sent_once_by_the_redrive() {
     assert_eq!(releases(&rig, &id), 1);
     assert_eq!(rig.pass(), Reconciled::default());
     assert_eq!(requests(&rig), 2);
+}
+
+fn soon() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 1
+}
+
+fn asking_rig_until(lease_until: i64) -> (Rig, String, testkit::TempDir) {
+    let dir = testkit::TempDir::new("pending-scheduler");
+    let socket = scheduler_running(&dir);
+    let rig = crate::attempts::rig_with(&[("SPIRA_RUNTIME_SOCKET", &socket)]);
+    let id = owed_until(&rig, lease_until);
+    rig.ok(&["ask-attempt", &id, "--argv-json", SUBMIT]);
+    rig.ok(&["synced-attempt", &id]);
+    (rig, id, dir)
+}
+
+/// Returns once the item's claim lock has lapsed.
+fn lapsed(rig: &Rig) {
+    for _ in 0..500 {
+        if rig.ok(&["submit-observe", BEAD])["fence"].is_null() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20)); // waits-on: the claim lock's expiry; cap 500 polls
+    }
+    panic!("the claim lock never lapsed");
+}
+
+/// What the scheduler does with a queued submit once Submit prepares: the preparation observes the
+/// claim now held and applies the recorded tip under it.
+fn submit_now(rig: &Rig, tip: &str, attempt: &str) -> (i32, Value) {
+    let observed = rig.ok(&["submit-observe", BEAD]);
+    assert!(
+        !observed["fence"].is_null(),
+        "Submit finds no live claim to prepare under: {observed}"
+    );
+    let prepared = serde_json::json!({
+        "fence": observed["fence"], "record_rev": observed["record_rev"],
+        "stack_depth": 0, "kept": {},
+    });
+    let (code, out) = rig.lc(&[
+        "submit-prepared",
+        BEAD,
+        "--attempt",
+        attempt,
+        "--tip",
+        tip,
+        "--observed",
+        &prepared.to_string(),
+        "--actor",
+        "builder",
+    ]);
+    (
+        code,
+        serde_json::from_str(&out).unwrap_or(Value::String(out)),
+    )
+}
+
+#[test_id(tpxwl7q)]
+#[test]
+fn an_owed_result_outlasts_its_claim_lease_and_settles_through_the_original_attempt_once() {
+    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let r = repos(&rig);
+    lapsed(&rig);
+    gone(&rig, &r);
+    let done = rig.pass();
+    assert!(done.steps.is_empty(), "{done:?}");
+    assert_eq!(requests(&rig), 1);
+    let (code, out) = submit_now(&rig, FAKE_TIP, "submit-1");
+    assert_eq!(
+        (code, out["answer"].as_str()),
+        (0, Some("applied")),
+        "{out}"
+    );
+    run_request(&rig, "wr-1", "0", "applied");
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "completed".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(row(&rig)["state"], "SUBMITTED");
+    assert_eq!(row(&rig)["tip"], FAKE_TIP);
+    assert_eq!(rig.show(&id)["state"], "COMPLETED");
+    assert!(!holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(requests(&rig), 1);
+}
+
+/// One refused submit under a claim that lapsed again before it applied: the request finishes
+/// refused, the lock lapses, and a pass reads the answer.
+fn refused_under_a_lapse(rig: &Rig, request: &str) -> Reconciled {
+    run_request(rig, request, "3", "refused");
+    lapsed(rig);
+    rig.pass()
+}
+
+#[test_id(to0mklv)]
+#[test]
+fn a_submit_refused_after_the_claim_lapsed_is_asked_again_and_applies_the_tip_once() {
+    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let r = repos(&rig);
+    lapsed(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    assert_eq!(requests(&rig), 1);
+    let done = refused_under_a_lapse(&rig, "wr-1");
+    assert!(done.steps.is_empty(), "{done:?}");
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "PENDING", "{shown}");
+    assert_eq!(shown["holds_slot"], true);
+    assert_eq!(shown["asks"].as_array().unwrap().len(), 2, "{shown}");
+    assert_eq!(row(&rig)["state"], "WORKING");
+    assert!(holds(&rig).contains(&"result-owed".to_string()));
+    rig.pass();
+    assert_eq!(requests(&rig), 2, "the new ask is sent once");
+    let (code, out) = submit_now(&rig, FAKE_TIP, "submit-2");
+    assert_eq!(
+        (code, out["answer"].as_str()),
+        (0, Some("applied")),
+        "{out}"
+    );
+    run_request(&rig, "wr-2", "0", "applied");
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "completed".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(row(&rig)["state"], "SUBMITTED");
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(rig.pass(), Reconciled::default());
+}
+
+/// A result whose submit is refused under every claim taken for it, and so cannot settle itself.
+fn stranded() -> (Rig, String, Repos, testkit::TempDir) {
+    let (rig, id, scheduler) = asking_rig_until(soon());
+    let r = repos(&rig);
+    lapsed(&rig);
+    gone(&rig, &r);
+    rig.pass();
+    let mut request = 1;
+    let done = loop {
+        let done = refused_under_a_lapse(&rig, &format!("wr-{request}"));
+        if !done.steps.is_empty() {
+            break done;
+        }
+        rig.pass();
+        request += 1;
+        assert!(request < 6, "the refusals never ran out");
+    };
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "stranded".to_string())],
+        "{done:?}"
+    );
+    (rig, id, r, scheduler)
+}
+
+#[test_id(teej095)]
+#[test]
+fn a_result_whose_submits_keep_being_refused_is_stranded_with_its_evidence_and_its_slot_freed() {
+    let (rig, id, r, _scheduler) = stranded();
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "FAILED", "{shown}");
+    assert_eq!(shown["holds_slot"], false);
+    let outcome = shown["outcome"].as_str().unwrap();
+    assert!(
+        outcome.starts_with("stranded: ")
+            && outcome.contains(FAKE_TIP)
+            && outcome.contains("retry-result")
+            && outcome.contains("discard-result"),
+        "{outcome}"
+    );
+    assert!(shown["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["state"] == "Refused"));
+    assert_eq!(releases(&rig, &id), 1);
+    assert_eq!(row(&rig)["state"], "WORKING");
+    assert!(holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(branch_tip(&r), r.base);
+    assert_eq!(rig.pass(), Reconciled::default());
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tm03tf8)]
+#[test]
+fn an_operators_retry_of_a_stranded_result_applies_the_recorded_tip_once() {
+    let (rig, id, _r, _scheduler) = stranded();
+    let retried = rig.ok(&["retry-result", &id, "--by", "operator"]);
+    assert_eq!(retried["tip"], FAKE_TIP, "{retried}");
+    let request = retried["request"].as_str().unwrap();
+    let queued = rig.ok(&["work-request", "show", request]);
+    assert_eq!(queued["argv"][3], "--tip");
+    assert_eq!(queued["argv"][4], FAKE_TIP);
+    let (code, out) = submit_now(&rig, FAKE_TIP, "retry-1");
+    assert_eq!(
+        (code, out["answer"].as_str()),
+        (0, Some("applied")),
+        "{out}"
+    );
+    let (code, why) = rig.lc(&["retry-result", &id]);
+    assert_eq!(
+        code, 3,
+        "a second retry finds no claim to apply under: {why}"
+    );
+    assert_eq!(row(&rig)["state"], "SUBMITTED");
+    assert_eq!(rig.show(&id)["state"], "FAILED");
+    assert_eq!(releases(&rig, &id), 1);
+}
+
+#[test_id(tsdy90o)]
+#[test]
+fn an_operators_discard_of_a_stranded_result_applies_nothing_and_frees_the_item() {
+    let (rig, id, r, _scheduler) = stranded();
+    let discarded = rig.ok(&["discard-result", &id, "--by", "operator"]);
+    assert_eq!(discarded["tip"], FAKE_TIP, "{discarded}");
+    assert_eq!(row(&rig)["state"], "READY");
+    assert!(holds(&rig).is_empty());
+    assert_eq!(branch_tip(&r), r.base);
+    let shown = rig.show(&id);
+    assert!(
+        shown["outcome"].as_str().unwrap().contains(FAKE_TIP),
+        "{shown}"
+    );
+    assert_eq!(shown["holds_slot"], false);
+    assert_eq!(releases(&rig, &id), 1);
+    let (code, why) = rig.lc(&["retry-result", &id]);
+    assert_eq!(code, 3, "{why}");
+}
+
+#[test_id(tlayno8)]
+#[test]
+fn an_owed_attempt_whose_item_left_working_is_stranded_not_settled_with_its_tip_unapplied() {
+    let (rig, id, _scheduler) = asking_rig_until(soon());
+    let r = repos(&rig);
+    lapsed(&rig);
+    rig.ok(&["unhold", BEAD, "result-owed", "operator"]);
+    rig.ok(&["unclaim", BEAD, "dwarf-x@1.2"]);
+    gone(&rig, &r);
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "stranded".to_string())],
+        "{done:?}"
+    );
+    let shown = rig.show(&id);
+    assert_eq!(shown["state"], "FAILED", "{shown}");
+    assert_eq!(shown["holds_slot"], false);
+    assert!(
+        shown["outcome"].as_str().unwrap().contains(FAKE_TIP),
+        "{shown}"
+    );
+    assert_eq!(releases(&rig, &id), 1);
+    let (code, why) = rig.lc(&["retry-result", &id]);
+    assert_eq!(
+        code, 3,
+        "an item that left WORKING has nothing to retry on: {why}"
+    );
+}
+
+#[test_id(tiwyd02)]
+#[test]
+fn an_owed_attempt_whose_lapsed_claim_a_successor_took_settles_superseded_and_touches_nothing_of_the_successor(
+) {
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed_until(&rig, soon());
+    rig.adapter_says(&format!("ended:{id}"));
+    rig.answer("tip-answer", &r.tip);
+    rig.answer("sync-answer", "unreachable");
+    rig.pass();
+    lapsed(&rig);
+    rig.ok(&["unhold", BEAD, "result-owed", "operator"]);
+    rig.ok(&["unclaim", BEAD, "dwarf-x@1.2"]);
+    let next = rig.on_executor(crate::attempts::OTHER_SLOT, "RUNNING");
+    claim(&rig, &next, "dwarf-y");
+    let before = (
+        row(&rig)["state"].clone(),
+        row(&rig)["holder"].clone(),
+        holds(&rig),
+        rig.ok(&["submit-observe", BEAD])["fence"].clone(),
+    );
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "superseded".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(
+        (
+            row(&rig)["state"].clone(),
+            row(&rig)["holder"].clone(),
+            holds(&rig),
+            rig.ok(&["submit-observe", BEAD])["fence"].clone(),
+        ),
+        before
+    );
+    assert_eq!(rig.show(&next)["holds_slot"], true);
+    assert_eq!(releases(&rig, &id), 1);
 }

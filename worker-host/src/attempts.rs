@@ -50,6 +50,29 @@ pub struct Attempt {
     /// Its latest submit ask is not yet answered applied or refused.
     #[serde(default)]
     pub ask_unapplied: bool,
+    #[serde(default)]
+    pub asks: Vec<AskView>,
+}
+
+/// An ask of an attempt as `list-attempts` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AskView {
+    pub state: String,
+}
+
+/// Submits refused under a lapsed claim before the result is stranded.
+const REFUSED_ASKS_BEFORE_STRANDING: usize = 3;
+
+/// What taking an owed attempt's lapsed claim again found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relock {
+    /// The claim's lock was live and is as it was.
+    Live,
+    /// The lease had lapsed with no later claim, and the lock is held again.
+    Taken,
+    /// The store refuses it: the item is no longer WORKING under the attempt's claim.
+    Refused(String),
+    Unknown(String),
 }
 
 /// What sending an attempt's unapplied ask found: `state` is `unapplied`, `applied` or `refused`.
@@ -105,6 +128,20 @@ pub trait Attempts: Send + Sync {
     }
     /// Hands the item back with no attempt charged.
     fn release_item(&self, _bead: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Takes the claim of an owed, pending attempt again when its lease lapsed and no later claim
+    /// holds the item; a store with no items has nothing to take.
+    fn relock(&self, _id: &str) -> Relock {
+        Relock::Live
+    }
+    /// Asks again for the tip of the attempt's latest, refused ask.
+    fn reask(&self, _id: &str) -> Result<(), String> {
+        Err(NOT_SUPPORTED.into())
+    }
+    /// Settles the attempt with its result kept as evidence, its slot freed and the item held for
+    /// an operator's retry or discard.
+    fn strand(&self, _id: &str, _why: &str) -> Result<(), String> {
         Err(NOT_SUPPORTED.into())
     }
     /// Sends the attempt's latest unapplied ask once, or reads the answer its request finished with.
@@ -227,6 +264,35 @@ impl Attempts for LcAttempts {
             0 | 3 => Ok(()),
             c => Err(format!("spira-lc unhold exited {c}: {}", r.why())),
         }
+    }
+
+    fn relock(&self, id: &str) -> Relock {
+        match self.0.call(&["relock-attempt", id]) {
+            Ok(r) if r.code == 0 => {
+                let taken = serde_json::from_str::<serde_json::Value>(&r.out)
+                    .is_ok_and(|v| v["relocked"] == true);
+                if taken {
+                    Relock::Taken
+                } else {
+                    Relock::Live
+                }
+            }
+            Ok(r) if r.code == 3 => Relock::Refused(r.why()),
+            Ok(r) => Relock::Unknown(format!(
+                "spira-lc relock-attempt exited {}: {}",
+                r.code,
+                r.why()
+            )),
+            Err(e) => Relock::Unknown(e.to_string()),
+        }
+    }
+
+    fn reask(&self, id: &str) -> Result<(), String> {
+        self.ask(&["reask-attempt", id]).map(|_| ())
+    }
+
+    fn strand(&self, id: &str, why: &str) -> Result<(), String> {
+        self.ask(&["strand-attempt", id, "--why", why]).map(|_| ())
     }
 
     fn send_ask(&self, id: &str) -> Result<AskSent, String> {
@@ -623,8 +689,20 @@ fn redrive(
                 return Redriven::Waiting(format!("attempt {id} not recorded pending: {e}"));
             }
         }
+        let retaken = match attempts.relock(id) {
+            Relock::Live => false,
+            Relock::Taken => true,
+            Relock::Refused(why) => return strand(attempts, a, &why),
+            Relock::Unknown(why) => return Redriven::Waiting(why),
+        };
         match attempts.send_ask(id) {
-            Ok(sent) if sent.answered() => {}
+            Ok(sent) if sent.answered() => {
+                if sent.state == "refused" {
+                    if let Some(next) = lapsed_refusal(attempts, a, retaken) {
+                        return next;
+                    }
+                }
+            }
             Ok(sent) => {
                 return Redriven::Waiting(format!(
                     "attempt {id}'s result is synced and its submit {} is not yet applied{}; it stays pending",
@@ -654,6 +732,43 @@ fn redrive(
             &format!("{ended}; the result was synced to Home"),
         ),
     )
+}
+
+/// A submit refused while the attempt's claim had lapsed is not an answer about the result: the
+/// claim is taken again and the submit asked anew, until the refusals run out. A live claim
+/// leaves the refusal as it was.
+fn lapsed_refusal(attempts: &dyn Attempts, a: &Attempt, retaken: bool) -> Option<Redriven> {
+    let id = a.attempt_id.as_str();
+    let relock = if retaken {
+        Relock::Taken
+    } else {
+        attempts.relock(id)
+    };
+    match relock {
+        Relock::Live => None,
+        Relock::Unknown(why) => Some(Redriven::Waiting(why)),
+        Relock::Refused(why) => Some(strand(attempts, a, &why)),
+        Relock::Taken => {
+            let refused = a.asks.iter().filter(|k| k.state == "Refused").count() + 1;
+            if refused >= REFUSED_ASKS_BEFORE_STRANDING {
+                return Some(strand(
+                    attempts,
+                    a,
+                    &format!("{refused} submits were refused under a lapsed claim"),
+                ));
+            }
+            Some(match attempts.reask(id) {
+                Ok(()) => Redriven::Waiting(format!(
+                    "attempt {id}'s submit was refused under a lapsed claim; the claim is taken again and the submit asked anew"
+                )),
+                Err(e) => Redriven::Waiting(format!("attempt {id}'s submit not asked anew: {e}")),
+            })
+        }
+    }
+}
+
+fn strand(attempts: &dyn Attempts, a: &Attempt, why: &str) -> Redriven {
+    settled("stranded", attempts.strand(&a.attempt_id, why))
 }
 
 fn settled(what: &'static str, r: Result<(), String>) -> Redriven {
