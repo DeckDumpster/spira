@@ -293,6 +293,9 @@ pub fn guard(
     } else {
         let policy = (g.text_policy)().map_err(unreadable)?;
         bead::filing::amend_text(args, body, g.repo_of, &policy, &vars).and_then(|shown| {
+            if args.first().map(String::as_str) != Some("update") {
+                return Ok(shown);
+            }
             let filing = (g.policy)().map_err(|e| bead::guard::Refusal {
                 code: bead::filing::STILL_RUNNING,
                 text: format!(
