@@ -732,6 +732,8 @@ struct FakeLc {
     unholds: RefCell<Vec<String>>,
     refuse_unhold: Cell<bool>,
     waiting: RefCell<Vec<(String, String)>>,
+    /// When each waiting row entered its state.
+    since: RefCell<HashMap<String, u64>>,
     /// The live lifecycle states a re-read sees, shared with [`FakeBeads`].
     states: std::rc::Rc<RefCell<HashMap<String, String>>>,
     rejudge_reds: RefCell<Vec<String>>,
@@ -751,10 +753,16 @@ impl crate::lifecycle::Lc for FakeLc {
             .waiting
             .borrow()
             .iter()
-            .map(|(id, tip)| crate::lifecycle::Waiting {
-                repo: "spira".into(),
-                id: id.clone(),
-                tip: tip.clone(),
+            .map(|(id, tip)| {
+                let row = self.rows.borrow().get(id).cloned();
+                crate::lifecycle::Waiting {
+                    repo: "spira".into(),
+                    id: id.clone(),
+                    tip: tip.clone(),
+                    state: row.as_ref().map(|b| b.state.clone()).unwrap_or_default(),
+                    since: self.since.borrow().get(id).copied(),
+                    held: row.is_some_and(|b| !b.holds.is_empty()),
+                }
             })
             .collect())
     }
@@ -867,6 +875,7 @@ struct H {
     said: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     refs: spira_pub::refs::RefBus,
     bus: spira_pub::report::Bus,
+    sink: spira_otel::metrics::MetricsSink,
 }
 
 fn repo_row(dir: &Path, name: &str, mode: LandMode) -> RepoRow {
@@ -931,6 +940,11 @@ impl H {
             said: Default::default(),
             refs: spira_pub::refs::RefBus::off(),
             bus: spira_pub::report::Bus::Off,
+            sink: spira_otel::metrics::MetricsSink::new(
+                None,
+                "t",
+                std::time::Duration::from_secs(1),
+            ),
         }
     }
     fn bead(&self, id: &str, status: &str, labels: &[&str]) -> BeadRow {
@@ -988,6 +1002,8 @@ impl H {
             bus: self.bus.clone(),
             start: 1000,
             pid: 4242,
+            sink: self.sink.clone(),
+            landed: Default::default(),
             swept: Cell::new(0),
             swept_conflict: Cell::new(0),
             settled_from_memory: Cell::new(0),
@@ -7544,4 +7560,164 @@ fn a_matched_tip_left_behind_is_not_rebased_when_another_branch_lands() {
         h.mailbox()
     );
     assert_eq!(h.lib.count("rebase spira/sp-a "), 0);
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// The series the landing rules read
+// ──────────────────────────────────────────────────────────────────────────────
+
+fn watched(h: &mut H) -> spira_otel::metrics::fixture::Capture {
+    let cap = spira_otel::metrics::fixture::Capture::start();
+    h.sink = spira_otel::metrics::MetricsSink::new(
+        Some(&cap.addr),
+        "t",
+        std::time::Duration::from_secs(5),
+    );
+    cap
+}
+
+/// The values of `name{repo="spira"}` pushed so far, once a control push has arrived behind them.
+fn pushed(h: &H, cap: &spira_otel::metrics::fixture::Capture, name: &str) -> Vec<f64> {
+    h.sink.push(
+        &[spira_otel::metrics::Point::Gauge {
+            name: "control",
+            value: 1.0,
+        }],
+        &[],
+    );
+    let (arrived, all) = cap.wait_until(
+        |all| all.iter().any(|s| s.name == "control"),
+        std::time::Duration::from_secs(30),
+    );
+    assert!(arrived, "{all:?}");
+    all.iter()
+        .filter(|s| s.name == name)
+        .inspect(|s| assert_eq!(s.labels.get("repo").map(String::as_str), Some("spira")))
+        .map(|s| s.value)
+        .collect()
+}
+
+#[test_id(t8qt7tt)]
+#[test]
+fn a_landing_pushes_its_time_once_and_a_pass_that_lands_nothing_pushes_none() {
+    let mut h = H::new(LandMode::Push);
+    let cap = watched(&mut h);
+    h.git.tree.set(true);
+    h.closed("sp-d", "t0");
+    h.run();
+    assert!(
+        h.mailbox().contains("landed spira/sp-d\n"),
+        "{:?}",
+        h.out.lines()
+    );
+    assert_eq!(pushed(&h, &cap, "spira_landing_last_at"), [1000.0]);
+
+    let mut idle = H::new(LandMode::Push);
+    let cap = watched(&mut idle);
+    idle.run();
+    assert_eq!(
+        pushed(&idle, &cap, "spira_landing_last_at"),
+        Vec::<f64>::new()
+    );
+}
+
+#[test_id(tc3fmd9)]
+#[test]
+fn the_oldest_submitted_item_with_no_gate_is_pushed_as_the_ungated_time_else_the_pass_time() {
+    let mut h = h_worker(LandMode::Queue);
+    let cap = watched(&mut h);
+    h.closed("sp-a", "t1");
+    h.bead("sp-b", "closed", &[]);
+    *h.lc.waiting.borrow_mut() = vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())];
+    *h.lc.since.borrow_mut() = [("sp-a".to_string(), 100), ("sp-b".to_string(), 500)].into();
+    h.run();
+    assert!(h.logged("CHECK6 sp-a: spira/sp-a queued for gate-worker at t1"));
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [500.0]);
+
+    let mut gated = h_worker(LandMode::Queue);
+    let cap = watched(&mut gated);
+    gated.closed("sp-a", "t1");
+    *gated.lc.waiting.borrow_mut() = vec![("sp-a".into(), "t1".into())];
+    *gated.lc.since.borrow_mut() = [("sp-a".to_string(), 100)].into();
+    gated.run();
+    assert_eq!(
+        pushed(&gated, &cap, "spira_landing_ungated_since"),
+        [1000.0]
+    );
+}
+
+#[test_id(t03npx8)]
+#[test]
+fn a_pass_that_cannot_read_the_rows_pushes_the_last_ungated_time_and_not_its_own() {
+    let mut h = h_worker(LandMode::Queue);
+    let cap = watched(&mut h);
+    h.bead("sp-b", "closed", &[]);
+    *h.lc.waiting.borrow_mut() = vec![("sp-b".into(), "t2".into())];
+    *h.lc.since.borrow_mut() = [("sp-b".to_string(), 500)].into();
+    h.run();
+    h.clock.t.set(5000);
+    *h.lc.down.borrow_mut() = Some("store down".into());
+    h.run();
+    assert_eq!(
+        pushed(&h, &cap, "spira_landing_ungated_since"),
+        [500.0, 500.0]
+    );
+}
+
+#[test_id(txkbwd5)]
+#[test]
+fn an_item_backed_off_or_with_a_gate_running_is_not_ungated_and_one_whose_back_off_ended_is() {
+    let mut h = h_worker(LandMode::Queue);
+    let cap = watched(&mut h);
+    h.bead("sp-b", "closed", &[]);
+    h.bead("sp-c", "closed", &[]);
+    h.bead("sp-d", "closed", &[]);
+    *h.lc.waiting.borrow_mut() = vec![
+        ("sp-b".into(), "t2".into()),
+        ("sp-c".into(), "t3".into()),
+        ("sp-d".into(), "t4".into()),
+    ];
+    *h.lc.since.borrow_mut() = [
+        ("sp-b".to_string(), 100),
+        ("sp-c".to_string(), 200),
+        ("sp-d".to_string(), 300),
+    ]
+    .into();
+    let files = Files::new(&h.s.run);
+    files.back_off("spira/sp-b", "t2", 2000);
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    q.enqueue(&crate::gateq::Job::new(
+        "spira",
+        "spira/sp-c",
+        "sp-c",
+        "t3",
+        false,
+    ))
+    .unwrap();
+    q.claim(0).unwrap();
+    h.run();
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [300.0]);
+
+    h.clock.t.set(2500);
+    h.run();
+    let all = pushed(&h, &cap, "spira_landing_ungated_since");
+    assert_eq!(all.last(), Some(&100.0), "{all:?}");
+}
+
+#[test_id(tzuyo3y)]
+#[test]
+fn an_item_the_pass_landed_is_not_the_oldest_ungated_item() {
+    let mut h = H::new(LandMode::Push);
+    let cap = watched(&mut h);
+    h.git.tree.set(true);
+    h.closed("sp-d", "t0");
+    *h.lc.waiting.borrow_mut() = vec![("sp-d".into(), "t0".into())];
+    *h.lc.since.borrow_mut() = [("sp-d".to_string(), 100)].into();
+    h.run();
+    assert!(
+        h.mailbox().contains("landed spira/sp-d\n"),
+        "{:?}",
+        h.out.lines()
+    );
+    assert_eq!(pushed(&h, &cap, "spira_landing_ungated_since"), [1000.0]);
 }

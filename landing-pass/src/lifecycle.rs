@@ -5,11 +5,25 @@
 use spira_store::lc_call::LcClient;
 
 /// A SUBMITTED or CERTIFIED row, as far as the pass needs it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Waiting {
     pub repo: String,
     pub id: String,
     pub tip: String,
+    pub state: String,
+    /// When the row entered its state, epoch seconds.
+    pub since: Option<u64>,
+    pub held: bool,
+}
+
+/// Whether a list row carries a hold: `holds` is a JSON array or a string holding one.
+fn has_hold(row: &serde_json::Value) -> bool {
+    match &row["holds"] {
+        serde_json::Value::Array(a) => !a.is_empty(),
+        serde_json::Value::String(s) => serde_json::from_str::<Vec<serde_json::Value>>(s)
+            .map_or(!s.is_empty(), |a| !a.is_empty()),
+        _ => false,
+    }
 }
 
 /// A red gate verdict as the machine records it. `deny` names the deny list it was judged under.
@@ -162,6 +176,11 @@ impl Lc for RealLc {
                     repo: r["repo"].as_str().unwrap_or_default().to_string(),
                     id: r["bead_id"].as_str()?.to_string(),
                     tip: tip.to_string(),
+                    state: r["state"].as_str().unwrap_or_default().to_string(),
+                    since: r["since"]
+                        .as_u64()
+                        .or_else(|| r["since"].as_str().and_then(|t| t.parse().ok())),
+                    held: has_hold(r),
                 })
             })
             .collect())

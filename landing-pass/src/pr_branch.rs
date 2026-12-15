@@ -770,6 +770,7 @@ mod tests {
                     repo: "spira".into(),
                     id: "sp-a".into(),
                     tip: tip.clone(),
+                    ..Default::default()
                 })
                 .collect())
         }

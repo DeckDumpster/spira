@@ -57,6 +57,9 @@ pub struct Pass<'a> {
     pub files: Files,
     pub start: u64,
     pub pid: u32,
+    pub sink: spira_otel::metrics::MetricsSink,
+    /// The beads this pass landed, whose rows the pass's one read still shows waiting.
+    pub landed: RefCell<HashSet<String>>,
     /// The sweep's own meter (law-take-the-simple-fix-with-a-meter).
     pub swept: Cell<u64>,
     pub swept_conflict: Cell<u64>,
@@ -358,11 +361,50 @@ impl<'a> Pass<'a> {
                 Err(e) => self.log(&format!("landing: {e}")),
             }
         }
+        self.push_ungated();
         self.log(&format!(
             "landing: pass complete — {} branch(es) seen, {} movement(s){sweep}",
             self.out.branches(),
             self.out.moved()
         ));
+    }
+
+    /// Pushes, for each repository the pass walks, when its oldest SUBMITTED item with no gate
+    /// entered SUBMITTED, else the pass's time. A pass that cannot read the rows pushes the last
+    /// time pushed again, so the age keeps growing.
+    fn push_ungated(&self) {
+        let now = self.clock.now();
+        let queue = self.gate_queue();
+        let repos = || {
+            self.repos
+                .iter()
+                .filter(|r| r.mode != LandMode::Pr && r.path.join(".git").exists())
+        };
+        for repo in repos() {
+            let at = match self.lc_waiting() {
+                Ok(rows) => rows
+                    .iter()
+                    .filter(|w| w.repo == repo.name && w.state == "SUBMITTED" && !w.held)
+                    .filter(|w| !self.landed.borrow().contains(&w.id))
+                    .filter(|w| {
+                        let br = format!("spira/{}", w.id);
+                        queue.find(&repo.name, &br, &w.tip).is_none()
+                            && self
+                                .files
+                                .backoff(&br)
+                                .is_none_or(|(tip, until)| tip != w.tip || until <= now)
+                    })
+                    .map(|w| w.since.unwrap_or(now))
+                    .min()
+                    .unwrap_or(now),
+                Err(_) => match self.files.last_ungated(&repo.name) {
+                    Some(last) => last,
+                    None => continue,
+                },
+            };
+            self.files.note_ungated(&repo.name, at);
+            crate::telemetry::ungated_since(&self.sink, &repo.name, at);
+        }
     }
 
     /// Keeps a back-off only while a gate can still be asked of its bead: SUBMITTED, or REWORK,

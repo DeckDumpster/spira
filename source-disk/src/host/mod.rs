@@ -11,6 +11,7 @@ mod disk;
 mod drift;
 mod failed_units;
 pub mod landing;
+mod landing_waiting;
 mod leftovers;
 mod liveness;
 mod oom;

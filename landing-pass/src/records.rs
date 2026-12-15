@@ -348,6 +348,24 @@ impl Files {
         let _ = fs::remove_file(self.unrounded_file(branch));
     }
 
+    fn ungated_file(&self, repo: &str) -> PathBuf {
+        self.run.join("ungated-since").join(branch_key(repo))
+    }
+
+    /// The ungated time last pushed for `repo`.
+    pub fn last_ungated(&self, repo: &str) -> Option<u64> {
+        fs::read_to_string(self.ungated_file(repo))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    pub fn note_ungated(&self, repo: &str, at: u64) {
+        let _ = fs::create_dir_all(self.run.join("ungated-since"));
+        let _ = atomic_write(&self.ungated_file(repo), &format!("{at}\n"));
+    }
+
     /// Note that the gate could not judge `branch` at `tip` for want of the host's room.
     pub fn back_off(&self, branch: &str, tip: &str, until: u64) {
         let _ = fs::create_dir_all(self.run.join("gate-backoff"));

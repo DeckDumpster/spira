@@ -2757,7 +2757,8 @@ mod store_tests {
             Ok(vec![crate::lifecycle::Waiting {
                 repo: "r".into(),
                 id: "sp-a".into(),
-                tip: "t1".into()
+                tip: "t1".into(),
+                ..Default::default()
             }])
         );
         assert_eq!(
