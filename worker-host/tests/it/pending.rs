@@ -345,3 +345,33 @@ fn an_attempt_owed_no_result_whose_invocation_ended_settles_on_ended_as_before()
     assert_ne!(rig.show(&id)["state"], "PENDING");
     assert!(holds(&rig).is_empty());
 }
+
+#[test_id(tn7x2gb)]
+#[test]
+fn an_owed_attempt_cancelled_while_its_session_ran_settles_cancelled_on_ended_and_is_never_pending()
+{
+    let rig = rig();
+    let r = repos(&rig);
+    let id = owed(&rig);
+    rig.ok(&["cancel-attempt", &id]);
+    rig.adapter_says("ended");
+    rig.answer("sync-answer", "unreachable");
+    rig.answer("tip-answer", &r.tip);
+    let done = rig.pass();
+    assert_eq!(
+        done.steps,
+        [(id.clone(), "cancelled".to_string())],
+        "{done:?}"
+    );
+    assert_eq!(rig.show(&id)["state"], "CANCELLED");
+    assert!(!holds(&rig).contains(&"result-owed".to_string()));
+    assert_eq!(branch_tip(&r), r.base);
+    assert_eq!(releases(&rig, &id), 1);
+    assert!(
+        !std::fs::read_to_string(rig.adapter_dir().join("verbs"))
+            .unwrap_or_default()
+            .lines()
+            .any(|v| v == "sync" || v == "tip"),
+        "a cancelled attempt asks nothing of the adapter's result"
+    );
+}

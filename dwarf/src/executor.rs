@@ -150,6 +150,7 @@ impl AttemptLink {
         if held.code == 0 {
             return Ok(());
         }
+        let _ = self.move_to("disown-attempt", &[]);
         Err(format!(
             "{bead} not held for its result: spira-lc exited {}: {}",
             held.code,
@@ -814,7 +815,12 @@ impl AdapterLauncher {
                     stop.hold_result_pending(&why);
                     rc
                 }
-                _ => self.lost(stop, &request, &why),
+                other => {
+                    if let Some(a) = other {
+                        a.disowned(&self.place.bead);
+                    }
+                    self.lost(stop, &request, &why)
+                }
             },
         }
     }

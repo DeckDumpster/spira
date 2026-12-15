@@ -50,6 +50,8 @@ struct Seen {
     verbs_at_record: Option<Vec<String>>,
     /// The store refuses to record an executor: the attempt is terminal.
     refuse_record: bool,
+    /// The store refuses this verb with exit 3.
+    refuse_verb: Option<&'static str>,
     /// The store refuses to record a placement.
     refuse_place: bool,
     /// The adapter verbs already run when the attempt's placement was recorded.
@@ -303,6 +305,12 @@ fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path, adapter: &Path) {
                 .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
             return;
         }
+    }
+    if s.refuse_verb.is_some_and(|v| line.contains(v)) {
+        let why = "refused: the attempt cannot take the move";
+        let _ = (&stream)
+            .write_all(format!("{{\"exit_code\":3,\"len\":{}}}\n{why}", why.len()).as_bytes());
+        return;
     }
     let _ = (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok");
 }
@@ -860,4 +868,17 @@ fn a_synced_result_is_recorded_synced_with_the_tip_the_adapter_names_and_is_neve
         .iter()
         .any(|l| l.contains("tip-attempt") && l.contains(&"a".repeat(40))));
     assert!(!called(&rig, "pend-attempt"));
+}
+
+#[test_id(t0z8qpl)]
+#[test]
+fn a_result_that_cannot_be_recorded_pending_is_disowned_before_the_session_is_lost() {
+    let rig = Rig::new().under_attempt("at-00000007");
+    rig.answer("sync-answer", "unreachable");
+    rig.seen.lock().unwrap().refuse_verb = Some("pend-attempt");
+    let stop = Stop::default();
+    rig.run(Where::Registered, "work", &stop);
+    assert!(stop.executor_failure().is_some());
+    assert_eq!(stop.result_pending(), None);
+    assert!(called(&rig, "disown-attempt") && called(&rig, "unhold"));
 }
