@@ -1,0 +1,2 @@
+# The rule fires once spira_landing_waiting has no sample for its bound.
+samples = []
