@@ -26,6 +26,30 @@ pub struct Ports {
     pub say: Say,
     /// The store holding the last comment seen on each review; a verb that needs none runs without.
     pub store: Result<LcClient, String>,
+    /// The windows an approval's duties run from; read only when a verb opens them.
+    pub windows: Result<Windows, String>,
+}
+
+/// Seconds after an approval that its file duty and its land duty fall due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Windows {
+    pub file_secs: u64,
+    pub land_secs: u64,
+}
+
+impl Windows {
+    pub fn configured(cfg: impl Fn(&str) -> Result<String, String>) -> Result<Windows, String> {
+        let secs = |key: &str| {
+            cfg(key)?
+                .trim()
+                .parse::<u64>()
+                .map_err(|e| format!("{key}: {e}"))
+        };
+        Ok(Windows {
+            file_secs: secs("SPIRA_DESIGN_FILE_WITHIN_SECS")?,
+            land_secs: secs("SPIRA_DESIGN_LAND_WITHIN_SECS")?,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -58,7 +82,7 @@ fn margin_surface() -> String {
     review::MARGIN.into()
 }
 
-const HELP: &str = "design-review — put a brain design page in front of the operator and say what became of it on review/<key>\n\n  post    --page <path under the wiki>   post the page to Margin (cover note on stdin the first time), or its new text as a new version\n  post    --page <path> --doc <link>     open it for review in a claude.ai doc (the ask on stdin the first time)\n  reply   --page <path> --thread <id>    answer a Margin thread with stdin\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the review (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed [--last-comment <id>|--no-comments]   execute the verdict; a doc review needs the comment read\n  close   --page <path>                  close a Margin review\n  status                                 one line per posted page\n";
+const HELP: &str = "design-review — put a brain design page in front of the operator and say what became of it on review/<key>\n\n  post    --page <path under the wiki>   post the page to Margin (cover note on stdin the first time), or its new text as a new version\n  post    --page <path> --doc <link>     open it for review in a claude.ai doc (the ask on stdin the first time)\n  reply   --page <path> --thread <id>    answer a Margin thread with stdin\n  comment --page <path> --id <comment> --author <who> --anchor <text>   publish a comment read off the review (comment on stdin)\n  seen    --page <path>                  the last comment recorded for the review, or none\n  verdict --page <path> --approved|--closed [--last-comment <id>|--no-comments]   execute the verdict; a doc review needs the comment read\n  owe     --page <path>                  open the file and land duties for a page already approved\n  close   --page <path>                  close a Margin review\n  status                                 one line per posted page\n";
 
 /// A page's review id: its topic `review/<key>` and its record's file name.
 pub fn key(page: &str) -> String {
@@ -236,6 +260,9 @@ const VERBS: &[(&str, Verb)] = &[
             &["--approved", "--closed", "--no-comments"],
         )
         .map(|f| verdict(&f, ports))
+    }),
+    ("owe", |argv, ports| {
+        flags("owe", argv, &["--page"], &[]).map(|f| owe(f.get("--page"), ports))
     }),
     ("close", |argv, ports| {
         flags("close", argv, &["--page"], &[]).map(|f| close(f.get("--page"), ports))
@@ -570,7 +597,123 @@ fn verdict(f: &Flags, ports: &Ports) -> Outcome {
     } else {
         None
     };
+    if kind == review::APPROVED {
+        if let Err(e) = owe_pair(&r, ports) {
+            return refuse(
+                1,
+                &format!(
+                    "{}: the approval's duties were not opened: {e}; run it again",
+                    r.page
+                ),
+            );
+        }
+    }
     end(r, kind, read.as_deref(), ports)
+}
+
+const STATES: [&str; 4] = ["WAITING", "DUE", "DONE", "WITHDRAWN"];
+
+fn civil_date(epoch_secs: u64) -> String {
+    let z = (epoch_secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Whether a duty opened at or after `since` already starts `lead`, in any state.
+fn already_owed(lead: &str, since: u64, ports: &Ports) -> Result<bool, String> {
+    for state in STATES {
+        let mut after: Option<String> = None;
+        loop {
+            let mut argv = vec!["list-duties", "--owner", OWNER, "--state", state];
+            if let Some(a) = after.as_deref() {
+                argv.extend(["--after", a]);
+            }
+            let page: serde_json::Value = serde_json::from_str(&store_call(ports, &argv)?)
+                .map_err(|e| format!("list-duties: {e}"))?;
+            let rows = page["duties"].as_array().map_or(&[][..], Vec::as_slice);
+            if rows.iter().any(|d| {
+                d["text"].as_str().is_some_and(|t| t.starts_with(lead))
+                    && d["opened_at"].as_u64().is_some_and(|at| at >= since)
+            }) {
+                return Ok(true);
+            }
+            match page["next"].as_str() {
+                Some(next) => after = Some(next.to_string()),
+                None => break,
+            }
+        }
+    }
+    Ok(false)
+}
+
+const OWNER: &str = "concierge";
+
+/// Opens the file duty and the land duty of an approval, each owed to the operator and closed
+/// only on his grant, skipping one this approval already opened. Answers the ids it opened.
+fn owe_pair(r: &Record, ports: &Ports) -> Result<Vec<String>, String> {
+    let windows = ports.windows.as_ref().map_err(Clone::clone)?;
+    let now = ports.clock.now_ms() / 1000;
+    let since = r.posted_at_ms / 1000;
+    let date = civil_date(now);
+    let mut opened = vec![];
+    for (verb, within) in [("File", windows.file_secs), ("Land", windows.land_secs)] {
+        let lead = format!("{verb} every item of {} (approved ", r.page);
+        if already_owed(&lead, since, ports)? {
+            continue;
+        }
+        let text = format!("{lead}{date})");
+        let deadline = (now + within).to_string();
+        let made = store_call(
+            ports,
+            &[
+                "create-duty",
+                "--owner",
+                OWNER,
+                "--deadline",
+                &deadline,
+                "--text",
+                &text,
+                "--owed-to",
+                "operator",
+                "--done-on-grant",
+            ],
+        )?;
+        let id = serde_json::from_str::<serde_json::Value>(&made)
+            .ok()
+            .and_then(|d| d["duty_id"].as_str().map(str::to_string))
+            .ok_or_else(|| format!("create-duty answered no duty: {made}"))?;
+        opened.push(id);
+    }
+    Ok(opened)
+}
+
+/// Opens the pair for a page whose record is already approved, due from now.
+fn owe(page: Option<&String>, ports: &Ports) -> Outcome {
+    let r = match recorded(page, ports) {
+        Ok(r) => r,
+        Err(o) => return o,
+    };
+    if r.state != review::APPROVED {
+        return refuse(
+            2,
+            &format!(
+                "{} is {}, not approved; only an approval is owed",
+                r.page, r.state
+            ),
+        );
+    }
+    match owe_pair(&r, ports) {
+        Ok(ids) if ids.is_empty() => out(format!("{} already has its duties\n", r.page)),
+        Ok(ids) => out(ids.iter().map(|i| format!("{i}\n")).collect()),
+        Err(e) => refuse(1, &format!("{}: the duties were not opened: {e}", r.page)),
+    }
 }
 
 /// Ends a review: its Margin collection closed, the verdict said, the record kept.

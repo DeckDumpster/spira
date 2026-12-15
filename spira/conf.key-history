@@ -935,3 +935,5 @@ testenv_fixture_security
 metrics_alert_path_ping_url
 metrics_concierge_reading_ping_url
 metrics_escalation_url
+design_file_within_secs
+design_land_within_secs
