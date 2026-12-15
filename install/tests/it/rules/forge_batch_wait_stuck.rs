@@ -23,10 +23,16 @@ fn forge_batch_wait_stuck(d: &Drill) {
     };
     let on = |wait: &'static str| [("repo", "spira"), ("wait", wait)];
 
-    for (wait, bound) in [("ci_not_started", 600), ("auto_merge", 600), ("ci_run", 10800)] {
+    const WAIT_BOUND: u64 = 600;
+    const RUN_BOUND: u64 = 10800;
+    for (wait, bound) in [
+        ("ci_not_started", WAIT_BOUND),
+        ("auto_merge", WAIT_BOUND),
+        ("ci_run", RUN_BOUND),
+    ] {
         pushed(wait, bound + 60).fires(UID, &on(wait), RUNBOOK);
         pushed(wait, bound - 60).quiet(UID, &format!("{wait} inside its bound"));
     }
-    pushed("ci_run", 3600).quiet(UID, "a run is not paged at the bound of a wait with nothing in progress");
+    pushed("ci_run", WAIT_BOUND + 60).quiet(UID, "a run is not paged at the bound of a wait with nothing in progress");
     d.set().quiet(UID, "no series, no wait");
 }

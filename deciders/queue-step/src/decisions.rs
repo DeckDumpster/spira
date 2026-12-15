@@ -1374,6 +1374,8 @@ fn a_failed_run_listing_never_has_ci_started_and_is_read_again_spaced_by_the_fai
     let first = w.look(&Carry::default(), T0);
     assert_eq!(kind(&first.carry), Some(WaitKind::CiNotStarted));
     assert_eq!(first.next_wake_ms, Some(T0 + BOUND));
+    let planned = w.turn(observed(&w.snap), &first.carry, T0 + BOUND);
+    assert_eq!(names(&planned), [FORGE_READ], "the look reads the forge again");
     let due = w.look(&first.carry, T0 + BOUND);
     assert!(names(&due).is_empty(), "{:?}", due.effects);
     assert_eq!(
@@ -1435,6 +1437,8 @@ fn a_green_batch_armed_for_auto_merge_is_settled_by_the_queue_when_its_wait_pass
     let due = armed.look(&first.carry, T0 + BOUND);
     assert_eq!(names(&due), [PUSH]);
     assert_eq!(waiting(&due.carry).since_ms, T0);
+    let pushed = armed.answer(only(&due, PUSH), ok(), &due.carry, T0 + BOUND + 1);
+    assert_eq!(names(&pushed), [LAND], "the push reaches the landing");
     let moved = armed.clone().base_moved();
     let first = moved.look(&Carry::default(), T0);
     assert!(names(&first).is_empty(), "a moved base waits the bound too");
@@ -1489,4 +1493,32 @@ fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_never_h
     let hand = no_run().round(&[("owner", "concierge")]);
     let d = hand.look(&Carry::default(), T0);
     assert_eq!(waiting(&d.carry).kind, None);
+}
+
+#[test_id(toy96lv)]
+#[test]
+fn the_bounds_move_with_the_pinned_keys_and_not_with_the_defaults() {
+    let pin = |pairs: &[(&str, &str)]| {
+        Config::new(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    };
+    let mut w = no_run();
+    w.config = pin(&[("SPIRA_QUEUE_WAIT_ACT_SEC", "30")]);
+    let first = w.look(&Carry::default(), T0);
+    assert_eq!(first.next_wake_ms, Some(T0 + 30_000));
+    assert_eq!(names(&w.look(&first.carry, T0 + 30_000)), [DISPATCH]);
+
+    let mut w = World::new("queue.local")
+        .said("OPEN", Some("pending"))
+        .run(Some(1_000), None);
+    w.config = pin(&[
+        ("SPIRA_QUEUE_CI_MAXSEC", "100"),
+        ("SPIRA_QUEUE_CI_IDLE_SEC", "10"),
+    ]);
+    assert_eq!(names(&w.look(&Carry::default(), 1_099_000)), Vec::<&str>::new());
+    assert_eq!(names(&w.look(&Carry::default(), 1_100_000)), [CANCEL_RUNS]);
 }

@@ -48,10 +48,14 @@ fn push(sink: &MetricsSink, waits: &[(String, &'static str, u64)], at: SystemTim
 /// The pass's own push, over the carry the scheduler holds for `queue.step`; a carry that cannot
 /// be read pushes nothing.
 pub fn push_for(env: &Env) {
+    let key = |name: &str| {
+        (env.cfg)(name).inspect_err(|e| eprintln!("source-disk: {SERIES}: {e}"))
+        // loop-safe: no event loop here
+    };
     let (Ok(endpoint), Ok(run), Ok(socket)) = (
-        (env.cfg)("SPIRA_METRICS_ENDPOINT"),
-        (env.cfg)("SPIRA_RUN"),
-        (env.cfg)("SPIRA_RUNTIME_SOCKET"),
+        key("SPIRA_METRICS_ENDPOINT"),
+        key("SPIRA_RUN"),
+        key("SPIRA_RUNTIME_SOCKET"),
     ) else {
         return;
     };
