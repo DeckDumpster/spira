@@ -32,6 +32,8 @@ struct Counters {
     tasks: BTreeMap<Key, Counts>,
     reads: BTreeMap<String, ReadCounts>,
     gate_max: BTreeMap<String, Duration>,
+    slow: BTreeMap<String, u64>,
+    connect_max: Duration,
 }
 
 /// Reads the store ended at its limit, reads that ran past it without being ended, and reads a WAL restart's gate hold ended.
@@ -48,6 +50,8 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
     tasks: BTreeMap::new(),
     reads: BTreeMap::new(),
     gate_max: BTreeMap::new(),
+    slow: BTreeMap::new(),
+    connect_max: Duration::ZERO,
 });
 
 /// Child processes started by lc-serve requests, by verb, caller and task; expected 0.
@@ -60,6 +64,11 @@ pub const READS_ENDED: &str = "spira_lc_reads_ended";
 pub const READS_OVERRAN: &str = "spira_lc_reads_overran";
 /// Reads a WAL restart's hold of the read gate used the whole limit of, by verb; expected 0.
 pub const READS_ENDED_BY_RESET: &str = "spira_lc_reads_ended_by_reset";
+
+/// Statements over `SPIRA_SLOW_QUERY_MS`, by statement shape; a shape carries no literal.
+pub const SLOW_STATEMENTS: &str = "spira_lc_slow_statements";
+/// The longest Dolt connect since the last push, in seconds.
+pub const CONNECT_SECONDS: &str = "spira_lc_connect_seconds";
 
 /// The longest wait at the store's read gate by one request of a verb, per push interval.
 pub const GATE_WAIT_MAX_SECONDS: &str = "spira_lc_gate_wait_max_seconds";
@@ -685,6 +694,60 @@ fn series_since(
     out
 }
 
+fn slow_series_since(
+    c: &Counters,
+    pushed: &BTreeMap<String, u64>,
+    at: std::time::SystemTime,
+) -> Vec<spira_otel::metrics::Series> {
+    c.slow
+        .iter()
+        .filter_map(|(shape, &n)| {
+            let moved = n - pushed.get(shape).copied().unwrap_or_default();
+            (moved > 0).then(|| spira_otel::metrics::Series {
+                name: SLOW_STATEMENTS.into(),
+                value: moved as f64,
+                labels: vec![("shape".to_string(), shape.clone())],
+                at,
+            })
+        })
+        .collect()
+}
+
+/// Pushes the statements over the slow limit since the last push, by shape; `pushed` advances
+/// only when the push succeeds.
+pub fn push_slow_statements(
+    sink: &spira_otel::metrics::MetricsSink,
+    pushed: &mut BTreeMap<String, u64>,
+) {
+    let Ok(c) = COUNTERS.lock() else { return };
+    let (series, now) = (
+        slow_series_since(&c, pushed, std::time::SystemTime::now()),
+        c.slow.clone(),
+    );
+    drop(c);
+    if !series.is_empty() && sink.try_push_series(&series).is_ok() {
+        *pushed = now;
+    }
+}
+
+fn take_connect_series(at: std::time::SystemTime) -> Option<spira_otel::metrics::Series> {
+    let mut c = COUNTERS.lock().ok()?;
+    let longest = std::mem::take(&mut c.connect_max);
+    (!longest.is_zero()).then(|| spira_otel::metrics::Series {
+        name: CONNECT_SECONDS.into(),
+        value: longest.as_secs_f64(),
+        labels: Vec::new(),
+        at,
+    })
+}
+
+/// Pushes the longest connect since the last push, and forgets it.
+pub fn push_connect_seconds(sink: &spira_otel::metrics::MetricsSink) {
+    if let Some(series) = take_connect_series(std::time::SystemTime::now()) {
+        let _ = sink.try_push_series(&[series]);
+    }
+}
+
 fn read_series_since(
     c: &Counters,
     pushed: &BTreeMap<String, ReadCounts>,
@@ -1047,6 +1110,18 @@ pub fn record(took: Duration, sql: &str) {
 
 /// A statement's line; `lost` when its connection was lost under it.
 pub fn record_statement(took: Duration, sql: &str, lost: bool) {
+    log_statement(took, sql, lost, true);
+}
+
+/// A Dolt connect that took `took`: held for the next push, and a line when it was over the limit.
+pub fn connected(took: Duration) {
+    if let Ok(mut c) = COUNTERS.lock() {
+        c.connect_max = c.connect_max.max(took);
+    }
+    log_statement(took, "CONNECT", false, false);
+}
+
+fn log_statement(took: Duration, sql: &str, lost: bool, counted: bool) {
     let unreachable =
         lost || state_store::phases::current().is_some_and(|r| r.content_unreachable());
     let verb = VERB.with(|v| v.borrow().clone());
@@ -1064,13 +1139,19 @@ pub fn record_statement(took: Duration, sql: &str, lost: bool) {
     } else {
         caller
     };
+    let restart = began_restarting(took);
+    if counted && !restart && !unreachable && threshold().is_ok_and(|limit| took >= limit) {
+        if let Ok(mut c) = COUNTERS.lock() {
+            *c.slow.entry(shape(sql)).or_default() += 1;
+        }
+    }
     append_with(
         took,
         &verb,
         &caller,
         sql,
         &unreachable_field(unreachable),
-        began_restarting(took),
+        restart,
     );
 }
 
@@ -1574,6 +1655,57 @@ mod tests {
     #[test]
     fn digits_inside_identifiers_survive() {
         assert!(shape("SELECT a1 FROM t2").contains("a1 FROM t2"));
+    }
+
+    #[test_id(tm3hhpi)]
+    #[test]
+    fn statements_over_the_limit_are_counted_by_shape_without_literals_and_fast_ones_are_not() {
+        let d = testkit::TempDir::new("slow-count");
+        let log = d.join("s.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        set_threshold_ms(1000);
+        set_verb("list");
+        set_caller("spira-lc");
+        let sql = |id: &str| format!("SELECT * FROM slowcount_probe WHERE bead_id = '{id}'");
+        record(Duration::from_millis(1500), &sql("sp-aaa"));
+        record(Duration::from_millis(2500), &sql("sp-bbb"));
+        record(Duration::from_millis(5), &sql("sp-ccc"));
+        let want = shape(&sql("x"));
+        let pushed = BTreeMap::new();
+        let c = COUNTERS.lock().unwrap();
+        let got = slow_series_since(&c, &pushed, std::time::SystemTime::now());
+        let mine: Vec<_> = got
+            .iter()
+            .filter(|s| s.labels.iter().any(|(_, v)| v.contains("slowcount_probe")))
+            .collect();
+        assert_eq!(mine.len(), 1, "{got:?}");
+        assert_eq!(mine[0].name, SLOW_STATEMENTS);
+        assert_eq!(mine[0].value, 2.0);
+        assert_eq!(mine[0].labels, [("shape".to_string(), want)]);
+        assert!(
+            !mine[0].labels[0].1.contains("sp-"),
+            "no literal in the label"
+        );
+        let pushed = c.slow.clone();
+        assert!(
+            slow_series_since(&c, &pushed, std::time::SystemTime::now()).is_empty(),
+            "nothing moved, nothing pushed"
+        );
+    }
+
+    #[test_id(t2le5jq)]
+    #[test]
+    fn a_connect_is_held_with_its_time_and_logged_when_over_the_limit() {
+        let d = testkit::TempDir::new("slow-connect");
+        let log = d.join("s.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        set_threshold_ms(1000);
+        connected(Duration::from_millis(1500));
+        let series = take_connect_series(std::time::SystemTime::now()).expect("a connect was held");
+        assert!(series.value >= 1.5, "{series:?}");
+        let line = std::fs::read_to_string(&log).unwrap();
+        let f: Vec<&str> = line.trim_end().split('\t').collect();
+        assert_eq!((f[3], f[4]), ("1500", "CONNECT"));
     }
 
     #[test_id(tgjfas4)]
