@@ -27,7 +27,8 @@ const TOPIC: &str = "run/widgets/deploy.yml";
 const NOW: u64 = 1_000_000;
 
 /// The forge's runs by id, their jobs by run id, annotations and logs by job id, and its tags; the
-/// first `failing` run reads do not answer, nor does a read listed in `unreadable` (`jobs`, `log`).
+/// first `failing` run reads do not answer, nor does a read listed in `unreadable` (`jobs`, `log`,
+/// and `annotations`, which fails once).
 #[derive(Default)]
 struct Forge {
     runs: Mutex<BTreeMap<u64, Value>>,
@@ -51,6 +52,9 @@ impl RunReader for Forge {
     }
 
     fn annotations(&self, _: &str, job: u64) -> Result<Value, String> {
+        if self.unreadable.lock().unwrap().remove("annotations") {
+            return Err("status code 502".into());
+        }
         let held = self.annotations.lock().unwrap().get(&job).cloned();
         Ok(held.unwrap_or(json!([])))
     }
@@ -1064,4 +1068,38 @@ fn a_suites_dispatch_and_a_branch_push_publish_no_release_event() {
         ["run/widgets/gate.yml"],
         "the suites dispatch keeps its own value"
     );
+}
+
+#[test_id(tz0v5aj)]
+#[test]
+fn a_release_run_the_forge_cannot_be_read_for_stays_owed_and_is_published_once_on_a_later_delivery()
+{
+    let rig = Rig::new();
+    rig.forge_holds(finished_run(
+        130,
+        "workflow_dispatch",
+        "gate.yml",
+        "main",
+        "failure",
+    ));
+    rig.jobs_of(
+        130,
+        vec![job(1301, "cut", "failure", vec![step("Cut", "failure")])],
+    );
+    rig.annotated(
+        1301,
+        vec![notice(json!({"kind": "cut"})), failure("cut refused")],
+    );
+    rig.forge.unreadable.lock().unwrap().insert("annotations");
+    let mut sub = rig.releases();
+    let (_rt, addr) = rig.serve();
+
+    rig.deliver_run(addr, "acme/widgets", 130, "workflow_dispatch");
+    let push = json!({"repository": {"full_name": "acme/widgets"}});
+    deliver(addr, "p1", "push", push.to_string().as_bytes());
+    deliver(addr, "p2", "push", push.to_string().as_bytes());
+
+    let event = only(said_until(&mut sub, 130), "release-run/widgets/gate.yml");
+    assert_eq!(event["error"], "cut refused");
+    assert_eq!(rig.counts.of(Reason::RunUnread), 1);
 }

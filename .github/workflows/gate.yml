@@ -144,14 +144,15 @@ jobs:
     outputs:
       suites: ${{ steps.sel.outputs.suites }}
     steps:
+      - name: State the release run
+        # First, so a cut whose checkout fails still carries it; the release-run event reads
+        # this typed notice (forge-wakes.md).
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cut }}
+        run: echo '::notice title=spira-release::{"kind":"cut"}'
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: State the release run
-        # The Concierge's release-run event reads this typed notice; see forge-wakes.md.
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cut }}
-        run: echo '::notice title=spira-release::{"kind":"cut"}'
       - name: Select suites
         id: sel
         run: |

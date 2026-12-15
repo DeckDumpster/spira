@@ -62,9 +62,6 @@ pub const ISSUES: &str = "issue/+/+";
 /// Each workflow's latest finished `workflow_dispatch` run, on `run/<repo>/<workflow>`, retained:
 /// `{run, workflow, conclusion, url, branch, sha, actor, at}`.
 pub const RUNS: &str = "run/+/+";
-/// Each release run's latest finish, on `release-run/<repo>/<workflow>`, retained: `{run, workflow,
-/// repository, conclusion, url, version, outcome, kind, done, idle, job, step, error, unread, summary, at}`.
-pub const RELEASE_RUNS: &str = "release-run/#";
 
 /// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
 pub const DENY_LIST: &str = "registry/denylist";

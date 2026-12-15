@@ -26,12 +26,16 @@ fn stated(annotations: &Value) -> Option<Map<String, Value>> {
         .cloned()
 }
 
-/// The last line a step printed before the runner reported its exit, or the last line of the log.
+/// The last line printed before the runner reported its exit, or before the post steps begin, or
+/// else the last line of the log.
 pub fn last_printed(log: &str) -> Option<String> {
     let lines: Vec<&str> = log.lines().map(untimed).collect();
     let end = lines
         .iter()
-        .position(|l| l.starts_with("##[error]") && l.contains(RUNNER_EXIT))
+        .position(|l| {
+            l.starts_with("##[group]Post ")
+                || (l.starts_with("##[error]") && l.contains(RUNNER_EXIT))
+        })
         .unwrap_or(lines.len());
     lines[..end]
         .iter()
