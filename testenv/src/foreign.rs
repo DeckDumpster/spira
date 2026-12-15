@@ -107,7 +107,7 @@ pub struct Decl {
     pub tier: BTreeMap<String, Tier>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shots {
     pub argv: Vec<String>,

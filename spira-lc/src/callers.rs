@@ -619,6 +619,11 @@ pub(crate) fn s(row: &Value, k: &str) -> String {
     }
 }
 
+fn held_for_match(v: &Value) -> bool {
+    let held = holds_of(v.get("bead").and_then(|b| b.get("holds")));
+    held.iter().any(|h| h == HoldKind::IssueMatch.as_str())
+}
+
 pub(crate) fn bead_field(v: &Value, k: &str) -> String {
     v.get("bead").map(|b| s(b, k)).unwrap_or_default()
 }
@@ -807,6 +812,7 @@ fn hold_cause(k: HoldKind) -> HoldCause {
         HoldKind::Ask => HoldCause::OperatorQuestion,
         HoldKind::Wait => HoldCause::UnlandedBlocker,
         HoldKind::Manual => HoldCause::ManualHold,
+        HoldKind::IssueMatch => HoldCause::Verification,
     }
 }
 
@@ -1704,6 +1710,15 @@ fn reopen(m: &mut dyn Machine, id: &str, cause: &str, actor: &str, v: &Value) ->
                 return refuse("a live round holds it (BATCHED); the round's verdict decides — only an eject returns it".into());
             }
             send(m, &state, &version, returned).0
+        }
+        // A tip held for a match enters no delivery, so it is reopened where it stands.
+        "CERTIFIED" if held_for_match(v) => {
+            let kind = BeadEventKind::Reopened {
+                tip: bead_field(v, "tip"),
+                cause: cause.to_string(),
+                bars_tip: reopen_bars_tip(cause),
+            };
+            send(m, &state, &version, kind).0
         }
         "CERTIFIED" => match send(m, &state, &version, BeadEventKind::Deliver).0 {
             APPLIED => match version.parse::<u64>() {

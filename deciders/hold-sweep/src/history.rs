@@ -90,6 +90,16 @@ pub fn live_hold_from_history(history_json: &str, kind: Kind) -> Result<Option<H
             }
             "Unhold" if hit => live = None,
             "Reply" | "AskWithdrawn" if kind == Kind::Ask => live = None,
+            // The machine places this hold itself, with each tip it takes.
+            "Submit" | "Resubmit" | "Restack" | "Absolve" | "AwaitMatch" if kind == Kind::Match => {
+                live = Some(Hold {
+                    bead: text(e, "lc_key").unwrap_or_default(),
+                    kind,
+                    since: epoch(e, "at"),
+                    detail: None,
+                    actor: text(e, "actor"),
+                });
+            }
             _ => {}
         }
     }

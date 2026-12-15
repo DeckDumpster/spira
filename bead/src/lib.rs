@@ -33,7 +33,7 @@ pub use drafts::{
     declined_reason, draft_body, draft_dispositions, draft_key, held, notes, proposed_body,
     replace_heading, replaced_by, replacements, with_depends, Disposition, Draft, DraftMark, Kind,
     Replacement, Session, Unreadable, CAME_FROM_KEY, DECLINE_NOTE_PREFIX,
-    DECLINE_WITHDRAWN_NOTE_PREFIX, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
+    DECLINE_WITHDRAWN_NOTE_PREFIX, DRAFTED_BY_KEY, HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE,
     HARNESS_SUBMIT_NOTE,
 };
 use drafts::{

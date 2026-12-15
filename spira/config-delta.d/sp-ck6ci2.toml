@@ -1,0 +1,6 @@
+[spira]
+issue_match_label = "issue-match"
+issue_match_deadline_secs = 3600
+runes = ["spike", "builder", "groomer", "mimir", "czar", "warden", "mender", "skuld", "source-check", "issue-match", "root-cause"]
+[persona.issue-match]
+model = "claude-opus-5-5"

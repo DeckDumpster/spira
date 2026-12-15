@@ -2401,6 +2401,21 @@ impl<'a> Run<'a> {
         })
     }
 
+    fn match_brief(&mut self) -> String {
+        let shown: serde_json::Value = serde_json::from_str(&self.held_raw()).unwrap_or_default();
+        let row = if shown.is_array() { &shown[0] } else { &shown };
+        brief::match_brief(row, |id| {
+            let out = bd::json(self.d.bd, &["show", id]); // BDQ_READ_CONSIDERED="through the content door, as every read here"
+            let found: serde_json::Value =
+                serde_json::from_str(&out).map_err(|e| format!("{id}: {e}"))?;
+            Ok(if found.is_array() {
+                found[0].clone()
+            } else {
+                found
+            })
+        })
+    }
+
     pub(crate) fn write_static_prompt(
         &mut self,
         work: &Path,
@@ -2480,6 +2495,7 @@ impl<'a> Run<'a> {
         } else {
             String::new()
         };
+        let images = self.match_brief();
         let task = brief::static_prompt(
             &leads,
             &brief::TaskFacts {
@@ -2491,6 +2507,7 @@ impl<'a> Run<'a> {
                 landing_ref: &self.s.base,
                 deadline: &deadline,
                 description: &field("description"),
+                images: &images,
                 notes: &notes,
                 history: &history,
                 prior: &prior,
@@ -2574,6 +2591,10 @@ impl<'a> Run<'a> {
             .to_string();
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         body = format!("{}{body}", self.lead_briefs(work, &head, &amendments));
+        let images = self.match_brief();
+        if !images.is_empty() {
+            body = format!("{body}\n\n{}", images.trim_end());
+        }
 
         // A thrashed bead leads with its sticking point, while the tip has not moved.
         let mut banner = None;
