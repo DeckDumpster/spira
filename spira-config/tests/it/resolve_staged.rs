@@ -79,11 +79,21 @@ impl World {
     }
 
     fn resolve(&self, sink: &Sink, release: &Path, tree: &Path) -> (Option<i32>, String, String) {
+        self.resolve_with(sink, release, tree, &tree.join("spira/conf.d"))
+    }
+
+    fn resolve_with(
+        &self,
+        sink: &Sink,
+        release: &Path,
+        tree: &Path,
+        conf_d: &Path,
+    ) -> (Option<i32>, String, String) {
         let root = self.dir.path();
         let out = Command::new(testkit::bin_exe("spira-config"))
             .env_clear()
             .args(["resolve", "--sh-all", "--conf-d"])
-            .arg(tree.join("spira/conf.d"))
+            .arg(conf_d)
             .arg(&self.production)
             .env("SPIRA_RELEASE", release)
             .env("XDG_CONFIG_HOME", root.join("xdg"))
@@ -107,7 +117,7 @@ fn pushed(sink: &Sink) -> String {
     sink.expect(&["spira_component_invocations"], Duration::from_secs(30))
 }
 
-#[test_id(tsg4x01)]
+#[test_id(tx02qt5)]
 #[test]
 fn a_tree_resolving_a_key_its_own_delta_adds_reads_its_staged_config_and_counts_nothing() {
     let w = World::new("staged-resolves");
@@ -122,7 +132,7 @@ fn a_tree_resolving_a_key_its_own_delta_adds_reads_its_staged_config_and_counts_
     assert!(!pushed(&sink).contains(POINT));
 }
 
-#[test_id(tsg4x02)]
+#[test_id(twc68ax)]
 #[test]
 fn a_tree_whose_delta_does_not_apply_fails_with_the_stage_error_and_never_reads_the_unstaged_config(
 ) {
@@ -138,7 +148,7 @@ fn a_tree_whose_delta_does_not_apply_fails_with_the_stage_error_and_never_reads_
     assert_eq!(text.matches(POINT).count(), 1);
 }
 
-#[test_id(tsg4x03)]
+#[test_id(twqegxh)]
 #[test]
 fn the_active_release_resolving_the_production_config_without_a_key_it_declares_is_counted() {
     let w = World::new("staged-active");
@@ -153,4 +163,19 @@ fn the_active_release_resolving_the_production_config_without_a_key_it_declares_
     assert_eq!(text.matches(POINT).count(), 1);
     assert!(text.contains(&w.production), "{text:?}");
     assert!(text.contains("sp-testbead"), "{text:?}");
+}
+
+#[test_id(tewlrl6)]
+#[test]
+fn a_registry_override_that_is_not_a_trees_conf_d_resolves_unstaged_and_is_counted() {
+    let w = World::new("staged-bare");
+    let tree = w.tree("tree", &format!("[spira]\nstaged_probe_sec = {VALUE}\n"));
+    let bare = w.dir.path().join("bare/conf.d");
+    copy_dir(&tree.join("spira/conf.d"), &bare);
+    let sink = Sink::start();
+    let (code, _, stderr) = w.resolve_with(&sink, &w.active_release(), &tree, &bare);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("is not declared"), "{stderr}");
+    let text = sink.expect(&[POINT], Duration::from_secs(30));
+    assert_eq!(text.matches(POINT).count(), 1);
 }

@@ -1928,7 +1928,11 @@ fn staged_for_other_tree(file: &str, conf_d: &Path) -> Result<Option<String>, St
     let Some(active) = env_nonempty(spira_config::RELEASE_ENV) else {
         return Ok(None);
     };
-    let Some(tree) = conf_d.parent().and_then(Path::parent) else {
+    let spira_dir = conf_d.parent().filter(|_| conf_d.ends_with("conf.d"));
+    let Some(tree) = spira_dir
+        .filter(|d| d.ends_with("spira"))
+        .and_then(Path::parent)
+    else {
         return Ok(None);
     };
     let same = |a: &Path, b: &Path| {
