@@ -1,5 +1,5 @@
-# The series hold observed times, never ages. The two unanswered rules read an absent series as
-# firing: silence is not health. Their lookback is the bound plus one evaluation.
+# The series hold observed times, never ages. Each unanswered rule has a series-missing companion
+# that reads an absent series as firing: silence is not health. Their lookback is the bound plus one evaluation.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -39,7 +39,7 @@ groups:
       - uid: spira-main-health-unanswered
         title: A main-health row has given no judged answer
         condition: C
-        noDataState: Alerting
+        noDataState: OK
         execErrState: OK
         for: 0s
         data:
@@ -60,16 +60,46 @@ groups:
                 - evaluator: { type: gt, params: [600] }
         labels:
           spira_page: "true"
-          spira_liveness: "true"
           spira_rule: spira-main-health-unanswered
           spira_escalate_after: 1h
         annotations:
           summary: 'main-health row {{ $labels.row }} has given no judged answer for {{ printf "%.0f" $values.A.Value }}s'
           runbook: sop-main-health-lint-unanswered
+      - uid: spira-main-health-unanswered-series-missing
+        title: The reconciler has stopped pushing when main-health rows answered
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound: a restart under 90s plus the sentinel's 120s pass, rounded up to the 300s evaluation.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(spira_main_health_answered_at) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-main-health-unanswered-series-missing
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_main_health_answered_at is missing, and the reconciler pushes it'
+          runbook: sop-main-health-lint-unanswered
       - uid: spira-source-host-unanswered
         title: A source-host read has gone unanswered
         condition: C
-        noDataState: Alerting
+        noDataState: OK
         execErrState: OK
         for: 0s
         data:
@@ -90,9 +120,39 @@ groups:
                 - evaluator: { type: gt, params: [600] }
         labels:
           spira_page: "true"
-          spira_liveness: "true"
           spira_rule: spira-source-host-unanswered
           spira_escalate_after: 1h
         annotations:
           summary: 'source-host read {{ $labels.read }} has answered nothing for {{ printf "%.0f" $values.A.Value }}s'
+          runbook: sop-reconciler-source-host-read-unanswered
+      - uid: spira-source-host-unanswered-series-missing
+        title: The source-host has stopped pushing when its reads answered
+        condition: C
+        noDataState: Alerting
+        execErrState: OK
+        # The bound: a restart under 90s plus the sentinel's 120s pass, rounded up to the 300s evaluation.
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: count(spira_source_host_answered_at) * 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_liveness: "true"
+          spira_page: "true"
+          spira_rule: spira-source-host-unanswered-series-missing
+          spira_escalate_after: 1h
+        annotations:
+          summary: 'spira_source_host_answered_at is missing, and source-host pushes it'
           runbook: sop-reconciler-source-host-read-unanswered
