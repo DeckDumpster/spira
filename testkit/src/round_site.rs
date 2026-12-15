@@ -31,7 +31,8 @@ clear) ;;
 run)
   base=; [ -d "$EX/trees/base" ] && base="--base $EX/trees/base"
   mkdir -p "$EX/cargo"
-  "$RV" worker batch --checkout "$EX/trees/round" $base --home "$home" --cargo-home "$EX/cargo"
+  cat > "$EX/last-job.json"
+  "$RV" worker batch --checkout "$EX/trees/round" $base --home "$home" --cargo-home "$EX/cargo" < "$EX/last-job.json"
   exit $? ;;
 attr)
   "$RV" worker attr --checkout "$EX/trees/$a_name" --home "$home" 2>>"$EX/attr.err"
@@ -74,6 +75,7 @@ EX=@EX@
 case $1 in
 container)
   case $2 in tag) cat "$EX/tag" ;; probe) echo up ;; esac
+  case " $* " in *" bwrap "*) [ ! -e "$EX/fail-bwrap" ] || { echo "bwrap: No permissions to create new namespace" >&2; exit 1; } ;; esac
   exit 0 ;;
 test-bins) exit 0 ;;
 esac
@@ -309,6 +311,11 @@ impl Site {
     /// Makes the stand-in `nix` fail, so no pass home can be set up.
     pub fn break_nix(&self) {
         std::fs::write(self.root.join("fail-nix"), "").unwrap();
+    }
+
+    /// Makes the sandbox probe inside the test container fail, after the launcher was written.
+    pub fn break_sandbox(&self) {
+        std::fs::write(self.root.join("fail-bwrap"), "").unwrap();
     }
 
     fn read(&self, name: &str) -> String {

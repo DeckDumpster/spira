@@ -114,6 +114,15 @@ impl World {
         c
     }
 
+    fn break_round_tree(&self) {
+        std::fs::write(self.tree().join("BREAKS"), "").unwrap();
+        testkit::git(&self.tree(), &["add", "-A"]);
+        testkit::git(
+            &self.tree(),
+            &["commit", "-qm", "round tree that does not build"],
+        );
+    }
+
     fn image_tag(&self) -> String {
         let tree = self.tree();
         let out = self
@@ -139,6 +148,7 @@ impl World {
     /// with the run's stderr.
     fn rerun(&self, jobs: &[(&str, &str)]) -> (Vec<String>, String) {
         let spool = self.dir.path().join("spool");
+        let _ = std::fs::remove_file(spool.join("close"));
         for d in ["req", "res"] {
             std::fs::create_dir_all(spool.join(d)).unwrap();
         }
@@ -233,4 +243,74 @@ fn two_reruns_asked_together_in_a_fresh_home_both_answer_after_one_set_up() {
     let setup_log = std::fs::read_to_string(w.site.homes()[0].join("round-script.log")).unwrap();
     assert_eq!(setup_log.matches("SETUP: this home is ready").count(), 1);
     assert_eq!(w.site.homes().len(), 1);
+}
+
+#[test_id(t0v2xc2)]
+#[test]
+fn a_set_up_asked_of_a_home_already_set_up_is_used_as_it_stands_and_changes_nothing() {
+    let w = World::new("attr-setup-warm");
+    let (first, log) = w.rerun(&[("j1", "workspace")]);
+    assert_eq!(first, ["rc=0"], "{log}");
+    let home = w.site.homes().remove(0);
+    let launcher = std::fs::read(home.join("round-launcher.env")).unwrap();
+    let job = w.dir.path().join("replayed-job.json");
+    std::fs::copy(w.dir.path().join("executor/last-job.json"), &job).unwrap();
+    let checkout = w.dir.path().join("executor/trees/round");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    testkit::git(
+        w.dir.path(),
+        &[
+            "clone",
+            "-q",
+            w.tree().to_str().unwrap(),
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let base = w.dir.path().join("executor/trees/base");
+    testkit::git(
+        w.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "main",
+            w.tree().to_str().unwrap(),
+            base.to_str().unwrap(),
+        ],
+    );
+    let again = Command::new(w.dir.path().join("executor/adapter"))
+        .args(["run", "--round"])
+        .arg(home.file_name().unwrap())
+        .stdin(std::fs::File::open(job).unwrap())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{again:?}");
+    assert!(said.contains("used as it stands"), "{said}");
+    assert_eq!(
+        launcher,
+        std::fs::read(home.join("round-launcher.env")).unwrap()
+    );
+    let setup_log = std::fs::read_to_string(home.join("round-script.log")).unwrap();
+    assert_eq!(setup_log.matches("SETUP: this home is ready").count(), 1);
+}
+
+#[test_id(t7dvybz)]
+#[test]
+fn a_round_tree_that_does_not_build_refuses_the_words_that_need_its_build_with_rc_2_and_says_why() {
+    let w = World::new("attr-setup-unbuilt");
+    w.break_round_tree();
+    let (answers, log) = w.rerun(&[
+        ("ja", "artifacts"),
+        ("jd", "dev"),
+        ("ju", "unit"),
+        ("ji", "integration"),
+    ]);
+    assert_eq!(answers, vec!["rc=2"; 4], "{log}\n{}", w.site.attr_err());
+    assert!(
+        w.site.attr_err().contains("did not build here"),
+        "{}",
+        w.site.attr_err()
+    );
+    assert!(w.site.tested().is_empty(), "{:?}", w.site.tested());
 }

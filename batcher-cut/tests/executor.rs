@@ -609,6 +609,29 @@ fn a_set_up_that_fails_answers_no_verdict_charges_no_member_and_names_its_cause(
     assert!(said.contains("attribution set-up"), "{said}");
 }
 
+#[test_id(taqdrvl)]
+#[test]
+fn a_set_up_that_fails_after_the_launcher_was_built_leaves_no_launcher_and_answers_no_verdict() {
+    let f = Fixture::delegating("cut-setup-sandbox", "RED");
+    let _env = f.process_env();
+    hold_the_image(&f);
+    let site = f.site.as_ref().unwrap();
+    site.break_sandbox();
+    let mut r = f.runner();
+    let verdict = r.filter_green_in("unit-tests", &[], &f.members[1..]);
+    let said = stderr_of(&r);
+    r.close();
+    assert_eq!(verdict, None, "{said}");
+    assert!(said.contains("bwrap cannot sandbox"), "{said}");
+    let homes = site.homes();
+    assert!(!homes.is_empty());
+    assert!(
+        homes.iter().all(|h| !h.join("round-launcher.env").exists()),
+        "{homes:?}"
+    );
+    assert!(site.tested().is_empty());
+}
+
 #[test_id(teqeqx3)]
 #[test]
 fn an_executor_unreachable_for_the_set_up_gives_no_verdict_and_places_nothing_here() {
