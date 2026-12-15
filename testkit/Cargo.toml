@@ -18,6 +18,7 @@ integration = ["nonwork-pure/integration", "system-paths/integration", "spira-te
 system-paths = { path = "../system-paths" }
 nonwork-pure = { path = "../nonwork-pure" }
 workspace-members = { path = "../workspace-members" }
+spira-test-support = { path = "../spira-test-support" }
 libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 # TLS off: the broker is a Unix socket.

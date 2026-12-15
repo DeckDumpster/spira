@@ -3093,9 +3093,12 @@ dependencies = [
 [[package]]
 name = "spira-test-id"
 version = "0.1.0"
+
+[[package]]
+name = "spira-test-support"
+version = "0.1.0"
 dependencies = [
- "proptest",
- "tokio",
+ "libc",
 ]
 
 [[package]]
@@ -3397,6 +3400,7 @@ dependencies = [
  "rumqttc",
  "serde_json",
  "spira-test-id",
+ "spira-test-support",
  "system-paths",
  "toml",
  "workspace-members",

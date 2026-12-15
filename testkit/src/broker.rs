@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::wait::{pidfd, readable};
 use crate::{ChildGuard, TempDir};
+use spira_test_support::shared::{pidfd, readable};
 
 /// The config install renders for `spira-broker.service`.
 const TEMPLATE: &str = include_str!("../../systemd/mosquitto.conf");

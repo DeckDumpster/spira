@@ -25,7 +25,7 @@ A test id is the letter `t` followed by six characters from `[0-9a-z]`. Ids are 
 Crates usually import the macro for their whole test tree with
 `#[cfg(test)] #[macro_use] extern crate spira_test_id;` at the crate root.
 
-The `integration` feature gates this crate's own two test files and has no effect on the macro.
+The `integration` feature gates this crate's own test files and has no effect on the macro.
 
 ## State it owns
 
@@ -71,11 +71,25 @@ All failures are compile errors raised by the macro.
 Two tests with the same name in one module collide as duplicate modules, the same way two functions would.
 Duplicate ids in different modules compile; catching those is the registry's job.
 
+## Versioning
+
+The package has its own semantic version, independent of the runtime's and of `spira-provider-sdk`'s. A change
+that stops an existing test from compiling, or changes a documented behaviour (the grammar, the expansion), takes
+an incompatible version. Any other change takes a compatible one. A provider takes it as a development
+dependency. It builds with Rust 1.82 or newer and needs nothing but the package file.
+
 ## How it is tested
 
-Two integration test files, built only with the `integration` feature because a proc-macro library's own test
-binary cannot load the macro. `tests/expand.rs` applies the attribute to a plain test, an async test, a
-`should_panic` test, an ignored test, a `Result`-returning test, a documented test, one that calls a parent
-helper, and one inside `proptest!`, and asserts in each that `module_path!` and the function's type name have
-the `name::id` shape. `tests/id.rs` includes the grammar module directly and checks accepted and refused ids.
-The compile-error paths are not tested.
+Three test files under `tests/`, built only with the `integration` feature because a proc-macro library's own
+test binary cannot load the macro, and carried in the package so they run in its unpacked directory
+(`cargo test --features integration`):
+
+- `tests/id.rs` includes `src/id.rs` and checks that `check_id` accepts a well-formed id and refuses a wrong
+  length, a missing leading `t` and an upper-case or other character, each with `GRAMMAR` in the message.
+- `tests/expand.rs` applies the attribute to a plain test, one under `#[should_panic]` and one returning a
+  `Result`, and asserts the `name::id` module shape.
+- `tests/refuse.rs` builds a crate that depends on this package with cargo: a well-formed id compiles, and a
+  malformed one fails to compile with the grammar in the error.
+
+`testkit`'s integration target packages this crate and `spira-test-support`, unpacks both in an empty directory
+outside the workspace and runs these tests there, and asserts neither package names a workspace crate.
