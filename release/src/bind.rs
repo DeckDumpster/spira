@@ -45,12 +45,15 @@ pub fn dir(state: &Path) -> PathBuf {
     state.join("bindings")
 }
 
-fn path(state: &Path, release: &str) -> PathBuf {
-    dir(state).join(format!("{release}.json"))
+fn path(state: &Path, release: &str) -> Result<PathBuf, String> {
+    if release.is_empty() || release == "." || release == ".." || release.contains('/') {
+        return Err(format!("{release:?} is not a release name"));
+    }
+    Ok(dir(state).join(format!("{release}.json")))
 }
 
 pub fn read(state: &Path, release: &str) -> Result<Option<Binding>, String> {
-    let at = path(state, release);
+    let at = path(state, release)?;
     match fs::read_to_string(&at) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)
@@ -78,7 +81,7 @@ pub fn list(state: &Path) -> Result<Vec<Binding>, String> {
 }
 
 pub fn delete(state: &Path, release: &str) -> Result<(), String> {
-    match fs::remove_file(path(state, release)) {
+    match fs::remove_file(path(state, release)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
             "{release} has no binding; `release bind list` names the bound releases"
@@ -91,7 +94,7 @@ pub fn save(state: &Path, b: &Binding) -> Result<(), String> {
     let text = serde_json::to_string(b).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir(state))
         .map_err(|e| format!("cannot create {}: {e}", dir(state).display()))?;
-    fsutil::write_atomic(&path(state, &b.release), &format!("{text}\n"))
+    fsutil::write_atomic(&path(state, &b.release)?, &format!("{text}\n"))
 }
 
 /// `release bind create`: refused when `release` is already bound.

@@ -11675,8 +11675,8 @@ fn a_binding_is_updated_by_checking_it_again_and_deleted_by_name() {
     assert_eq!(bound(&w).unwrap().commit, A);
 
     let other = "cccccccccccccccccccccccccccccccccccccccc";
-    let got = bind_with(&w, crate::bind::update, &git, &packed(|_| {}), A, other);
-    assert!(got.is_err(), "a commit whose archive differs is not bound");
+    let why = bind_with(&w, crate::bind::update, &git, &packed(|_| {}), A, other).unwrap_err();
+    assert!(why.contains("spira/job.sh: content differs"), "{why}");
     assert_eq!(bound(&w).unwrap().commit, A);
 
     crate::bind::delete(&state, A).unwrap();
@@ -11805,4 +11805,21 @@ fn a_binding_is_refused_for_a_missing_release_an_unresolvable_commit_and_another
     let why = bind_with(&w, crate::bind::create, &git, &other, A, A).unwrap_err();
     assert!(why.contains("not of"), "{why}");
     assert_eq!(bound(&w), None);
+}
+
+#[test_id(t44fqe4)]
+#[test]
+fn a_binding_is_never_read_or_written_outside_its_directory() {
+    let w = imported();
+    let state = w.cfg.state_dir().unwrap();
+    for name in ["../x", "a/b", "..", ""] {
+        assert!(crate::bind::read(&state, name).is_err(), "{name:?}");
+        assert!(crate::bind::delete(&state, name).is_err(), "{name:?}");
+        let b = crate::bind::Binding {
+            release: name.into(),
+            commit: A.into(),
+            tree: A.into(),
+        };
+        assert!(crate::bind::save(&state, &b).is_err(), "{name:?}");
+    }
 }
