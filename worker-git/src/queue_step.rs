@@ -558,13 +558,16 @@ mod tests {
     /// git whose fetch succeeds and whose ancestry check answers `ancestor`; each run is told.
     struct Remote {
         ancestor: bool,
+        fetch_ok: bool,
         said: Mutex<Vec<String>>,
     }
 
     impl Proc for Remote {
         fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
             let line = spec.args.join(" ");
-            let code = if line.contains("merge-base") && !self.ancestor {
+            let code = if (line.contains("merge-base") && !self.ancestor)
+                || (line.contains(" fetch ") && !self.fetch_ok)
+            {
                 1
             } else {
                 0
@@ -578,9 +581,10 @@ mod tests {
         }
     }
 
-    fn refused(ancestor: bool) -> (Result<String, String>, Vec<String>) {
+    fn refused(ancestor: bool, fetch_ok: bool) -> (Result<String, String>, Vec<String>) {
         let git = Remote {
             ancestor,
+            fetch_ok,
             said: Mutex::new(vec![]),
         };
         let answer = refused_push_answer(
@@ -598,7 +602,7 @@ mod tests {
     #[test]
     fn a_refused_push_whose_head_the_remote_land_ref_already_holds_is_answered_as_landed_elsewhere()
     {
-        let (answer, said) = refused(true);
+        let (answer, said) = refused(true, true);
         assert_eq!(
             answer,
             Ok(deciders::queue_step::LANDED_ELSEWHERE.to_string())
@@ -616,7 +620,17 @@ mod tests {
     #[test_id(tpr0002)]
     #[test]
     fn a_refused_push_whose_head_is_not_on_the_remote_land_ref_keeps_its_refusal() {
-        let (answer, _) = refused(false);
+        let (answer, _) = refused(false, true);
+        assert_eq!(
+            answer,
+            Err("worker-git: ! [rejected] (fetch first)".to_string())
+        );
+    }
+
+    #[test_id(tpr0003)]
+    #[test]
+    fn a_refused_push_whose_remote_cannot_be_fetched_keeps_its_refusal() {
+        let (answer, _) = refused(true, false);
         assert_eq!(
             answer,
             Err("worker-git: ! [rejected] (fetch first)".to_string())

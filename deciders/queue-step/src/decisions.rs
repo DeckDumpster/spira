@@ -352,6 +352,19 @@ fn an_armed_batch_the_forge_merged_is_reconciled_and_no_not_landed_mail_is_sent(
     assert!(!names(&d).contains(&NOTIFY), "{:?}", d.effects);
 }
 
+#[test_id(tarm003)]
+#[test]
+fn an_armed_batch_keeps_waiting_while_its_pull_request_is_open_and_is_reconciled_once_merged() {
+    let open = green().round(&[("forge.phase", "armed")]);
+    let first = open.look(&Carry::default(), NOW);
+    let again = open.look(&first.carry, NOW + 1);
+    assert!(!names(&again).contains(&PUSH), "{:?}", again.effects);
+    let merged = World::new("queue.local")
+        .round(&[("forge.phase", "armed")])
+        .said("MERGED", None);
+    assert_eq!(names(&merged.look(&again.carry, NOW + 2)), [RECONCILE]);
+}
+
 #[test_id(tztqn13)]
 #[test]
 fn a_green_batch_whose_base_has_not_moved_is_pushed_under_a_key_of_branch_and_head() {
