@@ -48,6 +48,9 @@ pub fn operation(first_arg: Option<&str>) -> &'static str {
 /// Seconds a verb held a repo's queue lock, labelled by `verb` and `repo`.
 pub const LOCK_HOLD: &str = "spira_queue_lock_hold_seconds";
 
+/// The Unix time a verb took a repo's queue lock, 0 once given back, labelled by `repo` and `verb`.
+pub const TAKEN_AT: &str = "spira_queue_lock_taken_at";
+
 /// Seconds from a `hand-land` verb's start to the landing ref moving, labelled by `repo`.
 pub const HAND_LAND: &str = "spira_queue_hand_land_seconds";
 
@@ -88,6 +91,7 @@ pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32)
             &[("event", event)],
         );
     }
+    crate::lock::settle();
     code
 }
 

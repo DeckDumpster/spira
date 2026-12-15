@@ -4,12 +4,18 @@
 //!
 //! Every hold a verb takes is recorded as it is taken and given back ([`take_holds`]), so the
 //! binary pushes each verb's hold over OTLP and a test sees where each hold began and ended.
+//! While a hold lasts, its beat also pushes [`TAKEN_AT`], so a long hold is seen before it ends.
 
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use spira_otel::metrics::{MetricsSink, Series};
+
+use crate::telemetry::TAKEN_AT;
 
 pub struct Guard {
     f: File,
@@ -60,12 +66,20 @@ pub fn take_holds() -> Vec<Hold> {
 /// A recording holder touches `<lock>.beat` while it lives, so the reconciler tells a landing
 /// that is still working from a holder that died with the lock held.
 const BEAT_FILE: &str = "lock.beat";
-const BEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+const BEAT_EVERY: Duration = Duration::from_secs(20);
+
+/// A moment of a beating hold, with the time it happened.
+enum Tick {
+    Taken(SystemTime),
+    Beat(SystemTime),
+    Released(SystemTime),
+}
 
 struct Beat {
-    stop: std::sync::mpsc::Sender<()>,
+    stop: mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
     path: std::path::PathBuf,
+    released: Arc<Mutex<Option<SystemTime>>>,
 }
 
 fn touch(path: &Path) {
@@ -75,45 +89,143 @@ fn touch(path: &Path) {
         .truncate(false)
         .open(path)
     {
-        let _ = f.set_modified(std::time::SystemTime::now());
+        let _ = f.set_modified(SystemTime::now());
     }
 }
 
 impl Beat {
-    fn start(path: std::path::PathBuf, every: std::time::Duration) -> Beat {
-        Beat::start_notifying(path, every, || {})
-    }
-
-    fn start_notifying(
+    /// `on` runs on the beat's own thread, so nothing it waits on delays the holder.
+    fn start(
         path: std::path::PathBuf,
-        every: std::time::Duration,
-        after_touch: impl Fn() + Send + 'static,
+        every: Duration,
+        mut on: impl FnMut(Tick) + Send + 'static,
     ) -> Beat {
+        let taken = SystemTime::now();
         touch(&path);
-        let (stop, rx) = std::sync::mpsc::channel::<()>();
-        let p = path.clone();
+        let (stop, rx) = mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(None));
+        let (p, r) = (path.clone(), released.clone());
         let thread = std::thread::spawn(move || {
-            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
-                touch(&p);
-                after_touch();
+            let mut next = Instant::now() + every;
+            on(Tick::Taken(taken));
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(next.saturating_duration_since(Instant::now()))
+            {
+                // Touched and stamped under the lock the release takes, so neither follows it.
+                let beat = {
+                    let released = r.lock().unwrap_or_else(PoisonError::into_inner);
+                    released.is_none().then(|| {
+                        touch(&p);
+                        SystemTime::now()
+                    })
+                };
+                if let Some(at) = beat {
+                    on(Tick::Beat(at));
+                }
+                next = (next + every).max(Instant::now());
+            }
+            let at = *r.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = at {
+                on(Tick::Released(at));
             }
         });
         Beat {
             stop,
             thread: Some(thread),
             path,
+            released,
         }
     }
 }
 
+thread_local! {
+    /// Beats of released holds that may still be pushing their 0.
+    static RELEASING: RefCell<Vec<std::thread::JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Waits for this thread's released holds to finish pushing, so a process about to exit does
+/// not lose a release. Each push has the sink's deadline.
+pub fn settle() {
+    let beats = RELEASING
+        .try_with(|v| std::mem::take(&mut *v.borrow_mut()))
+        .unwrap_or_default();
+    for beat in beats {
+        let _ = beat.join();
+    }
+}
+
 impl Drop for Beat {
+    /// Never waits on the beat's thread, which may be mid-push; [`settle`] does.
     fn drop(&mut self) {
+        *self.released.lock().unwrap_or_else(PoisonError::into_inner) = Some(SystemTime::now());
         let _ = self.stop.send(());
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            let _ = RELEASING.try_with(|v| {
+                let mut v = v.borrow_mut();
+                v.retain(|t| !t.is_finished());
+                v.push(t);
+            });
         }
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// Where a hold's pushes go and how often it beats.
+#[derive(Clone)]
+struct Reporting {
+    sink: MetricsSink,
+    every: Duration,
+}
+
+#[cfg(not(test))]
+fn reporting() -> Reporting {
+    Reporting {
+        sink: crate::telemetry::sink(),
+        every: BEAT_EVERY,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REPORTING: RefCell<Option<Reporting>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn reporting() -> Reporting {
+    REPORTING
+        .with(|r| r.borrow().clone())
+        .unwrap_or_else(|| Reporting {
+            sink: MetricsSink::new(None, "queue", Duration::ZERO),
+            every: BEAT_EVERY,
+        })
+}
+
+/// The beat of a verb's hold, pushing the time it was taken, and 0 once it is given back.
+fn hold_beat(path: std::path::PathBuf, repo: &str, verb: &str, to: Reporting) -> Beat {
+    let labels = vec![
+        ("repo".to_string(), repo.to_string()),
+        ("verb".to_string(), verb.to_string()),
+    ];
+    let mut taken_at = 0.0;
+    Beat::start(path, to.every, move |tick| {
+        let (value, at) = match tick {
+            Tick::Taken(at) => {
+                taken_at = at
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs_f64();
+                (taken_at, at)
+            }
+            Tick::Beat(at) => (taken_at, at),
+            Tick::Released(at) => (0.0, at),
+        };
+        let _ = to.sink.try_push_series(&[Series {
+            name: TAKEN_AT.into(),
+            value,
+            labels: labels.clone(),
+            at,
+        }]);
+    })
 }
 
 impl Drop for Guard {
@@ -272,7 +384,9 @@ fn try_lock_file(queue_dir: &Path, repo: &str, file: &str, verb: Option<&str>) -
             let _ = (&f).write_all(format!("pid={} verb={v}\n", std::process::id()).as_bytes());
         }
         let queue_lock = file == "lock" && verb.is_some();
-        let beat = queue_lock.then(|| Beat::start(dir.join(BEAT_FILE), BEAT_EVERY));
+        let beat = verb
+            .filter(|_| queue_lock)
+            .map(|v| hold_beat(dir.join(BEAT_FILE), repo, v, reporting()));
         let hold = verb.filter(|_| queue_lock).map(|v| {
             note(Hold::Taken {
                 repo: repo.into(),
@@ -299,6 +413,7 @@ fn try_lock_file(queue_dir: &Path, repo: &str, file: &str, verb: Option<&str>) -
 mod tests {
     use super::*;
     use crate::testutil::tmpdir;
+    use spira_otel::metrics::fixture;
 
     /// A forked child holds a copy of every descriptor until its exec closes it, and flock
     /// belongs to the open file description that copy shares: a duplicate stands in for one.
@@ -368,6 +483,78 @@ mod tests {
         );
     }
 
+    /// Reports this thread's holds to a fresh capture, beating every `every`.
+    fn report_to(every: Duration) -> fixture::Capture {
+        let cap = fixture::Capture::start();
+        let sink = MetricsSink::new(Some(&cap.addr), "queue", Duration::from_secs(5));
+        REPORTING.with(|r| *r.borrow_mut() = Some(Reporting { sink, every }));
+        cap
+    }
+
+    fn taken_at(samples: Vec<fixture::Sample>) -> Vec<fixture::Sample> {
+        samples.into_iter().filter(|s| s.name == TAKEN_AT).collect()
+    }
+
+    fn unix_secs() -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    }
+
+    #[test_id(tqoqxqd)]
+    #[test]
+    fn a_held_queue_lock_pushes_its_take_time_at_the_take_and_each_beat_then_0_on_release() {
+        let d = tmpdir("locktaken");
+        let cap = report_to(Duration::from_millis(20));
+        let before = unix_secs();
+        let g = try_lock_as(&d, "spira", "round open");
+        let at_take = taken_at(cap.samples(1));
+        let taken = at_take[0].value;
+        assert!(before <= taken && taken <= unix_secs(), "{taken}");
+        assert_eq!(
+            (at_take[0].label("repo"), at_take[0].label("verb")),
+            (Some("spira"), Some("round open"))
+        );
+        let beating = taken_at(cap.samples(2));
+        assert!(beating.iter().all(|s| s.value == taken), "{beating:?}");
+        drop(g);
+        settle();
+        let all = taken_at(cap.samples(0));
+        assert_eq!(all.last().map(|s| s.value), Some(0.0), "{all:?}");
+    }
+
+    #[test_id(tt0xghw)]
+    #[test]
+    fn a_queue_run_returns_only_once_its_released_hold_has_pushed() {
+        let d = tmpdir("locksettle");
+        let cap = report_to(Duration::from_secs(3600));
+        let off = MetricsSink::new(None, "queue", Duration::ZERO);
+        crate::telemetry::run(&off, Some("submit"), || {
+            drop(try_lock_as(&d, "spira", "submit"));
+            0
+        });
+        assert!(RELEASING.with(|v| v.borrow().is_empty()));
+        let all = taken_at(cap.samples(0));
+        assert_eq!(all.last().map(|s| s.value), Some(0.0), "{all:?}");
+    }
+
+    #[test_id(tiov70p)]
+    #[test]
+    fn a_take_that_records_no_hold_pushes_no_take_time() {
+        let d = tmpdir("lockunrecorded");
+        let cap = report_to(Duration::from_millis(20));
+        drop(try_lock(&d, "spira"));
+        drop(try_certify_lock(&d, "spira", "b1"));
+        drop(try_step_lock(&d, "spira"));
+        drop(try_stage_lock(&d, "spira"));
+        settle();
+        assert!(taken_at(cap.samples(0)).is_empty());
+        drop(try_lock_as(&d, "spira", "round open"));
+        settle();
+        assert!(!taken_at(cap.samples(0)).is_empty(), "positive control");
+    }
+
     #[test_id(tuf0c4l)]
     #[test]
     fn the_step_lock_records_its_holder_with_verb_step() {
@@ -387,13 +574,11 @@ mod tests {
         drop(a);
         assert!(!d.join("spira").join(BEAT_FILE).exists());
         let (tx, ticked) = std::sync::mpsc::channel::<()>();
-        let b = Beat::start_notifying(
-            d.join("beat"),
-            std::time::Duration::from_millis(20),
-            move || {
+        let b = Beat::start(d.join("beat"), Duration::from_millis(20), move |tick| {
+            if matches!(tick, Tick::Beat(_)) {
                 let _ = tx.send(());
-            },
-        );
+            }
+        });
         let t0 = fs::metadata(d.join("beat")).unwrap().modified().unwrap();
         ticked.recv().unwrap();
         assert!(fs::metadata(d.join("beat")).unwrap().modified().unwrap() >= t0);
