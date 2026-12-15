@@ -19,103 +19,44 @@ pub mod round_site;
 pub mod scenarios;
 mod source_text;
 pub mod stall;
-mod wait;
 pub use source_text::{rejoined_calls, unwrapped_source};
-pub use wait::{await_file, Deadline, Signal};
+pub use spira_test_support::{
+    alive, await_file, env_read, gone, gone_in, manifest_dir, write_exe, ChildGuard, Deadline,
+    EnvGuard, EnvReadGuard, Signal, TempDir,
+};
+
+thread_local! {
+    static ENV_EDITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has called [`env`]: the witness that code under test edited no
+/// environment, unaffected by other tests' threads.
+pub fn env_edits() -> usize {
+    ENV_EDITS.with(|c| c.get())
+}
+
+/// Hold the environment lock, then set (`Some`) or unset (`None`) each key.
+pub fn env(edits: &[(&str, Option<&str>)]) -> EnvGuard {
+    ENV_EDITS.with(|c| c.set(c.get() + 1));
+    spira_test_support::env(edits)
+}
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::io::Write;
-use std::ops::Deref;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-/// A fresh scratch directory under the system temp dir, removed with everything under it
-/// when dropped — including when a failing test unwinds. The only way test code in this
-/// workspace gets scratch space (spira-lint `tmp-leak`, sp-qgfdi).
-#[derive(Debug)]
-pub struct TempDir(PathBuf);
-
-impl TempDir {
-    /// `<temp_dir>/<tag>-<pid>-<n>-<nanos>`, created empty, its path canonical. The directory is
-    /// claimed with a non-recursive `mkdir` and a taken name is skipped, so two processes that
-    /// share a `/tmp` (containers each have their own pids) never share a directory or delete
-    /// each other's on drop.
-    pub fn new(tag: &str) -> TempDir {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir();
-        loop {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.subsec_nanos());
-            let d = root.join(format!(
-                "{tag}-{}-{}-{nanos}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&d) {
-                Ok(()) => return TempDir(d.canonicalize().unwrap_or(d)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("mkdir {}: {e}", d.display()),
-            }
-        }
-    }
-
-    /// The directory. It lives exactly as long as this value.
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-
-    /// The directory `rel` under this one, and every directory above it, created.
-    pub fn mkdir(&self, rel: &str) -> PathBuf {
-        let dir = self.0.join(rel);
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
-        dir
-    }
-}
-
-impl Deref for TempDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-/// Runs `git -C dir args` with a fixed identity; panics on failure. Returns trimmed stdout.
-pub fn git(dir: &Path, args: &[&str]) -> String {
-    run_git(dir, args, None)
-}
+pub use spira_test_support::git;
 
 /// [`git`] with the committer date, which also dates a reflog entry, at `epoch` seconds.
 pub fn git_at(dir: &Path, epoch: u64, args: &[&str]) -> String {
-    run_git(dir, args, Some(epoch))
-}
-
-#[allow(
-    clippy::disallowed_methods,
-    reason = "test scaffolding: no scheduler task starts it"
-)]
-fn run_git(dir: &Path, args: &[&str], committer_epoch: Option<u64>) -> String {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args);
-    if let Some(epoch) = committer_epoch {
-        cmd.env("GIT_COMMITTER_DATE", format!("@{epoch} +0000"));
-    }
-    let o = cmd.output().expect("spawn git");
-    assert!(
-        o.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&o.stderr)
-    );
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
+    spira_test_support::shared::git_with(
+        dir,
+        args,
+        &[("GIT_COMMITTER_DATE", format!("@{epoch} +0000"))],
+    )
 }
 
 /// Backdates what `repo`'s recent git writes touched under `.git`. A key built on
@@ -329,99 +270,6 @@ pub fn union_repo(tag: &str) -> TempDir {
     d
 }
 
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<OsStr> for TempDir {
-    fn as_ref(&self) -> &OsStr {
-        self.0.as_os_str()
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A spawned test fixture process, killed when this value is dropped — including when a
-/// failing test unwinds out from under it (sp-r70dc).
-///
-/// A test fixture that stands in for a long-lived process (a fake dwarf, a fake gate —
-/// typically `bash -c "exec -a NAME sleep 9999"`, held alive only long enough for one
-/// assertion) used to be killed by an explicit `child.kill(); child.wait();` written after
-/// the assertion. A failed assertion, a `panic!`, or the test binary itself being killed
-/// (gate timeout) skips that line, and the fixture outlives the test as an orphan — found
-/// in production as a `gate.sh 9999` process surviving up to 2.8 hours, once even holding
-/// a pipe open that failed an unrelated gate run.
-///
-/// `ChildGuard::spawn` makes the child the leader of its own process group
-/// (`process_group(0)`), so `Drop` can kill the WHOLE group, not just the one pid — a
-/// fixture that backgrounds a grandchild (`sh -c "sleep 9999 &"`) leaves nothing behind
-/// either. Killing is idempotent: calling it after the child has already exited (on its
-/// own, or via an explicit `guard.kill()` the test called itself to observe the kill's
-/// effect) is a no-op, never a signal to a reused pid.
-#[derive(Debug)]
-pub struct ChildGuard(std::process::Child);
-
-impl ChildGuard {
-    /// Spawn `cmd` as the leader of a fresh process group and hold it in a guard.
-    /// Panics if the spawn itself fails — this is test scaffolding, and a fixture that
-    /// cannot start must fail the test that needed it, the same contract `write_exe` keeps.
-    pub fn spawn(cmd: &mut Command) -> ChildGuard {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test scaffolding: no scheduler task starts it"
-        )]
-        let child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}"));
-        ChildGuard(child)
-    }
-
-    /// The piped stdout and stderr, for a test that reads them while the child runs.
-    pub fn pipes(
-        &mut self,
-    ) -> (
-        Option<std::process::ChildStdout>,
-        Option<std::process::ChildStderr>,
-    ) {
-        (self.0.stdout.take(), self.0.stderr.take())
-    }
-
-    /// The child's pid (also its process group id, since it leads its own group).
-    pub fn id(&self) -> u32 {
-        self.0.id()
-    }
-
-    /// Waits for the child to exit on its own.
-    pub fn wait(&mut self) -> std::process::ExitStatus {
-        self.0.wait().expect("wait on the child")
-    }
-
-    /// Kill the process group and wait for the leader to exit. Safe to call more than
-    /// once — `Drop` calls it again as a backstop — and safe to call after the child has
-    /// already exited on its own.
-    pub fn kill(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        // SAFETY: a plain signal(2) by pid. The negative pid form targets every process in
-        // the group this child leads (it was spawned with process_group(0)), not just it.
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
-        let _ = self.0.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
 /// Whether one of the agent's `Bash(<pattern>)` rules in `tools` admits `command`; `*` is any run.
 pub fn bash_allows<S: AsRef<str>>(tools: &[S], command: &str) -> bool {
     fn glob(pattern: &str, text: &str) -> bool {
@@ -436,139 +284,6 @@ pub fn bash_allows<S: AsRef<str>>(tools: &[S], command: &str) -> bool {
         .iter()
         .filter_map(|t| t.as_ref().strip_prefix("Bash(")?.strip_suffix(')'))
         .any(|pattern| glob(pattern, command))
-}
-
-/// Write `body` to `path` as an executable (mode 0755) that a test will then exec,
-/// WITHOUT THIS PROCESS EVER HOLDING A WRITE DESCRIPTOR ON IT.
-///
-/// `fs::write` followed by an exec fails with ETXTBSY whenever another test thread forks
-/// while the write descriptor is open. The child carries a copy of it until it execs, and
-/// the kernel refuses to exec a file anyone has open for writing. A child process writes
-/// the file here instead, so no fork in this process can inherit a descriptor on it.
-pub fn write_exe(path: impl AsRef<Path>, body: &str) {
-    let path = path.as_ref();
-    // /bin/sh by absolute path, and /bin/cat INSIDE the script also by absolute path: another
-    // test in the same binary may have set the process PATH to a directory with neither in it
-    // (release/src/tests.rs does, under its own ENV_LOCK) — sp-e7fe2 fixed the outer `sh` but
-    // left the inner `cat` a bare word still resolved through that same mutated PATH, so the
-    // race it was meant to remove kept firing, just one level deeper ("sh: 1: cat: not found",
-    // sp-tuupa).
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "test scaffolding: no scheduler task starts it"
-    )]
-    let mut c = Command::new(system_paths::BIN_SH)
-        .arg("-c")
-        .arg(format!("{}/cat > \"$1\"", system_paths::BIN))
-        .arg("sh")
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("sh to write an executable");
-    c.stdin
-        .take()
-        .expect("its stdin")
-        .write_all(body.as_bytes())
-        .expect("the executable's body");
-    assert!(
-        c.wait().expect("the writer").success(),
-        "could not write {}",
-        path.display()
-    );
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .unwrap_or_else(|e| panic!("chmod 755 {}: {e}", path.display()));
-}
-
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-thread_local! {
-    static ENV_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ENV_READ_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Process environment edits for one test, serialized across every test thread in the
-/// binary and undone on drop — including when the test panics. The only way test code in
-/// this workspace mutates the environment (spira-lint `env-set-var-leak`).
-#[must_use]
-pub struct EnvGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-thread_local! {
-    static ENV_EDITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// How many times this thread has called [`env`]: the witness that code under test edited no
-/// environment, unaffected by other tests' threads.
-pub fn env_edits() -> usize {
-    ENV_EDITS.with(|c| c.get())
-}
-
-/// Hold the environment lock, then set (`Some`) or unset (`None`) each key.
-pub fn env(edits: &[(&str, Option<&str>)]) -> EnvGuard {
-    ENV_EDITS.with(|c| c.set(c.get() + 1));
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ENV_HELD.with(|h| h.set(true));
-    let mut saved = Vec::new();
-    for (k, v) in edits {
-        saved.push((k.to_string(), std::env::var_os(k)));
-        match v {
-            Some(v) => std::env::set_var(k, v),
-            None => std::env::remove_var(k),
-        }
-    }
-    EnvGuard { _lock: lock, saved }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, v) in self.saved.drain(..).rev() {
-            match v {
-                Some(v) => std::env::set_var(&k, v),
-                None => std::env::remove_var(&k),
-            }
-        }
-        ENV_HELD.with(|h| h.set(false));
-    }
-}
-
-/// Held by a test that READS the environment without editing it, so no [`env`] edit lands
-/// under it. Reentrant: a no-op on a thread already holding an [`EnvGuard`] or an
-/// [`EnvReadGuard`].
-pub fn env_read() -> EnvReadGuard {
-    if ENV_HELD.with(|h| h.get()) || ENV_READ_HELD.with(|h| h.get()) {
-        return EnvReadGuard(None);
-    }
-    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ENV_READ_HELD.with(|h| h.set(true));
-    EnvReadGuard(Some(lock))
-}
-
-/// What [`env_read`] returns. Only the outermost one on a thread holds the lock, so it must
-/// outlive the ones nested in it.
-#[must_use]
-pub struct EnvReadGuard(Option<std::sync::MutexGuard<'static, ()>>);
-
-impl Drop for EnvReadGuard {
-    fn drop(&mut self) {
-        if self.0.is_some() {
-            ENV_READ_HELD.with(|h| h.set(false));
-        }
-    }
-}
-
-fn run_time_var(var: &str) -> PathBuf {
-    match std::env::var_os(var) {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => panic!("{var} is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest"),
-    }
-}
-
-/// The directory of the crate under test, read from `CARGO_MANIFEST_DIR` at run time —
-/// never `env!`, which bakes the compiling tree's path into the test binary.
-pub fn manifest_dir() -> PathBuf {
-    run_time_var("CARGO_MANIFEST_DIR")
 }
 
 /// Where the built binary `name` sits relative to a test executable in `<target>/<profile>/deps/`.
@@ -1052,6 +767,7 @@ fn utc(at: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test_id(tq2trqr)]
     #[test]
@@ -1659,6 +1375,47 @@ mod tests {
         assert!(alive(std::process::id()));
     }
 
+    #[test_id(tkrsoya)]
+    #[test]
+    fn a_child_that_has_exited_and_been_reaped_is_not_alive() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!alive(pid));
+    }
+
+    #[test_id(tkwjzwz)]
+    #[test]
+    fn a_child_that_has_exited_and_not_been_reaped_is_not_alive() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        assert!(gone(child.id()));
+        assert!(!alive(child.id()));
+        child.wait().unwrap();
+    }
+
+    #[test_id(t8rp0zx)]
+    #[test]
+    fn an_executable_of_a_large_body_is_written_whole_and_runs() {
+        let dir = TempDir::new("exe-large");
+        let exe = dir.join("big");
+        let comment = "# ".to_string() + &"x".repeat(1 << 20) + "\n";
+        write_exe(&exe, &format!("#!/bin/sh\n{comment}echo ran\n"));
+        let out = std::process::Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+        assert_eq!(
+            std::fs::metadata(&exe).unwrap().len(),
+            10 + 2 + (1 << 20) + 1 + 9
+        );
+    }
+
+    #[test_id(tr12fvs)]
+    #[test]
+    #[should_panic(expected = "could not write")]
+    fn an_executable_that_cannot_be_written_fails_the_test() {
+        let dir = TempDir::new("exe-missing");
+        write_exe(dir.join("no-such-dir/x"), "#!/bin/sh\n");
+    }
+
     #[test_id(tdr89zv)]
     #[test]
     fn a_process_that_stays_alive_is_not_gone_at_the_deadline() {
@@ -1771,24 +1528,6 @@ pub fn flock_has_waiter(lock: &Path) -> bool {
     locks
         .lines()
         .any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
-}
-
-/// Whether `pid` is a process that has not died. A zombie has.
-pub fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).is_ok_and(|s| {
-        s.rsplit_once(") ")
-            .is_some_and(|(_, state)| !state.starts_with(['Z', 'X']))
-    })
-}
-
-/// Waits for `pid`, a child of this process or not, to die; false if it outlives 30 s.
-pub fn gone(pid: u32) -> bool {
-    gone_in(pid, Duration::from_secs(30))
-}
-
-/// [`gone`] with its own deadline.
-pub fn gone_in(pid: u32, within: Duration) -> bool {
-    wait::pidfd(pid).is_none_or(|fd| wait::readable([fd.as_raw_fd()], within)[0])
 }
 
 /// A fixture OTLP/HTTP metrics endpoint: accepts every push, answers 204 and keeps the bodies.

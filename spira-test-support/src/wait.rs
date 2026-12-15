@@ -80,7 +80,7 @@ impl<S> Signal<S> {
 }
 
 /// Blocks until one of `fds` is readable and answers which were; all false at the deadline.
-pub(crate) fn readable<const N: usize>(fds: [RawFd; N], within: Duration) -> [bool; N] {
+pub fn readable<const N: usize>(fds: [RawFd; N], within: Duration) -> [bool; N] {
     let deadline = Instant::now() + within;
     let mut polls = fds.map(|fd| libc::pollfd {
         fd,
@@ -101,7 +101,7 @@ pub(crate) fn readable<const N: usize>(fds: [RawFd; N], within: Duration) -> [bo
 }
 
 /// A descriptor that turns readable when `pid` exits; `None` once it has been reaped.
-pub(crate) fn pidfd(pid: u32) -> Option<OwnedFd> {
+pub fn pidfd(pid: u32) -> Option<OwnedFd> {
     // SAFETY: pidfd_open takes no pointer; the descriptor it returns is owned below.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     if fd < 0 {

@@ -1,0 +1,21 @@
+[package]
+name = "spira-test-support"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+autotests = false
+readme = "README.md"
+description = "spira-test-support — the test helpers a provider's tests share with Spira's own: scratch directories, process groups ended on drop, executables written without a race, environment edits under one lock, waits on a signal with a deadline, process liveness and git with a fixed identity. Linux only."
+keywords = ["spira", "testing", "provider"]
+categories = ["development-tools::testing", "os::linux-apis"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
+
+[package.metadata.spira]
+platform = "linux"
+
+[features]
+integration = []
+
+[dependencies]
+libc = "0.2"

@@ -27,7 +27,8 @@ watchdog supervisor.
 | `ports` | `Clock`, `Rng`, `Proc`, `Fs` and `Net` traits with real and simulated implementations; the tally of programs started; CPU and read-call charges; compare-before-write. | [ports](../../ports/README.md) |
 | `system-paths` | Every absolute operating-system path the code names, as constants. | [system-paths](../../system-paths/README.md) |
 | `spira-provider-sdk` | The versioned package a Rust executor registered with Spira builds against: bounded processes, start accounting, the Work toolkit and compile marks, the request's environment names, host paths and id rules. Its code is what the harness itself uses. | [spira-provider-sdk](../../spira-provider-sdk/README.md) |
-| `testkit` | Test scaffolding: `TempDir`, `ChildGuard`, `write_exe`, environment guards, `bin_exe` with a staleness check, a throwaway MQTT broker, OTLP sinks. | [testkit](../../testkit/README.md) |
+| `spira-test-support` | The versioned package of test helpers a provider's tests share with Spira's: `TempDir`, `ChildGuard`, `write_exe`, `env`, `env_read`, `Signal`, `Deadline`, `await_file`, `alive`, `gone`, `git`, `manifest_dir`. `testkit` re-exports it. | [spira-test-support](../../spira-test-support/README.md) |
+| `testkit` | Test scaffolding: the helpers of `spira-test-support`, and `bin_exe` with a staleness check, a throwaway MQTT broker, OTLP sinks. | [testkit](../../testkit/README.md) |
 | `spira-test-id` | The `#[test_id(...)]` attribute that gives a test an id independent of its name. | [spira-test-id](../../spira-test-id/README.md) |
 | `spira-otel` | OTLP spans, metrics and logs with bounded, lossy delivery; readers for the metrics and log stores; the shared `round.event`, `op.done` and `test.result` records; test doubles. | [spira-otel](../../spira-otel/README.md) |
 | `tsd` | Observation rows in families: JSON-lines files under `<run>/tsd/` or samples in the metrics store. Programs `tsd-write` and `tsd-read`; retention; typed records. | [tsd](../../tsd/README.md) |
@@ -38,13 +39,13 @@ watchdog supervisor.
 ## How the crates depend on each other
 
 ```
-spira-provider-sdk (libc only)   spira-test-id (proc macro, dev only)
+spira-provider-sdk (libc only)   spira-test-id (proc macro, dev only)   spira-test-support (libc only)
      │
 system-paths
      │
    ports ──────────────┐
      │                 │
- spira-otel         testkit (dev only, also uses system-paths)
+ spira-otel         testkit (dev only, also uses system-paths and spira-test-support)
      │
     tsd
      ├── tsd-lifecycle-export   (also: spira-store, spira-config)
@@ -52,7 +53,7 @@ system-paths
 proc-starts   (spira-otel, ports, spira-config, runtime)
 ```
 
-`spira-provider-sdk` and `spira-test-id` depend on nothing in the workspace, and `system-paths` only on the SDK. `tsd` must not depend on the
+`spira-provider-sdk`, `spira-test-id` and `spira-test-support` depend on nothing in the workspace, and `system-paths` only on the SDK. `tsd` must not depend on the
 configuration crate, because the configuration crate depends on `tsd` to write its own rows; where `tsd` needs
 a configured value it reads the environment or runs the configuration program.
 

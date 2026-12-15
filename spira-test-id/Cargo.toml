@@ -3,8 +3,13 @@ name = "spira-test-id"
 license.workspace = true
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.82"
 autotests = false
-description = "spira-test-id — #[test_id(<id>)]: pins a test's identity to an id that is not its name."
+readme = "README.md"
+description = "spira-test-id — #[test_id(<id>)]: pins a test's identity to an id that is not its name, so the test can be renamed or moved without losing its history."
+keywords = ["spira", "testing", "proc-macro"]
+categories = ["development-tools::testing"]
+include = ["src/**/*.rs", "tests/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
 
 [features]
 integration = []
@@ -13,7 +18,7 @@ integration = []
 proc-macro = true
 test = false
 
-[dev-dependencies]
-proptest = { version = "=1.5.0", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
-
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]

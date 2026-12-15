@@ -13,11 +13,12 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "workspace-members/integration"]
+integration = ["nonwork-pure/integration", "system-paths/integration", "spira-test-id/integration", "spira-test-support/integration", "workspace-members/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 nonwork-pure = { path = "../nonwork-pure" }
 workspace-members = { path = "../workspace-members" }
+spira-test-support = { path = "../spira-test-support" }
 libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 # TLS off: the broker is a Unix socket.
