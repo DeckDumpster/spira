@@ -1605,7 +1605,10 @@ fn a_step_command_path_holds_the_spira_env_bin_after_the_release_and_before_the_
             .unwrap_or_else(|| panic!("{d} not in {path}"))
     };
     assert!(at("rel/spira") < at(&env_bin), "{path}");
-    assert!(at(&env_bin) < at("/usr/bin"), "{path}");
+    assert!(
+        at(&env_bin) < at(system_paths::SYSTEM_PATH.split(':').next().unwrap()),
+        "{path}"
+    );
 }
 
 #[test_id(tdfo29g)]
@@ -1692,6 +1695,22 @@ fn an_unset_spira_release_is_no_verdict_naming_it_and_nothing_runs() {
         f.verdict_line()
     );
     assert!(f.stderr().contains("SPIRA_RELEASE is not set"));
+    assert!(f.ran.borrow().is_empty(), "no gate command ran");
+}
+
+#[test_id(thmxdhb)]
+#[test]
+fn an_empty_home_is_no_verdict_naming_it_and_nothing_runs() {
+    let f = Fake::new();
+    f.ancestor.set(true);
+    f.put_var("HOME", "");
+    assert_eq!(f.run(), NOVERDICT);
+    assert!(
+        f.verdict_line().contains("reason=release-unset"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.stderr().contains("HOME is not set"), "{}", f.stderr());
     assert!(f.ran.borrow().is_empty(), "no gate command ran");
 }
 

@@ -2966,8 +2966,8 @@ impl<'w, W: World> Trial<'w, W> {
         comp
     }
 
-    /// The command PATH (the one a release unit gets, from SPIRA_RELEASE and HOME) and the build cache's environment. Err only when SPIRA_RELEASE does not give a PATH; a missing build cache is kept
-    /// in `cache_refusal` for whatever builds to refuse on.
+    /// The command PATH (a release unit's, from SPIRA_RELEASE and HOME) and the build cache's environment.
+    /// Err only when SPIRA_RELEASE or HOME does not give a PATH; a missing build cache is kept in `cache_refusal`.
     fn resolve_build(&mut self, ctx: &Ctx) -> Result<(), String> {
         let w = self.w;
         match spira_config::release_env::launcher_path(
