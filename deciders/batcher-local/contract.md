@@ -102,6 +102,7 @@ Illegal: any leg event whose `round_key` is not the carried round's is refused n
 | `batcher.local.file` (incident/judgement/flip) | store | 30 s | incident ref, e.g. `round-orphan:<repo>:<batch>` | duplicate ref (`io.rs:1780`, `:2066`, `:2129`, `:2178`) |
 | `batcher.local.supersede_reds` | store | 30 s | repo + landed head + members | none: the close and the registry clearing say their failure and never block the landing |
 | `queue.step.publish_wanted` (emitted, not an effect) | publish stream | — | repo + `queue.local` | a landing, fresh or recovered, wakes publish at once |
+| `batcher.local.land_refused` (emitted, not an effect) | `watch.throughput` stream | — | repo | a land attempt that was refused wakes the watch at once |
 | `batcher.local.clear_landed` | store | 30 s | the registry's LANDED beads | none: a failed clear is tried again on the next tick |
 | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
