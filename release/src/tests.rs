@@ -168,6 +168,28 @@ impl Git for FakeGit {
                 .borrow()
                 .contains(&(ancestor.into(), of.into())))
     }
+    fn tree_id(&self, repo: &Path, sha: &str) -> Result<String, String> {
+        let at = testkit::TempDir::new("fake-tree");
+        self.archive(repo, sha, &at)?;
+        self.tree_of_dir(&at)
+    }
+    fn tree_of_dir(&self, dir: &Path) -> Result<String, String> {
+        use crate::fsutil::Node;
+        let mut seen = String::new();
+        for (rel, node) in fsutil::walk(dir)? {
+            let at = dir.join(&rel);
+            match node {
+                Node::Dir => {}
+                Node::Link(t) => seen.push_str(&format!("{rel} link {t}\n")),
+                Node::File => seen.push_str(&format!(
+                    "{rel} file {} {}\n",
+                    fsutil::is_executable(&at),
+                    fsutil::sha256_file(&at)?
+                )),
+            }
+        }
+        Ok(fsutil::sha256_bytes(seen.as_bytes())[..40].to_string())
+    }
 }
 struct World {
     _sb: Sandbox,
@@ -7483,9 +7505,13 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
 
 /// Whether the notification policy sends rule `uid` to the bus's contact point.
 fn routed_to_the_bus(uid: &str) -> bool {
-    include_str!("../../spira/metrics/grafana/provisioning/alerting/policies.yaml").contains(
-        &format!("- receiver: spira-page\n        object_matchers: [[spira_rule, \"=\", {uid}]]"),
+    let routes = std::fs::read_to_string(
+        testkit::manifest_dir().join(format!("../spira/metrics/alert-routes/{uid}.yaml")),
     )
+    .unwrap_or_default();
+    routes.contains(&format!(
+        "- receiver: spira-page\n  object_matchers: [[spira_rule, \"=\", {uid}]]"
+    ))
 }
 
 #[test_id(tcq4npr)]
@@ -11000,6 +11026,7 @@ struct Program {
 struct FakeTarball {
     commit: String,
     bins: Vec<Program>,
+    source: fn() -> FakeGit,
 }
 
 impl FakeTarball {
@@ -11015,6 +11042,7 @@ impl FakeTarball {
                 program("tool", PUBLISHED.to_vec()),
                 program("spira-lc", lc_image()),
             ],
+            source: compat_git,
         }
     }
 
@@ -11038,7 +11066,7 @@ impl Unpack for FakeTarball {
     fn extract(&self, _tarball: &Path, into: &Path) -> Result<(), String> {
         let root = into.join(TARBALL_TOP);
         fs::create_dir(&root).unwrap();
-        compat_git().archive(Path::new("repo"), A, &root)?;
+        (self.source)().archive(Path::new("repo"), A, &root)?;
         fs::create_dir(root.join("bin")).unwrap();
         for p in &self.bins {
             if let Some(body) = &p.shipped {
@@ -11517,4 +11545,285 @@ fn a_config_that_cannot_be_put_back_after_a_failed_required_rollback_is_named_be
     let failure = e.find("CONFIG RESTORE INCOMPLETE").expect(&e);
     let verdict = e.find(&format!("previous release {B} restored")).expect(&e);
     assert!(failure < verdict, "{e}");
+}
+
+// ---------------------------------------------------------------- bind
+
+const GENERATED: &str = "spira/conf.d.keys.generated.sh";
+
+/// The commit `bound_tarball` was packed from: `compat_git` with a registry and its generator.
+fn bound_git() -> FakeGit {
+    let mut git = compat_git();
+    for (path, body) in [
+        ("spira/conf-gen.sh", "# generates\n"),
+        ("spira/conf.d/KEY", "k\n"),
+    ] {
+        git.extra.push((path.into(), body.into(), false));
+    }
+    git
+}
+
+fn generated_for(tree: &Path) -> String {
+    format!("keys: {:?}\n", names_in(&tree.join("spira/conf.d")))
+}
+
+struct FakePacker;
+
+impl crate::bind::Packer for FakePacker {
+    fn generate_config(&self, tree: &Path) -> Result<(), String> {
+        file(&tree.join(GENERATED), &generated_for(tree));
+        Ok(())
+    }
+}
+
+/// What `spira/build-tarball.sh` makes of `bound_git` at `A`, then `edit` applied to its tree.
+struct Packed {
+    tarball: FakeTarball,
+    edit: Box<dyn Fn(&Path)>,
+}
+
+fn packed(edit: impl Fn(&Path) + 'static) -> Packed {
+    let mut tarball = FakeTarball::of(A);
+    tarball.source = bound_git;
+    Packed {
+        tarball,
+        edit: Box::new(edit),
+    }
+}
+
+impl Unpack for Packed {
+    fn extract(&self, tarball: &Path, into: &Path) -> Result<(), String> {
+        self.tarball.extract(tarball, into)?;
+        let root = into.join(TARBALL_TOP);
+        file(&root.join(GENERATED), &generated_for(&root));
+        (self.edit)(&root);
+        Ok(())
+    }
+    fn peek_manifest(&self, tarball: &Path) -> Option<String> {
+        self.tarball.peek_manifest(tarball)
+    }
+}
+
+fn imported() -> World {
+    let w = World::with_git(FakeGit::default());
+    import_into(&w.cfg, &FakeTarball::of(A)).unwrap();
+    w
+}
+
+fn bind_with(
+    w: &World,
+    verb: fn(
+        &Config,
+        &crate::bind::Ports,
+        &str,
+        &str,
+        &Path,
+    ) -> Result<crate::bind::Binding, String>,
+    git: &FakeGit,
+    tarball: &dyn Unpack,
+    release: &str,
+    commit: &str,
+) -> Result<crate::bind::Binding, String> {
+    let ports = crate::bind::Ports {
+        git,
+        packer: &FakePacker,
+        unpack: tarball,
+        repo: Path::new("repo"),
+    };
+    verb(&w.cfg, &ports, release, commit, Path::new("spira-1.tar.gz"))
+}
+
+fn bound(w: &World) -> Option<crate::bind::Binding> {
+    crate::bind::read(&w.cfg.state_dir().unwrap(), A).unwrap()
+}
+
+#[test_id(tt0ijbg)]
+#[test]
+fn binding_a_release_to_the_commit_it_was_made_from_records_release_commit_and_tree() {
+    let w = imported();
+    let git = bound_git();
+
+    let made = bind_with(&w, crate::bind::create, &git, &packed(|_| {}), A, A).unwrap();
+
+    assert_eq!(
+        made,
+        crate::bind::Binding {
+            release: A.into(),
+            commit: A.into(),
+            tree: git.tree_id(Path::new("repo"), A).unwrap(),
+        }
+    );
+    let state = w.cfg.state_dir().unwrap();
+    assert_eq!(bound(&w), Some(made.clone()));
+    assert_eq!(crate::bind::list(&state).unwrap(), [made]);
+    assert_eq!(names_in(&w.cfg.releases), [A]);
+    assert_eq!(Manifest::load(&w.cfg.releases.join(A)).unwrap().commit, A);
+}
+
+#[test_id(thvcnm0)]
+#[test]
+fn a_binding_is_updated_by_checking_it_again_and_deleted_by_name() {
+    let w = imported();
+    let git = bound_git();
+    let state = w.cfg.state_dir().unwrap();
+
+    let why = bind_with(&w, crate::bind::update, &git, &packed(|_| {}), A, A).unwrap_err();
+    assert!(why.contains("has no binding"), "{why}");
+    bind_with(&w, crate::bind::create, &git, &packed(|_| {}), A, A).unwrap();
+    let why = bind_with(&w, crate::bind::create, &git, &packed(|_| {}), A, A).unwrap_err();
+    assert!(why.contains("already bound"), "{why}");
+
+    let stray = packed(|root| file(&root.join("stray.txt"), "x"));
+    let why = bind_with(&w, crate::bind::update, &git, &stray, A, A).unwrap_err();
+    assert!(why.contains("stray.txt"), "{why}");
+    assert_eq!(bound(&w).unwrap().commit, A);
+
+    let other = "cccccccccccccccccccccccccccccccccccccccc";
+    let why = bind_with(&w, crate::bind::update, &git, &packed(|_| {}), A, other).unwrap_err();
+    assert!(why.contains("spira/job.sh: content differs"), "{why}");
+    assert_eq!(bound(&w).unwrap().commit, A);
+
+    crate::bind::delete(&state, A).unwrap();
+    assert_eq!(bound(&w), None);
+    assert!(crate::bind::list(&state).unwrap().is_empty());
+    assert!(crate::bind::delete(&state, A)
+        .unwrap_err()
+        .contains("has no binding"));
+}
+
+fn refused_bind(git: &FakeGit, tarball: &dyn Unpack) -> String {
+    let w = imported();
+    let why = bind_with(&w, crate::bind::create, git, tarball, A, A).unwrap_err();
+    assert_eq!(bound(&w), None, "{why}");
+    assert!(
+        !crate::bind::dir(&w.cfg.state_dir().unwrap()).exists(),
+        "{why}"
+    );
+    assert!(why.contains("release bind"), "names its exit: {why}");
+    why
+}
+
+#[test_id(t2c23g2)]
+#[test]
+fn a_binding_is_refused_naming_the_path_when_the_commit_differs_from_the_tarball_source() {
+    let cases: Vec<(&str, FakeGit, Packed, &str)> = vec![
+        (
+            "one file's content",
+            bound_git(),
+            packed(|r| file(&r.join("tool/src/main.rs"), "fn main() { 1 }\n")),
+            "tool/src/main.rs: content differs",
+        ),
+        (
+            "one added file",
+            bound_git(),
+            packed(|r| file(&r.join("stray.txt"), "x")),
+            "stray.txt: added",
+        ),
+        (
+            "one missing file",
+            bound_git(),
+            packed(|r| fs::remove_file(r.join("CLAUDE.md")).unwrap()),
+            "CLAUDE.md: missing",
+        ),
+        (
+            "one file's executable bit only",
+            bound_git(),
+            packed(|r| {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(r.join("spira/sub.sh"), fs::Permissions::from_mode(0o644))
+                    .unwrap()
+            }),
+            "spira/sub.sh: mode differs (tarball 100644, commit 100755)",
+        ),
+        (
+            "one symlink's target",
+            bound_git(),
+            packed(|r| {
+                fs::remove_file(r.join("AGENTS.md")).unwrap();
+                std::os::unix::fs::symlink("elsewhere", r.join("AGENTS.md")).unwrap();
+            }),
+            "AGENTS.md: symlink target differs",
+        ),
+        (
+            "a compat link with another target",
+            bound_git(),
+            packed(|r| {
+                fs::remove_file(r.join("spira/tool.sh")).unwrap();
+                std::os::unix::fs::symlink("../bin/other", r.join("spira/tool.sh")).unwrap();
+            }),
+            "spira/tool.sh: not what build-tarball.sh adds",
+        ),
+        (
+            "a generated config file with other content",
+            bound_git(),
+            packed(|r| file(&r.join(GENERATED), "edited\n")),
+            "spira/conf.d.keys.generated.sh: not what build-tarball.sh adds",
+        ),
+        (
+            "a commit that tracks the compat path with other content",
+            {
+                let mut g = bound_git();
+                g.extra
+                    .push(("spira/tool.sh".into(), "tracked\n".into(), false));
+                g
+            },
+            packed(|_| {}),
+            "spira/tool.sh: kind differs (tarball symlink, commit file)",
+        ),
+    ];
+    for (what, git, tarball, said) in cases {
+        let why = refused_bind(&git, &tarball);
+        assert!(why.contains(said), "{what}: {why}");
+    }
+}
+
+#[test_id(tssr849)]
+#[test]
+fn a_path_the_commit_tracks_is_compared_as_source_and_not_taken_for_an_addition() {
+    let w = imported();
+    let mut git = bound_git();
+    git.extra
+        .push(("spira/tool.sh".into(), "tracked\n".into(), false));
+    let tarball = packed(|r| {
+        fs::remove_file(r.join("spira/tool.sh")).unwrap();
+        file(&r.join("spira/tool.sh"), "tracked\n");
+    });
+
+    bind_with(&w, crate::bind::create, &git, &tarball, A, A).unwrap();
+}
+
+#[test_id(tu9sw8p)]
+#[test]
+fn a_binding_is_refused_for_a_missing_release_an_unresolvable_commit_and_another_tarball() {
+    let w = imported();
+    let git = bound_git();
+    let ok = packed(|_| {});
+    let nowhere = "dddddddddddddddddddddddddddddddddddddddd";
+
+    let why = bind_with(&w, crate::bind::create, &git, &ok, nowhere, A).unwrap_err();
+    assert!(why.contains("is not a release"), "{why}");
+    let why = bind_with(&w, crate::bind::create, &git, &ok, A, "no-such-commit").unwrap_err();
+    assert!(why.contains("does not resolve"), "{why}");
+    let mut other = packed(|_| {});
+    other.tarball.commit = nowhere.into();
+    let why = bind_with(&w, crate::bind::create, &git, &other, A, A).unwrap_err();
+    assert!(why.contains("not of"), "{why}");
+    assert_eq!(bound(&w), None);
+}
+
+#[test_id(t44fqe4)]
+#[test]
+fn a_binding_is_never_read_or_written_outside_its_directory() {
+    let w = imported();
+    let state = w.cfg.state_dir().unwrap();
+    for name in ["../x", "a/b", "..", ""] {
+        assert!(crate::bind::read(&state, name).is_err(), "{name:?}");
+        assert!(crate::bind::delete(&state, name).is_err(), "{name:?}");
+        let b = crate::bind::Binding {
+            release: name.into(),
+            commit: A.into(),
+            tree: A.into(),
+        };
+        assert!(crate::bind::save(&state, &b).is_err(), "{name:?}");
+    }
 }

@@ -474,6 +474,32 @@ fn the_batcher_may_revert() {
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
 }
 
+#[test_id(t8lg5ce)]
+#[test]
+fn revert_of_a_harness_landing_reuses_a_release_bound_to_the_commit_with_its_tree() {
+    let (t, rel) = harness_world();
+    fs::remove_dir_all(rel.join("r0")).unwrap();
+    fs::create_dir_all(rel.join("rb/bin")).unwrap();
+    testkit::write_exe(rel.join("rb/bin/release"), "#!/bin/sh\n");
+    ::release::bind::save(
+        &::release::deploy::state_dir(&t.s().run),
+        &::release::bind::Binding {
+            release: "rb".into(),
+            commit: "r0".into(),
+            tree: T1.into(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
+
+    let argv = release_argv(&t).join("\n");
+    assert!(
+        argv.contains(&format!("--bin-dir {}", rel.join("rb/bin").display())),
+        "{argv}"
+    );
+}
+
 fn building_world() -> T {
     let mut t = world();
     t.lib.s.home_repo = "spira".into();

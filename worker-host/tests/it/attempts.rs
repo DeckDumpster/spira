@@ -18,7 +18,7 @@ pub(crate) struct Rig {
     pub(crate) store: LcStore,
     attempts: LcAttempts,
     units: ScriptedUnits,
-    root: testkit::TempDir,
+    pub(crate) root: testkit::TempDir,
     adapter: std::path::PathBuf,
 }
 
@@ -76,6 +76,10 @@ impl Rig {
 
     pub(crate) fn reserve(&self, slot: &str) -> String {
         self.attempts.reserve("builder", "local", slot).unwrap()
+    }
+
+    pub(crate) fn reserve_result(&self, slot: &str) -> Result<String, String> {
+        self.attempts.reserve("builder", "local", slot)
     }
 
     pub(crate) fn on_executor(&self, slot: &str, state: &str) -> String {

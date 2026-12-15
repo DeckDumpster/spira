@@ -1201,3 +1201,179 @@ fn a_hand_landing_prints_and_logs_no_line_holding_the_backup_secret() {
         "positive control: the verb printed and logged"
     );
 }
+
+const SNAPSHOT: &str = "5555555555555555555555555555555555555555";
+const SNAPSHOT_TREE: &str = "6666666666666666666666666666666666666666";
+
+fn bind_release(t: &T, release: &str, commit: &str, tree: &str) {
+    ::release::bind::save(
+        &::release::deploy::state_dir(&t.s().run),
+        &::release::bind::Binding {
+            release: release.into(),
+            commit: commit.into(),
+            tree: tree.into(),
+        },
+    )
+    .unwrap();
+}
+
+/// Release `r0` is in force, is no commit of the harness repository, and is bound to `SNAPSHOT`,
+/// whose tree is the one recorded. `TIP` descends from `SNAPSHOT` by a text change.
+fn bound_world() -> T {
+    let mut t = round_world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force_at(&t, "r0");
+    t.git.set("HEAD", TIP);
+    t.git.ancestor("b0", TIP);
+    t.git.ancestor(SNAPSHOT, TIP);
+    t.git.stat(SNAPSHOT, TIP, &[("docs/notes.md", 1, 0)]);
+    t.git
+        .trees
+        .borrow_mut()
+        .insert(SNAPSHOT.into(), SNAPSHOT_TREE.into());
+    t.git.trees.borrow_mut().insert(TIP.into(), T1.into());
+    bind_release(&t, "r0", SNAPSHOT, SNAPSHOT_TREE);
+    t
+}
+
+fn lent(t: &T) -> Result<Option<PathBuf>, String> {
+    t.with_world(|w| crate::ops::land::lent_bins(w, t.s(), "spira", Path::new("repo"), TIP))
+}
+
+fn by_tree(t: &T) -> Result<Option<PathBuf>, String> {
+    t.with_world(|w| crate::ops::land::tree_bins(w, t.s(), "spira", Path::new("repo"), TIP))
+}
+
+#[test_id(t6mzf9o)]
+#[test]
+fn a_text_only_tip_lands_on_the_binaries_of_a_release_bound_to_its_ancestor() {
+    let t = bound_world();
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    t.lc_row("sp-z", "CERTIFIED", TIP, 100);
+    assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(!t.out().contains("will build the release"), "{}", t.out());
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert!(build_calls(&t).is_empty(), "{:?}", build_calls(&t));
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+    let bins = t.s().releases.clone().unwrap().join("r0/bin");
+    let rel = release_argv(&t).join("\n");
+    assert!(
+        rel.contains(&format!("--bin-dir {}", bins.display())),
+        "{rel}"
+    );
+    let said = t.err();
+    assert!(
+        said.contains("r0's tested binaries") && said.contains(&format!("bound to {SNAPSHOT}")),
+        "{said}"
+    );
+}
+
+#[test_id(tt8dtnv)]
+#[test]
+fn a_head_with_the_tree_of_a_bound_commit_lands_on_that_releases_binaries_with_no_build() {
+    let t = bound_world();
+    t.git
+        .trees
+        .borrow_mut()
+        .insert(TIP.into(), SNAPSHOT_TREE.into());
+    t.git.stat(SNAPSHOT, TIP, &[("src/main.rs", 1, 0)]);
+    t.certify("spira", SNAPSHOT_TREE, gate::cert::Source::Round, "-");
+    t.lc_row("sp-z", "CERTIFIED", TIP, 100);
+
+    let bins = by_tree(&t).unwrap().unwrap();
+    assert_eq!(bins, t.s().releases.clone().unwrap().join("r0/bin"));
+    assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(!t.out().contains("will build the release"), "{}", t.out());
+}
+
+#[test_id(td75ius)]
+#[test]
+fn a_text_only_tip_with_no_binding_is_refused_as_before() {
+    let t = bound_world();
+    ::release::bind::delete(&::release::deploy::state_dir(&t.s().run), "r0").unwrap();
+    assert_eq!(
+        lent(&t).unwrap_err(),
+        "the release in force (r0) is not a commit of this repository"
+    );
+    assert!(by_tree(&t).unwrap_err().contains("no release has"));
+}
+
+#[test_id(tpe9dln)]
+#[test]
+fn a_binding_whose_commit_has_another_tree_than_recorded_lends_nothing_and_names_the_binding() {
+    let t = bound_world();
+    t.git.trees.borrow_mut().insert(
+        SNAPSHOT.into(),
+        "7777777777777777777777777777777777777777".into(),
+    );
+    for why in [lent(&t).unwrap_err(), by_tree(&t).unwrap_err()] {
+        assert!(
+            why.contains("the binding of release r0") && why.contains(SNAPSHOT_TREE),
+            "{why}"
+        );
+    }
+}
+
+#[test_id(tqw8auo)]
+#[test]
+fn a_binding_whose_commit_no_longer_resolves_lends_nothing_and_names_the_binding() {
+    let t = bound_world();
+    bind_release(&t, "r0", "gone", SNAPSHOT_TREE);
+    for why in [lent(&t).unwrap_err(), by_tree(&t).unwrap_err()] {
+        assert!(
+            why.contains("the binding of release r0") && why.contains("gone"),
+            "{why}"
+        );
+    }
+}
+
+#[test_id(tiwowkh)]
+#[test]
+fn a_bound_successor_that_touches_a_non_text_path_lends_nothing() {
+    let t = bound_world();
+    t.git.stat(SNAPSHOT, TIP, &[("src/main.rs", 1, 0)]);
+    let why = lent(&t).unwrap_err();
+    assert!(
+        why.contains("touches non-text paths") && why.contains(SNAPSHOT),
+        "{why}"
+    );
+}
+
+#[test_id(t8xd1s8)]
+#[test]
+fn a_bound_commit_that_is_not_an_ancestor_of_the_head_lends_nothing() {
+    let t = bound_world();
+    t.git.anc.borrow_mut().clear();
+    let why = lent(&t).unwrap_err();
+    assert!(why.contains("is not an ancestor of"), "{why}");
+}
+
+#[test_id(ttiiv07)]
+#[test]
+fn a_submitted_text_only_tip_lands_by_lint_on_the_binaries_of_a_bound_release() {
+    let mut t = T::new(LandMode::QueueLocal);
+    t.lib.s.home_repo = "spira".into();
+    t.lib.s.text_only.push("README.md".into());
+    text_branch(&t, &[("README.md", 1, 0)]);
+    release_in_force_at(&t, "r0");
+    t.git.ancestor(SNAPSHOT, "t1");
+    t.git.stat(SNAPSHOT, "t1", &[("README.md", 1, 0)]);
+    t.git
+        .trees
+        .borrow_mut()
+        .insert(SNAPSHOT.into(), SNAPSHOT_TREE.into());
+    bind_release(&t, "r0", SNAPSHOT, SNAPSHOT_TREE);
+
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+
+    assert_eq!(t.landed_ref().as_deref(), Some("t1"));
+    assert!(
+        t.out()
+            .contains("sp-a is text-only: lands by lint, no round"),
+        "{}",
+        t.out()
+    );
+    assert!(!t.err().contains("cannot land by lint"), "{}", t.err());
+    let calls = t.scripts.calls.borrow().join("\n");
+    assert!(!calls.contains("gate "), "{calls}");
+}

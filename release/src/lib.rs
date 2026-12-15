@@ -7,6 +7,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod activate;
+pub mod bind;
 pub mod broker;
 pub mod build;
 pub mod compat;

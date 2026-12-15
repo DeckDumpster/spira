@@ -1,0 +1,145 @@
+//! Grafana loads one notification policy tree, and two provisioning files naming `policies` replace
+//! each other, so the tree is assembled: the root policy's own routes follow every rule's routes,
+//! each read from `spira/metrics/alert-routes/<uid>.yaml`.
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
+use serde_yaml::Value;
+use std::path::Path;
+
+pub const ROUTES: &str = "spira/metrics/alert-routes";
+pub const POLICIES: &str = "policies.yaml";
+
+/// The tree: `policies` (the root policy) with the routes of each `(file name, text)` placed ahead of
+/// its own, in file-name order. A file holds a list of routes, each matching the `spira_rule` its
+/// file is named for.
+pub fn assemble(policies: &str, routes: &[(String, String)]) -> Result<String, String> {
+    let mut doc: Value = serde_yaml::from_str(policies).map_err(|e| format!("{POLICIES}: {e}"))?;
+    let root = doc
+        .get_mut("policies")
+        .and_then(|p| p.get_mut(0))
+        .and_then(Value::as_mapping_mut)
+        .ok_or(format!("{POLICIES}: no root policy"))?;
+    let mut sorted: Vec<_> = routes.iter().collect();
+    sorted.sort();
+    let mut all = Vec::new();
+    for (file, text) in sorted {
+        let rule = file.strip_suffix(".yaml").unwrap_or(file);
+        let list: Vec<Value> = serde_yaml::from_str(text).map_err(|e| format!("{file}: {e}"))?;
+        if list.is_empty() {
+            return Err(format!("{file}: holds no route"));
+        }
+        for route in list {
+            if !matches_only(&route, rule) {
+                return Err(format!(
+                    "{file}: a route does not match `spira_rule` = {rule}, the rule the file is named for"
+                ));
+            }
+            all.push(route);
+        }
+    }
+    let own = root
+        .remove("routes")
+        .and_then(|r| r.as_sequence().cloned())
+        .unwrap_or_default();
+    all.extend(own);
+    root.insert("routes".into(), Value::Sequence(all));
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+fn matches_only(route: &Value, rule: &str) -> bool {
+    route
+        .get("object_matchers")
+        .and_then(Value::as_sequence)
+        .is_some_and(|ms| {
+            ms.iter().any(|m| {
+                let m: Vec<&str> = m
+                    .as_sequence()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                m == ["spira_rule", "=", rule]
+            })
+        })
+}
+
+/// The assembled policies of a provisioning directory and a routes directory.
+pub fn assemble_dirs(provisioning: &Path, routes: &Path) -> Result<String, String> {
+    let file = provisioning.join("alerting").join(POLICIES);
+    let policies =
+        std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(routes) {
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|e| e == "yaml") {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                files.push((name.into_owned(), text));
+            }
+        }
+    }
+    assemble(&policies, &files)
+}
+
+/// The assembled policies of a tree.
+pub fn assemble_tree(tree: &Path) -> Result<String, String> {
+    assemble_dirs(
+        &tree.join("spira/metrics/grafana/provisioning"),
+        &tree.join(ROUTES),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = "policies:\n  - receiver: bus\n    routes:\n      - receiver: escalate\n        object_matchers: [[spira_escalate_after, \"=\", 1h]]\n";
+    fn route(rule: &str) -> String {
+        format!(
+            "- receiver: bus\n  object_matchers: [[spira_rule, \"=\", {rule}]]\n  continue: true\n"
+        )
+    }
+    fn receivers(text: &str) -> Vec<String> {
+        let doc: Value = serde_yaml::from_str(text).unwrap();
+        doc["policies"][0]["routes"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r["object_matchers"][0][2]
+                    .as_str()
+                    .unwrap_or("?")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test_id(t7hvt3q)]
+    #[test]
+    fn each_rules_routes_come_ahead_of_the_shared_ones_whatever_order_they_are_given() {
+        let a = ("a.yaml".to_string(), route("a"));
+        let b = ("b.yaml".to_string(), route("b"));
+        let one = assemble(ROOT, &[a.clone(), b.clone()]).unwrap();
+        let other = assemble(ROOT, &[b, a]).unwrap();
+        assert_eq!(one, other);
+        assert_eq!(receivers(&one), ["a", "b", "1h"]);
+    }
+
+    #[test_id(tux3x09)]
+    #[test]
+    fn a_route_that_matches_another_rule_than_its_file_names_is_refused() {
+        let refused = assemble(ROOT, &[("a.yaml".into(), route("b"))]).unwrap_err();
+        assert!(refused.contains("a.yaml"), "{refused}");
+    }
+
+    #[test_id(tg8jbli)]
+    #[test]
+    fn a_file_with_no_route_is_refused() {
+        assert!(assemble(ROOT, &[("a.yaml".into(), "[]".into())]).is_err());
+    }
+}

@@ -8,6 +8,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod apart;
 mod attempts;
 mod backup_age;
 mod bead_sweep;
@@ -404,7 +405,44 @@ pub(crate) fn hour_of(
     facts: Arc<dyn runtime::facts::FactSource>,
     keep: Box<Keep>,
 ) -> Said {
-    let store = LcStore::serving("host-engine-path");
+    hour_staged(task, up, run, pinned, facts, keep, &Stage::default())
+}
+
+/// What [`hour_staged`] sets up beyond [`hour_of`].
+#[derive(Default)]
+pub(crate) struct Stage<'a> {
+    /// The served store the program reads; its own when none.
+    pub(crate) store: Option<&'a LcStore>,
+    /// Judge each reply's deadline on the wall clock, as production does.
+    pub(crate) wall_clock: bool,
+    /// Text appended to the program's config file.
+    pub(crate) config: String,
+    /// Run when the hour is over and the program still runs.
+    pub(crate) before_end: Option<&'a dyn Fn()>,
+    /// Environment the program starts with beyond what the hour sets.
+    pub(crate) env: Vec<(&'static str, String)>,
+    /// What the scheduler reads beyond `pinned`, which the program's config file does not hold.
+    pub(crate) scheduler: Vec<(&'a str, &'a str)>,
+}
+
+/// [`hour_of`] as `stage` sets it up.
+pub(crate) fn hour_staged(
+    task: &str,
+    up: bool,
+    run: &std::path::Path,
+    pinned: &[(&str, &str)],
+    facts: Arc<dyn runtime::facts::FactSource>,
+    keep: Box<Keep>,
+    stage: &Stage,
+) -> Said {
+    let own;
+    let store = match stage.store {
+        Some(s) => s,
+        None => {
+            own = LcStore::serving("host-engine-path");
+            &own
+        }
+    };
     let root = testkit::TempDir::new("host-engine-path");
     let mut pairs = vec![
         ("SPIRA_RUN", run.to_string_lossy().into_owned()),
@@ -417,6 +455,11 @@ pub(crate) fn hour_of(
     pairs.extend(pinned.iter().map(|(k, v)| (*k, v.to_string())));
     let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let toml = spira_config::process::fixture_toml(root.path(), &borrowed);
+    if !stage.config.is_empty() {
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str(&stage.config);
+        std::fs::write(&toml, text).unwrap();
+    }
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let env = vec![
         (
@@ -429,13 +472,17 @@ pub(crate) fn hour_of(
         ),
         ("SPIRA_HOME", home.to_string_lossy().into_owned()),
         ("PATH", std::env::var("PATH").unwrap_or_default()),
-    ];
+    ]
+    .into_iter()
+    .chain(stage.env.clone())
+    .collect::<Vec<_>>();
     let named: std::collections::BTreeMap<String, String> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.clone()))
         .collect();
     spira_config::process::config_with(&named).expect("the scheduler's config resolves");
-    let settings = settings_with(pinned);
+    let read: Vec<(&str, &str)> = pinned.iter().chain(&stage.scheduler).copied().collect();
+    let settings = settings_with(&read);
     let registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
         .filter(|r| r.name == task || r.name == OTHER_TASK)
@@ -447,9 +494,13 @@ pub(crate) fn hour_of(
         .find(|d| d.program == PROGRAM)
         .map(|d| d.effects)
         .unwrap_or_default();
-    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up }))
-        .on_virtual_clock(VirtualClock::new(0))
-        .running(PROGRAM, effects);
+    let hosted = Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up }));
+    let programs = if stage.wall_clock {
+        hosted
+    } else {
+        hosted.on_virtual_clock(VirtualClock::new(0))
+    }
+    .running(PROGRAM, effects);
     let world = task_kernel::world::World {
         lc_socket: store.socket().to_path_buf(),
         run_dir: run.to_path_buf(),
@@ -481,6 +532,9 @@ pub(crate) fn hour_of(
         if !more {
             break;
         }
+    }
+    if let Some(wait) = stage.before_end {
+        wait();
     }
     let said = kept.said.lock().unwrap().clone();
     said

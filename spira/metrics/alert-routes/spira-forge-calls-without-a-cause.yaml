@@ -1,0 +1,14 @@
+- receiver: spira-page
+  object_matchers: [[spira_rule, "=", spira-forge-calls-without-a-cause]]
+  continue: true
+  group_by: [grafana_folder, alertname, task]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 1h
+- receiver: spira-page-cleared
+  object_matchers: [[spira_rule, "=", spira-forge-calls-without-a-cause]]
+  continue: true
+  group_by: [grafana_folder, alertname, task]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 8760h
