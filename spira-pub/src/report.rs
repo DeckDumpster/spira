@@ -116,7 +116,17 @@ pub fn retain_on(
     topic: &str,
     value: Option<&serde_json::Value>,
 ) -> Result<(), PubError> {
-    retain_within(publisher, topic, value, FLUSH)
+    retain_within(
+        publisher,
+        topic,
+        value,
+        flush_for(publisher.connect_deadline()),
+    )
+}
+
+/// A broker allowed longer than [`FLUSH`] to answer is allowed as long to take a value.
+fn flush_for(connect_deadline: Duration) -> Duration {
+    FLUSH.max(connect_deadline)
 }
 
 /// [`retain_on`] giving the broker `flush` to take the value.
@@ -142,6 +152,14 @@ mod tests {
     fn a_report_takes_the_most_urgent_priority_word_in_its_text() {
         assert_eq!(level("P2 stall, then P0 outage"), "P0");
         assert_eq!(level("no priority here, P9 neither"), "P2");
+    }
+
+    #[test_id(tmj3xq0)]
+    #[test]
+    fn a_writer_gives_the_broker_as_long_to_take_a_value_as_to_answer() {
+        let patient = Duration::from_secs(60);
+        assert_eq!(flush_for(patient), patient);
+        assert_eq!(flush_for(crate::CONNECT_DEADLINE), FLUSH);
     }
 
     #[test_id(txvinh0)]
