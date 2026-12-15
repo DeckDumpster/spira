@@ -1475,3 +1475,18 @@ fn an_action_that_fails_leaves_the_wait_start_unchanged_is_not_repeated_and_send
     assert!(names(&later).is_empty(), "{:?}", later.effects);
     assert_eq!(waiting(&later.carry).since_ms, 4_700_000);
 }
+
+#[test_id(tx7lvd4)]
+#[test]
+fn a_forge_batch_wait_ends_with_its_pull_request_and_a_hand_opened_batch_never_has_one() {
+    let w = no_run();
+    let first = w.look(&Carry::default(), T0);
+    assert_eq!(kind(&first.carry), Some(WaitKind::CiNotStarted));
+    for ended in ["MERGED", "CLOSED"] {
+        let d = no_run().said(ended, None).look(&first.carry, T0 + 1);
+        assert_eq!(rc(&d.carry).waiting, None, "{ended}");
+    }
+    let hand = no_run().round(&[("owner", "concierge")]);
+    let d = hand.look(&Carry::default(), T0);
+    assert_eq!(waiting(&d.carry).kind, None);
+}
