@@ -1,0 +1,7 @@
+TYPE=u32
+GROUP=queue
+DOC=SPIRA_QUEUE_WAIT_ACT_SEC — seconds a forge batch may wait with CI not started, or green and armed for auto-merge, before the queue acts on it.
+SCHEMA=Seconds a batcher-owned forge batch waits with no CI run listed, a failed run listing, or a green check armed for auto-merge before queue.step acts: starts CI, re-reads the forge, or settles the batch itself; it is also the look after a CI dispatch (default 120).
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_QUEUE_WAIT_ACT_SEC:=120}"
+SPIRA_CONF_DEFAULT_EOF

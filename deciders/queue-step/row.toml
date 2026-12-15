@@ -2,6 +2,7 @@ stream = "task.queue.step"
 
 [pools]
 "queue.step.cancel_runs" = "forge"
+"queue.step.dispatch" = "forge"
 "queue.step.eject" = "store"
 "queue.step.forge_read" = "forge"
 "queue.step.judgement" = "unit"

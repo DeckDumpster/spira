@@ -255,6 +255,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (qs::RERUN, |env, input| {
         step(env, qs::RERUN, input, step_edge::rerun)
     }),
+    (qs::DISPATCH, |env, input| {
+        step(env, qs::DISPATCH, input, step_edge::dispatch)
+    }),
     (qs::JUDGEMENT, |env, input| {
         step(env, qs::JUDGEMENT, input, step_edge::judgement)
     }),
